@@ -163,7 +163,7 @@ fn branch(branch: &Branch, in_view: bool) -> Div {
         style::text2()
     };
     let badge = branch.pr.map(|(number, state, checks)| {
-        pr_label(number, state, checks)
+        pr_label(number, state, checks, Tone::LIVE)
             .ty(style::ty::CAPTION.mono())
             .text_color(pr_label_color(state, checks))
     });
@@ -177,7 +177,12 @@ fn branch(branch: &Branch, in_view: bool) -> Div {
             .flex_none()
             .ml_auto()
             .ty(style::ty::CAPTION.mono())
-            .child(stats::numbers(&stat, false, style::ty::CAPTION.mono()))
+            .child(stats::numbers(
+                &stat,
+                false,
+                style::ty::CAPTION.mono(),
+                Tone::LIVE,
+            ))
     });
     let lines = (branch.lines.iter().enumerate())
         .map(|(i, s)| session(s, in_view && i == 0).into_any_element());

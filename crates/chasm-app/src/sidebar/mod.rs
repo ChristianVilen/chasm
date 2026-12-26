@@ -23,6 +23,7 @@ pub mod traversal;
 mod workers;
 pub mod worktree_hover;
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use chasm_model::config::SidebarSort;
@@ -259,6 +260,12 @@ impl SidebarEvent {
         )
     }
 
+    /// Whether it is of a button that works while the window loads, over
+    /// the last run's rows too.
+    pub fn works_at_rest(&self) -> bool {
+        matches!(self, Self::Search | Self::History | Self::Settings)
+    }
+
     /// Whether it is of a button that shows while a chat loads and does
     /// what needs the app able to act. An [`Self::Act`] waits by itself.
     pub fn waits_to_act(&self) -> bool {
@@ -380,6 +387,183 @@ pub struct Props<'a> {
     pub renaming: Option<&'a (ProjectId, gpui::Entity<chasm_editor::Editor>)>,
     /// The project whose GitHub popover is open.
     pub github_open: Option<&'a ProjectId>,
+    /// What came and went as the live rows took over the afterimage's.
+    pub swap: Option<&'a Swap<'a>>,
+    pub tone: Tone,
+}
+
+/// The live rows taking over the ones the launch drew: lines only they
+/// have fade in, and those they don't shrink away where they were.
+pub struct Swap<'a> {
+    /// How far along it is, from 0 to 1.
+    pub done: f32,
+    pub before: &'a FocusModel<'a>,
+    /// The lines there were, and those there are.
+    pub was: &'a HashSet<LineId>,
+    pub is: &'a HashSet<LineId>,
+}
+
+/// What a line stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineId {
+    Agent(SessionId),
+    Window(WindowId),
+    Shell(TerminalId),
+}
+
+impl LineId {
+    pub fn of(line: &Line) -> Self {
+        match &line.kind {
+            LineKind::Agent(a) => Self::Agent(a.id),
+            LineKind::Window(w) => Self::Window(w.id),
+            LineKind::Shell(s) => Self::Shell(s.id),
+        }
+    }
+
+    /// Every line `focus` lists: the cards', with the workers under them,
+    /// and those outside every worktree.
+    pub fn all(focus: &FocusModel) -> HashSet<Self> {
+        let carded = (focus.projects.iter())
+            .flat_map(|p| &p.cards)
+            .flat_map(|c| (c.lines.iter()).chain(c.workers.iter().flat_map(|w| w.lines())));
+        (carded.chain(focus.projects.iter().flat_map(|p| &p.elsewhere)))
+            .chain(&focus.other)
+            .map(Self::of)
+            .collect()
+    }
+}
+
+/// A line's height with the gap under it, about: what one that leaves
+/// shrinks from.
+const LINE_ROOM: f32 = 28.;
+
+impl Swap<'_> {
+    /// `rows`, those of the lines `is` in order and what follows them, with
+    /// what came since `was` fading in and what went, drawn by `leaves`,
+    /// shrinking away where it was.
+    fn show(
+        &self,
+        was: &[LineId],
+        is: &[LineId],
+        rows: Vec<AnyElement>,
+        leaves: impl Fn(usize) -> AnyElement,
+    ) -> Vec<AnyElement> {
+        let left = 1. - self.done;
+        let leaving = |at: usize| {
+            div()
+                .flex_none()
+                .overflow_hidden()
+                .max_h(style::r(LINE_ROOM * left))
+                .opacity(left)
+                .child(leaves(at))
+                .into_any_element()
+        };
+        let mut gone = (was.iter().enumerate())
+            .filter(|(_, id)| !self.is.contains(id))
+            .map(|(at, _)| at)
+            .peekable();
+        let mut shown = Vec::with_capacity(rows.len());
+        for (k, row) in rows.into_iter().enumerate() {
+            while let Some(at) = gone.next_if(|at| *at <= k) {
+                shown.push(leaving(at));
+            }
+            let new = is.get(k).is_some_and(|id| !self.was.contains(id));
+            shown.push(match new {
+                true => div().opacity(self.done).child(row).into_any_element(),
+                false => row,
+            });
+        }
+        shown.extend(gone.map(leaving));
+        shown
+    }
+
+    /// [`Self::show`] for a card of `lines`, which was one of `before`.
+    fn show_lines(
+        &self,
+        before: Option<&[Line]>,
+        lines: &[Line],
+        rows: Vec<AnyElement>,
+        cx: &Ctx,
+    ) -> Vec<AnyElement> {
+        let before = before.unwrap_or_default();
+        let ids = |lines: &[Line]| lines.iter().map(LineId::of).collect::<Vec<_>>();
+        self.show(&ids(before), &ids(lines), rows, |at| line(&before[at], cx))
+    }
+}
+
+/// How true a colour that says how something stands is: what the last run
+/// knew of pull requests' checks and diffs is grey until it is known again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tone(pub f32);
+
+impl Tone {
+    pub const STALE: Self = Self(0.);
+    pub const LIVE: Self = Self(1.);
+
+    fn of(self, color: Rgba) -> Rgba {
+        if self == Self::LIVE {
+            return color;
+        }
+        style::mix(color, self.0, style::faint())
+    }
+}
+
+/// How the sidebar shows the last run's rows, until the live ones are in.
+#[derive(Clone, Copy, Debug)]
+pub struct Rest {
+    /// Of the buttons that wait for the rows, and of tabs.
+    pub opacity: f32,
+    /// Of the rows, which come from nothing without the last run's.
+    pub rows: f32,
+    /// They are only drawn, so nothing of them acts.
+    pub holds: bool,
+    /// The attention line's room is kept.
+    pub attention_room: bool,
+}
+
+impl Rest {
+    #[cfg(test)]
+    pub const LIVE: Self = Self {
+        opacity: 1.,
+        rows: 1.,
+        holds: false,
+        attention_room: false,
+    };
+
+    /// `control`, which waits for the rows.
+    fn control(self, control: impl IntoElement) -> AnyElement {
+        self.wrap(div().flex_none().child(control))
+    }
+
+    /// It is on its way to how it is live.
+    pub fn fades(self) -> bool {
+        !self.holds && self.rows.min(self.opacity) < 1.
+    }
+
+    /// How its rows show, as the rest.
+    pub fn of_rows(self) -> Self {
+        Self {
+            opacity: self.rows,
+            ..self
+        }
+    }
+
+    pub fn rests(self) -> bool {
+        self.holds || self.opacity < 1.
+    }
+
+    pub fn wrap(self, d: Div) -> AnyElement {
+        if !self.rests() {
+            return d.into_any_element();
+        }
+        d.relative()
+            .opacity(self.opacity)
+            // Over it, so it isn't hovered, pressed or dragged.
+            .when(self.holds, |d| {
+                d.child(div().absolute().inset_0().occlude())
+            })
+            .into_any_element()
+    }
 }
 
 /// What a [`Reveal`] brings into view.
@@ -978,6 +1162,7 @@ pub fn render(
     on_event: OnEvent,
     width: f32,
     sort: SidebarSort,
+    rest: Rest,
     cx: &gpui::App,
 ) -> Stateful<Div> {
     div()
@@ -990,12 +1175,15 @@ pub fn render(
         .bg(style::panel())
         .border_r_1()
         .border_color(style::border())
-        .child(top_row(top, focus.focused, &on_event))
+        .child(top_row(top, focus.focused, rest, &on_event))
         .child(search_field(&on_event, cx))
         .children(attention_line(&focus.attention, &on_event, cx))
+        .when(rest.attention_room, |d| {
+            d.child(div().flex_none().h(style::r(ATTENTION_LINE)))
+        })
         .child(list)
         .children(undo)
-        .child(footer(&focus.archived, sort, &on_event))
+        .child(footer(&focus.archived, sort, rest, &on_event))
 }
 
 /// What looks like a search field under the top row: it opens the search
@@ -1162,7 +1350,7 @@ fn attention_line(
 /// The sidebar's foot: History, which browses past sessions,
 /// beside it the archived sessions to restore, while there are any, and
 /// the settings page's button.
-fn footer(archived: &model::Archived, sort: SidebarSort, on_event: &OnEvent) -> Div {
+fn footer(archived: &model::Archived, sort: SidebarSort, rest: Rest, on_event: &OnEvent) -> Div {
     let on_history = on_event.clone();
     let history = div()
         .id("history")
@@ -1195,6 +1383,7 @@ fn footer(archived: &model::Archived, sort: SidebarSort, on_event: &OnEvent) -> 
     let on_settings = on_event.clone();
     let settings = div()
         .id("settings")
+        .debug_selector(|| "sidebar-settings".to_owned())
         .children(crate::dev_control::maybe_target(|| "settings"))
         .group("settings")
         .flex_none()
@@ -1224,8 +1413,8 @@ fn footer(archived: &model::Archived, sort: SidebarSort, on_event: &OnEvent) -> 
         .border_t_1()
         .border_color(style::border())
         .child(history)
-        .children((!archived.is_empty()).then(|| archived_button(archived, on_event)))
-        .child(sort_button(sort, on_event))
+        .children((!archived.is_empty()).then(|| rest.control(archived_button(archived, on_event))))
+        .child(rest.control(sort_button(sort, on_event)))
         .child(settings)
 }
 
@@ -1336,7 +1525,11 @@ pub fn item(
                 },
                 Part::Former(k) => former_card(&project.former[k], cx).into_any_element(),
                 Part::Elsewhere => {
-                    loose_card("no worktree", &project.elsewhere, cx).into_any_element()
+                    let before = (props.swap.iter())
+                        .flat_map(|s| &s.before.projects)
+                        .find(|p| p.group.id == project.group.id)
+                        .map(|p| &p.elsewhere[..]);
+                    loose_card("no worktree", &project.elsewhere, before, cx).into_any_element()
                 }
             };
             let line = (props.drop.and_then(Option::as_ref))
@@ -1359,7 +1552,12 @@ pub fn item(
                 first: true,
                 last: true,
             })
-            .child(loose_card("outside projects", &focus.other, cx)),
+            .child(loose_card(
+                "outside projects",
+                &focus.other,
+                props.swap.map(|s| &s.before.other[..]),
+                cx,
+            )),
         ),
         Item::SnoozedHeading => row.child(snoozed_heading(focus, cx)),
         Item::Snoozed { n, edge } => {
@@ -1380,7 +1578,7 @@ pub fn item(
 /// The row at the window's top: the traffic lights, the button that hides
 /// the sidebar, room for the profile switcher, the focus toggle and the
 /// `+`. Its empty space moves the window.
-fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
+fn top_row(top: &TopRow, focused: bool, rest: Rest, on_event: &OnEvent) -> Div {
     div()
         .relative()
         .flex_none()
@@ -1401,19 +1599,24 @@ fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
                 .gap(style::r(8.))
                 .child({
                     let on_event = on_event.clone();
-                    titlebar::sidebar_button(false, move |window, cx| {
+                    rest.control(titlebar::sidebar_button(false, move |window, cx| {
                         on_event(SidebarEvent::HideSidebar, window, cx)
-                    })
+                    }))
                 })
                 .children(top.profile.map(|state| {
                     let on_event = on_event.clone();
-                    crate::switcher::button(state, move |window, cx| {
-                        on_event(SidebarEvent::ToggleProfileSwitcher, window, cx)
-                    })
+                    // Its label truncates in a narrow sidebar.
+                    rest.wrap(
+                        div()
+                            .min_w_0()
+                            .child(crate::switcher::button(state, move |window, cx| {
+                                on_event(SidebarEvent::ToggleProfileSwitcher, window, cx)
+                            })),
+                    )
                 })),
         )
-        .child(focus_button(focused, on_event))
-        .child(open_project_button(top.can_act, on_event))
+        .child(rest.control(focus_button(focused, on_event)))
+        .child(rest.control(open_project_button(top.can_act, on_event)))
         .children(top.controls.render(crate::actions::Actions::close_window))
 }
 
@@ -1750,14 +1953,18 @@ pub(crate) fn pr_state_color(state: PrState, checks: Option<Checks>) -> Rgba {
 
 /// The mark for how a pull request's checks stand.
 pub(crate) fn checks_mark(checks: Checks) -> gpui::Svg {
+    checks_mark_toned(checks, Tone::LIVE)
+}
+
+fn checks_mark_toned(checks: Checks, tone: Tone) -> gpui::Svg {
     let (glyph, color) = pr_card::check_look(checks);
-    icon(glyph, style::icon::I9).text_color(color)
+    icon(glyph, style::icon::I9).text_color(tone.of(color))
 }
 
 /// A pull request's number, "#482", with a mark for its checks unless it
 /// is merged.
-fn pr_label(number: u64, state: PrState, checks: Option<Checks>) -> Div {
-    let mark = (checks.filter(|_| state != PrState::Merged)).map(checks_mark);
+fn pr_label(number: u64, state: PrState, checks: Option<Checks>, tone: Tone) -> Div {
+    let mark = (checks.filter(|_| state != PrState::Merged)).map(|c| checks_mark_toned(c, tone));
     div()
         .relative()
         .flex_none()
@@ -1782,6 +1989,15 @@ fn pr_label_color(state: PrState, checks: Option<Checks>) -> Rgba {
 /// and the chooser's: tinted in its state's colour. Otherwise it is the
 /// sidebar card's, plain, coloured only when merged or failing.
 pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> Stateful<Div> {
+    pr_badge_toned(id, pr, pill, Tone::LIVE)
+}
+
+fn pr_badge_toned(
+    id: impl Into<SharedString>,
+    pr: &PullRequest,
+    pill: bool,
+    tone: Tone,
+) -> Stateful<Div> {
     let id: SharedString = id.into();
     let state_color = match pr.state {
         PrState::Open => style::run(),
@@ -1796,9 +2012,9 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
     };
     let url = pr.url.clone();
     let pressed = id.clone();
-    let badge = pr_label(pr.number, pr.state, pr.checks)
+    let badge = pr_label(pr.number, pr.state, pr.checks, tone)
         .id(id.clone())
-        .text_color(color)
+        .text_color(tone.of(color))
         .cursor_pointer()
         .when(pill, |d| {
             d.h(style::height::H16)
@@ -2038,7 +2254,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             )
             .flex_none()
             .text_color(style::alpha(
-                group.pr.as_ref().map_or(style::faint(), pr_color),
+                (group.pr.as_ref()).map_or(style::faint(), |pr| cx.props.tone.of(pr_color(pr))),
                 if quiet { 0.7 } else { 1. },
             ))
             .into_any_element(),
@@ -2058,7 +2274,12 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .children(
             // Its pull request says more than the issue it began with.
             match (&group.pr, &group.issue) {
-                (Some(pr), _) => Some(pr_badge(format!("pr-{}", group.path), pr, false)),
+                (Some(pr), _) => Some(pr_badge_toned(
+                    format!("pr-{}", group.path),
+                    pr,
+                    false,
+                    cx.props.tone,
+                )),
                 (None, Some(issue)) => {
                     Some(issue_badge(format!("issue-{}", group.path).into(), issue))
                 }
@@ -2142,8 +2363,8 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .into_any_element(),
             None => header.into_any_element(),
         })
-        .children(card_rows(
-            (card.lines.iter().enumerate().zip(tab_ends(&card.lines)))
+        .children(card_rows({
+            let rows = (card.lines.iter().enumerate().zip(tab_ends(&card.lines)))
                 .map(|((k, l), ends)| {
                     let element = match card.workers_at(k) {
                         Some(w) => lead_group(l, w, worktree, lead_badges, cx).into_any_element(),
@@ -2154,8 +2375,18 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .chain(
                     (cx.props.strays.of_worktree(worktree).iter())
                         .map(|s| stray_line(s, cx).into_any_element()),
-                ),
-        ))
+                );
+            match cx.props.swap {
+                Some(swap) => {
+                    let before = (swap.before.projects.iter())
+                        .flat_map(|p| &p.cards)
+                        .find(|c| c.worktree == card.worktree)
+                        .map(|c| &c.lines[..]);
+                    swap.show_lines(before, &card.lines, rows.collect(), cx)
+                }
+                None => rows.collect(),
+            }
+        }))
 }
 
 /// The glyph a worktree's line leads with during `op`; `None` to keep its
@@ -2251,8 +2482,14 @@ fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
         })
 }
 
-/// Lines outside every listed worktree, under `label`.
-fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
+/// Lines outside every listed worktree, under `label`; while the live rows
+/// take over, those `before` were its lines.
+fn loose_card(label: &str, lines: &[Line], before: Option<&[Line]>, cx: &Ctx) -> Div {
+    let rows = lines.iter().map(|l| line(l, cx)).collect();
+    let rows = match cx.props.swap {
+        Some(swap) => swap.show_lines(before, lines, rows, cx),
+        None => rows,
+    };
     card_frame(false)
         .child(
             div()
@@ -2264,7 +2501,7 @@ fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
                 .text_color(style::faint())
                 .child(SharedString::from(label.to_owned())),
         )
-        .children(card_rows(lines.iter().map(|l| line(l, cx))))
+        .children(card_rows(rows))
 }
 
 /// The glyph and semantic colour role of an agent's state: what it waits on,

@@ -28,6 +28,9 @@ mod debug_info;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod diagnostics;
+mod dimmed;
+#[cfg(test)]
+mod dimmed_tests;
 mod edit;
 mod link_diff;
 #[cfg(target_os = "linux")]
@@ -41,6 +44,7 @@ mod keys;
 #[cfg(test)]
 mod last_command_tests;
 mod launch;
+mod launch_logo;
 mod leaving;
 mod marks;
 #[cfg(test)]
@@ -421,6 +425,7 @@ pub struct Shell {
     /// The place last given a profile here, whose start went again: a
     /// rejection of it there isn't asked of again, once.
     assigned: Option<String>,
+    dimmed: dimmed::Dimmed,
     /// The `Index` view arrived at least once.
     loaded: bool,
     /// The `Workspace` view arrived at least once.
@@ -1035,6 +1040,7 @@ impl Shell {
             unplaced: None,
             assigning: None,
             assigned: None,
+            dimmed: dimmed::Dimmed::new(),
             loaded: false,
             workspace_loaded: false,
             worktree: None,
@@ -1204,6 +1210,7 @@ impl Shell {
             actions_shown: ActionsShown::of(Actions::global(cx).read(cx)),
             _intercept: intercept,
         };
+        shell.begin_launch(cx);
         // A topic another view holds or that lingers already has its view.
         shell.index_changed(cx);
         shell.workspace_changed(cx);
@@ -1382,6 +1389,7 @@ impl Shell {
         if (self.worktree.as_ref()).is_some_and(|w| !self.in_scope(&w.project)) {
             self.workspace_changed(cx);
         }
+        self.launch_views_changed(cx);
         self.refresh_status(cx);
         cx.notify();
     }
@@ -1861,6 +1869,7 @@ impl Shell {
         self.stale = stale;
         self.refresh_status(cx);
         self.leave_stale(cx);
+        self.launch_views_changed(cx);
         cx.notify();
     }
 
@@ -4314,7 +4323,20 @@ impl Shell {
                 .children(self.banner(cx))
                 .child(div().flex_1().min_h_0().child(changes.clone()));
         }
-        self.main_area(window, cx)
+        let veil = self.launch_veil(window, cx);
+        self.main_area(window, cx).relative().children(veil)
+    }
+
+    /// The worktree whose tab strip the main area has, unless a page is over
+    /// it.
+    fn stripped_worktree(&self, cx: &App) -> Option<&WorktreeRef> {
+        (self.worktree.as_ref())
+            .filter(|_| self.loose.is_none() && !self.launch_shown())
+            .filter(|w| self.tab.is_some() || self.listed_in_sidebar(w, cx))
+    }
+
+    fn shows_strip(&self, cx: &App) -> bool {
+        self.stripped_worktree(cx).is_some()
     }
 
     /// A worktree's tab strip at the window's top edge, what the window
@@ -4361,14 +4383,13 @@ impl Shell {
                 .child(div().flex_1().min_h_0().child(open.view.clone()));
         }
         let launching = self.launch_shown();
-        let worktree = self
-            .worktree
-            .clone()
-            .filter(|_| self.loose.is_none() && !launching)
-            .filter(|w| self.tab.is_some() || self.listed_in_sidebar(w, cx));
+        let worktree = self.stripped_worktree(cx).cloned();
         let area = match &worktree {
             Some(w) => area.child(titlebar::fit_corners(self.tab_strip(w, window, cx))),
-            None => area.children(self.title_row(cx)),
+            None => match self.ghost_strip(cx).filter(|_| launching) {
+                Some(strip) => area.child(titlebar::fit_corners(strip)),
+                None => area.children(self.title_row(cx)),
+            },
         };
         let area = area
             .children(self.crash_banner(cx))
@@ -4442,6 +4463,7 @@ impl Shell {
                 lead: self.title_lead(cx),
                 trail: self.main_trail().map(IntoElement::into_any_element),
                 title_bar: self.strip_is_title_bar(),
+                rest: self.tabs_rest(cx),
             },
             move |event, window, cx| {
                 let _ = this.update(cx, |this, cx| this.tab_event(event, window, cx));
@@ -4798,6 +4820,7 @@ impl Render for Root {
 /// pane draws from its cache only while this is as it was last rendered.
 #[derive(PartialEq)]
 struct PaneStamp {
+    launch: u64,
     color_revision: u64,
     slots: Vec<(PaneId, Option<(EntityId, chat::Mode)>)>,
     loose_chat: Option<(EntityId, chat::Mode)>,
@@ -4844,6 +4867,7 @@ impl Shell {
             .collect();
         terminals.sort_unstable();
         PaneStamp {
+            launch: self.launch_frame(),
             color_revision: chasm_ui::theme::color_revision(cx),
             slots,
             loose_chat: self.loose_chat.as_ref().map(chat),
@@ -4950,9 +4974,11 @@ impl Shell {
         self.sync_jobs_watch(cx);
         self.reconcile_resources(window, cx);
         self.reconcile_github(cx);
+        self.advance_launch(window, cx);
         // Before the menu and the sidebar, which draw what it keeps.
+        let model = self.ghost().map_or(&self.model, |g| &g.model).clone();
         self.project_icons
-            .refresh(&self.model, self.sidebar_rev, window, cx);
+            .refresh(&model, self.sidebar_rev, window, cx);
         let covered = self.sidebar_covered();
         self.status_bar.update(cx, |bar, _| bar.cover(covered));
         let items = self.menu.as_ref().and_then(|m| self.menu_items(m, cx));

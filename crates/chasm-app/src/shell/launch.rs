@@ -1,12 +1,13 @@
-//! What the window says while it has nothing to show yet: one line for
-//! what it waits for, or what went wrong.
+//! What the window says of the connection to chasmd, and in place of its
+//! content if that can't come. What a launch that goes well shows is in
+//! [`super::dimmed`].
 
 use chasm_client::{ConnState, Incompatible};
 use chasm_protocol::{DaemonPhase, Refusal};
 use gpui::{ClickEvent, Context, Div, Rgba, SharedString, Stateful, div, prelude::*, px};
 
 use super::{Shell, button};
-use crate::icons::{Icon, beside_text, icon, status_icon};
+use crate::icons::{Icon, icon};
 use crate::style::{self, Typed as _};
 use crate::sync::state::refusal_text;
 use crate::titlebar;
@@ -46,12 +47,31 @@ impl Shell {
     /// Whether the main area is [`Self::launch_page`], rather than a page
     /// opened meanwhile.
     pub(super) fn launch_shown(&self) -> bool {
-        self.unloaded()
-            && self.loose.is_none()
-            && self.history.is_none()
-            && self.diagnostics.is_none()
-            && self.archive.is_none()
-            && self.settings.is_none()
+        self.unloaded() && self.loose.is_none() && !self.paged()
+    }
+
+    /// Whether a page is over the main area.
+    pub(super) fn paged(&self) -> bool {
+        self.history.is_some()
+            || self.diagnostics.is_some()
+            || self.archive.is_some()
+            || self.settings.is_some()
+    }
+
+    /// What the main area says a launch waits for, if nothing failed. It
+    /// goes with the logo: see [`super::dimmed`].
+    pub(super) fn launch_waits(&self, cx: &Context<Self>) -> Option<String> {
+        (self.launch_shown() && !self.launch_restarts(cx))
+            .then(|| self.connection_note(cx))
+            .flatten()
+            .filter(|note| note.waits)
+            .map(|note| note.message)
+    }
+
+    /// The restart's own banner or cover says what goes on.
+    fn launch_restarts(&self, cx: &Context<Self>) -> bool {
+        self.restart_phase(cx).is_some()
+            || crate::updates::Updates::try_global(cx).is_some_and(|u| u.read(cx).restarting())
     }
 
     /// What the window says of the connection, if anything. With something
@@ -120,22 +140,15 @@ impl Shell {
             }))
     }
 
-    /// The main area until there is something to show. Each part waits a
-    /// moment, so a quick launch goes from empty to loaded, and a refusal
-    /// that is being dealt with doesn't flash as an error.
+    /// The main area until there is something to show: what went wrong, if
+    /// anything did. It waits a moment, so a refusal that is being dealt
+    /// with doesn't flash as an error.
     pub(super) fn launch_page(&self, cx: &Context<Self>) -> Div {
-        // The restart's own banner or cover says it.
-        let restarting = self.restart_phase(cx).is_some()
-            || crate::updates::Updates::try_global(cx).is_some_and(|u| u.read(cx).restarting());
-        let note = (!restarting).then(|| self.connection_note(cx)).flatten();
-        let shown = note.map(|note| {
-            if note.waits {
-                chasm_ui::fade::after_loading_delay("launch-waits", launch_line(note, cx))
-                    .into_any_element()
-            } else {
-                let failed = self.launch_failed(note, cx);
-                chasm_ui::fade::after_loading_delay("launch-failed", failed).into_any_element()
-            }
+        let note = (!self.launch_restarts(cx))
+            .then(|| self.connection_note(cx))
+            .flatten();
+        let shown = note.filter(|note| !note.waits).map(|note| {
+            chasm_ui::fade::after_loading_delay("launch-failed", self.launch_failed(note, cx))
         });
         div()
             .relative()
@@ -218,35 +231,16 @@ fn ends(detail: &str) -> SharedString {
     format!("{}\n…\n{}", lines[0], last.join("\n")).into()
 }
 
-fn launch_line(note: ConnectionNote, cx: &gpui::App) -> Div {
-    div()
-        .debug_selector(|| "launch-line".to_owned())
-        .relative()
-        .children(crate::dev_control::maybe_target(|| "launch-line"))
-        .flex()
-        .items_center()
-        .gap(style::space::S7)
-        .child(beside_text(
-            status_icon(Icon::StatusRunning, style::icon::I10, style::faint()),
-            style::ty::UI,
-            cx,
-        ))
-        .child(
-            div()
-                .ty(style::ty::UI)
-                .text_color(style::muted())
-                .child(note.message),
-        )
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use chasm_client::Event;
     use chasm_protocol::Topic;
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::shell::sidebar_view::tests::{index_events, mount};
+    use crate::shell::sidebar_view::tests::{index_events, mount_launching};
     use crate::shell::tests::workspace_events;
     use crate::sync::SyncHub;
     use crate::sync::state::tests::welcome;
@@ -259,6 +253,10 @@ mod tests {
 
     /// What the window says, once what waits a moment is due.
     fn said(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (bool, bool, bool) {
+        shell.update(cx, |shell, _| {
+            shell.age_launch_for_test(Duration::from_secs(5))
+        });
+        redraw(shell, cx);
         std::thread::sleep(style::motion::LOADING_DELAY);
         redraw(shell, cx);
         (
@@ -296,7 +294,7 @@ mod tests {
 
     #[gpui::test]
     fn a_launch_says_one_line_until_both_views_are_in(cx: &mut TestAppContext) {
-        let (shell, cx) = mount(cx);
+        let (shell, cx) = mount_launching(cx);
         assert!(cx.debug_bounds("launch-line").is_none(), "said at once");
         assert_eq!(said(&shell, cx), (true, false, false));
         assert!(bar_is_quiet(&shell, cx));
@@ -325,7 +323,7 @@ mod tests {
 
     #[gpui::test]
     fn a_launch_that_fails_says_so_in_place_of_the_line(cx: &mut TestAppContext) {
-        let (shell, cx) = mount(cx);
+        let (shell, cx) = mount_launching(cx);
         let detail = "exit 1".to_owned();
         apply(cx, vec![Event::State(ConnState::CrashLoop { detail })]);
         assert_eq!(said(&shell, cx), (false, true, false));
@@ -349,7 +347,7 @@ mod tests {
     /// it says what the window waits for.
     #[gpui::test]
     fn a_page_opened_meanwhile_has_the_banner(cx: &mut TestAppContext) {
-        let (shell, cx) = mount(cx);
+        let (shell, cx) = mount_launching(cx);
         shell.update_in(cx, |shell, window, cx| shell.open_diagnostics(window, cx));
         cx.run_until_parked();
         assert_eq!(said(&shell, cx), (false, false, true));

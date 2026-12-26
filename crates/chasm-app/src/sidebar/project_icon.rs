@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use chasm_protocol::{ProjectIcon, ProjectId, ProjectImage, ProjectKind};
 use chasm_ui::menu::Picture;
@@ -14,6 +15,7 @@ use gpui::{
 };
 
 use super::model::{ProjectGroup, SidebarModel};
+use crate::afterimage::StoredIcon;
 use crate::chat::attachments::images::local as local_image;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
@@ -27,6 +29,9 @@ const MAX_FILE: u64 = 4 * 1024 * 1024;
 /// How many times longer than its other side an image's longest may be.
 /// Wordmarks, longer still, can't be read at an icon's size.
 const MAX_ASPECT: f32 = 1.6;
+
+/// How long the first frame waits, at most, for the icons read for it.
+const PRELOAD: Duration = Duration::from_millis(30);
 
 /// What stands for a project.
 #[derive(Clone, Debug)]
@@ -136,6 +141,9 @@ enum Read {
     Failed,
 }
 
+/// A file's image and whether it reads at an icon's size, if it is one.
+type Found = Option<(Arc<RenderImage>, bool)>;
+
 /// The images projects' icons show, read in the background.
 #[derive(Default)]
 pub struct ProjectIcons {
@@ -155,6 +163,8 @@ pub struct ProjectIcons {
     /// The sidebar and colour revisions and the sizes in pixels `shown`
     /// was found from, until a read lands.
     seen: Option<(u64, u64, u32, u32)>,
+    /// The reads [`Self::preload`] started, which the next frame takes.
+    preloads: Option<mpsc::Receiver<(FileKey, Found)>>,
 }
 
 impl ProjectIcons {
@@ -199,6 +209,79 @@ impl ProjectIcons {
         self.shown.side = side.into();
     }
 
+    /// The images that stand for projects, by the read they came from.
+    pub fn stored(&self) -> BTreeMap<ProjectId, StoredIcon> {
+        (self.settled.iter())
+            .filter_map(|(id, source)| match source {
+                Source::Image(key) => Some((
+                    id.clone(),
+                    StoredIcon {
+                        path: key.path.clone(),
+                        modified_ms: key.modified_ms,
+                        pixels: key.pixels,
+                        dark: key.dark,
+                    },
+                )),
+                Source::Letter => None,
+            })
+            .collect()
+    }
+
+    /// Reads `icons`, what [`Self::stored`] once was, for the next frame to
+    /// draw from: it waits for them, as they would pop in after it.
+    pub fn preload(&mut self, icons: &BTreeMap<ProjectId, StoredIcon>, cx: &App) {
+        if icons.is_empty() || !self.on() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut keys = Vec::new();
+        for (id, icon) in icons {
+            let key = FileKey {
+                path: icon.path.clone(),
+                modified_ms: icon.modified_ms,
+                pixels: icon.pixels,
+                dark: icon.dark,
+            };
+            (self.settled).insert(id.clone(), Source::Image(key.clone()));
+            keys.push(key);
+        }
+        let threads = keys.len().min(4);
+        for n in 0..threads {
+            let mine: Vec<_> = keys.iter().skip(n).step_by(threads).cloned().collect();
+            let (tx, svg) = (tx.clone(), cx.svg_renderer());
+            std::thread::spawn(move || {
+                for key in mine {
+                    let found = read(Path::new(&key.path), key.pixels, key.dark, &svg);
+                    if tx.send((key, found)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        self.preloads = Some(rx);
+    }
+
+    /// Takes what [`Self::preload`] read. What isn't there in time is read
+    /// as any other is.
+    fn take_preloads(&mut self) {
+        let Some(preloads) = self.preloads.take() else {
+            return;
+        };
+        let end = Instant::now() + PRELOAD;
+        while let Ok((key, found)) =
+            preloads.recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
+            if let Some((image, fit)) = found {
+                self.reads.insert(key, Read::Ready { image, fit });
+            }
+        }
+        let reads = &self.reads;
+        (self.settled).retain(|_, s| match s {
+            Source::Image(key) => reads.contains_key(key),
+            Source::Letter => true,
+        });
+    }
+
     /// Finds what stands for the projects of `model`, at revision `rev`,
     /// and starts the reads it takes. Called as `window` draws, before
     /// anything that shows an icon.
@@ -209,6 +292,7 @@ impl ProjectIcons {
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) {
+        self.take_preloads();
         let pixels = |side: f32| {
             let side = style::r(side).to_pixels(window.rem_size());
             (f32::from(side) * window.scale_factor()).ceil() as u32
@@ -384,7 +468,7 @@ impl ProjectIcons {
         key
     }
 
-    fn landed(&mut self, key: FileKey, read: Option<(Arc<RenderImage>, bool)>) {
+    fn landed(&mut self, key: FileKey, read: Found) {
         let read = read.map_or(Read::Failed, |(image, fit)| Read::Ready { image, fit });
         self.reads.insert(key, read);
         self.seen = None;
@@ -425,12 +509,7 @@ fn read_file(key: FileKey, cx: &mut Context<Shell>) -> Task<()> {
 /// The image at `path` within `pixels` on each side, without its clear
 /// margins, and whether it reads at an icon's size. `None` if it shows
 /// nothing.
-fn read(
-    path: &Path,
-    pixels: u32,
-    dark: bool,
-    svg: &SvgRenderer,
-) -> Option<(Arc<RenderImage>, bool)> {
+fn read(path: &Path, pixels: u32, dark: bool, svg: &SvgRenderer) -> Found {
     let meta = path.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_FILE {
         return None;

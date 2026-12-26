@@ -472,3 +472,38 @@ fn an_icon_stays_until_a_restarted_chasmd_has_looked_for_images(cx: &mut TestApp
     index_delta(cx, 1, upsert(vec![of(false, false, false), tree()]));
     assert_eq!(drawn(cx), Shown::Letter);
 }
+
+/// A launch that shows the last run's rows, connected to a chasmd that has
+/// yet to read the worktrees.
+fn dimmed(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    let (shell, cx) = mount(cx);
+    shell.update(cx, |shell, cx| shell.dim_for_test(&full(true), cx));
+    connect(cx, projects(unread), &at("p", "/branch"));
+    (shell, cx)
+}
+
+#[gpui::test]
+fn a_launch_keeps_the_last_rows_until_the_worktrees_are_read(cx: &mut TestAppContext) {
+    let (shell, cx) = dimmed(cx);
+    assert!(shell.read_with(cx, |shell, _| shell.launch_holds()
+        && shell.workspace_loaded));
+    index_delta(cx, 1, read_p(true));
+    assert!(
+        shell.read_with(cx, |shell, _| shell.launch_holds()),
+        "q is unread"
+    );
+    index_delta(cx, 2, upsert(vec![project("q", "Two", "/q"), of_q()]));
+    assert!(!shell.read_with(cx, |shell, _| shell.launch_holds()));
+}
+
+#[gpui::test]
+fn a_launch_stops_waiting_for_worktrees_that_take_long(cx: &mut TestAppContext) {
+    let (shell, cx) = dimmed(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(700));
+    assert!(shell.read_with(cx, |shell, _| shell.launch_holds()));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(!shell.read_with(cx, |shell, _| shell.launch_holds()));
+}

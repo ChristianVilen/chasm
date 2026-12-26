@@ -176,11 +176,41 @@ but ignores them.
 
 What hover reveals eases in over `motion::FADE` (120 ms) instead of popping: give the hover group (a `.group(name)` that is unique on screen, not shared by every row) a `Hover::probe(name)` child, and its revealed element `Hover::revealed(el, &name)` in place of `.invisible().group_hover(…)` (`chasm_ui::fade`). An element the app mounts on hover state takes `Hover::appearance` and `Hover::appearing`. They fade in and go at once, and ask for frames only while the pointer is on the group and the fade runs. Reduce Motion and the demo's frozen clock turn them off, so tests and screenshots see elements at once. Hover tints are GPUI hover styles and stay instant.
 
-An agent's status glyph, in the sidebar and on its tab, crossfades into the next over `motion::GLYPH`, and the sidebar row of one that was working and now is done, needs the user or has failed takes a tint in that status's colour (20%) that decays over `motion::TINT` (`status_fade.rs`). The shell notes a change when a model it already showed is replaced by one that differs, so first paints, reconnects, re-sorts and scrolling never fire it. Frames are asked for only while a fade or tint runs.
+An agent's status glyph, in the sidebar and on its tab, crossfades into the next over `motion::GLYPH`, and the sidebar row of one that was working and now is done, needs the user or has failed takes a tint in that status's colour (20%) that decays over `motion::TINT` (`status_fade.rs`). The shell notes a change when a model it already showed is replaced by one that differs, so first paints, reconnects, re-sorts and scrolling never fire it. The one exception is a launch: the resting glyphs of the last run's rows cross into the live ones (see [Launching](#launching)). Frames are asked for only while a fade or tint runs.
 
 A prompt the user sends in a chat fades in while rising `motion::LAND_RISE` over `motion::LAND`, and the composer's Send and Stop crossfade over `motion::SWAP`. Only what this view saw go out animates (`ChatView::landing`); prompts loaded or scrolled to draw at rest, and the transcript's own jump and row heights stay instant.
 
 A scroll area with a clipped viewport shows soft shadows at the edges past which it has more content (`chasm_ui::scroll_edges`): add `scroll_edges(&handle)` after an area whose view keeps a `ScrollHandle`, `ListState` or `UniformListScrollHandle`, or wrap a handle-less `Stateful<Div>` in `shaded(…)`. They fade in like hover reveals, and only then ask for frames. The chat transcript uses `skip_initial_fade()` when its timeline loads so switching chats shows the shadow at its current strength immediately.
+
+## Launching
+
+The first frame shows the last run's sidebar, tab strip and theme at half
+strength, from `afterimage.json` in the channel's data directory
+(`afterimage.rs`), until chasmd's rows and workspace are in (`shell/dimmed.rs`).
+
+- It is a picture. The shell's model stays empty until the live rows come, so
+  nothing that acts, saves or looks for what is gone reads the last run's rows.
+  They take no clicks, and a click on one isn't kept for later. Search, History
+  and Settings work and aren't dimmed.
+- What goes stale the soonest isn't in it. Agents are drawn at rest, and pull
+  request checks and diff counts are grey.
+- The live rows take over in place and brighten over 200 ms, those that are new
+  fade in and those that went fade out. Just after chasmd starts they wait, at
+  most 800 ms, until projects' worktrees are read. The main area waits at most
+  150 ms for its chat, then fades in, or shows at once if the launch was
+  quick enough that there was no wait to see.
+- There is one thing to look at in the main area. The logo shows after 600 ms,
+  or 1 s over a dimmed sidebar, and what the launch waits for shows under it
+  600 ms later. The logo is gone before the content fades in. An error page
+  takes the place of both.
+- Reduce Motion swaps the rows and the content at once, and the logo stands
+  still.
+
+The file holds session titles, so only the user can read it. A session that is
+deleted leaves it at once, or as soon as the next launch has chasmd's rows. It
+holds the active profile's rows, is written at most every 5 s and on quitting,
+and is ignored if another version of the app wrote it. Bump `VERSION` in
+`afterimage.rs` when its form changes.
 
 ## Toasts and banners
 

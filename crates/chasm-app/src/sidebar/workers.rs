@@ -187,11 +187,25 @@ pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
 /// The rows of `w`, along a guide from the lead's line.
 fn rows(w: &Workers, cx: &Ctx) -> Div {
     let n = w.rows.len();
-    div()
-        .flex()
-        .flex_col()
-        .ml(style::r(10.))
-        .children((w.rows.iter().enumerate()).map(|(k, r)| guided(r, k == 0, k + 1 == n, cx)))
+    div().flex().flex_col().ml(style::r(10.)).children({
+        let rows = (w.rows.iter().enumerate())
+            .map(|(k, r)| guided(r, k == 0, k + 1 == n, cx).into_any_element());
+        match cx.props.swap {
+            Some(swap) => {
+                let before = (swap.before.projects.iter())
+                    .flat_map(|p| &p.cards)
+                    .flat_map(|c| &c.workers)
+                    .find(|b| b.lead == w.lead && !b.folded)
+                    .map_or(&[][..], |b| &b.rows);
+                let line = |w: &Worker| LineId::of(&w.line);
+                let was: Vec<_> = before.iter().map(line).collect();
+                let is: Vec<_> = w.rows.iter().map(line).collect();
+                let leaves = |k: usize| guided(&before[k], false, false, cx).into_any_element();
+                swap.show(&was, &is, rows.collect(), leaves)
+            }
+            None => rows.collect(),
+        }
+    })
 }
 
 /// A worker's row with its piece of the guide: an elbow to it, and the
@@ -356,7 +370,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
         .child(shortcut(l.shortcut, selected, style::ty::CAPTION.mono()))
         .child(tic(lead))
         .child(tic(match &w.group.pr {
-            Some(pr) => icon(Icon::Pr, style::icon::I13).text_color(pr_color(pr)),
+            Some(pr) => icon(Icon::Pr, style::icon::I13).text_color(cx.props.tone.of(pr_color(pr))),
             None => icon(Icon::Branch, style::icon::I13).text_color(style::muted()),
         }));
     let l1 = match op {

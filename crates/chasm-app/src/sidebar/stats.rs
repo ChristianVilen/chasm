@@ -182,8 +182,8 @@ pub(super) fn tooltip(group: &WorktreeGroup) -> Option<String> {
     }
 }
 
-pub(super) fn numbers(d: &DiffStat, dim: bool, base: style::ty::Type) -> Div {
-    let tint = |c| if dim { style::alpha(c, 0.55) } else { c };
+pub(super) fn numbers(d: &DiffStat, dim: bool, base: style::ty::Type, tone: Tone) -> Div {
+    let tint = |c| style::alpha(tone.of(c), if dim { 0.55 } else { 1. });
     let row = div().flex_none().flex().gap(style::r(GAP));
     if d.added == 0 && d.deleted == 0 {
         let text = plural(d.files as usize, "file", "files");
@@ -219,6 +219,7 @@ fn build(
     group: &WorktreeGroup,
     room: Room,
     base: style::ty::Type,
+    tone: Tone,
     wrap: impl Fn(String, ChangeScope, Div) -> AnyElement,
 ) -> Option<Stateful<Div>> {
     let plan = plan(group, room)?;
@@ -234,9 +235,9 @@ fn build(
                 .flex_none()
                 .flex()
                 .items_center()
-                .child(icon(Icon::Dot, style::icon::I9).text_color(style::wait()))
+                .child(icon(Icon::Dot, style::icon::I9).text_color(tone.of(style::wait())))
         } else {
-            numbers(u, false, base)
+            numbers(u, false, base, tone)
         };
         row = row.child(wrap(
             format!("uncommitted-{}", group.path),
@@ -248,7 +249,7 @@ fn build(
         row = row.child(wrap(
             format!("branch-{}", group.path),
             ChangeScope::Branch {},
-            numbers(&c, true, base),
+            numbers(&c, true, base, tone),
         ));
     }
     Some(row)
@@ -294,6 +295,7 @@ pub(super) fn view(
         style::ty::CAPTION.mono(),
         "",
         Some(carded),
+        cx.props.tone,
         move |scope, window, cx| {
             on_event(
                 SidebarEvent::OpenChanges(worktree.clone(), scope),
@@ -311,7 +313,15 @@ pub(crate) fn header(
     group: &WorktreeGroup,
     open: impl Fn(ChangeScope, &mut Window, &mut App) + Clone + 'static,
 ) -> Option<Stateful<Div>> {
-    linked(group, Room::ALL, style::ty::LABEL, "header-", None, open)
+    linked(
+        group,
+        Room::ALL,
+        style::ty::LABEL,
+        "header-",
+        None,
+        Tone::LIVE,
+        open,
+    )
 }
 
 /// [`build`]'s stats, clickable, their ids led by `prefix`.
@@ -321,10 +331,11 @@ fn linked(
     base: style::ty::Type,
     prefix: &str,
     carded: Option<Carded>,
+    tone: Tone,
     open: impl Fn(ChangeScope, &mut Window, &mut App) + Clone + 'static,
 ) -> Option<Stateful<Div>> {
     let tip = SharedString::from(tooltip(group)?);
-    let row = build(group, room, base, |id, scope, body| {
+    let row = build(group, room, base, tone, |id, scope, body| {
         let open = open.clone();
         let id = format!("{prefix}{id}");
         body.id(SharedString::from(id.clone()))
@@ -356,7 +367,9 @@ fn linked(
 /// All of the same stats with no click or tooltip, for a card that only
 /// describes the worktree, beside its name of role `base`.
 pub(crate) fn describe(group: &WorktreeGroup, base: style::ty::Type) -> Option<Stateful<Div>> {
-    build(group, Room::ALL, base, |_, _, body| body.into_any_element())
+    build(group, Room::ALL, base, Tone::LIVE, |_, _, body| {
+        body.into_any_element()
+    })
 }
 
 #[cfg(test)]

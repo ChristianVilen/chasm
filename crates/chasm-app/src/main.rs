@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod afterimage;
 mod app_window;
 mod branch_picker;
 #[cfg(target_os = "linux")]

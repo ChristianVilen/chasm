@@ -101,6 +101,9 @@ impl Shell {
 
     /// What the sidebar's profile button shows, if it shows.
     pub(super) fn profile_button(&self) -> Option<ButtonState> {
+        if let Some(ghost) = self.ghost() {
+            return ButtonState::of(&ghost.model, ghost.view.profile.as_deref(), false);
+        }
         ButtonState::of(&self.all, self.profile.as_deref(), self.switcher.is_some())
     }
 

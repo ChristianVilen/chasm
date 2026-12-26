@@ -78,6 +78,8 @@ pub struct Props {
     /// The strip is as tall as the sidebar's top row, to centre the
     /// window's buttons in it.
     pub title_bar: bool,
+    /// How a launch shows the tabs.
+    pub rest: sidebar::Rest,
 }
 
 type OnEvent = Rc<dyn Fn(TabEvent, &mut Window, &mut App)>;
@@ -120,7 +122,6 @@ pub fn render(
         let element = tab_element(tab, &props.worktree, editor, props.can_act, &on_event);
         tabs = tabs.child(drop_target(element, tab.id, &props, &on_event));
     }
-    strip = strip.child(chasm_ui::scroll_edges::shaded(tabs));
     let anchor = Rc::new(std::cell::Cell::new(gpui::Point::default()));
     let position = anchor.clone();
     let launch = on_event.clone();
@@ -149,16 +150,29 @@ pub fn render(
                     i.group_hover("tab-new", |s| s.text_color(style::text()))
                 }),
         );
+    let tabs = chasm_ui::scroll_edges::shaded(tabs);
+    let button = div()
+        .flex_none()
+        .flex()
+        .child(button)
+        .on_children_prepainted(move |children, _, _| {
+            position.set(children[0].bottom_left());
+        });
+    // The window's buttons at either end are never dimmed or covered.
+    strip = match props.rest.rests() {
+        true => strip.child(
+            (props.rest).wrap(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_stretch()
+                    .child(tabs)
+                    .child(button),
+            ),
+        ),
+        false => strip.child(tabs).child(button),
+    };
     strip = strip
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .child(button)
-                .on_children_prepainted(move |children, _, _| {
-                    position.set(children[0].bottom_left());
-                }),
-        )
         // Room to drag the window by however many tabs there are.
         .child(
             props
@@ -566,6 +580,7 @@ mod tests {
                 lead: None,
                 trail: None,
                 title_bar: false,
+                rest: sidebar::Rest::LIVE,
             };
             let events = self.0.clone();
             div()

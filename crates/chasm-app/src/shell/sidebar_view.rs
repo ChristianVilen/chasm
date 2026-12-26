@@ -104,6 +104,8 @@ pub(super) struct SidebarInputs {
     pub renaming: Option<(ProjectId, Entity<Editor>)>,
     /// The project whose GitHub popover is open.
     pub github_open: Option<ProjectId>,
+    /// The rows are the last run's, until the live ones are in.
+    pub ghost: bool,
 }
 
 /// How the sidebar is ordered: see [`Sorting`].
@@ -240,6 +242,20 @@ struct Listed {
     listing: Rc<Listing>,
     keys: Vec<ItemKey>,
     items: Rc<Vec<Item>>,
+    ghost: bool,
+}
+
+/// The live rows taking over the afterimage's: see [`sidebar::Swap`].
+struct Handover {
+    at: std::time::Instant,
+    before: Rc<Listing>,
+    was: HashSet<sidebar::LineId>,
+    is: HashSet<sidebar::LineId>,
+    /// The live rows there was none of before, by their place.
+    new: HashSet<usize>,
+    /// The rows there are none of any more and how tall they were, by the
+    /// place of the live row they stood before.
+    gone: Vec<(usize, Item, gpui::Pixels)>,
 }
 
 /// How far past its ends the list lays rows out, so they are measured
@@ -266,6 +282,7 @@ pub(super) struct SidebarView {
     color_revision: crate::style::ColorRevision,
     list: ListState,
     listed: Option<Listed>,
+    handover: Option<Rc<Handover>>,
     /// The redraw due when a time it shows next reads differently, and
     /// when that is. One for the whole sidebar, however many clocks tick.
     wake: Option<(i64, Task<()>)>,
@@ -347,6 +364,7 @@ impl SidebarView {
             color_revision: crate::style::ColorRevision::current(cx),
             list,
             listed: None,
+            handover: None,
             wake: None,
             reveal: None,
             attention_line: false,
@@ -510,12 +528,19 @@ impl SidebarView {
     fn relist(&mut self, key: ListKey, shell: &Shell, cx: &App) {
         #[cfg(test)]
         tests::LISTINGS.with(|n| n.set(n.get() + 1));
-        let view = match shell.hub.read(cx).view(&shell.workspace) {
-            Some((View::Workspace(view), _)) => Some(view.clone()),
+        let ghost = shell.ghost();
+        let view = match (ghost, shell.hub.read(cx).view(&shell.workspace)) {
+            (Some(ghost), _) => Some(ghost.view.clone()),
+            (None, Some((View::Workspace(view), _))) => Some(view.clone()),
             _ => None,
         };
+        let model = match ghost {
+            Some(ghost) => ghost.model.clone(),
+            None if shell.rows_wait() => Default::default(),
+            None => shell.model.clone(),
+        };
         let sources = Sources {
-            model: shell.model.clone(),
+            model,
             view,
             folds: key.1.clone(),
             worktree: key.2.clone(),
@@ -550,6 +575,32 @@ impl SidebarView {
             .zip(new_rest.iter().rev())
             .take_while(|(a, b)| a == b)
             .count();
+        self.handover = (self.listed.as_ref())
+            .filter(|l| l.ghost && ghost.is_none() && !cx.reduce_motion())
+            .map(|l| {
+                Rc::new(Handover {
+                    at: std::time::Instant::now(),
+                    before: l.listing.clone(),
+                    was: sidebar::LineId::all(l.listing.borrow_dependent()),
+                    is: sidebar::LineId::all(listing.borrow_dependent()),
+                    new: (keys.iter().enumerate())
+                        .filter(|(_, key)| !l.keys.contains(key))
+                        .map(|(ix, _)| ix)
+                        .collect(),
+                    gone: (l.keys.iter().zip(l.items.iter()).enumerate())
+                        .filter(|(_, (key, _))| !keys.contains(key))
+                        .filter_map(|(ix, (_, item))| {
+                            let height = self.list.bounds_for_item(ix)?.size.height;
+                            // Before the first row that stayed after it.
+                            let next = (l.keys[ix + 1..].iter())
+                                .find_map(|key| keys.iter().position(|k| k == key))
+                                .unwrap_or(keys.len());
+                            Some((next, *item, height))
+                        })
+                        .collect(),
+                })
+            })
+            .or_else(|| self.handover.take().filter(|_| ghost.is_none()));
         // The row at the top stays there, unless the list is at its top
         // or focus mode came or went, which starts it at its top.
         let refocused = (self.listed.as_ref()).is_some_and(|l| l.key.1.focused != key.1.focused);
@@ -578,6 +629,7 @@ impl SidebarView {
             listing: Rc::new(listing),
             keys,
             items: Rc::new(items),
+            ghost: ghost.is_some(),
         });
     }
 }
@@ -704,6 +756,14 @@ impl Shell {
         self.worktree.as_ref().filter(|_| self.loose.is_none())
     }
 
+    /// [`Self::shown_worktree`], or the afterimage's until it has one.
+    fn drawn_worktree(&self) -> Option<&WorktreeRef> {
+        match self.ghost() {
+            Some(ghost) => ghost.worktree.as_ref(),
+            None => self.shown_worktree(),
+        }
+    }
+
     /// Whether the sidebar lists `session` with a line that can show a
     /// hover card. What it lists is found again only when it changes, not
     /// on each frame a pointer rests on a line.
@@ -748,8 +808,8 @@ impl Shell {
     fn list_key(&self, cx: &App) -> ListKey {
         (
             self.sidebar_rev,
-            self.folds.clone(),
-            self.shown_worktree().cloned(),
+            self.ghost().map_or(&self.folds, |g| &g.folds).clone(),
+            self.drawn_worktree().cloned(),
             self.stray_shape.clone(),
             self.sidebar_order(),
             self.snoozed_showing(),
@@ -789,12 +849,12 @@ impl Shell {
         });
         SidebarInputs {
             rev: self.sidebar_rev,
-            folds: self.folds.clone(),
-            loaded: self.loaded,
-            selected: self.selected(),
+            folds: self.ghost().map_or(&self.folds, |g| &g.folds).clone(),
+            loaded: (self.loaded && !self.rows_wait()) || self.ghost().is_some(),
+            selected: self.ghost().map_or_else(|| self.selected(), |g| g.selected),
             chosen: self.chosen.ids().to_vec(),
             chosen_worktrees: self.chosen_worktrees.ids().to_vec(),
-            worktree: self.shown_worktree().cloned(),
+            worktree: self.drawn_worktree().cloned(),
             can_act: self.hub.read(cx).state().can_act(),
             lists_current: self.lists_current(cx),
             marks,
@@ -824,6 +884,7 @@ impl Shell {
                 .as_ref()
                 .and_then(|r| r.project().map(|id| (id.clone(), r.editor.clone()))),
             github_open: self.github.as_ref().map(|o| o.project().clone()),
+            ghost: self.ghost().is_some(),
         }
     }
 
@@ -902,6 +963,14 @@ impl Render for SidebarView {
         let Some(listed) = &self.listed else {
             return div().into_any_element();
         };
+        // Rows shrink away while the live ones take over.
+        self.handover = (self.handover.take()).filter(|h| h.at.elapsed() < super::dimmed::BRIGHTEN);
+        if self.handover.is_some() {
+            self.measured = None;
+        }
+        if self.handover.is_some() || (shell.sidebar_rest(cx)).fades() {
+            window.request_animation_frame();
+        }
         // What the rows show changed, which can change their heights.
         if self.measured.as_ref() != Some(&inputs) {
             self.list.remeasure_items(0..listed.keys.len());
@@ -996,6 +1065,12 @@ impl Render for SidebarView {
         let this = self.shell.clone();
         let took_row = self.took_row.clone();
         let on_event: sidebar::OnEvent = Rc::new(move |event, window, cx| {
+            if this
+                .upgrade()
+                .is_none_or(|s| s.read(cx).launch_holds() && !event.works_at_rest())
+            {
+                return;
+            }
             if event.takes_row() {
                 took_row.set(true);
             }
@@ -1040,6 +1115,7 @@ impl Render for SidebarView {
             idle_stop: cx.try_global().copied().unwrap_or_default(),
             inputs: inputs.clone(),
             reveal: self.reveal.as_ref().map(|r| r.line.clone()),
+            handover: self.handover.clone(),
         };
         let list = sidebar::list_style(list(self.list.clone(), move |ix, window, _| {
             rows.row(ix, window)
@@ -1098,6 +1174,11 @@ impl Render for SidebarView {
                 },
             ))
             .child(list);
+        let rest = shell.sidebar_rest(cx);
+        let list = match rest.of_rows().rests() {
+            true => (rest.of_rows()).wrap(div().flex_1().min_h_0().flex().flex_col().child(list)),
+            false => list.into_any_element(),
+        };
         let top = sidebar::TopRow {
             controls: inputs.controls,
             drag: &shell.drag,
@@ -1108,11 +1189,12 @@ impl Render for SidebarView {
         let sidebar = sidebar::render(
             focus,
             &top,
-            list.into_any_element(),
+            list,
             toast,
             on_event,
             inputs.width,
             inputs.order.sort,
+            rest,
             cx,
         )
         // The rest of a double click on a button that takes its row away
@@ -1193,6 +1275,7 @@ struct Rows {
     idle_stop: sidebar::IdleStop,
     inputs: SidebarInputs,
     reveal: Option<sidebar::Reveal>,
+    handover: Option<Rc<Handover>>,
 }
 
 impl Rows {
@@ -1209,6 +1292,14 @@ impl Rows {
                 .map_or(Mark::None, |k| inputs.marks[k].1)
         };
         let menu_ctx = |id: SessionId| inputs.actions.menu_ctx(id, inputs.can_act);
+        let done = (self.handover.as_ref())
+            .map_or(1., |h| super::dimmed::since(h.at, super::dimmed::BRIGHTEN));
+        let swap = self.handover.as_ref().map(|h| sidebar::Swap {
+            done,
+            before: h.before.borrow_dependent(),
+            was: &h.was,
+            is: &h.is,
+        });
         let props = sidebar::Props {
             loaded: inputs.loaded,
             selected: inputs.selected,
@@ -1238,15 +1329,48 @@ impl Rows {
             hide_chevrons: inputs.hide_chevrons,
             renaming: inputs.renaming.as_ref(),
             github_open: inputs.github_open.as_ref(),
+            swap: swap.as_ref(),
+            tone: match inputs.ghost {
+                true => sidebar::Tone::STALE,
+                false => sidebar::Tone(done),
+            },
         };
-        sidebar::item(
-            focus,
-            item,
-            &props,
-            self.on_event.clone(),
-            self.now_ms,
-            window,
-        )
+        let draw = |focus, item| {
+            sidebar::item(
+                focus,
+                item,
+                &props,
+                self.on_event.clone(),
+                self.now_ms,
+                window,
+            )
+        };
+        let row = draw(focus, item);
+        let Some(handover) = &self.handover else {
+            return row;
+        };
+        let last = ix + 1 == self.items.len();
+        let left = |at: usize| {
+            (handover.gone.iter().filter(move |(next, ..)| *next == at)).map(|(_, item, height)| {
+                gpui::div()
+                    .w_full()
+                    .h(*height * (1. - done))
+                    .overflow_hidden()
+                    .opacity(1. - done)
+                    .child(draw(handover.before.borrow_dependent(), *item))
+            })
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .children(left(ix))
+            .child(match handover.new.contains(&ix) {
+                true => div().w_full().opacity(done).child(row).into_any_element(),
+                false => row,
+            })
+            .when(last, |d| d.children(left(ix + 1)))
+            .into_any_element()
     }
 }
 
@@ -1274,7 +1398,18 @@ pub(super) mod tests {
     }
 
     /// A shell in a window of its own, with no chasmd.
+    /// A window past its launch, which fades things in on the real clock.
     pub(in crate::shell) fn mount(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Shell>, &mut VisualTestContext) {
+        let (shell, cx) = mount_launching(cx);
+        shell.update(cx, |shell, cx| shell.end_launch_for_test(cx));
+        cx.run_until_parked();
+        (shell, cx)
+    }
+
+    /// A window as it opens.
+    pub(in crate::shell) fn mount_launching(
         cx: &mut TestAppContext,
     ) -> (Entity<Shell>, &mut VisualTestContext) {
         cx.update(|cx| {

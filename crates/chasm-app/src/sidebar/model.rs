@@ -334,7 +334,7 @@ fn command_label(command: &str) -> &str {
 }
 
 impl ShellRow {
-    fn new(t: &TerminalRow) -> Self {
+    pub fn new(t: &TerminalRow) -> Self {
         let text = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
         let waits = (t.command.as_ref())
             .filter(|_| t.lifecycle == TerminalLifecycle::Waiting {})
