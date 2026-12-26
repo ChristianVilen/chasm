@@ -43,6 +43,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { workspace = true, features = ["derive", "alloc"] }
 serde_core = { version = "1", features = ["alloc"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
+simd-adler32 = "0.3"
 smallvec = { version = "1", features = ["const_generics", "const_new"] }
 thiserror = "2"
 ulid = { workspace = true, features = ["std"] }
@@ -73,5 +74,5 @@ ignored = [
     "cc", "chasm-build", "chrono", "crc32fast", "digest", "fastrand", "getrandom", "hashbrown", "http",
     "httparse", "libc", "memchr", "mio", "num-traits", "once_cell", "percent-encoding",
     "proc-macro2", "quote", "rand", "rusqlite", "rustix", "rustls", "serde", "serde_core",
-    "serde_json", "smallvec", "syn", "thiserror", "ulid", "ureq",
+    "serde_json", "simd-adler32", "smallvec", "syn", "thiserror", "ulid", "ureq",
 ]
