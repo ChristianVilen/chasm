@@ -690,10 +690,13 @@ impl HostStatus {
                 detail: detail.clone(),
             },
             ConnState::Ready if state.daemon_ready() => Self::Ready,
+            // Each automatic attempt would otherwise read as a change.
+            ConnState::Connecting | ConnState::Negotiating if state.lost() => Self::Unavailable,
             ConnState::Ready | ConnState::Synchronizing | ConnState::Negotiating => {
                 Self::Synchronizing
             }
             ConnState::Connecting => Self::Connecting,
+            ConnState::Disconnected if state.locked() && !state.lost() => Self::Connecting,
             ConnState::Disconnected => Self::Unavailable,
         }
     }
@@ -709,6 +712,8 @@ pub struct HostEntry {
     config_error: Option<String>,
     last_connection: u64,
     last_status: HostStatus,
+    /// Why connecting failed, as last told.
+    last_error: Option<String>,
     /// The record's `known_causes` changed since they were written.
     causes_unsaved: bool,
     /// When its connection last ended in this run; Unix milliseconds.
@@ -760,9 +765,15 @@ impl HostEntry {
         self.ssh.as_ref()
     }
 
-    #[allow(dead_code)]
-    pub fn config_error(&self) -> Option<&str> {
-        self.config_error.as_deref()
+    /// Why the server can't be connected to while its status is
+    /// [`HostStatus::Unavailable`], if that is known.
+    pub fn offline_reason(&self, cx: &App) -> Option<String> {
+        if self.status(cx) != HostStatus::Unavailable {
+            return None;
+        }
+        (self.config_error.as_deref())
+            .or_else(|| self.handle.hub.read(cx).state().error())
+            .map(str::to_owned)
     }
 
     pub fn status(&self, cx: &App) -> HostStatus {
@@ -1471,9 +1482,13 @@ impl HostRegistry {
         };
         if !abandon_pending_launches && !existing.pending_launches.is_empty() {
             let count = existing.pending_launches.len();
-            let noun = if count == 1 { "launch" } else { "launches" };
+            let launches = if count == 1 {
+                "launch belongs"
+            } else {
+                "launches belong"
+            };
             return Err(format!(
-                "Can't re-pair {}: {count} pending {noun} belong to the previous store identity.",
+                "Can't re-pair {}: {count} pending {launches} to the previous store identity.",
                 existing.display_name
             ));
         }
@@ -1620,7 +1635,10 @@ impl HostRegistry {
                 h.retry(cx);
             }
         });
-        if let Some(forwards) = self.remotes.get(id).and_then(HostEntry::forwards) {
+        // Ports open again once the server is known to be the right one.
+        if hub.read(cx).state().identity_mismatch().is_none()
+            && let Some(forwards) = self.remotes.get(id).and_then(HostEntry::forwards)
+        {
             forwards.resume();
         }
         cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
@@ -2103,16 +2121,28 @@ impl HostRegistry {
             .record
             .as_ref()
             .is_some_and(|r| r.explicitly_disconnected);
-        let (status, connection) = {
+        let (status, connection, error) = {
             let hub = entry.hub().read(cx);
-            (HostStatus::from_hub(hub), hub.state().connection())
+            let state = hub.state();
+            let error = state.error().map(str::to_owned);
+            (HostStatus::from_hub(hub), state.connection(), error)
         };
+        let error_changed = error != entry.last_error;
+        entry.last_error = error;
         let reconnected =
             !explicit && connection != entry.last_connection && connection > 0 && status.is_ready();
         let status_changed = status != entry.last_status;
         let previous = std::mem::replace(&mut entry.last_status, status.clone());
         if previous.is_ready() && !status.is_ready() {
             entry.went_ms = Some(crate::sidebar::now_ms());
+        }
+        if status_changed && let Some(forwards) = &entry.forwards {
+            let mismatch = |status: &HostStatus| matches!(status, HostStatus::IdentityMismatch(_));
+            if mismatch(&status) {
+                forwards.suspend();
+            } else if mismatch(&previous) && !explicit {
+                forwards.resume();
+            }
         }
         if reconnected {
             entry.last_connection = connection;
@@ -2129,7 +2159,7 @@ impl HostRegistry {
                 connection,
             });
             cx.notify();
-        } else if status_changed {
+        } else if status_changed || error_changed {
             cx.emit(HostChange::Updated(host.clone()));
             cx.notify();
         }
@@ -2186,6 +2216,7 @@ fn build_entry(
         config_error,
         last_connection,
         last_status,
+        last_error: None,
         causes_unsaved: false,
         went_ms: None,
         remote_update: RemoteUpdate::default(),

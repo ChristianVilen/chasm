@@ -1131,14 +1131,7 @@ fn run(
                 failure,
                 identity_mismatch,
             } => (true, healthy, false, failure, false, identity_mismatch),
-            AttemptOutcome::UiLocked => (
-                false,
-                false,
-                true,
-                Some("remote UI lock is held; waiting for previous connection to expire".into()),
-                false,
-                None,
-            ),
+            AttemptOutcome::UiLocked => (false, false, true, None, false, None),
             AttemptOutcome::Retryable { failure } => (false, false, false, failure, false, None),
             AttemptOutcome::CrashLoop { failure } => (false, false, false, failure, true, None),
             AttemptOutcome::IdentityMismatch { mismatch, failure } => {
@@ -1153,6 +1146,10 @@ fn run(
             last_error = Some(error.clone());
         }
         let mut shared = inner.lock();
+        if is_ui_lock {
+            inner.push(&mut shared, Event::Locked);
+            last_error = None;
+        }
         // While chasmd starts the client stays `Connecting`: a consumer
         // isn't woken for each attempt.
         if starting && !was_starting {
@@ -1947,6 +1944,7 @@ mod tests {
             Duration::from_millis(10),
             Duration::from_millis(20),
         );
+        let mut locked = 0;
         let saw_incompatible = Arc::new(AtomicBool::new(false));
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1960,10 +1958,13 @@ mod tests {
                     saw_incompatible.store(true, Ordering::SeqCst);
                 }
                 Event::State(ConnState::Ready) => break,
+                Event::Locked => locked += 1,
+                Event::ConnectFailed(error) => panic!("a lock is no failure: {error}"),
                 _ => {}
             }
         }
         assert!(!saw_incompatible.load(Ordering::SeqCst));
+        assert_eq!(locked, 2);
         assert!(attempts.load(Ordering::SeqCst) >= 3);
         drop(client);
     }

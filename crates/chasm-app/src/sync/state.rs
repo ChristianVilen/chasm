@@ -24,6 +24,12 @@ pub struct SyncState {
     welcomed: bool,
     /// Why connecting fails, until a connection is welcomed.
     error: Option<String>,
+    /// The connection ended or couldn't be made, and the client tries again
+    /// by itself.
+    lost: bool,
+    /// Another connection holds the UI lock, and whether for good isn't
+    /// known yet.
+    locked: bool,
     /// chasmd isn't up yet and is starting.
     starting: bool,
     /// An older chasmd is being replaced.
@@ -139,6 +145,8 @@ impl Default for SyncState {
             daemon_ready: false,
             welcomed: false,
             error: None,
+            lost: false,
+            locked: false,
             starting: false,
             replacing: false,
             welcome_phase: None,
@@ -171,6 +179,18 @@ impl SyncState {
 
     pub fn welcomed(&self) -> bool {
         self.welcomed
+    }
+
+    /// Whether the connection was lost or failed. It stays so through the
+    /// client's own attempts, until one is welcomed or refused or the user
+    /// retries.
+    pub fn lost(&self) -> bool {
+        self.lost
+    }
+
+    /// Whether the client waits for the UI lock another connection holds.
+    pub fn locked(&self) -> bool {
+        self.locked
     }
 
     pub fn daemon_ready(&self) -> bool {
@@ -251,6 +271,8 @@ impl SyncState {
             return false;
         }
         self.explicitly_disconnected = disconnected;
+        self.lost = false;
+        self.locked = false;
         if disconnected {
             self.conn = ConnState::Disconnected;
             // The subscriptions end with the connection, so no view stays
@@ -372,6 +394,7 @@ impl SyncState {
     /// Forgets the last connect failure, as when the user retries.
     pub fn clear_error(&mut self) {
         self.error = None;
+        self.lost = false;
     }
 
     pub fn store_mut(&mut self) -> &mut Store {
@@ -483,6 +506,7 @@ impl SyncState {
                 | Event::IdentityChanged(_)
                 | Event::DaemonReady
                 | Event::ConnectFailed(_)
+                | Event::Locked
                 | Event::Attention { .. }
                 | Event::OpenBrowser(_)
                 | Event::BrowserCall { .. } => return None,
@@ -492,6 +516,20 @@ impl SyncState {
         }
         match &event {
             Event::State(state) if *state != self.conn => {
+                match state {
+                    ConnState::Disconnected => {
+                        let refused = matches!(
+                            self.conn,
+                            ConnState::Incompatible(_) | ConnState::CrashLoop { .. }
+                        );
+                        self.lost |= !refused && !self.locked;
+                    }
+                    ConnState::Incompatible(_) | ConnState::CrashLoop { .. } => {
+                        self.lost = false;
+                        self.locked = false;
+                    }
+                    _ => self.locked = false,
+                }
                 self.conn = state.clone();
                 if matches!(state, ConnState::Disconnected | ConnState::CrashLoop { .. }) {
                     self.starting = false;
@@ -526,6 +564,8 @@ impl SyncState {
                 self.welcomed = true;
                 self.connection += 1;
                 self.error = None;
+                self.lost = false;
+                self.locked = false;
                 self.starting = false;
                 self.welcome_phase = Some(phase.clone());
                 self.daemon_ready = matches!(phase, DaemonPhase::Ready {});
@@ -551,6 +591,11 @@ impl SyncState {
             }
             Event::ConnectFailed(error) => {
                 self.error = Some(error.clone());
+                self.lost = true;
+                self.status_changed = true;
+            }
+            Event::Locked => {
+                self.locked = true;
                 self.status_changed = true;
             }
             _ => {}
@@ -963,6 +1008,60 @@ pub(crate) mod tests {
         state.apply(Event::State(ConnState::Negotiating));
         state.apply(welcome(DaemonPhase::Ready {}));
         assert_eq!(state.error(), None);
+    }
+
+    #[test]
+    fn a_lost_server_stays_offline_through_automatic_attempts() {
+        use crate::hosts::HostStatus;
+        let status = |state: &SyncState| HostStatus::from_state(state);
+        let connecting = Event::State(ConnState::Connecting);
+        let negotiating = Event::State(ConnState::Negotiating);
+        let gone = Event::State(ConnState::Disconnected);
+
+        let mut state = SyncState::default();
+        state.apply(connecting.clone());
+        assert_eq!(status(&state), HostStatus::Connecting, "the first attempt");
+        for _ in 0..2 {
+            state.apply(Event::ConnectFailed("refused".into()));
+            for event in [&gone, &connecting, &negotiating] {
+                state.apply(event.clone());
+                assert_eq!(status(&state), HostStatus::Unavailable);
+            }
+        }
+        state.clear_error();
+        assert_eq!(status(&state), HostStatus::Synchronizing, "a retry");
+
+        state.apply(welcome(DaemonPhase::Ready {}));
+        state.apply(Event::State(ConnState::Ready));
+        assert_eq!(status(&state), HostStatus::Ready);
+        // A connection that just ends has no error.
+        for event in [&gone, &connecting] {
+            state.apply(event.clone());
+            assert_eq!(status(&state), HostStatus::Unavailable);
+        }
+    }
+
+    #[test]
+    fn a_server_in_use_is_never_offline() {
+        use crate::hosts::HostStatus;
+        let mut state = SyncState::default();
+        for _ in 0..2 {
+            for event in [
+                Event::State(ConnState::Connecting),
+                Event::State(ConnState::Negotiating),
+                Event::Locked,
+                Event::State(ConnState::Disconnected),
+            ] {
+                state.apply(event);
+                assert!(matches!(
+                    HostStatus::from_state(&state),
+                    HostStatus::Connecting | HostStatus::Synchronizing
+                ));
+            }
+        }
+        let refused = Incompatible::Refused(Refusal::UiLocked {});
+        state.apply(Event::State(ConnState::Incompatible(refused)));
+        assert_eq!(HostStatus::from_state(&state), HostStatus::InUse);
     }
 
     #[test]

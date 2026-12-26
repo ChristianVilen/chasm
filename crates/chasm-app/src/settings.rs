@@ -3132,7 +3132,9 @@ impl SettingsPage {
             _ if status == HostStatus::InUse => {
                 Some((crate::hosts::in_use_text(&rec.display_name), style::muted()))
             }
-            _ => None,
+            _ => entry
+                .and_then(|e| e.offline_reason(cx))
+                .map(|why| (why, style::muted())),
         }
         .filter(|_| !confirming_forget)
         .map(|(text, color)| {

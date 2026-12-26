@@ -424,7 +424,7 @@ impl MultiSidebar {
                 HostHealth::of(&status, last_synced_ms)
             };
             let health = match entry {
-                Some(entry) if !host_id.is_local() => health.with_update(entry.remote_update()),
+                Some(entry) if !host_id.is_local() => health.with_entry(entry, cx),
                 _ => health,
             };
             let host_name = reg.host_display_name(host_id).to_owned();
@@ -1028,7 +1028,7 @@ pub(super) fn build_stamp(root: &Root, cx: &App) -> MultiSidebarStamp {
             HostHealth::of(&status, last_synced_ms)
         };
         let health = match entry {
-            Some(entry) if !host_id.is_local() => health.with_update(entry.remote_update()),
+            Some(entry) if !host_id.is_local() => health.with_entry(entry, cx),
             _ => health,
         };
         let pending_launches = entry

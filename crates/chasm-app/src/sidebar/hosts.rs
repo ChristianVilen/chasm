@@ -15,7 +15,9 @@ use gpui::{
     Window, div, prelude::*,
 };
 
-use crate::hosts::{HostId, HostStatus, RemoteUpdate, RemoteUpdatePhase, ServerId, UpdateHint};
+use crate::hosts::{
+    HostEntry, HostId, HostStatus, RemoteUpdate, RemoteUpdatePhase, ServerId, UpdateHint,
+};
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
@@ -28,6 +30,8 @@ pub enum HostHealth {
     Offline {
         last_synced_ms: Option<i64>,
         explicit: bool,
+        /// Why it can't be connected to, if that is known.
+        why: Option<String>,
     },
     Connecting,
     IdentityMismatch(String),
@@ -38,6 +42,8 @@ pub enum HostHealth {
     Updating(String),
     /// The last update of the server failed.
     UpdateFailed(String),
+    /// The same of a server that is connected.
+    ConnectedUpdateFailed(String),
     /// The server needs an update that can't be installed from here.
     UpdateBlocked(String),
     /// The protocols differ, and the update belongs on the other side or
@@ -55,10 +61,12 @@ impl HostHealth {
             HostStatus::ExplicitlyDisconnected => Self::Offline {
                 last_synced_ms,
                 explicit: true,
+                why: None,
             },
             HostStatus::Unavailable => Self::Offline {
                 last_synced_ms,
                 explicit: false,
+                why: None,
             },
             HostStatus::Connecting | HostStatus::Synchronizing => Self::Connecting,
             HostStatus::IdentityMismatch(m) => Self::IdentityMismatch(m.to_string()),
@@ -66,6 +74,14 @@ impl HostHealth {
             HostStatus::Incompatible(reason) => Self::Incompatible(format!("{reason:?}")),
             HostStatus::CrashLoop { detail } => Self::CrashLoop(detail.clone()),
         }
+    }
+
+    /// The health with what `entry` knows beyond the host's status.
+    pub fn with_entry(mut self, entry: &HostEntry, cx: &App) -> Self {
+        if let Self::Offline { why, .. } = &mut self {
+            *why = entry.offline_reason(cx);
+        }
+        self.with_update(entry.remote_update())
     }
 
     /// The health of a remote host whose version the registry is handling
@@ -80,6 +96,10 @@ impl HostHealth {
             return Self::Updating(detail.clone());
         }
         match self {
+            Self::Connected => match update.hint() {
+                UpdateHint::Failed(why) => Self::ConnectedUpdateFailed(why),
+                _ => Self::Connected,
+            },
             away @ (Self::Offline {
                 explicit: false, ..
             }
@@ -101,7 +121,7 @@ impl HostHealth {
     /// True whenever the host should render cached rows read-only with frozen
     /// elapsed timers and static (non-spinning) status glyphs.
     pub fn is_offline(&self) -> bool {
-        !matches!(self, Self::Connected)
+        !matches!(self, Self::Connected | Self::ConnectedUpdateFailed(_))
     }
 
     #[cfg(test)]
@@ -121,7 +141,7 @@ impl HostHealth {
             Self::InUse => &["In use elsewhere", "In use"],
             Self::Incompatible(_) | Self::UpdateBlocked(_) => &["Update needed", "Outdated"],
             Self::Updating(_) => &["Updating…"],
-            Self::UpdateFailed(_) => &["Update failed", "Failed"],
+            Self::UpdateFailed(_) | Self::ConnectedUpdateFailed(_) => &["Update failed", "Failed"],
             Self::UpdateElsewhere { this_app: true } => &["Update this app", "Update app"],
             Self::UpdateElsewhere { this_app: false } => &["Update on server", "Outdated"],
             Self::CrashLoop(_) => &["Error"],
@@ -132,27 +152,21 @@ impl HostHealth {
         match self {
             Self::Connected => None,
             Self::Offline {
-                explicit: true,
-                last_synced_ms: Some(ms),
-            } => Some(format!(
-                "Disconnected. Last synced {} (local time). Choose Reconnect to resume.",
-                format_local_datetime(*ms)
-            )),
-            Self::Offline {
-                explicit: true,
-                last_synced_ms: None,
-            } => Some("Disconnected. Choose Reconnect to resume.".to_owned()),
-            Self::Offline {
-                explicit: false,
-                last_synced_ms: Some(ms),
-            } => Some(format!(
-                "Offline. Last synced {} (local time). Will reconnect automatically when reachable.",
-                format_local_datetime(*ms)
-            )),
-            Self::Offline {
-                explicit: false,
-                last_synced_ms: None,
-            } => Some("Offline. Will reconnect automatically when reachable.".to_owned()),
+                last_synced_ms,
+                explicit,
+                why,
+            } => {
+                let state = if *explicit { "Disconnected" } else { "Offline" };
+                let synced = last_synced_ms.map_or(String::new(), |ms| {
+                    format!(" Last synced {} (local time).", format_local_datetime(ms))
+                });
+                let next = match explicit {
+                    true => "Choose Reconnect to resume.",
+                    false => "Will reconnect automatically when reachable.",
+                };
+                let why = (why.as_ref()).map_or(String::new(), |why| format!("\n{why}"));
+                Some(format!("{state}.{synced} {next}{why}"))
+            }
             Self::Connecting => Some("Connecting to server…".to_owned()),
             Self::IdentityMismatch(detail) => Some(format!(
                 "Server identity mismatch ({detail}). Re-pairing required; pending actions are paused."
@@ -164,7 +178,7 @@ impl HostHealth {
             Self::Updating(detail) => Some(format!(
                 "{detail} Agents and terminals on the server keep running."
             )),
-            Self::UpdateFailed(detail) => Some(format!(
+            Self::UpdateFailed(detail) | Self::ConnectedUpdateFailed(detail) => Some(format!(
                 "{detail}\nRetry from Settings → Servers."
             )),
             Self::UpdateBlocked(detail) => Some(detail.clone()),
@@ -182,7 +196,9 @@ impl HostHealth {
 
     pub fn cold_empty_message(&self, name: &str) -> String {
         match self {
-            Self::Connected => format!("No active sessions on {name}."),
+            Self::Connected | Self::ConnectedUpdateFailed(_) => {
+                format!("No active sessions on {name}.")
+            }
             Self::Offline { explicit: true, .. } => {
                 format!("{name} is disconnected. Reconnect to view sessions.")
             }
@@ -500,7 +516,9 @@ impl Recovery {
                 target: format!("host-reconnect-{server}"),
                 action: HostAction::Reconnect(server.clone()),
             },
-            HostHealth::Incompatible(_) | HostHealth::UpdateFailed(_) => {
+            HostHealth::Incompatible(_)
+            | HostHealth::UpdateFailed(_)
+            | HostHealth::ConnectedUpdateFailed(_) => {
                 settings("Update…", Icon::Update, "host-update")
             }
             HostHealth::UpdateBlocked(_) => settings("Settings", Icon::Sliders, "host-update"),
@@ -526,6 +544,7 @@ fn health_dot(health: &HostHealth) -> (gpui::Rgba, bool) {
         HostHealth::IdentityMismatch(_)
         | HostHealth::Incompatible(_)
         | HostHealth::UpdateFailed(_)
+        | HostHealth::ConnectedUpdateFailed(_)
         | HostHealth::CrashLoop(_) => (style::fail(), true),
     }
 }
@@ -543,7 +562,7 @@ pub fn host_header(
 ) -> Div {
     let host = &state.host;
     let server = host.remote_id();
-    let troubled = server.is_some() && state.health.is_offline();
+    let troubled = server.is_some() && !state.health.status_words().is_empty();
     // The hovered bar lays out its buttons, which a hover style can't do
     // for what is inside it.
     let hover = window.use_keyed_state(
@@ -685,7 +704,7 @@ pub fn host_header(
 
     let name_color = match () {
         _ if hovered => style::strong(),
-        _ if troubled => style::muted(),
+        _ if troubled && state.health.is_offline() => style::muted(),
         _ => style::text2(),
     };
     let glyph = match server {
@@ -1182,6 +1201,21 @@ mod tests {
     }
 
     #[test]
+    fn a_connected_server_whose_update_failed_says_so_and_stays_usable() {
+        let failed = crate::hosts::RemoteUpdate::failed("Couldn't update build: why.");
+        let health = HostHealth::of(&HostStatus::Ready, None).with_update(&failed);
+        assert_eq!(health.status_words()[0], "Update failed");
+        assert!(health.status_tip().unwrap().contains("why."));
+        assert!(!health.is_offline());
+        assert_eq!(
+            Recovery::of(&server(), &health).map(|r| r.label),
+            Some("Update…")
+        );
+        let settings = crate::servers::server_status_label(&HostStatus::Ready, &failed, 0).0;
+        assert_eq!(settings, "Connected · update failed");
+    }
+
+    #[test]
     fn a_server_in_use_elsewhere_never_asks_for_an_update() {
         use crate::hosts::RemoteUpdate;
         use chasm_client::{ConnState, Event, Incompatible};
@@ -1296,6 +1330,7 @@ mod tests {
         HostHealth::Offline {
             last_synced_ms: Some(1_700_000_000_000),
             explicit,
+            why: None,
         }
     }
 
@@ -1318,6 +1353,10 @@ mod tests {
             (remote.clone(), HostHealth::InUse),
             (remote.clone(), HostHealth::Incompatible("old".into())),
             (remote.clone(), HostHealth::UpdateFailed("why".into())),
+            (
+                remote.clone(),
+                HostHealth::ConnectedUpdateFailed("why".into()),
+            ),
             (remote.clone(), HostHealth::UpdateBlocked("why".into())),
             (
                 remote.clone(),
@@ -1403,7 +1442,7 @@ mod tests {
                         assert_eq!(has("host-needs"), needs_you > 0, "{case}");
                         if !hovered {
                             assert!(!has("host-open-project"), "{case}");
-                        } else if !health.is_offline() {
+                        } else if !health.is_offline() && !has("host-recovery") {
                             assert!(has("host-open-project"), "{case}");
                         }
                     }

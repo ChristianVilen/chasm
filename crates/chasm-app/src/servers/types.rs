@@ -773,6 +773,9 @@ pub fn server_status_label(
         HostStatus::ExplicitlyDisconnected => ("Disconnected", style::muted()),
         HostStatus::IdentityMismatch(_) => ("Identity mismatch", style::fail()),
         _ if update.is_updating() => ("Updating…", style::wait()),
+        HostStatus::Ready if matches!(update.hint(), UpdateHint::Failed(_)) => {
+            ("Connected · update failed", style::fail())
+        }
         HostStatus::Ready => ("Connected", style::run()),
         // Rather than only that it is away.
         HostStatus::Unavailable | HostStatus::Connecting | HostStatus::Synchronizing

@@ -237,6 +237,10 @@ pub enum Event {
     /// A connection attempt failed; told once per distinct error in a row,
     /// and again after a welcome, a refusal or a retry.
     ConnectFailed(String),
+    /// Another app's connection holds the UI lock, which may be this
+    /// client's own last one: the client tries again until it is let go or
+    /// the refusal stands. Told at each such attempt, before it ends.
+    Locked,
     /// chasmd isn't up yet and is starting; told once until an attempt
     /// comes to something else.
     DaemonStarting,
