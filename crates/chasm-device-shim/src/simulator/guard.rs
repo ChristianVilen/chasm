@@ -1,0 +1,509 @@
+//! Whether the screen, or what is typed, may be a secret.
+//!
+//! The [`Guard`] is told of every look at the interface and of every input,
+//! and from that says two things. Where typed text goes, which decides
+//! whether input is written to the journal. And whether the pictures up to a
+//! moment may be written: nothing shows a secret on its own account, so what
+//! was recorded waits until a later look finds no secret, and is dropped if
+//! one does.
+//!
+//! What it goes by:
+//!
+//! - A secure field has the focus or has text in it. It shows the last
+//!   character typed for a moment, and all of it if the app has a button for
+//!   that.
+//! - Such a field stays a secret when the app turns it into a plain one, or
+//!   puts a plain one in its place. It stays one while another app is in
+//!   front, since the system shows pictures of the app it left. One that was
+//!   empty then, and into which nothing can have been entered since it was
+//!   looked at, has nothing to show there.
+//! - Any text on the screen has a secret in it that was entered before.
+//! - Something that isn't known to be a field takes the keyboard. Apps' own
+//!   views for passcodes are like that.
+
+use std::time::Duration;
+
+use chasm_device_input::geometry::Rect;
+use chasm_device_input::keys::Key;
+use chasm_device_input::tree::{Focus, Node, Taker, UiTree};
+use chasm_device_protocol::journal::GapCause;
+use chasm_device_protocol::{InputEvent, Press, TouchPhase};
+
+use super::convert;
+use crate::backend::{Keyboard, TextFocus};
+use crate::secrets::Secrets;
+
+const MS: u64 = 1_000_000;
+/// How long input may take to move the focus. A look from before then says
+/// nothing about what comes after.
+pub const FOCUS_MOVES: u64 = 150 * MS;
+/// How soon after input a keyboard can be on the screen, and by when it has
+/// its place.
+const KEYBOARD_COMES: u64 = 250 * MS;
+pub const KEYBOARD_THERE: u64 = 400 * MS;
+/// How long what is known of the focus holds while text is entered: an app
+/// may go on to the next field by itself.
+const TYPING_HOLDS: u64 = 100 * MS;
+/// The interface may be on the screen this long before a look finds it.
+const MARGIN: u64 = 100 * MS;
+/// How long the screen must have been without a secret. Transitions show
+/// what the interface no longer has.
+const CLEAR_FOR: u64 = 600 * MS;
+/// How long it may stay unclear what the screen shows. A keyboard on its
+/// way out belongs to no field, and an app that starts doesn't answer.
+const DOUBT: u64 = 2000 * MS;
+/// Fields remembered beyond those that hold a secret now.
+const MAX_FIELDS: usize = 64;
+/// Fields within this many points of each other are in the same place.
+const SAME_PLACE: f64 = 12.0;
+
+/// One look at the interface.
+pub struct Look<'a> {
+    /// When it began.
+    pub at: u64,
+    pub focus: Focus,
+    pub tree: &'a UiTree,
+}
+
+/// What to do with the recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Pictures up to this time may be written.
+    Clear(u64),
+    /// Not known yet. Look again.
+    Wait,
+    /// End it without what isn't cleared.
+    Stop(GapCause),
+}
+
+#[derive(Default)]
+pub struct Guard {
+    /// Fields that are or were secure, the latest last.
+    fields: Vec<Field>,
+    focus: Option<(u64, Focus)>,
+    /// When the last look at the tree began, and the keyboard's area in it.
+    tree: Option<(u64, Option<Rect>)>,
+    /// The last input that may have moved the focus.
+    stirred: u64,
+    /// The last input that may have been a secret.
+    entered: Option<(u64, GapCause)>,
+    /// All of that input came while the focus moved on from a plain field.
+    moving_on: bool,
+    /// Processes that had a secure field, or one that was taken for a secret.
+    secretive: Vec<i32>,
+    /// The last input that may have changed what a field holds.
+    touched: u64,
+    /// The touch that goes on is a gesture of the system's.
+    swiping: bool,
+    /// Another process's part of the screen wasn't read.
+    partial: bool,
+    doubt_since: Option<u64>,
+    /// Why nothing is recorded, and since when nothing speaks for it.
+    stopped: Option<(GapCause, Option<u64>)>,
+    /// The device had just started when this began, and nothing seen or
+    /// entered since may be a secret.
+    fresh: bool,
+    secrets: Secrets,
+    /// The processes whose text had one of them when last seen.
+    telling: Vec<i32>,
+}
+
+#[derive(Debug)]
+struct Field {
+    process: i32,
+    number: u32,
+    frame: Option<Rect>,
+    /// It had the focus or text in it when last seen.
+    holds: bool,
+    /// It wasn't secure when last seen.
+    revealed: bool,
+    /// It was secure and empty when last seen, and nothing can have been
+    /// entered into it since.
+    empty: bool,
+}
+
+impl Guard {
+    /// Nothing is recorded before a look has found no secret. One is enough
+    /// if the device is `fresh`: it was off until just now, so there is no
+    /// secret from before that the screen may show for longer than the
+    /// interface has it.
+    pub fn new(fresh: bool) -> Self {
+        Self {
+            stopped: Some((GapCause::Starting, None)),
+            fresh,
+            ..Self::default()
+        }
+    }
+
+    /// Goes by these secrets, which are learned as they are entered.
+    pub fn know(&mut self, secrets: Secrets) {
+        self.secrets = secrets;
+    }
+
+    /// The device was off, so nothing from before is on the screen.
+    pub fn restarted(&mut self) {
+        *self = Self {
+            tree: Some((0, None)),
+            secrets: self.secrets.clone(),
+            ..Self::default()
+        };
+    }
+
+    /// Why nothing may be recorded now, if so.
+    pub fn stopped(&self) -> Option<GapCause> {
+        self.stopped.map(|(cause, _)| cause)
+    }
+
+    /// Takes in a look, which was finished at `now`. `alive` tells whether a
+    /// process still runs.
+    pub fn look(&mut self, look: &Look, now: u64, alive: impl Fn(i32) -> bool) -> Verdict {
+        self.fields.retain(|f| alive(f.process));
+        self.telling.retain(|p| alive(*p));
+        self.secretive.retain(|p| alive(*p));
+        self.note_tree(look.tree, look.at);
+        self.note_focus(look.focus, look.at);
+        let front = look.focus.process;
+        let left_empty = |f: &Field| f.empty && front != 0 && front != f.process;
+        let shown = self.fields.iter().any(|f| f.holds && !left_empty(f));
+        let shown = shown || !self.telling.is_empty();
+        let cause = if shown || look.focus.taker == Taker::SecureField {
+            Some(GapCause::Secret)
+        } else if let Some((at, cause)) = self.entered
+            && look.at < at + CLEAR_FOR
+        {
+            // Entered on the way from one plain field to the next, where no
+            // app has a secret one. Where it went is known once the focus has
+            // come to rest.
+            if self.moving_on && self.stopped.is_none() && self.secretive.is_empty() {
+                if look.at < at.max(self.stirred) + FOCUS_MOVES {
+                    return self.doubt(now, true);
+                }
+                let whole = !look.tree.truncated && look.tree.unseen.is_empty();
+                (!whole || !self.is_plain(look.focus)).then_some(cause)
+            } else {
+                Some(cause)
+            }
+        } else {
+            None
+        };
+        if let Some(cause) = cause {
+            self.doubt_since = None;
+            return self.stop(cause);
+        }
+        // The keyboard is up, and no field has it.
+        if look.focus.taker != Taker::Field && look.tree.keyboard().is_some() {
+            if matches!(self.stopped, Some((GapCause::Starting, _))) {
+                return self.stop(GapCause::Unknown);
+            }
+            return self.doubt(now, true);
+        }
+        self.doubt_since = None;
+        self.clear(look.at)
+    }
+
+    /// A look failed.
+    pub fn failed(&mut self, now: u64) -> Verdict {
+        let typing = !matches!(self.tree, Some((_, None)));
+        self.doubt(now, typing)
+    }
+
+    fn doubt(&mut self, now: u64, typing: bool) -> Verdict {
+        let since = *self.doubt_since.get_or_insert(now);
+        if let Some((cause, quiet)) = &mut self.stopped {
+            *quiet = None;
+            return Verdict::Stop(*cause);
+        }
+        match now - since < DOUBT {
+            true => Verdict::Wait,
+            false if typing => self.stop(GapCause::Unknown),
+            false => self.clear(now),
+        }
+    }
+
+    fn stop(&mut self, cause: GapCause) -> Verdict {
+        // What it is once it is known.
+        let cause = match self.stopped {
+            Some((GapCause::Secret, _)) => GapCause::Secret,
+            _ => cause,
+        };
+        self.stopped = Some((cause, None));
+        self.fresh = false;
+        Verdict::Stop(cause)
+    }
+
+    fn clear(&mut self, at: u64) -> Verdict {
+        if let Some((cause, quiet)) = &mut self.stopped {
+            let since = *quiet.get_or_insert(at);
+            if at < since + CLEAR_FOR && !self.fresh {
+                return Verdict::Stop(*cause);
+            }
+            self.stopped = None;
+            self.fresh = false;
+        }
+        Verdict::Clear(at.saturating_sub(MARGIN))
+    }
+
+    /// Takes in what the tree says, whoever read it.
+    pub fn note_tree(&mut self, tree: &UiTree, at: u64) {
+        if self.tree.is_some_and(|(last, _)| last > at) {
+            return;
+        }
+        self.tree = Some((at, tree.keyboard()));
+        self.partial = !tree.unseen.is_empty();
+        let process = tree.process;
+        // What was entered before may not show yet.
+        let settled = at >= self.touched + KEYBOARD_THERE;
+        let empty = |node: &Node| settled && node.secure && node.secret_len == Some(0);
+        let holds = |node: &Node| {
+            node.editing
+                || node.secret_len.is_some_and(|len| len > 0)
+                || node.value.as_ref().is_some_and(|v| !v.is_empty())
+        };
+        // Another process's part that wasn't read may have what is missing.
+        let whole = !tree.truncated && tree.unseen.is_empty();
+        let mut missing = Vec::new();
+        for field in self.fields.iter_mut().filter(|f| f.process == process) {
+            match tree.get(field.number) {
+                Some(node) => {
+                    field.frame = node.frame;
+                    field.holds = holds(node);
+                    field.revealed = !node.secure;
+                    field.empty = empty(node);
+                }
+                None if whole => {
+                    missing.extend(field.frame.filter(|_| field.holds));
+                    field.holds = false;
+                }
+                None => {}
+            }
+        }
+        let tells = |node: &Node| {
+            let texts = [&node.label, &node.value, &node.placeholder];
+            (texts.into_iter().flatten()).any(|text| self.secrets.shows(text))
+        };
+        let told = tree.nodes.iter().any(tells);
+        if told || whole {
+            self.telling.retain(|p| *p != process);
+        }
+        if told {
+            self.telling.push(process);
+        }
+        for node in &tree.nodes {
+            let replaces = |old: &Rect| node.frame.is_some_and(|f| f.is_near(old, SAME_PLACE));
+            let revealed = !node.secure
+                && node.kind.is_text_input()
+                && holds(node)
+                && missing.iter().any(replaces);
+            if (node.secure || revealed) && !self.is_secret(node.element.number) {
+                self.fields.push(Field {
+                    process,
+                    number: node.element.number,
+                    frame: node.frame,
+                    holds: holds(node),
+                    revealed,
+                    empty: empty(node),
+                });
+                self.note_secretive(process);
+            }
+        }
+        while self.fields.len() > MAX_FIELDS
+            && let Some(old) = self.fields.iter().position(|f| !f.holds)
+        {
+            self.fields.remove(old);
+        }
+    }
+
+    fn note_secretive(&mut self, process: i32) {
+        if !self.secretive.contains(&process) {
+            self.secretive.push(process);
+        }
+    }
+
+    pub fn note_focus(&mut self, focus: Focus, at: u64) {
+        if focus.taker == Taker::SecureField {
+            self.note_secretive(focus.process);
+        }
+        if self.focus.is_none_or(|(last, _)| last <= at) {
+            self.focus = Some((at, focus));
+        }
+    }
+
+    /// Takes `node`, which is about to get a secret, for a secret from here on.
+    pub fn keep_secret(&mut self, process: i32, node: &Node) {
+        self.note_secretive(process);
+        if !self.is_secret(node.element.number) {
+            self.fields.push(Field {
+                process,
+                number: node.element.number,
+                frame: node.frame,
+                holds: true,
+                revealed: !node.secure,
+                empty: false,
+            });
+        }
+    }
+
+    /// Whether an element is a secret, whatever it says of itself. Its
+    /// number is no other's in any process.
+    pub fn is_secret(&self, number: u32) -> bool {
+        self.fields.iter().any(|f| f.number == number)
+    }
+
+    /// Marks an element that is a secret as such.
+    pub fn conceal(&self, node: &mut Node) {
+        if !node.secure && self.is_secret(node.element.number) {
+            node.secure = true;
+            node.secret_len = node.value.take().map(|v| v.chars().count());
+        }
+    }
+
+    /// Input was delivered at `now` that went where [`Self::focus`] said.
+    pub fn input(&mut self, event: &InputEvent, focus: &TextFocus, now: u64) {
+        self.note_touched(event, now);
+        let stirs = match event {
+            InputEvent::Touch { phase, .. } => {
+                matches!(phase, TouchPhase::Up | TouchPhase::Cancel)
+            }
+            InputEvent::Key { usage, .. } => [Key::RETURN, Key::TAB, Key::ESCAPE]
+                .iter()
+                .any(|k| k.0 == *usage),
+            InputEvent::Text { text } => text.0.contains(['\n', '\t']),
+            InputEvent::Button { .. } | InputEvent::Rotate { .. } => true,
+        };
+        if stirs {
+            self.stirred = now;
+        }
+        let enters = match event {
+            InputEvent::Key { usage, phase } => {
+                *phase == Press::Down && convert::enters_text(*usage)
+            }
+            InputEvent::Text { .. } => true,
+            _ => false,
+        };
+        if enters && focus.hides(event) {
+            let cause = match focus {
+                TextFocus::Secure { .. } => GapCause::Secret,
+                _ => GapCause::Unknown,
+            };
+            let known = self.focus.is_some_and(|(_, focus)| self.is_plain(focus));
+            let moving_on = cause == GapCause::Unknown && known && self.is_stale(now);
+            let recent = self.entered.filter(|(at, _)| now < at + CLEAR_FOR);
+            self.moving_on = moving_on && (recent.is_none() || self.moving_on);
+            // Nothing that comes after a secret makes it none.
+            let cause = match recent {
+                Some((_, GapCause::Secret)) => GapCause::Secret,
+                _ => cause,
+            };
+            self.entered = Some((now, cause));
+        }
+    }
+
+    /// Forgets that the fields are empty that `event` may enter something
+    /// into: those of the app in front, and all where that isn't known.
+    fn note_touched(&mut self, event: &InputEvent, now: u64) {
+        let types = match event {
+            InputEvent::Touch { phase, edge, .. } => {
+                if *phase == TouchPhase::Down {
+                    self.swiping = edge.is_some();
+                }
+                if self.swiping {
+                    return;
+                }
+                false
+            }
+            InputEvent::Key { .. } | InputEvent::Text { .. } => true,
+            InputEvent::Button { .. } | InputEvent::Rotate { .. } => return,
+        };
+        self.touched = now;
+        let front = self.focus.filter(|(at, focus)| {
+            let known = match types {
+                true => !self.is_stale(now),
+                // Another app's part of the screen can be touched as well.
+                false => *at >= self.stirred + FOCUS_MOVES && !self.partial,
+            };
+            known && focus.process != 0
+        });
+        for field in &mut self.fields {
+            field.empty &= front.is_some_and(|(_, focus)| focus.process != field.process);
+        }
+    }
+
+    /// When a look at the focus is due, if none has been since the last
+    /// input that may have moved it.
+    pub fn focus_due(&self) -> Option<u64> {
+        let due = self.stirred + FOCUS_MOVES;
+        self.focus.is_none_or(|(at, _)| at < due).then_some(due)
+    }
+
+    /// The same for a look at the tree.
+    pub fn tree_due(&self) -> Option<u64> {
+        let due = self.stirred + KEYBOARD_THERE;
+        self.tree.is_none_or(|(at, _)| at < due).then_some(due)
+    }
+
+    /// Whether text entered now needs a fresh look at the focus.
+    pub fn is_stale(&self, now: u64) -> bool {
+        self.focus
+            .is_none_or(|(at, _)| at < self.stirred + FOCUS_MOVES || now > at + TYPING_HOLDS)
+    }
+
+    /// Where text entered at `now` goes.
+    pub fn typing(&self, now: u64) -> TextFocus {
+        if self.is_stale(now) {
+            return TextFocus::Unknown;
+        }
+        match self.focus {
+            Some((_, focus)) if self.is_plain(focus) => TextFocus::Plain,
+            Some((_, focus)) if matches!(focus.taker, Taker::Field | Taker::SecureField) => {
+                TextFocus::Secure {
+                    keyboard: self.keyboard(now),
+                }
+            }
+            _ => TextFocus::Unknown,
+        }
+    }
+
+    /// Whether what a touch at `now` presses may enter a secret.
+    pub fn touching(&self, now: u64) -> TextFocus {
+        let Some((at, focus)) = self.focus else {
+            return TextFocus::Unknown;
+        };
+        // An own view that takes the keyboard says nothing.
+        let quiet = focus.taker == Taker::Nothing && matches!(self.tree, Some((_, None)));
+        if at >= self.stirred + FOCUS_MOVES && (quiet || self.is_plain(focus)) {
+            return TextFocus::Plain;
+        }
+        TextFocus::Secure {
+            keyboard: self.keyboard(now),
+        }
+    }
+
+    /// Whether the focus is in a field that never was a secret. Which field
+    /// it is isn't told, so none is while one shows its secret.
+    fn is_plain(&self, focus: Focus) -> bool {
+        let revealed = |f: &Field| f.process == focus.process && f.revealed && f.holds;
+        focus.taker == Taker::Field && !self.fields.iter().any(revealed)
+    }
+
+    fn keyboard(&self, now: u64) -> Keyboard {
+        match self.tree {
+            Some((at, area))
+                if at >= self.stirred + KEYBOARD_THERE || now < self.stirred + KEYBOARD_COMES =>
+            {
+                area.map_or(Keyboard::Hidden, |a| Keyboard::At(convert::rect(&a)))
+            }
+            _ => Keyboard::Unknown,
+        }
+    }
+}
+
+/// How long to let the focus be asked for before text is entered anyway, as
+/// a secret.
+pub const FOCUS_ANSWERS: Duration = Duration::from_millis(40);
+/// The same for an action's text, which nobody waits for as they do for the
+/// letters they type. A busy Mac takes longer to answer, and text taken for
+/// a secret is hidden from then on wherever it shows.
+pub const FOCUS_ANSWERS_ACTION: Duration = Duration::from_secs(2);
+
+#[cfg(test)]
+mod tests;

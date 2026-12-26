@@ -19,6 +19,34 @@ pub fn home_dir() -> Option<std::path::PathBuf> {
         .map(Into::into)
 }
 
+/// The user's home as their account has it, whatever `HOME` says.
+#[cfg(unix)]
+pub fn account_home() -> Option<std::path::PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: an all-zero passwd is valid.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0; 16 << 10];
+    let mut found = std::ptr::null_mut();
+    // SAFETY: getpwuid_r writes only into `pwd` and `buf`, both sized as
+    // passed, and points `found` at `pwd` or at nothing.
+    let failed = unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            &mut pwd,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut found,
+        )
+    };
+    if failed != 0 || found.is_null() || pwd.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: `pw_dir` is a string in `buf`, which is still there.
+    let dir = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes();
+    (!dir.is_empty()).then(|| OsStr::from_bytes(dir).into())
+}
+
 #[cfg(unix)]
 pub use fs::canonicalize;
 

@@ -1302,6 +1302,8 @@ version = "0.1.11"
 dependencies = [
  "chasm-build",
  "chasm-core",
+ "chasm-device-capture",
+ "chasm-device-input",
  "chasm-device-protocol",
  "chasm-fake",
  "chasm-run",

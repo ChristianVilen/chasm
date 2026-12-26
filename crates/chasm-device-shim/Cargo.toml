@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 chasm-build = { path = "../chasm-build" }
 chasm-core = { path = "../chasm-core" }
+chasm-device-input = { path = "../chasm-device-input" }
 chasm-device-protocol = { path = "../chasm-device-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
@@ -18,6 +19,9 @@ serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+chasm-device-capture = { path = "../chasm-device-capture" }
 
 [dev-dependencies]
 chasm-fake = { path = "../chasm-fake" }

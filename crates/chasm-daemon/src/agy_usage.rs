@@ -538,7 +538,7 @@ fn stored_login(env: &BTreeMap<String, String>) -> Stored {
         // Only consult the host macOS login keychain when `HOME` matches the
         // OS user's own home directory; isolated homes (tests, demos) use
         // only their own file store.
-        if os_home().is_some_and(|real| norm_path(&home) == norm_path(&real)) {
+        if chasm_core::os::account_home().is_some_and(|real| norm_path(&home) == norm_path(&real)) {
             return match macos_keychain_presence() {
                 KeychainPresence::Present => match macos_keychain_read() {
                     Some(stored) => Stored::Login(stored),
@@ -563,31 +563,6 @@ fn forces_file_store(env: &BTreeMap<String, String>) -> bool {
 #[cfg(target_os = "macos")]
 fn norm_path(p: &Path) -> PathBuf {
     chasm_core::os::canonicalize(p).unwrap_or_else(|_| p.components().collect())
-}
-
-#[cfg(target_os = "macos")]
-fn os_home() -> Option<PathBuf> {
-    use std::ffi::{CStr, OsStr};
-    use std::os::unix::ffi::OsStrExt;
-    // SAFETY: getpwuid_r writes only into `pwd` and `buf`, both sized as
-    // passed, and the strings it points `pwd` at live in `buf`.
-    unsafe {
-        let mut pwd = std::mem::zeroed::<libc::passwd>();
-        let mut buf = vec![0 as libc::c_char; 4096];
-        let mut out = std::ptr::null_mut();
-        let rc = libc::getpwuid_r(
-            libc::geteuid(),
-            &mut pwd,
-            buf.as_mut_ptr(),
-            buf.len(),
-            &mut out,
-        );
-        if rc != 0 || out.is_null() || pwd.pw_dir.is_null() {
-            return None;
-        }
-        let dir = CStr::from_ptr(pwd.pw_dir).to_bytes();
-        (!dir.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(dir)))
-    }
 }
 
 #[cfg(target_os = "macos")]

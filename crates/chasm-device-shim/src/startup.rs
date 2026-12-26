@@ -23,6 +23,8 @@ use crate::journal::{Journal, Origin, RecoverError, Recovered, recover};
 use crate::media::MediaStore;
 use crate::server::{self, Server};
 use crate::shim::Shim;
+#[cfg(target_os = "macos")]
+use crate::simulator::SimulatorDevice;
 
 const UPKEEP: Duration = Duration::from_secs(1);
 /// How long clients get to receive the last of a run.
@@ -89,7 +91,9 @@ pub fn run(dir: &Path, locked: impl FnOnce() -> Result<(), StartError>) -> Resul
     let socket_path = run::socket_path(&paths, &intent.device_id, &intent.run_id)
         .map_err(|e| StartError::Host(e.to_string()))?;
 
-    let backend = backend(&intent.backend)?;
+    // An earlier shim made it before it reached the device.
+    let first = !dir.join(JOURNAL_DIR).exists();
+    let backend = backend(&intent, first)?;
     let boot_uuid = procs::boot_session_uuid().map_err(doing("read the boot's ID"))?;
     let journal_dir = dir.join(JOURNAL_DIR);
     chasm_core::os::private_dir()
@@ -163,16 +167,24 @@ pub fn run(dir: &Path, locked: impl FnOnce() -> Result<(), StartError>) -> Resul
     Ok(())
 }
 
-fn backend(intent: &BackendIntent) -> Result<Arc<dyn Backend>, StartError> {
-    match intent {
+/// `first`: no other shim has served the run.
+#[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
+fn backend(intent: &Intent, first: bool) -> Result<Arc<dyn Backend>, StartError> {
+    match &intent.backend {
         BackendIntent::Fake { script } => {
             let script = std::fs::read(script).map_err(doing("read the script"))?;
             let script =
                 serde_json::from_slice(&script).map_err(|e| StartError::Intent(e.to_string()))?;
             Ok(Arc::new(FakeDevice::new(script)))
         }
+        #[cfg(target_os = "macos")]
+        BackendIntent::IosSimulator { udid, device_set } => {
+            let device = SimulatorDevice::open(udid, device_set.clone(), intent.fresh && first);
+            Ok(Arc::new(device.map_err(StartError::Backend)?))
+        }
+        #[cfg(not(target_os = "macos"))]
         BackendIntent::IosSimulator { .. } => Err(StartError::Backend(BackendError::Unavailable(
-            "this shim drives no simulators".to_owned(),
+            "simulators need a Mac".to_owned(),
         ))),
     }
 }

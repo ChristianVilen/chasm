@@ -57,6 +57,7 @@ mod reports;
 mod secrets;
 mod server;
 mod shim;
+mod simulator;
 #[cfg(unix)]
 mod startup;
 mod steps;
