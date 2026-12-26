@@ -131,11 +131,9 @@ impl Shell {
                     _ => None,
                 }
             }
-            Cmd::RestoreSession => self
-                .model
-                .archived
-                .is_empty()
-                .then(|| "No session is archived.".to_owned()),
+            Cmd::RestoreSession => (self.model.archived.is_empty()
+                && self.archives_elsewhere(cx).is_empty())
+            .then(|| "No session is archived.".to_owned()),
             Cmd::SnoozeSession => match self.acted_agents(cx) {
                 Ok(rows) if rows.iter().any(|r| r.archived()) => {
                     why(Err("The session is archived."))

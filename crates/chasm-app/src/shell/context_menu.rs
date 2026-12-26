@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::actions::focus::{Undo, UndoOffer};
+use crate::history::HistoryAct;
 use crate::history::filter::Place;
 use crate::prefix::Cmd;
 
@@ -211,15 +212,31 @@ impl Shell {
             }
             MenuTarget::GithubItem(project, number) => self.github_item_menu(project, *number, cx),
             MenuTarget::Archived => {
-                let archive = &self.model.archived;
-                if archive.is_empty() {
+                let others = self.archives_elsewhere(cx);
+                // Every profile's projects: a session can have run in
+                // another's.
+                let own = sidebar::archived::Archive {
+                    elsewhere: None,
+                    rows: &self.model.archived,
+                    names: sidebar::archived::Names::of(&self.all.projects),
+                };
+                let archives: Vec<_> = (std::iter::once(own))
+                    .chain(others.iter().map(|m| sidebar::archived::Archive {
+                        elsewhere: Some((&m.host, m.name.as_ref())),
+                        rows: &m.model.archived,
+                        names: sidebar::archived::Names::of(&m.model.projects),
+                    }))
+                    .collect();
+                if archives.iter().all(|a| a.rows.is_empty()) {
                     return None;
                 }
-                // Every profile's: a session can have run in another's.
-                let names = sidebar::archived::Names::of(&self.all.projects);
-                let rows = menu.search.rows(archive, &names);
+                let rows = menu.search.rows(&archives);
                 let filtered = !menu.search.query().trim().is_empty();
                 let now = sidebar::now_ms();
+                let ctx = |of: Option<&HostId>, id| match of.and_then(|h| self.peers.get(h)) {
+                    Some(shell) => shell.read(cx).menu_ctx(id, cx),
+                    None => ctx(id),
+                };
                 Some(sidebar::archived::menu(&rows, filtered, ctx, now))
             }
             MenuTarget::SideChats(parent) => {
@@ -397,8 +414,13 @@ impl Shell {
                     match pick_ {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
                         menu::Pick::ActAll(sessions, op) => this.focus_act_all(sessions, op, cx),
+                        menu::Pick::RestoreOn(session) => {
+                            let act = session.map(HistoryAct::Restore);
+                            this.act_on_past(act, window, cx)
+                        }
                         menu::Pick::BrowseArchived => this.open_archived_history(window, cx),
                         menu::Pick::PastSessions(worktree) => {
+                            let worktree = Hosted::new(this.host.id().clone(), worktree);
                             this.open_history_of(Place::Worktree(worktree), window, cx)
                         }
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),

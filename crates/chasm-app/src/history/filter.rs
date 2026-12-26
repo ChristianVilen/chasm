@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use chasm_protocol::{Harness, HistoryFilter, HistoryHit, HistoryScope, ProjectId, WorktreeRef};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 
+use crate::hosts::{HostId, Hosted};
 use crate::search;
 use crate::sidebar::SidebarModel;
 
@@ -41,12 +42,23 @@ impl When {
 pub enum Place {
     #[default]
     Any,
-    Project(ProjectId),
+    Project(Hosted<ProjectId>),
     /// In that worktree, listed or gone since; then the sessions elsewhere
     /// that mention its path.
-    Worktree(WorktreeRef),
+    Worktree(Hosted<WorktreeRef>),
     /// Outside every listed worktree, or nowhere known.
     Other,
+}
+
+impl Place {
+    /// The machine it is on, if on one.
+    pub fn host(&self) -> Option<&HostId> {
+        match self {
+            Place::Project(p) => Some(&p.host),
+            Place::Worktree(w) => Some(&w.host),
+            Place::Any | Place::Other => None,
+        }
+    }
 }
 
 /// What the worktree a session ran in has now.
@@ -93,6 +105,8 @@ impl Status {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filters {
+    /// The machine they ran on; `None` for any.
+    pub machine: Option<HostId>,
     pub harness: Option<Harness>,
     /// Sessions other tools started, which chasmd hides, are listed too.
     pub tools: bool,
@@ -106,6 +120,7 @@ impl Filters {
     /// How many differ from showing everything.
     pub fn count(&self) -> usize {
         [
+            self.machine.is_some(),
             self.harness.is_some(),
             self.tools,
             self.when != When::Any,
@@ -118,7 +133,19 @@ impl Filters {
         .count()
     }
 
-    /// The filter chasmd applies, at `now`.
+    /// Whether sessions of `host` can match.
+    pub fn takes(&self, host: &HostId) -> bool {
+        let only = |of: Option<&HostId>| of.is_none_or(|of| of == host);
+        only(self.machine.as_ref()) && only(self.place.host())
+    }
+
+    /// The machine they name, by itself or by its project.
+    pub fn host(&self) -> Option<&HostId> {
+        self.machine.as_ref().or(self.place.host())
+    }
+
+    /// The filter chasmd applies on a machine it takes, whose index is
+    /// `model`, at `now`.
     pub fn request(&self, model: &SidebarModel, now: DateTime<Local>) -> HistoryFilter {
         let day_start = |days_back: i64| {
             let date = now.date_naive() - chrono::Duration::days(days_back);
@@ -139,7 +166,7 @@ impl Filters {
             // Where a session that only mentions it ran, the filter on
             // what that worktree has now can't tell.
             mentions: match &self.place {
-                Place::Worktree(w) if self.kind == Kind::Any => Some(w.path.clone()),
+                Place::Worktree(w) if self.kind == Kind::Any => Some(w.value.path.clone()),
                 _ => None,
             },
             hidden: self.tools,
@@ -159,8 +186,8 @@ impl Filters {
             for w in &p.worktrees {
                 let here = match &self.place {
                     Place::Any => true,
-                    Place::Project(id) => *id == p.id,
-                    Place::Worktree(of) => of.project == p.id && of.path == w.path,
+                    Place::Project(of) => of.value == p.id,
+                    Place::Worktree(of) => of.value.project == p.id && of.value.path == w.path,
                     Place::Other => false,
                 };
                 let kind = match self.kind {
@@ -180,10 +207,10 @@ impl Filters {
         // One removed since still has the sessions that ran there.
         if let Place::Worktree(w) = &self.place
             && self.kind == Kind::Any
-            && !scope.include.contains(&w.path)
+            && !scope.include.contains(&w.value.path)
         {
-            scope.include.push(w.path.clone());
-            scope.exclude.retain(|path| *path != w.path);
+            scope.include.push(w.value.path.clone());
+            scope.exclude.retain(|path| *path != w.value.path);
         }
         Some(scope)
     }
@@ -258,54 +285,68 @@ pub fn ran_in(model: &SidebarModel, path: &str, hit: &HistoryHit) -> bool {
 }
 
 /// The rows in the order shown, each under its group's heading, `None`
-/// for none: by day or best match, as `hits` are, with those that only mention the worktree `place` names
-/// after its own under one heading; by project, each project's rows together, in the order
-/// projects first appear, sessions elsewhere last.
-pub fn arrange(
-    hits: &[HistoryHit],
+/// for none: by day or best match, as `hits` are, with those that only
+/// mention the worktree `place` names after its own under one heading; by
+/// project, each project's rows together, in the order projects first
+/// appear, sessions elsewhere last. `of` is a machine's index, with what
+/// its projects' headings call it, if anything.
+pub fn arrange<'a>(
+    hits: &[Hosted<HistoryHit>],
     group: Group,
     place: &Place,
-    model: &SidebarModel,
+    of: impl Fn(&HostId) -> (&'a SidebarModel, Option<&'a str>),
     now: DateTime<Local>,
 ) -> Vec<(Option<String>, Vec<usize>)> {
-    let elsewhere = |hit: &HistoryHit| match place {
-        Place::Worktree(w) if !ran_in(model, &w.path, hit) => {
-            Some(format!("Elsewhere, mentions {}", worktree_name(model, w)))
+    let elsewhere = |hit: &Hosted<HistoryHit>| match place {
+        Place::Worktree(w) if !ran_in(of(&hit.host).0, &w.value.path, &hit.value) => {
+            let name = worktree_name(of(&w.host).0, &w.value);
+            Some(format!("Elsewhere, mentions {name}"))
         }
         _ => None,
     };
     let mut groups: Vec<(Option<String>, Vec<usize>)> = Vec::new();
     // Where each project's group is, by the project: two may share a name.
-    let mut projects: HashMap<ProjectId, usize> = HashMap::new();
+    let mut projects: HashMap<(&HostId, ProjectId), usize> = HashMap::new();
     let mut other = Vec::new();
     for (at, hit) in hits.iter().enumerate() {
         match group {
             // Days come in order, and what is elsewhere last: only the last
             // group can grow.
             Group::Best | Group::Day => {
-                let day = || (group == Group::Day).then(|| day_label(hit.last_ms, now));
+                let day = || (group == Group::Day).then(|| day_label(hit.value.last_ms, now));
                 let label = elsewhere(hit).or_else(day);
                 match groups.last_mut() {
                     Some((last, rows)) if *last == label => rows.push(at),
                     _ => groups.push((label, vec![at])),
                 }
             }
-            Group::Project => match project_of(model, hit) {
-                Some((id, name)) => {
-                    let ix = *projects.entry(id).or_insert_with(|| {
-                        groups.push((Some(name), Vec::new()));
-                        groups.len() - 1
-                    });
-                    groups[ix].1.push(at);
+            Group::Project => {
+                let (model, machine) = of(&hit.host);
+                match project_of(model, &hit.value) {
+                    Some((id, name)) => {
+                        let ix = *projects.entry((&hit.host, id)).or_insert_with(|| {
+                            groups.push((Some(on(name, machine)), Vec::new()));
+                            groups.len() - 1
+                        });
+                        groups[ix].1.push(at);
+                    }
+                    None => other.push(at),
                 }
-                None => other.push(at),
-            },
+            }
         }
     }
     if !other.is_empty() {
         groups.push((Some("Elsewhere".to_owned()), other));
     }
     groups
+}
+
+/// `name`, of something on `machine` if it is named.
+pub fn on(name: String, machine: Option<&str>) -> String {
+    match machine {
+        Some(machine) => format!("{name} on {machine}"),
+        None => name,
+    }
 }
 
 #[cfg(test)]
@@ -401,7 +442,7 @@ mod tests {
     #[test]
     fn a_project_keeps_its_worktrees_and_leaves_out_the_rest() {
         let acme = ProjectId("acme".into());
-        let s = scope(filters(Place::Project(acme), Kind::Any)).unwrap();
+        let s = scope(filters(Place::Project(here(acme)), Kind::Any)).unwrap();
         assert_eq!(
             s.include,
             [
@@ -441,10 +482,10 @@ mod tests {
     #[test]
     fn a_worktree_s_own_sessions_come_first_then_those_that_mention_it() {
         let feat = |path: &str| {
-            Place::Worktree(WorktreeRef {
+            Place::Worktree(here(WorktreeRef {
                 project: ProjectId("acme".into()),
                 path: path.into(),
-            })
+            }))
         };
         let path = "/code/acme/.worktrees/feat";
         let asked = filters(feat(path), Kind::Any).request(&model(), Local::now());
@@ -476,6 +517,8 @@ mod tests {
             let day = Local.with_ymd_and_hms(2026, 3, d, 1, 0, 0);
             day.unwrap().timestamp_millis()
         };
+        let model = model();
+        let own = |_: &HostId| (&model, None);
         let hits = [
             hit("in", Some(path), at(10)),
             hit("below", Some("/code/acme/.worktrees/feat/src"), at(9)),
@@ -483,7 +526,7 @@ mod tests {
             hit("nowhere", None, at(8)),
         ];
         assert_eq!(
-            arrange(&hits, Group::Day, &feat(path), &model(), now),
+            arrange(&hits, Group::Day, &feat(path), own, now),
             [
                 (Some("Today".to_owned()), vec![0]),
                 (Some("Yesterday".to_owned()), vec![1]),
@@ -491,7 +534,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            arrange(&hits, Group::Best, &feat(path), &model(), now),
+            arrange(&hits, Group::Best, &feat(path), own, now),
             [
                 (None, vec![0, 1]),
                 (Some("Elsewhere, mentions feat".to_owned()), vec![2, 3]),
@@ -516,8 +559,12 @@ mod tests {
         assert_eq!(since(When::Week), Some(midnight(4).timestamp_millis()));
     }
 
-    fn hit(id: &str, cwd: Option<&str>, last_ms: i64) -> HistoryHit {
-        HistoryHit {
+    fn here<T>(value: T) -> Hosted<T> {
+        Hosted::new(HostId::Local, value)
+    }
+
+    fn hit(id: &str, cwd: Option<&str>, last_ms: i64) -> Hosted<HistoryHit> {
+        here(HistoryHit {
             profile: None,
             counts: None,
             harness: Harness::Claude,
@@ -533,7 +580,7 @@ mod tests {
             resume_command: format!("claude --resume {id}"),
             no_fork: None,
             archived: None,
-        }
+        })
     }
 
     #[test]
@@ -554,7 +601,7 @@ mod tests {
         ];
         let model = model();
         assert_eq!(
-            arrange(&hits, Group::Day, &Place::Any, &model, now),
+            arrange(&hits, Group::Day, &Place::Any, |_| (&model, None), now),
             [
                 (Some("Today".to_owned()), vec![0]),
                 (Some("Yesterday".to_owned()), vec![1, 2]),
@@ -563,11 +610,28 @@ mod tests {
             ]
         );
         assert_eq!(
-            arrange(&hits, Group::Project, &Place::Any, &model, now),
+            arrange(&hits, Group::Project, &Place::Any, |_| (&model, None), now),
             [
                 (Some("acme".to_owned()), vec![0, 3]),
                 (Some("beacon".to_owned()), vec![1]),
                 (Some("Elsewhere".to_owned()), vec![2, 4]),
+            ]
+        );
+        // A project of the same ID on a server is another.
+        let build = HostId::Remote(crate::hosts::ServerId::parse("srv-build").unwrap());
+        let there = |hit: Hosted<HistoryHit>| Hosted::new(build.clone(), hit.value);
+        let both = [
+            hits[0].clone(),
+            there(hits[0].clone()),
+            there(hits[2].clone()),
+        ];
+        let of = |host: &HostId| (&model, (!host.is_local()).then_some("build"));
+        assert_eq!(
+            arrange(&both, Group::Project, &Place::Any, of, now),
+            [
+                (Some("acme".to_owned()), vec![0]),
+                (Some("acme on build".to_owned()), vec![1]),
+                (Some("Elsewhere".to_owned()), vec![2]),
             ]
         );
         let last_year = Local.with_ymd_and_hms(2025, 12, 24, 9, 0, 0).unwrap();

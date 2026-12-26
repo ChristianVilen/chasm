@@ -202,6 +202,7 @@ fn finished(agent: &AgentRow) -> Option<&chasm_protocol::EffectiveAttention> {
 /// attention requests (always ordered first), newly fetched durable
 /// activity rows, and the agents `while_away` says finished a turn since.
 /// Returns `None` when nothing warrants a summary banner.
+#[allow(clippy::too_many_arguments)]
 pub fn build_while_away_summary(
     server_id: ServerId,
     model: &SidebarModel,

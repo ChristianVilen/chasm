@@ -105,7 +105,7 @@ A session found by one of its messages opens at that message, with find open and
 
 Click **Archived** at the bottom of the sidebar, or run **Restore an archived session…** from the command palette, to list the 20 sessions you archived last, each with its project and how long ago you archived it. Choose one with the mouse, or with the arrow keys and `Enter`, to restore it.
 
-Type to find a session by title or project among everything you've archived in the active profile. The menu shows the 20 best matches. To see the rest, choose **Browse all in History…** at the bottom, which opens History with its **Archived** filter on.
+Type to find a session by title or project among everything you've archived in the active profile. The menu shows the 20 best matches. Sessions archived on [servers](/servers/) you're connected to are listed too, with the server's name. To see the rest, choose **Browse all in History…** at the bottom, which opens History with its **Archived** filter on.
 
 #### Watches and wake-ups
 
@@ -121,8 +121,9 @@ Undoing the archive, or restoring the session at any time later, brings back wha
 
 For browsing and filtering, open **History** from the sidebar or press `⌘Y` (macOS) / `Ctrl+Shift+Y` (Linux and Windows).
 
-The History view pairs a filterable session list with a side-by-side conversation preview (with folded tool calls and selectable text). You can filter by:
+The History view pairs a filterable session list with a side-by-side conversation preview (with folded tool calls and selectable text). It lists the sessions of the [servers](/servers/) you're connected to as well, with the machine's name on each. You can filter by:
 
+- **Machine**, once you've added a server
 - **Harness** (Claude Code, Codex, Antigravity, Pi, OpenCode)
 - **Time range** (Today, Last 7 days, Last 30 days, or Any time)
 - **Project** (a specific project, or sessions outside your listed projects)

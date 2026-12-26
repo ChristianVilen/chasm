@@ -158,8 +158,9 @@ fn enter_verb(hit: &HistoryHit, gone: bool) -> &'static str {
 /// The results to keep beside the transcript when a session can't start.
 pub struct SearchResults {
     pub query: String,
-    pub hits: Vec<HistoryHit>,
+    pub hits: Vec<Hosted<HistoryHit>>,
     pub everywhere: bool,
+    /// The one chosen, of this machine.
     pub selected: HistoryHit,
 }
 
@@ -351,6 +352,8 @@ pub struct SearchSource {
     pub host: HostId,
     pub host_name: String,
     pub hub: Entity<SyncHub>,
+    /// Its index, of every profile.
+    pub model: Rc<SidebarModel>,
 }
 
 pub struct SearchPalette {
@@ -479,15 +482,9 @@ impl SearchPalette {
     }
 
     /// Keeps the hit as drawn even if a newer answer has since arrived,
-    /// filtered strictly to the owning host when handing results to a
-    /// single-host History view.
+    /// for History to list.
     pub fn results(&self, selected: &HistoryHit, cx: &App) -> SearchResults {
-        let hits = self
-            .rows
-            .iter()
-            .filter(|row| row.target.host == self.host)
-            .map(|row| row.target.value.clone())
-            .collect();
+        let hits = self.rows.iter().map(|row| row.target.clone()).collect();
         SearchResults {
             query: self.query.read(cx).text().to_owned(),
             hits,
@@ -694,7 +691,12 @@ impl SearchPalette {
     ) -> impl IntoElement + use<> {
         let hit = &row.target.value;
         let selected = at == self.selected;
-        let place = ran(&self.model, hit.cwd.as_deref());
+        let other = (self.extra_sources.iter()).find(|s| s.host == row.target.host);
+        let (model, profile) = match other {
+            Some(source) => (&source.model, None),
+            None => (&self.model, self.profile.as_deref()),
+        };
+        let place = ran(model, hit.cwd.as_deref());
         let gone = row.directory_missing;
         let badge = (!self.extra_sources.is_empty()
             || self.host_label.is_some()
@@ -787,24 +789,10 @@ impl SearchPalette {
                                 d.child("·").child(history_hit::open_in_chasm())
                             })
                             .when_some(badge, |d, (host, label)| {
-                                d.child("·").child(
-                                    div()
-                                        .flex_none()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if host.is_local() {
-                                            style::muted()
-                                        } else {
-                                            style::accent()
-                                        })
-                                        .child(label),
-                                )
+                                d.child("·").child(history_hit::machine(&host, label))
                             })
                             .when_some(
-                                crate::switcher::mark(
-                                    &self.model,
-                                    self.profile.as_deref(),
-                                    hit.profile.as_deref(),
-                                ),
+                                crate::switcher::mark(model, profile, hit.profile.as_deref()),
                                 |d, mark| d.child("·").child(mark),
                             ),
                     )

@@ -72,13 +72,16 @@ impl Recent {
     }
 
     /// What History lists them by.
-    fn place(&self) -> Place {
+    fn place(&self, host: &HostId) -> Place {
         match &self.only {
-            Some(path) => Place::Worktree(WorktreeRef {
-                project: self.project.clone(),
-                path: path.clone(),
-            }),
-            None => Place::Project(self.project.clone()),
+            Some(path) => Place::Worktree(Hosted::new(
+                host.clone(),
+                WorktreeRef {
+                    project: self.project.clone(),
+                    path: path.clone(),
+                },
+            )),
+            None => Place::Project(Hosted::new(host.clone(), self.project.clone())),
         }
     }
 
@@ -382,7 +385,7 @@ impl Shell {
             late: false,
         };
         let mut filter = Filters {
-            place: recent.place(),
+            place: recent.place(self.host.id()),
             ..Filters::default()
         }
         .request(&self.all, sidebar::local_now());
@@ -542,7 +545,7 @@ impl Shell {
             Some(_) => "PAST SESSIONS".to_owned(),
             None => format!("PAST SESSIONS IN {}", group.name.to_uppercase()),
         };
-        let place = recent.place();
+        let place = recent.place(self.host.id());
         let rest = recent.more.then(|| {
             div()
                 .id("recent-sessions-all")

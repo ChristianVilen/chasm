@@ -12,6 +12,8 @@ use chasm_protocol::{ProjectId, SessionId};
 use chasm_ui::menu::MenuItem;
 use chrono::{Local, TimeZone};
 
+use crate::hosts::{HostId, Hosted};
+
 use super::menu::{MenuCtx, Pick, disabled, item, stop_tag};
 use super::model::{AgentRow, Archived, ProjectGroup};
 use crate::actions::focus::FocusOp;
@@ -36,15 +38,42 @@ impl<'a> Names<'a> {
     }
 }
 
-/// An archived session with its project's name.
-pub type Entry<'a> = (&'a AgentRow, &'a str);
+/// A machine's archived sessions.
+pub struct Archive<'a> {
+    /// The machine and its name, unless it is the one in view.
+    pub elsewhere: Option<(&'a HostId, &'a str)>,
+    pub rows: &'a Archived,
+    pub names: Names<'a>,
+}
+
+/// An archived session with its project's name, and its machine if that
+/// isn't the one in view.
+#[derive(Clone, Copy)]
+pub struct Entry<'a> {
+    row: &'a AgentRow,
+    project: &'a str,
+    elsewhere: Option<(&'a HostId, &'a str)>,
+}
+
+impl Entry<'_> {
+    /// Where it was: its project, on its machine.
+    fn place(&self) -> String {
+        match self.elsewhere {
+            Some((_, machine)) => format!("{} on {machine}", self.project),
+            None => self.project.to_owned(),
+        }
+    }
+}
+
+/// The rows found in these archives, each by the archive's index.
+type Found = (Vec<Archived>, Vec<(usize, SessionId)>);
 
 /// What is typed in the menu, and what it found last: the window draws far
 /// more often than either changes.
 #[derive(Default)]
 pub struct Search {
     query: String,
-    found: RefCell<Option<(Archived, Vec<SessionId>)>>,
+    found: RefCell<Option<Found>>,
 }
 
 impl Search {
@@ -57,21 +86,42 @@ impl Search {
         self.found.take();
     }
 
-    /// The rows the menu shows of `archive`.
-    pub fn rows<'a>(&self, archive: &'a Archived, names: &Names<'a>) -> Vec<Entry<'a>> {
+    /// The rows the menu shows of `archives`.
+    pub fn rows<'a>(&self, archives: &[Archive<'a>]) -> Vec<Entry<'a>> {
         let mut found = self.found.borrow_mut();
-        if !(found.as_ref()).is_some_and(|(of, _)| of.same(archive)) {
+        let known = (found.as_ref()).is_some_and(|(of, _)| {
+            of.len() == archives.len() && of.iter().zip(archives).all(|(of, a)| of.same(a.rows))
+        });
+        if !known {
             let rows = match self.query.trim() {
-                "" => archive.recent(SHOWN),
-                query => best(archive, names, query),
+                "" => recent(archives),
+                query => best(archives, query),
             };
-            *found = Some((archive.clone(), rows.iter().map(|r| r.id).collect()));
+            let of = archives.iter().map(|a| a.rows.clone()).collect();
+            *found = Some((of, rows));
         }
-        (found.iter().flat_map(|(_, ids)| ids))
-            .filter_map(|id| archive.get(*id))
-            .map(|row| (row, names.get(row)))
+        (found.iter().flat_map(|(_, rows)| rows))
+            .filter_map(|(at, id)| {
+                let archive = &archives[*at];
+                let row = archive.rows.get(*id)?;
+                Some(Entry {
+                    row,
+                    project: archive.names.get(row),
+                    elsewhere: archive.elsewhere,
+                })
+            })
             .collect()
     }
+}
+
+/// The latest archived of all.
+fn recent(archives: &[Archive]) -> Vec<(usize, SessionId)> {
+    let mut rows: Vec<(usize, &AgentRow)> = (archives.iter().enumerate())
+        .flat_map(|(at, a)| a.rows.recent(SHOWN).into_iter().map(move |row| (at, row)))
+        .collect();
+    rows.sort_by_key(|(_, row)| row.archive_order());
+    rows.truncate(SHOWN);
+    rows.into_iter().map(|(at, row)| (at, row.id)).collect()
 }
 
 /// How well a row matches, the greatest best: in more than scattered
@@ -104,31 +154,36 @@ fn rank(words: &[&str], title: &str, project: &str) -> Option<Rank> {
 /// The archived sessions `query` matches best, the latest archived first
 /// of equals. Matches of scattered letters show only when nothing matches
 /// better.
-fn best<'a>(archive: &'a Archived, names: &Names<'a>, query: &str) -> Vec<&'a AgentRow> {
+fn best(archives: &[Archive], query: &str) -> Vec<(usize, SessionId)> {
     let words: Vec<&str> = query.split_whitespace().collect();
-    let mut ranked: Vec<(Rank, &AgentRow)> = (archive.iter())
-        .filter_map(|row| Some((rank(&words, &row.title, names.get(row))?, row)))
+    let mut ranked: Vec<(Rank, usize, &AgentRow)> = (archives.iter().enumerate())
+        .flat_map(|(at, a)| a.rows.iter().map(move |row| (at, a, row)))
+        .filter_map(|(at, a, row)| Some((rank(&words, &row.title, a.names.get(row))?, at, row)))
         .collect();
-    if ranked.iter().any(|((whole, ..), _)| *whole) {
-        ranked.retain(|((whole, ..), _)| *whole);
+    if ranked.iter().any(|((whole, ..), ..)| *whole) {
+        ranked.retain(|((whole, ..), ..)| *whole);
     }
-    ranked.sort_unstable_by_key(|(rank, row)| (Reverse(*rank), row.archive_order()));
+    ranked.sort_unstable_by_key(|(rank, at, row)| (Reverse(*rank), row.archive_order(), *at));
     ranked.truncate(SHOWN);
-    ranked.into_iter().map(|(_, row)| row).collect()
+    ranked
+        .into_iter()
+        .map(|(_, at, row)| (at, row.id))
+        .collect()
 }
 
 /// What tells each of `rows` from the others with its title and project:
 /// the directory and harness where they differ, and when each was started
 /// where those don't tell them all apart. Never its ID.
 fn notes(rows: &[Entry]) -> Vec<Option<String>> {
-    let mut groups: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
-    for (ix, (row, project)) in rows.iter().enumerate() {
-        groups.entry((&row.title, project)).or_default().push(ix);
+    let mut groups: HashMap<(&str, String), Vec<usize>> = HashMap::new();
+    for (ix, entry) in rows.iter().enumerate() {
+        let twins = groups.entry((&entry.row.title, entry.place()));
+        twins.or_default().push(ix);
     }
     let mut notes = vec![None; rows.len()];
     for twins in groups.into_values().filter(|twins| twins.len() > 1) {
         let of = |part: &dyn Fn(&AgentRow) -> String| -> Vec<String> {
-            twins.iter().map(|&ix| part(rows[ix].0)).collect()
+            twins.iter().map(|&ix| part(rows[ix].row)).collect()
         };
         let distinct = |parts: &[String]| parts.iter().collect::<HashSet<_>>().len();
         let mut parts = vec![
@@ -170,16 +225,21 @@ fn notes(rows: &[Entry]) -> Vec<Option<String>> {
 pub fn menu(
     rows: &[Entry],
     filtered: bool,
-    cx: impl Fn(SessionId) -> MenuCtx,
+    cx: impl Fn(Option<&HostId>, SessionId) -> MenuCtx,
     now_ms: i64,
 ) -> Vec<MenuItem<Pick>> {
     let mut items = Vec::with_capacity(rows.len() + 3);
     if !filtered {
         items.push(MenuItem::heading("Restore an archived session"));
     }
-    items.extend(rows.iter().zip(notes(rows)).map(|((row, project), note)| {
-        let pick = Pick::Act(row.id, FocusOp::Restore);
-        let why = cx(row.id)
+    items.extend(rows.iter().zip(notes(rows)).map(|(entry, note)| {
+        let row = entry.row;
+        let host = entry.elsewhere.map(|(host, _)| host);
+        let pick = match host {
+            Some(host) => Pick::RestoreOn(Hosted::new(host.clone(), row.id)),
+            None => Pick::Act(row.id, FocusOp::Restore),
+        };
+        let why = cx(host, row.id)
             .unavailable()
             .or_else(|| row.stop.as_ref().map(|s| stop_tag(s).0));
         let item = match why {
@@ -189,7 +249,7 @@ pub fn menu(
             }
             Some(why) => disabled(&row.title, Some(why.into()), pick),
         };
-        let item = item.aside((*project).to_owned());
+        let item = item.aside(entry.place());
         match note {
             Some(note) => item.subtitle(note),
             None => item,
@@ -234,21 +294,65 @@ mod tests {
         SidebarModel::build(&rows)
     }
 
+    fn archive<'a>(
+        model: &'a SidebarModel,
+        elsewhere: Option<(&'a HostId, &'a str)>,
+    ) -> Archive<'a> {
+        Archive {
+            elsewhere,
+            rows: &model.archived,
+            names: Names::of(&model.projects),
+        }
+    }
+
+    #[test]
+    fn every_machine_s_sessions_are_listed_and_found_together() {
+        let titled =
+            |title: &'static str| model(2, move |k, s| s.title = Some(format!("{title} {k}")));
+        let (here, there) = (titled("here"), titled("there"));
+        let build = HostId::Remote(crate::hosts::ServerId::parse("srv-build").unwrap());
+        let archives = [
+            archive(&here, None),
+            archive(&there, Some((&build, "build"))),
+        ];
+        let mut search = Search::default();
+        let shown = |search: &Search| {
+            menu(&search.rows(&archives), true, |_, _| ctx(), 0)
+                .into_iter()
+                .filter_map(|i| Some((i.label.to_string(), i.aside?.to_string(), i.action?)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&search).len(), 4);
+        search.ask("there 2".into());
+        let id = there.archived.recent(2)[1].id;
+        assert_eq!(
+            shown(&search),
+            [(
+                "there 2".to_owned(),
+                "beacon on build".to_owned(),
+                Pick::RestoreOn(Hosted::new(build.clone(), id))
+            )]
+        );
+    }
+
     fn found(model: &SidebarModel, query: &str) -> Vec<String> {
         let mut search = Search::default();
         search.ask(query.to_owned());
-        let names = Names::of(&model.projects);
-        (search.rows(&model.archived, &names).iter())
-            .map(|(row, project)| format!("{} {project}", row.title))
+        (search.rows(&[archive(model, None)]).iter())
+            .map(|e| format!("{} {}", e.row.title, e.place()))
             .collect()
     }
 
     fn items(model: &SidebarModel, query: &str) -> Vec<MenuItem<Pick>> {
         let mut search = Search::default();
         search.ask(query.to_owned());
-        let names = Names::of(&model.projects);
-        let rows = search.rows(&model.archived, &names);
-        menu(&rows, !query.is_empty(), |_| ctx(), 1_000_000 + 5 * 60_000)
+        let rows = search.rows(&[archive(model, None)]);
+        menu(
+            &rows,
+            !query.is_empty(),
+            |_, _| ctx(),
+            1_000_000 + 5 * 60_000,
+        )
     }
 
     #[test]
@@ -375,7 +479,7 @@ mod tests {
     fn what_was_found_is_found_again_only_when_the_archive_changes() {
         let (one, two) = (model(1, |_, _| {}), model(2, |_, _| {}));
         let search = Search::default();
-        let rows = |m: &SidebarModel| search.rows(&m.archived, &Names::of(&m.projects)).len();
+        let rows = |m: &SidebarModel| search.rows(&[archive(m, None)]).len();
         assert_eq!((rows(&one), rows(&one), rows(&two)), (1, 1, 2));
     }
 }

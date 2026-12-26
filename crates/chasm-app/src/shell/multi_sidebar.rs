@@ -404,10 +404,13 @@ impl MultiSidebar {
             total_attention.needs_you += focus.attention.needs_you;
             total_attention.unread += focus.attention.unread;
             let is_active = *host_id == active_host;
+            // The button's menu lists every machine's.
+            if is_active && !focus.archived.is_empty() || combined_archived.is_empty() {
+                combined_archived = focus.archived.clone();
+            }
             if is_active {
                 active_focused = focus.focused;
                 active_sort = shell.sidebar_order().sort;
-                combined_archived = focus.archived.clone();
             }
 
             let entry = reg.entry(host_id);

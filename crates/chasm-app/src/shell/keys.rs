@@ -21,7 +21,8 @@ use super::toasts::ToastAction;
 use super::{Notice, PendingSheet, Shell};
 use crate::changes::{ChangesEvent, ChangesView, Recipient};
 use crate::chooser::{self, Chooser, ChooserEvent, Opens, Target};
-use crate::history::{HistoryBrowser, HistoryEvent};
+use crate::history::{HistoryAct, HistoryBrowser, HistoryEvent};
+use crate::hosts::Hosted;
 use crate::keymap::Keymap;
 use crate::palette::List;
 use crate::prefix::{Cmd, Held};
@@ -1027,6 +1028,9 @@ impl Shell {
                             host: h.id().clone(),
                             host_name: reg.host_display_name(h.id()).to_owned(),
                             hub: h.hub().clone(),
+                            model: (self.peers.get(h.id()))
+                                .map(|shell| shell.read(cx).all.clone())
+                                .unwrap_or_default(),
                         })
                         .collect()
                 })
@@ -1053,10 +1057,9 @@ impl Shell {
                         if &hosted.host == this.host.id() {
                             this.continue_hit(&hosted.hit, Some(palette), window, cx);
                         } else {
-                            cx.emit(super::WindowEvent::OpenSearchHit {
-                                host: hosted.host.clone(),
-                                hit: Box::new(hosted.hit.clone()),
-                            });
+                            let act = HistoryAct::Continue(Box::new(hosted.hit.clone()));
+                            let act = Hosted::new(hosted.host.clone(), act);
+                            cx.emit(super::WindowEvent::ActOnPast(act));
                         }
                     }
                     SearchEvent::Dismissed(_) => {
@@ -1125,12 +1128,11 @@ impl Shell {
         self.settings = None;
         self.diagnostics = None;
         self.archive = None;
-        let hub = self.hub.clone();
-        let model = self.all.clone();
-        let profile = self.profile.clone().filter(|_| self.all.multi());
+        let machines = self.history_machines(cx);
+        let own = self.host.id().clone();
         let links = Self::web_links(super::web_links::LinkFrom::History, cx);
         let view = cx.new(|cx| {
-            let mut view = HistoryBrowser::new(hub, model, profile, results, window, cx);
+            let mut view = HistoryBrowser::new(machines, own, results, window, cx);
             view.set_web_links(links);
             view
         });
@@ -1138,13 +1140,11 @@ impl Shell {
             &view,
             window,
             |this, _, event: &HistoryEvent, window, cx| match event {
-                HistoryEvent::Continue(hit) => this.continue_hit(hit, None, window, cx),
+                HistoryEvent::Act(act) => this.act_on_past(act.clone(), window, cx),
                 HistoryEvent::Recover(project, hit) => {
                     this.pending_sheet = Some(PendingSheet::Recover(project.clone(), hit.clone()));
                     cx.notify();
                 }
-                HistoryEvent::Fork(hit) => this.fork_hit(hit, cx),
-                HistoryEvent::OpenWorktree(worktree) => this.select_worktree(worktree.clone(), cx),
                 HistoryEvent::CopyLink(session) => this.copy_session_link(*session, cx),
                 HistoryEvent::Delete(hit) => {
                     this.pending_sheet = Some(PendingSheet::DeleteHistory(hit.clone()));
@@ -1751,7 +1751,7 @@ impl Shell {
     /// Starts a chasm session of its own continuing a past session: a
     /// Claude one from its last reply, another whole. The past session
     /// stays as it was.
-    fn fork_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
+    pub(super) fn fork_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; nothing can start now.", cx);
         }
@@ -1803,7 +1803,7 @@ impl Shell {
                     Some(palette) => palette.read(cx).results(hit, cx),
                     None => search::SearchResults {
                         query: String::new(),
-                        hits: vec![hit.clone()],
+                        hits: Vec::new(),
                         everywhere: false,
                         selected: hit.clone(),
                     },

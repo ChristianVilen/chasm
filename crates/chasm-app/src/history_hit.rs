@@ -84,6 +84,18 @@ fn last_two(path: &str) -> (&str, &str) {
     (&trimmed[start..=head.len()], leaf)
 }
 
+/// The machine a hit is on, for the second line of its row.
+pub(crate) fn machine(host: &HostId, name: SharedString) -> Div {
+    div()
+        .flex_none()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(match host.is_local() {
+            true => style::muted(),
+            false => style::accent(),
+        })
+        .child(name)
+}
+
 /// The marker on a row of a session Chasm runs.
 pub(crate) fn open_in_chasm() -> Div {
     div()

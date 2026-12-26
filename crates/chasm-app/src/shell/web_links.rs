@@ -53,7 +53,10 @@ impl Shell {
         }
         let session = match from {
             LinkFrom::Chat(session) => session,
-            LinkFrom::History => (self.history.as_ref()?.view.read(cx)).previewed_session()?,
+            LinkFrom::History => {
+                let (host, session) = self.history.as_ref()?.view.read(cx).previewed()?;
+                session.filter(|_| host == *self.host.id())?
+            }
             LinkFrom::Changes => self.selected()?.agent()?,
         };
         let row = self.all.agent(session)?;
@@ -77,7 +80,17 @@ impl Shell {
             ..Place::default()
         };
         let target = LinkTarget::Url(url.to_owned());
-        route_for_host(self.host.id(), &target, inverted, &place)
+        route_for_host(&self.linking_host(from, cx), &target, inverted, &place)
+    }
+
+    /// The machine whose pages `from` links: in History the previewed
+    /// session's.
+    fn linking_host(&self, from: LinkFrom, cx: &App) -> HostId {
+        let previewed = match from {
+            LinkFrom::History => (self.history.as_ref()).and_then(|h| h.view.read(cx).previewed()),
+            LinkFrom::Chat(_) | LinkFrom::Changes => None,
+        };
+        previewed.map_or_else(|| self.host.id().clone(), |(host, _)| host)
     }
 
     fn open_web_link(
@@ -94,7 +107,11 @@ impl Shell {
             }
             Some(LinkRoute::System(url)) => crate::dev_control::open_url(&url, cx),
             Some(LinkRoute::ServerPage(url)) => {
-                self.open_own_url(&url, cx);
+                let host = self.linking_host(from, cx);
+                match self.peers.get(&host).filter(|_| host != *self.host.id()) {
+                    Some(shell) => shell.update(cx, |shell, cx| shell.open_own_url(&url, cx)),
+                    None => self.open_own_url(&url, cx),
+                };
             }
             _ => {}
         }

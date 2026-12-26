@@ -1,9 +1,11 @@
 //! History: every harness's past sessions in the main area, a page at a
 //! time, with the selected one's conversation beside them.
 //!
+//! It lists the sessions of every connected machine, each asked by itself
+//! ([`source`]) and shown as it answers, merged into one order ([`merge`]).
 //! The list asks chasmd for a page ([`FetchReq::BrowseHistory`]) as the
 //! query or a filter changes and for the next as it scrolls near its end;
-//! only the latest request's answer is shown. A query's matches come best
+//! only the latest question's answers are shown. A query's matches come best
 //! first, without headings, unless grouped by day. The preview asks for the
 //! selected session's newest messages ([`FetchReq::HistoryMessages`]) and
 //! for earlier ones on request, and shows each run of tool calls between
@@ -11,13 +13,18 @@
 //! select and copy as the chat's do. A row's right-click menu holds the
 //! preview's actions, copying its ID or resume command, revealing its
 //! transcript and deleting it; ⌘⌫ deletes the selected row while the query
-//! is empty. The shell acts on what's chosen ([`HistoryEvent`]); deleting
-//! asks first ([`delete`]). The preview of a session found by a message
-//! shows at that message, and has a find bar ([`find`]).
+//! is empty. The shell acts on what's chosen ([`HistoryEvent`]), on the
+//! session's machine; deleting asks first ([`delete`]). The preview of a
+//! session found by a message shows at that message, and has a find bar
+//! ([`find`]).
 
 pub mod delete;
 pub mod filter;
 pub mod find;
+mod merge;
+mod source;
+
+pub use source::Machine;
 
 use crate::style::Pressable;
 use chasm_ui::tip::Beside as _;
@@ -30,8 +37,8 @@ use chasm_editor::{DeleteToLineStart, Editor, EditorEvent};
 use chasm_markup_view::SelectBody;
 use chasm_model::ItemStatus;
 use chasm_protocol::{
-    FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
-    HistoryMessage, HistoryOrder, ProjectId, SessionId, WorktreeRef,
+    FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryHit, HistoryMessage, HistoryOrder,
+    ProjectId, SessionId, WorktreeRef,
 };
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
@@ -51,14 +58,14 @@ use crate::chat::{
 use crate::chooser::{Confirm, Dismiss, Next, Previous, key_hint, query_style};
 use crate::harness;
 use crate::history_hit;
-use crate::hosts::HostId;
+use crate::hosts::{HostId, Hosted};
 use crate::icons::{Icon, icon};
 use crate::search::{self, place};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
-use crate::sync::{Fetched, SyncHub};
 use filter::{Filters, Group, Kind, Place, Status, When};
+use source::{Question, Source};
 
 /// Sessions asked for per page.
 const PAGE: u32 = 50;
@@ -71,15 +78,25 @@ const REFRESH: Duration = Duration::from_secs(2);
 /// How close to the list's end a drawn row asks for the next page.
 const AHEAD: usize = 15;
 
-pub enum HistoryEvent {
+/// What to do with a past session, on its machine.
+#[derive(Clone, Debug)]
+pub enum HistoryAct {
     Continue(Box<HistoryHit>),
-    Recover(ProjectId, Box<HistoryHit>),
     Fork(Box<HistoryHit>),
     OpenWorktree(WorktreeRef),
+    /// Restores a session chasm archived.
+    Restore(SessionId),
+}
+
+pub enum HistoryEvent {
+    Act(Hosted<HistoryAct>),
+    /// Looks for the directory of this machine's session among the removed
+    /// worktrees of this machine's project.
+    Recover(ProjectId, Box<HistoryHit>),
     /// Asks to copy the chasm session's link.
     CopyLink(SessionId),
     /// Asks to delete the session.
-    Delete(Box<HistoryHit>),
+    Delete(Hosted<Box<HistoryHit>>),
     Close,
 }
 
@@ -87,21 +104,15 @@ const DELETE_KEY: &str = chasm_editor::by_platform!("cmd-backspace", "ctrl-shift
 
 actions!(history, [DeleteSelected]);
 
-type FetchFn = Box<dyn Fn(FetchReq, &mut Context<HistoryBrowser>) -> FetchId>;
-
 /// A session as the list and the preview know it.
-type Key = (Harness, String);
+type Key = (HostId, Harness, String);
 
-fn key(hit: &HistoryHit) -> Key {
-    (hit.harness, hit.native_id.clone())
+fn key(host: &HostId, hit: &HistoryHit) -> Key {
+    (host.clone(), hit.harness, hit.native_id.clone())
 }
 
-/// What a listing was asked with.
-#[derive(Clone, Debug, PartialEq)]
-struct Asked {
-    query: String,
-    filter: HistoryFilter,
-    order: HistoryOrder,
+fn key_of(hit: &Hosted<HistoryHit>) -> Key {
+    key(&hit.host, &hit.value)
 }
 
 /// Whether `query` has a word to find.
@@ -120,7 +131,7 @@ enum Line {
 #[derive(Clone, Debug, PartialEq)]
 enum Drawn {
     Heading(SharedString),
-    Hit(Box<HistoryHit>),
+    Hit(Box<Hosted<HistoryHit>>),
 }
 
 /// The part of `old` that has to be replaced to become `new`, and how many
@@ -137,6 +148,7 @@ fn changed<T: PartialEq>(old: &[T], new: &[T]) -> (std::ops::Range<usize>, usize
 /// Which filter's menu is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Menu {
+    Machine,
     Harness,
     When,
     Place,
@@ -148,6 +160,7 @@ enum Menu {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Pick {
+    Machine(Option<HostId>),
     Harness(Option<Harness>),
     /// Shows or hides the sessions other tools started.
     Tools,
@@ -272,12 +285,12 @@ fn shown(messages: &[HistoryMessage]) -> Vec<Shown> {
 }
 
 pub struct HistoryBrowser {
-    fetch: FetchFn,
-    /// The machine whose sessions it lists.
-    host: HostId,
-    /// The home directory in the paths of the sessions listed.
-    home: Option<std::path::PathBuf>,
-    model: Rc<SidebarModel>,
+    /// The machines whose sessions it lists, this one's first.
+    sources: Vec<Source>,
+    /// The machine in view, asked even while not connected, to say so.
+    own: HostId,
+    /// Of a machine not listed.
+    no_index: SidebarModel,
     query: Entity<Editor>,
     filters: Filters,
     /// How the rows are arranged without a query.
@@ -290,36 +303,22 @@ pub struct HistoryBrowser {
     row_menu: Option<RowMenu>,
     /// Row menus opened so far.
     row_menus: usize,
-    /// Sessions deleted since the rows were last asked for, which answers
-    /// read before then still hold.
-    forgotten: HashSet<Key>,
-    hits: Vec<HistoryHit>,
+    /// The rows of the sources that answered `shown`, merged.
+    hits: Vec<Hosted<HistoryHit>>,
     lines: Vec<Line>,
     /// What `lines` drew, row for row.
     drawn: Vec<Drawn>,
     list: ListState,
     bounce: Rc<RefCell<Bounce>>,
-    next: Option<HistoryCursor>,
-    /// The request for the first page whose answer shows next.
-    req: Option<FetchId>,
-    /// The request for the page after `hits`.
-    more: Option<FetchId>,
-    /// Why the last page after `hits` didn't come; it isn't asked again
-    /// by itself.
-    more_failed: Option<String>,
-    /// The query and filter the first page asked for, which every page
-    /// after it asks for too.
-    asked: Option<Asked>,
-    /// The profile whose sessions it lists; `None` without profiles.
-    profile: Option<String>,
+    /// What was asked last.
+    asked: Option<Question>,
+    /// What the rows shown answer.
+    shown: Option<Question>,
     /// It lists every profile's sessions.
     everywhere: bool,
-    /// What the rows shown were asked with.
-    shown: Option<Asked>,
-    indexing: bool,
-    error: Option<String>,
-    answered: bool,
     selected: Option<Key>,
+    /// It was selected as the first row, not by the user.
+    auto: bool,
     preview: Option<Preview>,
     missing: bool,
     markup: Rc<chasm_markup_view::MarkupStyle>,
@@ -334,8 +333,8 @@ pub struct HistoryBrowser {
     color_revision: style::ColorRevision,
     debounce: Option<Task<()>>,
     /// Enter came before the rows of the query typed: the session
-    /// selected once they come continues, unless the query changes or
-    /// another row is chosen first.
+    /// selected once they come, from every machine that isn't slow,
+    /// continues, unless the query changes or another row is chosen first.
     confirm_pending: bool,
     refresh: Option<Task<()>>,
     /// Escape is down since it last dismissed something: its repeats
@@ -380,37 +379,25 @@ impl Focusable for HistoryBrowser {
 }
 
 impl HistoryBrowser {
-    /// History over `model`, every profile's rows, listing `profile`'s
-    /// sessions until told to list every profile's.
+    /// History over the sessions of `machines`, `own` the one in view, of
+    /// the profile shown on each until told to list every profile's.
     pub fn new(
-        hub: Entity<SyncHub>,
-        model: Rc<SidebarModel>,
-        profile: Option<String>,
+        machines: Vec<Machine>,
+        own: HostId,
         results: Option<search::SearchResults>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let host = hub.read(cx).host().clone();
-        let home = match host.is_local() {
-            true => crate::paths::home_dir(),
-            false => Some(crate::paths::SERVER_HOME.into()),
-        };
-        let fetch: FetchFn = Box::new(move |what, cx| {
-            let me = cx.weak_entity();
-            hub.update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched))
-        });
-        let mut this = Self::with_fetch(fetch, model, profile, results, window, cx);
-        this.home = home;
-        this.host = host;
-        this
+        let sources = (machines.into_iter())
+            .filter(|m| m.connected || m.host == own)
+            .map(Source::new)
+            .collect();
+        Self::with_sources(sources, own, results, window, cx)
     }
 
-    /// History sending its fetches through `fetch`; their answers come to
-    /// [`HistoryBrowser::fetched`].
-    fn with_fetch(
-        fetch: FetchFn,
-        model: Rc<SidebarModel>,
-        profile: Option<String>,
+    fn with_sources(
+        sources: Vec<Source>,
+        own: HostId,
         results: Option<search::SearchResults>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -437,10 +424,9 @@ impl HistoryBrowser {
         style::observe_theme_colors(cx).detach();
         let zoom = chasm_ui::theme::zoom(cx);
         let mut this = Self {
-            fetch,
-            host: HostId::Local,
-            home: crate::paths::home_dir(),
-            model,
+            sources,
+            own,
+            no_index: SidebarModel::default(),
             query,
             filters: Filters::default(),
             group: Group::Day,
@@ -449,24 +435,16 @@ impl HistoryBrowser {
             menu: None,
             row_menu: None,
             row_menus: 0,
-            forgotten: HashSet::new(),
             hits: Vec::new(),
             lines: Vec::new(),
             drawn: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             bounce: Rc::default(),
-            next: None,
-            req: None,
-            more: None,
-            more_failed: None,
             asked: None,
             shown: None,
-            profile,
             everywhere: false,
-            indexing: false,
-            error: None,
-            answered: false,
             selected: None,
+            auto: false,
             preview: None,
             missing: false,
             markup: Rc::new(style::chat_markup(true, zoom)),
@@ -484,16 +462,71 @@ impl HistoryBrowser {
             _edits: edits,
             _activation: activation,
         };
-        if let Some(results) = results {
-            this.everywhere = results.everywhere;
-            this.searched = searches(&results.query);
-            this.hits = results.hits;
-            this.answered = true;
-            this.missing(&results.selected, cx);
-        } else {
-            this.ask(cx);
+        match results {
+            Some(results) => this.show_results(results, cx),
+            None => this.ask(cx),
         }
         this
+    }
+
+    /// Lists what a search found, the session chosen there selected.
+    fn show_results(&mut self, results: search::SearchResults, cx: &mut Context<Self>) {
+        self.everywhere = results.everywhere;
+        self.searched = searches(&results.query);
+        let question = Question {
+            query: results.query,
+            filters: Filters::default(),
+            order: HistoryOrder::Newest,
+            everywhere: results.everywhere,
+        };
+        for source in &mut self.sources {
+            source.hits = (results.hits.iter())
+                .filter(|h| h.host == source.host)
+                .map(|h| h.value.clone())
+                .collect();
+            source.shown = Some(source::Asked {
+                question: question.clone(),
+                filter: Default::default(),
+            });
+        }
+        self.asked = Some(question.clone());
+        self.shown = Some(question);
+        self.missing(&results.selected, cx);
+    }
+
+    fn source(&self, host: &HostId) -> Option<&Source> {
+        self.sources.iter().find(|s| s.host == *host)
+    }
+
+    fn source_mut(&mut self, host: &HostId) -> Option<&mut Source> {
+        self.sources.iter_mut().find(|s| s.host == *host)
+    }
+
+    /// Sessions of more than one machine can be listed, so each says its.
+    fn several(&self) -> bool {
+        self.sources.len() > 1
+    }
+
+    /// The index of `host`, and what tells a server's projects from this
+    /// machine's.
+    fn index_of(&self, host: &HostId) -> (&SidebarModel, Option<&str>) {
+        match self.source(host) {
+            Some(s) => {
+                let named = self.several() && !host.is_local();
+                (&s.model, named.then_some(s.name.as_ref()))
+            }
+            None => (&self.no_index, None),
+        }
+    }
+
+    /// The loaded session `k`, in the list or waiting for its place there.
+    fn hit(&self, k: &Key) -> Option<Hosted<HistoryHit>> {
+        let waiting = || {
+            let source = self.source(&k.0)?;
+            let hit = source.hits.iter().find(|h| source.key(h) == *k)?;
+            Some(Hosted::new(k.0.clone(), hit.clone()))
+        };
+        (self.hits.iter().find(|h| key_of(h) == *k).cloned()).or_else(waiting)
     }
 
     /// Has `links` open the preview's web links.
@@ -512,17 +545,21 @@ impl HistoryBrowser {
         (self.markup, self.prompt_markup) = (markup, prompt_markup);
     }
 
-    /// The chasm session whose conversation the preview shows, if it has
-    /// an agent.
-    pub fn previewed_session(&self) -> Option<SessionId> {
+    /// The machine of the conversation the preview shows, and the chasm
+    /// session with it, if it has an agent.
+    pub fn previewed(&self) -> Option<(HostId, Option<SessionId>)> {
         let shown = &self.preview.as_ref()?.key;
-        self.hits.iter().find(|hit| key(hit) == *shown)?.session
+        let hit = self.hit(shown)?;
+        Some((hit.host, hit.value.session))
     }
 
+    /// Selects this machine's session `hit`, whose directory is gone.
     pub fn missing(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
-        let selected = key(hit);
-        if !self.hits.iter().any(|h| key(h) == selected) {
-            self.hits.insert(0, hit.clone());
+        let selected = key(&HostId::Local, hit);
+        if let Some(source) = self.source_mut(&HostId::Local)
+            && !source.hits.iter().any(|h| source.key(h) == selected)
+        {
+            source.hits.insert(0, hit.clone());
         }
         self.arrange();
         self.select(Some(selected), cx);
@@ -531,19 +568,12 @@ impl HistoryBrowser {
     }
 
     pub fn restored(&mut self, hit: &HistoryHit, path: &str, cx: &mut Context<Self>) {
-        if self.selected.as_ref() == Some(&key(hit)) && hit.cwd.as_deref() == Some(path) {
+        if self.selected.as_ref() == Some(&key(&HostId::Local, hit))
+            && hit.cwd.as_deref() == Some(path)
+        {
             self.missing = false;
             cx.notify();
         }
-    }
-
-    /// Whether a project of `profile` is listed: the profile shown's and
-    /// those of none always, the others' while every profile's are.
-    fn lists(&self, profile: Option<&str>) -> bool {
-        self.everywhere
-            || profile.is_none()
-            || self.profile.is_none()
-            || profile == self.profile.as_deref()
     }
 
     /// Lists every profile's sessions, or the shown profile's again: a
@@ -555,7 +585,7 @@ impl HistoryBrowser {
         cx.notify();
     }
 
-    /// Lists the archived sessions of the profile shown, and nothing else:
+    /// Lists the archived sessions of the profiles shown, and nothing else:
     /// what was typed and the other filters go.
     pub fn show_archived(&mut self, cx: &mut Context<Self>) {
         self.show_only(
@@ -593,15 +623,19 @@ impl HistoryBrowser {
     /// Drops the project filter if its project is of a profile not listed,
     /// as one moved; `true` if it did.
     fn drop_unlisted_place(&mut self) -> bool {
-        let (Place::Project(id) | Place::Worktree(WorktreeRef { project: id, .. })) =
-            &self.filters.place
-        else {
-            return false;
+        let id = match &self.filters.place {
+            Place::Project(id) => &id.value,
+            Place::Worktree(w) => &w.value.project,
+            Place::Any | Place::Other => return false,
         };
-        let owner = (self.model.projects.iter())
+        let Some(source) = self.filters.place.host().and_then(|h| self.source(h)) else {
+            self.filters.place = Place::Any;
+            return true;
+        };
+        let owner = (source.model.projects.iter())
             .find(|p| p.id == *id)
-            .and_then(|p| p.profile.clone());
-        if self.lists(owner.as_deref()) {
+            .and_then(|p| p.profile.as_deref());
+        if source.lists(owner, self.everywhere) {
             return false;
         }
         self.filters.place = Place::Any;
@@ -622,85 +656,172 @@ impl HistoryBrowser {
         }
     }
 
-    /// Follows the sidebar's worktrees, which name where sessions ran and
-    /// which a filter on them keeps.
-    pub fn set_model(&mut self, model: Rc<SidebarModel>, cx: &mut Context<Self>) {
-        if Rc::ptr_eq(&model, &self.model) {
+    /// Follows the machines: which there are, and their worktrees, which
+    /// name where sessions ran and which a filter on them keeps. One that
+    /// connects is asked too, and what is loaded of one that goes stays.
+    pub fn set_machines(&mut self, machines: Vec<Machine>, cx: &mut Context<Self>) {
+        let now = crate::sidebar::local_now();
+        let count = self.sources.len();
+        self.sources
+            .retain(|s| machines.iter().any(|m| m.host == s.host));
+        let mut changed = self.sources.len() != count;
+        let mut again = Vec::new();
+        for machine in machines {
+            let Some(at) = self.sources.iter().position(|s| s.host == machine.host) else {
+                if machine.connected || machine.host == self.own {
+                    again.push(machine.host.clone());
+                    self.sources.push(Source::new(machine));
+                    changed = true;
+                }
+                continue;
+            };
+            let source = &mut self.sources[at];
+            let came = machine.connected && !source.connected;
+            if source.connected != machine.connected || source.name != machine.name {
+                (source.connected, source.name) = (machine.connected, machine.name);
+                changed = true;
+            }
+            let mut ask = came && (source.error.is_some() || source.shown.is_none());
+            ask |= came && !source.answers(self.shown.as_ref());
+            if source.profile != machine.profile {
+                source.profile = machine.profile;
+                ask |= !self.everywhere;
+                changed = true;
+            }
+            if !Rc::ptr_eq(&source.model, &machine.model) {
+                let filters = &self.filters;
+                let scope = |model| filters.request(model, now).scope;
+                ask |= scope(&source.model) != scope(&machine.model);
+                // Archiving or restoring a session changes which are listed.
+                ask |= filters.status == Status::Archived
+                    && !(source.model.archived).same_sessions(&machine.model.archived);
+                source.model = machine.model;
+                changed = true;
+            }
+            if ask {
+                again.push(machine.host);
+            }
+        }
+        if !changed && again.is_empty() {
             return;
         }
-        let now = crate::sidebar::local_now();
-        let rescoped =
-            self.filters.request(&self.model, now).scope != self.filters.request(&model, now).scope;
-        // Archiving or restoring a session changes which are listed.
-        let rearchived = self.filters.status == Status::Archived
-            && !self.model.archived.same_sessions(&model.archived);
-        self.model = model;
-        if self.drop_unlisted_place() || rescoped || rearchived {
+        self.sources.sort_by(|a, b| a.host.cmp(&b.host));
+        let gone = (self.filters.machine.as_ref()).is_some_and(|m| self.source(m).is_none());
+        if gone {
+            self.filters.machine = None;
+        }
+        if self.drop_unlisted_place() || gone {
             self.ask(cx);
-        } else if self.grouped() == Group::Project {
+        } else {
+            for host in again {
+                self.ask_one(&host, cx);
+            }
             self.arrange();
         }
         cx.notify();
     }
 
-    /// Asks for the first page of what the query and filters find.
+    /// Whether `source` is asked with the filters as they are.
+    fn asks(&self, source: &Source) -> bool {
+        self.filters.takes(&source.host)
+            && (source.connected
+                || source.host == self.own
+                || self.filters.host() == Some(&source.host))
+    }
+
+    /// Asks every machine for the first page of what the query and filters
+    /// find.
     fn ask(&mut self, cx: &mut Context<Self>) {
         self.debounce = None;
         self.refresh = None;
-        self.more = None;
-        self.forgotten.clear();
-        let mut filter = self
-            .filters
-            .request(&self.model, crate::sidebar::local_now());
-        filter.profile = self.profile.clone().filter(|_| !self.everywhere);
         let query = self.query.read(cx).text().to_owned();
         let order = match searches(&query) && self.query_group != Group::Day {
             true => HistoryOrder::Best,
             false => HistoryOrder::Newest,
         };
-        let req = FetchReq::BrowseHistory {
-            query: query.clone(),
-            filter: filter.clone(),
-            after: None,
-            limit: PAGE,
-            order,
-        };
-        self.asked = Some(Asked {
+        self.asked = Some(Question {
             query,
-            filter,
+            filters: self.filters.clone(),
             order,
+            everywhere: self.everywhere,
         });
-        self.req = Some((self.fetch)(req, cx));
+        for at in 0..self.sources.len() {
+            self.sources[at].drop_requests();
+            let host = self.sources[at].host.clone();
+            self.ask_one(&host, cx);
+        }
     }
 
-    /// Asks for the page after the rows shown, for what they were asked
-    /// with, unless it's on its way or newer rows are.
+    /// Asks `host` what was asked last, if it's to be asked.
+    fn ask_one(&mut self, host: &HostId, cx: &mut Context<Self>) {
+        let Some(question) = self.asked.clone() else {
+            return;
+        };
+        if self.source(host).is_some_and(|s| self.asks(s))
+            && let Some(source) = self.source_mut(host)
+        {
+            source.ask(question, cx);
+        }
+    }
+
+    /// The sources whose next page the list's end needs, with `ahead`
+    /// lines left before it.
+    fn ending(&self) -> impl Iterator<Item = &Source> {
+        let shown = self.shown.as_ref();
+        (self.sources.iter())
+            .filter(move |s| s.answers(shown) && s.next.is_some())
+            .filter(|s| s.hits.len() - s.placed <= AHEAD)
+    }
+
+    /// Asks for the pages after the rows shown, unless they're on their
+    /// way or newer rows are.
     fn ask_more(&mut self, cx: &mut Context<Self>) {
-        if self.more.is_some() || self.req.is_some() || self.debounce.is_some() {
+        if self.debounce.is_some() || self.shown != self.asked {
             return;
         }
-        let (Some(after), Some(shown)) = (self.next, self.shown.clone()) else {
-            return;
-        };
-        self.more_failed = None;
-        let req = FetchReq::BrowseHistory {
-            query: shown.query,
-            filter: shown.filter,
-            after: Some(after),
-            limit: PAGE,
-            order: shown.order,
-        };
-        self.more = Some((self.fetch)(req, cx));
+        let hosts: Vec<HostId> = self.ending().map(|s| s.host.clone()).collect();
+        for host in hosts {
+            if let Some(source) = self.source_mut(&host) {
+                source.ask_more(cx);
+            }
+        }
     }
 
-    fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
-        let id = Some(fetched.req);
-        if id == self.req {
-            self.req = None;
-            self.first_page(&fetched.body, cx);
-        } else if id == self.more {
-            self.more = None;
-            match &fetched.body {
+    /// `host` hasn't answered `req` in time: the others go on without it.
+    fn late(&mut self, host: &HostId, req: FetchId, cx: &mut Context<Self>) {
+        let Some(source) = self.source_mut(host) else {
+            return;
+        };
+        if source.req == Some(req) {
+            source.late = true;
+        } else if source.more == Some(req) {
+            source.loose = true;
+            self.arrange();
+        } else {
+            return;
+        }
+        self.settle(cx);
+        cx.notify();
+    }
+
+    /// Takes `host`'s answer to `req`.
+    fn fetched(
+        &mut self,
+        host: &HostId,
+        req: FetchId,
+        body: &Result<FetchBody, FetchError>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = Some(req);
+        let Some(source) = self.source_mut(host) else {
+            return;
+        };
+        if id == source.req {
+            source.req = None;
+            self.first_page(host, body, cx);
+        } else if id == source.more {
+            source.more = None;
+            match body {
                 Ok(FetchBody::BrowseHistory {
                     hits,
                     next,
@@ -708,25 +829,30 @@ impl HistoryBrowser {
                 }) => {
                     // Scores change as the index does, which may list a
                     // session again.
-                    let listed: HashSet<Key> = self.hits.iter().map(key).collect();
-                    let new = |k: Key| !self.forgotten.contains(&k) && !listed.contains(&k);
-                    let hits: Vec<_> = hits.iter().filter(|h| new(key(h))).cloned().collect();
-                    self.hits.extend(hits);
-                    self.next = *next;
-                    self.indexing = *indexing;
-                    self.arrange();
+                    let listed: HashSet<Key> = source.hits.iter().map(|h| source.key(h)).collect();
+                    let new = |k: Key| !source.forgotten.contains(&k) && !listed.contains(&k);
+                    let hits: Vec<_> = (hits.iter())
+                        .filter(|h| new(source.key(h)))
+                        .cloned()
+                        .collect();
+                    source.hits.extend(hits);
+                    source.next = *next;
+                    source.indexing = *indexing;
                 }
                 // The first page of a newer request is on its way.
                 Err(FetchError::Superseded {}) => {}
-                Err(e) => self.more_failed = Some(format!("{e:?}")),
-                Ok(other) => self.more_failed = Some(format!("unexpected answer {other:?}")),
+                Err(e) => source.more_failed = Some(format!("{e:?}")),
+                Ok(other) => source.more_failed = Some(format!("unexpected answer {other:?}")),
             }
+            source.loose |= source.more_failed.is_some();
+            self.arrange();
             cx.notify();
         } else if let Some(preview) = &mut self.preview
+            && preview.key.0 == *host
             && id == preview.req
         {
             preview.req = None;
-            match &fetched.body {
+            match body {
                 Ok(FetchBody::HistoryMessages { messages, earlier }) => {
                     let mut all = messages.clone();
                     all.append(&mut preview.messages);
@@ -790,82 +916,110 @@ impl HistoryBrowser {
         }
     }
 
-    fn first_page(&mut self, body: &Result<FetchBody, FetchError>, cx: &mut Context<Self>) {
-        match body {
+    fn first_page(
+        &mut self,
+        host: &HostId,
+        body: &Result<FetchBody, FetchError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.source_mut(host) else {
+            return;
+        };
+        let error = match body {
             Ok(FetchBody::BrowseHistory {
                 hits,
                 next,
                 indexing,
             }) => {
-                self.hits = (hits.iter())
-                    .filter(|h| !self.forgotten.contains(&key(h)))
+                source.hits = (hits.iter())
+                    .filter(|h| !source.forgotten.contains(&source.key(h)))
                     .cloned()
                     .collect();
-                self.next = *next;
-                self.indexing = *indexing;
-                self.error = None;
+                source.next = *next;
+                source.indexing = *indexing;
+                None
             }
             // A later one is on its way.
             Err(FetchError::Superseded {}) => return,
-            Ok(other) => self.error = Some(format!("unexpected answer {other:?}")),
-            Err(FetchError::NotFound {}) => self.error = Some("chasmd can't list them".into()),
-            Err(FetchError::Unsupported {}) => {
-                self.error = Some("chasmd doesn't support listing them".into())
-            }
+            Ok(other) => Some(format!("unexpected answer {other:?}")),
+            Err(FetchError::NotFound {}) => Some("chasmd can't list them".into()),
+            Err(FetchError::Unsupported {}) => Some("chasmd doesn't support listing them".into()),
             Err(FetchError::InvalidInput { message }) | Err(FetchError::Internal { message }) => {
-                self.error = Some(message.clone())
+                Some(message.clone())
             }
+        };
+        if error.is_some() {
+            source.hits.clear();
+            source.next = None;
+            source.indexing = false;
         }
-        if self.error.is_some() {
-            self.hits.clear();
-            self.next = None;
-        }
-        self.answered = true;
-        self.more_failed = None;
-        if (self.row_menu.as_ref()).is_some_and(|m| !self.hits.iter().any(|h| key(h) == m.key)) {
-            self.row_menu = None;
-        }
+        source.error = error;
+        source.more_failed = None;
+        // Rows shown while it was late stay.
+        source.loose = std::mem::take(&mut source.late);
+        source.shown = source.asked.clone();
+        let failed = source.error.is_some();
         // The same rows asked again while the index reads keep their place.
         let fresh = self.shown != self.asked;
-        let query = |asked: &Option<Asked>| asked.as_ref().map(|a| a.query.clone());
+        // What was listed stays until a machine has something else to list.
+        if fresh && failed && self.sources.iter().any(|s| s.req.is_some()) {
+            return cx.notify();
+        }
+        let query = |asked: &Option<Question>| asked.as_ref().map(|a| a.query.clone());
         let retyped = query(&self.shown) != query(&self.asked);
         self.shown = self.asked.clone();
         self.searched = (self.shown.as_ref()).is_some_and(|s| searches(&s.query));
         if fresh {
-            self.lines = self.lines();
-            self.drawn = self.drawn(&self.lines);
-            self.list.reset(self.lines.len());
+            self.lay_out();
             self.list.scroll_to_reveal_item(0);
         } else {
             self.arrange();
         }
+        if (self.row_menu.as_ref()).is_some_and(|m| self.hit(&m.key).is_none()) {
+            self.row_menu = None;
+        }
         // Another query's best match is chosen, not wherever the last
         // one's is now.
-        let kept = (self.selected.as_ref())
+        let kept = (self.selected.clone())
             .filter(|_| !(retyped && self.searched))
-            .filter(|k| self.hits.iter().any(|h| key(h) == **k));
-        match kept.cloned() {
+            .filter(|k| self.hit(k).is_some());
+        match kept {
             Some(k) if fresh => self.reveal(&k),
             Some(_) => {}
-            None => self.select(self.hits.first().map(key), cx),
+            None => self.select_first(cx),
         }
         self.aim_again(cx);
-        if std::mem::take(&mut self.confirm_pending) {
-            self.continue_selected(cx);
+    }
+
+    /// Asks the machines still reading their history again, unless later
+    /// pages of theirs are loaded.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let reading: Vec<HostId> = (self.sources.iter())
+            .filter(|s| s.indexing && s.req.is_none() && s.hits.len() <= PAGE as usize)
+            .map(|s| s.host.clone())
+            .collect();
+        for host in reading {
+            self.ask_one(&host, cx);
         }
-        // What the index has read since shows by itself, while only the
-        // first page is loaded.
-        if self.indexing && self.error.is_none() {
-            self.refresh = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(REFRESH).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.hits.len() <= PAGE as usize {
-                        this.ask(cx);
-                    }
-                });
-            }));
+    }
+
+    fn select_first(&mut self, cx: &mut Context<Self>) {
+        self.select(self.hits.first().map(key_of), cx);
+        self.auto = true;
+    }
+
+    /// Continues what Enter was pressed for, once the rows are the query's
+    /// and only slow machines have some to add.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        let waits =
+            self.shown != self.asked || self.sources.iter().any(|s| s.req.is_some() && !s.late);
+        if waits || !std::mem::take(&mut self.confirm_pending) {
+            return;
         }
-        cx.notify();
+        if self.auto {
+            self.select_first(cx);
+        }
+        self.continue_selected(cx);
     }
 
     /// How the rows shown are arranged.
@@ -897,18 +1051,26 @@ impl HistoryBrowser {
     /// The rows in their groups. A project's heading counts its sessions
     /// loaded, `+` while later pages may add to it.
     fn lines(&self) -> Vec<Line> {
-        let more = if self.next.is_some() { "+" } else { "" };
+        let of = |host: &HostId| self.index_of(host);
+        let more = |rows: &[usize]| {
+            let hit = &self.hits[rows[0]];
+            let project = filter::project_of(of(&hit.host).0, &hit.value).is_some();
+            let more = (self.sources.iter())
+                .filter(|s| !project || s.host == hit.host)
+                .any(|s| s.answers(self.shown.as_ref()) && s.has_more());
+            if more { "+" } else { "" }
+        };
         filter::arrange(
             &self.hits,
             self.grouped(),
             &self.filters.place,
-            &self.model,
+            of,
             crate::sidebar::local_now(),
         )
         .into_iter()
         .flat_map(|(label, rows)| {
             let label = label.map(|label| match self.grouped() {
-                Group::Project => format!("{label} · {}{more}", rows.len()),
+                Group::Project => format!("{label} · {}{}", rows.len(), more(&rows)),
                 Group::Best | Group::Day => label,
             });
             (label.into_iter().map(|l| Line::Heading(l.into())))
@@ -917,9 +1079,48 @@ impl HistoryBrowser {
         .collect()
     }
 
+    /// Merges the rows of the machines that answered what is shown.
+    fn merge(&mut self) {
+        let shown = self.shown.as_ref();
+        let pages: Vec<_> = (self.sources.iter())
+            .map(|s| match s.answers(shown) {
+                true => merge::Pages {
+                    rows: &s.hits,
+                    holds: s.next.is_some() && !s.loose,
+                },
+                false => merge::Pages {
+                    rows: &[],
+                    holds: false,
+                },
+            })
+            .collect();
+        let best = shown.is_some_and(|s| s.order == HistoryOrder::Best);
+        let rows = merge::merged(&pages, best);
+        let mut placed = vec![0; self.sources.len()];
+        self.hits = (rows.into_iter())
+            .map(|(source, row)| {
+                placed[source] += 1;
+                let source = &self.sources[source];
+                Hosted::new(source.host.clone(), source.hits[row].clone())
+            })
+            .collect();
+        for (source, placed) in self.sources.iter_mut().zip(placed) {
+            source.placed = placed;
+        }
+    }
+
+    /// Lays the list out from scratch.
+    fn lay_out(&mut self) {
+        self.merge();
+        self.lines = self.lines();
+        self.drawn = self.drawn(&self.lines);
+        self.list.reset(self.lines.len());
+    }
+
     /// Lays the rows out in their groups again, keeping the lines that
     /// stay as they were so the list keeps its place.
     fn arrange(&mut self) {
+        self.merge();
         let lines = self.lines();
         let drawn = self.drawn(&lines);
         let (old, count) = changed(&self.drawn, &drawn);
@@ -945,9 +1146,8 @@ impl HistoryBrowser {
         })
     }
 
-    fn selected_hit(&self) -> Option<&HistoryHit> {
-        let k = self.selected.as_ref()?;
-        self.hits.iter().find(|h| key(h) == *k)
+    fn selected_hit(&self) -> Option<Hosted<HistoryHit>> {
+        self.hit(self.selected.as_ref()?)
     }
 
     fn select(&mut self, k: Option<Key>, cx: &mut Context<Self>) {
@@ -958,15 +1158,16 @@ impl HistoryBrowser {
             self.menu = None;
         }
         self.missing = false;
+        self.auto = false;
         self.selected = k.clone();
         // The bar goes with its preview, and the keys to the query.
         self.refocus |= (self.preview.as_ref()).is_some_and(|p| p.finding.bar_open());
-        let aim = self.selected_hit().and_then(find::Aim::of);
-        self.preview = k.map(|k| {
-            let req = (self.fetch)(
+        let aim = (self.selected_hit()).and_then(|hit| find::Aim::of(&hit.value));
+        self.preview = k.and_then(|k| {
+            let req = (self.source(&k.0)?.fetch)(
                 FetchReq::HistoryMessages {
-                    harness: k.0,
-                    native_id: k.1.clone(),
+                    harness: k.1,
+                    native_id: k.2.clone(),
                     before: None,
                     limit: MESSAGES,
                     until: aim.as_ref().map(find::Aim::until),
@@ -982,7 +1183,7 @@ impl HistoryBrowser {
             // Its highlight is painted from the selection, which changes
             // without History otherwise drawing again.
             let _selection = cx.observe(&selection, |_, _, cx| cx.notify());
-            Preview {
+            Some(Preview {
                 key: k,
                 req: Some(req),
                 messages: Vec::new(),
@@ -999,7 +1200,7 @@ impl HistoryBrowser {
                 selection,
                 _selection,
                 finding: find::Finding::new(aim),
-            }
+            })
         });
         if let Some(k) = &self.selected {
             self.reveal(&k.clone());
@@ -1010,7 +1211,7 @@ impl HistoryBrowser {
     /// Scrolls the list to `k`'s row.
     fn reveal(&self, k: &Key) {
         let line = self.lines.iter().position(|l| match l {
-            Line::Hit(at) => key(&self.hits[*at]) == *k,
+            Line::Hit(at) => key_of(&self.hits[*at]) == *k,
             Line::Heading(_) => false,
         });
         if let Some(line) = line {
@@ -1021,12 +1222,10 @@ impl HistoryBrowser {
     /// Lays the list out from scratch with the selected row at its top. The
     /// rows aren't measured yet, so only an offset can place them.
     fn regroup(&mut self) {
-        self.lines = self.lines();
-        self.drawn = self.drawn(&self.lines);
-        self.list.reset(self.lines.len());
+        self.lay_out();
         let top = (self.selected.as_ref()).and_then(|k| {
             self.lines.iter().position(|l| match l {
-                Line::Hit(at) => key(&self.hits[*at]) == *k,
+                Line::Hit(at) => key_of(&self.hits[*at]) == *k,
                 Line::Heading(_) => false,
             })
         });
@@ -1045,12 +1244,12 @@ impl HistoryBrowser {
             return;
         }
         let at = (self.selected.as_ref())
-            .and_then(|k| order.iter().position(|&i| key(&self.hits[i]) == *k));
+            .and_then(|k| order.iter().position(|&i| key_of(&self.hits[i]) == *k));
         let to = match at {
             Some(at) => (at as isize + by).clamp(0, order.len() as isize - 1) as usize,
             None => 0,
         };
-        self.select(Some(key(&self.hits[order[to]])), cx);
+        self.select(Some(key_of(&self.hits[order[to]])), cx);
         if to + AHEAD >= order.len() {
             self.ask_more(cx);
         }
@@ -1070,10 +1269,13 @@ impl HistoryBrowser {
         let until = (preview.finding.aim.as_ref())
             .filter(|_| preview.finding.seeking)
             .map(find::Aim::until);
-        preview.req = Some((self.fetch)(
+        let Some(source) = self.sources.iter().find(|s| s.host == preview.key.0) else {
+            return;
+        };
+        preview.req = Some((source.fetch)(
             FetchReq::HistoryMessages {
-                harness: preview.key.0,
-                native_id: preview.key.1.clone(),
+                harness: preview.key.1,
+                native_id: preview.key.2.clone(),
                 before: Some(oldest.id),
                 limit: MESSAGES,
                 until,
@@ -1086,9 +1288,15 @@ impl HistoryBrowser {
     /// The directory the selected hit's session ran in, which a command's
     /// `cd` into it leaves unsaid.
     fn dirs(&self) -> Vec<String> {
-        (self.selected_hit().and_then(|h| h.cwd.clone()))
+        (self.selected_hit().and_then(|h| h.value.cwd))
             .into_iter()
             .collect()
+    }
+
+    /// The home folder on the machine of the preview's session, if known.
+    fn home(&self) -> Option<std::path::PathBuf> {
+        let of = &self.preview.as_ref()?.key.0;
+        self.source(of)?.home.clone()
     }
 
     /// Unfolds or folds the prompt or run of calls whose first message is
@@ -1121,6 +1329,19 @@ impl HistoryBrowser {
     fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
         self.menu = None;
         match pick {
+            Pick::Machine(m) => {
+                // A project is of one machine.
+                if m.is_some()
+                    && self
+                        .filters
+                        .place
+                        .host()
+                        .is_some_and(|h| Some(h) != m.as_ref())
+                {
+                    self.filters.place = Place::Any;
+                }
+                self.filters.machine = m;
+            }
             Pick::Harness(h) => self.filters.harness = h,
             Pick::Tools => self.filters.tools = !self.filters.tools,
             Pick::When(w) => self.filters.when = w,
@@ -1129,7 +1350,7 @@ impl HistoryBrowser {
             Pick::Status(s) => self.filters.status = s,
             Pick::Recover(project) => {
                 self.act(
-                    |h| Some(HistoryEvent::Recover(project, Box::new(h.clone()))),
+                    |h| Some(HistoryEvent::Recover(project, Box::new(h.value))),
                     cx,
                 );
                 return cx.notify();
@@ -1137,9 +1358,9 @@ impl HistoryBrowser {
             Pick::Resume(path) => {
                 self.act(
                     |h| {
-                        let mut hit = h.clone();
-                        hit.cwd = Some(path);
-                        Some(HistoryEvent::Continue(Box::new(hit)))
+                        let mut hit = h;
+                        hit.value.cwd = Some(path);
+                        Some(continues(hit))
                     },
                     cx,
                 );
@@ -1171,7 +1392,7 @@ impl HistoryBrowser {
 
     fn act(
         &mut self,
-        event: impl FnOnce(&HistoryHit) -> Option<HistoryEvent>,
+        event: impl FnOnce(Hosted<HistoryHit>) -> Option<HistoryEvent>,
         cx: &mut Context<Self>,
     ) {
         if let Some(event) = self.selected_hit().and_then(event) {
@@ -1180,7 +1401,7 @@ impl HistoryBrowser {
     }
 
     fn continue_selected(&mut self, cx: &mut Context<Self>) {
-        self.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx)
+        self.act(|h| Some(continues(h)), cx)
     }
 
     /// Continues the selected session, or, while the rows shown are not
@@ -1191,7 +1412,7 @@ impl HistoryBrowser {
         if self.debounce.is_some() {
             self.ask(cx);
         }
-        match self.req.is_some() {
+        match self.shown != self.asked {
             true => self.confirm_pending = true,
             false => self.continue_selected(cx),
         }
@@ -1214,15 +1435,16 @@ impl HistoryBrowser {
     fn row_pick(&mut self, k: &Key, pick: RowPick, cx: &mut Context<Self>) {
         self.row_menu = None;
         cx.notify();
-        let Some(hit) = self.hits.iter().find(|h| key(h) == *k).cloned() else {
+        let Some(row) = self.hit(k) else {
             return;
         };
+        let hit = &row.value;
         match pick {
-            RowPick::Continue => cx.emit(HistoryEvent::Continue(Box::new(hit))),
-            RowPick::Fork => cx.emit(HistoryEvent::Fork(Box::new(hit))),
+            RowPick::Continue => cx.emit(continues(row)),
+            RowPick::Fork => cx.emit(forked(row)),
             RowPick::OpenWorktree => {
-                if let Some(w) = self.worktree(&hit) {
-                    cx.emit(HistoryEvent::OpenWorktree(w));
+                if let Some(w) = self.worktree(&row) {
+                    cx.emit(HistoryEvent::Act(w.map(HistoryAct::OpenWorktree)));
                 }
             }
             RowPick::CopyLink => {
@@ -1230,12 +1452,14 @@ impl HistoryBrowser {
                     cx.emit(HistoryEvent::CopyLink(session));
                 }
             }
-            RowPick::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(hit.native_id)),
+            RowPick::CopyId => {
+                cx.write_to_clipboard(ClipboardItem::new_string(hit.native_id.clone()))
+            }
             RowPick::CopyResume => {
                 cx.write_to_clipboard(ClipboardItem::new_string(hit.resume_command.clone()))
             }
             RowPick::Reveal => crate::shell::reveal(std::path::Path::new(&hit.path), cx),
-            RowPick::Delete => cx.emit(HistoryEvent::Delete(Box::new(hit))),
+            RowPick::Delete => cx.emit(HistoryEvent::Delete(row.map(Box::new))),
         }
     }
 
@@ -1251,39 +1475,44 @@ impl HistoryBrowser {
         // One Chasm runs isn't deleted from here.
         self.act(
             |h| {
-                (h.session.is_none() && h.harness != Harness::OpenCode)
-                    .then(|| HistoryEvent::Delete(Box::new(h.clone())))
+                (h.value.session.is_none() && h.value.harness != Harness::OpenCode)
+                    .then(|| HistoryEvent::Delete(h.map(Box::new)))
             },
             cx,
         );
     }
 
-    /// Drops `harness`'s session `native_id`, deleted, from the list,
-    /// selecting the row that took its place.
-    pub fn forget(&mut self, harness: Harness, native_id: &str, cx: &mut Context<Self>) {
-        let k: Key = (harness, native_id.to_owned());
-        let order: Vec<usize> = self.order().collect();
-        let Some(at) = order.iter().position(|&i| key(&self.hits[i]) == k) else {
+    /// Drops `host`'s session `native_id` of `harness`, deleted, from the
+    /// list, selecting the row that took its place.
+    pub fn forget(
+        &mut self,
+        host: &HostId,
+        harness: Harness,
+        native_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let k: Key = (host.clone(), harness, native_id.to_owned());
+        let order: Vec<Key> = self.order().map(|i| key_of(&self.hits[i])).collect();
+        let Some(source) = self.source_mut(host) else {
             return;
         };
-        let next = (order
-            .get(at + 1)
-            .or(at.checked_sub(1).and_then(|b| order.get(b))))
-        .map(|&i| key(&self.hits[i]));
-        self.hits.remove(order[at]);
-        self.forgotten.insert(k.clone());
+        source.forgotten.insert(k.clone());
+        source.hits.retain(|h| key(host, h) != k);
         if self.row_menu.as_ref().is_some_and(|m| m.key == k) {
             self.row_menu = None;
         }
         self.arrange();
         if self.selected.as_ref() == Some(&k) {
-            self.select(next, cx);
+            let at = order.iter().position(|o| *o == k);
+            let next = at.and_then(|at| order.get(at + 1).or(order.get(at.checked_sub(1)?)));
+            self.select(next.cloned(), cx);
         }
         cx.notify();
     }
 
     /// The items of `hit`'s menu.
-    fn row_items(&self, hit: &HistoryHit) -> Vec<MenuItem<RowPick>> {
+    fn row_items(&self, row: &Hosted<HistoryHit>) -> Vec<MenuItem<RowPick>> {
+        let hit = &row.value;
         let entry = |label: &str, detail: Option<String>, pick: RowPick, enabled: bool| {
             MenuItem::action(label.to_owned(), pick)
                 .enabled(enabled)
@@ -1303,7 +1532,7 @@ impl HistoryBrowser {
                 "Open worktree",
                 None,
                 RowPick::OpenWorktree,
-                self.worktree(hit).is_some(),
+                self.worktree(row).is_some(),
             ),
             MenuItem::separator(),
             // A chasm session's link; a transcript chasm never ran has none.
@@ -1323,7 +1552,7 @@ impl HistoryBrowser {
                 ),
                 None,
                 RowPick::Reveal,
-                !hit.path.is_empty(),
+                row.host.is_local() && !hit.path.is_empty(),
             ),
             MenuItem::separator(),
             entry(
@@ -1347,8 +1576,7 @@ impl HistoryBrowser {
     /// The open row menu, over everything.
     fn row_menu_overlay(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.row_menu.as_ref()?;
-        let hit = self.hits.iter().find(|h| key(h) == menu.key)?;
-        let items = self.row_items(hit);
+        let items = self.row_items(&self.hit(&menu.key)?);
         let this = cx.entity().downgrade();
         let dismiss = this.clone();
         let k = menu.key.clone();
@@ -1376,10 +1604,19 @@ impl HistoryBrowser {
     }
 
     /// The listed worktree `hit` ran in.
-    fn worktree(&self, hit: &HistoryHit) -> Option<WorktreeRef> {
-        let cwd = hit.cwd.as_deref()?;
-        search::worktree_holding(&self.model, cwd).map(|(w, ..)| w)
+    fn worktree(&self, hit: &Hosted<HistoryHit>) -> Option<Hosted<WorktreeRef>> {
+        let cwd = hit.value.cwd.as_deref()?;
+        let (w, ..) = search::worktree_holding(self.index_of(&hit.host).0, cwd)?;
+        Some(Hosted::new(hit.host.clone(), w))
     }
+}
+
+fn continues(hit: Hosted<HistoryHit>) -> HistoryEvent {
+    HistoryEvent::Act(hit.map(|h| HistoryAct::Continue(Box::new(h))))
+}
+
+fn forked(hit: Hosted<HistoryHit>) -> HistoryEvent {
+    HistoryEvent::Act(hit.map(|h| HistoryAct::Fork(Box::new(h))))
 }
 
 /// How many lines the preview's list has: the one before the messages,
@@ -1392,9 +1629,8 @@ fn preview_rows(preview: &Preview) -> usize {
 impl HistoryBrowser {
     fn line(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         if ix + AHEAD >= self.lines.len()
-            && self.next.is_some()
-            && self.more.is_none()
-            && self.more_failed.is_none()
+            && (self.ending()).any(|s| s.more.is_none() && s.req.is_none())
+            && self.ending().all(|s| s.more_failed.is_none())
         {
             let this = cx.entity().downgrade();
             cx.defer(move |cx| {
@@ -1418,14 +1654,21 @@ impl HistoryBrowser {
     }
 
     fn row(&self, at: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let hit = &self.hits[at];
-        let k = key(hit);
+        let Hosted { host, value: hit } = &self.hits[at];
+        let k = key(host, hit);
         let selected = self.selected.as_ref() == Some(&k);
-        let place = search::ran(&self.model, hit.cwd.as_deref());
+        let source = self.source(host);
+        let (model, _) = self.index_of(host);
+        let place = search::ran(model, hit.cwd.as_deref());
         let missing = history_hit::missing(hit, place.as_ref());
         div()
             .id(ElementId::Name(
-                format!("history-{}-{}", hit.harness.as_str(), hit.native_id).into(),
+                format!(
+                    "history-{host:?}-{}-{}",
+                    hit.harness.as_str(),
+                    hit.native_id
+                )
+                .into(),
             ))
             .w_full()
             .px(style::r(10.))
@@ -1453,7 +1696,7 @@ impl HistoryBrowser {
                 this.confirm_pending = false;
                 this.select(Some(k.clone()), cx);
                 if e.click_count() == 2 {
-                    this.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx);
+                    this.continue_selected(cx);
                 }
             }))
             .child(div().flex_none().pt(style::r(2.)).child(harness::mark(
@@ -1469,7 +1712,7 @@ impl HistoryBrowser {
                     .flex()
                     .flex_col()
                     .gap(style::r(2.))
-                    .child(history_hit::title(hit, &self.host, cx))
+                    .child(history_hit::title(hit, host, cx))
                     .child(
                         div()
                             .min_w_0()
@@ -1487,10 +1730,14 @@ impl HistoryBrowser {
                             .when_some(missing, |d, missing| {
                                 d.child("·").child(div().flex_none().child(missing))
                             })
+                            .when_some(source.filter(|_| self.several()), |d, source| {
+                                d.child("·")
+                                    .child(history_hit::machine(host, source.name.clone()))
+                            })
                             .when_some(
                                 crate::switcher::mark(
-                                    &self.model,
-                                    self.profile.as_deref(),
+                                    model,
+                                    source.and_then(|s| s.profile.as_deref()),
                                     hit.profile.as_deref(),
                                 ),
                                 |d, mark| d.child("·").child(mark),
@@ -1507,7 +1754,13 @@ impl HistoryBrowser {
     fn chip(&self, which: Menu, label: String, on: bool, cx: &Context<Self>) -> AnyElement {
         let open = self.menu == Some(which);
         let place = &self.filters.place;
+        // Projects are recovered from and continued in on this machine.
+        let here = self.index_of(&HostId::Local).0;
         let items = match which {
+            Menu::Machine => std::iter::once((None, "Every machine".into()))
+                .chain((self.sources.iter()).map(|s| (Some(s.host.clone()), s.name.clone())))
+                .map(|(m, l)| item(l.to_string(), self.filters.machine == m, Pick::Machine(m)))
+                .collect(),
             Menu::Harness => std::iter::once((Pick::Harness(None), "Every agent".to_owned()))
                 .chain(
                     [
@@ -1530,9 +1783,13 @@ impl HistoryBrowser {
                 .into(),
             Menu::Place => std::iter::once(Place::Any)
                 .chain(
-                    (self.model.projects.iter())
-                        .filter(|p| self.lists(p.profile.as_deref()))
-                        .map(|p| Place::Project(p.id.clone())),
+                    (self.sources.iter())
+                        .filter(|s| self.filters.machine.as_ref().is_none_or(|m| *m == s.host))
+                        .flat_map(|s| {
+                            (s.model.projects.iter())
+                                .filter(|p| s.lists(p.profile.as_deref(), self.everywhere))
+                                .map(|p| Place::Project(Hosted::new(s.host.clone(), p.id.clone())))
+                        }),
                 )
                 .chain([Place::Other])
                 // A worktree is chosen from the worktree itself.
@@ -1542,8 +1799,7 @@ impl HistoryBrowser {
                     item(label, self.filters.place == p, Pick::Place(p))
                 })
                 .collect(),
-            Menu::Recover => self
-                .model
+            Menu::Recover => here
                 .projects
                 .iter()
                 .filter(|p| p.no_git().is_none())
@@ -1555,8 +1811,7 @@ impl HistoryBrowser {
                     )
                 })
                 .collect(),
-            Menu::Resume => self
-                .model
+            Menu::Resume => here
                 .projects
                 .iter()
                 .flat_map(|p| {
@@ -1648,10 +1903,17 @@ impl HistoryBrowser {
         match place {
             Place::Any => "Every project".into(),
             Place::Other => "Elsewhere".into(),
-            Place::Worktree(w) => filter::worktree_name(&self.model, w),
-            Place::Project(id) => (self.model.projects.iter())
-                .find(|p| p.id == *id)
-                .map_or_else(|| id.0.clone(), |p| p.name.clone()),
+            Place::Worktree(w) => {
+                let (model, machine) = self.index_of(&w.host);
+                filter::on(filter::worktree_name(model, &w.value), machine)
+            }
+            Place::Project(id) => {
+                let (model, machine) = self.index_of(&id.host);
+                let name = (model.projects.iter())
+                    .find(|p| p.id == id.value)
+                    .map_or_else(|| id.value.0.clone(), |p| p.name.clone());
+                filter::on(name, machine)
+            }
         }
     }
 
@@ -1750,6 +2012,11 @@ impl HistoryBrowser {
                     .flex_wrap()
                     .items_center()
                     .gap(style::r(6.))
+                    .when(self.several(), |d| {
+                        let only = f.machine.as_ref().and_then(|m| self.source(m));
+                        let label = only.map_or("Every machine".into(), |s| s.name.to_string());
+                        d.child(self.chip(Menu::Machine, label, f.machine.is_some(), cx))
+                    })
                     .child(self.chip(
                         Menu::Harness,
                         format!(
@@ -1774,7 +2041,7 @@ impl HistoryBrowser {
                         f.status != Status::Any,
                         cx,
                     ))
-                    .children(self.profile.is_some().then(|| {
+                    .children(self.sources.iter().any(|s| s.profile.is_some()).then(|| {
                         let this = cx.entity().downgrade();
                         crate::switcher::all_profiles_toggle(
                             "history-all-profiles",
@@ -1838,24 +2105,59 @@ impl HistoryBrowser {
     }
 
     fn list_status(&self, cx: &App) -> Option<String> {
+        if !self.hits.is_empty() {
+            return None;
+        }
         let typed = !self.query.read(cx).text().trim().is_empty();
-        match (&self.error, self.answered, self.hits.is_empty()) {
-            (Some(e), ..) => Some(format!("Listing failed: {e}")),
-            (None, false, _) => Some("Loading…".to_owned()),
-            (None, true, true) if self.indexing => {
+        let answers = |s: &&Source| s.answers(self.shown.as_ref());
+        let awaited = (self.sources.iter())
+            .any(|s| !answers(&s) && s.req.is_some() && !(self.several() && s.late));
+        if self.shown.is_none() || awaited {
+            return Some("Loading…".to_owned());
+        }
+        let answered: Vec<_> = self.sources.iter().filter(answers).collect();
+        match answered.first() {
+            Some(s) if !self.several() && s.error.is_some() => {
+                Some(format!("Listing failed: {}", s.error.as_deref()?))
+            }
+            // A line each says why.
+            _ if answered.iter().all(|s| s.error.is_some()) => None,
+            _ if answered.iter().any(|s| s.indexing) => {
                 Some("Reading the history for the first time…".to_owned())
             }
-            (None, true, true) if typed || self.filters.count() > 0 => {
-                Some("No session matches.".to_owned())
-            }
-            (None, true, true) => Some("No past sessions found.".to_owned()),
-            _ => None,
+            _ if typed || self.filters.count() > 0 => Some("No session matches.".to_owned()),
+            _ => Some("No past sessions found.".to_owned()),
         }
+    }
+
+    /// What keeps a machine's sessions out of the list, for each of
+    /// several.
+    fn absent(&self) -> impl Iterator<Item = String> {
+        let several = self.several();
+        (self.sources.iter())
+            .filter(move |s| several && self.asks(s))
+            .filter_map(|s| match &s.error {
+                _ if s.req.is_some() && s.late => Some(format!("Waiting for {}…", s.name)),
+                Some(e) => Some(format!("Listing {}'s sessions failed: {e}", s.name)),
+                None => None,
+            })
+    }
+
+    /// Why pages after the rows shown didn't come.
+    fn more_failed(&self) -> Option<String> {
+        let failed: Vec<_> = (self.ending())
+            .filter_map(|s| Some((s, s.more_failed.as_ref()?)))
+            .map(|(s, why)| match self.several() {
+                true => format!("{}: {why}", s.name),
+                false => why.clone(),
+            })
+            .collect();
+        (!failed.is_empty()).then(|| failed.join("; "))
     }
 
     fn preview_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let drawn = self.preview_drawn(window, cx);
-        let Some(hit) = self.selected_hit().cloned() else {
+        let Some(row) = self.selected_hit() else {
             return div()
                 .flex_1()
                 .flex()
@@ -1866,7 +2168,9 @@ impl HistoryBrowser {
                 .child("Select a session to read it")
                 .into_any_element();
         };
-        let worktree = self.worktree(&hit);
+        let worktree = self.worktree(&row);
+        let Hosted { host, value: hit } = row;
+        let here = self.index_of(&HostId::Local).0;
         let no_fork = hit.no_fork.clone().or_else(|| {
             hit.cwd
                 .is_none()
@@ -1918,17 +2222,13 @@ impl HistoryBrowser {
             .gap(style::r(8.))
             .child(
                 button("history-continue", continue_label, true, true)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx)
-                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.continue_selected(cx)))
                     .child(div().text_color(style::faint()).child("↵")),
             )
             .child(
                 button("history-fork", "Fork", forks, false)
                     .when(forks, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| {
-                            this.act(|h| Some(HistoryEvent::Fork(Box::new(h.clone()))), cx)
-                        }))
+                        d.on_click(cx.listener(|this, _, _, cx| this.act(|h| Some(forked(h)), cx)))
                     })
                     .when_some(no_fork, |d, why| {
                         d.tooltip_beside(move |_, cx| crate::tooltip::text(why.clone(), cx))
@@ -1943,11 +2243,12 @@ impl HistoryBrowser {
                 )
                 .when_some(worktree, |d, w| {
                     d.on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(HistoryEvent::OpenWorktree(w.clone()))
+                        cx.emit(HistoryEvent::Act(w.clone().map(HistoryAct::OpenWorktree)))
                     }))
                 }),
             );
-        let place = place(&self.model, hit.cwd.as_deref());
+        let place = place(self.index_of(&host).0, hit.cwd.as_deref());
+        let machine = (self.source(&host)).filter(|_| self.several());
         let header = div()
             .flex_none()
             .px(style::r(20.))
@@ -1971,7 +2272,7 @@ impl HistoryBrowser {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .child(SharedString::from(crate::history_hit::title_text(
-                        &hit, &self.host, cx,
+                        &hit, &host, cx,
                     ))),
             )
             .child(
@@ -1992,6 +2293,10 @@ impl HistoryBrowser {
                             .text_color(style::muted())
                             .child(harness::short_name(hit.harness)),
                     )
+                    .when_some(machine, |d, machine| {
+                        d.child("·")
+                            .child(history_hit::machine(&host, machine.name.clone()))
+                    })
                     .when(!place.is_empty(), |d| {
                         let mono = style::ty::CAPTION.mono();
                         let drop = mono.drop_beside(style::ty::LABEL, cx);
@@ -2034,20 +2339,17 @@ impl HistoryBrowser {
                         .flex()
                         .flex_wrap()
                         .gap(style::r(8.))
-                        .when(
-                            self.model.projects.iter().any(|p| p.no_git().is_none()),
-                            |d| {
-                                d.child(self.chip(
-                                    Menu::Recover,
-                                    "Find snapshots in…".into(),
-                                    false,
-                                    cx,
-                                ))
-                            },
-                        )
+                        .when(here.projects.iter().any(|p| p.no_git().is_none()), |d| {
+                            d.child(self.chip(
+                                Menu::Recover,
+                                "Find snapshots in…".into(),
+                                false,
+                                cx,
+                            ))
+                        })
                         .when(
                             hit.harness == Harness::Codex
-                                && self.model.projects.iter().any(|p| !p.worktrees.is_empty()),
+                                && here.projects.iter().any(|p| !p.worktrees.is_empty()),
                             |d| d.child(self.chip(Menu::Resume, "Continue in…".into(), false, cx)),
                         ),
                 )
@@ -2113,6 +2415,7 @@ impl HistoryBrowser {
         let prompt_markup = self.prompt_markup.clone();
         let dirs = self.dirs();
         let zoom = self.zoom;
+        let home = self.home();
         let Some(preview) = &mut self.preview else {
             return div().into_any_element();
         };
@@ -2196,7 +2499,7 @@ impl HistoryBrowser {
                     calls => {
                         let open = preview.open.contains(&first);
                         // OpenCode's History preview has the requests without their outcomes.
-                        let sentence = if preview.key.0 == Harness::OpenCode {
+                        let sentence = if preview.key.1 == Harness::OpenCode {
                             format!("{} tool calls", calls.len())
                         } else {
                             calls_sentence(
@@ -2252,7 +2555,7 @@ impl HistoryBrowser {
             let doc = preview.prompt_docs.get(&shown);
             let cwd = dirs.first().map(std::path::Path::new);
             let chips =
-                crate::chat::file_mention::prompt_chips(&doc, cwd, self.home.as_deref(), zoom, cx);
+                crate::chat::file_mention::prompt_chips(&doc, cwd, home.as_deref(), zoom, cx);
             let text = chasm_markup_view::render_decorated(
                 &doc,
                 &prompt_markup,
@@ -2328,6 +2631,18 @@ fn heading(label: SharedString) -> impl IntoElement {
         .child(SharedString::from(label.to_uppercase()))
 }
 
+/// The line that says why a machine's sessions aren't listed.
+fn absent_line(text: String) -> AnyElement {
+    div()
+        .flex_none()
+        .px(style::r(16.))
+        .pt(style::r(10.))
+        .ty(style::ty::LABEL)
+        .text_color(style::muted())
+        .child(SharedString::from(text))
+        .into_any_element()
+}
+
 fn note(text: String) -> AnyElement {
     div()
         .flex_1()
@@ -2354,7 +2669,8 @@ impl Render for HistoryBrowser {
             }
         }
         let status = self.list_status(cx);
-        let more = self.more.is_some();
+        let more = self.sources.iter().any(|s| s.more.is_some());
+        let absent: Vec<_> = self.absent().map(absent_line).collect();
         let end = style::r(8.);
         let rows = div()
             .flex_1()
@@ -2420,15 +2736,19 @@ impl Render for HistoryBrowser {
                             .flex_col()
                             .border_r_1()
                             .border_color(style::border())
-                            .when(self.indexing && !self.hits.is_empty(), |d| {
+                            .children(absent)
+                            .when(
+                                self.sources.iter().any(|s| s.indexing) && !self.hits.is_empty(),
+                                |d| {
                                 d.child(heading(
                                     "Still reading the history; older sessions may be missing"
                                         .into(),
                                 ))
-                            })
+                            },
+                            )
                             .when(
                                 self.grouped() == Group::Project
-                                    && self.next.is_some()
+                                    && self.sources.iter().any(|s| s.next.is_some())
                                     && status.is_none(),
                                 |d| {
                                     d.child(heading(
@@ -2445,7 +2765,7 @@ impl Render for HistoryBrowser {
                                 None => rows.into_any_element(),
                             })
                             .when(more, |d| d.child(heading("Loading more…".into())))
-                            .when_some(self.more_failed.clone(), |d, why| {
+                            .when_some(self.more_failed(), |d, why| {
                                 d.child(
                                     div()
                                         .id("history-more-retry")
@@ -2473,10 +2793,30 @@ impl Render for HistoryBrowser {
 mod tests {
     use std::cell::RefCell;
 
-    use chasm_protocol::HistorySnippet;
+    use chasm_protocol::{HistoryCursor, HistoryFilter, HistorySnippet};
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::sync::SyncHub;
+
+    const HERE: HostId = HostId::Local;
+
+    fn build() -> HostId {
+        HostId::Remote(crate::hosts::ServerId::parse("srv-build").unwrap())
+    }
+
+    /// `host`, connected, its fetches put in `sent`.
+    fn source(host: HostId, sent: &Sent, profile: Option<String>) -> Source {
+        let log = sent.clone();
+        let fetch: source::FetchFn = Box::new(move |what, _| {
+            let mut log = log.borrow_mut();
+            let id = FetchId(log.len() as u32 + 1);
+            log.push((id, what));
+            id
+        });
+        let name = if host.is_local() { "This Mac" } else { "build" };
+        Source::with_fetch(host, name.into(), fetch, Rc::default(), profile)
+    }
 
     type Sent = Rc<RefCell<Vec<(FetchId, FetchReq)>>>;
 
@@ -2491,15 +2831,9 @@ mod tests {
     ) -> (Entity<HistoryBrowser>, Sent, &'a mut VisualTestContext) {
         let profile = profile.map(str::to_owned);
         let sent: Sent = Rc::default();
-        let log = sent.clone();
+        let sources = vec![source(HERE, &sent, profile)];
         let (view, cx) = cx.add_window_view(move |window, cx| {
-            let fetch: FetchFn = Box::new(move |what, _| {
-                let mut log = log.borrow_mut();
-                let id = FetchId(log.len() as u32 + 1);
-                log.push((id, what));
-                id
-            });
-            HistoryBrowser::with_fetch(fetch, Rc::default(), profile, None, window, cx)
+            HistoryBrowser::with_sources(sources, HERE, None, window, cx)
         });
         (view, sent, cx)
     }
@@ -2549,15 +2883,17 @@ mod tests {
         body: FetchBody,
         cx: &mut VisualTestContext,
     ) {
-        view.update(cx, |view, cx| {
-            view.fetched(
-                &Fetched {
-                    req,
-                    body: Ok(body),
-                },
-                cx,
-            )
-        });
+        answer_from(&HERE, view, req, Ok(body), cx);
+    }
+
+    fn answer_from(
+        host: &HostId,
+        view: &Entity<HistoryBrowser>,
+        req: FetchId,
+        body: Result<FetchBody, FetchError>,
+        cx: &mut VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| view.fetched(host, req, &body, cx));
         cx.run_until_parked();
     }
 
@@ -2645,8 +2981,8 @@ mod tests {
         answer(&view, more[0].0, page(20..25, false), cx);
         view.read_with(cx, |view, _| {
             assert_eq!(view.hits.len(), 25);
-            assert_eq!(view.next, None);
-            assert_eq!(view.selected.as_ref().map(|k| k.1.as_str()), Some("s0"));
+            assert_eq!(view.sources[0].next, None);
+            assert_eq!(view.selected.as_ref().map(|k| k.2.as_str()), Some("s0"));
         });
         // No page is left to ask for.
         let browses = || {
@@ -2692,7 +3028,7 @@ mod tests {
                 .filter(|l| matches!(l, Line::Heading(_)))
                 .count()
         };
-        let selected = |view: &HistoryBrowser| view.selected.clone().unwrap().1;
+        let selected = |view: &HistoryBrowser| view.selected.clone().unwrap().2;
         assert_eq!(order(&sent).1, HistoryOrder::Newest);
         answer(&view, order(&sent).0, page(0..3, false), cx);
         view.read_with(cx, |view, _| assert_eq!(headings(view), 1));
@@ -2753,7 +3089,7 @@ mod tests {
         answer(&view, current, page(5..6, false), cx);
         view.read_with(cx, |view, _| {
             assert_eq!(view.hits.len(), 1);
-            assert_eq!(view.hits[0].native_id, "s5");
+            assert_eq!(view.hits[0].value.native_id, "s5");
         });
     }
 
@@ -2798,11 +3134,24 @@ mod tests {
             }
             Rc::new(SidebarModel::build(&[row]))
         };
+        cx.update(|_, cx| SyncHub::init_offline(cx));
+        let set_model = |view: &mut HistoryBrowser, model, cx: &mut Context<HistoryBrowser>| {
+            let hub = SyncHub::global(cx);
+            let machine = Machine {
+                host: HERE,
+                name: "This Mac".into(),
+                hub,
+                model,
+                profile: Some("home".into()),
+                connected: true,
+            };
+            view.set_machines(vec![machine], cx)
+        };
         let before = sent.borrow().len();
-        view.update(cx, |view, cx| view.set_model(model("one"), cx));
+        view.update(cx, |view, cx| set_model(view, model("one"), cx));
         assert_eq!(sent.borrow().len(), before + 1);
         assert_eq!(asked(&sent).1, archived);
-        view.update(cx, |view, cx| view.set_model(model("two"), cx));
+        view.update(cx, |view, cx| set_model(view, model("two"), cx));
         assert_eq!(sent.borrow().len(), before + 1);
     }
 
@@ -2878,7 +3227,7 @@ mod tests {
         let (view, sent, cx) = mount(cx);
         answer(&view, last(&sent).0, page(0..30, false), cx);
         view.update(cx, |view, cx| {
-            view.select(Some(key(&hit(12))), cx);
+            view.select(Some(key(&HERE, &hit(12))), cx);
             view.group = Group::Project;
             view.regroup();
         });
@@ -2886,7 +3235,7 @@ mod tests {
             let at = view
                 .lines
                 .iter()
-                .position(|l| matches!(l, Line::Hit(at) if view.hits[*at].native_id == "s12"))
+                .position(|l| matches!(l, Line::Hit(at) if view.hits[*at].value.native_id == "s12"))
                 .unwrap();
             assert_eq!(view.list.item_count(), view.lines.len());
             assert_eq!(view.list.logical_scroll_top().item_ix, at);
@@ -2958,18 +3307,16 @@ mod tests {
         assert!(search::missing_directory(&selected));
         let results = search::SearchResults {
             query: "scale".into(),
-            hits: vec![hit(0), selected.clone()],
+            hits: [hit(0), selected.clone()]
+                .map(|h| Hosted::new(HERE, h))
+                .into(),
             everywhere: true,
             selected: selected.clone(),
         };
         let sent: Sent = Rc::default();
-        let log = sent.clone();
+        let sources = vec![source(HERE, &sent, None)];
         let (view, cx) = cx.add_window_view(move |window, cx| {
-            let fetch: FetchFn = Box::new(move |what, _| {
-                log.borrow_mut().push((FetchId(1), what));
-                FetchId(1)
-            });
-            HistoryBrowser::with_fetch(fetch, Rc::default(), None, Some(results), window, cx)
+            HistoryBrowser::with_sources(sources, HERE, Some(results), window, cx)
         });
         assert!(
             matches!(sent.borrow().as_slice(), [(_, FetchReq::HistoryMessages { harness: Harness::Codex, native_id, .. })] if native_id == "s1")
@@ -2978,7 +3325,11 @@ mod tests {
         let seen = events.clone();
         let _sub = cx.update(|_, cx| {
             cx.subscribe(&view, move |_, event: &HistoryEvent, _| {
-                if let HistoryEvent::Continue(hit) = event {
+                if let HistoryEvent::Act(Hosted {
+                    value: HistoryAct::Continue(hit),
+                    ..
+                }) = event
+                {
                     seen.borrow_mut().push(hit.clone());
                 }
             })
@@ -2987,11 +3338,11 @@ mod tests {
         view.update(cx, |view, cx| {
             assert_eq!(view.query.read(cx).text(), "scale");
             assert_eq!(view.hits.len(), 2);
-            assert_eq!(view.selected_hit(), Some(&selected));
+            assert_eq!(view.selected_hit().unwrap().value, selected);
             assert!(view.missing);
             view.pick(Pick::Resume(cwd.clone()), cx);
-            assert_eq!(view.selected_hit(), Some(&selected));
-            view.select(Some(key(&hit(0))), cx);
+            assert_eq!(view.selected_hit().unwrap().value, selected);
+            view.select(Some(key(&HERE, &hit(0))), cx);
             assert!(!view.missing);
         });
         let events = events.borrow();
@@ -3012,7 +3363,11 @@ mod tests {
         let seen = continued.clone();
         let _sub = cx.update(|_, cx| {
             cx.subscribe(&view, move |_, event: &HistoryEvent, _| {
-                if let HistoryEvent::Continue(hit) = event {
+                if let HistoryEvent::Act(Hosted {
+                    value: HistoryAct::Continue(hit),
+                    ..
+                }) = event
+                {
                     seen.borrow_mut().push(hit.native_id.clone());
                 }
             })
@@ -3288,14 +3643,8 @@ mod tests {
             seen: Vec::new(),
         });
         let view = host.update_in(cx, |host, window, cx| {
-            let fetch: FetchFn = Box::new(move |what, _| {
-                let mut log = log.borrow_mut();
-                let id = FetchId(log.len() as u32 + 1);
-                log.push((id, what));
-                id
-            });
-            let view = cx
-                .new(|cx| HistoryBrowser::with_fetch(fetch, Rc::default(), None, None, window, cx));
+            let sources = vec![source(HERE, &log, None)];
+            let view = cx.new(|cx| HistoryBrowser::with_sources(sources, HERE, None, window, cx));
             host.history = Some(view.clone());
             cx.notify();
             view
@@ -3348,7 +3697,7 @@ mod tests {
         let _sub = cx.update(|_, cx| {
             cx.subscribe(&view, move |_, event: &HistoryEvent, _| {
                 if let HistoryEvent::Delete(hit) = event {
-                    seen.borrow_mut().push(hit.native_id.clone());
+                    seen.borrow_mut().push(hit.value.native_id.clone());
                 }
             })
         });
@@ -3363,7 +3712,7 @@ mod tests {
         assert_eq!(asked.borrow().len(), 1);
         view.read_with(cx, |view, cx| assert_eq!(view.query.read(cx).text(), ""));
 
-        let s1 = key(&hit(1));
+        let s1 = key(&HERE, &hit(1));
         view.update(cx, |view, cx| {
             view.open_row_menu(s1.clone(), gpui::point(px(10.), px(10.)), cx)
         });
@@ -3383,18 +3732,23 @@ mod tests {
         // Answers asked for before it went don't bring it back.
         view.update(cx, |view, cx| view.ask(cx));
         let (req, _) = last(&sent);
-        view.update(cx, |view, cx| view.forget(Harness::Claude, "s1", cx));
+        view.update(cx, |view, cx| view.forget(&HERE, Harness::Claude, "s1", cx));
         answer(&view, req, page(0..3, false), cx);
         view.read_with(cx, |view, _| {
-            let ids: Vec<_> = view.hits.iter().map(|h| h.native_id.as_str()).collect();
+            let ids: Vec<_> = view
+                .hits
+                .iter()
+                .map(|h| h.value.native_id.as_str())
+                .collect();
             assert_eq!(ids, ["s0", "s2"]);
-            assert_eq!(view.selected, Some(key(&hit(2))));
+            assert_eq!(view.selected, Some(key(&HERE, &hit(2))));
             // One Chasm runs isn't offered.
+            let at_home = |hit| Hosted::new(HERE, hit);
             let live = HistoryHit {
                 session: Some(format!("{:026}", 1).parse().unwrap()),
                 ..hit(3)
             };
-            let items = view.row_items(&live);
+            let items = view.row_items(&at_home(live.clone()));
             assert_eq!(items[0].label.as_ref(), "Show");
             assert!(!items.last().unwrap().enabled);
             // Only a session Chasm ran, archived or not, has a link.
@@ -3403,16 +3757,17 @@ mod tests {
                 item.unwrap().enabled
             };
             assert!(link(&items));
-            assert!(!link(&view.row_items(&hit(3))));
+            assert!(!link(&view.row_items(&at_home(hit(3)))));
             let archived = HistoryHit {
                 archived: live.session,
                 ..hit(3)
             };
-            assert!(link(&view.row_items(&archived)));
+            assert!(link(&view.row_items(&at_home(archived))));
         });
         view.update(cx, |view, cx| {
-            view.hits[1].session = Some(format!("{:026}", 1).parse().unwrap());
-            view.select(Some(key(&hit(2))), cx);
+            let live = Some(format!("{:026}", 1).parse().unwrap());
+            view.hits[1].value.session = live;
+            view.select(Some(key(&HERE, &hit(2))), cx);
         });
         cx.simulate_keystrokes(DELETE_KEY);
         assert_eq!(asked.borrow().len(), 2);
@@ -3483,6 +3838,304 @@ mod tests {
                 gpui::Hsla::from(scheme::LATTE.panel2)
             );
         });
+    }
+
+    /// History over this machine and the server `build`.
+    fn mount_two(
+        cx: &mut TestAppContext,
+    ) -> (Entity<HistoryBrowser>, [Sent; 2], &mut VisualTestContext) {
+        let sent: [Sent; 2] = Default::default();
+        let sources = vec![
+            source(HERE, &sent[0], None),
+            source(build(), &sent[1], None),
+        ];
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            HistoryBrowser::with_sources(sources, HERE, None, window, cx)
+        });
+        (view, sent, cx)
+    }
+
+    fn browsed(sent: &Sent) -> (FetchId, HistoryFilter, Option<HistoryCursor>) {
+        (sent.borrow().iter().rev())
+            .find_map(|(id, r)| match r {
+                FetchReq::BrowseHistory { filter, after, .. } => {
+                    Some((*id, filter.clone(), *after))
+                }
+                _ => None,
+            })
+            .expect("a browse")
+    }
+
+    /// The rows shown, those of the server after a slash.
+    fn listed(view: &Entity<HistoryBrowser>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |view, _| {
+            (view.order())
+                .map(|at| &view.hits[at])
+                .map(|h| match h.host.is_local() {
+                    true => h.value.native_id.clone(),
+                    false => format!("/{}", h.value.native_id),
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn every_machine_s_sessions_are_listed_together(cx: &mut TestAppContext) {
+        let (view, [here, there], cx) = mount_two(cx);
+        // The server is slow: what this machine has shows without it.
+        answer(&view, browsed(&here).0, page(0..2, false), cx);
+        assert_eq!(listed(&view, cx), ["s0", "s1"]);
+        let absent = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.absent().collect::<Vec<_>>())
+        };
+        assert_eq!(absent(cx), Vec::<String>::new());
+        cx.executor().advance_clock(Duration::from_millis(1100));
+        cx.run_until_parked();
+        assert_eq!(absent(cx), ["Waiting for build…"]);
+        // The same session's ID on another machine is another session.
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            Ok(page(1..3, false)),
+            cx,
+        );
+        assert_eq!(listed(&view, cx), ["s0", "s1", "/s1", "/s2"]);
+        assert_eq!(absent(cx), Vec::<String>::new());
+
+        // The preview and what is done to a row are of its machine.
+        view.update(cx, |view, cx| view.step(2, cx));
+        assert!(matches!(
+            last(&there).1,
+            FetchReq::HistoryMessages { ref native_id, .. } if native_id == "s1"
+        ));
+        let done = Rc::new(RefCell::new(Vec::new()));
+        let seen = done.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &HistoryEvent, _| {
+                if let HistoryEvent::Act(act) = event {
+                    seen.borrow_mut().push(act.host.clone());
+                }
+            })
+        });
+        view.update(cx, |view, cx| view.confirm(cx));
+        assert_eq!(*done.borrow(), [build()]);
+        view.update(cx, |view, cx| {
+            view.forget(&build(), Harness::Claude, "s1", cx)
+        });
+        assert_eq!(listed(&view, cx), ["s0", "s1", "/s2"]);
+    }
+
+    #[gpui::test]
+    fn a_machine_that_fails_is_named_beside_the_others_rows(cx: &mut TestAppContext) {
+        let (view, [here, there], cx) = mount_two(cx);
+        let gone = || {
+            Err(FetchError::Internal {
+                message: "connection lost".into(),
+            })
+        };
+        answer_from(&build(), &view, browsed(&there).0, gone(), cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.list_status(cx).as_deref(), Some("Loading…"))
+        });
+        answer(&view, browsed(&here).0, page(0..1, false), cx);
+        assert_eq!(listed(&view, cx), ["s0"]);
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.absent().collect::<Vec<_>>(),
+                ["Listing build's sessions failed: connection lost"]
+            )
+        });
+        // What is listed stays while a query's first answer is a failure.
+        view.update(cx, |view, cx| {
+            view.query.update(cx, |q, cx| q.set_text("yak", cx));
+            view.ask(cx);
+        });
+        answer_from(&build(), &view, browsed(&there).0, gone(), cx);
+        assert_eq!(listed(&view, cx), ["s0"]);
+        answer(&view, browsed(&here).0, page(4..5, false), cx);
+        assert_eq!(listed(&view, cx), ["s4"]);
+    }
+
+    #[gpui::test]
+    fn no_row_shows_above_those_read_as_pages_come(cx: &mut TestAppContext) {
+        let (view, [here, there], cx) = mount_two(cx);
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            Ok(page(0..40, false)),
+            cx,
+        );
+        answer(&view, browsed(&here).0, page(0..20, true), cx);
+        // The server's older rows wait for this machine's next page.
+        assert_eq!(listed(&view, cx).len(), 39);
+        view.update(cx, |view, cx| view.step(38, cx));
+        let (more, _, after) = browsed(&here);
+        assert!(after.is_some());
+        answer(&view, more, page(20..30, false), cx);
+        assert_eq!(listed(&view, cx).len(), 70);
+    }
+
+    #[gpui::test]
+    fn a_machine_that_doesnt_bring_its_page_holds_nothing_up(cx: &mut TestAppContext) {
+        let (view, [here, there], cx) = mount_two(cx);
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            Ok(page(0..40, false)),
+            cx,
+        );
+        answer(&view, browsed(&here).0, page(0..20, true), cx);
+        view.update(cx, |view, cx| view.step(38, cx));
+        cx.executor().advance_clock(Duration::from_millis(1100));
+        cx.run_until_parked();
+        assert_eq!(listed(&view, cx).len(), 60);
+        // And they stay as the page comes with another to follow.
+        answer(&view, browsed(&here).0, page(20..30, true), cx);
+        assert_eq!(listed(&view, cx).len(), 70);
+    }
+
+    #[gpui::test]
+    fn the_machine_filter_asks_only_that_machine(cx: &mut TestAppContext) {
+        let (view, [here, there], cx) = mount_two(cx);
+        answer(&view, browsed(&here).0, page(0..1, false), cx);
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            Ok(page(1..2, false)),
+            cx,
+        );
+        let asked = here.borrow().len();
+        view.update(cx, |view, cx| view.pick(Pick::Machine(Some(build())), cx));
+        assert_eq!(here.borrow().len(), asked);
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            Ok(page(1..2, false)),
+            cx,
+        );
+        assert_eq!(listed(&view, cx), ["/s1"]);
+        // A project is of one machine, and another machine drops it.
+        let place = Place::Project(Hosted::new(build(), ProjectId("p".into())));
+        view.update(cx, |view, cx| {
+            view.filters.place = place;
+            view.pick(Pick::Machine(Some(HERE)), cx);
+            assert_eq!(view.filters.place, Place::Any);
+        });
+        assert_eq!(here.borrow().len(), asked + 1);
+        assert!(cx.debug_bounds("history-filter-Machine").is_some());
+    }
+
+    #[gpui::test]
+    fn there_is_no_machine_filter_with_one_machine(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        answer(&view, last(&sent).0, page(0..1, false), cx);
+        assert!(cx.debug_bounds("history-filter-Harness").is_some());
+        assert!(cx.debug_bounds("history-filter-Machine").is_none());
+    }
+
+    #[gpui::test]
+    fn a_machine_with_no_match_doesnt_clear_the_list_before_the_others(cx: &mut TestAppContext) {
+        let (view, [here, there], cx) = mount_two(cx);
+        answer(&view, browsed(&here).0, page(0..2, false), cx);
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            Ok(page(5..6, false)),
+            cx,
+        );
+        let ask = |text: &str, cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| {
+                view.query.update(cx, |q, cx| q.set_text(text, cx));
+                view.ask(cx);
+            });
+            // The edit's own ask, after the pause.
+            view.update(cx, |view, _| view.debounce = None);
+            answer(&view, browsed(&here).0, page(0..0, false), cx);
+        };
+        ask("yak", cx);
+        assert_eq!(listed(&view, cx), ["s0", "s1", "/s5"]);
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            Ok(page(7..8, false)),
+            cx,
+        );
+        assert_eq!(listed(&view, cx), ["/s7"]);
+        // Nor does it say nothing matches while the server hasn't answered.
+        ask("ox", cx);
+        cx.executor().advance_clock(Duration::from_millis(1100));
+        cx.run_until_parked();
+        assert_eq!(listed(&view, cx), Vec::<String>::new());
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.list_status(cx), None);
+            assert_eq!(view.absent().collect::<Vec<_>>(), ["Waiting for build…"]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_failed_page_of_one_machine_doesnt_stop_the_others(cx: &mut TestAppContext) {
+        let (view, [here, there], cx) = mount_two(cx);
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            Ok(page(0..20, true)),
+            cx,
+        );
+        answer(&view, browsed(&here).0, page(0..20, true), cx);
+        view.update(cx, |view, cx| view.step(39, cx));
+        let failed = Err(FetchError::Internal {
+            message: "connection lost".into(),
+        });
+        answer_from(&build(), &view, browsed(&there).0, failed, cx);
+        answer(&view, browsed(&here).0, page(20..40, true), cx);
+        let asked = there.borrow().len();
+        view.update(cx, |view, cx| view.step(80, cx));
+        cx.run_until_parked();
+        assert_eq!(browsed(&here).2.map(|c| c.id), Some(40));
+        assert_eq!(there.borrow().len(), asked);
+        view.update(cx, |view, cx| view.ask_more(true, cx));
+        assert_eq!(there.borrow().len(), asked + 1);
+    }
+
+    #[gpui::test]
+    fn the_first_row_is_selected_whichever_machine_answers_first(cx: &mut TestAppContext) {
+        let (view, [here, there], cx) = mount_two(cx);
+        let selected = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.selected.clone().unwrap().2)
+        };
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            Ok(page(3..5, false)),
+            cx,
+        );
+        assert_eq!(selected(cx), "s3");
+        answer(&view, browsed(&here).0, page(0..1, false), cx);
+        assert_eq!(selected(cx), "s0");
+        // One the user chose stays.
+        view.update(cx, |view, cx| {
+            view.query.update(cx, |q, cx| q.set_text("yak", cx));
+            view.ask(cx);
+        });
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            Ok(page(3..5, false)),
+            cx,
+        );
+        view.update(cx, |view, cx| view.step(1, cx));
+        answer(&view, browsed(&here).0, page(0..1, false), cx);
+        assert_eq!(selected(cx), "s4");
     }
 
     /// `hit(n)`, found by its message `id` for `find`.

@@ -23,7 +23,7 @@ pub(super) struct Machines {
 }
 
 pub(super) fn server(name: &str) -> HostId {
-    HostId::Remote(ServerId::parse(&format!("srv-{name}")).unwrap())
+    HostId::Remote(ServerId::parse(format!("srv-{name}")).unwrap())
 }
 
 pub(super) fn mount<'a>(
@@ -475,4 +475,126 @@ fn a_server_that_cant_be_reached_doesnt_hold_the_window(cx: &mut TestAppContext)
         };
         assert_eq!(m.shown(cx).0, expected);
     }
+}
+
+fn past(n: usize) -> chasm_protocol::HistoryHit {
+    chasm_protocol::HistoryHit {
+        profile: None,
+        counts: None,
+        harness: chasm_protocol::Harness::Claude,
+        native_id: format!("s{n}"),
+        title: format!("session {n}"),
+        title_matches: Vec::new(),
+        missing: Vec::new(),
+        cwd: Some("/p".into()),
+        last_ms: 1000 - n as i64,
+        snippet: None,
+        session: None,
+        path: String::new(),
+        resume_command: String::new(),
+        no_fork: None,
+        archived: None,
+    }
+}
+
+fn started(m: &Machines, host: &HostId, cx: &mut VisualTestContext) -> usize {
+    m.hub(host, cx).read_with(cx, |hub, _| {
+        (hub.acted().iter())
+            .filter(|(_, a)| matches!(a, Action::NewSession { .. }))
+            .count()
+    })
+}
+
+#[gpui::test]
+fn history_acts_on_a_rows_own_machine(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let (here, build) = (HostId::Local, server("build"));
+    m.connect(&here, chats(&[1]), 1, cx);
+    let shell = m.shell(&here, cx);
+    shell.update_in(cx, |s, window, cx| s.open_history(window, cx));
+    // A server that connects while History is open is asked then.
+    m.connect(&build, chats(&[1, 2]), 2, cx);
+    let list = |host: &HostId, n, cx: &mut VisualTestContext| {
+        let body = FetchBody::BrowseHistory {
+            hits: vec![past(n)],
+            next: None,
+            indexing: false,
+        };
+        let kind = |what: &FetchReq| matches!(what, FetchReq::BrowseHistory { .. });
+        m.answer(host, kind, Ok(body), cx);
+    };
+    list(&build, 1, cx);
+    list(&here, 2, cx);
+    // Its first row, the server's, is selected.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(m.root.read_with(cx, |r, _| r.active_host().clone()), build);
+    assert_eq!((started(&m, &build, cx), started(&m, &here, cx)), (1, 0));
+    assert!(shell.read_with(cx, |s, _| s.history.is_none()));
+}
+
+#[gpui::test]
+fn history_stays_when_the_rows_machine_cant_act(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let (here, build) = (HostId::Local, server("build"));
+    m.connect(&here, chats(&[1]), 1, cx);
+    m.connect(&build, chats(&[1]), 1, cx);
+    let shell = m.shell(&here, cx);
+    shell.update_in(cx, |s, window, cx| s.open_history(window, cx));
+    m.drop_connection(&build, cx);
+    shell.update_in(cx, |s, window, cx| {
+        let act = crate::history::HistoryAct::Continue(Box::new(past(1)));
+        s.act_on_past(Hosted::new(build.clone(), act), window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(m.root.read_with(cx, |r, _| r.active_host().clone()), here);
+    assert!(shell.read_with(cx, |s, _| s.history.is_some()));
+    // A directory of this machine that is gone is found out from a
+    // server's view too.
+    m.connect(&build, chats(&[1]), 1, cx);
+    let there = m.shell(&build, cx);
+    let host = build.clone();
+    m.root
+        .update_in(cx, |root, window, cx| root.activate_host(host, window, cx));
+    there.update_in(cx, |s, window, cx| {
+        s.open_history(window, cx);
+        let gone = chasm_protocol::HistoryHit {
+            cwd: Some("/no/such/directory".into()),
+            ..past(3)
+        };
+        let act = crate::history::HistoryAct::Continue(Box::new(gone));
+        s.act_on_past(Hosted::new(here.clone(), act), window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(m.root.read_with(cx, |r, _| r.active_host().clone()), build);
+    assert!(there.read_with(cx, |s, _| s.history.is_some()));
+}
+
+#[gpui::test]
+fn an_archived_session_is_restored_on_its_machine(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let (here, build) = (HostId::Local, server("build"));
+    m.connect(&here, chats(&[]), 1, cx);
+    let mut rows = chats(&[1]);
+    let mut old = titled(5, "old one");
+    if let Row::Session(s) = &mut old {
+        s.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 1 });
+    }
+    rows.push(old);
+    m.connect(&build, rows, 1, cx);
+    let shell = m.shell(&here, cx);
+    // Nothing is archived on the machine in view.
+    shell.update(cx, |s, cx| {
+        let menu = SidebarEvent::OpenMenu(MenuTarget::Archived, Default::default());
+        s.sidebar_event(menu, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("o l d enter");
+    cx.run_until_parked();
+    assert_eq!(m.root.read_with(cx, |r, _| r.active_host().clone()), build);
+    m.hub(&build, cx).read_with(cx, |hub, _| {
+        let restores =
+            |a: &Action| matches!(a, Action::Restore { session, .. } if *session == sid(5));
+        assert!(hub.acted().iter().any(|(_, a)| restores(a)));
+    });
 }

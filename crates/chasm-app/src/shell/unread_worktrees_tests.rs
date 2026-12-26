@@ -401,7 +401,8 @@ fn history_of_a_project_is_searched_again_only_for_a_worktree_that_went(cx: &mut
     // Not the one that goes: leaving it would close History.
     let main = at("p", "/p");
     connect(cx, known(true), &main);
-    let place = crate::history::filter::Place::Project(ProjectId("p".into()));
+    let place =
+        crate::history::filter::Place::Project(Hosted::new(HostId::Local, ProjectId("p".into())));
     cx.update(|window, cx| shell.update(cx, |s, cx| s.open_history_of(place, window, cx)));
     cx.run_until_parked();
     let searches = |cx: &mut VisualTestContext| {

@@ -51,7 +51,7 @@ The dialog says what is wrong, with what SSH or the server printed below and a c
 
 Right-click the server's heading in the sidebar and choose **Open project…**, or click the folder button that appears when you point at it. Type a path to browse the server's folders; `~` is your home there. If nothing exists at the path, you can create a new Git repository there.
 
-Agents, terminals, worktrees and changes then work on the server's files. Chats and their history are kept on the server too.
+Agents, terminals, worktrees and changes then work on the server's files. Chats and their history are kept on the server too. Search (`⌘K`, or `Ctrl+Shift+S` on Linux and Windows) and [History](/profiles-and-history/) list the past sessions of every machine you're connected to, with the machine's name on each, and continue one on the machine it ran on.
 
 ### Copy a project from your computer
 

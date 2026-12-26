@@ -22,6 +22,7 @@ use gpui::{AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Windo
 use super::model::{AgentRow, ProjectGroup};
 use super::project_icon::Automatic;
 use crate::actions::focus::{FocusOp, UndoOffer};
+use crate::hosts::Hosted;
 use crate::icons::Icon;
 use crate::remote_ports::ServerPorts;
 use crate::style;
@@ -60,6 +61,9 @@ pub enum Pick {
     Show(SessionId),
     /// Hands the session over to an agent of that harness.
     HandOver(SessionId, Harness),
+    /// Restores the archived session of another machine than the one in
+    /// view, on that machine.
+    RestoreOn(Hosted<SessionId>),
     /// Opens History showing the archived sessions.
     BrowseArchived,
     /// Edits the session's name in its pane's header.

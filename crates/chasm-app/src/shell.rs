@@ -68,6 +68,7 @@ mod open_file;
 #[cfg(test)]
 mod open_file_tests;
 mod open_links;
+mod past_sessions;
 mod peers;
 mod popup;
 mod prefix_mode;
@@ -366,7 +367,7 @@ enum PendingSheet {
     /// chosen in the sidebar.
     Cleanup(crate::cleanup::Scope),
     /// Deleting a past session from History.
-    DeleteHistory(Box<HistoryHit>),
+    DeleteHistory(Hosted<Box<HistoryHit>>),
     /// Closing `project`, after saying what that ends.
     CloseProject {
         project: ProjectId,
@@ -931,6 +932,7 @@ impl Shell {
             this.take_waiting_clicks(cx);
             this.leave_stale(cx);
             this.sync_remote_terminals(cx);
+            this.follow_machines(cx);
             cx.notify()
         })
         .detach();
@@ -1367,6 +1369,7 @@ impl Shell {
         } else {
             self.focus_selected = true;
             self.status_items_changed(cx);
+            self.follow_machines(cx);
         }
         self.sync_showing(cx);
         self.sync_jobs_watch(cx);
@@ -1577,10 +1580,7 @@ impl Shell {
         if self.workspace_loaded {
             self.workspace_changed(cx);
         }
-        if let Some(open) = &self.history {
-            let model = self.all.clone();
-            open.view.update(cx, |view, cx| view.set_model(model, cx));
-        }
+        self.follow_machines(cx);
         if current {
             // Only chasmd's current word removes a shell: a stale view may
             // miss one created since, and its shim still answers.
@@ -3704,15 +3704,17 @@ impl Shell {
                 cx.notify();
                 return;
             }
-            PendingSheet::DeleteHistory(hit) => {
-                let hub = self.hub.clone();
+            PendingSheet::DeleteHistory(Hosted { host, value: hit }) => {
+                let Some(hub) = self.hub_of(&host, cx) else {
+                    return;
+                };
                 let view = cx.new(|cx| DeleteHistory::new_for_hub(hub, *hit, window, cx));
-                let sub = cx.subscribe_in(&view, window, |this, _, e: &DeleteEvent, _, cx| {
+                let sub = cx.subscribe_in(&view, window, move |this, _, e: &DeleteEvent, _, cx| {
                     if let DeleteEvent::Deleted { harness, native_id } = e
                         && let Some(open) = &this.history
                     {
                         open.view
-                            .update(cx, |h, cx| h.forget(*harness, native_id, cx));
+                            .update(cx, |h, cx| h.forget(&host, *harness, native_id, cx));
                     }
                     this.sheet = None;
                     this.focus_selected = true;
@@ -3885,10 +3887,11 @@ impl Shell {
                     PendingSheet::Recover(project, hit) => (project, Some(hit)),
                     _ => unreachable!(),
                 };
-                let name = self
-                    .all
-                    .projects
-                    .iter()
+                let index = match hit {
+                    Some(_) => self.local_index(cx),
+                    None => self.all.clone(),
+                };
+                let name = (index.projects.iter())
                     .find(|p| p.id == project)
                     .map_or_else(String::new, |p| p.name.clone());
                 let view =
@@ -5872,10 +5875,8 @@ pub(crate) enum WindowEvent {
     },
     NextAttention(Option<chasm_protocol::AttentionRank>),
     SelectNumberedLine(u8),
-    OpenSearchHit {
-        host: HostId,
-        hit: Box<HistoryHit>,
-    },
+    /// Switches to the past session's machine and acts on it there.
+    ActOnPast(Hosted<crate::history::HistoryAct>),
     OpenRemoteProject(crate::hosts::ServerId),
     /// The project picker goes on at machine `to`; it was opened at `from`.
     SwitchPicker {
@@ -5987,6 +5988,8 @@ impl Root {
         // agents in each view.
         let seen = cx.observe(&shell, move |this: &mut Self, _, cx| {
             if this.shells.len() > 1 && this.active_host != host {
+                let active = this.active_shell().clone();
+                active.update(cx, |shell, cx| shell.follow_machines(cx));
                 cx.notify();
             }
         });
@@ -6088,6 +6091,8 @@ impl Root {
                         if &this.active_host == host_id {
                             this.activate_host(HostId::Local, window, cx);
                         }
+                        let active = this.active_shell().clone();
+                        active.update(cx, |shell, cx| shell.follow_machines(cx));
                         cx.notify();
                     }
                 }
@@ -6242,9 +6247,7 @@ impl Root {
             WindowEvent::SelectNumberedLine(number) => {
                 self.select_numbered_line_across_hosts(*number, window, cx)
             }
-            WindowEvent::OpenSearchHit { host, hit } => {
-                self.open_search_hit(host.clone(), hit.clone(), window, cx)
-            }
+            WindowEvent::ActOnPast(act) => self.act_on_past(act.clone(), window, cx),
             WindowEvent::OpenRemoteProject(server_id) => {
                 let host = HostId::Remote(server_id.clone());
                 self.collapsed_hosts.remove(&host);
@@ -6438,22 +6441,20 @@ impl Root {
         cx.notify();
     }
 
-    fn open_search_hit(
+    fn act_on_past(
         &mut self,
-        host: HostId,
-        hit: Box<HistoryHit>,
+        act: Hosted<crate::history::HistoryAct>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Hosted { host, value: act } = act;
         if !self.shells.contains_key(&host) {
             return;
         }
         self.collapsed_hosts.remove(&host);
         self.switch_host(host.clone(), window, cx);
         if let Some(shell) = self.shell_for(&host).cloned() {
-            shell.update(cx, |s, cx| {
-                s.continue_hit(&hit, None, window, cx);
-            });
+            shell.update(cx, |s, cx| s.act_on_own(act, window, cx));
         }
     }
 
