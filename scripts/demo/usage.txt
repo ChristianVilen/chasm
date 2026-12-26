@@ -2,7 +2,7 @@ Usage:
   scripts/demo-app [up] [--scenario lab|showcase|agents] [--story S]
                    [--clock frozen|live] [--headless] [--state DIR]
                    [--no-build] [--control] [--paused]
-                   [--remote|--local] [--foreground]
+                   [--remote|--local] [--foreground] [--binaries DIR]
   scripts/demo-app shoot [--size WxH] [--scale N] [--scenes S,...]
                    [--no-build] OUTDIR
   scripts/demo-app pause|play --state DIR
@@ -35,6 +35,7 @@ Usage:
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
   scripts/demo-app frames --state DIR [--every MS] OUTDIR N KEY...
   scripts/demo-app frames --state DIR [--every MS] OUTDIR N click X Y [double]
+  scripts/demo-app film --state DIR OUTDIR SECONDS X Y
   scripts/demo-app back --state DIR
   scripts/demo-app down --state DIR [--dry-run]
   scripts/demo-app reap [--dry-run] [--leaving DIR]
@@ -225,6 +226,10 @@ Options:
   --no-build   Use the binaries already built in target/debug (shot needs
                chasm-app built with --features demo-capture, as --control
                builds it).
+  --binaries DIR
+               With --local, use the binaries in DIR rather than build any,
+               and leave the leftover channels alone: such a demo touches
+               nothing but its own.
   --control    Let the commands below drive the app, which then stays off
                the user's screen: its window is never shown (unless
                `front --visible`), it has no Dock icon and never takes
@@ -392,6 +397,10 @@ permission:
                click, presses at (X, Y) in 00.png and lets go in 01.png
                instead; double presses again in 06.png. Local demos
                only.
+  film         Click at X, Y, then draw frames offscreen for SECONDS, at 60 a
+               second or as many as it manages, while everything goes on
+               as it does. Each is saved to OUTDIR/MS.png, named by the
+               milliseconds since the click. Local demos only.
   back         Hide the window that front --visible showed.
 
 Without --state, closing the app (or Ctrl-C) does the same as `down` for

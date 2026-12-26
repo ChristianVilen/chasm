@@ -89,7 +89,8 @@ async function dispatch(options: Options, worker: Worker): Promise<void> {
     case "shot":
       return shot(options, worker);
     case "frames":
-      return die("frames runs on a local demo only");
+    case "film":
+      return die(`${command} runs on a local demo only`);
     case "paste":
     case "drop":
     case "pick":

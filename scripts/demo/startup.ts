@@ -38,8 +38,8 @@ function isExecutable(path: string): boolean {
  * nothing the demo runs or records names this checkout's path (which holds
  * the user's home). A clone where the file system can; replaced by a
  * rename, so a running copy is left alone. */
-async function stage(fixture: string, channel: string, headless: boolean): Promise<void> {
-  const built = `${root}/target/debug`;
+async function stage(fixture: string, channel: string, { headless, binaries }: Options): Promise<void> {
+  const built = binaries || `${root}/target/debug`;
   const dir = `${fixture}/bin`;
   mkdirSync(dir, { recursive: true });
   if (!linux) writeFileSync(`${dir}/${STAGE_MARK}`, `${channel}\n`);
@@ -166,10 +166,10 @@ async function detach({ detach, control, given, state }: Options): Promise<never
 }
 
 /** Claims a channel for the empty `fixture` on macOS. */
-async function claim(fixture: string, { scenario, state }: Options): Promise<void> {
+async function claim(fixture: string, { scenario, state, binaries }: Options): Promise<void> {
   const channel = await channelOf(fixture);
   // Checked before exporting it, so the cleanup leaves the other alone.
-  const status = await run([`${root}/target/debug/chasm`, "ctl", "status"], {
+  const status = await run([`${binaries || `${root}/target/debug`}/chasm`, "ctl", "status"], {
     env: { ...env, CHASM_CHANNEL: channel }, stdout: "null", stderr: "null",
   });
   if (status === 0) die(`channel ${channel} is in use`);
@@ -194,8 +194,13 @@ export async function up(options: Options): Promise<void> {
     if (isDirectory(state)) fixture = physical(state);
   }
   if (options.detach && env.RROUTE_SIDE !== "remote") die("--detach is a routed up's own");
-  // Whatever demos of gone worktrees left behind.
-  await reap({ dryRun: false, leaving: "" }, fixture);
+  if (options.binaries) {
+    options.binaries = physical(options.binaries);
+    if (!isExecutable(`${options.binaries}/chasmd`)) die(`no chasmd in ${options.binaries}`);
+  } else {
+    // Whatever demos of gone worktrees left behind.
+    await reap({ dryRun: false, leaving: "" }, fixture);
+  }
 
   if (options.build) {
     // Controlled, with offscreen shots (`shot`); otherwise as `just dev-app`
@@ -236,7 +241,7 @@ export async function up(options: Options): Promise<void> {
   } else {
     die(`${fixture} is neither empty nor a finished demo fixture`);
   }
-  await stage(fixture, env.CHASM_CHANNEL!, headless);
+  await stage(fixture, env.CHASM_CHANNEL!, options);
   mkdirSync(`${fixture}/home`, { recursive: true });
   mkdirSync(`${fixture}/tmp`, { recursive: true });
   if (linux) hostFonts(fixture);

@@ -8,7 +8,7 @@ import { NUMBER } from "./text";
 const DRIVING = [
   "front", "keys", "move", "click", "scroll", "wait-id", "click-id", "opened", "port-menus", "revealed", "edited",
   "clipboard", "refer", "close", "reopen", "windows", "update", "relaunch", "drag", "release", "paste", "drop", "pick",
-  "shot", "frames", "back", "device",
+  "shot", "frames", "film", "back", "device",
 ] as const;
 const OTHERS = [
   "trigger", "down", "reap", "browser", "page", "cli", "shoot", "scene", "undo-scene", "scan", "scan-shots",
@@ -47,6 +47,8 @@ export interface Options {
   clock: string;
   scenes: string;
   leaving: string;
+  /** Where the binaries are, if not in the checkout's target/debug. */
+  binaries: string;
   story: string;
   every: string;
 }
@@ -72,6 +74,7 @@ const VALUES = {
   "--clock": "clock",
   "--scenes": "scenes",
   "--leaving": "leaving",
+  "--binaries": "binaries",
   "--story": "story",
   "--every": "every",
 } as const;
@@ -100,7 +103,8 @@ export function parse(given: string[]): Options {
     command: "run", given, args: [],
     headless: false, build: true, control: false, dryRun: false, visible: false, asText: false, paused: false,
     hold: false, remote: false, local: false, foreground: false, detach: false,
-    state: "", size: "", scale: "", scenario: "lab", clock: "", scenes: "", leaving: "", story: "", every: "0",
+    state: "", size: "", scale: "", scenario: "lab", clock: "", scenes: "", leaving: "", binaries: "", story: "",
+    every: "0",
   };
   const rest = [...given];
   if (rest[0] === "up") {
@@ -129,6 +133,7 @@ export function parse(given: string[]): Options {
     }
   }
   if (!valid(options)) usage();
+  if (options.binaries) options.build = false;
   return options;
 }
 
@@ -140,6 +145,7 @@ function valid(o: Options): boolean {
     (o.size === "" || ["front", "shot", "shoot"].includes(command)) &&
     (!o.visible || command === "front") &&
     (o.leaving === "" || command === "reap") &&
+    (o.binaries === "" || (command === "run" && o.local)) &&
     (!o.dryRun || command === "down" || command === "reap") &&
     (!routing || command === "run") &&
     !(o.remote && (o.local || o.foreground)) &&

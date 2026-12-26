@@ -41,6 +41,7 @@ const ARGUMENTS: Record<Driving, [number, number]> = {
   drop: [3, Infinity],
   pick: [1, Infinity],
   frames: [3, Infinity],
+  film: [4, 4],
   device: [1, Infinity],
 };
 
@@ -113,6 +114,8 @@ export async function drive(command: Driving, options: Options): Promise<void> {
       return ask(`pick ${sendable(args).join(" ")}`);
     case "frames":
       return frames(options);
+    case "film":
+      return film(options);
     case "shot":
       return shot(options);
   }
@@ -139,6 +142,15 @@ async function frames({ args, every }: Options): Promise<void> {
   else await ask(`capture-keys ${out} ${count} ${every} ${keys.join(" ")}`);
   const drawn = readdirSync(out).filter((name) => /^[0-9][0-9]\.png$/.test(name)).sort();
   for (const name of drawn.length > 0 ? drawn : ["[0-9][0-9].png"]) print(`${out}/${name}`);
+}
+
+async function film({ args }: Options): Promise<void> {
+  const [dir = "", ...how] = args;
+  if (!how.every((arg) => NUMBER.test(arg))) usage();
+  if (!(Number(how[0]) > 0 && Number(how[0]) <= 60)) die("film: SECONDS up to 60");
+  mkdirSync(dir, { recursive: true });
+  if (/\s/.test(dir)) die(`${dir}: a path with spaces can't be sent`);
+  await ask(`film ${logical(dir)} ${how.join(" ")}`);
 }
 
 /** A new directory for a shot, which goes when the script ends. */

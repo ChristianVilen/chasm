@@ -525,6 +525,15 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             }
             Ok(format!("frames={count}"))
         }
+        #[cfg(not(feature = "demo-capture"))]
+        (Some("film"), _) => bail!("film needs chasm-app built with --features demo-capture"),
+        #[cfg(feature = "demo-capture")]
+        (Some("film"), [dir, secs, x, y]) => {
+            let lasts = Duration::try_from_secs_f32(secs.parse().context("seconds")?)?;
+            let at = parse_point(x, y)?;
+            inside(window, at, cx)?;
+            film(window, dir, lasts, at, cx).await
+        }
         (Some("keys"), keys) if !keys.is_empty() => {
             let keys = parse_keys(keys)?;
             for key in keys {
@@ -1248,6 +1257,73 @@ fn capture(window: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> Result<Str
     let image = window.update(cx, |_, window, cx| image(window, cx))??;
     save(&image, path)?;
     Ok(format!("width={} height={}", image.width(), image.height()))
+}
+
+/// Clicks at `at` and saves the frames the window draws in what `lasts` from
+/// then, at 60 a second or as many as it manages. Each is named by the
+/// milliseconds since the click.
+#[cfg(feature = "demo-capture")]
+async fn film(
+    window: AnyWindowHandle,
+    dir: &str,
+    lasts: Duration,
+    at: gpui::Point<gpui::Pixels>,
+    cx: &mut AsyncApp,
+) -> Result<String> {
+    const EVERY: Duration = Duration::from_nanos(1_000_000_000 / 60);
+    const HEARS: Duration = Duration::from_millis(2);
+    const SAVERS: usize = 4;
+    let (frames, taken) = async_channel::bounded::<(u128, image::RgbaImage)>(SAVERS * 8);
+    let savers: Vec<_> = (0..SAVERS)
+        .map(|_| {
+            let (taken, dir) = (taken.clone(), dir.to_owned());
+            cx.background_executor().spawn(async move {
+                while let Ok((ms, frame)) = taken.recv().await {
+                    save(&frame, &format!("{dir}/{ms:05}.png"))?;
+                }
+                anyhow::Ok(())
+            })
+        })
+        .collect();
+    drop(taken);
+    let event = |down| match down {
+        true => PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        false => PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+    };
+    window.update(cx, |_, window, cx| window.dispatch_event(event(true), cx))?;
+    drawn(window, cx).await?;
+    window.update(cx, |_, window, cx| window.dispatch_event(event(false), cx))?;
+    let began = std::time::Instant::now();
+    let mut count = 0;
+    while began.elapsed() < lasts {
+        let next = std::time::Instant::now() + EVERY;
+        let ms = began.elapsed().as_millis();
+        let frame = window.update(cx, |_, window, cx| image(window, cx))??;
+        // Full only if the savers don't keep up, which costs frames.
+        let _ = frames.send((ms, frame)).await;
+        count += 1;
+        // Even when a frame took longer than it may: what the app hears
+        // waits for this thread, and none of it runs before a timer of
+        // nothing is up.
+        let left = next.saturating_duration_since(std::time::Instant::now());
+        cx.background_executor().timer(left.max(HEARS)).await;
+    }
+    drop(frames);
+    for saver in savers {
+        saver.await?;
+    }
+    Ok(format!("frames={count}"))
 }
 
 /// The window's next frame.

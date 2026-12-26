@@ -377,6 +377,36 @@ exit 125
                          ["below-a-file", "last", "too-long"])
 
     @unittest.skipUnless(os.uname().sysname == "Darwin", "Linux has demo_linux.py for it")
+    def test_demo_of_given_binaries_reaps_nothing(self):
+        demo = self.demo_checkout()
+        checkout = self.out / "checkout"
+        data = self.out / "data"
+        leftover = data / "demo-test-leftover"
+        leftover.mkdir(parents=True)
+        # The test may run where there are channels of others, which nothing
+        # here may name: a stand-in for ps shows no processes.
+        tools = self.out / "bin"
+        tools.mkdir()
+        (tools / "ps").write_text("#!/bin/sh\nexit 0\n")
+        (tools / "ps").chmod(0o700)
+        env = dict(os.environ, HOME=str(self.out), PATH=f"{tools}:{bun_path()}", DEMO_DATA_ROOT=str(data))
+        subprocess.run(["git", "init", "-q", checkout], check=True, env=env)
+        (leftover / "demo-owner").write_text("root=/no/such/checkout\n")
+        given = self.out / "given"
+        given.mkdir()
+
+        def up(*args):
+            return subprocess.run([demo, "up", "--headless", "--state", self.out / "state", *args],
+                                  env=env, capture_output=True, text=True, timeout=30)
+
+        result = up("--local", "--binaries", given)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+        self.assertIn("no chasmd in", result.stderr)
+        self.assertTrue(leftover.exists())
+        # A routed demo couldn't take them along.
+        self.assertEqual(up("--binaries", given).returncode, 2)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "Linux has demo_linux.py for it")
     def test_demo_teardown_outlives_its_terminal(self):
         self.out.mkdir()
         channel = f"demo-test-{os.getpid()}"
