@@ -406,6 +406,42 @@ fn while_away_lists_each_thing_once_over_restarts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn while_away_drops_what_was_answered_or_read(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let build = server("build");
+    m.connect(&build, chats(&[1, 2, 3]), 1, cx);
+    m.catch_up(&build, cx);
+    m.drop_connection(&build, cx);
+    let question = waiting(titled(2, "x"), AttentionReason::Question {}, 10);
+    let approval = AttentionReason::Approval {
+        tool: "Bash".into(),
+    };
+    let approval = waiting(titled(3, "x"), approval, 20);
+    let mut rows = chats(&[1]);
+    rows.extend([question.clone(), approval.clone()]);
+    m.connect(&build, rows, 1, cx);
+    let headline = |s: Option<(String, Vec<Selection>)>| s.map(|(headline, _)| headline);
+    assert_eq!(
+        headline(m.catch_up(&build, cx)).as_deref(),
+        Some("1 approval · 1 question")
+    );
+
+    // Answered, and another asked since: that isn't from while away.
+    let mut rows = chats(&[1]);
+    let again = waiting(titled(2, "x"), AttentionReason::Question {}, 30);
+    rows.extend([again.clone(), approval]);
+    m.index(&build, rows, cx);
+    assert_eq!(
+        headline(m.while_away(&build, cx)).as_deref(),
+        Some("1 approval")
+    );
+    let mut rows = chats(&[1, 3]);
+    rows.push(again);
+    m.index(&build, rows, cx);
+    assert_eq!(m.while_away(&build, cx), None);
+}
+
+#[gpui::test]
 fn the_bar_counts_and_opens_every_connected_machines_agents(cx: &mut TestAppContext) {
     let (m, cx) = mount(&["build"], cx);
     let build = server("build");

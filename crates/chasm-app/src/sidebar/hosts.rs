@@ -299,7 +299,7 @@ pub struct WhileAwayLink {
     pub label: String,
     pub target: Selection,
     pub kind: WhileAwayKind,
-    /// The cause for attention it tells of.
+    /// The cause for attention it tells of: once that is gone, so is this.
     pub cause: Option<String>,
     pub at_ms: Option<i64>,
     pub expired: bool,

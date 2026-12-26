@@ -6057,6 +6057,7 @@ impl Root {
         let seen = cx.observe_in(&shell, window, move |this: &mut Self, _, window, cx| {
             // Something of the user's may have closed.
             this.leave_empty_page(window, cx);
+            this.settle_while_away(&host, cx);
             if this.shells.len() > 1 && this.active_host != host {
                 let active = this.active_shell().clone();
                 active.update(cx, |shell, cx| shell.follow_machines(cx));
@@ -6559,6 +6560,23 @@ impl Root {
         id: &crate::hosts::ServerId,
     ) -> Option<&crate::sidebar::hosts::WhileAwaySummary> {
         self.while_away.get(id)
+    }
+
+    /// Takes what was answered or read since out of While away.
+    fn settle_while_away(&mut self, host: &HostId, cx: &mut Context<Self>) {
+        let (Some(id), Some(mounted)) = (host.remote_id(), self.shells.get(host)) else {
+            return;
+        };
+        let Some(summary) = self.while_away.get_mut(id) else {
+            return;
+        };
+        if !crate::reconnect::settle(summary, &mounted.shell.read(cx).all) {
+            return;
+        }
+        if summary.links.is_empty() && !summary.partial_history {
+            self.while_away.remove(id);
+        }
+        cx.notify();
     }
 
     /// Starts (or restarts) reconnect catch-up for `server_id` without

@@ -355,6 +355,25 @@ pub fn build_while_away_summary(
     })
 }
 
+/// Takes out of `summary` what `model` says was answered or read since, and
+/// returns whether that was anything.
+pub fn settle(summary: &mut WhileAwaySummary, model: &SidebarModel) -> bool {
+    let before = summary.links.len();
+    summary.links.retain(|link| {
+        link.cause.is_none()
+            || (link.target.agent())
+                .and_then(|id| model.agent(id))
+                .filter(|agent| agent.needs_attention())
+                .and_then(|agent| agent.effective.as_ref())
+                .is_some_and(|e| Some(&e.cause_id) == link.cause.as_ref())
+    });
+    if summary.links.len() == before {
+        return false;
+    }
+    summary.headline = headline(&summary.links, model);
+    true
+}
+
 fn headline(links: &[WhileAwayLink], model: &SidebarModel) -> String {
     let (mut merged, mut completed, mut started) = (0usize, 0usize, 0usize);
     let mut agents_finished = 0usize;
