@@ -938,8 +938,7 @@ impl ChatView {
             }),
             _ => None,
         };
-        // Commits are looked up in this machine's repositories.
-        let checkout = (worktree.filter(|_| !folder && server.is_none())).map(|(w, _)| w.clone());
+        let checkout = (worktree.filter(|_| !folder)).map(|(w, _)| (host.clone(), w.clone()));
         let worktree = indexed.as_ref().and(worktree).map(|(w, _)| w.clone());
         let cites = cites(indexed, locator);
         self.cited_images = (cites.clone()).map(|c| cited_images(c, worktree.clone()));

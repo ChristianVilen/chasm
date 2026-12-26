@@ -1,0 +1,21 @@
+{
+  "FetchResult": {
+    "req": 37,
+    "body": {
+      "Ok": {
+        "NamedCommits": {
+          "commits": [
+            {
+              "oid": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+              "subject": "add reminders",
+              "author": "A",
+              "authored_ms": 1750000000000,
+              "committed_ms": 1750000000000
+            },
+            null
+          ]
+        }
+      }
+    }
+  }
+}

@@ -2,7 +2,8 @@
 //! in the changes panel.
 //!
 //! A hash links once git has found the one commit it names in the
-//! repository of the chat's worktree, on any branch or none; until then,
+//! repository of the chat's worktree, on any branch or none, asked of the
+//! server where the chat is on one; until then,
 //! and for whatever else looks like a hash, it is plain text. Every chat
 //! shares one [`CommitProbe`], which looks up off the main thread what
 //! chats ask about, all of a frame's at once, and notifies its observers
@@ -10,21 +11,22 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::Tools;
-use chasm_protocol::{HistoryCommit, WorktreeRef};
+use chasm_protocol::{FetchBody, FetchReq, HistoryCommit, MAX_NAMED_COMMITS, WorktreeRef};
 use chasm_ui::inline_text::{Link, LinkAction};
 use chasm_worktree::history::{self, Commit};
 use gpui::{
-    App, AppContext as _, Context, Entity, Global, Pixels, Point, SharedString, WeakEntity,
+    App, AppContext as _, Context, Entity, Global, Pixels, Point, SharedString, Task, WeakEntity,
 };
 use markup::file_links::{SHORT_HASH, is_commit_hash};
 
 use super::ChatView;
 use crate::changes::CommitMenu;
+use crate::hosts::{HostId, HostRegistry};
 
 /// How long a commit found stands before asking looks again: only pruning
 /// the repository, or another commit with a like hash, changes it.
@@ -32,7 +34,7 @@ const FOUND_FRESH: Duration = Duration::from_secs(300);
 /// How long none found stands. A fetch may bring the commit.
 const MISSING_FRESH: Duration = Duration::from_secs(30);
 /// The most hashes looked up at once.
-const BATCH: usize = 256;
+const BATCH: usize = MAX_NAMED_COMMITS;
 /// Answers kept of a repository before stale ones are dropped.
 const KEPT: usize = 4096;
 /// How long git may take over a batch.
@@ -68,13 +70,15 @@ pub(crate) struct CommitProbe {
 pub(crate) struct Commits(Rc<RefCell<Answers>>);
 
 struct Answers {
-    /// By the root of the worktree asked about, then by hash as written.
-    known: HashMap<PathBuf, HashMap<String, Answer>>,
+    /// By the worktree asked about, then by hash as written.
+    known: HashMap<Place, HashMap<String, Answer>>,
     asking: HashSet<Ask>,
     ask: async_channel::Sender<Ask>,
 }
 
-type Ask = (PathBuf, String);
+/// A worktree and the machine it is on.
+type Place = (HostId, WorktreeRef);
+type Ask = (Place, String);
 
 struct Answer {
     commit: Option<Rc<HistoryCommit>>,
@@ -115,7 +119,24 @@ impl CommitProbe {
                 {
                     batch.push(ask);
                 }
-                let read = cx.background_spawn(async move { read(batch) }).await;
+                let mut places: HashMap<Place, Vec<String>> = HashMap::new();
+                for (place, hash) in batch {
+                    places.entry(place).or_default().push(hash);
+                }
+                let (here, there): (Vec<_>, Vec<_>) =
+                    (places.into_iter()).partition(|((host, _), _)| host.is_local());
+                let asked = this.update(cx, |_, cx| {
+                    for (place, hashes) in there {
+                        Self::ask_server(place, hashes, cx);
+                    }
+                });
+                if asked.is_err() {
+                    break;
+                }
+                if here.is_empty() {
+                    continue;
+                }
+                let read = cx.background_spawn(async move { read(here) }).await;
                 let kept = this.update(cx, |this, cx| {
                     if this.commits.learn(read) {
                         cx.notify();
@@ -136,27 +157,71 @@ impl CommitProbe {
         }
     }
 
+    /// Asks a server about the hashes in its worktree, on its own so that a
+    /// slow server doesn't hold up other answers.
+    fn ask_server(place: Place, hashes: Vec<String>, cx: &mut Context<Self>) {
+        let found = lookup_on(&place.0, place.1.clone(), hashes.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.commits.learn(vec![(place, hashes, found)]) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn commits(&self) -> Commits {
         self.commits.clone()
     }
 }
 
-/// What git answers about hashes in the worktree at the path; none where it
-/// couldn't be asked.
-type Read = (PathBuf, Vec<String>, Option<Vec<Option<HistoryCommit>>>);
+/// What git answers about hashes in the worktree; none where it couldn't be
+/// asked.
+type Read = (Place, Vec<String>, Option<Vec<Option<HistoryCommit>>>);
 
-/// Looks up `batch`, in one go for each worktree.
-fn read(batch: Vec<Ask>) -> Vec<Read> {
-    let mut by_root: HashMap<PathBuf, Vec<String>> = HashMap::new();
-    for (root, hash) in batch {
-        by_root.entry(root).or_default().push(hash);
-    }
-    (by_root.into_iter())
-        .map(|(root, hashes)| {
-            let found = lookup(&root, &hashes);
-            (root, hashes, found)
+/// Looks up hashes in worktrees of this machine, in one go for each.
+fn read(places: Vec<(Place, Vec<String>)>) -> Vec<Read> {
+    (places.into_iter())
+        .map(|(place, hashes)| {
+            let found = lookup(Path::new(&place.1.path), &hashes);
+            (place, hashes, found)
         })
         .collect()
+}
+
+/// The commits `hashes`, at most [`MAX_NAMED_COMMITS`], name in the
+/// repository of `worktree` on `host`; none if it can't tell.
+pub(crate) fn lookup_on(
+    host: &HostId,
+    worktree: WorktreeRef,
+    hashes: Vec<String>,
+    cx: &mut App,
+) -> Task<Option<Vec<Option<HistoryCommit>>>> {
+    if host.is_local() {
+        return cx.background_spawn(async move { lookup(Path::new(&worktree.path), &hashes) });
+    }
+    let hub = HostRegistry::try_global(cx)
+        .and_then(|registry| Some(registry.read(cx).entry(host)?.hub().clone()));
+    let Some(hub) = hub else {
+        return Task::ready(None);
+    };
+    let asked = hashes.len();
+    let (done, answer) = async_channel::bounded(1);
+    hub.update(cx, |hub, cx| {
+        let me = cx.weak_entity();
+        let what = FetchReq::NamedCommits { worktree, hashes };
+        hub.fetch_then(what, me, move |_, _, body, _| {
+            let _ = done.try_send(body);
+        })
+    });
+    cx.background_spawn(async move {
+        match answer.recv().await {
+            Ok(Ok(FetchBody::NamedCommits { commits })) if commits.len() == asked => Some(commits),
+            _ => None,
+        }
+    })
 }
 
 /// The commits `hashes` name in the repository of the worktree at `root`;
@@ -185,10 +250,10 @@ fn commit(c: Commit) -> HistoryCommit {
 
 impl Commits {
     /// The commit `hash` names in the repository of the worktree at
-    /// `root`, if known; asks for it when it isn't, or the answer is stale.
-    fn find(&self, root: &Path, hash: &str) -> Option<Rc<HistoryCommit>> {
+    /// `place`, if known; asks for it when it isn't, or the answer is stale.
+    fn find(&self, place: &Place, hash: &str) -> Option<Rc<HistoryCommit>> {
         let mut answers = self.0.borrow_mut();
-        let known = answers.known.get(root);
+        let known = answers.known.get(place);
         let answer = known.and_then(|known| known.get(hash));
         let commit = answer.and_then(|a| a.commit.clone());
         if answer.is_some_and(|a| !a.stale()) {
@@ -210,7 +275,7 @@ impl Commits {
                 }
             }
         }
-        let ask = (root.to_owned(), hash.to_owned());
+        let ask = (place.clone(), hash.to_owned());
         if answers.asking.insert(ask.clone()) {
             answers.ask.try_send(ask).ok();
         }
@@ -221,11 +286,11 @@ impl Commits {
     fn learn(&self, read: Vec<Read>) -> bool {
         let mut answers = self.0.borrow_mut();
         let mut changed = false;
-        for (root, hashes, found) in read {
+        for (place, hashes, found) in read {
             for hash in &hashes {
-                answers.asking.remove(&(root.clone(), hash.clone()));
+                answers.asking.remove(&(place.clone(), hash.clone()));
             }
-            let known = answers.known.entry(root).or_default();
+            let known = answers.known.entry(place).or_default();
             if known.len() + hashes.len() > KEPT {
                 known.retain(|_, answer| !answer.stale());
             }
@@ -246,19 +311,20 @@ impl Commits {
     }
 
     /// Links `text`, inline code or, if `plain`, a word of plain text, if
-    /// it is the hash of a commit in the repository of `worktree`.
+    /// it is the hash of a commit in the repository of the worktree at
+    /// `place`.
     pub(super) fn link(
         &self,
         text: &str,
         plain: bool,
-        worktree: &WorktreeRef,
+        place: &Place,
         chat: &WeakEntity<ChatView>,
     ) -> Option<Link> {
         if !is_commit_hash(text, plain) {
             return None;
         }
-        let commit = self.find(Path::new(&worktree.path), text)?;
-        Some(commit_link(commit, worktree.clone(), chat.clone()))
+        let commit = self.find(place, text)?;
+        Some(commit_link(commit, place.1.clone(), chat.clone()))
     }
 
     /// Makes every answer stale, as time passing does.

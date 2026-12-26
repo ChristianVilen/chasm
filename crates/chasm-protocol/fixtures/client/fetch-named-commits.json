@@ -1,0 +1,17 @@
+{
+  "Fetch": {
+    "req": 37,
+    "what": {
+      "NamedCommits": {
+        "worktree": {
+          "project": "p1",
+          "path": "/srv/app"
+        },
+        "hashes": [
+          "1a2b3c4",
+          "deadbeef"
+        ]
+      }
+    }
+  }
+}

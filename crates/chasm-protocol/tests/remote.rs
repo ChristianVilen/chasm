@@ -339,6 +339,13 @@ fn remote_types_round_trip_and_unknown_variants_fail() {
         FetchReq::FileFacts {
             paths: vec!["/srv/repo/a.md".into(), "~/repo/b.md".into()],
         },
+        FetchReq::NamedCommits {
+            worktree: chasm_protocol::WorktreeRef {
+                project: ProjectId("p1".into()),
+                path: "/srv/repo".into(),
+            },
+            hashes: vec!["1a2b3c4".into()],
+        },
     ];
     for req in reqs {
         assert_eq!(
@@ -422,6 +429,9 @@ fn remote_types_round_trip_and_unknown_variants_fail() {
                 FileFact::Folder {},
                 FileFact::Other {},
             ],
+        },
+        FetchBody::NamedCommits {
+            commits: vec![None],
         },
     ] {
         assert_eq!(

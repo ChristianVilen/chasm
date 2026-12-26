@@ -4784,18 +4784,10 @@ impl Shell {
         let Some(worktree) = self.selected_worktree() else {
             return self.copy(hash, cx);
         };
-        // The lookup reads this machine's repositories.
-        if !self.host.id().is_local() {
-            return self.show_commit(hash, window, cx);
-        }
-        let (root, named) = (std::path::PathBuf::from(&worktree.path), [hash]);
-        let read = cx.background_spawn(async move {
-            let found = chat::commit_links::lookup(&root, &named);
-            let [hash] = named;
-            (found.and_then(|mut found| found.pop()?), hash)
-        });
+        let (host, named) = (self.host.id().clone(), vec![hash.clone()]);
+        let read = chat::commit_links::lookup_on(&host, worktree.clone(), named, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let (found, hash) = read.await;
+            let found = read.await.and_then(|mut found| found.pop()?);
             this.update_in(cx, |this, window, cx| {
                 // Something else was selected meanwhile.
                 if this.selected_worktree().as_ref() != Some(&worktree) {

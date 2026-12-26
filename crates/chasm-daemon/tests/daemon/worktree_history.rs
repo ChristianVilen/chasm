@@ -900,3 +900,42 @@ fn commits_are_of_the_turns_they_were_made_in_even_once_rewritten() {
     // for `b`'s, which ended before the commit was made.
     assert!(h.turns.iter().all(|t| t.session == a), "{:?}", h.turns);
 }
+
+#[test]
+fn hashes_name_the_commits_of_their_own_repository() {
+    let (mut repo, feature) = Repo::new(&[]);
+    let own = commit(&feature, "own", "one\n", "on the branch");
+    let main = git(&repo.root, &["rev-parse", "main"]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    git(elsewhere.path(), &["init", "-q", "-b", "main"]);
+    let other = commit(elsewhere.path(), "other", "x\n", "elsewhere");
+
+    let hashes = [&own[..8], &main, &other, "deadbeef"].map(str::to_owned);
+    let mut ask = |path: &Path, hashes: &[String]| {
+        let worktree = repo.at(path);
+        repo.app.fetch(FetchReq::NamedCommits {
+            worktree,
+            hashes: hashes.to_vec(),
+        })
+    };
+    let Ok(FetchBody::NamedCommits { commits }) = ask(&feature, &hashes) else {
+        panic!("no commits");
+    };
+    let found: Vec<_> = (commits.iter())
+        .map(|c| c.as_ref().map(|c| (c.oid.as_str(), c.subject.as_str())))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Some((own.as_str(), "on the branch")),
+            Some((main.as_str(), "init")),
+            None,
+            None
+        ]
+    );
+    // Only a project's worktrees, only hashes and not too many.
+    assert!(ask(elsewhere.path(), &hashes).is_err());
+    assert!(ask(&feature, &["HEAD".to_owned()]).is_err());
+    assert!(ask(&feature, &["deadbeef\nHEAD".to_owned()]).is_err());
+    assert!(ask(&feature, &vec![own; 257]).is_err());
+}

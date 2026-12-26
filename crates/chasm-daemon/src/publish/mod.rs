@@ -1831,6 +1831,20 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 move || crate::project_files::facts(&job_shared, &paths),
             );
         }
+        FetchReq::NamedCommits { worktree, hashes } => {
+            let deadline = crate::changes::deadline();
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.changes,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    crate::worktree_history::named(&job_shared, &worktree, &hashes, deadline)
+                        .map(|commits| FetchBody::NamedCommits { commits })
+                },
+            );
+        }
         FetchReq::ValidateCheckout { path } => {
             let job_shared = shared.clone();
             submit_fetch(

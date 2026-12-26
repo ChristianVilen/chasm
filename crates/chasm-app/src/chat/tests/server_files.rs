@@ -182,3 +182,89 @@ fn at_completes_the_servers_files(cx: &mut TestAppContext) {
     });
     assert_eq!(shown, ["sub/main-there.rs"]);
 }
+
+/// Hashes are the server's commits, asked for together, even where this
+/// machine has a repository at the same path that names others.
+#[gpui::test]
+fn commit_hashes_link_to_the_servers_commits(cx: &mut TestAppContext) {
+    use chasm_protocol::{FetchBody, FetchError, FetchReq, HistoryCommit};
+    let here = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(here.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "here"]);
+    let local = git(&["rev-parse", "HEAD"]);
+    let there = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
+    let (it, _viewed, mut cx) = chat_in(here.path(), Vec::new(), cx);
+    let cx = &mut cx;
+    let opened: Rc<RefCell<Vec<String>>> = Rc::default();
+    cx.update(|_, cx| {
+        let opened = opened.clone();
+        cx.subscribe(&it.chat, move |_, open: &crate::chat::OpenCommit, _| {
+            opened.borrow_mut().push(open.commit.oid.clone());
+        })
+        .detach();
+    });
+    let asked = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        it.hub.read_with(cx, |hub, _| {
+            let asked = hub.asked().iter().filter_map(|(req, what)| match what {
+                FetchReq::NamedCommits { hashes, worktree } => {
+                    assert_eq!(worktree.path, here.path().to_str().unwrap());
+                    Some((*req, hashes.clone()))
+                }
+                _ => None,
+            });
+            asked.collect::<Vec<_>>()
+        })
+    };
+
+    for hash in [&there[..7], &local] {
+        assert!(it.cited(hash, cx).is_none());
+    }
+    let all = asked(cx);
+    let [(req, hashes)] = &all[..] else {
+        panic!("{all:?}");
+    };
+    let commit = HistoryCommit {
+        oid: there.into(),
+        parents: Vec::new(),
+        subject: "there".into(),
+        body: String::new(),
+        body_cut: false,
+        author: "A".into(),
+        authored_ms: 0,
+        committed_ms: 0,
+        turn: None,
+        pushed: false,
+        cut_off: false,
+    };
+    let commits = (hashes.iter())
+        .map(|hash| there.starts_with(hash.as_str()).then(|| commit.clone()))
+        .collect();
+    let body = Ok(FetchBody::NamedCommits { commits });
+    it.hub.update(cx, |hub, cx| hub.answer(*req, body, cx));
+    cx.run_until_parked();
+    assert!(it.cited(&local, cx).is_none());
+    let link = it.cited(&there[..7], cx);
+    it.click(link, cx);
+    assert_eq!(opened.take(), [there]);
+
+    // An older server can't tell, and the hash stays text.
+    assert!(it.cited("abcdef12", cx).is_none());
+    let (req, _) = asked(cx).pop().unwrap();
+    let old = Err(FetchError::Unsupported {});
+    it.hub.update(cx, |hub, cx| hub.answer(req, old, cx));
+    cx.run_until_parked();
+    assert!(it.cited("abcdef12", cx).is_none());
+}

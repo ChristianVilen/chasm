@@ -424,6 +424,13 @@ pub enum FetchReq {
     /// What is at each of `paths`, absolute or starting with `~/`, at most
     /// [`MAX_FILE_FACTS`] of them.
     FileFacts { paths: Vec<String> },
+    /// The commits that `hashes`, short or full and at most
+    /// [`MAX_NAMED_COMMITS`], name in the repository of `worktree`, on any
+    /// branch or none.
+    NamedCommits {
+        worktree: WorktreeRef,
+        hashes: Vec<String>,
+    },
     /// Validates a path on the destination host as a Git checkout or folder
     /// project without creating or modifying anything.
     ValidateCheckout { path: String },
@@ -705,6 +712,11 @@ pub enum FetchBody {
     FileFacts {
         facts: Vec<FileFact>,
     },
+    /// In the order of the hashes asked about; none for one that names no
+    /// commit, or several.
+    NamedCommits {
+        commits: Vec<Option<HistoryCommit>>,
+    },
     ValidateCheckout {
         result: crate::CheckoutValidation,
     },
@@ -715,6 +727,9 @@ pub enum FetchBody {
 
 /// The most paths one [`FetchReq::FileFacts`] asks about.
 pub const MAX_FILE_FACTS: usize = 256;
+
+/// The most hashes one [`FetchReq::NamedCommits`] asks about.
+pub const MAX_NAMED_COMMITS: usize = 256;
 
 /// What is at a path of chasmd's machine, for an app elsewhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

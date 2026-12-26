@@ -25,7 +25,7 @@ use chasm_model::{ActionId, Harness, SessionId, TurnState};
 use chasm_protocol::{
     ChangeScope, ConflictedFile, DiffStat, FetchError, HistoryBase, HistoryCommit, HistoryRemote,
     HistoryTurn, LastTurn, MAX_BASE_COMMITS, MAX_CONFLICTS, MAX_EARLIER_COMMITS,
-    MAX_HISTORY_COMMITS, StoppedRebase, WorktreeHistory, WorktreeRef,
+    MAX_HISTORY_COMMITS, MAX_NAMED_COMMITS, StoppedRebase, WorktreeHistory, WorktreeRef,
 };
 use chasm_worktree::GitError;
 use chasm_worktree::history::{self, Commit, Graph};
@@ -38,6 +38,8 @@ use crate::{Shared, now_ms};
 const PREDICT: Duration = Duration::from_secs(8);
 /// Predictions kept.
 const PREDICTIONS: usize = 64;
+/// Bytes of messages below the subject that [`named`] gives at most.
+const NAMED_BODY_BYTES: usize = 1 << 20;
 /// Ended turns whose end is kept.
 const ENDS: usize = 4096;
 
@@ -355,6 +357,46 @@ fn base(
         }
     };
     Ok((branch != Some(name.as_str())).then_some(Base { name, tip }))
+}
+
+/// The commits `hashes` name in the repository of `worktree`, by
+/// `deadline`. Reads git, so on a thread of the [`crate::pool::Pool`]'s.
+pub(crate) fn named(
+    shared: &Shared,
+    worktree: &WorktreeRef,
+    hashes: &[String],
+    deadline: Instant,
+) -> Result<Vec<Option<HistoryCommit>>, FetchError> {
+    let internal = |message: String| FetchError::Internal { message };
+    if hashes.len() > MAX_NAMED_COMMITS {
+        return Err(FetchError::InvalidInput {
+            message: format!("more than {MAX_NAMED_COMMITS} hashes"),
+        });
+    }
+    // Each is a line git reads, so nothing else may be in one.
+    let is_hash = |h: &String| {
+        (4..=64).contains(&h.len()) && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if !hashes.iter().all(is_hash) {
+        return Err(FetchError::InvalidInput {
+            message: "not a commit's hash".into(),
+        });
+    }
+    let tools = crate::worktree::tools(shared).map_err(internal)?;
+    let (catalog, at) = crate::changes::checkout(shared, worktree, deadline)?;
+    let dir = catalog.worktrees[at].path.as_path();
+    let found = history::lookup(&tools, dir, hashes, deadline).map_err(|e| internal(e.into()))?;
+    // The answer stays well under a frame.
+    let mut room = NAMED_BODY_BYTES;
+    let commits = found.into_iter().map(|c| {
+        let mut c = commit(c?, &HashSet::new());
+        match room.checked_sub(c.body.len()) {
+            Some(left) => room = left,
+            None => (c.body, c.body_cut) = (String::new(), true),
+        }
+        Some(c)
+    });
+    Ok(commits.collect())
 }
 
 fn commit(c: Commit, shallow: &HashSet<String>) -> HistoryCommit {
