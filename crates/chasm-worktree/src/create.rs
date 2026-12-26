@@ -562,7 +562,10 @@ pub(crate) fn build(
     if matches!(source, Source::Snapshot { .. }) {
         steps.push(Step::Restore);
     }
-    if !config.files.copy.is_empty() || !config.files.symlink.is_empty() || claude_local(config) {
+    if !config.files.copy.is_empty()
+        || !config.files.symlink.is_empty()
+        || claude_local(project, config)
+    {
         steps.push(Step::Files);
     }
     if hooks {
@@ -599,9 +602,12 @@ pub(crate) fn build(
     }
 }
 
-/// Whether the config's directory has a `CLAUDE.local.md` to link.
-fn claude_local(config: &Config) -> bool {
-    config.config_dir.join("CLAUDE.local.md").exists()
+/// Whether the config's directory in the main checkout has a
+/// `CLAUDE.local.md` to link.
+fn claude_local(project: &Project, config: &Config) -> bool {
+    (project.root.join(&config.rel_dir))
+        .join("CLAUDE.local.md")
+        .exists()
 }
 
 /// Refuses a path that is a worktree already or a non-empty directory.
@@ -1307,6 +1313,8 @@ impl CreatePlan {
     /// Copies and links the config's files into the new worktree, as
     /// workmux does: each glob's matches, from the config's directory to
     /// the same place under the worktree's [`CreatePlan::working_dir`].
+    /// Links are to the main checkout's files, whichever worktree the config
+    /// is from.
     /// A restore fills in only missing paths git ignores, which the
     /// snapshot couldn't have, file by file in a copied directory: the
     /// rest are as the snapshot left them, deleted ones included. Returns
@@ -1324,6 +1332,7 @@ impl CreatePlan {
             Ok(!self.ignored(ctx.tools, dest, source.is_dir())?)
         };
         let src_root = &self.config_dir;
+        let link_root = self.link_root();
         let dest_root = self.working_dir();
         let fence = chasm_core::os::canonicalize(&self.path).map_err(|e| e.to_string())?;
         let mut copier = Copier::new(&self.path, &self.git_dir, ctx.stop);
@@ -1353,8 +1362,8 @@ impl CreatePlan {
         }
         #[cfg(unix)]
         for pattern in &self.files.symlink {
-            for source in matches(src_root, pattern)? {
-                let rel = source.strip_prefix(src_root).map_err(|e| e.to_string())?;
+            for source in matches(&link_root, pattern)? {
+                let rel = source.strip_prefix(&link_root).map_err(|e| e.to_string())?;
                 let dest = dest_root.join(rel);
                 prepare(&dest, &fence)?;
                 if kept(&source, &dest)? {
@@ -1367,13 +1376,13 @@ impl CreatePlan {
             }
         }
         // workmux links an ignored CLAUDE.local.md unless one is there.
-        let claude = src_root.join("CLAUDE.local.md");
+        let claude = link_root.join("CLAUDE.local.md");
         let dest = dest_root.join("CLAUDE.local.md");
         if claude.exists()
             && dest.symlink_metadata().is_err()
             && git::maybe(
                 ctx.tools,
-                src_root,
+                &link_root,
                 ["check-ignore", "-q", "CLAUDE.local.md"],
             )
             .map_err(String::from)?
@@ -1396,6 +1405,19 @@ impl CreatePlan {
 }
 
 impl CreatePlan {
+    /// The config's directory in the main checkout, which links point into:
+    /// the worktree the config was read from may be removed before this one.
+    /// A path that is itself a link there is linked to, not resolved, so the
+    /// user can point it elsewhere.
+    fn link_root(&self) -> PathBuf {
+        // `rel_dir` can name a scope the config wasn't read from.
+        match self.working_dir.strip_prefix(&self.path) {
+            // Joining an empty path would add a trailing `/`.
+            Ok(rel) if !rel.as_os_str().is_empty() => self.main_root.join(rel),
+            _ => self.main_root.clone(),
+        }
+    }
+
     /// Whether git ignores `path` in the new worktree, as a directory if
     /// `dir`: a missing path is otherwise taken as a file, which a rule
     /// like `build/` doesn't match.

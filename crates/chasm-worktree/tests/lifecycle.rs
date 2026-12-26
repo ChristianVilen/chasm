@@ -388,6 +388,77 @@ fn create_copies_links_and_runs_hooks_in_the_configured_shell() {
     );
 }
 
+/// Links lead to the main checkout, so they outlive the worktree another was
+/// created from.
+#[test]
+fn links_survive_the_worktree_they_were_created_from() {
+    let sb = Sandbox::new("");
+    let nested = sb.root.join("pkg");
+    fs::create_dir(&nested).unwrap();
+    let symlink = "worktree: {files: {symlink: [AGENTS.md, .env, history, only-here]}}";
+    for dir in [&sb.root, &nested] {
+        fs::write(dir.join(".chasm.yaml"), symlink).unwrap();
+    }
+    fs::write(
+        sb.root.join(".gitignore"),
+        "AGENTS.md\n.env\nhistory\nonly-here\nCLAUDE.local.md\n",
+    )
+    .unwrap();
+    sb.git(&sb.root, &["add", "-A"]);
+    sb.git(&sb.root, &["commit", "-qm", "configs"]);
+    // The user's own link, to a file outside the repository.
+    let env = sb.base().join("shared.env");
+    fs::write(&env, "one").unwrap();
+    for dir in [&sb.root, &nested] {
+        fs::write(dir.join("AGENTS.md"), "rules").unwrap();
+        fs::write(dir.join("CLAUDE.local.md"), "notes").unwrap();
+        fs::create_dir(dir.join("history")).unwrap();
+        fs::write(dir.join("history/plan.md"), "plan").unwrap();
+        std::os::unix::fs::symlink(&env, dir.join(".env")).unwrap();
+    }
+
+    let start = |branch: &str, start: &Path| {
+        let request = CreateRequest {
+            branch: Some(branch),
+            generated: None,
+            base: None,
+            start: Some(start),
+        };
+        let plan = create::plan(&sb.tools, &sb.project(), &request).unwrap();
+        sb.create(&plan, 0).1.unwrap();
+        plan.path
+    };
+    for rel in ["", "pkg"] {
+        let first = start(&format!("first{rel}"), &sb.root.join(rel));
+        // Files of the first worktree's own, in place of a link and beside.
+        let agents = first.join(rel).join("AGENTS.md");
+        fs::remove_file(&agents).unwrap();
+        fs::write(&agents, "its own").unwrap();
+        fs::write(first.join(rel).join("only-here"), "its own").unwrap();
+        let second = start(&format!("second{rel}"), &first.join(rel));
+        sb.git(
+            &sb.root,
+            &["worktree", "remove", "--force", first.to_str().unwrap()],
+        );
+
+        let read = |name: &str| fs::read_to_string(second.join(rel).join(name)).unwrap();
+        assert_eq!(read("AGENTS.md"), "rules");
+        assert_eq!(read("CLAUDE.local.md"), "notes");
+        assert_eq!(read("history/plan.md"), "plan");
+        assert_eq!(read(".env"), "one");
+        let only = second.join(rel).join("only-here");
+        assert!(only.symlink_metadata().is_err());
+
+        // Pointing the main checkout's link elsewhere takes effect here too.
+        let moved = sb.base().join("moved.env");
+        fs::write(&moved, "two").unwrap();
+        let own = sb.root.join(rel).join(".env");
+        fs::remove_file(&own).unwrap();
+        std::os::unix::fs::symlink(&moved, &own).unwrap();
+        assert_eq!(read(".env"), "two");
+    }
+}
+
 /// The index of a new worktree is written again once the second it was
 /// written in is over, and one another git has locked is left alone.
 #[test]
