@@ -5004,6 +5004,7 @@ impl Shell {
             local_project_name: proj_group.name.clone(),
             local_worktree: wt.clone(),
             local_branch: (!wt_group.detached).then(|| wt_group.label.clone()),
+            base: wt_group.base.clone(),
             origin_url,
             origin_session: Some(origin_session),
             prompt,
@@ -5065,7 +5066,11 @@ impl Shell {
             local_project_name,
             local_projects,
             base: (origin.as_ref())
-                .and_then(|o| o.departure_tip.clone())
+                .and_then(|o| {
+                    o.local_head_at_departure
+                        .clone()
+                        .or(o.departure_tip.clone())
+                })
                 .or_else(|| wt_group.base.clone()),
             origin,
         })

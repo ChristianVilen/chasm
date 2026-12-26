@@ -27,9 +27,14 @@ use crate::transfer::origin::TransferOrigin;
 pub(crate) const LARGE_TRANSFER_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Said before sending files: the branch they go on starts at this machine's
-/// commit.
-pub(crate) const PUBLISHING_NOTICE: &str =
-    "Pushing the new branch also publishes the commits you haven't pushed.";
+/// commit, `unpushed` commits ahead of every remote.
+pub(crate) fn publishing_notice(unpushed: u64) -> Option<String> {
+    let unpushed = usize::try_from(unpushed).unwrap_or(usize::MAX);
+    (unpushed > 0).then(|| {
+        let commits = crate::fmt::plural(unpushed, "commit", "commits");
+        format!("Pushing the new branch also publishes {commits} you haven't pushed.")
+    })
+}
 
 /// Incoming ref prefix expected by `chasm-daemon` for incoming/seed imports.
 pub(crate) const INCOMING_REF_PREFIX: &str = "refs/chasm/incoming/";
@@ -1941,6 +1946,8 @@ pub(crate) struct UseCurrentFilesContext {
     pub local_project_name: String,
     pub local_worktree: WorktreeRef,
     pub local_branch: Option<String>,
+    /// What the branch merges into, which its commits are listed since.
+    pub base: Option<String>,
     pub origin_url: Option<String>,
     pub origin_session: Option<chasm_model::SessionId>,
     pub prompt: String,
@@ -2364,7 +2371,7 @@ impl UseCurrentFilesMachine {
                 project: self.ctx.local_project.clone(),
                 worktree: self.ctx.local_worktree.path.clone(),
                 mode,
-                base: None,
+                base: self.ctx.base.clone(),
             },
         }];
         if need_branches {
@@ -3101,8 +3108,8 @@ pub(crate) struct BringBackContext {
     /// Origin provenance from the remote worktree, if it started from a local
     /// snapshot (`departure_transfer_id`, `departure_tip`).
     pub origin: Option<TransferOrigin>,
-    /// What its commits are listed since, on the server: the snapshot it
-    /// started from, else the branch it merges into.
+    /// What its commits are listed since, on the server: the commit it left
+    /// this machine at, else the branch it merges into.
     pub base: Option<String>,
 }
 
@@ -3333,6 +3340,18 @@ impl BringBackMachine {
             _ => return Vec::new(),
         };
         self.apply(event)
+    }
+
+    /// Whether `preview` holds nothing but what was sent.
+    pub(crate) fn nothing_new(&self, preview: &TransferPreview) -> bool {
+        let none = (preview.committed.as_ref()).is_some_and(|c| c.commits == 0);
+        let sent = self
+            .ctx
+            .origin
+            .as_ref()
+            .and_then(|o| o.departure_tip.as_ref());
+        let files = preview.files.len() as u64 + preview.omitted_files;
+        files == 0 && (none || sent == Some(&preview.token.head))
     }
 
     pub(crate) fn filtered_projects(&self) -> Vec<&LocalGitProject> {

@@ -13,10 +13,10 @@ use chasm_protocol::{
 use super::machine::{
     ActionOutcome, ActionPurpose, BringBackContext, BringBackEvent, BringBackMachine,
     BringBackState, Effect, INCOMING_REF_PREFIX, LARGE_TRANSFER_BYTES, LocalGitProject,
-    PUBLISHING_NOTICE, PairingStatus, RETURNS_REF_PREFIX, RunnerReply, SeedContext, SeedEvent,
-    SeedMachine, SeedPhase, SeedStage, SeedState, TransferFailure, UseCurrentFilesContext,
-    UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer,
-    new_project_root, seed_placeholder_project, unique_branch_name, validate_destination_branch,
+    PairingStatus, RETURNS_REF_PREFIX, RunnerReply, SeedContext, SeedEvent, SeedMachine, SeedPhase,
+    SeedStage, SeedState, TransferFailure, UseCurrentFilesContext, UseCurrentFilesEvent,
+    UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer, new_project_root,
+    publishing_notice, seed_placeholder_project, unique_branch_name, validate_destination_branch,
 };
 use super::origin::{
     TransferOrigin, TransferOriginStore, normalize_origin_url, read_local_origin_url,
@@ -65,6 +65,7 @@ fn sample_preview(head: &str, mode: TransferMode, total_bytes: u64) -> TransferP
         ignored_count: 2,
         sensitive_paths: vec![".env.local".to_owned()],
         committed: None,
+        unpushed: 0,
     }
 }
 
@@ -153,6 +154,7 @@ fn launch_ctx(origin_url: Option<&str>, prompt: &str) -> UseCurrentFilesContext 
             path: "/mac/ledger".to_owned(),
         },
         local_branch: Some("feat/csv".to_owned()),
+        base: Some("main".to_owned()),
         origin_url: origin_url.map(str::to_owned),
         origin_session: None,
         prompt: prompt.to_owned(),
@@ -876,7 +878,12 @@ fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
     assert!(!m.can_send());
     m.apply(UseCurrentFilesEvent::SetPrompt("Fix parser".into()));
     assert!(m.can_send());
-    assert!(PUBLISHING_NOTICE.contains("commits you haven't pushed"));
+    assert_eq!(publishing_notice(0), None);
+    assert!(
+        publishing_notice(1)
+            .unwrap()
+            .contains(" 1 commit you haven't pushed")
+    );
 
     // PreviewChanged on PrepareOutgoing bounces cleanly back to Previewing with
     // notice while preserving cached remote branch collision checks and trust_setup.
@@ -1714,6 +1721,25 @@ fn seed_sheet_fills_its_field_with_the_suggestion_until_edited(cx: &mut gpui::Te
     let edited = view.read_with(cx, |sheet, cx| sheet.primary_text(cx));
     assert_ne!(edited, "/srv/code/ledger");
     assert_eq!(suggest(cx, "/home/dev"), edited);
+}
+
+/// Files that weren't committed when sent are a commit when they come back.
+/// Alone they are nothing new; with an agent's work they count.
+#[test]
+fn files_sent_uncommitted_are_nothing_new_by_themselves() {
+    let (m, _) = BringBackMachine::new(return_ctx());
+    let mut preview = sample_preview("dep-oid", TransferMode::WorkingTree {}, 0);
+    preview.committed = Some(chasm_protocol::TransferCommits {
+        commits: 1,
+        files: Vec::new(),
+        omitted_files: 0,
+        sent_files: true,
+    });
+    assert!(!m.nothing_new(&preview));
+    preview.files.clear();
+    assert!(m.nothing_new(&preview));
+    preview.token.head = "later".into();
+    assert!(!m.nothing_new(&preview));
 }
 
 /// What a server couldn't answer while it was away is asked again once it is

@@ -453,12 +453,8 @@ pub(crate) fn run_effects<V: 'static>(
                     continue;
                 };
                 // The draft is what is sent if this launch is tried again.
-                if let Some(session) = origin_session
-                    && let Some(handle) = HostRegistry::try_global(cx)
-                        .and_then(|r| r.read(cx).entry(&origin_host).map(|e| e.handle()))
-                {
-                    let prompt = launch.prompt.clone();
-                    (handle.actions()).update(cx, |a, cx| a.edited(session, &prompt, cx));
+                if let Some(session) = origin_session {
+                    keep_prompt(&origin_host, session, &launch.prompt, cx);
                 }
                 let submit_res = coord.update(cx, |c, cx| {
                     c.submit(

@@ -544,6 +544,11 @@ fn reverse_dirty_return() {
     let since = |base: &str| commits_since(&tools(), &wt_path, base, &ret_prev.token.head).unwrap();
     let brought = since(&departure.tip_oid).unwrap();
     assert_eq!(brought.commits, 1);
+    assert!(!brought.sent_files);
+    // The files that weren't committed when sent come back as a commit too.
+    let all = since(&mac_head).unwrap();
+    assert_eq!(all.commits, 2);
+    assert!(all.sent_files);
     let listed: Vec<_> = (brought.changes.iter())
         .map(|c| (c.status, c.path.as_str(), c.size_bytes))
         .collect();
@@ -697,6 +702,33 @@ fn finalize_bundle_rejects_malformed_and_mismatched_headers_without_publishing()
     assert_eq!(manifest.prerequisites, vec![p2, p1]);
     assert!(dest.exists());
     assert!(!part.exists());
+}
+
+#[test]
+fn unpushed_counts_only_what_no_remote_has() {
+    let origin = tempfile::tempdir().unwrap();
+    git(origin.path(), &["init", "-q", "--bare"]);
+    let here = tempfile::tempdir().unwrap();
+    git(here.path(), &["init", "-q", "-b", "main"]);
+    git(here.path(), &["config", "user.name", "t"]);
+    git(here.path(), &["config", "user.email", "t@example.com"]);
+    let commit = |name: &str| {
+        write(here.path(), name, "x");
+        git(here.path(), &["add", "."]);
+        git(here.path(), &["commit", "-qm", name]);
+    };
+    let count = || unpushed(&tools(), here.path(), "HEAD").unwrap();
+    commit("a");
+    // Without a remote there is nowhere to publish to.
+    assert_eq!(count(), 0);
+    let url = origin.path().to_str().unwrap();
+    git(here.path(), &["remote", "add", "origin", url]);
+    assert_eq!(count(), 1);
+    git(here.path(), &["push", "-q", "origin", "main"]);
+    assert_eq!(count(), 0);
+    commit("b");
+    commit("c");
+    assert_eq!(count(), 2);
 }
 
 #[test]

@@ -26,10 +26,9 @@ use crate::sheet;
 use crate::style::{self, Typed as _};
 use crate::transfer::failure;
 use crate::transfer::machine::{
-    BringBackContext, BringBackEvent, BringBackMachine, BringBackState, Load, PUBLISHING_NOTICE,
-    PairingStatus, SeedContext, SeedEvent, SeedMachine, SeedState, UseCurrentFilesContext,
-    UseCurrentFilesEvent, UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer,
-    short_oid,
+    BringBackContext, BringBackEvent, BringBackMachine, BringBackState, Load, PairingStatus,
+    SeedContext, SeedEvent, SeedMachine, SeedState, UseCurrentFilesContext, UseCurrentFilesEvent,
+    UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer, publishing_notice, short_oid,
 };
 use crate::transfer::runner::{RunnerReply, UiEffect, keep_prompt, new_transfer_id, run_effects};
 
@@ -163,7 +162,10 @@ impl Parts {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Going {
     There,
-    Back,
+    /// Back, `nothing` new among them if it is set.
+    Back {
+        nothing: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1059,7 +1061,8 @@ impl TransferSheet {
         let files_of = |files: &[TransferFileEntry], omitted: u64| files.len() as u64 + omitted;
         let mut out = Vec::new();
         let committed = preview.committed.as_ref();
-        if let Some(c) = committed.filter(|c| c.commits > 0) {
+        let hidden = going == Going::Back { nothing: true };
+        if let Some(c) = committed.filter(|c| c.commits > 0 && !hidden) {
             let heading = format!(
                 "{} · {}",
                 count(c.commits, "commit", "commits"),
@@ -1083,18 +1086,25 @@ impl TransferSheet {
             );
             out.push(sheet::block(Icon::File, heading, style::text(), rows));
         }
+        if matches!(going, Going::Back { nothing: false })
+            && committed.is_some_and(|c| c.sent_files)
+        {
+            let text = "One commit holds the files that weren't committed when you sent them.";
+            out.push(sheet::note(text, style::muted()).into_any_element());
+        }
         let mut note = |text: String| {
             out.push(sheet::note(&text, style::muted()).into_any_element());
         };
         let head = short_oid(&preview.token.head);
-        let nothing = committed.is_some_and(|c| c.commits == 0);
+        let commits = committed.is_some_and(|c| c.commits > 0);
         match (going, uncommitted) {
+            (Going::There, 0) if commits => {}
             (Going::There, 0) if preview.token.mode == (TransferMode::CommittedOnly {}) => {
                 note(format!("Sends commit {head}."))
             }
             (Going::There, 0) => note(format!("No uncommitted files. Sends commit {head}.")),
-            (Going::Back, 0) if nothing => note("No changes to bring back.".to_owned()),
-            (Going::Back, _) if committed.is_none() => {
+            (Going::Back { nothing: true }, _) => note("No changes to bring back.".to_owned()),
+            (Going::Back { .. }, _) if committed.is_none() => {
                 note(format!("Brings the commits up to {head}."))
             }
             _ => {}
@@ -1119,6 +1129,10 @@ impl TransferSheet {
             out.push(sheet::inline_warning(&text).into_any_element());
         }
         out.extend(too_much(preview.total_bytes));
+        if going == Going::There {
+            let notice = publishing_notice(preview.unpushed);
+            out.extend(notice.map(|n| sheet::note(&n, style::muted()).into_any_element()));
+        }
         out
     }
 
@@ -1321,7 +1335,6 @@ impl TransferSheet {
                     .body(only)
                     .body(setup)
                     .bodies(files)
-                    .body(sheet::note(PUBLISHING_NOTICE, style::muted()))
                     .foot(
                         error.as_deref(),
                         Some(refresh.into_any_element()),
@@ -1457,7 +1470,10 @@ impl TransferSheet {
                 let toggle = m.had_uncommitted || m.ctx.remote_agent_working || !include;
                 let files = match preview {
                     Load::Loading => vec![sheet::checking("Looking at the changes…", cx)],
-                    Load::Ready(p) => self.render_files(p, Going::Back, cx),
+                    Load::Ready(p) => {
+                        let nothing = m.nothing_new(p);
+                        self.render_files(p, Going::Back { nothing }, cx)
+                    }
                     Load::Failed(e) => vec![why(e).into_any_element()],
                 };
                 let working = m.ctx.remote_agent_working.then(|| {

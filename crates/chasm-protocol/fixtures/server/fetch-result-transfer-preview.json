@@ -17,6 +17,7 @@
                   },
                   "object_format": "sha1"
                 },
+                "unpushed": 2,
                 "total_bytes": 0,
                 "tracked_changes": 0,
                 "deletions": 0,
@@ -35,7 +36,8 @@
                       "sensitive": false
                     }
                   ],
-                  "omitted_files": 0
+                  "omitted_files": 0,
+                  "sent_files": true
                 }
               }
             }

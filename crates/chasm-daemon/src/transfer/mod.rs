@@ -531,8 +531,10 @@ pub(crate) fn fetch(shared: &Shared, query: &TransferFetch) -> Result<FetchBody,
                     commits: c.commits,
                     files,
                     omitted_files,
+                    sent_files: c.sent_files,
                 }
             });
+            let unpushed = wt::unpushed(&tools, &wt_path, &prev.token.head).map_err(invalid)?;
             let (files, omitted_files) = listed(prev.changes);
             TransferFetchBody::Preview {
                 preview: TransferPreview {
@@ -547,6 +549,7 @@ pub(crate) fn fetch(shared: &Shared, query: &TransferFetch) -> Result<FetchBody,
                     files,
                     omitted_files,
                     committed,
+                    unpushed,
                     total_bytes: prev.total_bytes,
                     tracked_changes: prev.tracked_changes,
                     deletions: prev.deletions,

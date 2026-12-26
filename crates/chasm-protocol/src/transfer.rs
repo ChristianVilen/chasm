@@ -169,6 +169,10 @@ pub struct TransferCommits {
     /// The files they change, as `HEAD` has them.
     pub files: Vec<TransferFileEntry>,
     pub omitted_files: u64,
+    /// Whether one of them holds the files that weren't committed when they
+    /// were sent to where this is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sent_files: bool,
 }
 
 /// Bounded preview of what a transfer will send.
@@ -182,6 +186,9 @@ pub struct TransferPreview {
     /// What the commits since the asked base change, if it is known here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub committed: Option<TransferCommits>,
+    /// How many of the commits that go no remote has, if there is a remote.
+    #[serde(default)]
+    pub unpushed: u64,
     pub total_bytes: u64,
     pub tracked_changes: u64,
     pub deletions: u64,

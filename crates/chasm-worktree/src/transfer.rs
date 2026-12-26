@@ -426,6 +426,20 @@ pub fn preview(
 pub struct Commits {
     pub commits: u64,
     pub changes: Vec<TransferFileChange>,
+    /// Whether one of them holds the uncommitted files of a transfer.
+    pub sent_files: bool,
+}
+
+/// How many of `head`'s commits no remote is known to have; none without a
+/// remote.
+pub fn unpushed(tools: &Tools, dir: &Path, head: &str) -> Result<u64, TransferError> {
+    let top = resolve_worktree_top(tools, dir)?;
+    if no_hooks_text(tools, &top, &["remote"])?.trim().is_empty() {
+        return Ok(0);
+    }
+    let count = ["rev-list", "--count", head, "--not", "--remotes"];
+    let count = no_hooks_text(tools, &top, &count)?;
+    Ok(count.trim().parse().unwrap_or(0))
 }
 
 /// What `head` has since the last commit it shares with `base`, a branch or
@@ -453,6 +467,8 @@ pub fn commits_since(
     };
     let range = format!("{fork}..{head}");
     let commits = no_hooks_text(tools, &top, &["rev-list", "--count", &range])?;
+    let trailers = format!("--format=%(trailers:key={WIP_TRAILER},valueonly)");
+    let trailers = no_hooks_text(tools, &top, &["log", &trailers, &range])?;
     let entries = diff(tools, &top, &fork, head, IndexPolicy::Transfer)?;
     let kept = entries.iter().filter(|(status, _)| *status != 'D');
     let kept: Vec<String> = kept.map(|(_, path)| path.clone()).collect();
@@ -469,6 +485,7 @@ pub fn commits_since(
     Ok(Some(Commits {
         commits: commits.trim().parse().unwrap_or(0),
         changes: changes.collect(),
+        sent_files: !trailers.trim().is_empty(),
     }))
 }
 
