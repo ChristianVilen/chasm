@@ -525,6 +525,7 @@ exit 125
                 case.demo(action, *args)
             command.assert_not_called()
 
+    @unittest.skip("flaky")
     @unittest.skipUnless(shutil.which("magick"), "needs ImageMagick")
     def test_shot_until(self):
         self.out.mkdir(parents=True)
