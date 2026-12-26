@@ -196,6 +196,14 @@ impl Shell {
             return self.hint(CHASMD_AWAY, cx);
         }
         self.show_device(&worktree, cx);
+        // Whoever asks for a device wants to see it, and not what was.
+        if let Some(pane) = self.devices.panes.get(&worktree) {
+            pane.update(cx, |pane, cx| {
+                if pane.looking_back() {
+                    pane.go_live(cx)
+                }
+            });
+        }
         let kind = self.kind_of(&command, cx);
         let asked = self.devices.asked.entry(worktree.clone()).or_default();
         (asked.opening, asked.answered, asked.called_off) = (true, false, false);
@@ -507,7 +515,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if !open {
-            self.devices.panes.remove(worktree);
             self.devices.driven.remove(worktree);
         }
         if self.devices.opened.set(worktree, open) {

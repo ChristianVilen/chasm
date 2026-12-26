@@ -18,6 +18,7 @@ use super::gesture;
 use super::lease::{Card, Clock, Offer, Tone};
 use super::phase::Phase;
 use super::text::{DeviceInput, byte_offset};
+use super::timeline::Room;
 use super::way::Says;
 use super::{DeviceEvent, DevicePane, KEY_CONTEXT, Leave, MARK, Menu, Shot};
 use crate::chat::ui;
@@ -67,13 +68,14 @@ const NOTCH: f32 = 32.;
 enum Pick {
     Press(Button),
     Turn(Orientation),
+    LookBack,
     AddScreenshot,
     CopyScreenshot,
 }
 
 /// The menu of `able` with all the toolbar has, which hides what a narrow
 /// pane has no room for, and more.
-fn menu_items(able: Option<&Capabilities>, turned: Orientation) -> Vec<MenuItem<Pick>> {
+fn menu_items(able: Option<&Capabilities>, past: bool, turned: Orientation) -> Vec<MenuItem<Pick>> {
     use chasm_device_protocol::Availability::Available;
     let buttons = able.is_some_and(|c| c.buttons == Available);
     let rotation = able.is_some_and(|c| c.rotation == Available);
@@ -83,6 +85,8 @@ fn menu_items(able: Option<&Capabilities>, turned: Orientation) -> Vec<MenuItem<
         ..MenuItem::action(label, pick)
     };
     let mut items = vec![
+        item("Look back", Pick::LookBack, past),
+        MenuItem::separator(),
         item("Add screenshot to chat", Pick::AddScreenshot, shots),
         item("Copy screenshot", Pick::CopyScreenshot, shots),
         MenuItem::separator(),
@@ -112,29 +116,6 @@ fn menu_items(able: Option<&Capabilities>, turned: Orientation) -> Vec<MenuItem<
         }),
     );
     items
-}
-
-/// The room across the line under the device.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Room {
-    /// A word more than who has control doesn't fit.
-    Tight,
-    /// Nor do both words of a question's answers.
-    #[default]
-    Narrow,
-    Wide,
-}
-
-impl Room {
-    /// The room of a pane that is `across` wide.
-    fn of(across: Pixels, rem: Pixels) -> Self {
-        let under = |least: f32| across < style::r(least).to_pixels(rem);
-        match () {
-            () if under(324.) => Room::Tight,
-            () if under(406.) => Room::Narrow,
-            () => Room::Wide,
-        }
-    }
 }
 
 /// Who has the device, as the pane tells it.
@@ -257,18 +238,22 @@ impl DevicePane {
         match pick {
             Pick::Press(button) => self.press_button(button, cx),
             Pick::Turn(to) => self.rotate(to, cx),
+            Pick::LookBack => self.toggle_looking_back(cx),
             Pick::AddScreenshot => self.screenshot(Shot::Attach(self.chat), cx),
             Pick::CopyScreenshot => self.screenshot(Shot::Copy, cx),
         }
     }
 
     fn toolbar(&self, live: bool, cx: &Context<Self>) -> Div {
-        let (model, system) = self.kind();
+        let (model, system) = self.shown_kind();
         // All of it is there from the start of a device to its end, as it is
         // laid out for one that can be used.
         let there = self.lease.card().is_none_or(Card::moves);
         let tone = self.lease.card().map(|card| card.tone);
         let runs = there || tone == Some(Tone::Runs);
+        // What was done on a device is there after it too, and its button
+        // then joins those that are left.
+        let past = !there && self.has_past();
         let button = |id, glyph, label: &'static str| {
             ui::icon_button(id, glyph, live)
                 .tooltip_beside(move |_, cx| crate::tooltip::text(label, cx))
@@ -329,6 +314,7 @@ impl DevicePane {
                             },
                         ),
                     )
+                    .child(self.look_back_button(cx))
                     .child(
                         button("device-home", Icon::Home, "Go to the home screen").when(
                             live,
@@ -347,6 +333,7 @@ impl DevicePane {
                     .items_center()
                     .gap(style::space::S2)
                     .children(there.then(|| self.more(live, cx).mr(style::space::S6)))
+                    .children(past.then(|| self.look_back_button(cx)))
                     .children(runs.then(|| {
                         ui::icon_button(
                             "device-shut-down",
@@ -433,7 +420,7 @@ impl DevicePane {
         let menu = self.menu.filter(|_| live).map(|menu| {
             let able = self.state.as_ref().map(|s| &s.capabilities);
             let items = match menu {
-                Menu::More => menu_items(able, self.orientation()),
+                Menu::More => menu_items(able, self.has_past(), self.orientation()),
             };
             anchored_menu(Self::menu(OWNER, &items, |p| p.menu = None, Self::pick, cx))
                 .anchor(Anchor::TopRight)
@@ -491,7 +478,15 @@ impl DevicePane {
             Control::User => format!("{name}. {aside}"),
             Control::Agent { .. } => format!("{name} {does}. {aside}"),
         };
-        let tight = self.room.get() == Room::Tight;
+        let room = self.timeline.room.get();
+        let tight = room == Room::Tight;
+        // Told in place of who has control, which the dot and the ring round
+        // the device show too.
+        let who_says = full.clone();
+        let crash = (self.timeline.fresh_crash())
+            .filter(|_| live)
+            .and_then(|m| Some((m.crashed()?.clone(), m.crash()?)));
+        let crashed = crash.is_some();
         let hands_back = self.leaving_hands_back();
         let (way_out, leaves) = match hands_back {
             true => (
@@ -521,6 +516,8 @@ impl DevicePane {
             .gap_x(style::space::S8)
             .overflow_hidden()
             .whitespace_nowrap();
+        // Its word gives way too: the dot is plain by itself.
+        let brief = tight || crashed || !nobody && room == Room::Narrow;
         strip_row()
             .debug_selector(|| "device-strip".into())
             .when(tight, tight_row)
@@ -535,7 +532,29 @@ impl DevicePane {
             .when(live, |strip| {
                 strip
                     .children((!nobody).then(|| ui::halo_dot(color)))
-                    .child(if agent {
+                    .child(if let Some((app, full)) = crash {
+                        let full = match nobody {
+                            true => full,
+                            false => format!("{full}. {who_says}").into(),
+                        };
+                        div()
+                            .id("device-crashed")
+                            .debug_selector(|| "device-crashed".into())
+                            .flex_1()
+                            .min_w_0()
+                            .h(line)
+                            .tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
+                            // Beside "Hand back" the narrowest pane has room
+                            // only for the button, which says it too.
+                            .when(!(tight && user), |words| {
+                                let says = vec![
+                                    format!("{app} crashed"),
+                                    "App crashed".to_owned(),
+                                    "Crashed".to_owned(),
+                                ];
+                                words.child(first_that_fits(says, style::fail(), String::new()))
+                            })
+                    } else if agent {
                         // The name gives way. The narrowest pane has room only
                         // for what one can do; the ring tells of the agent.
                         control
@@ -602,6 +621,25 @@ impl DevicePane {
                     })
             })
             .when(!live, |strip| strip.child(div().flex_1()))
+            .when(crashed, |strip| {
+                // "Hand back" stands beside it.
+                let label = match room {
+                    Room::Narrow if !user => "See what happened",
+                    Room::Tight if user => "See crash",
+                    Room::Tight | Room::Narrow => "See why",
+                    _ => "See what happened",
+                };
+                strip.child(
+                    ui::small_button("device-see-crash", label, ui::Tone::Secondary, true)
+                        .tooltip_beside(|_, cx| {
+                            crate::tooltip::text("Look back at the crash and what led to it", cx)
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.look_at_crash(cx)
+                        })),
+                )
+            })
             .when(user && live, |strip| {
                 strip.child(
                     ui::small_button("device-hand-back", "Hand back", ui::Tone::Secondary, true)
@@ -611,6 +649,7 @@ impl DevicePane {
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.hand_back(cx))),
                 )
             })
+            .child(self.recording_place(brief, cx))
     }
 
     /// The same line of a device on its way to being used, or to being off.
@@ -766,9 +805,9 @@ impl DevicePane {
             "Asks for control".to_owned(),
             "Asks".to_owned(),
         ];
-        let tight = self.room.get() == Room::Tight;
+        let tight = self.timeline.room.get() == Room::Tight;
         // Its words give way to those that say who asks.
-        let keep = match self.room.get() {
+        let keep = match self.timeline.room.get() {
             Room::Tight | Room::Narrow => ui::icon_button("device-keep", Icon::X, true),
             _ => ui::small_button("device-keep", "Not now", ui::Tone::Secondary, true),
         };
@@ -799,7 +838,8 @@ impl DevicePane {
                 .child(
                     ui::small_button("device-hand-over", "Hand over", ui::Tone::Primary, true)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.hand_back(cx))),
-                ),
+                )
+                .child(self.recording_place(true, cx)),
         )
     }
 
@@ -1033,12 +1073,22 @@ impl DevicePane {
 
     /// The device: its frame, the picture, and the marks of agents' touches.
     fn screen(&self, phase: &Phase, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let shape = self.drawn_shape();
+        let back = self.looking_back();
+        let shape = match back {
+            true => self.past_shape(),
+            false => self.drawn_shape(),
+        };
         let backing = window.scale_factor();
-        let paint = self.frames.painter();
-        let live = phase.is_live();
-        let dim = !self.is_current(phase);
-        let faded_in = self.faded_in(cx);
+        let (past, now) = match back {
+            true => (Some(self.past_painter()), None),
+            false => (None, Some(self.frames.painter())),
+        };
+        let live = phase.is_live() && !back;
+        let dim = !back && !self.is_current(phase);
+        let faded_in = match back {
+            true => 1.,
+            false => self.faded_in(cx),
+        };
         let ring = self.who().color().filter(|_| live);
         let now_at = Instant::now();
         let marks: Vec<(DevicePoint, f32)> = (self.marks.values())
@@ -1050,7 +1100,7 @@ impl DevicePane {
                 (age < 1.).then_some((mark.at, 1. - age))
             })
             .collect();
-        let (laid_out, known) = (self.placed.clone(), self.room.clone());
+        let (laid_out, known) = (self.placed.clone(), self.timeline.room.clone());
         let (pane, resized) = (cx.weak_entity(), cx.weak_entity());
         let focus = self.focus.clone();
         canvas(
@@ -1078,13 +1128,20 @@ impl DevicePane {
                     pane: pane.clone(),
                     at,
                 };
-                window.handle_input(&focus, input, cx);
+                if !back {
+                    window.handle_input(&focus, input, cx);
+                }
 
                 let screen = placed.screen;
                 // As dark as one that is off, and as iOS's own while it starts.
                 window.paint_quad(fill(screen, gpui::black()));
                 if faded_in > 0. {
-                    paint(screen, window);
+                    if let Some(paint) = past {
+                        paint(screen, window);
+                    }
+                    if let Some(paint) = now {
+                        paint(screen, window);
+                    }
                     if faded_in < 1. {
                         window.paint_quad(fill(screen, gpui::black().opacity(1. - faded_in)));
                     }
@@ -1277,7 +1334,12 @@ impl DevicePane {
 
 impl Render for DevicePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.frames.take();
+        let back = self.looking_back();
+        match back {
+            // The next live picture is made once this one is taken.
+            true => self.take_past(),
+            false => self.frames.take(),
+        }
         self.follow_lock();
         let phase = self.phase();
         self.follow_way(&phase, cx);
@@ -1285,14 +1347,17 @@ impl Render for DevicePane {
         if self.way_shows() && faded_in < 1. {
             window.request_animation_frame();
         }
-        let live = phase.is_live() || self.is_calm(&phase);
+        let live = (phase.is_live() || self.is_calm(&phase)) && !back;
         self.marks
             .retain(|_, mark| mark.lifted.is_none_or(|at| at.elapsed() < MARK));
         if self.marks.values().any(|mark| mark.lifted.is_some()) {
             window.request_animation_frame();
         }
         let focused = self.focus.is_focused(window);
-        let news = self.news(&phase, cx);
+        let news = match back {
+            true => None,
+            false => self.news(&phase, cx),
+        };
         self.newsy = news.is_some();
         let body = div()
             .id("device-screen")
@@ -1304,19 +1369,22 @@ impl Render for DevicePane {
             .p(style::r(MARGIN))
             .child(self.screen(&phase, window, cx))
             .children(
-                (self.underway(&phase, cx))
-                    .or_else(|| self.card(&phase, cx))
-                    .or_else(|| self.locked_card())
-                    .map(|card| {
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .px(style::space::S16)
-                            .child(card)
-                    }),
+                match back {
+                    true => self.gap_card(),
+                    false => (self.underway(&phase, cx))
+                        .or_else(|| self.card(&phase, cx))
+                        .or_else(|| self.locked_card()),
+                }
+                .map(|card| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px(style::space::S16)
+                        .child(card)
+                }),
             )
             .children(self.composing().map(|text| {
                 div()
@@ -1363,8 +1431,13 @@ impl Render for DevicePane {
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .child(crate::titlebar::fit_corners(self.toolbar(live, cx)))
             .child(body)
+            .children(self.log_panel(cx))
+            .children(self.band(cx))
             .children(news)
-            .child(self.strip(&phase, focused, cx));
+            .child(match back {
+                true => self.past_strip(cx),
+                false => self.strip(&phase, focused, cx),
+            });
         crate::titlebar::fit_corners(pane)
     }
 }

@@ -15,6 +15,7 @@ mod gesture;
 mod keys;
 mod lease;
 mod link;
+mod links;
 mod make;
 mod opened;
 mod own;
@@ -25,6 +26,7 @@ mod replace;
 #[cfg(all(test, unix))]
 mod tests;
 mod text;
+mod timeline;
 mod view;
 mod way;
 #[cfg(all(test, unix))]
@@ -42,6 +44,7 @@ use chasm_device_protocol::{
     Point as DevicePoint, Press, Refusal, Request, TouchPhase, TypedText, run,
 };
 use chasm_model::SessionId;
+use chasm_protocol::WorktreeRef;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent,
     ModifiersChangedEvent, SharedString, Subscription, Task, Window, actions,
@@ -60,7 +63,7 @@ pub(crate) use own::has_devices;
 use phase::{Connection, Phase};
 pub(crate) use replace::{ReplaceDevice, ReplaceEvent, Replaced, init as init_replace};
 use text::Preedit;
-use view::Room;
+use timeline::{MomentNote, Timeline};
 use way::Way;
 
 actions!(device, [Leave]);
@@ -99,6 +102,15 @@ enum DeviceEvent {
     /// Something the user asked for is done.
     Done(SharedString),
     Failed(SharedString),
+    /// Shows the turn of an agent of `session` that was going on at a time
+    /// of day, or the files it changed.
+    Turn {
+        session: String,
+        wall_ms: u64,
+        files: bool,
+    },
+    /// A moment for the next message of the chat it was chosen for.
+    Send(Option<SessionId>, Box<MomentNote>),
 }
 
 /// The most read of a screenshot's file.
@@ -177,6 +189,7 @@ struct DevicePane {
     link: Option<Link>,
     connection: Connection,
     state: Option<DeviceState>,
+    timeline: Timeline,
     frames: Frames,
     /// The last shape known, kept so the outline stays as it is while
     /// nothing says what the screen is.
@@ -186,8 +199,6 @@ struct DevicePane {
     way: Way,
     /// Where the screen was painted last.
     placed: Rc<Cell<Option<Placed>>>,
-    /// How much fits in the line under it.
-    room: Rc<Cell<Room>>,
     gestures: Gestures,
     keys: Keys,
     preedit: Option<Preedit>,
@@ -224,8 +235,14 @@ struct DevicePane {
 impl EventEmitter<DeviceEvent> for DevicePane {}
 
 impl DevicePane {
-    fn new(paths: ChannelPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        paths: ChannelPaths,
+        worktree: WorktreeRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
+        let path = worktree.path.clone();
         // One is enough: drawing takes the newest there is.
         let (changed, heard) = async_channel::bounded(1);
         let draws = cx.spawn(async move |this, cx| {
@@ -256,12 +273,12 @@ impl DevicePane {
             link: None,
             connection: Connection::Connecting,
             state: None,
+            timeline: Timeline::new(changed.clone(), path),
             frames: Frames::new(changed),
             shape: Shape::PHONE,
             shape_of: SharedString::default(),
             way: Way::default(),
             placed: Rc::default(),
-            room: Rc::default(),
             gestures: Gestures::default(),
             keys: Keys::default(),
             preedit: None,
@@ -307,6 +324,7 @@ impl DevicePane {
             return;
         }
         let (before, target) = (self.lease.target().cloned(), lease.target().cloned());
+        let running = self.target().cloned();
         self.lease = lease;
         if before != target {
             self.disconnect();
@@ -325,6 +343,12 @@ impl DevicePane {
                     Err(why) => self.connection = Connection::Unfit(why.into()),
                 }
             }
+        }
+        // There is nothing to look back on before it can be used, and no run
+        // left of one that is called off.
+        let run = self.target().cloned();
+        if run != running {
+            self.follow_run(run.as_ref(), cx);
         }
         cx.notify();
     }
@@ -505,6 +529,7 @@ impl DevicePane {
         }
         self.shown = shown;
         self.frames.set_visible(shown);
+        self.show_timeline(shown, cx);
         if let Some(link) = &self.link {
             link.show(shown);
         }
@@ -519,6 +544,7 @@ impl DevicePane {
         self.wheel = None;
         // They would come back with the pane.
         self.menu = None;
+        self.timeline.menu = None;
     }
 
     /// Lets go of the keys, as the keyboard goes elsewhere.
@@ -533,6 +559,9 @@ impl DevicePane {
         if !self.phase().is_live() {
             return Err("The device isn't running".into());
         }
+        if self.looking_back() {
+            return Err("You are looking back. Esc goes back to the device".into());
+        }
         let state = self.state.as_ref().map(|s| of(&s.capabilities));
         match state {
             Some(Availability::Available) => Ok(()),
@@ -542,8 +571,10 @@ impl DevicePane {
     }
 
     /// Sends the user's input, which takes control of the device.
+    /// Nothing is sent while the pane looks back: what the user sees
+    /// then is not what it would reach.
     fn send(&self, events: Vec<InputEvent>) {
-        if let Some(link) = &self.link {
+        if let Some(link) = self.link.as_ref().filter(|_| !self.looking_back()) {
             for event in events {
                 link.send(Request::Input {
                     actor: Actor::User,
@@ -602,6 +633,12 @@ impl DevicePane {
         if !self.focus.is_focused(window) || self.preedit.is_some() {
             return;
         }
+        if self.looking_back() {
+            if self.timeline_key(event, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         let key = &event.keystroke;
         if key.modifiers.secondary(cx) && !key.modifiers.shift && key.key == "v" {
             cx.stop_propagation();
@@ -638,6 +675,7 @@ impl DevicePane {
     /// Sends `keys` as a chord, for one a binding has made an action of.
     fn chord(&mut self, keys: &'static str) {
         if self.phase().is_live()
+            && !self.looking_back()
             && let Ok(key) = gpui::Keystroke::parse(keys)
             && let Some(events) = self.keys.down(&key, false)
         {
@@ -730,10 +768,17 @@ impl DevicePane {
         }
     }
 
+    /// Hears what the daemon says of the device.
+    fn tell(&mut self, told: Told, cx: &mut Context<Self>) {
+        self.heed_ask(told.ask.as_ref().map(|ask| ask.since_ms as u64), cx);
+        self.told = told;
+    }
+
     /// Whether leaving by the key hands the device back too: where the line
     /// under it says that the user has control.
     fn leaving_hands_back(&self) -> bool {
-        self.phase().is_live() && self.control() == Some(&Actor::User)
+        let shown = !self.looking_back();
+        shown && self.phase().is_live() && self.control() == Some(&Actor::User)
     }
 
     /// Goes back to the chat as the key does.

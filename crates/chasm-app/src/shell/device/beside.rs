@@ -26,7 +26,8 @@ pub(in crate::shell) struct Devices {
     pub(super) topic: Option<crate::sync::Lease>,
     /// The worktrees whose pane is open.
     pub(in crate::shell) opened: Opened,
-    /// Their panes, each made when it is first shown.
+    /// The panes of worktrees, each made when it is first shown. One that is
+    /// hidden stays, for it to come back as it was.
     pub(super) panes: HashMap<WorktreeRef, Entity<DevicePane>>,
     pub(super) asked: HashMap<WorktreeRef, lease::Asked>,
     /// Panes whose state [`Shell::drive_device`] says, and not chasmd.
@@ -52,7 +53,7 @@ impl Shell {
         if let Some(pane) = self.devices.panes.get(&worktree) {
             return pane.clone();
         }
-        let pane = cx.new(|cx| DevicePane::new(self.paths.clone(), window, cx));
+        let pane = cx.new(|cx| DevicePane::new(self.paths.clone(), worktree.clone(), window, cx));
         let at = worktree.clone();
         cx.subscribe_in(
             &pane,
@@ -72,6 +73,12 @@ impl Shell {
                 }
                 DeviceEvent::Done(what) => shell.toast(what.clone(), None, cx),
                 DeviceEvent::Failed(why) => shell.hint(why.clone(), cx),
+                DeviceEvent::Turn {
+                    session,
+                    wall_ms,
+                    files,
+                } => shell.show_device_turn(&at, session, *wall_ms, *files, window, cx),
+                DeviceEvent::Send(chat, note) => shell.attach_moment(*chat, (**note).clone(), cx),
             },
         )
         .detach();
@@ -84,6 +91,11 @@ impl Shell {
             let tab = self.tab.as_ref().filter(|_| self.loose.is_none())?;
             (tab.visible().iter()).find_map(|(_, binding)| Selection::from(binding).agent())
         })
+    }
+
+    /// The pane on show.
+    pub(super) fn shown_device_pane(&self, cx: &gpui::App) -> Option<&Entity<DevicePane>> {
+        self.devices.panes.get(&self.device_shown_for(cx)?)
     }
 
     /// Adds the picture `png` to the message being written in `chat`.
@@ -172,7 +184,7 @@ impl Shell {
             _ => false,
         };
         if beside {
-            return Some("This chat's agent".to_owned());
+            return Some("The agent".to_owned());
         }
         let row = self.all.agent(id)?;
         Some(match row.titled {
@@ -203,9 +215,6 @@ impl Shell {
 
     /// Tells each pane what its worktree has of a device.
     fn tell_devices(&mut self, cx: &mut Context<Self>) {
-        self.devices
-            .panes
-            .retain(|w, _| self.devices.opened.contains(w));
         for (worktree, pane) in &self.devices.panes {
             if self.devices.driven.contains(worktree) {
                 continue;
@@ -219,7 +228,7 @@ impl Shell {
             let told = (self.devices_known(cx)).map(|all| Told::of(all, worktree, &asked));
             if let Some(lease) = self.device_lease(worktree, cx) {
                 pane.update(cx, |pane, cx| {
-                    pane.told = told.unwrap_or_default();
+                    pane.tell(told.unwrap_or_default(), cx);
                     pane.set_lease(lease, cx)
                 });
             }
@@ -245,8 +254,12 @@ impl Shell {
         let asks = (device.read(cx).told.ask.as_ref()).map(|ask| ask.session.to_string());
         let asks = asks.and_then(|session| self.device_user(&session));
         let maximised = self.beside_maximised();
+        let names = (device.read(cx).timeline.sessions())
+            .filter_map(|s| Some((s.to_owned(), self.device_user(s)?.into())))
+            .collect();
         let beside = self.chat_beside_device();
         device.update(cx, |device, _| {
+            device.timeline.set_names(names);
             device.chat = beside;
             device.agent = name.map(Into::into);
             device.asks = asks.map(Into::into);
@@ -327,7 +340,7 @@ impl Shell {
             self.devices.driven.insert(worktree);
             pane.update(cx, |pane, cx| {
                 if let Some(told) = told {
-                    pane.told = told;
+                    pane.tell(told, cx);
                 }
                 pane.set_lease(lease, cx)
             });

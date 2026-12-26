@@ -12,6 +12,8 @@ mod draw;
 pub mod figures;
 mod tip;
 
+pub(crate) use draw::at as local_time;
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;

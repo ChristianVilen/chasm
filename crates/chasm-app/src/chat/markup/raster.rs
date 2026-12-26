@@ -163,6 +163,20 @@ pub struct Layer {
     pub boxes: Vec<Option<Rect>>,
 }
 
+/// The pixels of `svg` drawn at `width` by `height`, four bytes each.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn drawn(svg: &str, width: u32, height: u32) -> Option<Vec<u8>> {
+    let options = usvg::Options {
+        fontdb: fonts(),
+        ..usvg::Options::default()
+    };
+    let tree = usvg::Tree::from_str(svg, &options).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
+    let whole = tiny_skia::Transform::identity();
+    resvg::render(&tree, whole, &mut pixmap.as_mut());
+    Some(pixmap.take())
+}
+
 /// The visible marks on a clear layer.
 pub fn layer(view: Preview, list: &[Mark], skip: Option<usize>) -> Option<Layer> {
     let mut pixmap = tiny_skia::Pixmap::new(view.width, view.height)?;

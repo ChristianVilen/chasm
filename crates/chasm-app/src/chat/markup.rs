@@ -7,6 +7,8 @@
 
 pub(crate) mod marks;
 mod raster;
+#[cfg(target_os = "macos")]
+pub(crate) use raster::drawn;
 
 use crate::chat::viewer::ImageHost as _;
 use std::collections::HashMap;

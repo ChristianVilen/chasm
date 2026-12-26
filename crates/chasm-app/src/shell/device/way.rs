@@ -22,6 +22,8 @@ pub(super) const FADE: Duration = Duration::from_millis(280);
 /// How long a device that is lost, or one that runs and is only connected to,
 /// may take before anything is said of it.
 pub(super) const CALM: Duration = Duration::from_secs(1);
+/// How long a device may take to begin recording before that is news.
+const RECORDS: Duration = Duration::from_secs(15);
 /// How often what depends on time is drawn anew.
 const TICK: Duration = Duration::from_millis(250);
 
@@ -36,6 +38,8 @@ pub(super) struct Way {
     left: Option<Instant>,
     /// It could be used before in this run.
     pub used: bool,
+    /// It was recorded before in this run.
+    recorded: bool,
     /// Who had control as the connection was lost.
     pub had: Option<Control>,
 }
@@ -70,6 +74,12 @@ impl Way {
     pub fn is_calm(&self) -> bool {
         self.left.is_some_and(|at| at.elapsed() < CALM)
     }
+
+    /// Whether to say that nothing is recorded: not while the recorder gets
+    /// ready.
+    pub fn tells_of_no_recording(&self) -> bool {
+        self.recorded || self.usable.is_some_and(|at| at.elapsed() > RECORDS)
+    }
 }
 
 impl DevicePane {
@@ -80,6 +90,7 @@ impl DevicePane {
         let itself = self.lease.card().is_some();
         let fresh = self.state.is_none();
         let way = &mut self.way;
+        way.recorded |= self.state.as_ref().is_some_and(|s| s.recording);
         if phase.is_live() {
             way.usable.get_or_insert(now);
             (way.begun, way.left, way.had) = (None, None, None);
@@ -152,7 +163,7 @@ impl DevicePane {
     /// Whether time alone changes what the pane says.
     fn is_underway(&self, phase: &Phase) -> bool {
         match phase {
-            Phase::Live => false,
+            Phase::Live => !self.way.tells_of_no_recording(),
             Phase::Coming(_) => true,
             _ => self.way.is_calm(),
         }

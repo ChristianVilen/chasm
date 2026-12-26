@@ -370,7 +370,7 @@ fn run(shell: &Entity<Shell>, cmd: Cmd, cx: &mut VisualTestContext) {
 
 fn is_shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
     let shown = shell.read_with(cx, |s, cx| s.device_shown(cx));
-    assert_eq!(cx.debug_bounds("device-strip").is_some(), shown);
+    assert_eq!(cx.debug_bounds("device-screen").is_some(), shown);
     shown
 }
 
@@ -897,6 +897,47 @@ fn hiding_the_pane_leaves_the_device_and_offers_to_close_it(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_hidden_pane_comes_back_as_it_was(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, Start::Placed);
+    serve(all(vec![unavailable()]), cx);
+    let pane = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        shell.read_with(cx, |s, _| s.devices.panes.get(&repo()).cloned())
+    };
+    run(&shell, Cmd::ToggleDevice, cx);
+    let before = pane(cx).unwrap();
+    assert!(before.read_with(cx, |p, _| p.shown));
+    run(&shell, Cmd::ToggleDevice, cx);
+    assert!(!is_shown(&shell, cx));
+    // It costs nothing meanwhile, and hears of its device.
+    assert!(before.read_with(cx, |p, _| !p.shown));
+    serve(all(vec![row(DevicePhase::Off {})]), cx);
+    assert!(before.read_with(cx, |p, _| matches!(p.phase(), Phase::Held(_))));
+    serve(all(vec![unavailable()]), cx);
+    run(&shell, Cmd::ToggleDevice, cx);
+    assert!(is_shown(&shell, cx));
+    assert_eq!(pane(cx), Some(before.clone()));
+    assert!(before.read_with(cx, |p, _| p.shown));
+}
+
+#[gpui::test]
+fn opening_a_device_leaves_the_past(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, Start::Placed);
+    serve(all(vec![row(DevicePhase::Off {})]), cx);
+    run(&shell, Cmd::ToggleDevice, cx);
+    let pane = shell.read_with(cx, |s, _| s.devices.panes[&repo()].clone());
+    // A thread of its own reads the recording.
+    cx.executor().allow_parking();
+    pane.update(cx, |p, cx| p.pretend_past(cx));
+    run(&shell, Cmd::ToggleDevice, cx);
+    assert!(!is_shown(&shell, cx));
+    assert!(pane.read_with(cx, |p, _| p.looking_back()));
+    run(&shell, Cmd::ToggleDevice, cx);
+    assert!(is_shown(&shell, cx));
+    assert!(pane.read_with(cx, |p, _| !p.looking_back()));
+}
+
+#[gpui::test]
 fn an_open_pane_is_kept_and_comes_back_without_starting_a_device(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, Start::Placed);
     serve(all(vec![unavailable()]), cx);
@@ -974,6 +1015,13 @@ fn what_a_device_gives_goes_to_the_chat_it_is_for(cx: &mut TestAppContext) {
             Some(first),
             picture.0,
             picture.1,
+        ));
+        cx.emit(super::DeviceEvent::Send(
+            Some(first),
+            Box::new(super::MomentNote {
+                still: None,
+                text: "a moment".into(),
+            }),
         ));
         let actions = crate::actions::Actions::global(cx);
         cx.defer(move |cx| {

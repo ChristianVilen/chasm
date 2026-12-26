@@ -416,6 +416,12 @@ const SPECS: &[Spec] = &[
         "ios simulator iphone ipad open start phone screen",
     ),
     spec(
+        "look-back-device",
+        "Look back on device",
+        Group::Panes,
+        "ios simulator recording timeline replay history crash scrub past",
+    ),
+    spec(
         "close-device",
         "Close device",
         Group::Panes,

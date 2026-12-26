@@ -148,6 +148,7 @@ impl Shell {
             Cmd::MaximiseBrowser => return self.beside_maximise_blocked(cx).and_then(why),
             Cmd::ClearBrowserData => return self.clear_browser_data_blocked().and_then(why),
             Cmd::ToggleDevice | Cmd::ChooseDevice => return self.device_blocked(cx).and_then(why),
+            Cmd::LookBackDevice => return self.device_past_blocked(cx).and_then(why),
             Cmd::CloseDevice => return self.device_close_blocked(cx).and_then(why),
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::StepProject { .. } => {
@@ -624,7 +625,7 @@ impl Shell {
             let device = |cmd| {
                 matches!(
                     cmd,
-                    Cmd::ToggleDevice | Cmd::CloseDevice | Cmd::ChooseDevice
+                    Cmd::ToggleDevice | Cmd::CloseDevice | Cmd::LookBackDevice | Cmd::ChooseDevice
                 )
             };
             items.retain(|i| !matches!(i.run, Chosen::Cmd(cmd) if device(cmd)));

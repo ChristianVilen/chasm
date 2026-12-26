@@ -368,6 +368,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "clear-browser-data",
     "toggle-device",
     "close-device",
+    "look-back-device",
     "choose-device",
 ];
 

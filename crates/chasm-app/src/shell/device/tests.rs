@@ -141,10 +141,59 @@ impl Drop for Shim {
     }
 }
 
+/// A run of the device that is over, from `since_ms` on for `ms`.
+pub(super) fn past_run(paths: &ChannelPaths, run_id: &str, worktree: &str, since_ms: u64, ms: u64) {
+    past_run_of(paths, run_id, ("", ""), worktree, since_ms, ms)
+}
+
+/// The same of a device of the model and system `kind`.
+pub(super) fn past_run_of(
+    paths: &ChannelPaths,
+    run_id: &str,
+    kind: (&str, &str),
+    worktree: &str,
+    since_ms: u64,
+    ms: u64,
+) {
+    let intent = Intent {
+        device_id: DEVICE.into(),
+        run_id: run_id.into(),
+        channel: paths.channel.as_str().into(),
+        backend: BackendIntent::Fake {
+            script: PathBuf::new(),
+        },
+        limits: Limits::default(),
+        user_away_ms: run::user_away_ms(),
+        fresh: false,
+        locked: false,
+        about: run::About {
+            worktree: Some(worktree.into()),
+            model: kind.0.into(),
+            system: kind.1.into(),
+            since_ms,
+        },
+    };
+    let dir = run::create(paths, &intent).unwrap();
+    let ended = run::Ended {
+        cause: run::EndCause::Finished,
+        wall_ms: since_ms + ms,
+    };
+    let ended = serde_json::to_vec(&ended).unwrap();
+    std::fs::write(dir.join(run::EXIT), ended).unwrap();
+}
+
 pub(super) fn target() -> Target {
     Target {
         device_id: DEVICE.into(),
         run_id: RUN.into(),
+    }
+}
+
+/// The one the pane is of.
+pub(super) fn worktree() -> WorktreeRef {
+    WorktreeRef {
+        project: chasm_protocol::ProjectId("p".into()),
+        path: "/w".into(),
     }
 }
 
@@ -157,7 +206,7 @@ pub(super) fn mount<'a>(
         chasm_editor::init(cx);
         bind_keys(cx);
     });
-    let (pane, cx) = cx.add_window_view(|w, cx| DevicePane::new(paths.clone(), w, cx));
+    let (pane, cx) = cx.add_window_view(|w, cx| DevicePane::new(paths.clone(), worktree(), w, cx));
     cx.simulate_resize(size(px(420.), px(760.)));
     pane.update(cx, |pane, cx| {
         pane.set_shown(true, cx);
@@ -402,6 +451,17 @@ fn an_agent_s_touches_are_marked_until_the_user_takes_over(cx: &mut TestAppConte
         control(&pane, cx).as_ref() == Some(&agent)
     });
     pane.read_with(cx, |p, _| assert_eq!(p.controlling_session(), Some("s1")));
+    // How to take over is there whole, however long the agent's name is.
+    let room = |cx: &mut VisualTestContext, of| cx.debug_bounds(of).expect(of);
+    let whole = room(cx, "device-take-over").size.width;
+    pane.update(cx, |p, cx| {
+        p.agent = Some("“A chat with a title that goes on and on, and then on”".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let says = room(cx, "device-take-over");
+    assert_eq!(says.size.width, whole);
+    assert!(says.right() <= room(cx, "device-recording").left());
 
     let placed = pane.read_with(cx, |p, _| p.placed.get().unwrap());
     cx.simulate_mouse_down(placed.screen.center(), MouseButton::Left, Modifiers::none());
@@ -702,10 +762,9 @@ fn who_asks_is_said_in_words_that_fit_whole(cx: &mut TestAppContext) {
         (420., short, "Quay asks for control", false),
         (420., long, agent, false),
         (385., long, agent, false),
-        (340., long, agent, false),
-        (300., long, brief, false),
+        (340., long, brief, false),
         // The font of tests is a wide one.
-        (280., short, brief, false),
+        (280., short, "Asks", false),
         (240., long, "Asks", false),
     ] {
         cx.simulate_resize(size(px(width), px(760.)));
@@ -743,6 +802,35 @@ fn the_key_answers_an_agent_that_asks(cx: &mut TestAppContext) {
     wait("no control", cx, |cx| control(&pane, cx).is_none());
     cx.run_until_parked();
     assert!(cx.debug_bounds("device-ask").is_none());
+}
+
+#[gpui::test]
+fn handing_back_keeps_its_place_whatever_is_recorded(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = controlled(&shim, cx);
+    for width in [420., 340., 280.] {
+        cx.simulate_resize(size(px(width), px(760.)));
+        let states = [(true, false), (false, true), (false, false)];
+        let places = states.map(|(recording, paused)| {
+            pane.update(cx, |p, cx| {
+                let state = p.state.as_mut().unwrap();
+                (state.recording, state.paused) = (recording, paused);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("device-recording").is_some());
+            cx.debug_bounds("device-hand-back").unwrap()
+        });
+        assert_eq!(places, [places[0]; 3], "{width}");
+        // Nor does it move as the recording begins.
+        pane.update(cx, |p, cx| {
+            p.way = Way::default();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("device-recording").is_none());
+        assert_eq!(cx.debug_bounds("device-hand-back"), Some(places[0]));
+    }
 }
 
 #[gpui::test]

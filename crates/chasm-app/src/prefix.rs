@@ -339,6 +339,9 @@ pub enum Cmd {
     ToggleDevice,
     /// Shuts the selected worktree's device down.
     CloseDevice,
+    /// Looks back through what happened on the device beside the chat, or
+    /// goes back to what it shows now.
+    LookBackDevice,
     /// Lists the kinds of devices to open one.
     ChooseDevice,
     /// Runs a configured popup: the call `n` of the keymap.

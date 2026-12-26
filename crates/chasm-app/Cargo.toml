@@ -105,6 +105,7 @@ raw-window-handle.workspace = true
 chasm-acp = { path = "../chasm-acp" }
 chasm-codex = { path = "../chasm-codex" }
 chasm-device-shim = { path = "../chasm-device-shim" }
+chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 flate2 = "1"
 chasm-terminal-view = { path = "../chasm-terminal-view", features = ["test-support"] }
 chasm-ui = { path = "../chasm-ui", features = ["test-support"] }

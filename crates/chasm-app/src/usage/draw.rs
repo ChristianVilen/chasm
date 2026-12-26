@@ -62,7 +62,7 @@ struct Fits {
 
 type Now = DateTime<Local>;
 
-fn at(ms: i64) -> Option<Now> {
+pub(crate) fn at(ms: i64) -> Option<Now> {
     DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local))
 }
 
