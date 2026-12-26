@@ -784,6 +784,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             inside(window, at, cx)?;
             paced(window, count, interval, cx, |i, count, window, cx| {
                 let touch_phase = match i {
+                    // A wheel's, which has no beginning or end.
+                    _ if count == 1 => TouchPhase::Moved,
                     0 => TouchPhase::Started,
                     i if i + 1 == count => TouchPhase::Ended,
                     _ => TouchPhase::Moved,
