@@ -3064,63 +3064,6 @@ impl SettingsPage {
                 .child(SharedString::from(text))
         });
 
-        let srv_auto = server_id.clone();
-        let auto_update = rec.auto_update;
-        let auto_id = crate::hosts::HostId::Remote(server_id.clone());
-        let auto_row = (!confirming_forget).then(|| {
-            div()
-                .pt(style::r(8.))
-                .pl(style::r(24.))
-                .flex()
-                .items_center()
-                .gap(style::r(10.))
-                .child(
-                    toggle(
-                        &format!("server-auto-update-{server_id}"),
-                        auto_update,
-                        false,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            if let Some(reg) = HostRegistry::try_global(cx) {
-                                this.servers.error = reg
-                                    .update(cx, |r, cx| {
-                                        // The record's, not the rendered value.
-                                        let on = r
-                                            .entry(&auto_id)
-                                            .and_then(|e| e.record())
-                                            .is_some_and(|rec| rec.auto_update);
-                                        r.set_auto_update(&srv_auto, !on, cx)
-                                    })
-                                    .err();
-                            }
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .ty(style::ty::LABEL)
-                                .text_color(style::text2())
-                                .child("Auto-update"),
-                        )
-                        .child(
-                            div()
-                                .ty(style::ty::CAPTION)
-                                .text_color(style::muted())
-                                .child(
-                                    "Updates Chasm on this server when it's too old for this app.",
-                                ),
-                        ),
-                )
-        });
-
         let srv_forget_confirm = server_id.clone();
         let confirm = confirming_forget.then(|| {
             let text = if pending_count > 0 {
@@ -3195,7 +3138,6 @@ impl SettingsPage {
             .child(line)
             .children(update_note)
             .children(pending)
-            .children(auto_row)
             .children(confirm)
     }
 }

@@ -175,9 +175,6 @@ pub struct ServerRecord {
     /// User explicitly chose Disconnect; stays offline across restarts until
     /// an explicit Reconnect.
     pub explicitly_disconnected: bool,
-    /// Whether an older headless install on the server is updated to this
-    /// app's release when the daemon refuses this app's protocol.
-    pub auto_update: bool,
     /// Wall-clock unix milliseconds when the client last synced with this host.
     pub last_synced_ms: Option<i64>,
     /// Per-client cursor over durable remote activity events.
@@ -203,7 +200,6 @@ impl ServerRecord {
             channel: channel.into(),
             remote_bin: None,
             explicitly_disconnected: false,
-            auto_update: true,
             last_synced_ms: None,
             last_activity_seq: 0,
             pending_launches: Vec::new(),
@@ -268,7 +264,6 @@ impl ServerRecord {
             "store_id": self.store_id,
             "channel": self.channel,
             "explicitly_disconnected": self.explicitly_disconnected,
-            "auto_update": self.auto_update,
             "last_activity_seq": self.last_activity_seq,
         });
         if let Some(ts) = self.last_synced_ms {
@@ -313,12 +308,6 @@ impl ServerRecord {
             None => false,
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err("explicitly_disconnected must be a boolean".to_owned()),
-        };
-        // Registrations from before the setting update automatically.
-        let auto_update = match v.get("auto_update") {
-            None => true,
-            Some(Value::Bool(b)) => *b,
-            Some(_) => return Err("auto_update must be a boolean".to_owned()),
         };
         let last_synced_ms = match v.get("last_synced_ms") {
             None | Some(Value::Null) => None,
@@ -428,7 +417,6 @@ impl ServerRecord {
             channel,
             remote_bin,
             explicitly_disconnected,
-            auto_update,
             last_synced_ms,
             last_activity_seq,
             pending_launches,
@@ -2017,25 +2005,6 @@ mod tests {
         let loaded = reloaded.load();
         assert_eq!(loaded, vec![rec]);
         assert!(reloaded.corrupt_error.is_none());
-    }
-
-    #[test]
-    fn auto_update_defaults_on_and_persists_off() {
-        let rec = make_record("srv-1", "Build", "build.local", "store-a", "stable");
-        assert!(rec.auto_update);
-        let mut json = rec.to_json();
-        json.as_object_mut().unwrap().remove("auto_update");
-        assert!(ServerRecord::from_json(&json).unwrap().auto_update);
-        json["auto_update"] = Value::from("yes");
-        assert!(ServerRecord::from_json(&json).is_err());
-
-        let dir = tempfile::tempdir().unwrap();
-        let mut off = rec;
-        off.auto_update = false;
-        ServersFile::new(dir.path())
-            .save(std::slice::from_ref(&off))
-            .unwrap();
-        assert!(!ServersFile::new(dir.path()).load()[0].auto_update);
     }
 
     #[test]

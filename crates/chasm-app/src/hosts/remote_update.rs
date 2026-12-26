@@ -2,7 +2,7 @@
 //!
 //! When a remote daemon refuses this app's protocol, the registry asks the
 //! server what it runs (`chasm bridge --status`, through the setup
-//! preflight). An older headless install whose registration allows it is
+//! preflight). An older headless install is
 //! updated over SSH with this build's own release and reconnected; its
 //! agents and terminals keep running. Anything else is only described: an
 //! update never goes backwards, never replaces a desktop app, and never
@@ -203,11 +203,7 @@ pub(super) fn decide(
             "{name} runs the Chasm desktop app. Update Chasm on {name} through that app."
         )),
         Some(SkewKind::ServerOlder) => {
-            if automatic
-                && (status.headless != Some(true)
-                    || !record.auto_update
-                    || attempted.contains(&key))
-            {
+            if automatic && (status.headless != Some(true) || attempted.contains(&key)) {
                 return Decision::Hold;
             }
             match status.platform.as_deref() {
@@ -280,28 +276,7 @@ impl HostRegistry {
         self.server_runner = Some(runner);
     }
 
-    /// Persists whether `id`'s server is updated automatically. Turning it
-    /// on checks a server that needs it now.
-    pub fn set_auto_update(
-        &mut self,
-        id: &ServerId,
-        on: bool,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let changed = self.update_record(id, |rec| {
-            let changed = rec.auto_update != on;
-            rec.auto_update = on;
-            Ok(changed)
-        })?;
-        if changed && on {
-            self.start_remote_update(id, Trigger::Automatic, cx);
-        }
-        self.notify_update(id, cx);
-        Ok(())
-    }
-
-    /// Updates `id`'s server now, whatever its preference or earlier
-    /// attempts: Update and Retry. Still never a desktop install, a newer
+    /// Updates `id`'s server now, whatever its earlier attempts: Update and Retry. Still never a desktop install, a newer
     /// server or another store.
     pub fn update_remote(&mut self, id: &ServerId, cx: &mut Context<Self>) {
         self.start_remote_update(id, Trigger::Explicit, cx);
@@ -596,14 +571,7 @@ mod tests {
             Decision::Install(_)
         ));
 
-        // Auto-update off, or an install of unknown kind: only on request.
-        let mut off = record();
-        off.auto_update = false;
-        assert_eq!(decide(&off, &headless, false, auto, &none), Decision::Hold);
-        assert!(matches!(
-            decide(&off, &headless, false, explicit, &none),
-            Decision::Install(_)
-        ));
+        // An install of unknown kind: only on request.
         let unknown = status(older(), None);
         assert_eq!(decide(&rec, &unknown, false, auto, &none), Decision::Hold);
         assert!(matches!(
@@ -940,26 +908,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn auto_update_off_or_unknown_install_waits_for_update(cx: &mut gpui::TestAppContext) {
+    fn an_unknown_install_waits_for_update(cx: &mut gpui::TestAppContext) {
         let server = FakeServer::new(status(older(), None));
         let f = fixture(cx, &server, record());
         f.refuse(cx);
         assert_eq!(server.calls(), vec!["preflight"]);
         assert_eq!(f.update(cx).hint(), UpdateHint::Needed);
         f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
-        cx.run_until_parked();
-        assert_eq!(server.installs(), 1);
-
-        let server = FakeServer::new(status(older(), Some(true)));
-        let mut rec = record();
-        rec.auto_update = false;
-        let f = fixture(cx, &server, rec);
-        f.refuse(cx);
-        assert_eq!(server.installs(), 0);
-        // Turning it on updates a server that needs it.
-        f.reg
-            .update(cx, |r, cx| r.set_auto_update(&f.id, true, cx))
-            .unwrap();
         cx.run_until_parked();
         assert_eq!(server.installs(), 1);
     }
