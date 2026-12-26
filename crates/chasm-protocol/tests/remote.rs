@@ -208,7 +208,7 @@ fn remote_types_round_trip_and_unknown_variants_fail() {
     };
 
     let host_info = FetchBody::HostInfo {
-        info: HostInfo {
+        info: Box::new(HostInfo {
             store_id: "deadbeef".into(),
             channel: "stable".into(),
             instance: instance(),
@@ -223,7 +223,7 @@ fn remote_types_round_trip_and_unknown_variants_fail() {
             remote_launch: false,
             remote_browse: false,
             remote_transfer: false,
-        },
+        }),
     };
     assert_eq!(
         serde_json::from_str::<FetchBody>(&serde_json::to_string(&host_info).unwrap()).unwrap(),

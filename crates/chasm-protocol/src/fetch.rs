@@ -691,7 +691,7 @@ pub enum FetchBody {
         moved: Option<u64>,
     },
     HostInfo {
-        info: crate::HostInfo,
+        info: Box<crate::HostInfo>,
     },
     PopupOutput {
         text: String,

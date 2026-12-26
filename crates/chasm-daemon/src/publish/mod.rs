@@ -1775,7 +1775,7 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
             conn.push_global(ServerMsg::FetchResult {
                 req,
                 body: Ok(FetchBody::HostInfo {
-                    info: shared.host_info(),
+                    info: Box::new(shared.host_info()),
                 }),
             });
         }
