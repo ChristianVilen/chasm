@@ -2,16 +2,19 @@
 //! over the element it names; [`Beside::tooltip_beside`] draws it below the
 //! element instead, or above it where there's no room below, a small gap
 //! off, never over it; [`Beside::tooltip_right`] to the right of one in a
-//! list, whose neighbours it would cover. Nor over a menu on screen, unless the element is
-//! in that menu: a menu its element's click opens stays clear of it.
+//! list, whose neighbours it would cover. Nor over a menu on screen, unless
+//! the element is in that menu: a menu its element's click opens stays clear
+//! of it. Nor after a press, while the pointer stays on what it pressed: who
+//! has clicked knows what it does, and looks at what came of it.
 
 use crate::float::Floats as _;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Div, Element, ElementId, FontWeight, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, Style, Window, WindowId,
-    canvas, div, point, prelude::*, px,
+    AnyElement, AnyView, App, Bounds, DispatchPhase, Div, Element, ElementId, EmptyView,
+    FontWeight, GlobalElementId, InspectorElementId, IntoElement, LayoutId, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, Pixels, Point, SharedString, Style, Window, WindowId, canvas,
+    div, point, prelude::*, px,
 };
 
 use crate::tokens::ty::{self, Typed as _};
@@ -30,6 +33,58 @@ thread_local! {
     static MENUS: std::cell::RefCell<Vec<(u64, WindowId, Bounds<Pixels>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static NEXT_MARK: Cell<u64> = const { Cell::new(0) };
+    static PRESSED: Cell<Option<Pressed>> = const { Cell::new(None) };
+}
+
+/// Where the pointer has been since a button of it last went down in a
+/// window. By place and not by element, for a click often puts another
+/// element under the resting pointer: the button that undoes it, or one
+/// that slid there.
+#[derive(Clone, Copy)]
+struct Pressed {
+    window: WindowId,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+}
+
+impl Pressed {
+    /// Whether the pointer hasn't been outside `anchor` since.
+    fn stays_on(&self, anchor: &Bounds<Pixels>) -> bool {
+        anchor.contains(&self.from) && anchor.contains(&self.to)
+    }
+}
+
+/// Keeps [`PRESSED`]. Every element with a tooltip here listens for itself,
+/// so that no view has to; hearing an event twice changes nothing.
+fn follow_presses(window: &mut Window) {
+    let id = window.window_handle().window_id();
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
+        if phase == DispatchPhase::Capture {
+            let (from, to) = (event.position, event.position);
+            let window = id;
+            PRESSED.set(Some(Pressed { window, from, to }));
+        }
+    });
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
+        if phase == DispatchPhase::Capture
+            && let Some(mut pressed) = PRESSED.get().filter(|p| p.window == id)
+        {
+            pressed.from = pressed.from.min(&event.position);
+            pressed.to = pressed.to.max(&event.position);
+            PRESSED.set(Some(pressed));
+        }
+    });
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, _| {
+        if phase == DispatchPhase::Capture && PRESSED.get().is_some_and(|p| p.window == id) {
+            PRESSED.set(None);
+        }
+    });
+}
+
+/// Whether the pointer pressed on what is at `anchor` and is still there.
+fn is_pressed(anchor: &Bounds<Pixels>, window: &Window) -> bool {
+    let id = window.window_handle().window_id();
+    (PRESSED.get()).is_some_and(|p| p.window == id && p.stays_on(anchor))
 }
 
 /// A menu's entry in [`MENUS`], kept as its element's state: GPUI keeps
@@ -163,7 +218,8 @@ pub enum Side {
 pub trait Beside: StatefulInteractiveElement + ParentElement + Styled + Sized {
     /// [`StatefulInteractiveElement::tooltip`], drawn beside this element
     /// rather than at the pointer. An element not positioned otherwise
-    /// becomes `.relative()`, to learn where it is.
+    /// becomes `.relative()`, to learn where it is. A press keeps it away
+    /// until the pointer has left the element.
     fn tooltip_beside(self, build: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
         self.tooltip_at(Side::Below, build)
     }
@@ -186,13 +242,24 @@ pub trait Beside: StatefulInteractiveElement + ParentElement + Styled + Sized {
         let anchor = Anchor::default();
         let drawn = anchor.clone();
         self.child(
-            canvas(move |bounds, _, _| drawn.set(Some(bounds)), |_, _, _, _| {})
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
+            canvas(
+                move |bounds, _, _| drawn.set(Some(bounds)),
+                |_, _, window, _| follow_presses(window),
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
         )
-        .tooltip(move |window, cx| placed(build(window, cx), anchor.get(), side, cx))
+        .tooltip(move |window, cx| {
+            let anchor = anchor.get();
+            // GPUI wants a view, and asks again only once the pointer has
+            // left the element.
+            if anchor.is_some_and(|anchor| is_pressed(&anchor, window)) {
+                return cx.new(|_| EmptyView).into();
+            }
+            placed(build(window, cx), anchor, side, cx)
+        })
     }
 }
 
@@ -557,5 +624,72 @@ mod tests {
         draw(cx);
         draw(cx);
         assert_eq!(marked(), 0);
+    }
+
+    /// Two buttons side by side. A click on the first changes its id, as a
+    /// button does that turns into the one that undoes it.
+    struct Buttons {
+        clicked: bool,
+    }
+
+    impl Render for Buttons {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let button = |id: &'static str| {
+                (gpui::div().id(id).size(px(50.)))
+                    .tooltip_beside(move |_, cx| cx.new(|_| Says(format!("tip of {id}"))).into())
+            };
+            let first = match self.clicked {
+                true => "undo",
+                false => "do",
+            };
+            gpui::div()
+                .size_full()
+                .flex()
+                .child(button(first).on_click(cx.listener(|this, _, _, cx| {
+                    this.clicked = !this.clicked;
+                    cx.notify();
+                })))
+                .child(button("other"))
+        }
+    }
+
+    struct Says(String);
+
+    impl Render for Says {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let says = self.0.clone();
+            gpui::div().size(px(10.)).debug_selector(move || says)
+        }
+    }
+
+    #[gpui::test]
+    fn a_press_keeps_the_tip_away_until_the_pointer_leaves(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Buttons { clicked: false });
+        let none = gpui::Modifiers::none();
+        let rest = |x: f32, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_move(point(px(x), px(20.)), None, none);
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+            ["tip of do", "tip of undo", "tip of other"]
+                .into_iter()
+                .find(|tip| cx.debug_bounds(tip).is_some())
+        };
+        assert_eq!(rest(20., cx), Some("tip of do"));
+        assert_eq!(rest(70., cx), Some("tip of other"));
+
+        // Pressed while its tooltip waits to come.
+        cx.simulate_mouse_move(point(px(20.), px(20.)), None, none);
+        cx.simulate_click(point(px(20.), px(20.)), none);
+        assert_eq!(rest(20., cx), None);
+        // Nor does what is there now say anything, however the pointer
+        // moves on it.
+        assert_eq!(rest(30., cx), None);
+        // Another does, and so does this one from then on.
+        assert_eq!(rest(70., cx), Some("tip of other"));
+        assert_eq!(rest(20., cx), Some("tip of undo"));
+        // Pressed with its tooltip up.
+        cx.simulate_click(point(px(20.), px(20.)), none);
+        assert_eq!(rest(25., cx), None);
     }
 }
