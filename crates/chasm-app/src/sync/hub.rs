@@ -360,7 +360,7 @@ impl SyncHub {
                 client.resync(desync.handle, desync.sub);
             },
         );
-        self.announce();
+        self.announce(cx);
         self.publish_changes(could_act, cx);
         more
     }
@@ -480,16 +480,25 @@ impl SyncHub {
     }
 
     /// Tells stderr when chasmd welcomes a connection and when it is ready,
-    /// so a run can be checked without looking at the window. Once ready,
-    /// it asks for the repositories, so the project picker opens on them.
-    fn announce(&mut self) {
+    /// so a run can be checked without looking at the window. A server's
+    /// lines start with its name. Once ready, it asks for the repositories,
+    /// so the project picker opens on them.
+    fn announce(&mut self, cx: &App) {
+        let tell = |what: &str| {
+            let server = (!self.host.is_local())
+                .then(|| HostRegistry::try_global(cx))
+                .flatten()
+                .map(|hosts| format!("{}: ", hosts.read(cx).host_display_name(&self.host)))
+                .unwrap_or_default();
+            eprintln!("chasm-app: {server}{what} on channel {}", self.channel);
+        };
         let connection = self.state.connection();
         if connection != self.announced.0 {
-            eprintln!("chasm-app: welcomed by chasmd on channel {}", self.channel);
+            tell("welcomed by chasmd");
             self.announced = (connection, false);
         }
         if self.state.connected() && !self.announced.1 {
-            eprintln!("chasm-app: ready on channel {}", self.channel);
+            tell("ready");
             self.announced.1 = true;
             self.client.fetch(FetchReq::Repos {});
         }
