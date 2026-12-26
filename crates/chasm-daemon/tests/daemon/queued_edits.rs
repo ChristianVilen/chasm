@@ -408,6 +408,8 @@ fn another_agent_s_prompt_is_not_edited() {
     let mut q = Queue::new(&["one"], &[], &[]);
     let session = q.session;
     let theirs = new_action_id();
+    // The other agent's own script, without which it crashes at its start.
+    fs::write(q.live.fake.path().join("script-1"), "### hang").unwrap();
     let (other, _) = q.live.new_session();
     ok(q.app.act_as(
         theirs,
