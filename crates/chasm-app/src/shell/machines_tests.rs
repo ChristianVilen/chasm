@@ -19,7 +19,7 @@ use crate::sidebar::model::tests::{id as sid, project, session, worktree};
 pub(super) struct Machines {
     pub root: Entity<Root>,
     pub reg: Entity<HostRegistry>,
-    pub dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
 }
 
 pub(super) fn server(name: &str) -> HostId {
@@ -27,6 +27,15 @@ pub(super) fn server(name: &str) -> HostId {
 }
 
 pub(super) fn mount<'a>(
+    servers: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (Machines, &'a mut VisualTestContext) {
+    mount_after(Default::default(), servers, cx)
+}
+
+/// [`mount`] once an app that showed `place` quit.
+fn mount_after<'a>(
+    place: crate::last_place::Place,
     servers: &[&str],
     cx: &'a mut TestAppContext,
 ) -> (Machines, &'a mut VisualTestContext) {
@@ -51,9 +60,20 @@ pub(super) fn mount<'a>(
         reg
     });
     let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
+    cx.update(|cx| {
+        crate::last_place::init(&paths.data_dir, cx);
+        crate::last_place::set(place, cx);
+    });
     let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
     cx.run_until_parked();
-    (Machines { root, reg, dir }, cx)
+    (
+        Machines {
+            root,
+            reg,
+            _dir: dir,
+        },
+        cx,
+    )
 }
 
 /// A project `p` checked out at `/p`, with the chats `ns` in it.
@@ -397,4 +417,62 @@ fn back_leads_to_the_chat_a_servers_heading_was_opened_from(cx: &mut TestAppCont
     cx.simulate_keystrokes(FORWARD);
     cx.run_until_parked();
     assert_eq!(m.shown(cx), at(&build, 3));
+}
+
+#[gpui::test]
+fn a_window_opens_on_the_server_the_last_one_showed(cx: &mut TestAppContext) {
+    let build = server("build");
+    let page = crate::last_place::Page {
+        session: sid(2),
+        split: chasm_protocol::layout::Direction::Down,
+        url: Some(
+            chasm_protocol::BrowserUrl::try_from("http://localhost:4173/a".to_owned()).unwrap(),
+        ),
+    };
+    let place = crate::last_place::Place::new(&build, Some(page));
+    let kept = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::last_place::get(cx));
+    let (m, cx) = mount_after(place.clone(), &["build"], cx);
+    assert_eq!(m.shown(cx), (build.clone(), None));
+    m.connect(&HostId::Local, chats(&[1]), 1, cx);
+    // Quitting before the server came changes nothing.
+    assert_eq!(kept(cx), place);
+    m.connect(&build, chats(&[1, 2]), 2, cx);
+    assert_eq!(m.shown(cx), (build.clone(), Some(Selection::Agent(sid(2)))));
+    if cfg!(not(windows)) {
+        let shell = m.shell(&build, cx);
+        assert!(shell.read_with(cx, |shell, cx| shell.browser_open(sid(2), cx)));
+        assert_eq!(kept(cx), place);
+    }
+    // Back has nowhere to go: the user saw nothing before.
+    cx.simulate_keystrokes(BACK);
+    assert_eq!(m.shown(cx).0, build);
+}
+
+#[gpui::test]
+fn a_server_that_cant_be_reached_doesnt_hold_the_window(cx: &mut TestAppContext) {
+    let build = server("build");
+    let place = crate::last_place::Place::new(&build, None);
+    for touched in [false, true] {
+        let mut cx = cx.new_app();
+        let (m, cx) = mount_after(place.clone(), &["build"], &mut cx);
+        m.connect(&HostId::Local, chats(&[1]), 1, cx);
+        assert_eq!(m.shown(cx).0, build);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(4));
+        cx.run_until_parked();
+        assert_eq!(m.shown(cx).0, HostId::Local);
+        // The next window tries the server again.
+        assert_eq!(cx.update(|_, cx| crate::last_place::get(cx)), place);
+        if touched {
+            cx.simulate_click(gpui::point(px(500.), px(300.)), gpui::Modifiers::none());
+            cx.run_until_parked();
+        }
+        m.connect(&build, chats(&[1, 2]), 2, cx);
+        let expected = if touched {
+            HostId::Local
+        } else {
+            build.clone()
+        };
+        assert_eq!(m.shown(cx).0, expected);
+    }
 }

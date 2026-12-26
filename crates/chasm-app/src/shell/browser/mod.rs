@@ -349,6 +349,24 @@ impl Shell {
         (self.browsers.get(&id)).is_some_and(|browser| !browser.read(cx).collapsed)
     }
 
+    /// The browser open beside `id`'s chat, as another window can open it.
+    pub(super) fn open_page(&self, id: SessionId, cx: &App) -> Option<crate::last_place::Page> {
+        let browser = self.browsers.get(&id)?.read(cx);
+        let address = browser
+            .page
+            .as_ref()
+            .map(|page| match page.contains("://") {
+                true => page.clone(),
+                false => format!("http://{page}"),
+            });
+        (!browser.collapsed).then(|| crate::last_place::Page {
+            session: id,
+            split: browser.split,
+            url: (browser.pending.clone())
+                .or_else(|| chasm_protocol::BrowserUrl::try_from(address?).ok()),
+        })
+    }
+
     /// The chat whose browser shows beside it, if it is open: the
     /// selected agent's, or the browser's chat sharing the tab with a
     /// selected terminal. History and the changes panel take its place.

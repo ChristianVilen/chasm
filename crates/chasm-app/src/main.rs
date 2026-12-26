@@ -34,6 +34,7 @@ mod image_stage;
 mod instance;
 mod kept;
 mod keymap;
+mod last_place;
 #[cfg(feature = "demo-capture")]
 mod launch_demo;
 mod launch_env;
@@ -268,6 +269,7 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         relaunch::Relaunch::init(relaunch::Setup::for_process(&paths.data_dir), cx);
         notifications::Notifier::init(&paths, cx);
         window_state::init(&paths.data_dir, cx);
+        last_place::init(&paths.data_dir, cx);
         instance::listen(show_requests.clone(), cx);
         #[cfg(target_os = "macos")]
         if let Some(opened) = NATIVE_OPENS.with(|n| n.borrow_mut().take()) {

@@ -117,6 +117,8 @@ Two cases are left to you:
 
 **Disconnect** ends the connection, and agents keep working. **Reconnect** brings it back.
 
+If you quit Chasm while a server's chat is shown, it opens there again, along with the page beside the chat. While the server can't be reached, you see your own computer's chats, and Chasm goes back to the server once it connects unless you've clicked or typed something by then.
+
 To remove a server, click **Forget…** in **Settings → Servers**. This removes only the saved connection. Chasm and its agents keep running on the server unless you also check **Also uninstall Chasm from the server**, which stops the agents and closes the terminals there. Projects, chat history and settings stay on the server either way, so you can add it again later.
 
 ## Connection problems

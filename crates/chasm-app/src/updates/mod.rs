@@ -979,6 +979,7 @@ impl Updates {
             }
             // The new app opens its window where this one is.
             cx.update(crate::window_state::flush);
+            cx.update(crate::last_place::flush);
             // What chasmd doesn't hold comes back in the new app.
             let kept = cx.update(|cx| {
                 let typed = crate::relaunch::typed(cx);

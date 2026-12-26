@@ -380,6 +380,7 @@ impl Relaunch {
     ) -> Result<(Arc<dyn Fn(bool) -> Result<()> + Send + Sync>, bool), Stop> {
         // The new app opens its window where this one is.
         crate::window_state::flush(cx);
+        crate::last_place::flush(cx);
         if let Err(err) = crate::kept::save(typed(cx), true, cx)
             && !std::mem::replace(&mut self.unkept, true)
         {

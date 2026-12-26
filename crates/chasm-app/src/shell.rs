@@ -84,6 +84,7 @@ mod relaunch;
 mod rename;
 #[cfg(test)]
 mod reopen_tests;
+mod reopening;
 mod replay;
 mod search_files;
 #[cfg(test)]
@@ -437,6 +438,8 @@ pub struct Shell {
     active_host: bool,
     browsers: HashMap<SessionId, Entity<browser::Browser>>,
     browser_owner: Option<SessionId>,
+    /// What the last window had beside a chat, until that chat shows.
+    page_to_open: Option<crate::last_place::Page>,
     browser_divider: browser::Divider,
     /// The browser shown over the tabs, if one is.
     browser_max: Option<browser::Maximised>,
@@ -1183,6 +1186,7 @@ impl Shell {
             closed_side_chats: Default::default(),
             browsers: HashMap::new(),
             browser_owner: None,
+            page_to_open: None,
             browser_divider: Default::default(),
             browser_max: None,
             closing: HashMap::new(),
@@ -5958,6 +5962,8 @@ pub struct Root {
     recovery_rev: u64,
     traversal: Option<(traversal::Key, HostId)>,
     peers: Rc<peers::Peers>,
+    /// Set while the window waits for the server the last one showed.
+    reopening: Option<reopening::Reopening>,
     paths: ChannelPaths,
     _registry_sub: Subscription,
     _launch_sub: Option<Subscription>,
@@ -6049,11 +6055,18 @@ impl Root {
         let handles = registry.read(cx).handles();
         let mut shells = std::collections::BTreeMap::new();
         let peers = Rc::<peers::Peers>::default();
+        let (active_host, mut page) = reopening::place(cx);
         for handle in handles {
             let id = handle.id().clone();
-            let active = id.is_local();
+            let active = id == active_host;
             let mounted =
                 Self::build_mounted_host(handle, paths.clone(), &peers, active, window, cx);
+            if active {
+                let page = page.take();
+                mounted
+                    .shell
+                    .update(cx, |shell, _| shell.page_to_open = page);
+            }
             shells.insert(id, mounted);
         }
         let registry_sub = cx.subscribe_in(
@@ -6099,12 +6112,14 @@ impl Root {
                         this.recovery.cancel(srv_id);
                         this.recovery_rev = this.recovery_rev.wrapping_add(1);
                     }
+                    this.follow_reopening(window, cx);
                     cx.notify();
                 }
                 HostChange::Reconnected { host, connection } => {
                     if let HostId::Remote(server_id) = host {
                         this.begin_recovery(server_id.clone(), *connection, cx);
                     }
+                    this.follow_reopening(window, cx);
                     cx.notify();
                 }
             },
@@ -6193,9 +6208,9 @@ impl Root {
                     },
                 )
             });
-        Self {
+        let mut root = Self {
             shells,
-            active_host: HostId::Local,
+            active_host,
             settings_return_host: None,
             collapsed_hosts: std::collections::BTreeSet::new(),
             multi_sidebar: None,
@@ -6205,11 +6220,14 @@ impl Root {
             recovery_rev: 0,
             traversal: None,
             peers,
+            reopening: None,
             paths,
             _registry_sub: registry_sub,
             _launch_sub: launch_sub,
             _window_subs: window_subs,
-        }
+        };
+        root.begin_reopening(window, cx);
+        root
     }
 
     fn handle_window_event(
@@ -7046,6 +7064,7 @@ impl Root {
             return false;
         }
         self.settings_return_host = None;
+        self.reopening = None;
         let prev = std::mem::replace(&mut self.active_host, host.clone());
         if let Some(old_shell) = self.shell_for(&prev).cloned() {
             old_shell.update(cx, |s, cx| s.set_active_host(false, window, cx));
@@ -7128,11 +7147,18 @@ impl Render for Root {
             self.multi_sidebar = None;
             None
         };
+        // The launch of this machine's rows goes on behind a server's view.
+        if !self.active_host.is_local() {
+            let local = self.shell().clone();
+            local.update(cx, |shell, cx| shell.advance_launch(window, cx));
+        }
         let active = self.active_shell().clone();
         let content = active.update(cx, |shell, cx| {
             shell.frame(window, sidebar_override, local_status_override, cx)
         });
-        titlebar::frame(content.into_any_element(), window)
+        self.keep_place(cx);
+        let content = self.watch_clicks(content.into_any_element(), cx);
+        titlebar::frame(content, window)
     }
 }
 
@@ -7226,6 +7252,7 @@ impl Shell {
         if local_status_override.is_some() {
             self.refresh_status_with_local(local_status_override, cx);
         }
+        self.reopen_page(window, cx);
         self.open_pending_sheet(window, cx);
         self.open_edit_popup(window, cx);
         self.ask_place(window, cx);
