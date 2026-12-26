@@ -101,6 +101,7 @@ pub(super) fn plan(
             from,
             model,
             effort,
+            mode,
             issue,
             issue_title,
             last_picked,
@@ -124,6 +125,15 @@ pub(super) fn plan(
             }
             if let Some(effort) = effort {
                 harness.check_effort(effort).map_err(&fail)?;
+            }
+            if let Some(mode) = mode
+                && !harness.modes().contains(mode)
+            {
+                return Err(fail(format!(
+                    "{} has no {} mode",
+                    harness.display_name(),
+                    mode.as_str()
+                )));
             }
             // By the models its agent listed in the project, if it did:
             // `chasm agent new` asks for them first.
@@ -153,6 +163,7 @@ pub(super) fn plan(
             }
             request.model = model.clone();
             request.effort = effort.clone();
+            request.mode = *mode;
             request.last_picked = *last_picked && !first && model.is_none() && effort.is_none();
             // Only a worktree with an agent needs its harness to start.
             if *agent || first {

@@ -43,6 +43,9 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {
@@ -646,6 +649,9 @@ fn a_session_kept_outside_chasm_resumes_with_its_conversation() {
         resume: Some(PI_SESSION.to_owned()),
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -905,6 +911,9 @@ fn pi_not_installed_gets_no_session() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     });
     let ActResult::Rejected {
@@ -966,6 +975,9 @@ fn a_claude_session_handed_over_to_pi_carries_its_conversation() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {

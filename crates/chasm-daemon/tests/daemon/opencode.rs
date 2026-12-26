@@ -342,6 +342,9 @@ fn create(live: &Live, app: &mut App, resume: Option<String>) -> chasm_model::Se
         resume,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     });
     let ActResult::Done {
@@ -674,6 +677,9 @@ fn a_moved_session_is_moved_in_opencode_s_store_before_it_runs_again() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {

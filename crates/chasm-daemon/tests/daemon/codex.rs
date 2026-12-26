@@ -42,6 +42,9 @@ fn new_session(live: &Live, app: &mut App, ask_approvals: bool) -> SessionId {
         resume: None,
         fork: false,
         ask_approvals,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {
@@ -496,6 +499,9 @@ fn new_close_project(live: &Live, app: &mut App) -> (chasm_protocol::ProjectId, 
         resume: None,
         fork: false,
         ask_approvals: true,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -1919,6 +1925,9 @@ fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {
@@ -2309,6 +2318,9 @@ fn new_codex_session(live: &Live, app: &mut App, cwd: &std::path::Path) -> Sessi
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {
@@ -2875,6 +2887,9 @@ fn a_thread_kept_outside_chasm_resumes_with_its_conversation() {
         resume: Some(THREAD.to_owned()),
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -3157,6 +3172,9 @@ fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {

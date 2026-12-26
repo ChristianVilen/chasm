@@ -196,6 +196,9 @@ fn a_place_outside_the_roots_is_chosen_for() {
             resume: None,
             fork: false,
             ask_approvals: false,
+            model: None,
+            effort: None,
+            mode: None,
             last_picked: false,
         }),
         ActResult::Rejected {
@@ -485,6 +488,9 @@ fn a_resumed_session_keeps_the_profile_holding_it() {
         resume: Some(sid.into()),
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {

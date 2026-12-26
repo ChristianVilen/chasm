@@ -1203,7 +1203,9 @@ fn accept(
         None
     });
     let harness = launch.agent.harness;
-    let ask_approvals = matches!(launch.agent.approvals, Some(ApprovalMode::Ask));
+    // A mode chosen says by itself whether it asks.
+    let ask_approvals =
+        launch.agent.mode.is_none() && matches!(launch.agent.approvals, Some(ApprovalMode::Ask));
     let default_mode = launch
         .agent
         .mode

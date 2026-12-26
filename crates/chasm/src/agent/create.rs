@@ -179,6 +179,9 @@ pub(super) fn new(
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })? {
         ActResult::Done { created, .. } => created,
@@ -324,6 +327,7 @@ pub(super) fn new_worktree(
         effort,
         issue: None,
         issue_title: None,
+        mode: None,
         last_picked: false,
     };
     let session = match (ctx.chasmd).act_worktree(id, action, |op| told.warn(op))? {

@@ -509,6 +509,9 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             resume,
             fork: false,
             ask_approvals,
+            model: None,
+            effort: None,
+            mode: None,
             last_picked: false,
         },
         Command::ForkSession { session, at } => Action::ForkSession {
@@ -847,6 +850,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 effort: None,
                 issue: None,
                 issue_title: None,
+                mode: None,
                 last_picked: false,
             }
         }

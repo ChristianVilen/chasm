@@ -31,9 +31,26 @@ pub(super) fn decide(
         } if *harness == Harness::OpenCode && *ask_approvals => rejected(Rejection::Unsupported {}),
         Action::NewSession {
             harness,
+            model,
+            effort,
+            mode,
+            ..
+        } if model
+            .as_ref()
+            .is_some_and(|m| harness.check_model(m).is_err())
+            || (effort.as_ref()).is_some_and(|e| harness.check_effort(e).is_err())
+            || mode.is_some_and(|m| !harness.modes().contains(&m)) =>
+        {
+            rejected(Rejection::Unsupported {})
+        }
+        Action::NewSession {
+            harness,
             resume,
             ask_approvals,
             parent,
+            model,
+            effort,
+            mode,
             ..
         } => match kind.new_session() {
             // A chasm session runs it already: that one is the answer, and
@@ -93,10 +110,12 @@ pub(super) fn decide(
                     tx,
                     session,
                     *harness,
-                    *ask_approvals,
-                    default_modes.get(harness).copied(),
+                    // A mode chosen says by itself whether it asks.
+                    *ask_approvals && mode.is_none(),
+                    mode.or_else(|| default_modes.get(harness).copied()),
                 )?;
                 crate::last_pick::carry(tx, session, &start)?;
+                start_choices(tx, session, model.as_deref(), effort.as_deref(), action_id)?;
                 if let (Some(native), Some(tip)) = (resume, &fork_tip) {
                     let owner = fork_owner(tx, *harness, native)?;
                     crate::fork::record_tip(tx, session, owner, native, tip, action_id)?;

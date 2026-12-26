@@ -765,6 +765,7 @@ fn skew_ui_lock_and_actions() {
             effort: None,
             issue: None,
             issue_title: None,
+            mode: None,
             last_picked: false,
         },
     });

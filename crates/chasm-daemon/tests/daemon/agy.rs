@@ -47,6 +47,9 @@ fn new_session(live: &Live, app: &mut App, ask_approvals: bool) -> SessionId {
         resume: None,
         fork: false,
         ask_approvals,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {
@@ -644,6 +647,9 @@ fn a_conversation_kept_outside_chasm_resumes_with_its_steps() {
         resume: Some(CONVERSATION.to_owned()),
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -993,6 +999,9 @@ fn agy_not_installed_gets_no_session() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     });
     let ActResult::Rejected {

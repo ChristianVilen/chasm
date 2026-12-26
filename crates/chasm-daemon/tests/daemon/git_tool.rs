@@ -398,6 +398,9 @@ fn an_agent_at_work_keeps_its_files() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {

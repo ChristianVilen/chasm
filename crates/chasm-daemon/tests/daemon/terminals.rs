@@ -2132,6 +2132,9 @@ fn new_session(app: &mut App, cwd: &Path) -> chasm_model::SessionId {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {

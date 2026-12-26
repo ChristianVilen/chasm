@@ -178,10 +178,20 @@ pub enum Action {
         /// Attributes; chasmd doesn't check it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<SessionId>,
+        /// The model, effort and mode its first turn takes, as `SetModel`,
+        /// `SetEffort` and `SetMode` would choose them. Without a `mode`
+        /// it starts in the configured one. Rejected as `Unsupported` for
+        /// one its harness doesn't have.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<chasm_model::AgentMode>,
         /// The user opens it as a new chat in the app: it starts with the
         /// model and effort they last picked for the harness, as far as it
         /// lists them, rather than its own settings'. Ignored with
-        /// `resume`.
+        /// `resume`, a `model` or an `effort`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         last_picked: bool,
     },
@@ -578,6 +588,11 @@ pub enum Action {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        /// The mode the session starts in, as `SetMode` would choose it;
+        /// without one, the configured mode. Rejected as a plan failure for
+        /// one the harness doesn't have.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<chasm_model::AgentMode>,
         /// The GitHub issue the worktree is for, kept with it once it is
         /// made ([`WorktreeRow::issue`](crate::WorktreeRow::issue)).
         /// Ignored when `pr`'s branch already has a worktree. Without a

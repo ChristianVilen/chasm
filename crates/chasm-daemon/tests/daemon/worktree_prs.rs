@@ -242,6 +242,7 @@ impl Fixture {
             effort: None,
             issue: None,
             issue_title: None,
+            mode: None,
             last_picked: false,
         }
     }

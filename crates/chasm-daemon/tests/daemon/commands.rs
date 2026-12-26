@@ -40,6 +40,9 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {
@@ -688,6 +691,9 @@ fn project_close_rechecks_activity(agent_changes: bool) {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -1166,6 +1172,9 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         resume: Some(native_id),
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -1208,6 +1217,9 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         resume: Some(SID.to_owned()),
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     });
     assert_eq!(
@@ -1289,6 +1301,9 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         resume: Some("--help".into()),
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     });
     assert!(matches!(refused, ActResult::Rejected { .. }), "{refused:?}");
@@ -1536,6 +1551,9 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
         resume: Some(B.to_owned()),
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     });
     assert!(matches!(resumed, ActResult::Done { .. }), "{resumed:?}");
@@ -1711,6 +1729,9 @@ fn a_past_claude_session_forks_at_its_last_reply() {
         resume: Some(SID.to_owned()),
         fork: true,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     };
     // Pi has no session of that ID to fork, or isn't installed here.
@@ -2537,6 +2558,9 @@ fn a_turns_changes_run_between_its_checkpoints() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -2704,6 +2728,9 @@ fn a_scopes_patches_follow_the_files_as_they_change() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -2812,6 +2839,9 @@ fn timing_of_a_file_patch_per_scope() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -2967,6 +2997,9 @@ fn an_ended_turn_keeps_its_diff_and_the_running_one_follows_the_files() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -3132,6 +3165,9 @@ fn timing_of_switching_turns() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -3249,6 +3285,9 @@ fn a_steer_that_starts_a_turn_can_be_rewound_to() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -3320,6 +3359,9 @@ fn a_rewind_leaves_child_agents_and_their_worktrees_alone() {
             resume: None,
             fork: false,
             ask_approvals: false,
+            model: None,
+            effort: None,
+            mode: None,
             last_picked: false,
         }) {
             ActResult::Done {
@@ -3454,6 +3496,9 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -3519,6 +3564,9 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -3916,6 +3964,9 @@ fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {
@@ -4055,6 +4106,9 @@ impl Rewinding {
             resume: None,
             fork: false,
             ask_approvals: false,
+            model: None,
+            effort: None,
+            mode: None,
             last_picked: false,
         })
         else {
@@ -4694,6 +4748,9 @@ fn a_session_putting_files_back_is_neither_archived_nor_forked() {
             resume: Some(SID.to_owned()),
             fork: true,
             ask_approvals: false,
+            model: None,
+            effort: None,
+            mode: None,
             last_picked: false,
         },
     ] {
@@ -5448,6 +5505,9 @@ fn only_a_recorded_new_session_keeps_a_directory() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     };
     let id = chasm_client::new_action_id();
@@ -5469,6 +5529,9 @@ fn only_a_recorded_new_session_keeps_a_directory() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     };
     assert_eq!(
@@ -5505,6 +5568,9 @@ fn a_harness_that_cannot_start_gets_no_session() {
             resume: None,
             fork: false,
             ask_approvals: false,
+            model: None,
+            effort: None,
+            mode: None,
             last_picked: false,
         });
         assert_eq!(
@@ -6014,6 +6080,9 @@ fn session_in_a_project(live: &Live) -> (App, chasm_client::TopicHandle, Session
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {

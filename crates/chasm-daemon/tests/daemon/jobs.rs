@@ -73,6 +73,9 @@ fn project_and_agent(live: &Live, app: &mut App) -> (WorktreeRef, chasm_model::S
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {

@@ -340,6 +340,9 @@ struct Request {
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
+    /// The mode the session starts in, if not the configured one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<chasm_model::AgentMode>,
     /// The session starts with the user's last picks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     last_picked: bool,
@@ -863,6 +866,7 @@ fn act_now(
                         harness,
                         model: request.model.as_deref(),
                         effort: request.effort.as_deref(),
+                        mode: request.mode,
                     },
                 )),
                 // An operation the same action started may have ended

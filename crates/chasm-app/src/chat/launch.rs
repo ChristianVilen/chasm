@@ -1204,13 +1204,29 @@ pub(super) enum SubmissionPlan {
     },
 }
 
+/// The mode the composer shows the agent starting in, if one is chosen or
+/// configured; without one, it starts as its machine is set up.
+fn chosen_mode(facts: &super::facts::Facts) -> Option<chasm_model::AgentMode> {
+    use chasm_model::{AgentMode, ApprovalMode};
+    if !facts.caps().approvals_mode {
+        return facts.mode;
+    }
+    // As the mode's menu reads them, approvals lead.
+    match (facts.approvals, facts.mode) {
+        (ApprovalMode::Skip, None) => None,
+        (ApprovalMode::Skip, Some(_)) => Some(AgentMode::Bypass),
+        (ApprovalMode::Ask, None | Some(AgentMode::Bypass)) => Some(AgentMode::Default),
+        (ApprovalMode::Ask, mode) => mode,
+    }
+}
+
 fn launch_agent(facts: &super::facts::Facts) -> chasm_protocol::LaunchAgent {
     chasm_protocol::LaunchAgent {
         harness: facts.harness,
         profile: None,
         model: facts.model.clone(),
         effort: facts.effort.clone(),
-        mode: facts.mode,
+        mode: chosen_mode(facts),
         approvals: Some(facts.approvals),
         tier: None,
         confirm_tier: false,
@@ -1432,6 +1448,9 @@ impl ChatView {
             resume: None,
             fork: false,
             ask_approvals: matches!(facts.approvals, chasm_model::ApprovalMode::Ask),
+            model: facts.model.clone(),
+            effort: facts.effort.clone(),
+            mode: chosen_mode(facts),
         };
         let local_hub = local_handle.hub().clone();
         let me = cx.weak_entity();
@@ -1592,6 +1611,7 @@ impl ChatView {
                     effort: facts.effort.clone(),
                     issue: None,
                     issue_title: None,
+                    mode: chosen_mode(&facts),
                 };
                 let id = local_handle
                     .actions()
@@ -1631,6 +1651,7 @@ impl ChatView {
                     effort: facts.effort.clone(),
                     issue: None,
                     issue_title: None,
+                    mode: chosen_mode(&facts),
                 };
                 self.execute_local_switch_worktree(local_handle, project, action, prompt, cx);
             }
@@ -2537,6 +2558,7 @@ impl ChatView {
             effort: facts.effort.clone(),
             issue: issue.as_ref().map(|i| i.number),
             issue_title: issue.map(|i| i.title),
+            mode: chosen_mode(facts),
             last_picked: false,
         };
         let id = self
@@ -4258,12 +4280,34 @@ mod tests {
         assert!(switched.borrow().is_empty());
 
         // 3. Existing target success sends the typed prompt; edits made while
-        //    awaiting ack are preserved instead of overwritten.
+        //    awaiting ack are preserved instead of overwritten. The agent
+        //    starts with what was chosen for the draft.
+        let chosen = || super::super::facts::Facts {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            mode: Some(chasm_model::AgentMode::Plan),
+            ..base_facts()
+        };
         chat.update(cx, |c, cx| {
+            c.facts = Some(chosen());
             assert!(c.submit_destination(cx));
             assert_eq!(c.launch.remote_error, None);
         });
-        let new_id = cx.update(|_, cx| local_hub.read(cx).acted().last().unwrap().0);
+        let (new_id, new_action) =
+            cx.update(|_, cx| local_hub.read(cx).acted().last().unwrap().clone());
+        match new_action {
+            Action::NewSession {
+                model,
+                effort,
+                mode,
+                ..
+            } => {
+                assert_eq!(model.as_deref(), Some("opus"));
+                assert_eq!(effort.as_deref(), Some("high"));
+                assert_eq!(mode, Some(chasm_model::AgentMode::Plan));
+            }
+            other => panic!("expected NewSession, got {other:?}"),
+        }
         chat.update(cx, |c, cx| {
             c.editor.update(cx, |e, cx| e.set_text("Follow-up B", cx));
             c.actions
@@ -4317,6 +4361,7 @@ mod tests {
         //    and clears the unchanged draft.
         switched.borrow_mut().clear();
         chat.update(cx, |c, cx| {
+            c.facts = Some(chosen());
             c.launch.destination = Some(CrossHostDestination {
                 host: HostId::Local,
                 host_name: "This Mac".into(),
@@ -4339,8 +4384,17 @@ mod tests {
         let (wt_id, wt_action) =
             cx.update(|_, cx| local_hub.read(cx).acted().last().unwrap().clone());
         match wt_action {
-            Action::CreateWorktree { prompt, .. } => {
+            Action::CreateWorktree {
+                prompt,
+                model,
+                effort,
+                mode,
+                ..
+            } => {
                 assert_eq!(prompt.as_deref(), Some("Build local wt"));
+                assert_eq!(model.as_deref(), Some("opus"));
+                assert_eq!(effort.as_deref(), Some("high"));
+                assert_eq!(mode, Some(chasm_model::AgentMode::Plan));
             }
             other => panic!("expected CreateWorktree, got {other:?}"),
         }

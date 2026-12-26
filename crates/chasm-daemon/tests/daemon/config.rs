@@ -198,6 +198,40 @@ fn a_default_mode_is_written_and_new_sessions_start_in_it() {
         live.live_state(&session).mode.as_deref() == Some("bypassPermissions")
     });
 
+    // One chosen for the session wins, with its model and effort.
+    let start = |model: &str| Action::NewSession {
+        parent: None,
+        harness: Harness::Claude,
+        cwd: live.env.home.path().to_str().unwrap().to_owned(),
+        resume: None,
+        fork: false,
+        ask_approvals: true,
+        model: Some(model.to_owned()),
+        effort: Some("low".to_owned()),
+        mode: Some(AgentMode::Auto),
+    };
+    let ActResult::Done {
+        created: Some(chasm_protocol::Created::Session { session }),
+        ..
+    } = app.act(start("haiku"))
+    else {
+        panic!("no session");
+    };
+    let row: (String, String, String) = (live.env.db())
+        .query_row(
+            "SELECT model, effort, mode FROM sessions WHERE session_id = ?1",
+            [session.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("haiku".into(), "low".into(), "auto".into()));
+    assert_eq!(
+        app.act(start(" ")),
+        ActResult::Rejected {
+            reason: Rejection::Unsupported {}
+        }
+    );
+
     // A harness without the mode, and a file whose channel entry wins.
     let pi = Action::SetDefaultMode {
         harness: Harness::Pi,

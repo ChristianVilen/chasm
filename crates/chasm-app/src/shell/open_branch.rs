@@ -219,6 +219,7 @@ impl Shell {
             issue_title: None,
             model: None,
             effort: None,
+            mode: None,
             last_picked: agent,
         };
         self.notice = None;

@@ -747,6 +747,8 @@ pub(super) struct Reopened<'a> {
     /// The model and effort the session's first turn takes.
     pub(super) model: Option<&'a str>,
     pub(super) effort: Option<&'a str>,
+    /// The mode it starts in, if not the configured one.
+    pub(super) mode: Option<chasm_model::AgentMode>,
 }
 
 /// The result of a create that found its pull request's worktree at
@@ -766,6 +768,7 @@ pub(super) fn reopen(
         harness,
         model,
         effort,
+        mode,
     } = agent;
     let path_text = path.to_string_lossy().into_owned();
     let made = match prompt {
@@ -781,7 +784,7 @@ pub(super) fn reopen(
             None
         })
     });
-    let mode = command::default_mode(shared, harness);
+    let mode = mode.or_else(|| command::default_mode(shared, harness));
     let stored = (|| -> Result<ActResult, ActResult> {
         let mut db = shared.db();
         let tx = db
@@ -1005,7 +1008,7 @@ pub(super) fn attach(
         None
     });
     let harness = op.request.harness.unwrap_or(Harness::Claude);
-    let mode = command::default_mode(shared, harness);
+    let mode = (op.request.mode).or_else(|| command::default_mode(shared, harness));
     let start = match op.request.last_picked {
         true => crate::last_pick::starting(shared, harness, Path::new(&cwd), &owned),
         false => Default::default(),

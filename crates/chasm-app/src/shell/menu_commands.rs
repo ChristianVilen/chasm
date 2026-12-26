@@ -354,6 +354,9 @@ impl Shell {
             fork: false,
             ask_approvals: false,
             parent: None,
+            model: None,
+            effort: None,
+            mode: None,
             last_picked: false,
         };
         self.act_then(action, cx, |this, _, result, cx| {

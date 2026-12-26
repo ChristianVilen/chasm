@@ -69,6 +69,9 @@ fn a_watch_without_a_model_reports_a_changed_page() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {

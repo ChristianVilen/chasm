@@ -169,6 +169,9 @@ fn new_session(live: &Live, app: &mut App, harness: Harness, cwd: &Path) -> Sess
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Done {

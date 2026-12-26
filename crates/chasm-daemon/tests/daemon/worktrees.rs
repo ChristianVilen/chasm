@@ -191,6 +191,7 @@ impl Fixture {
             effort: None,
             issue: None,
             issue_title: None,
+            mode: None,
             last_picked: false,
         }
     }
@@ -1546,6 +1547,7 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
         effort: None,
         issue: None,
         issue_title: None,
+        mode: None,
         last_picked: false,
     }
 }
@@ -2316,6 +2318,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         effort: None,
         issue: None,
         issue_title: None,
+        mode: None,
         last_picked: false,
     });
     let (path, session) = created(&made);
@@ -2428,6 +2431,9 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     }));
     busy(app.act(Action::CreateShell {
@@ -2586,6 +2592,7 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
         effort: None,
         issue: None,
         issue_title: None,
+        mode: None,
         last_picked: false,
     });
     let (path, session) = created(&made);
@@ -2654,6 +2661,9 @@ fn with_responders(name: &str, agents: usize) -> (Fixture, App, Vec<SessionId>) 
                 resume: None,
                 fork: false,
                 ask_approvals: false,
+                model: None,
+                effort: None,
+                mode: None,
                 last_picked: false,
             }) {
                 ActResult::Done {
@@ -3137,11 +3147,11 @@ fn a_worktree_for_a_harness_that_cannot_start_is_refused() {
     assert!(fx.path("pi-plain").exists());
 }
 
-/// A model or effort the harness doesn't offer is refused before the
+/// A model, effort or mode the harness doesn't offer is refused before the
 /// worktree is made; one it does is the session's choice for its first
 /// turn.
 #[test]
-fn a_worktree_takes_a_model_and_effort_the_harness_offers() {
+fn a_worktree_takes_a_model_effort_and_mode_the_harness_offers() {
     let fx = Fixture::new(30_000);
     let mut app = App::new(&fx.live);
     let with = |name: &str, model: Option<&str>, effort: Option<&str>| {
@@ -3163,23 +3173,36 @@ fn a_worktree_takes_a_model_and_effort_the_harness_offers() {
     assert!(failed.message.contains("isn't a model name"), "{failed:?}");
     let failed = failure(app.act(with("bad-effort", None, Some("huge"))));
     assert!(failed.message.contains("unknown effort"), "{failed:?}");
+    let mut action = fx.create("bad-mode", true);
+    if let Action::CreateWorktree { harness, mode, .. } = &mut action {
+        *harness = chasm_model::Harness::OpenCode;
+        *mode = Some(chasm_model::AgentMode::Auto);
+    }
+    let failed = failure(app.act(action));
+    assert!(failed.message.contains("has no auto mode"), "{failed:?}");
+    assert!(!fx.path("bad-mode").exists());
     assert!(!fx.path("bad-model").exists());
     assert!(!fx.path("bad-effort").exists());
 
-    let made = app.act(with("chosen", Some("haiku"), Some("low")));
+    let mut action = with("chosen", Some("haiku"), Some("low"));
+    if let Action::CreateWorktree { mode, .. } = &mut action {
+        *mode = Some(chasm_model::AgentMode::Plan);
+    }
+    let made = app.act(action);
     let (_, session) = created(&made);
-    let (model, effort): (Option<String>, Option<String>) = fx
+    let (model, effort, mode): (Option<String>, Option<String>, Option<String>) = fx
         .live
         .env
         .db()
         .query_row(
-            "SELECT model, effort FROM sessions WHERE session_id = ?1",
+            "SELECT model, effort, mode FROM sessions WHERE session_id = ?1",
             [session.expect("an agent").to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
     assert_eq!(model.as_deref(), Some("haiku"));
     assert_eq!(effort.as_deref(), Some("low"));
+    assert_eq!(mode.as_deref(), Some("plan"));
 }
 
 /// A failed setup isn't retried or continued while a rewind or an undo
