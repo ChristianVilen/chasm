@@ -378,6 +378,7 @@ impl<'a> Shown<'a> {
             ChangeScope::Since { first } => {
                 place(first).map_or(Chosen::Elsewhere, |old| Chosen::Span(0, old))
             }
+            ChangeScope::From { .. } => Chosen::Elsewhere,
             // Stopped to be edited, the commit is the branch's latest.
             ChangeScope::Stopped {} if self.rebase().is_some_and(|r| r.applied) => {
                 Chosen::Span(1, 1)

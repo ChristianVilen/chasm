@@ -1,6 +1,5 @@
 //! Optional file copy capture, bounded Git bundles, hook-free private-ref
-//! import, reverse-return review worktrees, and endpoint `Since departure`
-//! diffs.
+//! import and reverse-return review worktrees.
 //!
 //! Unlike local rewind checkpoints ([`crate::checkpoint`]), an outgoing WIP
 //! commit has **one** parent (`HEAD`) and a tree matching the reviewed working
@@ -234,19 +233,6 @@ pub struct ImportedTransfer {
     pub source_head: String,
     pub tree_oid: String,
     pub is_wip: bool,
-}
-
-/// Outcome of comparing a departure tip's tree against a target commit/tree.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SinceDepartureResult {
-    Available {
-        departure_tip: String,
-        target_tip: String,
-        files: Vec<(char, String)>,
-    },
-    Unavailable {
-        reason: String,
-    },
 }
 
 /// Validates a transfer identifier so it is safe as both a Git ref component
@@ -1696,69 +1682,6 @@ fn existing_commit_oids(
         }
     }
     Ok(found)
-}
-
-/// Compares `departure_tip^{tree}` directly against `target_tip^{tree}`.
-/// Returns [`SinceDepartureResult::Unavailable`] if either commit is missing
-/// — never substitutes `main` or a merge-base.
-pub fn since_departure(
-    tools: &Tools,
-    repo_dir: &Path,
-    departure_tip: &str,
-    target_tip: &str,
-) -> Result<SinceDepartureResult, TransferError> {
-    if !is_hex_oid(departure_tip) {
-        return Ok(SinceDepartureResult::Unavailable {
-            reason: format!("invalid departure tip {departure_tip:?}"),
-        });
-    }
-    if !is_hex_oid(target_tip) {
-        return Ok(SinceDepartureResult::Unavailable {
-            reason: format!("invalid target tip {target_tip:?}"),
-        });
-    }
-    let dep_tree = match no_hooks_maybe(
-        tools,
-        repo_dir,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{departure_tip}^{{tree}}"),
-        ],
-    )? {
-        Some(t) => t,
-        None => {
-            return Ok(SinceDepartureResult::Unavailable {
-                reason: format!(
-                    "departure baseline commit {departure_tip} is not available in this repository"
-                ),
-            });
-        }
-    };
-    let tgt_tree = match no_hooks_maybe(
-        tools,
-        repo_dir,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{target_tip}^{{tree}}"),
-        ],
-    )? {
-        Some(t) => t,
-        None => {
-            return Ok(SinceDepartureResult::Unavailable {
-                reason: format!("target commit {target_tip} is not available in this repository"),
-            });
-        }
-    };
-    let files = diff(tools, repo_dir, &dep_tree, &tgt_tree, IndexPolicy::Transfer)?;
-    Ok(SinceDepartureResult::Available {
-        departure_tip: departure_tip.to_owned(),
-        target_tip: target_tip.to_owned(),
-        files,
-    })
 }
 
 /// Rechecks branch name, `HEAD` commit, and tracked/index cleanliness after

@@ -305,10 +305,12 @@ impl ChangesView {
         let to = match &scope {
             _ if stopped => (scope != ChangeScope::Stopped {}).then_some(ChangeScope::Stopped {}),
             // A stopped rebase is what there is to see to.
-            ChangeScope::Branch {} if self.scope_default && now.rebase.is_some() => {
+            ChangeScope::Branch {} | ChangeScope::From { .. }
+                if self.scope_default && now.rebase.is_some() =>
+            {
                 Some(ChangeScope::Stopped {})
             }
-            ChangeScope::Branch {} => None,
+            ChangeScope::Branch {} | ChangeScope::From { .. } => None,
             ChangeScope::Stopped {} => now.rebase.is_none().then_some(everything),
             ChangeScope::Uncommitted {} => {
                 if now.uncommitted.is_none() {
@@ -746,7 +748,7 @@ impl ChangesView {
     pub(super) fn first_scope(&self) -> ChangeScope {
         match self.timeline.history().is_some_and(|h| h.rebase.is_some()) {
             true => ChangeScope::Stopped {},
-            false => ChangeScope::Branch {},
+            false => self.departure.scope().unwrap_or(ChangeScope::Branch {}),
         }
     }
 

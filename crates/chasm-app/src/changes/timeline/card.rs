@@ -222,6 +222,7 @@ impl ChangesView {
                 Some(Chosen::Span(_, old)) => commits(0, old),
                 _ => format!("Since {}", short_oid(first)),
             },
+            ChangeScope::From { .. } => "Since departure".to_owned(),
         }
     }
 

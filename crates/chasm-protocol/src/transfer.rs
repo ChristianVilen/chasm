@@ -1,5 +1,5 @@
 //! Wire types for optional file copies, repository pairings, bounded bundle
-//! transfers, reverse returns, and `Since departure` comparisons.
+//! transfers and reverse returns.
 //!
 //! Bulk bundle bytes never travel on the interactive `chasmd` command stream;
 //! they move over `chasm bridge --transfer-upload` / `--transfer-download`.
@@ -214,19 +214,6 @@ pub struct TransferManifest {
     pub origin: Option<String>,
 }
 
-/// Endpoint tree comparison for `Since departure`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SinceDepartureDiff {
-    Available {
-        departure_tip: String,
-        target_tip: String,
-        files: Vec<(char, String)>,
-    },
-    Unavailable {
-        reason: String,
-    },
-}
-
 /// A suggested pairing candidate matching a normalized origin URL.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingSuggestion {
@@ -355,14 +342,11 @@ pub enum TransferFetch {
         project: ProjectId,
         candidates: Vec<String>,
     },
-    SinceDeparture {
-        project: ProjectId,
-        transfer_id: TransferId,
-        target_tip: String,
-    },
 }
 
 /// Responses grouped under [`FetchBody::Transfer`](crate::FetchBody::Transfer).
+// Always boxed, in `FetchBody::Transfer`.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransferFetchBody {
     Pairings {
@@ -381,8 +365,5 @@ pub enum TransferFetchBody {
     },
     CommonCommits {
         oids: Vec<String>,
-    },
-    SinceDeparture {
-        diff: SinceDepartureDiff,
     },
 }

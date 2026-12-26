@@ -518,10 +518,6 @@ fn fixtures_cover_every_variant() {
         ("TransferState", variants::<chasm_protocol::TransferState>()),
         ("TransferMode", variants::<chasm_protocol::TransferMode>()),
         (
-            "SinceDepartureDiff",
-            variants::<chasm_protocol::SinceDepartureDiff>(),
-        ),
-        (
             "TransferErrorCode",
             variants::<chasm_protocol::TransferErrorCode>(),
         ),

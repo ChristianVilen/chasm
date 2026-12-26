@@ -813,6 +813,10 @@ pub enum ChangeScope {
     /// The commits from `first`, a full hash, to HEAD, and every
     /// uncommitted change. Unavailable once HEAD no longer has `first`.
     Since { first: String },
+    /// Every change from the files of `commit`, a full hash, to the files
+    /// now, whether or not HEAD has it. Unavailable once the repository no
+    /// longer has it.
+    From { commit: String },
     /// The files as they stand in a stopped rebase, resolved or in
     /// conflict, against the commits done so far: what the commit it
     /// stopped at comes to. Unavailable while no rebase is under way.

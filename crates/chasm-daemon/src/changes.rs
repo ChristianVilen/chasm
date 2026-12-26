@@ -302,7 +302,8 @@ pub(crate) fn fetch(
 pub(crate) fn warm_patches(shared: &std::sync::Arc<Shared>, what: &FetchReq) {
     let FetchReq::Changes {
         worktree,
-        scope: scope @ (ChangeScope::Branch {} | ChangeScope::Uncommitted {}),
+        scope:
+            scope @ (ChangeScope::Branch {} | ChangeScope::Uncommitted {} | ChangeScope::From { .. }),
         ignore_whitespace,
         ..
     } = what
@@ -697,6 +698,21 @@ fn ends_in(
                 to: End::Live,
                 fallback: false,
             }))
+        }
+        ChangeScope::From { commit } => {
+            let from = hash(commit)
+                .then(|| history::commit(tools, dir, commit, Some(deadline)))
+                .transpose()
+                .map_err(|e| internal(e.into()))?
+                .flatten();
+            Ok(match from {
+                Some(from) => Ok(Ends {
+                    from,
+                    to: End::Live,
+                    fallback: false,
+                }),
+                None => Err(GONE.to_owned()),
+            })
         }
         ChangeScope::Stopped {} => {
             let Some(rebase) =

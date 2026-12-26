@@ -95,6 +95,7 @@ impl ChangesView {
                 let number = self.turn_number(&turn, cx);
                 Some(GitReference::turn(*session, number, &turn.title))
             }
+            ChangeScope::From { .. } => None,
             ChangeScope::Stopped {} => {
                 let commit = history?.rebase.as_ref()?.commit.as_ref()?;
                 Some(GitReference::commit(commit.oid.clone(), &commit.subject))

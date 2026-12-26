@@ -356,10 +356,23 @@ fn a_history_lists_the_branch_and_its_base_and_shows_any_of_their_changes() {
     assert_eq!(paths(&shown), ["a", "b", "loose", "s1", "s2", "shared"]);
     assert_eq!(repo.lines(&wt, since.clone(), "a"), [" a", "+more"]);
 
+    // From a commit's own files, those of uncommitted changes included.
+    let from = |commit: &str| ChangeScope::From {
+        commit: commit.to_owned(),
+    };
+    let shown = repo.changes(&wt, from(&second));
+    assert!(shown.live);
+    assert_eq!(paths(&shown), ["a", "loose", "s1", "s2", "shared"]);
+    assert_eq!(repo.lines(&wt, from(&second), "loose"), ["+x"]);
+
     // Once reset away its range is still what it was, but nothing runs
-    // from it to the files now.
+    // from it to the files now, unlike from its files.
     git(&wt, &["reset", "-q", "--hard", &first]);
     assert!(repo.changes(&wt, since).unavailable.is_some());
+    assert_eq!(paths(&repo.changes(&wt, from(&second))), ["b", "loose"]);
+    for bad in ["HEAD", &first[..10], &"0".repeat(40), "--output=x"] {
+        assert!(repo.changes(&wt, from(bad)).unavailable.is_some(), "{bad}");
+    }
     assert_eq!(paths(&repo.changes(&wt, one(&second))), ["b"]);
     for bad in ["HEAD", "main", &first[..10], &"0".repeat(40), "--output=x"] {
         assert!(repo.changes(&wt, one(bad)).unavailable.is_some(), "{bad}");

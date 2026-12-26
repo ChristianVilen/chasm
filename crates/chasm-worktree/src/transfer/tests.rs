@@ -479,7 +479,7 @@ fn bundle_verification_missing_prereq_seed_fallback_and_hooks_disabled() {
 }
 
 #[test]
-fn reverse_dirty_return_and_since_departure_diff() {
+fn reverse_dirty_return() {
     let mac = init_repo();
     let remote = tempfile::tempdir().unwrap();
     git(
@@ -611,22 +611,6 @@ fn reverse_dirty_return_and_since_departure_diff() {
         ),
         Err(TransferError::BranchAlreadyExists { .. })
     ));
-
-    // Since-departure diff sees worker.rs and notes.txt, NOT parser.rs (already at departure!).
-    let diff_res =
-        since_departure(&tools(), mac.path(), &departure.tip_oid, &ret_snap.tip_oid).unwrap();
-    match diff_res {
-        SinceDepartureResult::Available { files, .. } => {
-            let paths: Vec<&str> = files.iter().map(|(_, p)| p.as_str()).collect();
-            assert_eq!(paths, vec!["notes.txt", "worker.rs"]);
-        }
-        other => panic!("expected Available, got {other:?}"),
-    }
-
-    // Missing baseline returns explicit Unavailable (never falls back to main).
-    let missing =
-        since_departure(&tools(), mac.path(), &"a".repeat(40), &ret_snap.tip_oid).unwrap();
-    assert!(matches!(missing, SinceDepartureResult::Unavailable { .. }));
 }
 
 #[test]

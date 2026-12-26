@@ -232,6 +232,12 @@ impl ChangesView {
             Listing::Ready(changes) => changes,
         };
         if let Some(why) = &changes.unavailable {
+            if self.since_departure() {
+                let here = crate::hosts::local_name_in_text();
+                return message(&format!(
+                    "What changed since the files left {here} can't be shown: {why}."
+                ));
+            }
             let whose = match self.scope {
                 ChangeScope::Turn { .. } => "This turn's",
                 _ => "These",

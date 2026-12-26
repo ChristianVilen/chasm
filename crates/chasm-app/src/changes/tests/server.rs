@@ -4,8 +4,9 @@ use crate::changes::file_mode::MenuPick;
 use std::sync::Arc;
 
 use super::*;
-use crate::hosts::{HostRegistry, ServerId, ServerRecord};
+use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
 use crate::remote_ports::tests::FakeForwards;
+use crate::transfer::{TransferOrigin, TransferOriginStore};
 
 struct Fixture {
     view: Entity<ChangesView>,
@@ -235,4 +236,48 @@ fn a_changed_image_shows_before_and_after(cx: &mut TestAppContext) {
 
     *it.server.away.lock().unwrap() = true;
     assert_eq!(show(cx)[1], "build-box isn't connected.");
+}
+
+/// Opened on files that came from another machine, the panel shows what
+/// changed since they left, and a click on a file its diff.
+#[gpui::test]
+fn since_departure_shows_what_changed_in_a_file(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let root = std::path::Path::new("/w");
+    let from = |tip: &str| ChangeScope::From { commit: tip.into() };
+    cx.update(|cx| {
+        TransferOriginStore::init(data.path(), cx);
+        let host = HostId::Remote(ServerId::parse("srv").unwrap());
+        let origin = TransferOrigin {
+            transfer_id: chasm_protocol::TransferId("tr-1".into()),
+            departure_transfer_id: None,
+            departure_tip: Some("d0".into()),
+            local_project: None,
+            local_branch: Some("main".into()),
+            local_head_at_departure: None,
+            return_transport_tip: None,
+        };
+        TransferOriginStore::update_if_present(cx, |store| {
+            store.record(&host, &super::worktree(), origin);
+        });
+    });
+    let (it, cx) = fixture(root, cx);
+    let view = &it.view;
+    let scope =
+        |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.scope_picked().clone());
+    assert_eq!(scope(cx), from("d0"));
+    listed_files(view, &["a.txt", "uncommitted.txt"], cx);
+    patched(view, cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.files().len(), 2);
+        assert!(matches!(
+            view.patches.get("a.txt"),
+            Some(Patch::Ready { .. })
+        ));
+    });
+
+    view.update(cx, |view, cx| view.set_since_departure(false, cx));
+    assert_eq!(scope(cx), ChangeScope::Branch {});
+    view.update(cx, |view, cx| view.set_since_departure(true, cx));
+    assert_eq!(scope(cx), from("d0"));
 }

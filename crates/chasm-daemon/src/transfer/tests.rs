@@ -640,8 +640,7 @@ fn review_regressions_identity_binding_missing_baseline_and_launch_cancel() {
         Err(FetchError::InvalidInput { .. })
     ));
 
-    // 2. StageBegin for Return with missing departure_tip leaves it NULL and
-    // SinceDeparture returns Unavailable (never comparing against itself).
+    // 2. StageBegin for Return with missing departure_tip leaves it NULL.
     let ret_manifest = TransferManifest {
         transfer_id: TransferId("tx-ret-nobase".into()),
         ref_name: "refs/chasm/returns/tx-ret-nobase".into(),
@@ -671,24 +670,6 @@ fn review_regressions_identity_binding_missing_baseline_and_launch_cancel() {
     assert!(matches!(sb_res, ActResult::Done { .. }));
     let rec = load_record(&shared.db(), "tx-ret-nobase").unwrap().unwrap();
     assert_eq!(rec.departure_tip, None);
-    match fetch(
-        shared,
-        &TransferFetch::SinceDeparture {
-            project: project.clone(),
-            transfer_id: TransferId("tx-ret-nobase".into()),
-            target_tip: head.clone(),
-        },
-    )
-    .unwrap()
-    {
-        FetchBody::Transfer { body } => match *body {
-            TransferFetchBody::SinceDeparture { diff } => {
-                assert!(matches!(diff, SinceDepartureDiff::Unavailable { .. }));
-            }
-            other => panic!("unexpected {other:?}"),
-        },
-        other => panic!("unexpected {other:?}"),
-    }
 
     // 3. ImportStaged rejects unknown project and mismatched manifest digest after StageBegin.
     let (unk_proj, _) = act(

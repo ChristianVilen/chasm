@@ -66,8 +66,8 @@ impl ChangesView {
                 .children(crate::dev_control::maybe_target(|| "changes-by-turn"))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_by_turn(cx)))
         });
-        let departure_toggle = (changes && self.departure.has_origin()).then(|| {
-            let active = self.departure.is_active();
+        let departure_toggle = (changes && self.departure.scope().is_some()).then(|| {
+            let active = self.since_departure();
             let tip = match active {
                 true => "Show the full branch history".to_owned(),
                 false => format!(

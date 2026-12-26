@@ -26,12 +26,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chasm_protocol::{
     ActResult, Created, FetchBody, FetchError, MAX_TRANSFER_BUNDLE_BYTES,
-    MAX_TRANSFER_PREVIEW_FILES, ProjectId, Rejection, SinceDepartureDiff, TransferAction,
-    TransferCommits, TransferCreated, TransferDirection, TransferFetch, TransferFetchBody,
-    TransferFileEntry, TransferId, TransferManifest, TransferMode, TransferPreview,
-    TransferPreviewToken, TransferRecord, TransferState,
+    MAX_TRANSFER_PREVIEW_FILES, ProjectId, Rejection, TransferAction, TransferCommits,
+    TransferCreated, TransferDirection, TransferFetch, TransferFetchBody, TransferFileEntry,
+    TransferId, TransferManifest, TransferMode, TransferPreview, TransferPreviewToken,
+    TransferRecord, TransferState,
 };
-use chasm_worktree::transfer::{self as wt, INCOMING_PREFIX, RETURNS_PREFIX, SinceDepartureResult};
+use chasm_worktree::transfer::{self as wt, INCOMING_PREFIX, RETURNS_PREFIX};
 use chasm_worktree::{CreatePlan, FailKind, Step, StepCtx, create};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -577,62 +577,6 @@ pub(crate) fn fetch(shared: &Shared, query: &TransferFetch) -> Result<FetchBody,
             let oids = wt::common_commits(&tools, &proj.root, candidates)
                 .map_err(|e| fetch_internal(e.to_string()))?;
             TransferFetchBody::CommonCommits { oids }
-        }
-        TransferFetch::SinceDeparture {
-            project,
-            transfer_id,
-            target_tip,
-        } => {
-            wt::validate_transfer_id(&transfer_id.0).map_err(|e| FetchError::InvalidInput {
-                message: e.to_string(),
-            })?;
-            let rec = load_record(&shared.db(), &transfer_id.0)
-                .map_err(fetch_internal)?
-                .ok_or(FetchError::NotFound {})?;
-            if rec.project_id != *project {
-                return Err(FetchError::InvalidInput {
-                    message: format!(
-                        "transfer {} belongs to project {}, not {}",
-                        transfer_id.0, rec.project_id.0, project.0
-                    ),
-                });
-            }
-            // Never fall back to transport_tip for a return transfer: a missing
-            // departure baseline must explicitly report Unavailable.
-            let Some(departure_tip) = rec.departure_tip else {
-                return Ok(FetchBody::Transfer {
-                    body: Box::new(TransferFetchBody::SinceDeparture {
-                        diff: SinceDepartureDiff::Unavailable {
-                            reason: format!(
-                                "transfer {} has no recorded departure tip",
-                                transfer_id.0
-                            ),
-                        },
-                    }),
-                });
-            };
-            let proj = crate::worktree::project_of(shared, project)
-                .map_err(fetch_internal)?
-                .ok_or(FetchError::NotFound {})?;
-            let profile = crate::profile::of_project(shared, project).map_err(fetch_internal)?;
-            let tools = crate::worktree::tools_for(shared, &profile).map_err(fetch_internal)?;
-            let diff = match wt::since_departure(&tools, &proj.root, &departure_tip, target_tip)
-                .map_err(|e| fetch_internal(e.to_string()))?
-            {
-                SinceDepartureResult::Available {
-                    departure_tip,
-                    target_tip,
-                    files,
-                } => SinceDepartureDiff::Available {
-                    departure_tip,
-                    target_tip,
-                    files,
-                },
-                SinceDepartureResult::Unavailable { reason } => {
-                    SinceDepartureDiff::Unavailable { reason }
-                }
-            };
-            TransferFetchBody::SinceDeparture { diff }
         }
     };
     Ok(FetchBody::Transfer {

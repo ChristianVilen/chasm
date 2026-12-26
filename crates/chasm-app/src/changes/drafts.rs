@@ -76,6 +76,7 @@ pub(super) fn is_live(scope: &ChangeScope) -> bool {
         ChangeScope::Uncommitted {}
             | ChangeScope::Branch {}
             | ChangeScope::Since { .. }
+            | ChangeScope::From { .. }
             | ChangeScope::Stopped {}
     )
 }
