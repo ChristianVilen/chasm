@@ -95,7 +95,8 @@ impl ChatView {
         let Some((worktree, _)) = facts.worktree.clone() else {
             return false;
         };
-        let command = crate::harness::sign_in_command(&facts.harnesses, harness);
+        let on_server = !self.hub.read(cx).host().is_local();
+        let command = crate::harness::sign_in_command(&facts.harnesses, harness, on_server);
         cx.emit(SignIn {
             worktree,
             cwd: facts.cwd.clone(),

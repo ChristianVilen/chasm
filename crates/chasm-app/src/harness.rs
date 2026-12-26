@@ -176,12 +176,19 @@ pub fn restarted_to(harness: Harness) -> &'static str {
 }
 
 /// The command that signs in to `harness` in a terminal, as chasmd names
-/// it in `rows`, else its plain command on `PATH`.
-pub fn sign_in_command(rows: &[HarnessRow], harness: Harness) -> String {
-    (rows.iter())
+/// it in `rows`, else its plain command on `PATH`. `on_server` if the
+/// terminal is on a server, whose browser the user doesn't see.
+pub fn sign_in_command(rows: &[HarnessRow], harness: Harness, on_server: bool) -> String {
+    let command = (rows.iter())
         .find(|r| r.harness == harness && !r.sign_in.is_empty())
         .map(|r| r.sign_in.clone())
-        .unwrap_or_else(|| harness.sign_in_command(harness.as_str()))
+        .unwrap_or_else(|| harness.sign_in_command(harness.as_str()));
+    match harness {
+        // `codex login` waits for a browser to come back to a port of its
+        // own machine. This prints a link and a code to enter instead.
+        Harness::Codex if on_server => format!("{command} --device-auth"),
+        _ => command,
+    }
 }
 
 /// The command its maker gives to install `harness` on macOS and Linux.
@@ -225,6 +232,29 @@ exec sh -c "$1""#;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_signs_in_with_a_device_code_on_a_server_only() {
+        let rows = [HarnessRow {
+            harness: Harness::Codex,
+            availability: Availability::SignedOut {},
+            sign_in: "/opt/bin/codex login".into(),
+        }];
+        let command = |rows, harness, on_server| sign_in_command(rows, harness, on_server);
+        assert_eq!(
+            command(&rows, Harness::Codex, false),
+            "/opt/bin/codex login"
+        );
+        assert_eq!(
+            command(&rows, Harness::Codex, true),
+            "/opt/bin/codex login --device-auth"
+        );
+        assert_eq!(
+            command(&[], Harness::Codex, true),
+            "codex login --device-auth"
+        );
+        assert_eq!(command(&[], Harness::Claude, true), "claude auth login");
+    }
 
     #[test]
     fn a_new_session_starts_its_project_s_last_harness_or_the_first_that_can_run() {

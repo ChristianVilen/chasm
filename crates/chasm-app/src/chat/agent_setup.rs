@@ -272,7 +272,11 @@ impl ChatView {
                 return crate::dev_control::open_url(crate::harness::install_guide(harness), cx);
             }
             Step::Install => crate::harness::install_command(harness).to_owned(),
-            Step::SignIn => crate::harness::sign_in_command(&facts.harnesses, harness),
+            Step::SignIn => crate::harness::sign_in_command(
+                &facts.harnesses,
+                harness,
+                !self.hub.read(cx).host().is_local(),
+            ),
         };
         let Some((worktree, _)) = facts.worktree.clone() else {
             cx.write_to_clipboard(ClipboardItem::new_string(command));
