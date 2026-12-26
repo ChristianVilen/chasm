@@ -9,18 +9,19 @@ use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_core::ipc::IpcStream;
 use chasm_device_protocol::Actor;
 use chasm_model::SessionId;
+use chasm_protocol::queue::Limits;
 use chasm_protocol::{
-    DeviceBaseState, DeviceCall, DeviceCommand, DeviceLink, DevicePhase, DeviceProblem, DeviceRow,
-    DeviceWait, DevicesSnapshot, ProjectId, WorktreeRef,
+    DeviceBaseState, DeviceCall, DeviceCommand, DeviceInput, DeviceLink, DeviceOutcome,
+    DevicePhase, DeviceProblem, DeviceRow, DeviceVerb, DeviceWait, DevicesSnapshot, ProjectId,
+    ServerMsg, SubId, TopicSnapshot, WorktreeRef, wire,
 };
-use chasm_protocol::{ServerMsg, SubId, TopicSnapshot, queue::Limits, wire};
 use chasm_run::sample::Pressure;
 
 use super::core::{Core, Timings};
 use super::fake::{Fake, Fault};
 use super::runs::Shims;
 use super::sim::SimError;
-use super::{agent_may, carry_out, pick, reached};
+use super::{agent_may, carry_out, drive, pick, reached};
 use crate::publish::out::Conn;
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -1028,8 +1029,12 @@ fn an_agent_reaches_only_its_own_worktree() {
     assert!(reached(Some(&at("/w/other")), own).is_err());
     assert!(reached(None, None).is_err());
     assert!(agent_may(&DeviceCommand::Open { base: None }).is_ok());
-    let command = DeviceCommand::DeleteBase { base: "b".into() };
-    assert!(agent_may(&command).is_err(), "{command:?}");
+    for command in [
+        DeviceCommand::DeleteBase { base: "b".into() },
+        DeviceCommand::DeclineAsk {},
+    ] {
+        assert!(agent_may(&command).is_err(), "{command:?}");
+    }
 }
 
 #[test]
@@ -1152,6 +1157,7 @@ enum Held {
     ByItself,
     ByAnother,
     ByAnotherIdle,
+    ByAnotherThatEnded,
     /// Its shim isn't connected yet.
     Unknown,
 }
@@ -1163,6 +1169,9 @@ enum Doing {
     Delete,
     Install,
     Reset,
+    /// These two while looking at what comes of it.
+    ActLaunch,
+    ActOpenUrl,
 }
 
 fn agent() -> SessionId {
@@ -1191,9 +1200,15 @@ fn gets_to(doing: Doing, held: Held, by_user: bool) -> bool {
         Held::ByNobody => Some(None),
         Held::ByUser => Some(Some(Actor::User)),
         Held::ByItself => other(me.to_string()),
-        Held::ByAnother | Held::ByAnotherIdle => another(),
+        Held::ByAnother | Held::ByAnotherIdle | Held::ByAnotherThatEnded => another(),
         Held::Unknown => None,
     };
+    let ended = held == Held::ByAnotherThatEnded;
+    let known = move |_: &str| super::hold::Known {
+        title: Some("Fix the login".into()),
+        ended,
+    };
+    let _ = w.core.who.set(Box::new(known));
     let ago = Duration::from_secs(if held == Held::ByAnotherIdle { 121 } else { 5 });
     w.core.run_of(&path).unwrap().1.pretend(control, ago);
 
@@ -1212,6 +1227,32 @@ fn gets_to(doing: Doing, held: Held, by_user: bool) -> bool {
         }
         done.is_ok()
     };
+    let act = |input: DeviceInput, op: &str| {
+        let verb = DeviceVerb::Act {
+            input,
+            expect: None,
+            limit_ms: Some(10),
+        };
+        let asked = drive::Asked {
+            worktree: &w.worktree("a"),
+            actor: match from {
+                None => Actor::User,
+                Some(me) => Actor::Agent {
+                    session: me.to_string(),
+                    turn: None,
+                },
+            },
+            verb: &verb,
+            gone: &Default::default(),
+        };
+        let told = drive::run(&w.core, &asked);
+        let refused = matches!(
+            told.outcome,
+            DeviceOutcome::NotInControl | DeviceOutcome::NotDone
+        );
+        assert_ne!(refused, did(op), "{told:?}");
+        !refused
+    };
     match doing {
         Doing::Close => command(DeviceCommand::Close { delete: false }, "shutdown"),
         Doing::Delete => command(DeviceCommand::Close { delete: true }, "shutdown"),
@@ -1220,18 +1261,34 @@ fn gets_to(doing: Doing, held: Held, by_user: bool) -> bool {
             command(DeviceCommand::Install { app }, "install")
         }
         Doing::Reset => command(DeviceCommand::ResetApp { bundle }, "reset"),
+        Doing::ActLaunch => {
+            let (args, env) = Default::default();
+            act(DeviceInput::Launch { bundle, args, env }, "launch")
+        }
+        Doing::ActOpenUrl => {
+            let url = "app://x".into();
+            act(DeviceInput::OpenUrl { url }, "openurl")
+        }
     }
 }
 
 #[test]
 fn what_an_agent_may_do_to_a_device_depends_only_on_who_holds_it() {
-    let doing = [Doing::Close, Doing::Delete, Doing::Install, Doing::Reset];
+    let doing = [
+        Doing::Close,
+        Doing::Delete,
+        Doing::Install,
+        Doing::Reset,
+        Doing::ActLaunch,
+        Doing::ActOpenUrl,
+    ];
     let holders = [
         (Held::ByNobody, true),
         (Held::ByUser, false),
         (Held::ByItself, true),
         (Held::ByAnother, false),
         (Held::ByAnotherIdle, true),
+        (Held::ByAnotherThatEnded, true),
         (Held::Unknown, false),
     ];
     let wrong = std::sync::Mutex::new(Vec::new());
@@ -1257,6 +1314,58 @@ fn what_an_agent_may_do_to_a_device_depends_only_on_who_holds_it() {
     let mut wrong = wrong.into_inner().unwrap();
     wrong.sort();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn another_agent_that_has_the_device_is_told_of_by_name_and_time() {
+    let w = World::new();
+    w.opened("a");
+    let known = |_: &str| super::hold::Known {
+        title: Some("Fix the login".into()),
+        ended: false,
+    };
+    let _ = w.core.who.set(Box::new(known));
+    let other = agent().to_string();
+    let control = Actor::Agent {
+        session: other.clone(),
+        turn: None,
+    };
+    let path = w.worktree("a").path;
+    let ago = Duration::from_secs(20);
+    (w.core.run_of(&path).unwrap().1).pretend(Some(Some(control)), ago);
+    let told = w
+        .by(agent(), DeviceCommand::Close { delete: false })
+        .unwrap_err();
+    let named = format!("agent {other} (\"Fix the login\") of this worktree");
+    assert!(told.message.starts_with(&named), "{told:?}");
+    let free = ["in 99 s", "in 100 s"];
+    assert!(free.iter().any(|f| told.hint.contains(f)), "{told:?}");
+    assert!(told.hint.contains(&format!("agent send {other} ")));
+}
+
+#[test]
+fn what_an_agent_that_ended_still_does_is_not_cut_off() {
+    let w = World::new();
+    w.opened("a");
+    let known = |_: &str| super::hold::Known {
+        title: None,
+        ended: true,
+    };
+    let _ = w.core.who.set(Box::new(known));
+    let session = agent().to_string();
+    let path = w.worktree("a").path;
+    let control = Actor::Agent {
+        session: session.clone(),
+        turn: None,
+    };
+    let run = w.core.run_of(&path).unwrap().1;
+    run.pretend(Some(Some(control)), Duration::ZERO);
+    let at_it = w.core.permit(&path, Some(&session)).ok().unwrap();
+    let close = || w.by(agent(), DeviceCommand::Close { delete: false });
+    let told = close().unwrap_err();
+    assert!(told.hint.contains("right now"), "{told:?}");
+    drop(at_it);
+    assert!(close().is_ok());
 }
 
 #[test]

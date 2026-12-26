@@ -5,6 +5,7 @@
 //! is to be deleted before it is. So whatever a crash leaves half done is
 //! found again, and what no record names was never chasmd's.
 
+use super::asks::Ask;
 use chasm_protocol::{DeviceProblem, ProjectId, WorktreeRef};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -335,6 +336,44 @@ pub(super) fn lease(db: &Connection, id: &str, session: Option<&str>, now: i64) 
 
 pub(super) fn release(db: &Connection, id: &str) -> Result<bool> {
     let n = db.execute("DELETE FROM device_leases WHERE device_id = ?1", [id])?;
+    Ok(n > 0)
+}
+
+/// Notes that a session waits for control, unless another already does:
+/// that one's request is returned.
+pub(super) fn ask(db: &Connection, ask: &Ask) -> Result<Option<Ask>> {
+    let n = db.execute(
+        "INSERT INTO device_asks (device_id, session_id, why, asked_ms) VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT (device_id) DO UPDATE SET why = excluded.why \
+         WHERE session_id = excluded.session_id",
+        params![ask.device, ask.session, ask.why, ask.asked_ms],
+    )?;
+    if n > 0 {
+        return Ok(None);
+    }
+    Ok(asks(db)?.into_iter().find(|a| a.device == ask.device))
+}
+
+pub(super) fn asks(db: &Connection) -> Result<Vec<Ask>> {
+    db.prepare("SELECT device_id, session_id, why, asked_ms FROM device_asks")?
+        .query_map([], |r| {
+            Ok(Ask {
+                device: r.get(0)?,
+                session: r.get(1)?,
+                why: r.get(2)?,
+                asked_ms: r.get(3)?,
+            })
+        })?
+        .collect()
+}
+
+/// Forgets the device's request, only `session`'s if given. Whether there
+/// was one.
+pub(super) fn forget_ask(db: &Connection, device: &str, session: Option<&str>) -> Result<bool> {
+    let n = db.execute(
+        "DELETE FROM device_asks WHERE device_id = ?1 AND (?2 IS NULL OR session_id = ?2)",
+        params![device, session],
+    )?;
     Ok(n > 0)
 }
 

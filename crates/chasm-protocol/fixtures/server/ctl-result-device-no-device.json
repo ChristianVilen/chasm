@@ -1,0 +1,12 @@
+{
+  "CtlResult": {
+    "req": 70,
+    "response": {
+      "Device": {
+        "outcome": "NoDevice",
+        "message": "The device is starting.",
+        "next": "Look first."
+      }
+    }
+  }
+}

@@ -198,6 +198,19 @@ pub struct DeviceRun {
     pub link: DeviceLink,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<DeviceControl>,
+    /// The agent that waits for the user to hand control over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<DeviceAsk>,
+}
+
+/// An agent asked for control the user has. Handing it over answers it, as
+/// does [`DeviceCommand::DeclineAsk`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceAsk {
+    pub session: SessionId,
+    /// The agent's words, on one line.
+    pub why: String,
+    pub since_ms: i64,
 }
 
 /// chasmd's connection to the device's shim.
@@ -323,6 +336,8 @@ pub enum DeviceCommand {
     DeleteBase {
         base: String,
     },
+    /// The user keeps the control an agent asked for ([`DeviceRun::ask`]).
+    DeclineAsk {},
 }
 
 /// What a [`DeviceCall`] did.

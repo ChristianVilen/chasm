@@ -73,6 +73,7 @@ icons! {
     Copy => "copy.svg",
     Cpu => "cpu.svg",
     Database => "database.svg",
+    Device => "device.svg",
     Diamond => "diamond.svg",
     Disk => "disk.svg",
     Doc => "doc.svg",

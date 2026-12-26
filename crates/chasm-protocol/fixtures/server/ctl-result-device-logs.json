@@ -1,0 +1,29 @@
+{
+  "CtlResult": {
+    "req": 62,
+    "response": {
+      "Device": {
+        "outcome": "Done",
+        "message": "2 lines.",
+        "logs": {
+          "lines": [
+            {
+              "level": "crash",
+              "process": "Harbor",
+              "message": "SIGTRAP",
+              "times": 1
+            },
+            {
+              "level": "error",
+              "process": "Harbor",
+              "message": "POST /orders: 409",
+              "times": 4
+            }
+          ],
+          "earlier": 9,
+          "next": 840
+        }
+      }
+    }
+  }
+}

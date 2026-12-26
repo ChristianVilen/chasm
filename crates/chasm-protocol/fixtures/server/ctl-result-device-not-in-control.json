@@ -1,0 +1,12 @@
+{
+  "CtlResult": {
+    "req": 70,
+    "response": {
+      "Device": {
+        "outcome": "NotInControl",
+        "message": "The user has control.",
+        "next": "Look first."
+      }
+    }
+  }
+}

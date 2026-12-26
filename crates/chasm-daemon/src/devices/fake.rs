@@ -461,6 +461,41 @@ impl Simulators for Fake {
         self.told(then).map(|()| bundle)
     }
 
+    fn launch(
+        &self,
+        udid: &str,
+        bundle: &str,
+        _args: &[String],
+        _env: &BTreeMap<String, String>,
+    ) -> Result<u32, SimError> {
+        let then = self.call("launch", udid)?;
+        if !self.with(udid, |s| s.apps.contains_key(bundle))? {
+            return Err(SimError::Failed(format!("no app {bundle} is installed")));
+        }
+        self.told(then).map(|()| 4242)
+    }
+
+    fn apps(&self, udid: &str) -> Vec<String> {
+        let apps = self.with(udid, |s| s.apps.keys().cloned().collect());
+        apps.unwrap_or_default()
+    }
+
+    fn app(&self, udid: &str, bundle: &str) -> Option<PathBuf> {
+        let has = self.with(udid, |s| s.apps.contains_key(bundle)).ok()?;
+        let name = bundle.strip_prefix("test.")?;
+        has.then(|| PathBuf::from(format!("/build/{name}.app")))
+    }
+
+    fn pid(&self, udid: &str, bundle: &str) -> Option<u32> {
+        // Its apps never end.
+        self.app(udid, bundle).map(|_| 1)
+    }
+
+    fn open_url(&self, udid: &str, _url: &str) -> Result<(), SimError> {
+        let then = self.call("openurl", udid)?;
+        self.told(then)
+    }
+
     fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError> {
         let then = self.call("reset", udid)?;
         let had = self.with(udid, |s| {

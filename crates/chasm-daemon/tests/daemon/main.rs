@@ -12,6 +12,7 @@ mod ci_targets;
 mod codex;
 mod commands;
 mod config;
+mod device_use;
 mod devices;
 mod direnv;
 mod fds;

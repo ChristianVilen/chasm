@@ -280,6 +280,7 @@ mod tests {
                 "claude_configs",
                 "daemon",
                 "deleted_sessions",
+                "device_asks",
                 "device_bases",
                 "device_copies",
                 "device_costs",

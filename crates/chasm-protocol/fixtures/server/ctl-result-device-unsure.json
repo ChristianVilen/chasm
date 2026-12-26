@@ -1,0 +1,12 @@
+{
+  "CtlResult": {
+    "req": 70,
+    "response": {
+      "Device": {
+        "outcome": "Unsure",
+        "message": "The tap may have landed.",
+        "next": "Look first."
+      }
+    }
+  }
+}

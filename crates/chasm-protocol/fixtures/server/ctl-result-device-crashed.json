@@ -1,0 +1,12 @@
+{
+  "CtlResult": {
+    "req": 70,
+    "response": {
+      "Device": {
+        "outcome": "Crashed",
+        "message": "The app crashed: EXC_BREAKPOINT (SIGTRAP).",
+        "next": "Read `chasm device logs`"
+      }
+    }
+  }
+}

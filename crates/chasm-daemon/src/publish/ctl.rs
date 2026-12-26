@@ -72,6 +72,8 @@ enum CtlLane {
     Browser,
     /// A `Browser` call that waits for something on the page, for minutes.
     BrowserWait,
+    /// `Device` (waits for a device, up to minutes).
+    Device,
     /// `Status` probe on `ctl_lifecycle` with headroom reserved for `StopRun`.
     LifecycleStatus,
     /// `StopRun` on `ctl_lifecycle` with full queue access.
@@ -103,6 +105,7 @@ fn classify(request: &Request) -> CtlRoute {
         Request::RunScript(_) => Pooled(Scripts, Skip),
         Request::Browser(call) if call.command.wait_limit().is_some() => Pooled(BrowserWait, Skip),
         Request::Browser(_) => Pooled(Browser, Skip),
+        Request::Device(_) => Pooled(Device, Skip),
         Request::Outbox { .. }
         | Request::CallingShell { .. }
         | Request::Panes { .. }
@@ -215,6 +218,7 @@ pub fn spawn(
         CtlLane::Scripts => (&shared.pools.ctl_scripts, 0),
         CtlLane::Browser => (&shared.pools.ctl_browser, 0),
         CtlLane::BrowserWait => (&shared.pools.ctl_browser_wait, 0),
+        CtlLane::Device => (&shared.pools.ctl_device, 0),
         CtlLane::LifecycleStatus => (
             &shared.pools.ctl_lifecycle,
             crate::pool::LIFECYCLE_STOP_RESERVE,
@@ -230,6 +234,12 @@ pub fn spawn(
         disconnect,
         move || match request {
             Request::Browser(call) => browser(&run_shared, call, caller),
+            // An action is called off with whoever asked for it.
+            Request::Device(used) => Response::Device(Box::new(crate::devices::drive(
+                &run_shared,
+                &used,
+                caller.gone(),
+            ))),
             request => answer(&run_shared, request),
         },
         move |response| ServerMsg::CtlResult {
@@ -287,6 +297,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             }
             Response::Error("cannot confirm current pane state".into())
         }
+        Request::Device(_) => unreachable!("answered with its connection"),
         Request::OpenBrowser(open) => {
             let (reply, result) = std::sync::mpsc::channel();
             shared.publish(GlobalMsg::OpenBrowser { open, reply });

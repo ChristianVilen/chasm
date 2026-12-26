@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chasm_protocol::{
-    DeviceBaseRow, DeviceBaseState, DeviceLease, DeviceOutage, DevicePhase, DevicePool,
-    DeviceProblem, DeviceRow, DeviceWait, DevicesSnapshot, SubId, TopicSnapshot,
+    DeviceAsk, DeviceBaseRow, DeviceBaseState, DeviceLease, DeviceOutage, DevicePhase, DevicePool,
+    DeviceProblem, DeviceRow, DeviceRun, DeviceWait, DevicesSnapshot, SubId, TopicSnapshot,
 };
 
 use super::core::{Core, Outage, Stage, Waiting, elsewhere, limit, lock, ours, problem, waiting};
@@ -101,6 +101,7 @@ impl Core {
         let devices = store::devices(&db).unwrap_or_default();
         let bases = store::bases(&db).unwrap_or_default();
         let leases = store::leases(&db).unwrap_or_default();
+        let asks = store::asks(&db).unwrap_or_default();
         drop(db);
         let waiting = waiting(&st, &leases, &bases);
         let wait = self.wait(&st);
@@ -193,7 +194,16 @@ impl Core {
                             since_ms: l.asked_ms,
                             session: l.session.as_ref().and_then(|s| s.parse().ok()),
                         }),
-                        run: live.and_then(|l| l.run.as_ref()).map(|r| r.row()),
+                        run: live.and_then(|l| l.run.as_ref()).map(|r| DeviceRun {
+                            ask: (asks.iter().find(|a| a.device == d.id)).and_then(|a| {
+                                Some(DeviceAsk {
+                                    session: a.session.parse().ok()?,
+                                    why: a.why.clone(),
+                                    since_ms: a.asked_ms,
+                                })
+                            }),
+                            ..r.row()
+                        }),
                         udid: d.sim.udid,
                         id: d.id,
                         worktree: d.worktree,

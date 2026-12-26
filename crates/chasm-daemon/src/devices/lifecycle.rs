@@ -240,6 +240,7 @@ impl Core {
                     move || {
                         if let Some(core) = core.upgrade() {
                             core.changed();
+                            core.settle_asks();
                         }
                     },
                 )

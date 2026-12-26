@@ -282,6 +282,11 @@ fn contained(apps: &BTreeMap<String, App>, home: &Path, on_disk: &[PathBuf]) -> 
     found
 }
 
+/// Whether `simctl` failed to open a URL because no app takes its scheme.
+fn is_unclaimed(why: &str) -> bool {
+    why.contains("LSApplicationWorkspaceErrorDomain") && why.contains("code=115")
+}
+
 /// The bundles of the apps installed on the simulator at `home`.
 fn bundles(home: &Path) -> Vec<PathBuf> {
     let entries = |dir: &Path| {
@@ -640,6 +645,73 @@ impl Simulators for Simctl {
         Ok(id)
     }
 
+    fn launch(
+        &self,
+        udid: &str,
+        bundle: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+    ) -> Result<u32, SimError> {
+        let mut cmd = self.command();
+        cmd.args(["launch", "--terminate-running-process", udid, bundle]);
+        cmd.args(args);
+        // simctl passes these on without the prefix.
+        cmd.envs(env.iter().map(|(k, v)| (format!("SIMCTL_CHILD_{k}"), v)));
+        let out = finish(cmd, "launch the app", LIMIT, None)?;
+        let out = String::from_utf8_lossy(&out);
+        (out.trim().rsplit(' ').next())
+            .and_then(|pid| pid.parse().ok())
+            .ok_or_else(|| SimError::Failed(format!("the app has no pid: {out}")))
+    }
+
+    fn apps(&self, udid: &str) -> Vec<String> {
+        let mut apps: Vec<_> = (bundles(&self.device(udid)).iter())
+            .filter_map(|app| bundle_id(app).ok())
+            .collect();
+        apps.sort();
+        apps
+    }
+
+    fn app(&self, udid: &str, bundle: &str) -> Option<PathBuf> {
+        let mut apps = bundles(&self.device(udid)).into_iter();
+        apps.find(|app| bundle_id(app).is_ok_and(|id| id == bundle))
+    }
+
+    fn pid(&self, udid: &str, bundle: &str) -> Option<u32> {
+        // Processes tell their path without links.
+        let app = fs::canonicalize(self.app(udid, bundle)?).ok()?;
+        let mut args = chasm_run::sample::ArgsReader::new().ok()?;
+        let all = chasm_run::sample::processes().ok()?;
+        let mut is_app = |p: &&Proc| {
+            let program = args.args(p.pid).and_then(|a| a.into_iter().next());
+            // Its extensions are further inside.
+            let program = program.and_then(|p| fs::canonicalize(p).ok());
+            !p.zombie && program.is_some_and(|p| p.parent() == Some(&app))
+        };
+        let found = all
+            .iter()
+            .filter(|p| is_app(p))
+            .max_by_key(|p| p.start_us)?;
+        u32::try_from(found.pid).ok()
+    }
+
+    fn open_url(&self, udid: &str, url: &str) -> Result<(), SimError> {
+        // A URL has a scheme, so it can't be taken for an option.
+        if url::Url::parse(url).is_err() {
+            return Err(SimError::Failed(
+                "that isn't a URL with a scheme, such as https: or the app's own".to_owned(),
+            ));
+        }
+        let opened = self.run("open the URL", ["openurl", udid, url]);
+        opened.map(drop).map_err(|e| match e {
+            SimError::Failed(why) if is_unclaimed(&why) => {
+                let scheme = url.split(':').next().unwrap_or_default();
+                SimError::Failed(format!("no app on the device opens `{scheme}:` links"))
+            }
+            e => e,
+        })
+    }
+
     /// Uninstalls and installs it: only the system can take an app's data,
     /// its settings held in memory and its shared data away together.
     fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError> {
@@ -943,7 +1015,7 @@ mod tests {
         let found = sims.containment(&clone.1).unwrap();
         eprintln!("checked in {:?}", begun.elapsed());
         assert_eq!((&found.outside[..], &found.strays[..]), (&[][..], &[][..]));
-        sims.run("launch the app", ["launch", &clone.1, &bundle])
+        sims.launch(&clone.1, &bundle, &[], &BTreeMap::new())
             .unwrap();
         for url in ["https://example.com", "App-prefs:", "photos-redirect://"] {
             let _ = sims.run("open a page", ["openurl", &clone.1, url]);

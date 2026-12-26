@@ -379,6 +379,9 @@ pub enum ChasmSource {
     /// The session's background watches found something: the prompt
     /// carries the findings for its agent to tell the user about.
     Watch {},
+    /// The user answered the agent's request for control of its worktree's
+    /// device, or the device closed.
+    Device {},
 }
 
 impl PromptSource {

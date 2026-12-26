@@ -1,0 +1,62 @@
+{
+  "CtlResult": {
+    "req": 60,
+    "response": {
+      "Device": {
+        "outcome": "Done",
+        "message": "The screen as it is now.",
+        "screen": {
+          "app": "test.harbor",
+          "size": [
+            390,
+            844
+          ],
+          "keyboard": true,
+          "elements": [
+            {
+              "id": "e5",
+              "kind": "text field",
+              "value": "ada",
+              "placeholder": "Email",
+              "frame": [
+                24,
+                300,
+                342,
+                44
+              ]
+            },
+            {
+              "id": "e7",
+              "kind": "button",
+              "text": "Sign in",
+              "identifier": "sign-in",
+              "state": [
+                "disabled"
+              ],
+              "depth": 1,
+              "frame": [
+                24,
+                480,
+                342,
+                50
+              ]
+            }
+          ],
+          "more": 12,
+          "unseen": [
+            {
+              "frame": [
+                0,
+                100,
+                390,
+                400
+              ],
+              "why": "a web page that tells nothing of its content"
+            }
+          ],
+          "detailed": true
+        }
+      }
+    }
+  }
+}

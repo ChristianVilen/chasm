@@ -128,6 +128,9 @@ impl Session {
                 Some(Duration::from_secs(45) + waits)
             }
             Request::RunScript(_) => Some(Duration::from_secs(45)),
+            // An action may wait two minutes for what it leads to, and for
+            // the device before that.
+            Request::Device(_) => Some(Duration::from_secs(300)),
             _ => None,
         };
         if longer.is_some() {

@@ -7,23 +7,25 @@
 //! with or without a shim, so what fails here never stops it: the run's
 //! [`DeviceLink`] says why it can't be shown.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufReader};
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_core::channel::ChannelPaths;
 use chasm_core::ipc::IpcStream;
-use chasm_device_protocol::journal::{Cursor, Kinds};
+use chasm_device_protocol::journal::{Cursor, Entry, JournalReader, Kinds, Record};
 use chasm_device_protocol::run::{self, About, BackendIntent, Intent, Limits, Retention, Status};
 use chasm_device_protocol::{
-    Actor, DeviceState, Event, Features, Hello, PROTOCOL, Refusal, Request, Role, read_msg,
-    write_gated,
+    Act, ActionResult, Actor, DeviceState, Event, Features, Hello, PROTOCOL, Refusal, Request,
+    RequestId, Role, UiTree, read_msg, write_gated,
 };
 use chasm_protocol::{DeviceControl, DeviceLink, DeviceRun};
 use chasm_run::session_dir::{self, INTENT, SHIM_LOG};
@@ -230,6 +232,8 @@ pub(super) struct Run {
     left: AtomicBool,
     /// It is being ended: no shim is started for it anymore.
     ending: AtomicBool,
+    /// What agents were shown of it, and who acts now.
+    pub shown: super::drive::Shown,
     /// When an agent last did something on it.
     pub work: super::hold::Work,
 }
@@ -237,7 +241,62 @@ pub(super) struct Run {
 struct Inner {
     link: DeviceLink,
     state: DeviceState,
+    /// How often the user was seen to take control.
+    user_came: u64,
     stream: Option<IpcStream>,
+    /// Whoever waits for an answer of the shim's, by the `req` of a read or
+    /// the `id` of an act. Dropped with the connection.
+    asked: HashMap<u128, mpsc::Sender<Answer>>,
+    last_req: u64,
+}
+
+impl Inner {
+    fn follow(&mut self, state: DeviceState) {
+        let user = Some(Actor::User);
+        if state.control == user && self.state.control != user {
+            self.user_came += 1;
+        }
+        self.state = state;
+    }
+}
+
+/// What a shim answers a request with.
+#[derive(Debug)]
+pub(super) enum Answer {
+    Acted(Box<ActionResult>),
+    Tree(Box<UiTree>),
+    Screenshot(PathBuf),
+    Refused(Refusal, String),
+}
+
+/// No answer came.
+#[derive(Debug)]
+pub(super) struct NoAnswer {
+    /// The shim may have the request, and may have carried it out.
+    pub sent: bool,
+    pub why: String,
+}
+
+/// Hands `f` the records of the journal in `dir` from `from` on, and
+/// returns the number to read on from.
+pub(super) fn each(
+    dir: &Path,
+    from: Cursor,
+    kinds: Kinds,
+    mut f: impl FnMut(Record),
+) -> io::Result<u64> {
+    let mut reader = JournalReader::open(dir, from)?;
+    loop {
+        let chunk = reader.read(kinds, 4 << 20)?;
+        for record in chunk.records().map_err(io::Error::other)? {
+            if !matches!(record.entry, Entry::Unknown) {
+                f(record);
+            }
+        }
+        if chunk.end {
+            return Ok(chunk.next_seq);
+        }
+    }
 }
 
 impl Run {
@@ -294,11 +353,15 @@ impl Run {
             inner: Mutex::new(Inner {
                 link: DeviceLink::Connecting {},
                 state: DeviceState::default(),
+                user_came: 0,
                 stream: None,
+                asked: HashMap::new(),
+                last_req: 0,
             }),
             used_ms: AtomicI64::new(0),
             left: AtomicBool::new(false),
             ending: AtomicBool::new(false),
+            shown: Default::default(),
             work: Default::default(),
         });
         let following = run.clone();
@@ -322,7 +385,14 @@ impl Run {
                     session: session.clone(),
                 },
             }),
+            ask: None,
         }
+    }
+
+    /// The device's state, while its shim is connected.
+    pub fn state(&self) -> Option<DeviceState> {
+        let inner = self.inner();
+        (inner.link == DeviceLink::Connected {}).then(|| inner.state.clone())
     }
 
     /// Who has control. Without a viewer that can be had nobody does.
@@ -332,6 +402,46 @@ impl Run {
             DeviceLink::Connected {} => inner.state.control.as_ref().into(),
             DeviceLink::Connecting {} => Holder::Unknown,
             DeviceLink::Unavailable { .. } => Holder::Nobody,
+        }
+    }
+
+    /// How often the user was seen to take control.
+    pub fn user_came(&self) -> u64 {
+        self.inner().user_came
+    }
+
+    pub fn journal(&self) -> PathBuf {
+        self.dir.join(run::JOURNAL_DIR)
+    }
+
+    /// The number the next record of the journal gets.
+    pub fn next_seq(&self) -> io::Result<u64> {
+        JournalReader::open(&self.journal(), Cursor::End).map(|j| j.next_seq())
+    }
+
+    /// Performs an action, once: if the shim dies, the next one is asked
+    /// for the result by the same ID. Once `gone` is set the action is
+    /// called off, and its result still awaited.
+    pub fn act(&self, act: Act, gone: &AtomicBool) -> Result<Answer, NoAnswer> {
+        // The shim ends it at its limit. More is for a shim to be started.
+        let deadline = Instant::now() + act.limit() + START;
+        self.ask(act.id, &Request::Act(Box::new(act)), deadline, gone)
+    }
+
+    pub fn tree(&self, offscreen: bool) -> Result<UiTree, String> {
+        match self.read(|req| Request::Tree { req, offscreen })? {
+            Answer::Tree(tree) => Ok(*tree),
+            Answer::Refused(_, detail) => Err(detail),
+            other => Err(format!("the device's viewer answered {other:?}")),
+        }
+    }
+
+    /// Takes a picture of the screen, a PNG file.
+    pub fn screenshot(&self) -> Result<PathBuf, String> {
+        match self.read(|req| Request::Screenshot { req })? {
+            Answer::Screenshot(file) => Ok(file),
+            Answer::Refused(_, detail) => Err(detail),
+            other => Err(format!("the device's viewer answered {other:?}")),
         }
     }
 
@@ -345,6 +455,94 @@ impl Run {
     fn tell(&self, request: &Request) {
         if let Some(stream) = &mut self.inner().stream {
             let _ = write_gated(stream, Features::EMPTY, request);
+        }
+    }
+
+    fn read(&self, request: impl FnOnce(u64) -> Request) -> Result<Answer, String> {
+        let req = {
+            let mut inner = self.inner();
+            inner.last_req += 1;
+            inner.last_req
+        };
+        let never = AtomicBool::new(false);
+        let deadline = Instant::now() + START;
+        self.ask(req.into(), &request(req), deadline, &never)
+            .map_err(|e| e.why)
+    }
+
+    /// Sends a request and waits for its answer, over as many shims as it
+    /// takes.
+    fn ask(
+        &self,
+        id: u128,
+        request: &Request,
+        deadline: Instant,
+        gone: &AtomicBool,
+    ) -> Result<Answer, NoAnswer> {
+        let mut sent = false;
+        let mut canceled = false;
+        loop {
+            let failed = |why: &str| {
+                Err(NoAnswer {
+                    sent,
+                    why: why.to_owned(),
+                })
+            };
+            if self.ending.load(Ordering::SeqCst) {
+                return failed("the device is being closed");
+            }
+            if self.stopped() {
+                return failed("Chasm is restarting");
+            }
+            if Instant::now() >= deadline {
+                return failed("the device's viewer doesn't answer");
+            }
+            let answer = {
+                let mut inner = self.inner();
+                if let DeviceLink::Unavailable { why } = &inner.link {
+                    return failed(why);
+                }
+                let Inner { stream, asked, .. } = &mut *inner;
+                stream.as_mut().map(|stream| {
+                    let (tx, rx) = mpsc::channel();
+                    asked.insert(id, tx);
+                    if write_gated(stream, Features::EMPTY, request).is_err() {
+                        asked.remove(&id);
+                    }
+                    rx
+                })
+            };
+            let Some(answer) = answer else {
+                thread::sleep(POLL);
+                continue;
+            };
+            sent = true;
+            loop {
+                match answer.recv_timeout(POLL * 2) {
+                    Ok(answer) => return Ok(answer),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                if Instant::now() >= deadline {
+                    self.inner().asked.remove(&id);
+                    break;
+                }
+                if !canceled && gone.load(Ordering::SeqCst) {
+                    canceled = true;
+                    if let Some(stream) = &mut self.inner().stream {
+                        let _ = write_gated(stream, Features::EMPTY, &Request::CancelAct { id });
+                    }
+                }
+            }
+            // The connection is about to be noticed as lost.
+            thread::sleep(POLL);
+        }
+    }
+
+    fn answered(&self, id: u128, answer: Answer) {
+        let waiting = self.inner().asked.remove(&id);
+        if let Some(waiting) = waiting {
+            let _ = waiting.send(answer);
         }
     }
 
@@ -416,6 +614,7 @@ impl Run {
         self.set(|inner| {
             inner.link = DeviceLink::Unavailable { why };
             inner.stream = None;
+            inner.asked.clear();
             inner.state = DeviceState::default();
         });
     }
@@ -448,6 +647,7 @@ impl Run {
                         self.set(|inner| {
                             inner.link = DeviceLink::Connecting {};
                             inner.stream = None;
+                            inner.asked.clear();
                         });
                     }
                 }
@@ -567,7 +767,7 @@ impl Run {
         }
         self.set(|inner| {
             inner.link = DeviceLink::Connected {};
-            inner.state = welcome.state;
+            inner.follow(welcome.state);
             inner.stream = Some(write);
         });
         if self.stopped() {
@@ -581,7 +781,7 @@ impl Run {
     fn listen(&self, mut reader: BufReader<IpcStream>) {
         while let Ok(Some(event)) = read_msg::<Event>(&mut reader) {
             match event {
-                Event::State(state) => self.set(|inner| inner.state = *state),
+                Event::State(state) => self.set(|inner| inner.follow(*state)),
                 Event::Tailed(chunk) if !chunk.frames.is_empty() => {
                     self.used_ms.store(now_ms(), Ordering::Relaxed);
                 }
@@ -592,6 +792,23 @@ impl Run {
                     // A later chasmd follows it.
                     self.left.store(true, Ordering::SeqCst);
                     return;
+                }
+                Event::ActDone { id, result } => self.answered(id, Answer::Acted(result)),
+                Event::Tree { req, tree } => self.answered(req.into(), Answer::Tree(tree)),
+                Event::Screenshot { req, file } => {
+                    let file = self.dir.join(run::MEDIA_DIR).join(file);
+                    self.answered(req.into(), Answer::Screenshot(file));
+                }
+                Event::Refused {
+                    reason,
+                    request: Some(request),
+                    detail,
+                } => {
+                    let id = match request {
+                        RequestId::Req(req) => req.into(),
+                        RequestId::Act(id) => id,
+                    };
+                    self.answered(id, Answer::Refused(reason, detail));
                 }
                 Event::Ended { .. } => return,
                 _ => {}

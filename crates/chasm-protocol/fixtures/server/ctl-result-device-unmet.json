@@ -1,0 +1,70 @@
+{
+  "CtlResult": {
+    "req": 64,
+    "response": {
+      "Device": {
+        "outcome": "Unmet",
+        "message": "Tapped.",
+        "next": "Look at the errors.",
+        "expected": {
+          "what": {
+            "Appears": "Home"
+          },
+          "held": false
+        },
+        "errors": [
+          "error Harbor: 409"
+        ],
+        "changes": {
+          "added": [
+            {
+              "id": "e7",
+              "kind": "button",
+              "text": "Sign in",
+              "identifier": "sign-in",
+              "state": [
+                "disabled"
+              ],
+              "depth": 1,
+              "frame": [
+                24,
+                480,
+                342,
+                50
+              ]
+            }
+          ],
+          "changed": [
+            {
+              "id": "e5",
+              "kind": "text field",
+              "value": "ada",
+              "placeholder": "Email",
+              "frame": [
+                24,
+                300,
+                342,
+                44
+              ]
+            }
+          ],
+          "gone": [
+            {
+              "id": "e2",
+              "text": "Loading",
+              "frame": [
+                0,
+                0,
+                10,
+                10
+              ]
+            }
+          ],
+          "more_gone": 3,
+          "more": 2,
+          "keyboard": false
+        }
+      }
+    }
+  }
+}

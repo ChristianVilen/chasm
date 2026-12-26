@@ -1,0 +1,12 @@
+{
+  "CtlResult": {
+    "req": 70,
+    "response": {
+      "Device": {
+        "outcome": "NotDone",
+        "message": "There is no e99 on the screen.",
+        "next": "Look first."
+      }
+    }
+  }
+}

@@ -35,6 +35,8 @@ pub enum Request {
     /// Read or act on the page in the target chat's browser, through the
     /// connected app.
     Browser(crate::BrowserCall),
+    /// Look at or act on a worktree's device.
+    Device(Box<crate::DeviceUse>),
     /// chasmd's state, bounded whatever the outbox holds.
     Status,
     /// Outbox rows enqueued after the position `after` (0 for the first),
@@ -205,6 +207,8 @@ pub enum Response {
     BrowserUnconfirmed,
     /// The page's answer to a `Browser` request.
     Browser(crate::BrowserReply),
+    /// What came of a `Device` request.
+    Device(Box<crate::DeviceReport>),
     Status(Status),
     Outbox(OutboxPage),
     ShuttingDown,

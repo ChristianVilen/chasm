@@ -1,0 +1,16 @@
+{
+  "Ctl": {
+    "req": 61,
+    "request": {
+      "Device": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm"
+        },
+        "verb": {
+          "Screenshot": {}
+        }
+      }
+    }
+  }
+}

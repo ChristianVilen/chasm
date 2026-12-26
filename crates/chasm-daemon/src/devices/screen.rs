@@ -1,0 +1,1433 @@
+//! A device's screen for a model to read: the elements that say or do
+//! something, each once, with a short name to act on it by.
+//!
+//! A tree has several elements for what a person sees as one: a row with
+//! its cell, its content view and three labels. [`Screen::brief`] keeps the
+//! outermost that can be acted on and gives it the texts within.
+
+use std::collections::{HashMap, HashSet};
+
+use chasm_device_protocol::{
+    ElementRef, Node, Point, Rect, Screen as Lit, Selector, Traits, UiTree, folded, is_invisible,
+};
+use chasm_protocol::{DeviceChanges, DeviceElement, DeviceScreen, DeviceUnseen};
+
+/// How many elements a screen lists, unless all are asked for. More than a
+/// person could see on one, as what is left out seems not to be there.
+const LISTED: usize = 200;
+/// How many of those that changed, and of those that were added.
+const CHANGED: usize = 25;
+/// What is gone is rarely of interest, as after a scroll.
+const GONE: usize = 4;
+/// Elements a text may mean.
+const NEAR: usize = 8;
+/// How much of a text is shown, in characters.
+const TEXT: usize = 120;
+/// How much where an element is looked at by itself.
+const WHOLE_TEXT: usize = 2000;
+
+/// The state of what something is over. That comes and goes with the
+/// keyboard, and isn't told as a change.
+const COVERED: &str = "covered";
+
+/// `text` from the device on one line, without what could disguise it or
+/// steer a terminal, and at most `max` characters long.
+pub(super) fn plain(text: &str, max: usize) -> String {
+    let shown: String = seen(text).collect();
+    let mut out = String::new();
+    let mut left = max;
+    for word in shown.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+            left = left.saturating_sub(1);
+        }
+        for c in word.chars() {
+            if left == 0 {
+                out.push('…');
+                return out;
+            }
+            out.push(c);
+            left -= 1;
+        }
+    }
+    out
+}
+
+/// As [`plain`], but with every space, for what a field holds: they are part
+/// of it. A long one is cut in the middle, as text is added at the end.
+fn spaced(text: &str, max: usize) -> String {
+    let text: Vec<char> = seen(text).collect();
+    if text.len() <= max {
+        return text.into_iter().collect();
+    }
+    let (start, end) = (&text[..max / 2], &text[text.len() - max.div_ceil(2)..]);
+    start.iter().chain(&['…']).chain(end).collect()
+}
+
+/// The characters of `text` that can be seen or take up room, any space as a
+/// plain one.
+fn seen(text: &str) -> impl Iterator<Item = char> {
+    let space = |c: char| c.is_control() || c.is_whitespace();
+    (text.chars().filter(|c| !is_invisible(*c))).map(move |c| if space(c) { ' ' } else { c })
+}
+
+/// `NavigationBar` as `navigation bar`, and `UIView` as `ui view`.
+fn words(name: &str) -> String {
+    let name: Vec<char> = plain(name, 40).chars().collect();
+    let mut out = String::new();
+    for (i, c) in name.iter().enumerate() {
+        let lower = |at: Option<&char>| at.is_some_and(|c| c.is_lowercase());
+        let starts = lower(i.checked_sub(1).and_then(|i| name.get(i))) || lower(name.get(i + 1));
+        if i > 0 && c.is_uppercase() && starts {
+            out.push(' ');
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
+fn is_field(n: &Node) -> bool {
+    n.traits.has(Traits::TEXT_FIELD) || matches!(n.kind.as_str(), "TextField" | "TextView")
+}
+
+fn scrolls(n: &Node) -> bool {
+    n.traits.has(Traits::SCROLLS)
+        || matches!(n.kind.as_str(), "ScrollView" | "Table" | "CollectionView")
+}
+
+/// Whether it is there to be tapped.
+pub(super) fn acts(n: &Node) -> bool {
+    n.traits.has(Traits::BUTTON)
+        || is_field(n)
+        || matches!(
+            n.kind.as_str(),
+            "Button"
+                | "Cell"
+                | "Link"
+                | "Switch"
+                | "Slider"
+                | "Tab"
+                | "Stepper"
+                | "SegmentedControl"
+        )
+}
+
+/// Whether it is the header or the footer of a list, which is a cell that
+/// does nothing.
+fn is_header(n: &Node) -> bool {
+    n.element.class.contains("HeaderFooter")
+}
+
+/// The alert that iOS itself shows over everything, by its index.
+pub(super) fn system_asks(tree: &UiTree) -> Option<usize> {
+    (tree.app.as_deref() == Some("com.apple.springboard"))
+        .then(|| tree.nodes.iter().position(|n| n.kind == "Alert"))?
+}
+
+fn is_keyboard(n: &Node) -> bool {
+    matches!(n.kind.as_str(), "Keyboard" | "Key")
+        || (n.kind.is_empty() && n.element.class == "Keyboard")
+}
+
+fn kind(n: &Node) -> String {
+    let name = match n.kind.as_str() {
+        _ if n.is_secure() => "secure field",
+        "Text" => "",
+        "TextField" => "field",
+        "TextView" => "text area",
+        "Cell" => "row",
+        "Table" | "Collection" | "CollectionView" => "list",
+        "ScrollView" => "scroll area",
+        "" if n.traits.has(Traits::BUTTON) => "button",
+        "" if n.traits.has(Traits::TEXT_FIELD) => "field",
+        "" if n.traits.has(Traits::BUSY) => "spinner",
+        "" if n.traits.has(Traits::SCROLLS) => "scroll area",
+        "" => "",
+        other => return words(other),
+    };
+    name.to_owned()
+}
+
+fn label(n: &Node) -> &str {
+    n.element.label.as_deref().unwrap_or_default().trim()
+}
+
+fn state(n: &Node) -> Vec<String> {
+    let named = [
+        (Traits::DISABLED, "disabled"),
+        (Traits::SELECTED, "selected"),
+        (Traits::FOCUSED, "focused"),
+        (Traits::BUSY, "busy"),
+        (Traits::COVERED, COVERED),
+    ];
+    let mut state: Vec<String> = (named.iter())
+        .filter(|(bit, _)| n.traits.has(*bit))
+        .map(|(_, name)| (*name).to_owned())
+        .collect();
+    if kind(n) == "spinner" {
+        state.retain(|s| s != "busy");
+    }
+    if n.is_secure() {
+        let filled = n.value.as_ref().is_some_and(|v| !v.is_empty());
+        state.push(if filled { "filled" } else { "empty" }.to_owned());
+    }
+    state
+}
+
+/// What it is named in commands, such as `e12`.
+fn name(n: &Node) -> String {
+    format!("e{}", n.element.id)
+}
+
+fn element(n: &Node, depth: u32, text: String, max: usize) -> DeviceElement {
+    let shown = |t: &Option<String>| {
+        t.as_deref()
+            .map(|t| plain(t, max))
+            .filter(|t| !t.is_empty())
+    };
+    let held = spaced(n.value.as_deref().unwrap_or_default(), max);
+    let empty = held.is_empty();
+    let value = match is_field(n) {
+        _ if n.is_secure() => None,
+        // An empty one is told from one that couldn't be read.
+        true => Some(held),
+        false => shown(&n.value).filter(|v| *v != text),
+    };
+    DeviceElement {
+        id: name(n),
+        kind: kind(n),
+        text,
+        placeholder: shown(&n.placeholder).filter(|_| empty),
+        value,
+        identifier: shown(&n.element.identifier),
+        state: state(n),
+        row: None,
+        depth,
+        frame: [n.frame.x, n.frame.y, n.frame.width, n.frame.height].map(|v| v.round() as i32),
+    }
+}
+
+/// What is on a screen.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Screen {
+    pub app: Option<String>,
+    pub size: [i32; 2],
+    pub keyboard: bool,
+    pub elements: Vec<DeviceElement>,
+    pub unseen: Vec<DeviceUnseen>,
+    detailed: bool,
+    /// All that the fields hold whose text is cut where they are listed, by
+    /// their names.
+    held: HashMap<String, String>,
+}
+
+struct Walk<'a> {
+    nodes: &'a [Node],
+    children: Vec<Vec<usize>>,
+    max: usize,
+    out: Vec<DeviceElement>,
+}
+
+/// The size of the screen as the interface is turned, in points.
+pub(super) fn size(lit: Option<&Lit>) -> [i32; 2] {
+    use chasm_device_protocol::Orientation::*;
+    let Some(lit) = lit else { return [0, 0] };
+    let [w, h] = [lit.width, lit.height].map(|v| v.round() as i32);
+    match lit.orientation {
+        Portrait | PortraitUpsideDown => [w, h],
+        LandscapeLeft | LandscapeRight => [h, w],
+    }
+}
+
+/// What element `i` is in, from the inside out. As in [`children`], a
+/// parent that doesn't come before its child counts as none.
+fn above(nodes: &[Node], i: usize) -> impl Iterator<Item = usize> {
+    let up = |i: &usize| nodes[*i].parent.map(|p| p as usize).filter(|p| p < i);
+    std::iter::successors(up(&i), up)
+}
+
+/// The children of each element. A parent that doesn't come before its
+/// child, which no shim sends, counts as none.
+fn children(nodes: &[Node]) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let mut children = vec![Vec::new(); nodes.len()];
+    let mut roots = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        match n.parent.map(|p| p as usize).filter(|p| *p < i) {
+            Some(p) => children[p].push(i),
+            None => roots.push(i),
+        }
+    }
+    (children, roots)
+}
+
+impl Screen {
+    /// The elements worth a model's attention.
+    pub fn brief(tree: &UiTree, size: [i32; 2]) -> Self {
+        let (children, roots) = children(&tree.nodes);
+        let mut walk = Walk {
+            nodes: &tree.nodes,
+            children,
+            max: TEXT,
+            out: Vec::new(),
+        };
+        // What the system asks is over everything, and only it can be reached.
+        let asked = system_asks(tree);
+        for root in asked.map_or(roots, |alert| vec![alert]) {
+            walk.brief(root, 0, "");
+        }
+        name_rows(&mut walk.out);
+        // Its texts may be out of view, which isn't the app's fault.
+        for row in walk.out.iter_mut().filter(|e| e.kind == "row") {
+            let [_, y, _, h] = row.frame;
+            if y < 0 || y + h > size[1] {
+                row.state.push("cut-off".into());
+            }
+        }
+        // Of a row all but out of view only an edge is left, without words.
+        let mut from = 0;
+        while let Some(at) = (from..walk.out.len()).find(|i| is_edge(&walk.out[*i])) {
+            let holds = walk
+                .out
+                .get(at + 1)
+                .is_some_and(|e| e.depth > walk.out[at].depth);
+            from = if holds { at + 1 } else { at };
+            if !holds {
+                walk.out.remove(at);
+            }
+        }
+        Self::with(tree, size, walk.out, false)
+    }
+
+    /// Every element, or those of `of`, an index in the tree, with their
+    /// places and identifiers.
+    pub fn whole(tree: &UiTree, size: [i32; 2], of: Option<usize>) -> Self {
+        let (children, roots) = children(&tree.nodes);
+        let mut walk = Walk {
+            nodes: &tree.nodes,
+            children,
+            max: if of.is_some() { WHOLE_TEXT } else { TEXT },
+            out: Vec::new(),
+        };
+        for root in of.map_or(roots, |of| vec![of]) {
+            walk.whole(root, 0);
+        }
+        Self::with(tree, size, walk.out, true)
+    }
+
+    fn with(tree: &UiTree, size: [i32; 2], elements: Vec<DeviceElement>, detailed: bool) -> Self {
+        Self {
+            app: tree.app.as_deref().map(|a| plain(a, TEXT)),
+            size,
+            keyboard: tree.nodes.iter().any(is_keyboard),
+            elements,
+            unseen: (tree.unseen.iter())
+                .map(|u| DeviceUnseen {
+                    frame: [u.frame.x, u.frame.y, u.frame.width, u.frame.height]
+                        .map(|v| v.round() as i32),
+                    why: plain(&u.why, TEXT),
+                })
+                .collect(),
+            detailed,
+            held: (tree.nodes.iter())
+                .filter(|n| is_field(n) && !n.is_secure())
+                .filter_map(|n| Some((name(n), n.value.clone()?)))
+                .filter(|(_, held)| held.chars().count() > TEXT)
+                .collect(),
+        }
+    }
+
+    /// Where in the list `n` is.
+    fn listed(&self, n: &Node) -> Option<usize> {
+        let name = name(n);
+        self.elements.iter().position(|e| e.id == name)
+    }
+
+    pub fn is_busy(&self) -> bool {
+        (self.elements.iter()).any(|e| e.kind == "spinner" || e.state.iter().any(|s| s == "busy"))
+    }
+
+    /// To be shown, cut to a length that is read at a glance.
+    pub fn show(&self) -> DeviceScreen {
+        let listed = if self.detailed {
+            self.elements.len()
+        } else {
+            LISTED
+        };
+        DeviceScreen {
+            app: self.app.clone(),
+            size: self.size,
+            keyboard: self.keyboard,
+            elements: self.elements.iter().take(listed).cloned().collect(),
+            more: self.elements.len().saturating_sub(listed) as u32,
+            unseen: self.unseen.clone(),
+            detailed: self.detailed,
+        }
+    }
+
+    /// How it differs from `before`; `None` if it is mostly another.
+    pub fn since(&self, before: &Screen) -> Option<DeviceChanges> {
+        if self.app != before.app || self.size != before.size {
+            return None;
+        }
+        // `a` is of this screen, and `b` of the one before.
+        let same = |a: &DeviceElement, b: &DeviceElement| {
+            let state = |e: &DeviceElement| {
+                let state = e.state.iter().filter(|s| *s != COVERED);
+                state.cloned().collect::<Vec<_>>()
+            };
+            (&a.kind, &a.text, &a.value, &a.placeholder, state(a))
+                == (&b.kind, &b.text, &b.value, &b.placeholder, state(b))
+                && self.held.get(&a.id) == before.held.get(&b.id)
+        };
+        let mut changes = DeviceChanges::default();
+        for e in &self.elements {
+            match before.elements.iter().find(|b| b.id == e.id) {
+                None => changes.added.push(e.clone()),
+                Some(b) if !same(e, b) => changes.changed.push(e.clone()),
+                Some(_) => {}
+            }
+        }
+        if changes.added.len() * 10 >= self.elements.len() * 6 && !changes.added.is_empty() {
+            return None;
+        }
+        let now: HashSet<&str> = self.elements.iter().map(|e| e.id.as_str()).collect();
+        let gone = (before.elements.iter()).filter(|b| !now.contains(b.id.as_str()));
+        // One made anew that is the same to a reader is only listed under
+        // its new name.
+        changes.gone = gone
+            .filter(|b| !changes.added.iter().any(|a| same(a, b)))
+            .cloned()
+            .collect();
+        let mut cut = |list: &mut Vec<DeviceElement>, keep: usize| {
+            changes.more += list.len().saturating_sub(keep) as u32;
+            list.truncate(keep);
+        };
+        cut(&mut changes.changed, CHANGED);
+        cut(&mut changes.added, CHANGED);
+        if changes.gone.len() > GONE {
+            changes.more_gone = (changes.gone.len() - GONE / 2) as u32;
+            changes.gone.truncate(GONE / 2);
+        }
+        changes.keyboard = (self.keyboard != before.keyboard).then_some(self.keyboard);
+        Some(changes)
+    }
+}
+
+fn is_edge(e: &DeviceElement) -> bool {
+    let cut = e.state.iter().any(|s| s == "cut-off");
+    cut && e.text.is_empty() && e.identifier.is_none()
+}
+
+/// Has each element that others are the same as say which row it is in.
+fn name_rows(elements: &mut [DeviceElement]) {
+    let mut times: HashMap<(String, String), u32> = HashMap::new();
+    let key = |e: &DeviceElement| (e.kind.clone(), e.text.clone());
+    for e in elements.iter().filter(|e| e.kind != "row") {
+        *times.entry(key(e)).or_default() += 1;
+    }
+    let mut row: Option<(u32, String)> = None;
+    for e in elements {
+        if row.as_ref().is_some_and(|(depth, _)| e.depth <= *depth) {
+            row = None;
+        }
+        if e.kind == "row" {
+            row = Some((e.depth, e.text.clone()));
+        } else if !e.kind.is_empty() && times.get(&key(e)).is_some_and(|n| *n > 1) {
+            e.row = row.as_ref().map(|r| r.1.clone()).filter(|r| !r.is_empty());
+        }
+    }
+}
+
+impl Walk<'_> {
+    fn whole(&mut self, i: usize, depth: u32) {
+        let n = &self.nodes[i];
+        if n.kind == "Key" {
+            return;
+        }
+        let mut e = element(n, depth, plain(label(n), self.max), self.max);
+        if e.kind.is_empty() && e.text.is_empty() {
+            e.kind = words(n.element.class.rsplit('.').next().unwrap_or_default());
+        }
+        self.out.push(e);
+        for c in self.children[i].clone() {
+            self.whole(c, depth + 1);
+        }
+    }
+
+    fn in_same_kind(&self, i: usize) -> bool {
+        let outer = above(self.nodes, i).find(|i| acts(&self.nodes[*i]));
+        outer.is_some_and(|o| kind(&self.nodes[o]) == kind(&self.nodes[i]))
+    }
+
+    fn in_alert(&self, i: usize) -> bool {
+        let mut around = std::iter::once(i).chain(above(self.nodes, i));
+        around.any(|i| self.nodes[i].kind == "Alert")
+    }
+
+    /// `said` is the folded text of the element this is within.
+    fn brief(&mut self, i: usize, depth: u32, said: &str) {
+        let n = &self.nodes[i];
+        let own = label(n);
+        // The arrow at the end of a row says nothing that the row doesn't.
+        let arrow = own == "chevron" && n.traits.has(Traits::DISABLED);
+        if is_keyboard(n) || arrow {
+            return;
+        }
+        // Of how the system builds an alert.
+        let part = n.kind == "ScrollView" && own.is_empty() && self.in_alert(i);
+        // SwiftUI has a menu's button in a button of the same name.
+        let nested = acts(n) && self.in_same_kind(i);
+        let mut push = |text: String| {
+            let said = folded(&text);
+            self.out.push(element(n, depth, text, TEXT));
+            said
+        };
+        if is_field(n) {
+            push(plain(own, TEXT));
+            return;
+        }
+        let (said, depth) = if acts(n) {
+            let mut texts = Vec::new();
+            if !own.is_empty() {
+                texts.push(own.to_owned());
+            }
+            texts_within(self.nodes, &self.children, i, &mut texts);
+            let text = plain(&texts.join(", "), TEXT);
+            match nested && !text.is_empty() && folded(&text) == said {
+                true => (said.to_owned(), depth),
+                false => (push(text), depth + 1),
+            }
+        } else if part {
+            (said.to_owned(), depth)
+        } else if scrolls(n) || matches!(n.kind.as_str(), "Alert" | "Sheet" | "Dialog") {
+            push(plain(own, TEXT));
+            (said.to_owned(), depth + 1)
+        } else if n.traits.has(Traits::BUSY) {
+            push(plain(own, TEXT));
+            return;
+        } else if self.children[i].is_empty() {
+            let shown = [Some(own), n.value.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|t| !t.is_empty() && (said.is_empty() || !said.contains(&folded(t))));
+            // One without words is still something to tap or look for.
+            let named = said.is_empty() && n.kind != "Text" && n.element.identifier.is_some();
+            if shown || named {
+                push(plain(own, TEXT));
+            }
+            return;
+        } else {
+            // A container that says what nothing in it does.
+            let mut inner = Vec::new();
+            texts_within(self.nodes, &self.children, i, &mut inner);
+            let inner = folded(&inner.join(" "));
+            let bar = matches!(n.kind.as_str(), "Window" | "Application" | "NavigationBar");
+            if !own.is_empty() && !bar && !inner.contains(&folded(own)) {
+                push(plain(own, TEXT));
+            }
+            (said.to_owned(), depth)
+        };
+        for c in self.children[i].clone() {
+            self.brief(c, depth, &said);
+        }
+    }
+}
+
+/// Adds the texts within element `i` that aren't of something to act on by
+/// itself, each once.
+fn texts_within(nodes: &[Node], children: &[Vec<usize>], i: usize, texts: &mut Vec<String>) {
+    for &c in &children[i] {
+        let n = &nodes[c];
+        if acts(n) || is_keyboard(n) {
+            continue;
+        }
+        for text in [
+            Some(label(n)),
+            n.value.as_deref().filter(|_| !n.is_secure()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let new = folded(text);
+            if !new.is_empty() && !texts.iter().any(|t| folded(t).contains(&new)) {
+                texts.push(text.to_owned());
+            }
+        }
+        texts_within(nodes, children, c, texts);
+    }
+}
+
+/// Something that says a text that was looked for.
+#[derive(Clone, Debug)]
+pub(super) struct Said {
+    element: ElementRef,
+    /// All that it says, so that one that says something else now is told
+    /// from what it was.
+    texts: [Option<String>; 3],
+    pub covered: bool,
+    pub frame: Rect,
+}
+
+impl PartialEq for Said {
+    /// Whether it is the same that says the same, wherever it is.
+    fn eq(&self, other: &Self) -> bool {
+        self.element == other.element && self.texts == other.texts
+    }
+}
+
+/// Whether the line of `e` shows `text`, which is folded.
+fn shows(e: &DeviceElement, text: &str) -> bool {
+    let shown = [Some(&e.text), e.value.as_ref(), e.placeholder.as_ref()];
+    let mut shown = shown.into_iter().flatten();
+    !text.is_empty() && shown.any(|t| folded(t).contains(text))
+}
+
+/// All that says `text` or has it as a part, in any case: the elements of
+/// `tree` by themselves, and the lines of `screen` for what only they show,
+/// such as the texts of several elements together or an empty field's hint.
+pub(super) fn saying(tree: &UiTree, screen: &Screen, text: &str) -> Vec<Said> {
+    let (says, text) = (Selector::text(text), folded(text));
+    let nodes = tree.nodes.iter().filter(|n| says.matches(n));
+    let mut said: Vec<Said> = nodes
+        .map(|n| Said {
+            element: n.element.clone(),
+            texts: [n.value.clone(), None, None],
+            covered: n.traits.has(Traits::COVERED),
+            frame: n.frame,
+        })
+        .collect();
+    // A line that changed says nothing anew if the part that matters stayed.
+    let (parts, _) = children(&tree.nodes);
+    let holds = |id: u64| {
+        let at = tree.nodes.iter().position(|n| n.element.id == id);
+        let mut left: Vec<usize> = at.into_iter().collect();
+        while let Some(i) = left.pop() {
+            if says.matches(&tree.nodes[i]) {
+                return true;
+            }
+            left.extend(&parts[i]);
+        }
+        false
+    };
+    for e in screen.elements.iter().filter(|e| shows(e, &text)) {
+        let id = reference(&e.id).unwrap_or_default();
+        if holds(id) {
+            continue;
+        }
+        let [x, y, width, height] = e.frame.map(|v| v as f32);
+        said.push(Said {
+            element: ElementRef {
+                id,
+                ..ElementRef::default()
+            },
+            texts: [Some(e.text.clone()), e.value.clone(), e.placeholder.clone()],
+            covered: e.state.iter().any(|s| s == COVERED),
+            frame: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+        });
+    }
+    said
+}
+
+/// What a text names on the screen.
+#[derive(Debug, PartialEq)]
+pub(super) enum Found {
+    /// The element at this index of the tree.
+    One(usize),
+    /// Several do, or only contain it: the listed elements it may be.
+    Maybe(Vec<DeviceElement>),
+    Nothing,
+}
+
+/// The elements that say exactly `text` themselves, in any case, by their
+/// indexes.
+fn exact(tree: &UiTree, screen: &Screen, text: &str) -> Vec<usize> {
+    let asked = folded(text);
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let nodes = &tree.nodes;
+    let listed = |i: usize| screen.listed(&nodes[i]).map(|at| &screen.elements[at]);
+    let exact = |i: &usize| {
+        let n = &nodes[*i];
+        let is = |t: Option<&str>| t.is_some_and(|t| folded(t) == asked);
+        !is_keyboard(n)
+            && (is(n.element.label.as_deref())
+                || is(n.element.identifier.as_deref())
+                || (is_field(n) && is(n.placeholder.as_deref()))
+                || is(listed(*i).map(|e| e.text.as_str()))
+                || (!is_field(n) && is(n.value.as_deref())))
+    };
+    (0..nodes.len()).filter(exact).collect()
+}
+
+/// As [`exact`], each as what of it can be acted on: a card for a text in it.
+fn named(tree: &UiTree, screen: &Screen, text: &str) -> Vec<usize> {
+    let nodes = &tree.nodes;
+    // Of what is within one another, only what can be acted on.
+    let holder = |i: usize| {
+        std::iter::once(i)
+            .chain(above(nodes, i))
+            .find(|i| acts(&nodes[*i]))
+            .unwrap_or(i)
+    };
+    let mut found: Vec<usize> = (exact(tree, screen, text).into_iter())
+        .map(holder)
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// The field directly below the title at `title`, an index in the tree, if
+/// there is one and not several.
+fn field_below(tree: &UiTree, screen: &Screen, title: usize) -> Option<usize> {
+    /// The most that is between them.
+    const GAP: f32 = 24.0;
+    let nodes = &tree.nodes;
+    let above = &nodes[title];
+    // A row that isn't a list's header is something by itself.
+    if acts(above) && !is_header(above) {
+        return None;
+    }
+    let at = screen.listed(above)?;
+    let mut after = (screen.elements[at + 1..].iter())
+        .filter(|e| !(e.kind == "row" && e.text.is_empty()))
+        .map(|e| nodes.iter().position(|n| name(n) == e.id));
+    let field = after.next()??;
+    let (a, f) = (above.frame, nodes[field].frame);
+    let gap = f.y - (a.y + a.height);
+    let is_below = (-1.0..=GAP).contains(&gap) && f.x < a.x + a.width && a.x < f.x + f.width;
+    let several = after.next().flatten().is_some_and(|i| is_field(&nodes[i]));
+    (is_field(&nodes[field]) && is_below && !several).then_some(field)
+}
+
+/// As [`find`], for what is to be typed into: of several that say `text` the
+/// one field, or the field that `text` is the title of.
+pub(super) fn find_field(tree: &UiTree, screen: &Screen, text: &str) -> Found {
+    let named = named(tree, screen, text);
+    let mut fields = named.iter().copied().filter(|i| is_field(&tree.nodes[*i]));
+    let field = match (fields.next(), fields.next(), &named[..]) {
+        (Some(one), None, _) => Some(one),
+        (None, _, [title]) => field_below(tree, screen, *title),
+        _ => None,
+    };
+    field.map_or_else(|| find(tree, screen, text), Found::One)
+}
+
+/// Of elements within one another only the outermost, but not a row around
+/// something that can be acted on.
+fn apart(nodes: &[Node], mut found: Vec<usize>) -> Vec<usize> {
+    let all = found.clone();
+    let holds = |row: usize| {
+        let mut acting = all.iter().filter(|i| acts(&nodes[**i]));
+        acting.any(|i| above(nodes, *i).any(|p| p == row))
+    };
+    found.retain(|i| nodes[*i].kind != "Cell" || !holds(*i));
+    let all = found.clone();
+    found.retain(|i| !above(nodes, *i).any(|p| all.contains(&p)));
+    found
+}
+
+/// Finds the element that says exactly `text`, in any case. One that can be
+/// acted on and says it itself comes before those that only hold it.
+pub(super) fn find(tree: &UiTree, screen: &Screen, text: &str) -> Found {
+    let asked = folded(text);
+    if asked.is_empty() {
+        return Found::Nothing;
+    }
+    let nodes = &tree.nodes;
+    let can_act = |i: &usize| acts(&nodes[*i]) && !is_header(&nodes[*i]);
+    let mut itself = exact(tree, screen, text);
+    itself.retain(can_act);
+    if let [one] = apart(nodes, itself)[..] {
+        return Found::One(one);
+    }
+    let mut found = apart(nodes, named(tree, screen, text));
+    if found.len() > 1 {
+        let acting: Vec<usize> = found.iter().copied().filter(can_act).collect();
+        if acting.len() == 1 {
+            found = acting;
+        }
+    }
+    match found[..] {
+        [one] => return Found::One(one),
+        [] => {}
+        _ => {
+            let them = (found.iter())
+                .filter_map(|i| Some(screen.elements[screen.listed(&nodes[*i])?].clone()));
+            return Found::Maybe(them.take(NEAR).collect());
+        }
+    }
+    let part = Selector::text(text);
+    let near: Vec<DeviceElement> = (screen.elements.iter())
+        .filter(|e| {
+            let node = nodes.iter().find(|n| name(n) == e.id);
+            shows(e, &asked) || node.is_some_and(|n| part.matches(n))
+        })
+        .take(NEAR)
+        .cloned()
+        .collect();
+    if near.is_empty() {
+        Found::Nothing
+    } else {
+        Found::Maybe(near)
+    }
+}
+
+/// The largest area that scrolls, else the whole screen.
+pub(super) fn scroll_area(tree: &UiTree, size: [i32; 2]) -> [f32; 4] {
+    let whole = [0.0, 0.0, size[0] as f32, size[1] as f32];
+    let areas = tree.nodes.iter().filter(|n| scrolls(n) && !is_keyboard(n));
+    let areas = areas.map(|n| on_screen(n, size));
+    areas
+        .max_by(|a, b| (a[2] * a[3]).total_cmp(&(b[2] * b[3])))
+        .filter(|a| a[2] >= 40.0 && a[3] >= 40.0)
+        .unwrap_or(whole)
+}
+
+/// The part of the element that is on the screen: left, top, width and
+/// height.
+pub(super) fn on_screen(n: &Node, size: [i32; 2]) -> [f32; 4] {
+    let f = n.frame;
+    let (left, top) = (f.x.max(0.0), f.y.max(0.0));
+    let right = (f.x + f.width).min(size[0] as f32);
+    let bottom = (f.y + f.height).min(size[1] as f32);
+    [left, top, (right - left).max(0.0), (bottom - top).max(0.0)]
+}
+
+/// What else is where the middle of element `id` is, without holding it or
+/// being in it: something that may be over it.
+pub(super) fn at_the_same_place(tree: &UiTree, id: u64) -> Option<String> {
+    let nodes = &tree.nodes;
+    let at = nodes.iter().position(|n| n.element.id == id)?;
+    let f = nodes[at].frame;
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let holds = |outer, inner| outer == inner || above(nodes, inner).any(|i| i == outer);
+    let tall = nodes.first().map_or(f32::MAX, |app| app.frame.height / 2.0);
+    let there = |i: &usize| {
+        let (n, f) = (&nodes[*i], nodes[*i].frame);
+        // A bar names itself, but its place is all that it may use.
+        !label(n).is_empty()
+            && !matches!(n.kind.as_str(), "Toolbar" | "NavigationBar")
+            && f.height < tall
+            && (f.x..f.x + f.width).contains(&x)
+            && (f.y..f.y + f.height).contains(&y)
+            && !holds(*i, at)
+            && !holds(at, *i)
+    };
+    (0..nodes.len())
+        .rfind(there)
+        .map(|i| label(&nodes[i]).to_owned())
+}
+
+/// The button that goes back, if the app shows one.
+pub(super) fn back_button(tree: &UiTree) -> Option<usize> {
+    tree.nodes.iter().position(|n| {
+        let named = n.kind == "BackButton" || n.element.identifier.as_deref() == Some("BackButton");
+        named || (acts(n) && folded(label(n)) == "back")
+    })
+}
+
+/// `120,340`, or `120 340`.
+pub(super) fn point(text: &str) -> Option<Point> {
+    let (x, y) = text.trim().split_once([',', ' '])?;
+    let at = Point::new(x.trim().parse().ok()?, y.trim().parse().ok()?);
+    at.is_finite().then_some(at)
+}
+
+/// The number in `e12`.
+pub(super) fn reference(text: &str) -> Option<u64> {
+    let digits = text.trim().trim_start_matches('@').strip_prefix('e')?;
+    let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    plain.then(|| digits.parse().ok())?
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_device_protocol::{ElementRef, Rect};
+
+    use super::*;
+
+    fn node(id: u64, parent: Option<u32>, kind: &str, label: &str) -> Node {
+        Node {
+            element: ElementRef {
+                id,
+                label: (!label.is_empty()).then(|| label.into()),
+                ..ElementRef::default()
+            },
+            kind: kind.into(),
+            parent,
+            frame: Rect {
+                x: 0.0,
+                y: 10.0 * id as f32,
+                width: 100.0,
+                height: 10.0,
+            },
+            ..Node::default()
+        }
+    }
+
+    fn tree(nodes: Vec<Node>) -> UiTree {
+        UiTree {
+            nodes,
+            ..UiTree::default()
+        }
+    }
+
+    fn brief(tree: &UiTree) -> Screen {
+        Screen::brief(tree, [400, 800])
+    }
+
+    fn lines(screen: &Screen) -> Vec<String> {
+        (screen.elements.iter())
+            .map(|e| {
+                format!(
+                    "{}{} {}:{}",
+                    " ".repeat(e.depth as usize),
+                    e.id,
+                    e.kind,
+                    e.text
+                )
+            })
+            .collect()
+    }
+
+    fn notes() -> UiTree {
+        tree(vec![
+            node(1, None, "Window", "Notes"),
+            node(2, Some(0), "Table", ""),
+            node(3, Some(1), "Cell", ""),
+            node(4, Some(2), "Text", "Groceries"),
+            node(5, Some(2), "Text", "Milk"),
+            node(6, Some(2), "Button", "Delete"),
+            node(7, Some(1), "Cell", "Plans, Trip"),
+            node(8, Some(6), "Text", "Plans"),
+            node(9, Some(0), "Button", "New"),
+            node(10, Some(8), "Text", "New"),
+            node(11, Some(0), "Keyboard", ""),
+            node(12, Some(10), "Key", "q"),
+        ])
+    }
+
+    #[test]
+    fn a_row_is_one_line_with_its_texts() {
+        let screen = brief(&notes());
+        assert_eq!(
+            lines(&screen),
+            [
+                "e2 list:",
+                " e3 row:Groceries, Milk",
+                "  e6 button:Delete",
+                " e7 row:Plans, Trip",
+                "e9 button:New",
+            ]
+        );
+        assert!(screen.keyboard);
+    }
+
+    /// A list with a field and a button made of a text and an icon.
+    fn todos(icon: &str, typed: &str) -> UiTree {
+        let mut field = node(3, Some(0), "TextField", "");
+        field.value = Some(typed.into());
+        field.placeholder = Some("New todo".into());
+        tree(vec![
+            node(1, None, "Table", ""),
+            node(2, Some(0), "Button", ""),
+            node(4, Some(1), "Text", "Buy milk"),
+            node(5, Some(1), "Image", icon),
+            field,
+        ])
+    }
+
+    #[test]
+    fn whatever_a_line_shows_is_said() {
+        let said = |tree: &UiTree, text: &str| saying(tree, &brief(tree), text);
+        let (done, open) = (todos("Selected", ""), todos("Circle", ""));
+        assert_eq!(brief(&open).elements[1].text, "Buy milk, Circle");
+        for e in brief(&open).elements {
+            for text in [Some(e.text), e.value, e.placeholder].into_iter().flatten() {
+                assert!(text.is_empty() || !said(&open, &text).is_empty(), "{text}");
+            }
+        }
+        assert!(said(&done, "Buy milk, Circle").is_empty());
+        // The text by itself is the same as before, whatever is beside it.
+        assert_eq!(said(&done, "Buy milk"), said(&open, "Buy milk"));
+        assert_ne!(said(&done, "buy milk, "), said(&open, "buy milk, "));
+        // A hint is there until something is typed.
+        assert_eq!(said(&open, "new todo").len(), 1);
+        assert!(said(&todos("Circle", "Eggs"), "new todo").is_empty());
+        assert!(said(&open, " ").is_empty());
+    }
+
+    #[test]
+    fn a_field_shows_the_spaces_it_holds() {
+        let field = |typed: &str| {
+            let field = brief(&todos("Circle", typed)).elements.remove(2);
+            (field.value.unwrap(), field.placeholder.is_some())
+        };
+        assert_eq!(field(""), (String::new(), true));
+        assert_eq!(field("\u{200b}"), (String::new(), true));
+        assert_eq!(field("   "), ("   ".into(), false));
+        assert_eq!(field(" Buy  milk "), (" Buy  milk ".into(), false));
+        assert_eq!(field("Buy\nmilk\u{a0}"), ("Buy milk ".into(), false));
+        let long = field(&format!("{}the end", "x ".repeat(TEXT))).0;
+        assert_eq!(long.chars().count(), TEXT + 1);
+        assert!(long.starts_with("x x ") && long.contains('…') && long.ends_with(" the end"));
+        // Looked for, it is found whatever its spaces.
+        let said = |typed: &str, text: &str| {
+            let tree = todos("Circle", typed);
+            !saying(&tree, &brief(&tree), text).is_empty()
+        };
+        assert!(said(" Eggs  and ham ", "eggs and ham"));
+        assert!(said("Eggs", " Eggs "));
+        assert!(said("", "new todo") && !said("   ", "new todo"));
+        // Typing only spaces is a change.
+        let before = brief(&todos("Circle", ""));
+        let changes = brief(&todos("Circle", "   ")).since(&before).unwrap();
+        assert_eq!(changes.changed.len(), 1);
+    }
+
+    #[test]
+    fn what_is_added_to_a_long_text_is_a_change() {
+        let long = "Radiator in the bedroom stays cold. Ask for a visit after New Year, and \
+                    mention that the thermostat was replaced in the autumn but the pipe never \
+                    warms up, not even with the valve fully open.";
+        let before = brief(&todos("Circle", long));
+        let changed = |typed: &str| {
+            let changes = brief(&todos("Circle", typed)).since(&before).unwrap();
+            let changed = changes.changed.into_iter().next();
+            changed.map(|e| e.value.unwrap())
+        };
+        assert_eq!(changed(long), None);
+        let added = changed(&format!("{long} Also ask about the hallway radiator.")).unwrap();
+        assert!(
+            added.ends_with(" Also ask about the hallway radiator."),
+            "{added}"
+        );
+        // Also where neither end shows it.
+        assert!(changed(&long.replace("autumn", "spring")).is_some());
+    }
+
+    #[test]
+    fn a_hint_under_a_secret_is_not_shown() {
+        let mut tree = todos("Circle", "hunter2");
+        tree.nodes[4].traits.0 |= Traits::SECURE;
+        let hint = |tree: &UiTree| brief(tree).elements[2].placeholder.clone();
+        assert_eq!(hint(&tree), None);
+        tree.nodes[4].value = None;
+        assert_eq!(hint(&tree).as_deref(), Some("New todo"));
+    }
+
+    #[test]
+    fn what_cannot_be_seen_in_a_text_does_not_count() {
+        let tree = tree(vec![node(
+            1,
+            None,
+            "Text",
+            "Co\u{ad}op\u{200b}\u{a0}era\u{200e}tion",
+        )]);
+        let shown = brief(&tree).elements[0].text.clone();
+        assert_eq!(shown, "Coop eration");
+        assert_eq!(saying(&tree, &brief(&tree), &shown).len(), 1);
+        assert_eq!(saying(&tree, &brief(&tree), "co\u{ad}op").len(), 1);
+        assert_eq!(find(&tree, &brief(&tree), &shown), Found::One(0));
+    }
+
+    #[test]
+    fn a_row_that_ends_below_the_screen_says_so() {
+        let tree = tree(vec![
+            node(1, None, "Table", ""),
+            node(39, Some(0), "Cell", "Whole"),
+            node(40, Some(0), "Cell", "Half"),
+        ]);
+        let states = |e: &DeviceElement| e.state.clone();
+        let shown = Screen::brief(&tree, [100, 405]);
+        let states: Vec<_> = shown.elements.iter().map(states).collect();
+        assert_eq!(states, [vec![], vec![], vec!["cut-off".to_owned()]]);
+    }
+
+    #[test]
+    fn what_the_system_asks_is_all_there_is_to_act_on() {
+        let mut tree = tree(vec![
+            node(1, None, "Window", ""),
+            node(2, Some(0), "Text", "3.44"),
+            node(3, None, "Alert", "Open in Notes?"),
+            node(4, Some(2), "ScrollView", ""),
+            node(5, Some(3), "Button", "Open"),
+        ]);
+        let alert = ["e3 alert:Open in Notes?", " e5 button:Open"];
+        assert_eq!(lines(&brief(&tree))[1..], alert, "an app's own");
+        tree.app = Some("com.apple.springboard".into());
+        assert_eq!(lines(&brief(&tree)), alert);
+    }
+
+    #[test]
+    fn everything_is_there_when_asked_for() {
+        let whole = Screen::whole(&notes(), [400, 800], None);
+        assert_eq!(whole.elements.len(), 11, "all but the key");
+        let row = Screen::whole(&notes(), [400, 800], Some(2));
+        assert_eq!(lines(&row).len(), 4);
+    }
+
+    #[test]
+    fn a_text_names_what_a_tap_on_it_reaches() {
+        let tree = notes();
+        let screen = brief(&tree);
+        let find = |text: &str| find(&tree, &screen, text);
+        assert_eq!(find("new"), Found::One(8));
+        assert_eq!(find("Groceries"), Found::One(2));
+        assert_eq!(find("Groceries, Milk"), Found::One(2));
+        assert_eq!(find("PLANS"), Found::One(6));
+        assert_eq!(find("q"), Found::Nothing);
+        let Found::Maybe(near) = find("Pla") else {
+            panic!()
+        };
+        assert_eq!(near[0].id, "e7");
+    }
+
+    #[test]
+    fn two_of_the_same_are_not_chosen_between() {
+        let tree = tree(vec![
+            node(1, None, "Button", "Delete"),
+            node(2, None, "Button", "Delete"),
+            node(3, None, "Text", "Title"),
+            node(4, None, "Button", "Title"),
+        ]);
+        let screen = brief(&tree);
+        assert!(matches!(find(&tree, &screen, "Delete"), Found::Maybe(m) if m.len() == 2));
+        assert_eq!(find(&tree, &screen, "title"), Found::One(3));
+    }
+
+    fn put(mut n: Node, class: &str, frame: [f32; 4]) -> Node {
+        let [x, y, width, height] = frame;
+        n.element.class = class.into();
+        n.frame = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        n
+    }
+
+    /// A SwiftUI form with titles over its fields.
+    fn details(title: &str) -> UiTree {
+        let header = "SwiftUI.ListCollectionViewHeaderFooter";
+        let cell = "SwiftUI.ListCollectionViewCell";
+        let mut field = node(565, Some(3), "TextField", "");
+        field.value = Some(title.into());
+        field.placeholder = Some("Title".into());
+        let mut notes = node(579, Some(7), "TextView", "");
+        notes.value = Some(String::new());
+        notes.placeholder = Some("Notes".into());
+        let row = [16.0, 411.7, 370.0, 52.0];
+        tree(vec![
+            put(
+                node(548, None, "Collection", ""),
+                "List",
+                [0.0, 62.0, 402.0, 812.0],
+            ),
+            put(
+                node(553, Some(0), "Cell", ""),
+                header,
+                [16.0, 132.0, 370.0, 40.3],
+            ),
+            put(
+                node(558, Some(1), "Text", "Title"),
+                "Text",
+                [16.0, 132.0, 370.0, 40.3],
+            ),
+            put(
+                node(559, Some(0), "Cell", ""),
+                cell,
+                [16.0, 172.3, 370.0, 52.0],
+            ),
+            put(field, "SwiftUI.UIKitTextField", [36.0, 187.3, 330.0, 22.0]),
+            put(
+                node(567, Some(0), "Cell", ""),
+                header,
+                [16.0, 242.0, 370.0, 40.3],
+            ),
+            put(
+                node(572, Some(5), "Text", "Notes"),
+                "Text",
+                [16.0, 242.0, 370.0, 40.3],
+            ),
+            put(
+                node(573, Some(0), "Cell", ""),
+                cell,
+                [16.0, 282.3, 370.0, 94.3],
+            ),
+            put(
+                notes,
+                "SwiftUI.VerticalTextView",
+                [36.0, 297.3, 330.0, 64.3],
+            ),
+            put(node(583, Some(0), "Cell", ""), cell, row),
+            put(node(589, Some(9), "Switch", "Due Date"), "Switch", row),
+        ])
+    }
+
+    #[test]
+    fn what_is_typed_goes_into_the_field_of_that_name() {
+        let into = |tree: &UiTree, text: &str| match find_field(tree, &brief(tree), text) {
+            // The shim refuses what isn't a field.
+            Found::One(at) if is_field(&tree.nodes[at]) => Some(tree.nodes[at].element.id),
+            _ => None,
+        };
+        let mut form = details("Email landlord");
+        assert_eq!(into(&form, "Title"), Some(565));
+        assert_eq!(into(&form, "notes"), Some(579));
+        // Only a title says it.
+        form.nodes[4].placeholder = None;
+        form.nodes[8].placeholder = None;
+        assert_eq!(into(&form, "Title"), Some(565));
+        assert_eq!(into(&form, "Notes"), Some(579));
+        // Another field under the same title.
+        let mut both = form.clone();
+        both.nodes[5] = put(
+            node(567, Some(0), "Cell", ""),
+            "Cell",
+            [16.0, 224.3, 370.0, 52.0],
+        );
+        both.nodes[6] = put(
+            node(572, Some(5), "TextField", ""),
+            "Field",
+            [36.0, 239.3, 330.0, 22.0],
+        );
+        assert_eq!(into(&both, "Title"), None);
+        // Two fields of the name.
+        let mut two = details("");
+        two.nodes[8].placeholder = Some("Title".into());
+        assert_eq!(into(&two, "Title"), None);
+        // A list's row above a field isn't its title.
+        form.nodes[1].element.class = "SwiftUI.ListCollectionViewCell".into();
+        assert_eq!(into(&form, "Title"), None);
+    }
+
+    #[test]
+    fn of_several_that_say_a_text_the_one_that_can_be_acted_on_is_tapped() {
+        let tapped = |tree: &UiTree, text: &str| match find(tree, &brief(tree), text) {
+            Found::One(at) => Ok(tree.nodes[at].element.id),
+            Found::Maybe(near) => Err(near.len()),
+            Found::Nothing => Err(0),
+        };
+        // A title and the field under it.
+        let mut form = details("");
+        assert_eq!(tapped(&form, "Title"), Ok(565));
+        assert_eq!(tapped(&form, "notes"), Ok(579));
+        // A row that can be tapped itself, and is no title.
+        form.nodes[1].element.class = "SwiftUI.ListCollectionViewCell".into();
+        assert_eq!(tapped(&form, "Title"), Err(2));
+        // Two fields.
+        let mut two = details("");
+        two.nodes[8].placeholder = Some("Title".into());
+        assert_eq!(tapped(&two, "Title"), Err(3));
+
+        // A row that says what the one button in it says, and one with two.
+        let row = |buttons: u64| {
+            let mut nodes = vec![node(1, None, "Table", ""), node(2, Some(0), "Cell", "Add")];
+            nodes.extend((0..buttons).map(|n| node(3 + n, Some(1), "Button", "Add")));
+            tree(nodes)
+        };
+        assert_eq!(tapped(&row(0), "Add"), Ok(2));
+        assert_eq!(tapped(&row(1), "Add"), Ok(3));
+        assert_eq!(tapped(&row(2), "Add"), Err(2));
+    }
+
+    #[test]
+    fn what_says_a_text_itself_comes_before_cards_that_hold_it() {
+        let tapped = |tree: &UiTree| match find(tree, &brief(tree), "Open in winter") {
+            Found::One(at) => Ok(tree.nodes[at].element.id),
+            Found::Maybe(near) => Err(near.iter().map(|e| e.id.clone()).collect()),
+            Found::Nothing => Err(Vec::new()),
+        };
+        // A filter over cards, each with a badge of the same words.
+        let list = |filters: u64| {
+            let mut nodes = vec![node(1, None, "ScrollView", "")];
+            nodes.extend((0..filters).map(|n| node(2 + n, Some(0), "Button", "Open in winter")));
+            for (id, hut) in [(10, "Kestrel Hut"), (20, "Lantern Cabin")] {
+                let card = nodes.len() as u32;
+                nodes.push(node(id, Some(0), "Button", hut));
+                nodes.push(node(id + 1, Some(card), "Text", "Open in winter"));
+            }
+            tree(nodes)
+        };
+        assert_eq!(tapped(&list(1)), Ok(2));
+        // Two that say it themselves, or none.
+        assert!(matches!(tapped(&list(2)), Err(near) if near[..2] == ["e2", "e3"]));
+        assert_eq!(tapped(&list(0)), Err(vec!["e10".into(), "e20".into()]));
+
+        // The button is in a card that says it as well.
+        let mut inside = list(1);
+        inside.nodes[1].parent = Some(2);
+        inside.nodes.swap(1, 2);
+        inside.nodes[2].parent = Some(1);
+        inside.nodes[3].parent = Some(1);
+        assert_eq!(tapped(&inside), Ok(2));
+
+        // Cards whose whole name has the words in it.
+        let mut longer = list(1);
+        for card in [2, 4] {
+            longer.nodes[card].element.label = Some("Kestrel Hut, Open in winter".into());
+        }
+        assert_eq!(tapped(&longer), Ok(2));
+    }
+
+    #[test]
+    fn a_screen_full_of_rows_is_listed_to_the_last() {
+        let mut nodes = vec![node(1, None, "Table", "")];
+        for row in 0..14 {
+            let (id, at) = (10 * (row + 1), nodes.len() as u32);
+            nodes.push(node(id, Some(0), "Cell", ""));
+            for (n, says) in ["Done", "Repot the big ficus", "Details"]
+                .iter()
+                .enumerate()
+            {
+                nodes.push(node(id + 1 + n as u64, Some(at), "Button", says));
+            }
+        }
+        let shown = Screen::brief(&tree(nodes), [402, 2000]).show();
+        assert_eq!(
+            (shown.elements.last().unwrap().id.as_str(), shown.more),
+            ("e143", 0)
+        );
+    }
+
+    #[test]
+    fn changes_are_told_once_and_a_new_screen_whole() {
+        let before = brief(&notes());
+        let mut nodes = notes().nodes;
+        nodes[8].traits = Traits(Traits::DISABLED);
+        nodes.truncate(10);
+        nodes.push(node(20, Some(0), "Text", "Saved"));
+        let after = brief(&tree(nodes));
+        let changes = after.since(&before).unwrap();
+        let ids = |list: &[DeviceElement]| list.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&changes.added), ["e20"]);
+        assert_eq!(ids(&changes.changed), ["e9"]);
+        assert!(changes.gone.is_empty());
+        assert_eq!(changes.keyboard, Some(false));
+        let other = brief(&tree(vec![node(30, None, "Text", "Home")]));
+        assert_eq!(other.since(&before), None);
+    }
+
+    #[test]
+    fn text_is_cut_and_has_nothing_to_steer_a_terminal_with() {
+        assert_eq!(plain("a\n\u{1b}[31mb\u{202e}c\t d", 50), "a [31mbc d");
+        assert_eq!(plain("abcdef", 3), "abc…");
+        assert_eq!(plain("abc", 3), "abc");
+    }
+
+    #[test]
+    fn a_row_of_which_only_an_edge_is_left_is_not_listed() {
+        let nodes = vec![
+            node(1, None, "Table", ""),
+            node(40, Some(0), "Cell", ""),
+            node(41, Some(0), "Cell", ""),
+            node(42, Some(2), "Button", "Add"),
+        ];
+        let shown = Screen::brief(&tree(nodes), [100, 405]);
+        assert_eq!(lines(&shown), ["e1 list:", " e41 row:", "  e42 button:Add"]);
+    }
+
+    #[test]
+    fn a_button_in_a_button_of_its_name_is_one() {
+        let shown = brief(&tree(vec![
+            node(1, None, "Button", "Sort"),
+            node(2, Some(0), "Button", ""),
+            node(3, Some(1), "Text", "Sort"),
+            node(4, Some(0), "Switch", "Sort"),
+        ]));
+        assert_eq!(lines(&shown), ["e1 button:Sort", " e4 switch:Sort"]);
+    }
+
+    /// A list of `rows`, each with a button "Add" in it.
+    fn shop(rows: &[&str]) -> UiTree {
+        let mut nodes = vec![node(1, None, "Table", "")];
+        for (n, row) in rows.iter().enumerate() {
+            let (id, at) = (10 * (n as u64 + 1), nodes.len() as u32);
+            nodes.push(node(id, Some(0), "Cell", row));
+            nodes.push(node(id + 1, Some(at), "Button", "Add"));
+        }
+        tree(nodes)
+    }
+
+    #[test]
+    fn what_is_there_more_than_once_says_its_row() {
+        let rows = |t: &UiTree| -> Vec<_> {
+            (brief(t).elements.into_iter().filter(|e| e.kind == "button"))
+                .map(|e| e.row)
+                .collect()
+        };
+        let named = |r: &str| Some(r.to_owned());
+        assert_eq!(
+            rows(&shop(&["Rice", "Salt"])),
+            [named("Rice"), named("Salt")]
+        );
+        assert_eq!(rows(&shop(&["Rice"])), [None]);
+        let shop = shop(&["Rice", "Salt"]);
+        let Found::Maybe(near) = find(&shop, &brief(&shop), "Add") else {
+            panic!()
+        };
+        assert_eq!(near[1].row, named("Salt"));
+    }
+
+    #[test]
+    fn what_the_keyboard_covers_is_no_change() {
+        let before = brief(&notes());
+        let mut nodes = notes().nodes;
+        nodes[8].traits = Traits(Traits::COVERED);
+        let after = brief(&tree(nodes));
+        assert_eq!(after.elements.last().unwrap().state, ["covered"]);
+        assert_eq!(after.since(&before), Some(DeviceChanges::default()));
+    }
+
+    #[test]
+    fn what_may_be_over_an_element_is_named() {
+        let mut nodes = notes().nodes;
+        nodes[0].frame.height = 400.0;
+        assert_eq!(
+            at_the_same_place(&tree(nodes.clone()), 9),
+            None,
+            "its own text"
+        );
+        let mut banner = node(30, Some(0), "Text", "A banner");
+        banner.frame = Rect {
+            y: 60.0,
+            height: 60.0,
+            ..banner.frame
+        };
+        nodes.push(banner);
+        let found = at_the_same_place(&tree(nodes.clone()), 9);
+        assert_eq!(found.as_deref(), Some("A banner"));
+        // What only holds others is not over them.
+        let last = nodes.len() - 1;
+        nodes[last].kind = "Toolbar".into();
+        assert_eq!(at_the_same_place(&tree(nodes.clone()), 9), None);
+        nodes[last].kind = "Other".into();
+        nodes[last].frame.height = 300.0;
+        assert_eq!(at_the_same_place(&tree(nodes), 9), None);
+    }
+
+    #[test]
+    fn a_kind_is_said_in_words() {
+        assert_eq!(words("NavigationBar"), "navigation bar");
+        assert_eq!(words("UIWebView"), "ui web view");
+    }
+
+    #[test]
+    fn places_and_references_are_told_from_text() {
+        assert_eq!(reference("e12"), Some(12));
+        assert_eq!(reference("@e12"), Some(12));
+        assert_eq!(reference("else"), None);
+        assert_eq!(point("120,340"), Some(Point::new(120.0, 340.0)));
+        assert_eq!(point("Sign in"), None);
+        assert_eq!(point("nan,1"), None);
+    }
+}

@@ -607,7 +607,9 @@ impl Daemon {
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
         let config = self.shared.settings.config();
-        self.shared.devices.start(&config.devices);
+        self.shared
+            .devices
+            .start(&config.devices, Arc::downgrade(&self.shared));
         prune::spawn(Arc::downgrade(&self.shared));
         slim::spawn(Arc::downgrade(&self.shared));
         disk::spawn(Arc::downgrade(&self.shared));

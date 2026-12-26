@@ -1,0 +1,29 @@
+{
+  "Ctl": {
+    "req": 72,
+    "request": {
+      "Device": {
+        "from": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0",
+        "verb": {
+          "Act": {
+            "input": {
+              "Launch": {
+                "bundle": "test.harbor",
+                "args": [
+                  "-fresh"
+                ],
+                "env": {
+                  "API": "http://localhost:3000"
+                }
+              }
+            },
+            "expect": {
+              "Appears": "Sign in"
+            },
+            "limit_ms": 20000
+          }
+        }
+      }
+    }
+  }
+}

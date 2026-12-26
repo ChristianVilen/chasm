@@ -52,6 +52,15 @@ CREATE TABLE device_leases (
     profile TEXT NOT NULL
 );
 
+-- The agent of each device's worktree that waits for the user to hand over
+-- control of it (crate::devices::asks).
+CREATE TABLE device_asks (
+    device_id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL,
+    why TEXT NOT NULL,
+    asked_ms INTEGER NOT NULL
+);
+
 -- Simulators being copied (crate::devices::copies). A copy goes on when the
 -- chasmd that asked for it ends, so the next one has to know of it.
 CREATE TABLE device_copies (

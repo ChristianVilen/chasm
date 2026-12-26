@@ -19,20 +19,20 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use chasm_device_protocol::Actor;
 use chasm_protocol::{
-    DEVICE_UNUSED_MINS, DeviceProblem, DeviceStep, DeviceSystem, DeviceWait, UnrecordedDevice,
-    WorktreeRef,
+    DEVICE_UNUSED_MINS, DevicePhase, DeviceProblem, DeviceReport, DeviceStep, DeviceSystem,
+    DeviceWait, UnrecordedDevice, WorktreeRef,
 };
 use chasm_run::sample::Pressure;
 use rusqlite::Connection;
 
+use super::asks::Teller;
 use super::copies::{Copies, Copy};
-use super::hold::Holder;
+use super::hold::{Holder, Who};
 use super::memory::{self, CEILING, Room};
 use super::runs::{Run, Shims};
 use super::sim::{SimError, Simulators};
@@ -213,6 +213,10 @@ pub(super) struct Core {
     pub(super) subs: Mutex<Subs>,
     /// Held by whoever boots, shuts down or clones a base.
     pub(super) base_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Prompts agents. Not set where there are none.
+    pub teller: OnceLock<Teller>,
+    /// Tells of agents by their session. Not set where there are none.
+    pub who: OnceLock<Who>,
 }
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -269,6 +273,8 @@ impl Core {
             wake: Condvar::new(),
             subs: Mutex::default(),
             base_locks: Mutex::default(),
+            teller: OnceLock::new(),
+            who: OnceLock::new(),
         })
     }
 
@@ -527,6 +533,8 @@ impl Core {
         }
         self.clean_up(&mut st);
         drop(st);
+        self.end_holds();
+        self.settle_asks();
     }
 
     /// Works out what the next device needs, and measures devices that are
@@ -964,12 +972,10 @@ impl Core {
     /// agent took stays theirs, without the session's control of it.
     pub fn session_left(&self, worktree: &str, session: &str) {
         let gone = store::with_side_chats(&self.db(), session);
-        if let Some((_, run)) = self.run_of(worktree) {
+        if let Some((device, run)) = self.run_of(worktree) {
             for session in gone.unwrap_or_default() {
-                run.release(&Actor::Agent {
-                    session: session.clone(),
-                    turn: None,
-                });
+                run.release_agent(&session);
+                let _ = store::forget_ask(&self.db(), &device, Some(&session));
             }
         }
         let released = store::release_taken_by(&self.db(), worktree, session);
@@ -1027,6 +1033,28 @@ impl Core {
         }
     }
 
+    /// Runs `f` on the run of the worktree's device, which must be ready,
+    /// with its simulator's ID.
+    pub fn driving(
+        &self,
+        worktree: &str,
+        session: Option<&str>,
+        f: impl FnOnce(&Arc<Run>, &str) -> DeviceReport,
+    ) -> Result<DeviceReport, DeviceProblem> {
+        if !self.enabled() {
+            return Err(turned_off());
+        }
+        let Some((_, run)) = self.run_of(worktree) else {
+            return Err(self.why_not_ready(worktree));
+        };
+        let mut told = None;
+        self.using(worktree, session, |udid| {
+            told = Some(f(&run, udid));
+            Ok(())
+        })?;
+        told.ok_or_else(no_device)
+    }
+
     /// The run of the worktree's device, and the device's ID, if it is
     /// ready.
     pub(super) fn run_of(&self, worktree: &str) -> Option<(String, Arc<Run>)> {
@@ -1036,6 +1064,41 @@ impl Core {
         let ready = matches!(live.stage, Stage::Ready);
         let run = live.run.clone().filter(|_| ready)?;
         Some((device.id, run))
+    }
+
+    /// What the worktree's device is doing instead of being ready.
+    pub(super) fn why_not_ready(&self, worktree: &str) -> DeviceProblem {
+        let snapshot = self.snapshot();
+        let row = (snapshot.devices.iter()).find(|d| d.worktree.path == worktree);
+        let Some(row) = row else {
+            return no_device();
+        };
+        let outage = snapshot.outage.filter(|o| !o.over);
+        match &row.phase {
+            _ if let Some(outage) = outage => problem(
+                format!(
+                    "{}, and with it this worktree's device, which is started again",
+                    outage.problem.message
+                ),
+                "Not the app's fault. `chasm device open` returns once it is ready; then launch \
+                 the app again",
+            ),
+            DevicePhase::Queued { position, .. } => problem(
+                format!("the device waits for room to run, at place {position}"),
+                "`chasm device open` returns once it is ready. `chasm device list` says what it \
+                 waits for",
+            ),
+            DevicePhase::Starting { .. } => problem(
+                "the device is still starting",
+                "`chasm device open` returns once it is ready",
+            ),
+            DevicePhase::Ready {} | DevicePhase::Stopping {} | DevicePhase::Off {} => {
+                match &row.problem {
+                    Some(p) => p.clone(),
+                    None => no_device(),
+                }
+            }
+        }
     }
 
     /// Who has control of the worktree's device, and its run.

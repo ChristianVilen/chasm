@@ -10,21 +10,24 @@
 //! | nobody, or the agent itself | may | may |
 //! | the user | may | may not |
 //! | another agent that is at it | may | may not |
-//! | another agent that did nothing for [`IDLE`] | may | may, and that one loses control |
+//! | another agent that did nothing for [`IDLE`], or whose process ended | may | may, and that one loses control |
 //! | nobody knows yet | may | may not, once it has waited to know |
 //!
 //! Looking at a device, and opening it, take nothing from anyone. Bases are
 //! only the user's to delete.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_device_protocol::Actor;
-use chasm_protocol::DeviceProblem;
+use chasm_model::RunState;
+use chasm_protocol::{DeviceOutcome, DeviceProblem};
 
 use super::core::{Core, problem};
 use super::runs::Run;
+use super::screen::plain;
+use crate::Shared;
 
 /// How long an agent that has control may do nothing before another agent
 /// of the worktree gets it by acting.
@@ -80,9 +83,17 @@ impl Work {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn is_idle(&self) -> bool {
+    /// How long until the agent loses control for want of use, or `None`
+    /// while it does something.
+    fn left(&self) -> Option<Duration> {
         let work = self.now();
-        work.going == 0 && work.last.elapsed() >= IDLE
+        (work.going == 0).then(|| IDLE.saturating_sub(work.last.elapsed()))
+    }
+
+    /// Whether another may have the device, of an agent whose process
+    /// `ended` or not. What such an agent started may still be at it.
+    fn is_over(&self, ended: bool) -> bool {
+        self.left().is_some_and(|left| ended || left.is_zero())
     }
 
     #[cfg(test)]
@@ -119,8 +130,49 @@ pub(super) struct Permit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Barred {
     User,
-    Agent(String),
+    Agent {
+        session: String,
+        title: Option<String>,
+        /// How long until it loses control if it does nothing more.
+        left: Option<Duration>,
+    },
     Unknown,
+}
+
+/// What chasmd knows of an agent, by its session.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Known {
+    pub title: Option<String>,
+    /// It has no process that could still use a device.
+    pub ended: bool,
+}
+
+pub(super) type Who = Box<dyn Fn(&str) -> Known + Send + Sync>;
+
+pub(super) fn who(shared: Weak<Shared>) -> Who {
+    Box::new(move |session| {
+        let Some(shared) = shared.upgrade() else {
+            return Known::default();
+        };
+        let title = "SELECT coalesce(renamed, generated_title) FROM sessions WHERE session_id = ?1";
+        let title = (shared.db())
+            .query_row(title, [session], |r| r.get(0))
+            .unwrap_or_default();
+        let live = shared.engine().live(session);
+        Known {
+            title,
+            ended: live.is_ok_and(|live| matches!(live.run, RunState::Ended { .. })),
+        }
+    })
+}
+
+impl Barred {
+    pub fn outcome(&self) -> DeviceOutcome {
+        match self {
+            Barred::User | Barred::Agent { .. } => DeviceOutcome::NotInControl,
+            Barred::Unknown => DeviceOutcome::NotDone,
+        }
+    }
 }
 
 impl From<Barred> for DeviceProblem {
@@ -130,11 +182,30 @@ impl From<Barred> for DeviceProblem {
                 "the user has control of the device, so nothing was done",
                 THEIRS,
             ),
-            Barred::Agent(by) => problem(
-                format!("agent {by} of this worktree is using the device, so nothing was done"),
-                "It is free once that agent hasn't acted for two minutes. Try again then, \
-                 or agree with it: `chasm agent send`",
-            ),
+            Barred::Agent {
+                session,
+                title,
+                left,
+            } => {
+                let title = title.map_or(String::new(), |t| format!(" ({:?})", plain(&t, 60)));
+                let free = match left {
+                    Some(left) => format!(
+                        "It is free in {} s if that agent does nothing more on it",
+                        left.as_secs().max(1)
+                    ),
+                    None => "That agent is doing something on it right now".to_owned(),
+                };
+                problem(
+                    format!(
+                        "agent {session}{title} of this worktree is using the device, so nothing \
+                         was done"
+                    ),
+                    format!(
+                        "{free}. Try again then, or agree with it: `chasm agent send {session} \
+                         \"<message>\"`"
+                    ),
+                )
+            }
             Barred::Unknown => problem(
                 "Chasm isn't connected to the device yet and can't tell who has control of it, \
                  so nothing was done",
@@ -144,7 +215,56 @@ impl From<Barred> for DeviceProblem {
     }
 }
 
+/// The session of an agent; the user has none.
+pub(super) fn session_of(actor: &Actor) -> Option<&str> {
+    match actor {
+        Actor::User => None,
+        Actor::Agent { session, .. } => Some(session),
+    }
+}
+
+impl Run {
+    /// Takes control from the agent of `session`, if it has it.
+    pub(super) fn release_agent(&self, session: &str) {
+        self.release(&Actor::Agent {
+            session: session.to_owned(),
+            turn: None,
+        });
+    }
+}
+
 impl Core {
+    fn who(&self, session: &str) -> Known {
+        self.who
+            .get()
+            .map_or_else(Known::default, |who| who(session))
+    }
+
+    /// What tells an agent that `session` has the device.
+    pub(super) fn barred_by(&self, session: String, run: &Run) -> Barred {
+        Barred::Agent {
+            title: self.who(&session).title,
+            left: run.work.left(),
+            session,
+        }
+    }
+
+    /// Takes control from agents whose process has ended, so that nobody is
+    /// told of one that can't use the device.
+    pub(super) fn end_holds(&self) {
+        let runs: Vec<Arc<Run>> = (self.state().live.values())
+            .filter_map(|l| l.run.clone())
+            .collect();
+        for run in runs {
+            if let Holder::Agent(session) = run.holder()
+                && self.who(&session).ended
+                && run.work.is_over(true)
+            {
+                run.release_agent(&session);
+            }
+        }
+    }
+
     /// Lets `session`, or the user, change the worktree's device, or says
     /// who is in the way. Waits a while where that isn't known. A worktree
     /// without a running device has nothing to take from anyone.
@@ -168,13 +288,15 @@ impl Core {
                 }
             };
             if let (Some(by), Some(run)) = (by, &run) {
-                if !run.work.is_idle() {
-                    return Err(Barred::Agent(by));
+                let known = self.who(&by);
+                if !run.work.is_over(known.ended) {
+                    return Err(Barred::Agent {
+                        session: by,
+                        title: known.title,
+                        left: run.work.left(),
+                    });
                 }
-                run.release(&Actor::Agent {
-                    session: by,
-                    turn: None,
-                });
+                run.release_agent(&by);
             }
             return Ok(Permit {
                 _at_work: run.as_ref().map(AtWork::on),

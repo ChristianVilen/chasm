@@ -2,7 +2,7 @@
 //! races and failures can be scripted ([`super::fake`]). The real one is
 //! [`super::simctl`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -160,6 +160,22 @@ pub(crate) trait Simulators: Send + Sync {
 
     /// Installs an app bundle and returns its ID.
     fn install(&self, udid: &str, app: &Path) -> Result<String, SimError>;
+    /// Launches an app, ending the one that runs, and returns its pid.
+    fn launch(
+        &self,
+        udid: &str,
+        bundle: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+    ) -> Result<u32, SimError>;
+    /// The apps that were installed on it.
+    fn apps(&self, udid: &str) -> Vec<String>;
+    /// Where the bundle of an app that was installed on it is.
+    fn app(&self, udid: &str, bundle: &str) -> Option<PathBuf>;
+    /// The process of an app that was installed on it.
+    fn pid(&self, udid: &str, bundle: &str) -> Option<u32>;
+    /// Has the system open a URL, in the app it belongs to.
+    fn open_url(&self, udid: &str, url: &str) -> Result<(), SimError>;
     /// Installs an app the simulator has anew, without its data.
     fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError>;
     /// Installs the apps that a reset which was cut off left out.

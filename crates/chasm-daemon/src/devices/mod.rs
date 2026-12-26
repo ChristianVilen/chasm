@@ -23,12 +23,14 @@
 //! except to shut down those chasmd booted before it was turned off, and to
 //! delete those the user has it delete or whose worktree is removed.
 
+mod asks;
 mod cleanup;
 mod copies;
 mod core;
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod detach;
+mod drive;
 #[cfg(any(test, debug_assertions))]
 mod fake;
 mod hold;
@@ -36,6 +38,8 @@ mod lifecycle;
 mod memory;
 mod reset;
 mod runs;
+mod screen;
+mod scrub;
 mod sim;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod simctl;
@@ -45,16 +49,19 @@ mod store;
 #[cfg(all(test, unix))]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
 use chasm_core::channel::ChannelPaths;
+use chasm_device_protocol::Actor;
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    Action, Created, DeviceCall, DeviceCommand, DeviceDone, DeviceProblem, Rejection, SubId,
-    WorktreeRef,
+    Action, Created, DeviceCall, DeviceCommand, DeviceDone, DeviceProblem, DeviceReport, DeviceUse,
+    Rejection, SubId, WorktreeRef,
 };
 use rusqlite::Connection;
 
@@ -105,7 +112,9 @@ impl Devices {
     }
 
     /// Takes up what an earlier chasmd left and begins to serve requests.
-    pub fn start(&self, config: &chasm_config::Devices) {
+    pub fn start(&self, config: &chasm_config::Devices, shared: Weak<Shared>) {
+        let _ = self.core.teller.set(asks::teller(shared.clone()));
+        let _ = self.core.who.set(hold::who(shared));
         self.configure(config);
         let core = self.core.clone();
         thread::spawn(move || core.manage());
@@ -114,6 +123,10 @@ impl Devices {
     pub fn configure(&self, config: &chasm_config::Devices) {
         self.core
             .configure(turned_on(config), config.max.map(Into::into));
+    }
+
+    pub fn changed(&self) {
+        self.core.changed();
     }
 
     /// Leaves the devices running for the next chasmd.
@@ -189,8 +202,42 @@ pub(crate) fn act(
         .map_err(Rejection::Device)
 }
 
+/// Looks at or acts on a worktree's device. `gone` is set once nobody waits
+/// for the answer.
+pub(crate) fn drive(shared: &Arc<Shared>, used: &DeviceUse, gone: &AtomicBool) -> DeviceReport {
+    let worktree = match worktree_of(shared, used.worktree.as_ref(), used.from) {
+        Ok(worktree) => worktree,
+        Err(p) => return drive::unusable(p),
+    };
+    let actor = match used.from {
+        None => Actor::User,
+        Some(session) => Actor::Agent {
+            session: session.to_string(),
+            turn: crate::report::turn(shared, session).map(|t| format!("{}.{}", t.run.0, t.n)),
+        },
+    };
+    drive::run(
+        &shared.devices.core,
+        &drive::Asked {
+            worktree: &worktree,
+            actor,
+            verb: &used.verb,
+            gone,
+        },
+    )
+}
+
 fn no_worktree() -> DeviceProblem {
     problem("no worktree was named", "Run the command in one")
+}
+
+/// The worktree a request is about, which has to be about one.
+fn worktree_of(
+    shared: &Shared,
+    asked: Option<&WorktreeRef>,
+    from: Option<SessionId>,
+) -> Result<WorktreeRef, DeviceProblem> {
+    whose(shared, asked, from)?.ok_or_else(no_worktree)
 }
 
 /// The worktree a request is about: any for the user, its own for an agent.
@@ -233,6 +280,7 @@ fn agent_may(command: &DeviceCommand) -> Result<(), DeviceProblem> {
             "an agent can't change the bases devices are made from",
             "Ask the user to do it",
         )),
+        DeviceCommand::DeclineAsk {} => Err(problem("the user answers what an agent asks", "")),
         DeviceCommand::Open { .. }
         | DeviceCommand::Close { .. }
         | DeviceCommand::Install { .. }
@@ -327,6 +375,7 @@ fn perform(
             core.ask_base(base, true).map(|()| done(base.clone()))
         }
         DeviceCommand::DeleteBase { base } => core.delete_base(base).map(|()| done(base.clone())),
+        DeviceCommand::DeclineAsk {} => core.decline_ask(&worktree()?.path).map(done),
     }
 }
 
@@ -352,6 +401,17 @@ fn check_bundle(bundle: &str) -> Result<(), DeviceProblem> {
             format!("{bundle:?} isn't a bundle ID"),
             "Give one such as com.example.App",
         ))
+    }
+}
+
+fn check_env(env: &BTreeMap<String, String>) -> Result<(), DeviceProblem> {
+    let plain = |k: &str| !k.is_empty() && !k.contains(['=', '\0']);
+    match (env.iter()).find(|(k, v)| !plain(k) || v.contains('\0')) {
+        None => Ok(()),
+        Some((k, _)) => Err(problem(
+            format!("{k:?} can't be an environment variable"),
+            "",
+        )),
     }
 }
 

@@ -1,0 +1,18 @@
+{
+  "CtlResult": {
+    "req": 61,
+    "response": {
+      "Device": {
+        "outcome": "Done",
+        "message": "Took a screenshot.",
+        "picture": {
+          "file": "/tmp/shots/1.png",
+          "size": [
+            390,
+            844
+          ]
+        }
+      }
+    }
+  }
+}
