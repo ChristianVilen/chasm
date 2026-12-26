@@ -105,6 +105,11 @@ fn says(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> Option<way::Sa
     pane.read_with(cx, |p, _| p.way_says(&p.phase()))
 }
 
+/// Whether the picture can have a layer of its own.
+fn is_bare(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> bool {
+    pane.read_with(cx, |p, cx| p.is_bare(&p.phase(), cx))
+}
+
 #[gpui::test]
 fn a_device_that_came_back_empty_says_so_until_that_is_read(cx: &mut TestAppContext) {
     let shim = Shim::start();
@@ -129,7 +134,7 @@ fn a_device_that_came_back_empty_says_so_until_that_is_read(cx: &mut TestAppCont
     });
     let shown = |cx: &mut VisualTestContext| cx.debug_bounds("device-news");
     let news = shown(cx).expect("the news");
-    // It is beside the screen.
+    // It is beside the screen, which keeps its layer.
     let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
     assert!(news.top() >= screen.bottom());
 
@@ -228,9 +233,11 @@ fn walk((model, screen): (&str, [f32; 3]), cx: &mut TestAppContext) {
     cx.run_until_parked();
     same("the first picture", cx);
     assert!(pane.read_with(cx, |p, _| p.way_shows()));
+    assert!(!is_bare(&pane, cx));
     thread::sleep(way::FADE);
     pane.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
+    assert!(is_bare(&pane, cx), "something is left over the picture");
     assert!(cx.debug_bounds("device-underway").is_none());
     same("the whole picture", cx);
     let middle = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen.center());
@@ -259,6 +266,7 @@ fn walk((model, screen): (&str, [f32; 3]), cx: &mut TestAppContext) {
     wait("the device", cx, |cx| {
         pane.read_with(cx, |p, _| p.phase().is_live())
     });
+    assert!(is_bare(&pane, cx));
     assert_eq!(places(&pane, cx), first);
     assert_eq!(says(&pane, cx), None);
     assert!(cx.debug_bounds("device-cancel").is_none());

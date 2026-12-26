@@ -31,6 +31,8 @@ pub(in crate::shell) struct Devices {
     /// hidden stays, for it to come back as it was.
     pub(super) panes: HashMap<WorktreeRef, Entity<DevicePane>>,
     pub(super) asked: HashMap<WorktreeRef, lease::Asked>,
+    /// The models whose looks were read.
+    pub(super) learnt: HashSet<String>,
     /// Panes that agents' use of a device opens.
     pub(super) unasked: super::unasked::Unasked,
     /// Panes whose state [`Shell::drive_device`] says, and not chasmd.
@@ -256,6 +258,7 @@ impl Shell {
         &mut self,
         pane: AnyElement,
         toasts: Option<Div>,
+        resources: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<Div>) {
@@ -271,6 +274,7 @@ impl Shell {
         let asks = (device.read(cx).told.ask.as_ref()).map(|ask| ask.session.to_string());
         let asks = asks.and_then(|session| self.device_user(&session));
         let maximised = self.beside_maximised();
+        let covered = self.covers_native(resources, cx);
         let names = (device.read(cx).timeline.sessions())
             .filter_map(|s| Some((s.to_owned(), self.device_user(s)?.into())))
             .collect();
@@ -282,6 +286,7 @@ impl Shell {
             device.agent = name.map(Into::into);
             device.asks = asks.map(Into::into);
             device.maximised = maximised;
+            device.covered = covered;
         });
         if maximised {
             return (self.over_tabs(device, cx), toasts);

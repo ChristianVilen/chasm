@@ -1,7 +1,7 @@
 //! Looking back in the pane, over a story made up for it.
 
 use chasm_device_protocol::journal::{ControlCause, Entry, GapCause, MediaEntry};
-use chasm_device_protocol::{Point, TouchPhase};
+use chasm_device_protocol::{Point, Screen, TouchPhase};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
 use super::super::link::Target;
@@ -10,7 +10,7 @@ use super::super::tests::{
 };
 use super::super::*;
 use super::reader::Found;
-use super::story::tests::{agent, ended, header, started, story_of, told};
+use super::story::tests::{agent, ended, header, on, started, story_of, told};
 use super::story::{Place, SECOND, Story, Why};
 
 /// Ten seconds of video, of which an agent's touch is at the third, then a
@@ -357,6 +357,9 @@ fn looking_back_and_inspecting_leave_each_other(cx: &mut TestAppContext) {
     pane.update(cx, |p, cx| p.look_at(SECOND, cx));
     assert_eq!(modes(cx), (true, false));
     inspect(cx);
+    // The screen hasn't changed meanwhile, so no picture comes.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     assert_eq!(modes(cx), (false, true));
     assert!(cx.debug_bounds("device-inspect-strip").is_some());
 
@@ -370,6 +373,8 @@ fn looking_back_and_inspecting_leave_each_other(cx: &mut TestAppContext) {
     pane.update(cx, |p, cx| p.look_at(SECOND, cx));
     inspect(cx);
     cx.simulate_keystrokes("escape");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     assert_eq!(modes(cx), (false, false));
     assert_eq!(shim.input(), []);
 }
@@ -613,6 +618,124 @@ fn who_acted_is_known_of_the_run_on_show(cx: &mut TestAppContext) {
         assert!(p.timeline.sessions().eq(["s"]));
         p.watch(None, cx);
         assert_eq!(p.timeline.sessions().count(), 0);
+    });
+}
+
+#[gpui::test]
+fn a_picture_looked_at_has_the_shape_of_the_screen_it_was_on(cx: &mut TestAppContext) {
+    use chasm_device_capture::Orientation as Turned;
+
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    // A device that is unfolded after ten seconds, and turned.
+    let lit = |id, width, height| {
+        let mut device = on();
+        device.model = "iPhone Duo".into();
+        device.screen = Some(Screen {
+            id,
+            width,
+            height,
+            scale: 3.,
+            ..Screen::default()
+        });
+        Entry::Device(device)
+    };
+    let video = |file: &str, screen, t0: u64, orientation| {
+        Entry::Media(MediaEntry::VideoStarted {
+            file: file.into(),
+            screen,
+            t0: t0 * SECOND,
+            width: 0,
+            height: 0,
+            orientation,
+        })
+    };
+    let mut scribe = told(
+        vec![
+            (0., header()),
+            (0., lit(1, 466., 678.)),
+            (0., video("outer", 1, 0, Orientation::Portrait)),
+            (10., ended("outer")),
+            (10., lit(3, 669., 951.)),
+            (10., video("inner", 3, 10, Orientation::LandscapeRight)),
+            (20., ended("inner")),
+        ],
+        20.,
+    );
+    let story = std::mem::take(&mut scribe.story);
+    pane.update(cx, |p, cx| {
+        p.timeline.stop_reading();
+        p.found(Found::Story(std::sync::Arc::new(story)), cx);
+        for (t, width, screen, orientation) in [
+            (15, 951., 3, Turned::LandscapeRight),
+            (5, 466., 1, Turned::Portrait),
+        ] {
+            p.look_at(t * SECOND, cx);
+            assert_eq!(p.past_shape().width, width);
+            let seen = Seen {
+                model: "iPhone Duo".into(),
+                screen,
+                orientation: Some(orientation),
+            };
+            assert_eq!(p.past_seen(), seen);
+        }
+    });
+}
+
+#[gpui::test]
+fn before_its_first_picture_a_device_has_the_shape_it_had_then(cx: &mut TestAppContext) {
+    use chasm_device_capture::Orientation as Turned;
+
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let lit = |orientation| {
+        let mut device = on();
+        device.screen = Some(Screen {
+            id: 1,
+            width: 834.,
+            height: 1210.,
+            scale: 2.,
+            orientation,
+        });
+        Entry::Device(device)
+    };
+    let video = |file: &str, t0: u64, orientation| {
+        Entry::Media(MediaEntry::VideoStarted {
+            file: file.into(),
+            screen: 1,
+            t0: t0 * SECOND,
+            width: 0,
+            height: 0,
+            orientation,
+        })
+    };
+    // Its recorder was ready after five seconds, and it was turned later.
+    let mut scribe = told(
+        vec![
+            (0., header()),
+            (0., lit(Orientation::Portrait)),
+            (5., video("upright", 5, Orientation::Portrait)),
+            (10., ended("upright")),
+            (10., lit(Orientation::LandscapeLeft)),
+            (10., video("turned", 10, Orientation::LandscapeLeft)),
+            (20., ended("turned")),
+        ],
+        20.,
+    );
+    let story = std::mem::take(&mut scribe.story);
+    pane.update(cx, |p, cx| {
+        p.timeline.stop_reading();
+        p.found(Found::Story(std::sync::Arc::new(story)), cx);
+        for (t, width, orientation) in [
+            (1, 834., Turned::Portrait),
+            (15, 1210., Turned::LandscapeLeft),
+        ] {
+            p.look_at(t * SECOND, cx);
+            assert_eq!(p.past_shape().width, width, "at {t} s");
+            assert_eq!(p.past_seen().orientation, Some(orientation));
+        }
     });
 }
 

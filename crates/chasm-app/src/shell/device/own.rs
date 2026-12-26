@@ -7,7 +7,7 @@
 //! ([`Topic::Devices`](chasm_protocol::Topic::Devices)); this window keeps
 //! only which panes are open and what it has asked for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use chasm_client::View;
@@ -24,6 +24,7 @@ use super::super::commands::CHASMD_AWAY;
 use super::super::split::pane_button;
 use super::super::toasts::ToastAction;
 use super::lease::{self, Kind, Lease, Mark, Offer};
+use super::make;
 use super::replace::Replaced;
 use crate::icons::Icon;
 use crate::palette::List;
@@ -48,6 +49,7 @@ impl Shell {
 
     /// chasmd says something else of its devices.
     pub(in crate::shell) fn devices_changed(&mut self, cx: &mut Context<Self>) {
+        self.learn_kinds(cx);
         // A refusal says nothing of a device that starts after all.
         if let Some(all) = self.devices_known(cx).cloned() {
             let devices = &mut self.devices;
@@ -69,6 +71,23 @@ impl Shell {
         }
         self.refresh_palette(cx);
         cx.notify();
+    }
+
+    /// Has what the known kinds look like read before one is opened.
+    fn learn_kinds(&mut self, cx: &mut Context<Self>) {
+        let Some(all) = self.devices_known(cx) else {
+            return;
+        };
+        let models =
+            (all.devices.iter().map(|d| &d.model)).chain(all.bases.iter().map(|b| &b.model));
+        let models: HashSet<String> = models.cloned().collect();
+        let new: Vec<_> = models.difference(&self.devices.learnt).cloned().collect();
+        if !new.is_empty() {
+            self.devices.learnt = models;
+            (cx.background_executor()
+                .spawn(async move { make::learn(new) }))
+            .detach();
+        }
     }
 
     pub(in crate::shell) fn devices_on(&self, cx: &App) -> bool {

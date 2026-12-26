@@ -17,6 +17,7 @@ use super::super::worktree_tests::{Start, agent, navigate, repo, shown};
 use super::super::{PendingSheet, Shell};
 use super::lease::{self, Asked, Lease, Offer};
 use super::phase::Phase;
+use super::tests::wait;
 use crate::palette;
 use crate::prefix::Cmd;
 use crate::settings::Section;
@@ -1114,8 +1115,15 @@ fn a_pane_stays_open_while_a_new_chasmd_reads_the_worktrees(cx: &mut TestAppCont
 
 /// A shell showing agent 0's chat in a tab of the worktree.
 fn chatting(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-    use super::super::sidebar_view::tests::{index_events, mount};
-    use super::super::tests::{id, serve_chats, workspace_events};
+    let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+    chat_in(None, cx);
+    (shell, cx)
+}
+
+/// Has chasmd tell the window of agent 0's chat in a tab of the worktree,
+/// and of what an earlier window kept.
+fn chat_in(kept: Option<String>, cx: &mut VisualTestContext) {
+    use super::super::tests::{serve_chats, workspace_events};
     use super::super::worktree_tests::agent;
     use crate::sidebar::model::tests::{project, worktree};
     use chasm_protocol::layout::{
@@ -1123,7 +1131,6 @@ fn chatting(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) 
     };
     use chasm_protocol::{Row, SessionStatus};
 
-    let (shell, cx) = mount(cx);
     let mut layout = WorktreeLayout::new(repo(), LayoutRev(1));
     layout.windows.push(Window {
         id: id(50),
@@ -1148,7 +1155,15 @@ fn chatting(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) 
         agent(1, SessionStatus::Idle {}),
     ];
     let hub = cx.update(|_, cx| SyncHub::global(cx));
-    let workspace = workspace_events(cx, 0, layout);
+    let mut workspace = workspace_events(cx, 0, layout);
+    for event in &mut workspace {
+        if let Event::Topic { msg, .. } = event
+            && let ServerMsg::Snapshot { body, .. } = msg
+            && let TopicSnapshot::Workspace { ui_state, .. } = body
+        {
+            ui_state.clone_from(&kept);
+        }
+    }
     hub.update(cx, |hub, cx| {
         let index = hub.handle(&Topic::Index {}).unwrap();
         hub.apply_events(index_events(index, true, 0, rows), cx);
@@ -1156,7 +1171,34 @@ fn chatting(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) 
     });
     cx.run_until_parked();
     serve_chats(cx);
-    (shell, cx)
+}
+
+/// The picture's own layer would be drawn over what the main area fades in
+/// from.
+#[gpui::test]
+fn an_open_pane_comes_back_with_the_app_and_shows_once_uncovered(cx: &mut TestAppContext) {
+    let (shell, cx) = super::super::sidebar_view::tests::mount_launching(cx);
+    // Long enough for the logo, after which the content fades in.
+    let ago = std::time::Duration::from_secs(5);
+    shell.update(cx, |s, _| s.age_launch_for_test(ago));
+    let mut opened = super::Opened::default();
+    opened.set(&repo(), true);
+    chat_in(opened.patch(None), cx);
+    serve(all(vec![row(DevicePhase::Off {})]), cx);
+    assert!(is_shown(&shell, cx) && asked(cx).is_none());
+    let covered = |cx: &mut VisualTestContext| {
+        let covered = shell.read_with(cx, |s, cx| s.devices.panes[&repo()].read(cx).covered);
+        // The cover can end between the two, and the next frame tells.
+        assert!(covered || cx.debug_bounds("launch-cover").is_none());
+        covered
+    };
+    assert!(covered(cx));
+    wait("the content", cx, |cx| {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        !covered(cx)
+    });
+    assert!(is_shown(&shell, cx));
 }
 
 /// One that an agent had started once the app ran.

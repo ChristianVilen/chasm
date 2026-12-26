@@ -6,9 +6,6 @@ use gpui::{Bounds, Pixels, Point, Size, point, px, size};
 
 /// The device's frame around its screen, in pixels.
 pub(super) const BEZEL: Pixels = px(9.);
-/// The rounding of the screen's corners, in the device's points: enough to
-/// read as a device, and less than what the corners of any screen hold.
-const CORNER: f32 = 16.;
 /// How near an edge of the screen a press starts from beyond it, in the
 /// device's points. The bottom has the bar that goes home, where nothing
 /// else is to be hit.
@@ -141,10 +138,6 @@ impl Placed {
     /// The device with its frame.
     pub fn body(&self) -> Bounds<Pixels> {
         self.screen.dilate(BEZEL)
-    }
-
-    pub fn corner(&self) -> Pixels {
-        px(CORNER * self.scale)
     }
 
     /// Where `at` in the window is on the device, which may be beyond its

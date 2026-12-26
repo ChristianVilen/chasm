@@ -29,7 +29,6 @@ use super::toasts::ToastAction;
 use super::*;
 use crate::actions::Busy;
 use crate::chat::attachments::{self, Pending};
-use crate::chat::viewer::ImageHost as _;
 pub(super) use appearance::PageAppearance;
 use capture::{Crop, Frame};
 use chasm_protocol::SendMode;
@@ -632,11 +631,7 @@ impl Shell {
     /// cards, tooltips and toasts are nothing: the page is only cut away
     /// under them.
     fn over_page(&self, cx: &App) -> Over {
-        let viewer = (self.slots.values())
-            .filter_map(|s| s.chat.as_ref())
-            .chain(&self.loose_chat)
-            .any(|c| c.read(cx).viewer_open());
-        if self.dims_window() || viewer {
+        if self.dims_window() || self.viewer_covers(cx) {
             Over::Whole
         } else if self.sidebar_covered() {
             Over::Part

@@ -3,6 +3,8 @@
 use gpui::{Bounds, Pixels, Window};
 use image::RgbImage;
 
+use super::fitting::Fitting;
+
 /// A picture the device's shim gave. Its memory is the shim's, which leaves
 /// it alone for as long as this is kept.
 #[derive(Clone)]
@@ -14,13 +16,27 @@ pub(super) struct Still {
 }
 
 impl Still {
-    pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+    /// Which screen it is of, and how the interface was turned on it.
+    pub fn turned(&self) -> Option<(u32, chasm_device_capture::Orientation)> {
+        #[cfg(target_os = "macos")]
+        return (self.frame.as_ref()).map(|frame| (frame.screen, frame.orientation));
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    pub fn paint(&self, bounds: Bounds<Pixels>, fitting: &Fitting, window: &mut Window) {
         #[cfg(target_os = "macos")]
         if let Some(frame) = &self.frame {
-            window.paint_surface(bounds, frame.picture.buffer().clone());
+            fitting.paint(
+                &frame.picture,
+                frame.luma_scale,
+                frame.received_ns,
+                bounds,
+                window,
+            );
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = (bounds, window);
+        let _ = (bounds, fitting, window);
     }
 
     /// Whether there is anything but black in the middle, where iOS has all

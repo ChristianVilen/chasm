@@ -74,7 +74,7 @@ fn capture() -> (Capture, FrameClient, Receiver<CaptureEvent>) {
     };
     let (events, happened) = mpsc::channel();
     let capture = Capture::start(&config, events).unwrap();
-    let viewer = FrameClient::connect(&config.service, true, || {});
+    let viewer = FrameClient::connect(&config.service, true, |_| {});
     (capture, viewer, happened)
 }
 

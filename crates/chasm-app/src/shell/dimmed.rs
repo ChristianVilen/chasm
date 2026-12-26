@@ -288,6 +288,11 @@ impl Shell {
         !self.dimmed.over && !self.dimmed.was && self.dimmed.rows_live.is_none()
     }
 
+    /// Whether the main area's content is still under [`Self::launch_veil`].
+    pub(super) fn launch_veiled(&self, cx: &App) -> bool {
+        !self.dimmed.over && !self.paged() && self.dimmed.cover(cx.reduce_motion()) > 0.
+    }
+
     /// Changes with each frame of the launch the pane has to draw.
     pub(super) fn launch_frame(&self) -> u64 {
         self.dimmed.frame

@@ -5437,6 +5437,25 @@ impl Shell {
         self.covered() || self.chooser.is_some()
     }
 
+    /// Whether something is over the window that a native view or layer in it
+    /// would be drawn over. `resources` is whether those of the resources are.
+    fn covers_native(&self, resources: bool, cx: &App) -> bool {
+        self.sidebar_covered()
+            || self.launch_veiled(cx)
+            || resources
+            || self.peek.read(cx).shown().is_some()
+            || self.viewer_covers(cx)
+    }
+
+    /// Whether a chat's viewer of pictures is open over the window.
+    fn viewer_covers(&self, cx: &App) -> bool {
+        use crate::chat::viewer::ImageHost as _;
+        (self.slots.values())
+            .filter_map(|s| s.chat.as_ref())
+            .chain(&self.loose_chat)
+            .any(|c| c.read(cx).viewer_open())
+    }
+
     /// Whether an overlay covers the window and takes the pointer. The
     /// chooser isn't counted: see [`Self::sidebar_covered`].
     fn covered(&self) -> bool {
@@ -7716,8 +7735,9 @@ impl Shell {
             None => pane,
         };
         let toasts = self.toast_stack(window, cx);
+        let covered = !resources.is_empty();
         let (pane, toasts) = self.browser_split(pane, toasts, cx);
-        let (pane, toasts) = self.device_split(pane, toasts, window, cx);
+        let (pane, toasts) = self.device_split(pane, toasts, covered, window, cx);
         let menu_commands = !self.overlays_panes() && !self.prefix.is_armed();
         let has_session = self.shown_agent().is_ok() || !self.chosen.ids().is_empty();
         self.drag

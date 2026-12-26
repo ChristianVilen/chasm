@@ -12,11 +12,10 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::mpsc;
 
-use objc2_core_foundation::{CFDictionary, CFRetained, CFString, CFType};
+use objc2_core_foundation::CFRetained;
 use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane,
-    CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
+    CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
+    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
     kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
 };
 use objc2_video_toolbox::{
@@ -24,6 +23,7 @@ use objc2_video_toolbox::{
     kVTScalingMode_Letterbox,
 };
 
+use crate::gpu::pixel_buffer;
 use crate::picture::Picture;
 use crate::playback::Decoder;
 use crate::record::{Encoder, Index, PlainMovie, RecordingConfig, Sample, Track, ticks};
@@ -291,27 +291,10 @@ impl Encoding {
     }
 }
 
-/// A pixel buffer of any content.
+/// A picture of any content.
 fn blank((width, height): (u32, u32)) -> Option<Buffer> {
-    let surface = CFDictionary::<CFString, CFType>::empty();
-    let mut out = std::ptr::null_mut();
-    // SAFETY: a dictionary of CoreVideo's key to the type it takes; a valid
-    // out pointer that holds a reference after a success.
-    unsafe {
-        let how = CFDictionary::<CFString, CFType>::from_slices(
-            &[kCVPixelBufferIOSurfacePropertiesKey],
-            &[surface.as_ref()],
-        );
-        CVPixelBufferCreate(
-            None,
-            width as usize,
-            height as usize,
-            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-            Some(how.as_opaque()),
-            NonNull::from(&mut out),
-        );
-        NonNull::new(out).map(|b| CFRetained::from_raw(b))
-    }
+    let nv12 = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+    pixel_buffer(width as usize, height as usize, nv12)
 }
 
 fn card(size: (u32, u32), grey: &[u8]) -> Option<Buffer> {

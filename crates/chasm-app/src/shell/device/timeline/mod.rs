@@ -9,6 +9,9 @@
 
 mod axis;
 mod band;
+// A Mac's pictures are its decoder's own.
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod kept_tests;
 mod logs;
 mod pane;
 mod playback;
@@ -21,4 +24,5 @@ pub(super) mod tests;
 
 pub(super) use band::Room;
 pub(super) use pane::{MomentNote, Timeline};
+pub(super) use playback::{Past, paint as paint_past};
 pub(crate) use stills::{MomentPicture, then};

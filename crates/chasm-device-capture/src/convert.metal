@@ -69,3 +69,83 @@ kernel void bgra(texture2d<float, access::read> source [[texture(0)]],
     uint2 at = source_at(p, params.size, params.orientation);
     picture.write(float4(source.read(at).rgb, 1), p);
 }
+
+// `struct Fit` of fit.rs.
+struct Fit {
+    // Screen pixels of the picture to a pixel of what is drawn.
+    float2 ratio;
+    // Luma samples to a screen pixel, each way.
+    uint luma_scale;
+};
+
+// Luma and chroma of the picture where pixel `p` of what is drawn is.
+//
+// Each of its pixels stands for some of the picture's, and is their mean,
+// weighed by how much of them it covers. The sampler looks at no more than
+// two each way, so that a line as thin as a pixel would be lost between them
+// where the picture is less than half its size. At its own size a pixel is
+// just the one it covers.
+static float3 fitted(texture2d<float> lumas, texture2d<float> chromas, float2 p, Fit fit) {
+    constexpr sampler linear(mag_filter::linear, min_filter::linear);
+    float2 size = float2(lumas.get_width(), lumas.get_height()) / fit.luma_scale;
+    if (all(fit.ratio <= 1)) {
+        float2 at = (p + 0.5) * fit.ratio / size;
+        return float3(lumas.sample(linear, at).r, chromas.sample(linear, at).rg);
+    }
+    float2 from = p * fit.ratio;
+    float2 to = min(from + fit.ratio, size);
+    int2 first = int2(from);
+    // Not one more for what is only a rounding error into it.
+    int2 last = int2(ceil(to - 0.001));
+    float3 sum = 0;
+    float whole = 0;
+    for (int y = first.y; y < last.y; y++) {
+        float high = min(to.y, y + 1.0) - max(from.y, float(y));
+        for (int x = first.x; x < last.x; x++) {
+            float part = high * (min(to.x, x + 1.0) - max(from.x, float(x)));
+            float luma = lumas.read(uint2(x, y) * fit.luma_scale).r;
+            float2 chroma = chromas.sample(linear, (float2(x, y) + 0.5) / size).rg;
+            sum += part * float3(luma, chroma);
+            whole += part;
+        }
+    }
+    return sum / whole;
+}
+
+// A picture made smaller, with doubled luma, for one that draws it at the
+// size it then has. One thread to a pixel.
+kernel void fit(texture2d<float> from_lumas [[texture(0)]],
+                texture2d<float> from_chromas [[texture(1)]],
+                texture2d<float, access::write> lumas [[texture(2)]],
+                texture2d<float, access::write> chromas [[texture(3)]],
+                constant Fit &how [[buffer(0)]],
+                uint2 p [[thread_position_in_grid]]) {
+    float3 c = fitted(from_lumas, from_chromas, float2(p), how);
+    for (uint i = 0; i < 4; i++) {
+        lumas.write(c.x, p * 2 + uint2(i & 1, i >> 1));
+    }
+    chromas.write(float4(c.yz, 0, 1), p);
+}
+
+// The way back, onto a layer: what GPUI's surface shader draws of a picture
+// that `fit` has made as large, so that it looks the same whichever of the
+// two shows it.
+struct Corner {
+    float4 position [[position]];
+};
+
+vertex Corner glass_corner(uint n [[vertex_id]]) {
+    // A triangle over all of the target and more.
+    float2 at = float2((n << 1) & 2, n & 2);
+    return Corner{float4(at.x * 2 - 1, 1 - at.y * 2, 0, 1)};
+}
+
+fragment float4 glass_pixel(Corner in [[stage_in]],
+                            texture2d<float> lumas [[texture(0)]],
+                            texture2d<float> chromas [[texture(1)]],
+                            constant Fit &how [[buffer(0)]]) {
+    float3 got = fitted(lumas, chromas, in.position.xy - 0.5, how);
+    float y = got.x;
+    float2 c = got.yz - 0.5;
+    return float4(y + 1.402 * c.g, y - 0.344136 * c.r - 0.714136 * c.g, y + 1.772 * c.r, 1);
+}

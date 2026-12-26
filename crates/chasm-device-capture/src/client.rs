@@ -89,8 +89,23 @@ pub struct FrameClient {
     shared: Arc<Shared>,
 }
 
+/// A client, to its own callback.
+pub struct Pictures<'a>(&'a Shared);
+
+impl Pictures<'_> {
+    /// As [`FrameClient::take`].
+    pub fn take(&self) -> Option<Frame> {
+        self.0.with(Client::take)
+    }
+
+    /// As [`FrameClient::state`].
+    pub fn state(&self) -> ClientState {
+        self.0.with(|client| client.state)
+    }
+}
+
 struct Shared {
-    changed: Box<dyn Fn() + Send + Sync>,
+    changed: Box<dyn Fn(&Pictures) + Send + Sync>,
     client: Mutex<Client>,
 }
 
@@ -124,11 +139,11 @@ struct Connection {
 impl FrameClient {
     /// Connects to the capture that offers `service`, now or once it appears.
     /// `changed` is called on a thread of the client's when there is a new
-    /// frame or state; it may call the client.
+    /// frame or state, with what it may take a frame from there and then.
     pub fn connect(
         service: &str,
         visible: bool,
-        changed: impl Fn() + Send + Sync + 'static,
+        changed: impl Fn(&Pictures) + Send + Sync + 'static,
     ) -> Self {
         // Pictures are awaited by a person's eyes.
         let attributes = DispatchQueueAttr::with_qos_class(None, DispatchQoS::UserInteractive, 0);
@@ -202,7 +217,7 @@ impl Shared {
     /// Runs `work`, which says whether there is something to tell the owner.
     fn run(&self, work: impl FnOnce(&mut Client) -> bool) {
         if self.with(work) {
-            (self.changed)();
+            (self.changed)(&Pictures(self));
         }
     }
 }

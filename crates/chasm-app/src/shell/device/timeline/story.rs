@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use chasm_device_capture::Index;
 use chasm_device_protocol::journal::{
-    ActionNote, ControlCause, Entry, GapCause, Header, Kinds, LogLevel, MediaEntry, Record,
+    ActionNote, ControlCause, DeviceEntry, Entry, GapCause, Header, Kinds, LogLevel, MediaEntry,
+    Record,
 };
 use chasm_device_protocol::{
-    ActionResult, Actor, Availability, Button, Edge, InputEvent, Outside, Point, Power, Press,
-    Screen, Stop, Target, TouchPhase, clip, key_without_text,
+    ActionResult, Actor, Availability, Button, Edge, InputEvent, Orientation, Outside, Point,
+    Power, Press, Screen, Stop, Target, TouchPhase, clip, key_without_text,
 };
 use gpui::SharedString;
 
@@ -134,6 +135,10 @@ pub(in crate::shell::device) struct Film {
     /// Until when its last picture was on the screen.
     pub end: u64,
     pub index: Arc<Index>,
+    /// The screen it shows, a [`Screen::id`], and how the interface is
+    /// turned.
+    pub screen: u32,
+    pub orientation: Orientation,
 }
 
 /// Why there is no picture.
@@ -221,10 +226,13 @@ pub(in crate::shell::device) struct Story {
     pub moments: Vec<Moment>,
     pub films: Vec<Film>,
     pub gaps: Vec<Gap>,
+    /// The device's model, if it is known.
+    pub model: String,
+    /// The device's screens that were lit so far, the last one last.
+    pub screens: Vec<Screen>,
     /// From when to when the app logged, lines no more than [`SPELL`] apart
     /// as one.
     pub logged: Vec<(u64, u64)>,
-    pub screen: Option<Screen>,
     pub axis: super::axis::Axis,
     /// The run's clock and the time of day, in milliseconds.
     wall: Vec<(u64, u64)>,
@@ -285,6 +293,13 @@ impl Story {
             Some(number) => Place::Picture { film, number },
             None => Place::Nothing,
         }
+    }
+
+    /// Whether anything between two times was left out on purpose.
+    pub fn keeps_out(&self, a: u64, b: u64) -> bool {
+        let (from, to) = (a.min(b), a.max(b));
+        let mut gaps = self.gaps.iter().filter(|gap| gap.why.is_kept_out());
+        gaps.any(|gap| gap.from < to && gap.to > from)
     }
 
     /// When the picture after or before the one at `t` appeared. A gap
@@ -446,6 +461,8 @@ pub(super) struct Scribe {
 pub(super) struct Named {
     pub file: String,
     pub t0: u64,
+    pub screen: u32,
+    pub orientation: Orientation,
 }
 
 impl Scribe {
@@ -484,9 +501,7 @@ impl Scribe {
             }
             Entry::Lost { .. } => self.say(t, seq, "Some of what happened here wasn't recorded"),
             Entry::Device(device) => {
-                if device.screen.is_some() {
-                    self.story.screen = device.screen;
-                }
+                self.device(&device);
                 self.power(device.power, t, Some(seq));
                 if let Availability::Unavailable { why } = device.capabilities.video
                     && device.power == Power::On
@@ -590,6 +605,16 @@ impl Scribe {
         None
     }
 
+    fn device(&mut self, device: &DeviceEntry) {
+        if !device.model.is_empty() {
+            self.story.model.clone_from(&device.model);
+        }
+        if let Some(screen) = device.screen {
+            self.story.screens.retain(|s| s.id != screen.id);
+            self.story.screens.push(screen);
+        }
+    }
+
     fn header(&mut self, header: Header, t: u64) {
         self.story.wall.push((t, header.wall_ms));
         if self.instance != 0 && header.instance != self.instance {
@@ -600,9 +625,7 @@ impl Scribe {
             });
         }
         self.instance = header.instance;
-        if header.device.screen.is_some() {
-            self.story.screen = header.device.screen;
-        }
+        self.device(&header.device);
         self.power(header.device.power, t, None);
         match header.paused {
             true => self.silence(t, Why::Paused),
@@ -647,13 +670,24 @@ impl Scribe {
 
     fn media(&mut self, t: u64, entry: MediaEntry) -> Option<Named> {
         match entry {
-            MediaEntry::VideoStarted { file, t0, .. } => {
+            MediaEntry::VideoStarted {
+                file,
+                screen,
+                t0,
+                orientation,
+                ..
+            } => {
                 self.end_silences(t0, |why| {
                     let of_start = *why == Why::Readying;
                     of_start || matches!(why, Why::Secret | Why::Unsure | Why::Failed(_))
                 });
                 self.open = Some(file.clone());
-                return Some(Named { file, t0 });
+                return Some(Named {
+                    file,
+                    t0,
+                    screen,
+                    orientation,
+                });
             }
             MediaEntry::VideoEnded { file } => {
                 if self.open.as_ref() == Some(&file) {
@@ -885,6 +919,8 @@ impl Scribe {
             t0: named.t0,
             end,
             index,
+            screen: named.screen,
+            orientation: named.orientation,
         };
         let films = &mut self.story.films;
         match films.iter_mut().find(|f| f.file == film.file) {
@@ -1193,6 +1229,8 @@ pub(super) mod tests {
         let named = Named {
             file: "a".into(),
             t0: 0,
+            screen: 0,
+            orientation: Default::default(),
         };
         let index = Index::pretend(Path::new("a"), &times, ns(end));
         scribe.film(&named, Arc::new(index));
@@ -1402,6 +1440,8 @@ pub(super) mod tests {
         let gone = Named {
             file: "a".into(),
             t0: 0,
+            screen: 0,
+            orientation: Default::default(),
         };
         scribe.film_is_gone(&gone);
         scribe.settle(60 * SECOND);

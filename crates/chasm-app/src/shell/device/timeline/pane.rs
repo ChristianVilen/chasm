@@ -8,21 +8,23 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use chasm_device_protocol::{Actor, Request, run};
+use chasm_device_capture::Orientation as Turned;
+use chasm_device_protocol::{Actor, Orientation, Request, run};
 use gpui::{
     AppContext as _, Bounds, Context, KeyDownEvent, Pixels, SharedString, Task,
     UniformListScrollHandle, px,
 };
 
-use super::super::geometry::Shape;
+use super::super::geometry::{Shape, is_landscape};
 use super::super::link::Target;
+use super::super::rim::Seen;
 use super::super::{DeviceEvent, DevicePane};
 use super::axis::{Axis, Laid};
 use super::band::{Columns, Room};
-use super::playback::Playback;
+use super::playback::{Past, Playback};
 use super::reader::{Found, LogRow, Logs, Reader};
 use super::runs::RunsMenu;
-use super::story::{Moment, Place, SECOND, Story, What};
+use super::story::{Film, Moment, Place, SECOND, Story, What};
 
 /// How long the line under the device tells of a crash.
 const NEWS: Duration = Duration::from_secs(5 * 60);
@@ -129,6 +131,11 @@ pub(in crate::shell::device) struct Timeline {
 }
 
 impl Timeline {
+    /// The picture of the past that is on the screen.
+    pub fn shown(&self) -> Option<Past> {
+        self.playback.keep()
+    }
+
     /// The last crash of the run that the device is in, while it is news: the
     /// user hasn't looked back since, and it wasn't told of for long.
     pub fn fresh_crash(&self) -> Option<&Moment> {
@@ -149,6 +156,11 @@ impl Timeline {
                 let _ = this.update(cx, |_, cx| cx.notify());
             })
         });
+    }
+
+    /// Whether there is one to come, and none until then.
+    pub fn awaits_picture(&self) -> bool {
+        self.playback.is_awaited()
     }
 
     pub fn new(changed: Sender<()>, worktree: String) -> Self {
@@ -541,7 +553,7 @@ impl DevicePane {
                 timeline.plays = None;
                 timeline.dragging = false;
                 timeline.hover = None;
-                timeline.playback.rest();
+                timeline.playback.pause();
             }
         }
     }
@@ -560,6 +572,7 @@ impl DevicePane {
         if self.timeline.story.is_empty() {
             return;
         }
+        let shown = (!self.looking_back()).then(|| self.keep_live());
         self.leave_for_past(cx);
         let story = &self.timeline.story;
         let t = t.clamp(story.start, story.end);
@@ -573,6 +586,11 @@ impl DevicePane {
             self.timeline.lay_out();
         }
         self.timeline.reveal(t);
+        if let Some(shown) = shown {
+            // The device's screen is of the end of what is known.
+            let end = self.timeline.story.end;
+            self.kept = shown.filter(|_| !self.timeline.story.keeps_out(t, end));
+        }
         self.find_picture();
         self.find_logs();
         cx.notify();
@@ -604,6 +622,7 @@ impl DevicePane {
 
     /// Goes back to what the device shows now.
     pub(in crate::shell::device) fn go_live(&mut self, cx: &mut Context<Self>) {
+        let shown = self.looking_back().then(|| self.keep_past());
         let timeline = &mut self.timeline;
         (timeline.open, timeline.wanted) = (false, false);
         timeline.menu = None;
@@ -618,6 +637,10 @@ impl DevicePane {
             self.watch(None, cx);
             let target = self.target().cloned();
             self.follow_run(target.as_ref(), cx);
+        }
+        if let Some(shown) = shown {
+            self.kept = Some(shown);
+            self.await_picture(cx);
         }
         self.find_logs();
         cx.notify();
@@ -745,10 +768,21 @@ impl DevicePane {
         };
         match timeline.story.place(t) {
             Place::Picture { film, number } => {
-                timeline.playback.show(&timeline.story.films[film], number)
+                let shown = (timeline.playback.shown()).and_then(|(path, number)| {
+                    let film = (timeline.story.films.iter()).find(|f| f.index.path() == path)?;
+                    Some(film.t0 + film.index.time_ns(number)?)
+                });
+                if shown.is_none_or(|from| timeline.story.keeps_out(from, t)) {
+                    timeline.playback.clear();
+                }
+                let rough = timeline.dragging;
+                (timeline.playback).show(&timeline.story.films[film], number, rough)
             }
             // Never what was before or after it.
-            Place::Gap(_) | Place::Nothing => timeline.playback.clear(),
+            Place::Gap(_) | Place::Nothing => {
+                timeline.playback.clear();
+                self.kept = None;
+            }
         }
     }
 
@@ -776,11 +810,33 @@ impl DevicePane {
 
     /// The shape of the screen in the picture looked at.
     pub(in crate::shell::device) fn past_shape(&self) -> Shape {
-        let screen = self.timeline.story.screen.as_ref();
+        let story = &self.timeline.story;
+        let film = self.past_film();
+        let screen = (story.screens.iter())
+            .find(|screen| film.is_some_and(|film| film.screen == screen.id))
+            .or(story.screens.last());
         let shape = screen.and_then(Shape::of).unwrap_or(self.shape);
         match self.timeline.playback.size() {
             Some((width, height)) => shape.turned_as(width, height),
-            None => shape,
+            // The screen is known as it was last.
+            None => match film.map(|film| is_landscape(film.orientation)) {
+                Some(true) => shape.turned_as(2, 1),
+                Some(false) => shape.turned_as(1, 2),
+                None => shape,
+            },
+        }
+    }
+
+    /// The video of the picture on the screen, or of the one to come: before
+    /// the first there is, that one.
+    fn past_film(&self) -> Option<&Film> {
+        let films = &self.timeline.story.films;
+        match self.timeline.playback.path() {
+            Some(path) => films.iter().find(|film| film.index.path() == path),
+            None => {
+                let first = films.iter().min_by_key(|film| film.t0)?;
+                self.timeline.at.filter(|at| *at < first.t0).map(|_| first)
+            }
         }
     }
 
@@ -796,10 +852,33 @@ impl DevicePane {
             .unwrap_or_else(|| self.kind())
     }
 
+    /// Whose screen the picture looked at is of.
+    pub(in crate::shell::device) fn past_seen(&self) -> Seen {
+        let story = &self.timeline.story;
+        let film = self.past_film();
+        Seen {
+            model: match story.model.is_empty() {
+                true => self.kind().0,
+                false => story.model.clone().into(),
+            },
+            screen: match film {
+                Some(film) => film.screen,
+                None => story.screens.last().map_or(0, |s| s.id),
+            },
+            orientation: film.map(|film| match film.orientation {
+                Orientation::Portrait => Turned::Portrait,
+                Orientation::PortraitUpsideDown => Turned::PortraitUpsideDown,
+                Orientation::LandscapeLeft => Turned::LandscapeLeft,
+                Orientation::LandscapeRight => Turned::LandscapeRight,
+            }),
+        }
+    }
+
     /// Paints the picture looked at.
     pub(in crate::shell::device) fn past_painter(
         &self,
-    ) -> impl FnOnce(Bounds<Pixels>, &mut gpui::Window) + 'static {
+    ) -> impl FnOnce(Bounds<Pixels>, &crate::shell::device::fitting::Fitting, &mut gpui::Window) + 'static
+    {
         self.timeline.playback.painter()
     }
 
@@ -899,10 +978,11 @@ impl DevicePane {
 
     pub(super) fn press_track(&mut self, x: Pixels, cx: &mut Context<Self>) {
         self.timeline.plays = None;
-        self.timeline.dragging = true;
         if let Some(t) = self.timeline.meant_at(x) {
             self.look_at(t, cx);
         }
+        // From here on the picture follows the hand.
+        self.timeline.dragging = true;
     }
 
     pub(super) fn drag_track(&mut self, x: Pixels, cx: &mut Context<Self>) {

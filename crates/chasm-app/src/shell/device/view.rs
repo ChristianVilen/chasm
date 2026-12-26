@@ -11,13 +11,15 @@ use gpui::{
     Anchor, BorderStyle, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Render, Rgba, ScrollDelta,
     ScrollEvent, SharedString, Stateful, Window, canvas, div, fill, point, prelude::*, px, quad,
-    size, transparent_black,
+    size,
 };
 
-use super::geometry::{BEZEL, Placed};
+use super::fitting::Fitting;
+use super::geometry::Placed;
 use super::gesture;
 use super::lease::{Card, Clock, Offer, Tone};
 use super::phase::Phase;
+use super::rim::{self, Rim};
 use super::text::{DeviceInput, byte_offset};
 use super::timeline::Room;
 use super::way::Says;
@@ -1119,30 +1121,47 @@ impl DevicePane {
         phase.is_live() || self.is_calm(phase) || matches!(phase, Phase::Coming(_))
     }
 
+    /// Whether the pictures are all there is to see on the screen, for a
+    /// layer of their own to show them.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn is_bare(&self, phase: &Phase, cx: &gpui::App) -> bool {
+        self.is_current(phase)
+            && !self.held_still()
+            && self.locked.is_none()
+            && self.kept.is_none()
+            && self.faded_in(cx) == 1.
+            && self.preedit.is_none()
+            && !self.covered
+            && !cx.has_active_drag()
+    }
+
     /// The device: its frame, the picture, and the marks of agents' touches.
     fn screen(&self, phase: &Phase, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let back = self.looking_back();
-        let shape = match back {
-            true => self.past_shape(),
-            false => self.drawn_shape(),
-        };
+        let shape = self.shown_shape();
         let backing = window.scale_factor();
         let inspecting = self.inspecting();
         let held = self.inspector.still();
         let outlined = self.outlined();
+        let kept = self.kept.as_ref().map(|kept| kept.picture.clone());
         let (past, now) = match back {
             true => (Some(self.past_painter()), None),
             false => (None, Some(self.frames.painter())),
         };
-        let now = now.map(|now| {
-            move |bounds, window: &mut Window| match held {
-                Some(held) => held.paint(bounds, window),
-                None => now(bounds, window),
-            }
-        });
+        let paint =
+            move |bounds, fitting: &Fitting, window: &mut Window| match (kept, held, past, now) {
+                (Some(kept), ..) => kept.paint(bounds, fitting, window),
+                (_, Some(held), ..) => held.paint(bounds, fitting, window),
+                (_, _, Some(past), _) => past(bounds, fitting, window),
+                (_, _, _, Some(now)) => now(bounds, fitting, window),
+                _ => {}
+            };
+        let outline = self.seen().outline(shape);
+        #[cfg(target_os = "macos")]
+        let picture = self.frames.size();
         let live = phase.is_live() && !self.held_still();
         let dim = !self.held_still() && !self.is_current(phase);
-        let faded_in = match back || inspecting {
+        let faded_in = match back || inspecting || self.kept.is_some() {
             true => 1.,
             false => self.faded_in(cx),
         };
@@ -1157,9 +1176,15 @@ impl DevicePane {
                 (age < 1.).then_some((mark.at, 1. - age))
             })
             .collect();
+        // The pictures go to a layer of their own while they are all there is
+        // to see on the screen.
+        #[cfg(target_os = "macos")]
+        let (hang, plain) = (self.frames.hanger(), self.is_bare(phase, cx));
         let (laid_out, known) = (self.placed.clone(), self.timeline.room.clone());
         let (pane, resized) = (cx.weak_entity(), cx.weak_entity());
         let focus = self.focus.clone();
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut fitting = self.fitting.clone();
         canvas(
             move |room, window, _| {
                 let rem = window.rem_size();
@@ -1190,15 +1215,34 @@ impl DevicePane {
                 }
 
                 let screen = placed.screen;
+                let rim = Rim::new(&placed, &outline);
                 // As dark as one that is off, and as iOS's own while it starts.
                 window.paint_quad(fill(screen, gpui::black()));
+                #[cfg(target_os = "macos")]
+                {
+                    let bare = plain
+                        && window.is_visible()
+                        && window.content_mask().bounds.intersect(&screen) == screen
+                        && chasm_ui::float::holes(screen, window).is_empty();
+                    let place = bare.then(|| {
+                        let rings = (marks.iter())
+                            .flat_map(|&(at, strength)| mark_rings(placed.to_window(at), strength))
+                            .map(|(at, across, line, fill, color)| {
+                                super::glass::ring(at, across, line, fill, color)
+                            });
+                        let place = super::glass::Place {
+                            screen,
+                            rim: rim.clone(),
+                            picture,
+                            scale: backing,
+                        };
+                        (place, rings.collect())
+                    });
+                    // Under a layer nobody sees what the window draws.
+                    fitting.idle = hang(place, window, cx);
+                }
                 if faded_in > 0. {
-                    if let Some(paint) = past {
-                        paint(screen, window);
-                    }
-                    if let Some(paint) = now {
-                        paint(screen, window);
-                    }
+                    paint(screen, &fitting, window);
                     if faded_in < 1. {
                         window.paint_quad(fill(screen, gpui::black().opacity(1. - faded_in)));
                     }
@@ -1209,40 +1253,21 @@ impl DevicePane {
                 if let Some(outlined) = outlined {
                     outlined.paint(placed, window);
                 }
-                for (at, strength) in marks {
+                for &(at, strength) in &marks {
                     paint_mark(placed.to_window(at), strength, window);
                 }
-                // The frame's inner corners cover the screen's, which a
-                // picture can't round itself.
-                let corner = placed.corner() + BEZEL;
-                window.paint_quad(quad(
-                    placed.body(),
-                    corner,
-                    transparent_black(),
-                    BEZEL,
-                    style::mix(style::text(), 0.14, style::panel2()),
-                    BorderStyle::Solid,
-                ));
-                let (line, color) = match ring {
-                    Some(color) => (RING, color),
-                    None => (px(1.), style::edge()),
-                };
-                window.paint_quad(quad(
-                    placed.body(),
-                    corner,
-                    transparent_black(),
-                    line,
-                    color,
-                    BorderStyle::Solid,
-                ));
-                window.paint_quad(quad(
-                    screen.dilate(px(1.)),
-                    placed.corner() + px(1.),
-                    transparent_black(),
-                    px(1.),
-                    style::edge(),
-                    BorderStyle::Solid,
-                ));
+                rim.paint(
+                    rim::Colors {
+                        behind: style::bg(),
+                        frame: style::mix(style::text(), 0.14, style::panel2()),
+                        inner: style::edge(),
+                        outer: match ring {
+                            Some(color) => (RING, color),
+                            None => (px(1.), style::edge()),
+                        },
+                    },
+                    window,
+                );
             },
         )
         .size_full()
@@ -1276,27 +1301,32 @@ fn follow_press(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
     });
 }
 
-/// A quiet ring where an agent touches, readable on light and dark screens.
-fn paint_mark(at: gpui::Point<Pixels>, strength: f32, window: &mut Window) {
-    let around =
-        |across: Pixels| Bounds::new(at - point(across / 2., across / 2.), size(across, across));
+type MarkRing = (gpui::Point<Pixels>, Pixels, Pixels, Rgba, Rgba);
+
+/// A quiet ring where an agent touches, readable on light and dark screens:
+/// two, each with its middle, how far across it is, its line, and the colours
+/// inside it and of the line.
+fn mark_rings(at: gpui::Point<Pixels>, strength: f32) -> [MarkRing; 2] {
     let accent = |alpha: f32| style::alpha(style::accent(), alpha * strength);
-    window.paint_quad(quad(
-        around(TOUCH + px(2.)),
-        TOUCH / 2. + px(1.),
-        transparent_black(),
-        px(1.),
-        style::alpha(style::on_accent(), 0.7 * strength),
-        BorderStyle::Solid,
-    ));
-    window.paint_quad(quad(
-        around(TOUCH),
-        TOUCH / 2.,
-        accent(0.3),
-        px(2.),
-        accent(0.95),
-        BorderStyle::Solid,
-    ));
+    let light = style::alpha(style::on_accent(), 0.7 * strength);
+    let clear = style::alpha(style::accent(), 0.);
+    [
+        (at, TOUCH + px(2.), px(1.), clear, light),
+        (at, TOUCH, px(2.), accent(0.3), accent(0.95)),
+    ]
+}
+
+fn paint_mark(at: gpui::Point<Pixels>, strength: f32, window: &mut Window) {
+    for (at, across, line, fill, color) in mark_rings(at, strength) {
+        window.paint_quad(quad(
+            Bounds::new(at - point(across / 2., across / 2.), size(across, across)),
+            across / 2.,
+            fill,
+            line,
+            color,
+            BorderStyle::Solid,
+        ));
+    }
 }
 
 /// The colour of what is on the device's screen while that is black, which
@@ -1400,6 +1430,8 @@ impl Render for DevicePane {
             true => self.take_past(),
             false => self.frames.take(),
         }
+        self.inspect_soon(cx);
+        self.settle_kept();
         self.follow_lock();
         let phase = self.phase();
         let inspecting = self.inspecting();

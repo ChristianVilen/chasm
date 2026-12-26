@@ -40,6 +40,8 @@ const TRIES: u8 = 3;
 
 pub(super) struct Inspector {
     on: Option<Inspection>,
+    /// It is to begin with the next picture.
+    pub soon: bool,
     note: Note,
     /// Counts what is asked, so that a late answer isn't taken for another's.
     asked: u64,
@@ -85,6 +87,7 @@ impl Inspector {
     pub fn new(cx: &mut App) -> Self {
         Self {
             on: None,
+            soon: false,
             note: Note::new(super::super::browser::editor(3, style::ty::UI, cx)),
             asked: 0,
             room: Rc::default(),
@@ -165,17 +168,25 @@ impl DevicePane {
         if self.inspecting() {
             return self.stop_inspecting(window, cx);
         }
-        if self.inspect_blocked().is_some() {
+        // Pressed again before there was a picture to hold.
+        if std::mem::take(&mut self.inspector.soon) || self.inspect_blocked().is_some() {
             return;
         }
         if self.looking_back() {
             self.go_live(cx);
-            // No picture was taken of the device meanwhile.
-            self.frames.take();
         }
         self.leave_live(cx);
         window.focus(&self.focus, cx);
-        self.read_screen(1, None, cx);
+        self.inspector.soon = true;
+        self.inspect_soon(cx);
+    }
+
+    /// Holds the screen once the picture of it is one of now.
+    pub(super) fn inspect_soon(&mut self, cx: &mut Context<Self>) {
+        if self.inspector.soon && !self.frames.is_behind() {
+            self.inspector.soon = false;
+            self.read_screen(1, None, cx);
+        }
     }
 
     /// Holds the newest picture and asks the app what is on it.
@@ -185,6 +196,7 @@ impl DevicePane {
         before: Option<Box<DeviceInspection>>,
         cx: &mut Context<Self>,
     ) {
+        self.frames.take();
         let Some(still) = self.frames.still() else {
             return;
         };
@@ -338,6 +350,7 @@ impl DevicePane {
 
     /// Ends it as the device goes, wherever the keyboard is.
     pub(super) fn end_inspection(&mut self, cx: &mut Context<Self>) {
+        self.inspector.soon = false;
         let Some(on) = self.inspector.on.take() else {
             return;
         };

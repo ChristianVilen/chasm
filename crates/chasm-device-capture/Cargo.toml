@@ -33,8 +33,12 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "MTLComputeCommandEncoder",
     "MTLComputePipeline",
     "MTLDevice",
+    "MTLDrawable",
     "MTLLibrary",
     "MTLPixelFormat",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLRenderPipeline",
     "MTLResource",
     "MTLTexture",
     "MTLTypes",
@@ -43,6 +47,7 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "objc2-core-foundation",
     "objc2-io-surface",
 ] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CABase", "CALayer", "CAMetalLayer", "objc2-core-foundation", "objc2-metal"] }
 objc2-video-toolbox = { version = "0.3.2", default-features = false, features = [
     "std",
     "VTCompressionProperties",

@@ -9,21 +9,30 @@
 //! The picture is an iOS Simulator's, so only macOS has the pane.
 
 mod beside;
+mod fitting;
 mod frames;
 mod geometry;
 mod gesture;
+#[cfg(target_os = "macos")]
+mod glass;
 mod inspect;
+mod kept;
 mod keys;
 mod lease;
 mod link;
 mod links;
 mod make;
 mod opened;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod over;
 mod own;
 #[cfg(all(test, unix))]
 mod own_tests;
 mod phase;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod relay;
 mod replace;
+mod rim;
 mod still;
 #[cfg(all(test, unix))]
 mod tests;
@@ -55,10 +64,12 @@ use gpui::{
 };
 
 pub(super) use beside::Devices;
+use fitting::Fitting;
 use frames::Frames;
 use geometry::{Placed, Shape};
 use gesture::Gestures;
 use inspect::Inspector;
+use kept::Kept;
 use keys::Keys;
 use lease::{Card, Lease, Offer, Told, Tone};
 pub(crate) use lease::{Kind, Mark as DeviceMark};
@@ -67,6 +78,7 @@ pub(super) use opened::Opened;
 pub(crate) use own::has_devices;
 use phase::{Connection, Phase};
 pub(crate) use replace::{ReplaceDevice, ReplaceEvent, Replaced, init as init_replace};
+use rim::Seen;
 use text::Preedit;
 use timeline::{MomentNote, Timeline};
 pub(crate) use timeline::{MomentPicture, then};
@@ -205,6 +217,11 @@ struct DevicePane {
     state: Option<DeviceState>,
     timeline: Timeline,
     frames: Frames,
+    fitting: Fitting,
+    /// What the screen shows until there is what is to be shown.
+    kept: Option<Kept>,
+    /// Until when that may be waited for.
+    waits: Option<Task<()>>,
     inspector: Inspector,
     /// The last shape known, kept so the outline stays as it is while
     /// nothing says what the screen is.
@@ -238,6 +255,9 @@ struct DevicePane {
     read: Option<String>,
     /// It covers the tabs.
     maximised: bool,
+    /// The window draws something over it that no layer may be over.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    covered: bool,
     complained: Option<(SharedString, Instant)>,
     hears: Option<Task<()>>,
     wheel: Option<Task<()>>,
@@ -280,8 +300,11 @@ impl DevicePane {
                 }
             }),
         ];
-        cx.on_release(|this, cx| this.inspector.release(cx))
-            .detach();
+        cx.on_release(|this, cx| {
+            this.inspector.release(cx);
+            this.frames.leave(cx);
+        })
+        .detach();
         Self {
             paths,
             worktree,
@@ -293,6 +316,9 @@ impl DevicePane {
             state: None,
             timeline: Timeline::new(changed.clone(), path),
             frames: Frames::new(changed),
+            fitting: Fitting::default(),
+            kept: None,
+            waits: None,
             inspector: Inspector::new(cx),
             shape: Shape::PHONE,
             shape_of: SharedString::default(),
@@ -313,6 +339,7 @@ impl DevicePane {
             newsy: false,
             read: None,
             maximised: false,
+            covered: false,
             complained: None,
             hears: None,
             wheel: None,
@@ -347,7 +374,7 @@ impl DevicePane {
         self.lease = lease;
         if before != target {
             self.end_inspection(cx);
-            self.disconnect();
+            self.disconnect(cx);
             if let Some(target) = target {
                 match Link::open(&self.paths, &target, self.shown) {
                     Ok((link, news)) => {
@@ -392,14 +419,15 @@ impl DevicePane {
         (self.told.likely.clone().filter(|_| !known)).unwrap_or_else(|| self.kind().0)
     }
 
-    fn disconnect(&mut self) {
+    fn disconnect(&mut self, cx: &App) {
         self.way.leave();
         self.menu = None;
         self.link = None;
         self.hears = None;
         self.connection = Connection::Connecting;
         self.state = None;
-        self.frames.clear();
+        self.frames.clear(cx);
+        self.kept = None;
         self.forget_input();
         self.shots.clear();
     }
@@ -518,6 +546,27 @@ impl DevicePane {
         )
     }
 
+    /// Whose screen is drawn.
+    fn seen(&self) -> Seen {
+        if let Some(kept) = &self.kept {
+            return kept.seen.clone();
+        }
+        if self.looking_back() {
+            return self.past_seen();
+        }
+        let shown = self.inspector.still().or_else(|| self.frames.still());
+        let screen = self.state.as_ref().and_then(|s| s.screen);
+        let (screen, orientation) = match shown.and_then(|still| still.turned()) {
+            Some((screen, orientation)) => (screen, Some(orientation)),
+            None => (screen.map_or(0, |s| s.id), None),
+        };
+        Seen {
+            model: self.drawn_model(),
+            screen,
+            orientation,
+        }
+    }
+
     /// The shape to draw: the screen's, turned as the picture shown is.
     fn drawn_shape(&self) -> Shape {
         match self.inspector.size().or_else(|| self.frames.size()) {
@@ -552,7 +601,10 @@ impl DevicePane {
             self.locked = None;
         }
         self.shown = shown;
-        self.frames.set_visible(shown);
+        self.frames.set_visible(shown, cx);
+        if shown {
+            self.await_picture(cx);
+        }
         self.show_timeline(shown, cx);
         if let Some(link) = &self.link {
             link.show(shown);
@@ -600,7 +652,7 @@ impl DevicePane {
     /// Whether the pane shows something else than the device's screen as it
     /// is now.
     fn held_still(&self) -> bool {
-        self.looking_back() || self.inspecting()
+        self.looking_back() || self.inspecting() || self.inspector.soon
     }
 
     /// Sends the user's input, which takes control of the device.
@@ -662,6 +714,10 @@ impl DevicePane {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inspector.soon {
+            self.inspector.soon = event.keystroke.key != "escape";
+            return cx.stop_propagation();
+        }
         if self.inspecting() {
             if self.inspect_key(event, window, cx) {
                 cx.stop_propagation();

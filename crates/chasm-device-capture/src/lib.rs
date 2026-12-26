@@ -29,6 +29,7 @@ mod lit;
 mod motion;
 mod nv12;
 mod outline;
+mod pace;
 mod record;
 mod wire;
 
@@ -40,6 +41,10 @@ mod client;
 mod clock;
 #[cfg(target_os = "macos")]
 mod export;
+#[cfg(target_os = "macos")]
+mod fit;
+#[cfg(target_os = "macos")]
+mod glass;
 #[cfg(target_os = "macos")]
 mod gpu;
 #[cfg(target_os = "macos")]
@@ -67,11 +72,15 @@ pub use wire::{PROTOCOL, ScreenState};
 #[cfg(target_os = "macos")]
 pub use capture::{Capture, CaptureConfig, CaptureError, CaptureEvent, Ending};
 #[cfg(target_os = "macos")]
-pub use client::{ClientState, Frame, FrameClient, Refusal};
+pub use client::{ClientState, Frame, FrameClient, Pictures, Refusal};
 #[cfg(target_os = "macos")]
 pub use clock::now_ns;
 #[cfg(target_os = "macos")]
 pub use export::{ExportError, Part, export};
+#[cfg(target_os = "macos")]
+pub use fit::Fitter;
+#[cfg(target_os = "macos")]
+pub use glass::Glass;
 #[cfg(target_os = "macos")]
 pub use mach::PortError;
 #[cfg(target_os = "macos")]
