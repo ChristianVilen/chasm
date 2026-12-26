@@ -5133,6 +5133,56 @@ mod tests {
         assert_eq!(server.files.lock().unwrap().len(), before + 1);
     }
 
+    /// A file dropped into the text goes to the server with the launch, which
+    /// names it; a path the user typed and a folder stay as they are.
+    #[gpui::test]
+    fn dropped_files_go_to_the_server_with_the_launch(cx: &mut gpui::TestAppContext) {
+        let (chat, _, build, cx) = beside_a_server(cx);
+        let (home, _) = crate::chat::tests::store(cx);
+        let server = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
+        cx.update(|_, cx| {
+            let id = crate::hosts::ServerId::parse("srv-build").unwrap();
+            let reg = crate::hosts::HostRegistry::try_global(cx).unwrap();
+            reg.update(cx, |r, _| r.set_forwards(&id, server.clone()));
+        });
+        let file = |name: &str| {
+            let path = home.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        };
+        let (report, typed, removed) = (file("the report.csv"), file("typed.csv"), file("no.csv"));
+        let folder = home.path().join("notes");
+        std::fs::create_dir(&folder).unwrap();
+        chat.update_in(cx, |c, window, cx| {
+            c.launch.destination = Some(on_build(CrossHostTarget::Existing {
+                path: "/srv/ledger".into(),
+                branch: Some("main".into()),
+            }));
+            let drop = [report.clone(), folder.clone(), removed];
+            let intakes = super::super::attachments::dropped(&drop, false);
+            c.take_in(intakes, window, cx);
+        });
+        let (typed, folder) = (typed.display(), folder.display());
+        let text = format!("Sum @\"{}\", as @{typed} in @{folder}/", report.display());
+        send_blank(&chat, &text, cx);
+        let sent = launches_on(&build, cx);
+        let [(_, launch)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(
+            launch.prompt,
+            format!("Sum the report.csv, as @{typed} in @{folder}/")
+        );
+        assert_eq!(
+            launch.attachments,
+            [chasm_model::Attachment::File {
+                path: "/srv/pastes/1/the report.csv".into(),
+                bytes: 14,
+                origin: Some(report.to_string_lossy().into_owned()),
+            }]
+        );
+    }
+
     /// The files a failed launch sent are asked for again, and the user can
     /// still run the prompt where the chat is.
     #[gpui::test]

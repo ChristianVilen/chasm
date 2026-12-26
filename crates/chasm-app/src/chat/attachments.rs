@@ -412,8 +412,8 @@ pub enum Intake {
     /// Images, videos and large pastes, and in a chat on a server any other
     /// file, to read and store off the main thread.
     Files(Vec<Pending>),
-    /// Text to put at the cursor.
-    Text(String),
+    /// Files and folders to mention at the cursor, as `text` does.
+    Mentions { text: String, paths: Vec<PathBuf> },
 }
 
 /// An attachment to make.
@@ -466,7 +466,10 @@ pub fn dropped(paths: &[PathBuf], remote: bool) -> Vec<Intake> {
             .map(|p| mention(p))
             .collect::<Vec<_>>()
             .join(" ");
-        out.push(Intake::Text(format!("{text} ")));
+        out.push(Intake::Mentions {
+            text: format!("{text} "),
+            paths: others.into_iter().cloned().collect(),
+        });
     }
     out
 }
@@ -539,6 +542,39 @@ fn mention(path: &Path) -> String {
         true => format!("@\"{text}\""),
         false => format!("@{text}"),
     }
+}
+
+/// Makes the files among `dropped` that `text` mentions attachments, for a
+/// prompt that goes to a server, where their paths name nothing. `text`
+/// keeps their names. A folder can't go along and stays as it is.
+pub fn attach_mentioned(
+    text: &str,
+    dropped: &[PathBuf],
+) -> Result<(String, Vec<Attachment>), String> {
+    let (mut text, mut files) = (text.to_owned(), Vec::new());
+    for path in dropped {
+        let written = mention(path);
+        // Only one no mention can name is written without its `@`.
+        let found: Vec<_> = match super::mentions::mentionable(&path.to_string_lossy()) {
+            true => super::mentions::tokens(&text)
+                .into_iter()
+                .map(|t| t.range)
+                .filter(|range| text[range.clone()] == written)
+                .collect(),
+            false => (text.match_indices(&written))
+                .map(|(at, _)| at..at + written.len())
+                .collect(),
+        };
+        if found.is_empty() || path.is_dir() {
+            continue;
+        }
+        files.push(video::import_file(path)?);
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        for range in found.into_iter().rev() {
+            text.replace_range(range, &name.to_string_lossy());
+        }
+    }
+    Ok((text, files))
 }
 
 /// `path` as a terminal types a dropped file's: shell characters and
@@ -1591,7 +1627,10 @@ mod tests {
             got,
             [
                 Intake::Files(vec![Pending::ImageFile("/tmp/a b.png".into())]),
-                Intake::Text("@\"/tmp/notes (1).txt\" @/tmp/x.rs ".into()),
+                Intake::Mentions {
+                    text: "@\"/tmp/notes (1).txt\" @/tmp/x.rs ".into(),
+                    paths: vec!["/tmp/notes (1).txt".into(), "/tmp/x.rs".into()],
+                },
             ]
         );
     }
@@ -1615,14 +1654,22 @@ mod tests {
         );
         assert_eq!(
             got,
-            [Intake::Text(format!(
-                "@\"{}/\" @{}/ @/tmp/SECURITY-AUDIT.md /tmp/odd\\\"name.md ",
-                shown(&folder),
-                shown(&plain),
-            ))]
+            [Intake::Mentions {
+                text: format!(
+                    "@\"{}/\" @{}/ @/tmp/SECURITY-AUDIT.md /tmp/odd\\\"name.md ",
+                    shown(&folder),
+                    shown(&plain),
+                ),
+                paths: vec![
+                    folder.clone(),
+                    plain.clone(),
+                    "/tmp/SECURITY-AUDIT.md".into(),
+                    "/tmp/odd\"name.md".into(),
+                ],
+            }]
         );
         // Each mention reads back as the path dropped.
-        let Intake::Text(text) = &got[0] else {
+        let Intake::Mentions { text, .. } = &got[0] else {
             unreachable!()
         };
         let typed: Vec<_> = (super::super::mentions::tokens(text).into_iter())
@@ -1668,7 +1715,10 @@ mod tests {
                     Pending::ImageFile("/tmp/a.png".into()),
                     Pending::Video(absolute("/tmp/b.mov").into()),
                 ]),
-                Intake::Text("@relative.webm @/tmp/notes.txt ".into()),
+                Intake::Mentions {
+                    text: "@relative.webm @/tmp/notes.txt ".into(),
+                    paths: vec!["relative.webm".into(), "/tmp/notes.txt".into()],
+                },
             ]
         );
         // Files copied in Finder paste as a drop does.

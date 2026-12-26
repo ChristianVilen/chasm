@@ -539,10 +539,15 @@ impl ChatView {
         let answering = self.answering.clone();
         // Text first: the draft takes the edit before an import changes
         // it, which would otherwise put the draft's older text back.
-        intakes.sort_by_key(|i| !matches!(i, attachments::Intake::Text(_)));
+        intakes.sort_by_key(|i| !matches!(i, attachments::Intake::Mentions { .. }));
         for intake in intakes {
             match intake {
-                attachments::Intake::Text(text) => {
+                attachments::Intake::Mentions { text, paths } => {
+                    if answering.is_none() {
+                        let session = self.session;
+                        self.actions
+                            .update(cx, |a, _| a.note_dropped(session, paths));
+                    }
                     self.editor.update(cx, |e, cx| {
                         // Dropped files' mentions each start a word.
                         let before = &e.text()[..e.selected_range().start];

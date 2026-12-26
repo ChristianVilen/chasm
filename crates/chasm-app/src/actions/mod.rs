@@ -17,6 +17,7 @@ pub mod prompts;
 pub mod worktree;
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chasm_model::{
@@ -507,6 +508,22 @@ impl Actions {
         }
         self.set_attachments(to, joined, cx);
         self.set_attachments(from, left, cx);
+    }
+
+    /// Notes that `paths` were dropped into the session's composer, which
+    /// tells them from paths the user typed.
+    pub fn note_dropped(&mut self, session: SessionId, paths: Vec<PathBuf>) {
+        let dropped = self.dropped.entry(session).or_default();
+        for path in paths {
+            if !dropped.contains(&path) {
+                dropped.push(path);
+            }
+        }
+    }
+
+    /// What was dropped into the session's composer as mentions.
+    pub fn dropped(&self, session: SessionId) -> &[PathBuf] {
+        self.dropped.get(&session).map_or(&[], Vec::as_slice)
     }
 
     /// Reads `files` into the attachment store off the main thread, then

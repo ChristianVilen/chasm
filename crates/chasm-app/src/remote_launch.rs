@@ -603,16 +603,26 @@ impl RemoteLaunchCoordinator {
     }
 
     /// Sends `launch` to `server_id`, after the files attached to it if it
-    /// comes from this machine, which has them.
+    /// comes from this machine, which has them. Files dropped into its text
+    /// go along as attached ones do.
     pub fn submit(
         &mut self,
         server_id: ServerId,
-        launch: RemoteLaunch,
+        mut launch: RemoteLaunch,
         origin: Option<(HostId, SessionId)>,
         label: Option<String>,
         choice: Option<LaunchChoice>,
         cx: &mut Context<Self>,
     ) -> Result<LaunchRequestId, String> {
+        if let Some((HostId::Local, session)) = &origin {
+            let local = self.registry.read(cx).local();
+            let dropped = local.actions().read(cx).dropped(*session);
+            let (prompt, files) =
+                crate::chat::attachments::attach_mentioned(&launch.prompt, dropped)
+                    .map_err(|e| crate::chat::launch::sentence(&e))?;
+            launch.prompt = prompt;
+            launch.attachments.extend(files);
+        }
         let (handle, host_name) = self.can_launch(&server_id, &launch, cx)?;
         let request_id = launch.request_id;
         let from_here = origin.as_ref().is_some_and(|(host, _)| host.is_local());
