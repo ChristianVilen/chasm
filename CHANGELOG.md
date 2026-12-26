@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.11 (2026-12-26)
+
 - New: Links to local pages in a chat open in Chasm's browser beside it. Shift-click or right-click to use your system browser.
 - New: Send `/side` or `/btw` on its own to open an empty side chat and write a longer first prompt there, with images. Attachments in your draft move along.
 - New: [Copy the last command an agent gave you](https://chasm.build/keyboard-shortcuts/) with the prefix, then Ctrl-Y, from the chat or a terminal beside it.
