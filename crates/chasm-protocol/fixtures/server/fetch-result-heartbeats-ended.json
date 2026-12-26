@@ -72,6 +72,23 @@
                 },
                 1764850900000
               ]
+            },
+            {
+              "id": "a5",
+              "prompt": "Check CI.",
+              "cadence": {
+                "Every": {
+                  "every_ms": 600000
+                }
+              },
+              "created_ms": 1764850000000,
+              "runs": 2,
+              "ended": [
+                {
+                  "FolderGone": {}
+                },
+                1764850900000
+              ]
             }
           ]
         }

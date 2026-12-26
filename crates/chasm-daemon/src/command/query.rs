@@ -38,6 +38,8 @@ pub struct Control {
     /// The session's heartbeats ([`crate::schedule::recent`]).
     pub heartbeats: Vec<chasm_protocol::Heartbeat>,
     pub ci_notices: Vec<(i64, i64, String)>,
+    /// It watches CI, and that isn't paused ([`crate::ci::watching`]).
+    pub ci: bool,
     /// The session's watches, as its live snapshot lists them.
     pub watches: Vec<chasm_protocol::WatchSummary>,
     /// The session's latest findings, oldest first, each cut to its first
@@ -73,6 +75,28 @@ impl Control {
     /// Whether the user marked the finish of `turn` unread.
     pub fn marked_unread(&self, turn: TurnId) -> bool {
         self.finish == Some((turn, crate::finish::Finish::Unread))
+    }
+
+    /// What can wake the session's agent without the user, if anything can.
+    pub fn armed(&self) -> Option<chasm_protocol::Armed> {
+        use chasm_protocol::{Armed, HeartbeatCadence, WatchState};
+        let mut armed = Armed {
+            ci: self.ci,
+            watches: (self.watches.iter())
+                .filter(|w| matches!(w.state, WatchState::Active {}))
+                .count() as u32,
+            ..Armed::default()
+        };
+        for beat in self.heartbeats.iter().filter(|b| b.ended.is_none()) {
+            if let HeartbeatCadence::At { at_ms } = beat.cadence {
+                armed.wake_ups += 1;
+                armed.wake_at_ms = Some(armed.wake_at_ms.map_or(at_ms, |at| at.min(at_ms)));
+            } else {
+                armed.heartbeats += 1;
+                armed.repeat = (armed.heartbeats == 1).then(|| beat.cadence.clone());
+            }
+        }
+        (armed != Armed::default()).then_some(armed)
     }
 }
 
@@ -325,6 +349,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         stopped: crate::stop::stopped_runs(db, session)?,
         resume_blocked: resume_blocked(db, session)?,
         heartbeats: crate::schedule::recent(db, session)?,
+        ci: crate::ci::watching(db, session)?,
         ci_notices: db
             .prepare_cached(
                 "SELECT id,at_ms,text FROM (SELECT rowid AS id,at_ms,text FROM ci_notices

@@ -59,7 +59,19 @@
             },
             "queued": 0,
             "created_ms": 1764840000000,
-            "last_activity_ms": 1764850100000
+            "last_activity_ms": 1764850100000,
+            "armed": {
+              "wake_ups": 1,
+              "wake_at_ms": 1764850900000,
+              "heartbeats": 1,
+              "repeat": {
+                "Every": {
+                  "every_ms": 600000
+                }
+              },
+              "ci": true,
+              "watches": 2
+            }
           }
         }
       }

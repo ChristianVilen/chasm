@@ -289,8 +289,11 @@ pub enum HeartbeatEnd {
     Expired {},
     /// It woke the session `max_runs` times.
     MaxRuns {},
-    /// Its session was archived or its worktree removed.
+    /// Its session was archived or its worktree removed. Restoring the
+    /// session brings back what that archive ended.
     Archived {},
+    /// Its session was restored from the archive, but its folder was gone.
+    FolderGone {},
 }
 
 /// Where the latest wake prompt of a heartbeat is on its way to the agent,

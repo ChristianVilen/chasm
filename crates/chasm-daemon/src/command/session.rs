@@ -261,14 +261,14 @@ pub(super) fn decide(
             if !disposition::archived_by(tx, &session, *archive)? {
                 return Ok(rejected(Rejection::AlreadyResolved {}));
             }
-            restore(tx, fx, &session)?
+            restore(env, fx, &session)?
         }
         Action::Restore { session } => {
             let session = session.to_string();
             if !disposition::is_archived(tx, &session)? {
                 return Ok(rejected(Rejection::AlreadyResolved {}));
             }
-            restore(tx, fx, &session)?
+            restore(env, fx, &session)?
         }
         Action::SetHarness { session, harness } => {
             let id = session.to_string();
@@ -867,11 +867,12 @@ pub(super) fn archive(
     fx.withdrawn
         .extend(crate::worktree::withdraw(tx, &session)?);
     let running = running.then_some(current.as_deref()).flatten();
-    disposition::archive(tx, &session, action_id, now)?;
+    let mut stopped = disposition::archive(tx, &session, action_id, now)?;
     fx.schedule = true;
     crate::layout::unbind_agent(tx, id)?;
     // Its side chats go with it, busy or not.
     let sides = crate::side_chat::archive_with(tx, id, action_id, now)?;
+    stopped += sides.stopped;
     fx.dispositions.extend(sides.archived);
     fx.stops.extend(sides.stops);
     fx.discarded.extend(sides.discarded);
@@ -888,28 +889,36 @@ pub(super) fn archive(
         // take, and that a later restore mustn't either.
         stop::take_restart(tx, &session, run)?;
     }
-    Ok(done())
+    Ok(ActResult::Done {
+        created: (!stopped.is_empty()).then_some(Created::Archived { stopped }),
+        draft_rev: None,
+    })
 }
 
 /// Restores archived `session`, and the side chats archived with it, once
-/// their stops have completed.
+/// their stops have completed, with what the archive ended.
 pub(super) fn restore(
-    tx: &Connection,
+    env: Env<'_>,
     fx: &mut Effects,
     session: &str,
 ) -> rusqlite::Result<ActResult> {
+    let Env { tx, now, .. } = env;
     let sides = crate::side_chat::archived_with(tx, session)?;
     for s in sides.iter().map(String::as_str).chain([session]) {
         if stop::pending(tx, s)?.is_some() {
             return Ok(rejected(Rejection::StopPending {}));
         }
     }
-    disposition::restore(tx, session)?;
+    let mut waking = disposition::restore(tx, session, now)?.unwrap_or(0);
     for side in sides {
-        disposition::restore(tx, &side)?;
+        waking += disposition::restore(tx, &side, now)?.unwrap_or(0);
         fx.dispositions.extend(side.parse::<SessionId>().ok());
     }
-    Ok(done())
+    fx.schedule = true;
+    Ok(ActResult::Done {
+        created: (waking > 0).then_some(Created::Restored { waking }),
+        draft_rev: None,
+    })
 }
 
 /// The result of showing the side chat `shown` names where it says.

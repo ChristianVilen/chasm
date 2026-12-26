@@ -830,6 +830,8 @@ pub(crate) fn reopen(
 pub(crate) struct Archived {
     /// The side chats archived.
     pub archived: Vec<SessionId>,
+    /// What they had armed.
+    pub stopped: chasm_protocol::Stopped,
     /// The runs whose stop was recorded and hasn't completed.
     pub stops: Vec<(String, String)>,
     /// Side chats never used, deleted instead ([`crate::discard`]).
@@ -857,7 +859,7 @@ pub(crate) fn archive_with(
             out.discarded.push(side);
             continue;
         }
-        crate::disposition::archive(tx, &id, action, now)?;
+        out.stopped += crate::disposition::archive(tx, &id, action, now)?;
         out.stops.extend(stop_run(tx, &id, now)?);
         out.archived.push(side);
     }
@@ -1025,11 +1027,13 @@ fn unfence(shared: &Shared, session: SessionId, action: ActionId) -> rusqlite::R
     if !crate::disposition::archived_by(&tx, &id, action)? {
         return Ok(());
     }
-    crate::disposition::restore(&tx, &id)?;
+    crate::disposition::restore(&tx, &id, crate::now_ms())?;
     let st = shared.state();
     tx.commit()?;
     drop(st);
     drop(db);
+    shared.wake_schedule();
+    shared.engine().control_changed(&id);
     shared.publish(GlobalMsg::Disposition(session));
     Ok(())
 }
@@ -1057,7 +1061,7 @@ fn restore_stranded(tx: &Connection) -> rusqlite::Result<usize> {
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for id in &stranded {
-        crate::disposition::restore(tx, id)?;
+        crate::disposition::restore(tx, id, crate::now_ms())?;
     }
     Ok(stranded.len())
 }

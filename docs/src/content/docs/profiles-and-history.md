@@ -105,6 +105,16 @@ Click **Archived** at the bottom of the sidebar, or run **Restore an archived se
 
 Type to find a session by title or project among everything you've archived in the active profile. The menu shows the 20 best matches. To see the rest, choose **Browse all in History…** at the bottom, which opens History with its **Archived** filter on.
 
+#### Watches and wake-ups
+
+Archiving a session stops its [watches](/watches/), CI watches, heartbeats and wake-ups. The message with **Undo** says how many it stopped. **Archive finished sessions**, in a project's menu, leaves out sessions that have any of these running.
+
+Undoing the archive, or restoring the session at any time later, brings back what the archive stopped, but nothing that had ended before it:
+
+- Watches and heartbeats go on from their next time. They don't catch up on the ones they missed, and a paused watch stays paused.
+- A wake-up that came due while the session was archived starts the agent once, right away.
+- What can't go on ends, and the chat says why: for example, when the pull request has been merged or the session's folder is gone.
+
 ### History browser
 
 For browsing and filtering, open **History** from the sidebar or press `⌘Y` (macOS) / `Ctrl+Shift+Y` (Linux and Windows).

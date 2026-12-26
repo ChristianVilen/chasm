@@ -51,6 +51,11 @@ struct Watch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<CiTarget>,
     success: bool,
+    /// A restore of its session brought it back, and GitHub hasn't shown its
+    /// target since. If that is gone, the watch ends without a word to the
+    /// agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    restored: bool,
     history: History,
 }
 
@@ -191,6 +196,16 @@ fn load(db: &Connection, id: &str) -> rusqlite::Result<Option<Watch>> {
     })
     .optional()
 }
+/// Whether `session` watches CI, its checkout on the branch watched.
+pub(crate) fn watching(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    let state: Option<String> = db
+        .prepare_cached("SELECT state FROM ci_watches WHERE session=?")?
+        .query_row([session], |r| r.get(0))
+        .optional()?;
+    Ok(state
+        .and_then(|s| valid(decode(s)))
+        .is_some_and(|w| w.current()))
+}
 pub fn watcher(db: &Connection, url: &str) -> Option<CiWatcher> {
     let w = db
         .query_row(
@@ -239,6 +254,66 @@ pub fn stop(tx: &Connection, id: &str, generation: Option<&str>) -> rusqlite::Re
         Ok(false)
     }
 }
+/// Ends the CI watch of `session`, which is archived, for
+/// [`restore_session`] to bring back. Whether it was watching, rather than
+/// paused on another branch.
+pub(crate) fn hold_session(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
+    let state: Option<String> = tx
+        .query_row(
+            "SELECT state FROM ci_watches WHERE session=?",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(state) = state else {
+        return Ok(false);
+    };
+    tx.execute(
+        "INSERT OR REPLACE INTO ci_held VALUES(?,?)",
+        [session, &state],
+    )?;
+    stop(tx, session, None)?;
+    Ok(valid(decode(state)).is_some_and(|w| w.current()))
+}
+
+/// Brings back the CI watch the archive of `session` ended. Its target is
+/// read at once. With the session's folder `gone`, or another session
+/// watching the target since, it stays ended, and a notice says why.
+pub(crate) fn restore_session(tx: &Connection, session: &str, gone: bool) -> rusqlite::Result<()> {
+    let state: Option<String> = tx
+        .query_row(
+            "DELETE FROM ci_held WHERE session=? RETURNING state",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(mut w) = state.and_then(|s| valid(decode(s))) else {
+        return Ok(());
+    };
+    let url = w.url();
+    if gone || !Path::new(&w.path).is_dir() {
+        return notice(
+            tx,
+            session,
+            format!("CI watch ended, its folder is gone · {url}"),
+        );
+    }
+    if let Some(other) = watcher(tx, &url) {
+        let text = format!("CI watch ended, {} watches it now · {url}", other.session);
+        return notice(tx, session, text);
+    }
+    w.generation = ulid::Ulid::generate().to_string();
+    w.restored = true;
+    w.history.restart();
+    save(tx, &w)?;
+    notice(tx, session, format!("Watching CI again · {url}"))
+}
+
+/// Has the CI watches read again, and shown where they changed.
+pub(crate) fn reread(shared: &Shared) {
+    shared.publish(GlobalMsg::Ci);
+    let _ = shared.publisher.prs.send(pr::PrMsg::Ci);
+}
 fn save(tx: &Connection, w: &Watch) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO ci_watches VALUES(?,?,?,?)
@@ -275,8 +350,7 @@ fn branch(path: &str) -> Option<String> {
 }
 fn changed(shared: &Shared, id: &str) {
     shared.engine().control_changed(id);
-    shared.publish(GlobalMsg::Ci);
-    let _ = shared.publisher.prs.send(pr::PrMsg::Ci);
+    reread(shared);
 }
 fn tools(shared: &Shared, project: &ProjectId) -> Result<Tools, String> {
     let p = crate::profile::of_project(shared, project)?;
@@ -593,6 +667,7 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
         target,
         generation: String::new(),
         success: selected.project.notify_success,
+        restored: false,
         history: History::default(),
     });
     if !w.current() {
@@ -640,6 +715,8 @@ struct Deadline {
     remote: String,
     read: Instant,
     retry: Option<Instant>,
+    /// Its checkout was on another branch when last looked at.
+    paused: bool,
 }
 
 #[derive(Default)]
@@ -682,23 +759,29 @@ impl Polls {
         let now = Instant::now();
         let retry = pr::scaled(pr::PUSH_DELAY);
         for mut w in watches {
+            let paused = !w.current();
             let d = self
                 .due
                 .entry(w.generation.clone())
                 .or_insert_with(|| Deadline {
                     project: w.project.clone(),
                     remote: w.remote_branch.clone(),
-                    read: if self.started {
+                    read: if self.started && !w.restored {
                         now + w.interval()
                     } else {
                         now
                     },
                     retry: None,
+                    paused,
                 });
+            // The session's row shows only a watch that isn't paused.
+            if std::mem::replace(&mut d.paused, paused) != paused {
+                shared.engine().control_changed(&w.session.to_string());
+            }
             if d.read > now && d.retry.is_none_or(|at| at > now) {
                 continue;
             }
-            if !w.current() {
+            if paused {
                 d.read = now + retry;
                 d.retry = None;
                 continue;
@@ -706,7 +789,7 @@ impl Polls {
             if w.history.expired {
                 d.read = now + retry;
                 let text = w.history.describe(&w.url(), w.success, false);
-                commit(shared, &mut w, false, None, text.as_deref()).map_err(sql)?;
+                commit(shared, &mut w, None, None, text.as_deref()).map_err(sql)?;
                 continue;
             }
             if d.read > now {
@@ -759,10 +842,11 @@ impl Polls {
                     Err(e) => vec![Err(e.clone()); batch.len()],
                 };
                 for (w, result) in batch.iter_mut().zip(results) {
-                    let mut closed = false;
+                    let mut closed = None;
                     let mut last = None;
                     match result {
                         Ok(Some(r)) => {
+                            w.restored = false;
                             if w.target.is_some() {
                                 w.follow(r, None)?;
                             } else {
@@ -772,8 +856,12 @@ impl Polls {
                         }
                         Err(_) => w.history.failures = w.history.failures.saturating_add(1),
                         Ok(None) => {
-                            last = w.gone().map(|text| (text, "its target left GitHub"));
-                            closed = last.is_none();
+                            last = (w.gone().filter(|_| !w.restored))
+                                .map(|text| (text, "its target left GitHub"));
+                            closed = last.is_none().then_some(match w.number {
+                                Some(_) => "the pull request was closed or merged",
+                                None => "its target is no longer on GitHub",
+                            });
                         }
                     }
                     let (pending, finish) = match last {
@@ -805,12 +893,12 @@ fn queued(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     )
 }
 
-/// Delivers `prompt` and saves `w`. The watch ends when `closed`, or once
+/// Delivers `prompt` and saves `w`. The watch ends for the reason `closed`, or once
 /// the prompt is delivered after a head mismatch or for the reason `finish`.
 fn commit(
     shared: &Arc<Shared>,
     w: &mut Watch,
-    closed: bool,
+    closed: Option<&str>,
     finish: Option<&str>,
     prompt: Option<&str>,
 ) -> rusqlite::Result<bool> {
@@ -827,7 +915,7 @@ fn commit(
     }
     let now = now_ms();
     let mut delivered = false;
-    if !closed
+    if closed.is_none()
         && let (Some(text), Some(live)) = (prompt, live)
         && shared.state().session_blockers(&id).is_empty()
         && !shared.resuming(&id)
@@ -859,16 +947,18 @@ fn commit(
             delivered = true;
         }
     }
-    let ended = closed || delivered && (w.history.expired || finish.is_some());
+    let ended = closed.is_some() || delivered && (w.history.expired || finish.is_some());
     if ended {
         if delivered {
             tx.execute("DELETE FROM ci_watches WHERE session=?", [&id])?;
             let why = finish.unwrap_or("head mismatch");
             notice(&tx, &id, format!("CI watch ended after {why}"))?;
-        } else {
-            stop(&tx, &id, None)?;
+        } else if let Some(why) = closed {
+            tx.execute("DELETE FROM ci_watches WHERE session=?", [&id])?;
+            cancel_queued(&tx, &id)?;
+            notice(&tx, &id, format!("CI watch ended, {why} · {}", w.url()))?;
         }
-    } else if old.history != w.history {
+    } else if old.history != w.history || old.restored != w.restored {
         w.revision += 1;
         save(&tx, w)?
     }
@@ -949,6 +1039,7 @@ mod tests {
                 remote: "review".into(),
                 read: later,
                 retry: None,
+                paused: false,
             },
         );
         polls.pushed(&project, "feature", now);

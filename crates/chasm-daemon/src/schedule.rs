@@ -25,7 +25,9 @@
 //! thread sleeps until the sooner of the two is due.
 //!
 //! A heartbeat ends when a wake-up fires, on `RemoveHeartbeat`, at its
-//! expiry or `max_runs`, or when its session is archived.
+//! expiry or `max_runs`, or when its session is archived. One an archive
+//! ended keeps when it was due (`held_ms`), and restoring the session brings
+//! it back ([`restore_session`]).
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Weak};
@@ -583,6 +585,7 @@ fn end_text(end: HeartbeatEnd) -> &'static str {
         HeartbeatEnd::Expired {} => "expired",
         HeartbeatEnd::MaxRuns {} => "max_runs",
         HeartbeatEnd::Archived {} => "archived",
+        HeartbeatEnd::FolderGone {} => "folder_gone",
     }
 }
 
@@ -593,6 +596,7 @@ fn parse_end(text: &str) -> Option<HeartbeatEnd> {
         "expired" => HeartbeatEnd::Expired {},
         "max_runs" => HeartbeatEnd::MaxRuns {},
         "archived" => HeartbeatEnd::Archived {},
+        "folder_gone" => HeartbeatEnd::FolderGone {},
         _ => return None,
     })
 }
@@ -607,15 +611,70 @@ fn end(tx: &Connection, id: &str, why: HeartbeatEnd, now: i64) -> rusqlite::Resu
     .map(drop)
 }
 
-/// Ends every live heartbeat of `session`, which is archived or gone.
-pub(crate) fn end_session(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<()> {
-    tx.execute(
-        "UPDATE schedules SET ended = 'archived', ended_ms = ?2, pending_ms = NULL, \
-         next_ms = NULL WHERE session_id = ?1 AND ended IS NULL \
-         AND kind = 'heartbeat'",
-        params![session, now],
-    )
-    .map(drop)
+/// Ends every live heartbeat of `session`, which is archived, for
+/// [`restore_session`] to bring back: how many wake-ups and how many
+/// recurring ones.
+pub(crate) fn hold_session(
+    tx: &Connection,
+    session: &str,
+    now: i64,
+) -> rusqlite::Result<(u32, u32)> {
+    let ended: Vec<String> = tx
+        .prepare(
+            "UPDATE schedules SET held_ms = COALESCE(pending_ms, next_ms), ended = 'archived', \
+             ended_ms = ?2, pending_ms = NULL, next_ms = NULL \
+             WHERE session_id = ?1 AND ended IS NULL AND kind = 'heartbeat' RETURNING cadence",
+        )?
+        .query_map(params![session, now], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let once = (ended.iter())
+        .filter(|c| parse_cadence(c).is_ok_and(|c| c.once()))
+        .count() as u32;
+    Ok((once, ended.len() as u32 - once))
+}
+
+/// Brings back the heartbeats the archive of `session` ended, as of `now`:
+/// how many wake-ups fell due meanwhile, which fire at once. A recurring one
+/// goes on from its next slot. With the session's folder `gone`, no agent
+/// can be woken there, so they end for that instead.
+pub(crate) fn restore_session(
+    tx: &Connection,
+    session: &str,
+    gone: bool,
+    now: i64,
+) -> rusqlite::Result<u32> {
+    const HELD: &str = "session_id = ?1 AND ended = 'archived' AND held_ms IS NOT NULL";
+    if gone {
+        tx.execute(
+            &format!("UPDATE schedules SET ended = ?2, ended_ms = ?3, held_ms = NULL WHERE {HELD}"),
+            params![session, end_text(HeartbeatEnd::FolderGone {}), now],
+        )?;
+        return Ok(0);
+    }
+    let held: Vec<(String, String, i64, i64)> = tx
+        .prepare(&format!(
+            "SELECT id, cadence, anchor_ms, held_ms FROM schedules WHERE {HELD}"
+        ))?
+        .query_map([session], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut overdue = 0;
+    for (id, cadence, anchor, due) in held {
+        let next = match parse_cadence(&cadence)?.repeat() {
+            Some(repeat) => next_slot(&repeat, anchor, now),
+            None => {
+                overdue += u32::from(due <= now);
+                Some(due)
+            }
+        };
+        tx.execute(
+            "UPDATE schedules SET ended = NULL, ended_ms = NULL, held_ms = NULL, next_ms = ?2 \
+             WHERE id = ?1",
+            params![id, next],
+        )?;
+    }
+    Ok(overdue)
 }
 
 /// Gives `to` the live heartbeats of `from`, whose conversation it carries
@@ -629,10 +688,12 @@ pub(crate) fn move_session(tx: &Connection, from: &str, to: &str) -> rusqlite::R
     .map(drop)
 }
 
-/// Deletes heartbeats that ended before `cutoff`.
+/// Deletes heartbeats that ended before `cutoff`, but not those that come
+/// back when their session is restored.
 pub(crate) fn prune(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
     tx.execute(
-        "DELETE FROM schedules WHERE ended IS NOT NULL AND ended_ms < ?1",
+        "DELETE FROM schedules WHERE ended IS NOT NULL AND ended_ms < ?1 AND (held_ms IS NULL \
+         OR session_id NOT IN (SELECT session_id FROM sessions))",
         [cutoff],
     )
 }
@@ -1065,6 +1126,94 @@ mod tests {
             capped(vec![shown(1, "check CI", false)])[0].prompt,
             "check CI"
         );
+    }
+
+    /// A database with session `S` in a folder that exists.
+    fn with_session() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, created_at) \
+             VALUES (?1, 'default', ?2, 0)",
+            params![S, dir.path().to_str().unwrap()],
+        )
+        .unwrap();
+        (dir, db)
+    }
+    const S: &str = "01HZY3J9Q4K8M2N5P7R9T1V3W5";
+    const MIN: i64 = 60_000;
+
+    fn arm(db: &Connection, cadence: HeartbeatCadence, expires_in_ms: Option<u64>) -> String {
+        let beat = NewHeartbeat {
+            prompt: "p",
+            name: None,
+            cadence,
+            expires_in_ms,
+            max_runs: None,
+        };
+        add(db, S, beat, None, None, 0).unwrap().unwrap()
+    }
+
+    fn get(db: &Connection, id: &str) -> Heartbeat {
+        load(db, id).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_restore_brings_back_what_the_archive_ended_and_only_that() {
+        let (_dir, mut db) = with_session();
+        let every = HeartbeatCadence::Every { every_ms: 600_000 };
+        let removed = arm(&db, every.clone(), None);
+        assert!(remove(&db, S, &removed, 1).unwrap());
+        let soon = arm(&db, HeartbeatCadence::At { at_ms: 5 * MIN }, None);
+        let later = arm(&db, HeartbeatCadence::At { at_ms: 90 * MIN }, None);
+        let beat = arm(&db, every.clone(), None);
+        let expiring = arm(&db, every, Some(20 * MIN as u64));
+
+        assert_eq!(hold_session(&db, S, MIN).unwrap(), (2, 2));
+        for id in [&soon, &later, &beat, &expiring] {
+            let ended = get(&db, id).ended;
+            assert_eq!(ended, Some((HeartbeatEnd::Archived {}, MIN)));
+        }
+        // Nothing fires meanwhile, nor is it pruned with what ended.
+        assert!(fall_due(&mut db, 61 * MIN).unwrap().is_empty());
+        assert_eq!(prune(&db, 62 * MIN).unwrap(), 1);
+
+        let now = 63 * MIN;
+        assert_eq!(restore_session(&db, S, false, now).unwrap(), 1);
+        fall_due(&mut db, now).unwrap();
+        // The wake-up that was due fires at once, the other in its time.
+        assert_eq!(get(&db, &soon).pending_ms, Some(5 * MIN));
+        let later = get(&db, &later);
+        assert_eq!((later.pending_ms, later.next_ms), (None, Some(90 * MIN)));
+        // The six slots missed leave nothing, and it keeps its times.
+        let beat = get(&db, &beat);
+        assert_eq!((beat.pending_ms, beat.next_ms), (None, Some(70 * MIN)));
+        let expired = get(&db, &expiring).ended;
+        assert_eq!(expired, Some((HeartbeatEnd::Expired {}, now)));
+
+        // Brought back once: the next restore finds what the next archive
+        // ended.
+        assert!(remove(&db, S, &beat.id, now).unwrap());
+        assert_eq!(hold_session(&db, S, now).unwrap(), (2, 0));
+        restore_session(&db, S, false, now).unwrap();
+        assert_eq!(
+            get(&db, &beat.id).ended,
+            Some((HeartbeatEnd::Removed {}, now))
+        );
+    }
+
+    #[test]
+    fn heartbeats_end_with_the_reason_when_their_folder_is_gone() {
+        let (_dir, mut db) = with_session();
+        let id = arm(&db, HeartbeatCadence::At { at_ms: 5 * MIN }, None);
+        hold_session(&db, S, MIN).unwrap();
+        assert_eq!(restore_session(&db, S, true, 9 * MIN).unwrap(), 0);
+        assert!(fall_due(&mut db, 9 * MIN).unwrap().is_empty());
+        let gone = Some((HeartbeatEnd::FolderGone {}, 9 * MIN));
+        assert_eq!(get(&db, &id).ended, gone);
+        // It isn't tried again.
+        restore_session(&db, S, false, 9 * MIN).unwrap();
+        assert_eq!(get(&db, &id).ended, gone);
     }
 
     /// Runs with the Mac's zone set to New York (one process per test under

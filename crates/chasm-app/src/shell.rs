@@ -3455,6 +3455,18 @@ impl Shell {
     }
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        // A restored agent that starts by itself says why.
+        if let ActResult::Done {
+            created: Some(Created::Restored { waking }),
+            ..
+        } = &acked.result
+        {
+            let due = match waking {
+                1 => "A wake-up was due while it was archived".to_owned(),
+                n => format!("{n} wake-ups were due while it was archived"),
+            };
+            self.toast(format!("{due}. The agent starts now"), None, cx);
+        }
         // A loose start takes its result in agent_started.
         let dismissed = if matches!(self.new_agent, Some((id, ..)) if id == acked.id) {
             None

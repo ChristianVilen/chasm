@@ -1766,6 +1766,7 @@ impl Actor {
             stop: entry.stop.clone(),
             draft_preview: entry.facts.draft_preview.clone(),
             queued: entry.facts.queued,
+            armed: entry.facts.armed.clone(),
             background: entry.facts.background.clone(),
             subagents: entry.facts.subagents.clone(),
             open_request: entry.facts.open_request.clone(),
@@ -1870,11 +1871,10 @@ impl Actor {
             entry.stop = stop;
         }
         if let Ok(d) = read {
-            if d.archived_ms.is_some()
-                && entry.disposition.archived_ms.is_none()
+            if d.archived_ms.is_some() != entry.disposition.archived_ms.is_some()
                 && let Some(shared) = self.setup.shared.upgrade()
             {
-                shared.publish(GlobalMsg::Ci)
+                crate::ci::reread(&shared);
             }
             entry.disposition = d;
             self.attention

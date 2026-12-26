@@ -49,6 +49,7 @@ Click the magnifying glass next to the watch count in the chat header to see rec
 
 - **Pause** suspends checks until you click **Resume**.
 - **Stop** ends the watch.
+- **Archiving the session** stops its watches too. Undo the archive or [restore the session](/profiles-and-history/#restoring-archived-sessions) and they go on from their next check.
 
 To find a watch in another chat, open the command palette and choose **Watches…**. You'll see running and paused watches across your current [profile](/profiles-and-history/). Select one to open its chat.
 

@@ -14,11 +14,16 @@
 //! An archived session is out of the Focus list and its attention until it is
 //! restored; nothing but a restore, or an undo of the `Archive` action that
 //! archived it, ends it. A snooze doesn't replace it.
+//!
+//! Archiving ends the session's heartbeats, CI watch and watches. Each keeps
+//! what it takes to go on, and either way of restoring the session brings
+//! back those the archive ended ([`restore`]).
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use chasm_model::ActionId;
-use chasm_protocol::{Disposition, SnoozeUntil};
+use chasm_protocol::{Disposition, SnoozeUntil, Stopped};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// A session's snooze as stored.
@@ -184,16 +189,21 @@ pub fn snooze(
 }
 
 /// Archives `session` at `now` by the `Archive` action `action_id`, replacing
-/// any snooze. The caller checks that it isn't archived already.
+/// any snooze. The caller checks that it isn't archived already. What it had
+/// armed, which this stopped.
 pub fn archive(
     tx: &Connection,
     session: &str,
     action_id: ActionId,
     now: i64,
-) -> rusqlite::Result<()> {
-    crate::schedule::end_session(tx, session, now)?;
-    crate::ci::stop(tx, session, None)?;
-    crate::watches::store::end_session(tx, session, now)?;
+) -> rusqlite::Result<Stopped> {
+    let (wake_ups, heartbeats) = crate::schedule::hold_session(tx, session, now)?;
+    let stopped = Stopped {
+        wake_ups,
+        heartbeats,
+        ci_watches: crate::ci::hold_session(tx, session)?.into(),
+        watches: crate::watches::store::hold_session(tx, session, now)?,
+    };
     tx.execute(
         "INSERT INTO dispositions \
            (session_id, generation, kind, since_ms, until_ms, baseline, action_id) \
@@ -202,8 +212,8 @@ pub fn archive(
            kind = 'archived', since_ms = excluded.since_ms, until_ms = NULL, \
            baseline = NULL, action_id = excluded.action_id, until_woken = 0",
         params![session, now, action_id.to_string()],
-    )
-    .map(drop)
+    )?;
+    Ok(stopped)
 }
 
 /// Whether `session` is archived by the `Archive` action `archive`.
@@ -218,14 +228,31 @@ pub fn archived_by(tx: &Connection, session: &str, archive: ActionId) -> rusqlit
     .map(|r| r.is_some())
 }
 
-/// Restores `session` if it is archived; whether it was.
-pub fn restore(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
-    Ok(tx.execute(
+/// Restores `session` as of `now` if it is archived, with what the archive
+/// ended: how many of its wake-ups fell due meanwhile, which now start its
+/// agent, or `None` if it wasn't archived. If its folder is gone, what was
+/// armed ends for that instead.
+pub fn restore(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<Option<u32>> {
+    let restored = tx.execute(
         "UPDATE dispositions SET generation = generation + 1, kind = 'awake', \
          since_ms = NULL, until_ms = NULL, baseline = NULL, action_id = NULL \
          WHERE session_id = ?1 AND kind = 'archived'",
         [session],
-    )? > 0)
+    )? > 0;
+    if !restored {
+        return Ok(None);
+    }
+    let cwd: Option<String> = tx
+        .query_row(
+            "SELECT cwd FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let gone = cwd.is_some_and(|cwd| !Path::new(&cwd).is_dir());
+    crate::ci::restore_session(tx, session, gone)?;
+    crate::watches::store::restore_session(tx, session, gone, now)?;
+    crate::schedule::restore_session(tx, session, gone, now).map(Some)
 }
 
 const AWAKE: &str = "UPDATE dispositions SET generation = generation + 1, kind = 'awake', \
@@ -330,7 +357,7 @@ mod tests {
         assert!(!wake(&db, "s").unwrap());
         assert!(!undo(&db, "s", id(1), 30).unwrap());
         assert_eq!(wake_at(&db, "s", 2).unwrap(), None);
-        assert!(restore(&db, "s").unwrap());
+        assert_eq!(restore(&db, "s", 30).unwrap(), Some(0));
         let restored = read(&db, "s").unwrap();
         assert_eq!(
             restored,
@@ -339,7 +366,7 @@ mod tests {
                 ..Stored::default()
             }
         );
-        assert!(!restore(&db, "s").unwrap());
+        assert_eq!(restore(&db, "s", 30).unwrap(), None);
         assert!(!archived_by(&db, "s", id(2)).unwrap());
     }
 
@@ -359,7 +386,7 @@ mod tests {
         assert!(undo(&db, "s", id(2), 30).unwrap());
         held(3);
         archive(&db, "s", id(4), 40).unwrap();
-        assert!(restore(&db, "s").unwrap());
+        assert!(restore(&db, "s", 40).unwrap().is_some());
         assert_eq!(read(&db, "s").unwrap().snooze, None);
         // Another snooze in its place ends as that one does.
         held(5);

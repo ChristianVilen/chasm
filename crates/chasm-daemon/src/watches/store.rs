@@ -25,7 +25,9 @@
 //! [`WatchFinding`](chasm_protocol::WatchFinding)
 //! without its row fields. Item keys are stored as [`item_key`].
 //!
-//! Item memory lives for the life of the watch: ending one deletes it.
+//! Item memory lives for the life of the watch: ending one deletes it, but
+//! for one its session's archive ended, which a restore brings back
+//! ([`hold_session`], [`restore_session`]).
 //! Beyond [`MAX_KEYS`] items a scan forgets those least recently seen, never
 //! its own, so an item that returns after being forgotten is unknown to the
 //! watch again: a new arrival, eligible to alert once more.
@@ -324,14 +326,80 @@ pub(crate) fn end(tx: &Connection, id: &str, why: &WatchEnd, now: i64) -> rusqli
     Ok(ended)
 }
 
-/// Ends every watch of `session`, which is archived.
-pub(crate) fn end_session(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<()> {
-    let ids: Vec<String> = tx
-        .prepare("SELECT id FROM watches WHERE session = ?1 AND state != 'ended'")?
-        .query_map([session], |r| r.get(0))?
+/// Ends every watch of `session`, which is archived, for
+/// [`restore_session`] to bring back: each keeps its items and what it was.
+/// How many were active.
+pub(crate) fn hold_session(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<u32> {
+    let held: Vec<(String, bool)> = tx
+        .prepare(
+            "UPDATE watches SET held = json_object('state', state, 'reason', reason, \
+             'state_ms', state_ms), state = 'ended', generation = generation + 1, \
+             state_ms = ?2, reason = ?3, next_ms = NULL \
+             WHERE session = ?1 AND state != 'ended' \
+             RETURNING id, json_extract(held, '$.state') = 'active'",
+        )?
+        .query_map(params![session, now, json(&WatchEnd::Archived {})], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
-    for id in ids {
-        end(tx, &id, &WatchEnd::Archived {}, now)?;
+    for (id, _) in &held {
+        close_claim(tx, id, &WatchRunOutcome::Cancelled {}, now)?;
+    }
+    Ok(held.iter().filter(|(_, active)| *active).count() as u32)
+}
+
+/// Brings back the watches the archive of `session` ended, as of `now`. One
+/// that was paused is paused again, for the same reason. An active one goes
+/// on from its next slot, or falls due to end if it expired meanwhile. Its
+/// troubles before the archive are forgotten, and it counts as new since
+/// the slot before: if what it checks is gone, it pauses after
+/// [`PAUSE_AFTER`] faults. With the session's folder `gone`, they end for
+/// that instead.
+pub(crate) fn restore_session(
+    tx: &Connection,
+    session: &str,
+    gone: bool,
+    now: i64,
+) -> rusqlite::Result<()> {
+    type Held = (String, String, Option<i64>, Option<i64>, bool);
+    let held: Vec<Held> = tx
+        .prepare(
+            "UPDATE watches SET state = json_extract(held, '$.state'), \
+             reason = json_extract(held, '$.reason'), state_ms = json_extract(held, '$.state_ms'), \
+             generation = generation + 1, held = NULL WHERE session = ?1 AND held IS NOT NULL \
+             RETURNING id, spec, anchor_ms, expires_ms, state = 'active'",
+        )?
+        .query_map([session], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, spec, anchor, expires, active) in held {
+        if gone {
+            end(tx, &id, &WatchEnd::FolderGone {}, now)?;
+            continue;
+        }
+        if !active {
+            continue;
+        }
+        let anchor = anchor.unwrap_or(now);
+        // One whose spec can't be read is due, for its claim to pause it.
+        let (anchor, due) = match parse_spec(&spec) {
+            Ok(spec) => {
+                let anchor = match &spec.proposal.repeat {
+                    Repeat::Every { every_ms } => next_slot(&spec.proposal.repeat, anchor, now)
+                        .zip(i64::try_from(*every_ms).ok())
+                        .map_or(anchor, |(slot, every)| slot - every),
+                    Repeat::Cron { .. } => now,
+                };
+                (anchor, next(&spec, anchor, now, expires))
+            }
+            Err(_) => (anchor, now),
+        };
+        tx.execute(
+            "UPDATE watches SET failures = 0, inconclusive = 0, faults = 0, trouble_ms = NULL, \
+             crashes = 0, anchor_ms = ?2, next_ms = ?3 WHERE id = ?1",
+            params![id, anchor, due],
+        )?;
     }
     Ok(())
 }
@@ -1946,9 +2014,106 @@ mod tests {
                 WatchEnd::Archived {}
             );
         }
-        // Restoring doesn't start them again.
-        assert!(crate::disposition::restore(&db, S).unwrap());
+        // Archived, neither is checked.
         assert!(claim(&mut db, T0 + 10 * MIN, &[]).unwrap().claim.is_none());
+    }
+
+    #[test]
+    fn a_restored_watch_goes_on_with_its_memory_from_its_next_slot() {
+        let (_dir, mut db) = open();
+        for id in ["w", "paused", "stopped", "expiring"] {
+            let extra = match id {
+                "expiring" => json!({ "expires_in_ms": 5 * MIN }),
+                _ => json!({}),
+            };
+            start(&db, id, &spec("New", "Ongoing", extra), T0);
+            let c = take(&mut db, T0);
+            finish(&mut db, &c, scan(&[("a", YES)]), T0).unwrap();
+        }
+        let why = WatchPause::Other {
+            detail: "why".into(),
+        };
+        pause(&db, "paused", &why, T0 + 1).unwrap();
+        end(&db, "stopped", &WatchEnd::Stopped {}, T0 + 1).unwrap();
+        // A check that runs as the session is archived commits nothing.
+        let c = take(&mut db, T0 + MIN);
+        assert_eq!(hold_session(&db, S, T0 + MIN + 1).unwrap(), 2);
+        let late = finish(&mut db, &c, scan(&[("b", YES)]), T0 + MIN + 2).unwrap();
+        assert_eq!(late, Finished::Stale);
+
+        let now = T0 + 10 * MIN + 5;
+        restore_session(&db, S, false, now).unwrap();
+        assert_eq!(
+            state(&db, "w"),
+            ("active".into(), None, Some(T0 + 11 * MIN))
+        );
+        assert_eq!(pause_reason(&db, "paused"), Some(why));
+        assert_eq!(state(&db, "paused").2, None);
+        assert_eq!(
+            state(&db, "stopped").1,
+            Some(json_of(&WatchEnd::Stopped {}))
+        );
+        // Only the expired one is due, to end.
+        assert!(claim(&mut db, now, &[]).unwrap().claim.is_none());
+        assert_eq!(
+            state(&db, "expiring").1,
+            Some(json_of(&WatchEnd::Expired {}))
+        );
+        // It still knows the item it reported or saw.
+        let c = take(&mut db, T0 + 11 * MIN);
+        let found = finish(&mut db, &c, scan(&[("a", YES), ("n", YES)]), T0 + 11 * MIN).unwrap();
+        committed(found).expect("the new item");
+        let last = cards(&db, "w").pop().unwrap();
+        assert_eq!(last.items.len(), 1);
+        assert_eq!(last.items[0].key.id, "n");
+    }
+
+    #[test]
+    fn a_restored_watch_whose_target_is_gone_pauses_after_a_few_faults() {
+        let (_dir, mut db) = open();
+        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
+        let c = take(&mut db, T0);
+        finish(&mut db, &c, scan(&[]), T0).unwrap();
+        hold_session(&db, S, T0 + 1).unwrap();
+        let mut now = T0 + 100 * MIN;
+        restore_session(&db, S, false, now).unwrap();
+        for _ in 0..PAUSE_AFTER {
+            now = state(&db, "w").2.expect("due");
+            let c = take(&mut db, now);
+            let gone = Outcome::Failed {
+                stage: WatchStage::Lookup {},
+                reason: "no such pull request".into(),
+            };
+            finish(&mut db, &c, gone, now).unwrap();
+        }
+        assert!(matches!(
+            pause_reason(&db, "w"),
+            Some(WatchPause::Failures { .. })
+        ));
+    }
+
+    #[test]
+    fn watches_end_with_the_reason_when_their_folder_is_gone() {
+        let (_dir, mut db) = open();
+        start(&db, "w", &spec("New", "Ongoing", json!({})), T0);
+        let c = take(&mut db, T0);
+        finish(&mut db, &c, scan(&[("a", YES)]), T0).unwrap();
+        hold_session(&db, S, T0 + 1).unwrap();
+        assert_eq!(count(&db, "SELECT count(*) FROM watch_items"), 1);
+        restore_session(&db, S, true, T0 + 2).unwrap();
+        assert_eq!(
+            state(&db, "w"),
+            (
+                "ended".into(),
+                Some(json_of(&WatchEnd::FolderGone {})),
+                None
+            )
+        );
+        assert_eq!(count(&db, "SELECT count(*) FROM watch_items"), 0);
+    }
+
+    fn json_of(end: &WatchEnd) -> String {
+        serde_json::to_string(end).unwrap()
     }
 
     #[test]

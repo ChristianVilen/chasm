@@ -671,3 +671,98 @@ fn a_watch_that_cannot_run_is_not_added() {
         (Harness::Claude, "haiku")
     );
 }
+
+/// An archive ends a session's watch and says so; its undo, after a restart
+/// of chasmd, brings back that one and not the one stopped before, with what
+/// it has reported.
+#[test]
+fn undoing_an_archive_after_a_restart_brings_its_watch_back() {
+    let fakes = Fakes::new();
+    fakes.set(&[("a", true)]);
+    let mut live = Live::with_vars(&[], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    let stopped = start(&live, &mut app, &fakes, session);
+    wait_until("its first check", || {
+        summary(&mut app, session).last_ok_ms.is_some()
+    });
+    let done = app.act(Action::StopWatch {
+        session,
+        watch: stopped.clone(),
+    });
+    assert!(matches!(done, ActResult::Done { .. }), "{done:?}");
+    let watch = start(&live, &mut app, &fakes, session);
+    let all = |app: &mut App| match app.fetch(FetchReq::Watches {
+        scope: WatchScope::Session { session },
+    }) {
+        Ok(FetchBody::Watches { watches }) => watches,
+        other => panic!("{other:?}"),
+    };
+    let get = |app: &mut App, id: &WatchId| {
+        let found = all(app).into_iter().find(|w| w.id == *id);
+        found.expect("the watch")
+    };
+    wait_until("the second's first check", || {
+        get(&mut app, &watch).last_ok_ms.is_some()
+    });
+    app.wait("the row to say it is armed", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.armed.as_ref().is_some_and(|a| a.watches == 1))
+    });
+
+    let archive = chasm_client::new_action_id();
+    let done = app.act_as(
+        archive,
+        Action::Archive {
+            session,
+            force: true,
+        },
+    );
+    let ActResult::Done {
+        created: Some(Created::Archived { stopped: counted }),
+        ..
+    } = done
+    else {
+        panic!("{done:?}");
+    };
+    assert_eq!(counted.words(), "1 watch");
+    assert!(matches!(
+        get(&mut app, &watch).state,
+        WatchState::Ended { .. }
+    ));
+    app.wait("the row to say nothing is", |app| {
+        (app.summary(index, session)).is_some_and(|s| s.armed.is_none())
+    });
+
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("the session", |app| app.summary(index, session).is_some());
+    wait_until("the undo", || {
+        matches!(
+            app.act(Action::UndoArchive { session, archive }),
+            ActResult::Done { created: None, .. }
+        )
+    });
+    let back = get(&mut app, &watch);
+    assert!(matches!(back.state, WatchState::Active {}), "{back:?}");
+    let next = back.next_ms.expect("its next check");
+    assert!(matches!(
+        get(&mut app, &stopped).state,
+        WatchState::Ended { .. }
+    ));
+    app.wait("the row to say it is armed again", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.armed.as_ref().is_some_and(|a| a.watches == 1))
+    });
+    // It remembers what it reported.
+    let told = findings(&mut app, session).len();
+    let calls = fakes.calls();
+    pass(&live, next);
+    assert!(get(&mut app, &watch).last_ok_ms.is_some_and(|ok| ok > 0));
+    assert!(fakes.calls() >= calls);
+    assert_eq!(findings(&mut app, session).len(), told);
+}

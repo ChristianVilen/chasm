@@ -205,6 +205,7 @@ mod tests {
             stop: None,
             draft_preview: None,
             queued: 0,
+            armed: None,
             unprompted: false,
             background: None,
             subagents: Vec::new(),

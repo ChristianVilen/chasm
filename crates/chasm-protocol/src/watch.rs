@@ -285,8 +285,11 @@ pub enum WatchEnd {
     Expired {},
     /// It completed `max_runs` checks.
     MaxRuns {},
-    /// Its session was archived.
+    /// Its session was archived. Restoring it brings back what that archive
+    /// ended.
     Archived {},
+    /// Its session was restored from the archive, but its folder was gone.
+    FolderGone {},
     /// Another watch took its place.
     Replaced { by: WatchId },
     /// Bounded.

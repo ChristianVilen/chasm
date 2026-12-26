@@ -401,6 +401,31 @@
               "attempts": 4,
               "failures": 0,
               "findings": 0
+            },
+            {
+              "id": "we5g",
+              "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+              "profile": "default",
+              "title": "Crash reports · cli",
+              "state": {
+                "Ended": {
+                  "reason": {
+                    "FolderGone": {}
+                  },
+                  "at_ms": 1764850000005
+                }
+              },
+              "trigger": {
+                "New": {}
+              },
+              "lifetime": {
+                "Ongoing": {}
+              },
+              "every_ms": 900000,
+              "created_ms": 1764840000000,
+              "attempts": 4,
+              "failures": 0,
+              "findings": 0
             }
           ]
         }

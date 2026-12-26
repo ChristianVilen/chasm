@@ -56,6 +56,18 @@ impl History {
         self.expired = false;
     }
 
+    /// Forgets what it timed and the reads that failed, for a watch that goes
+    /// on after a break. What was delivered stays so.
+    pub fn restart(&mut self) {
+        self.failures = 0;
+        self.warned = false;
+        self.quiet = None;
+        if let Some(hold) = &mut self.hold {
+            hold.passed = None;
+            hold.over = false;
+        }
+    }
+
     pub fn observe(
         &mut self,
         s: Snapshot,

@@ -3455,6 +3455,7 @@ mod tests {
             last_turn_failed: false,
             draft_preview: None,
             queued: 0,
+            armed: None,
             unprompted: false,
             background: None,
             subagents: Vec::new(),

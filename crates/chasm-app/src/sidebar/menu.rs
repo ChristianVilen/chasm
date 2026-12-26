@@ -842,8 +842,8 @@ pub fn chosen_menu<Tz: TimeZone>(
 }
 
 /// Whether `row` is done with its work as far as the user goes: its last
-/// turn completed, nothing of it runs or waits on the user, and it can be
-/// archived. Not one set aside.
+/// turn completed, nothing of it runs, waits on the user or is armed to wake
+/// it, and it can be archived. Not one set aside.
 pub fn finished(row: &AgentRow, cx: MenuCtx) -> bool {
     let done = row
         .effective
@@ -854,6 +854,7 @@ pub fn finished(row: &AgentRow, cx: MenuCtx) -> bool {
         && done
         && !row.last_turn_failed
         && row.queued == 0
+        && row.armed.is_none()
         && row.subagents.is_empty()
         && row.setup.is_none()
         && can_archive(row, cx)
@@ -2093,7 +2094,8 @@ pub fn toast(
     let enabled = !offer.undoing;
     let undo = crate::toast::action("undo-focus", Some(Icon::Undo), "Undo".into(), enabled)
         .when(enabled, |b| b.on_click(on_undo));
-    crate::toast::card("undo-toast", SharedString::from(offer.text()))
+    let note = offer.stopped().map(SharedString::from);
+    crate::toast::card_with_note("undo-toast", offer.text().into(), note)
         .mx(style::r(8.))
         .mb(style::r(8.))
         .child(undo)
@@ -2133,6 +2135,7 @@ pub(crate) mod tests {
             stop: None,
             draft: false,
             queued: 0,
+            armed: None,
             unprompted: false,
             setup: None,
             background: None,
@@ -3282,6 +3285,13 @@ pub(crate) mod tests {
         );
         assert!(finished(&unread, ctx()) && finished(&read, ctx()));
         assert!(!finished(&working, ctx()));
+        // Done with its turn, but to be woken again.
+        let mut armed = read.clone();
+        armed.armed = Some(chasm_protocol::Armed {
+            ci: true,
+            ..Default::default()
+        });
+        assert!(!finished(&armed, ctx()));
         let offline = chosen_menu(
             &[&read, &working],
             ChosenWorkers::default(),

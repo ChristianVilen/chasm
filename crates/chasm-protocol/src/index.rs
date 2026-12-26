@@ -165,6 +165,10 @@ pub struct SessionSummary {
     pub draft_preview: Option<String>,
     #[serde(default)]
     pub queued: u32,
+    /// What will wake it by itself, if anything will. `None` for an archived
+    /// session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armed: Option<Armed>,
     /// What the first background command its agent left running runs,
     /// on one line, while its process is up and no turn runs. Never a subagent:
     /// those are [`Self::subagents`].
@@ -188,6 +192,30 @@ pub struct SessionSummary {
     /// When it was last active: never before it was created, nor before a
     /// prompt that waits for its first run.
     pub last_activity_ms: i64,
+}
+
+/// What a session has armed that can wake its agent without the user. It
+/// holds nothing that changes as a recurring one runs, so the session's row
+/// stays as it is meanwhile. What is paused isn't armed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Armed {
+    /// The wake-ups set, which each wake the agent once.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub wake_ups: u32,
+    /// When the first of them is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_at_ms: Option<i64>,
+    /// The recurring heartbeats.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub heartbeats: u32,
+    /// How often the only heartbeat repeats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<crate::HeartbeatCadence>,
+    /// It watches CI.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ci: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub watches: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1251,7 +1279,7 @@ impl Availability {
     }
 }
 
-fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+pub(crate) fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 

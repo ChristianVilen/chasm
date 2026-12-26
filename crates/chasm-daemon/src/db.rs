@@ -57,6 +57,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0039_merged_worktrees.sql"),
     include_str!("../migrations/0040_reported_finishes.sql"),
     include_str!("../migrations/0041_last_picks.sql"),
+    include_str!("../migrations/0042_archive_holds.sql"),
 ];
 
 #[derive(Debug)]
@@ -241,6 +242,7 @@ mod tests {
                 "auto_continues",
                 "checkout_history",
                 "checkout_origins",
+                "ci_held",
                 "ci_notices",
                 "ci_watches",
                 "claude_configs",
@@ -526,7 +528,10 @@ mod tests {
                 .is_err()
             );
         }
-        assert!(disposition::restore(&conn, "c").unwrap());
+        assert!(disposition::restore(&conn, "c", 30).unwrap().is_some());
+        // What an archive before then ended has nothing to bring back.
+        let beats = schedule::list(&conn, "c").unwrap();
+        assert_eq!(beats[0].ended, Some((HeartbeatEnd::Archived {}, 20)));
         drop(conn);
         let conn = open(&path).unwrap();
         assert_eq!(

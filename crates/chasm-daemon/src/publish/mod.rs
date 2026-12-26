@@ -105,6 +105,8 @@ pub struct SessionFacts {
     pub last_turn_failed: bool,
     pub draft_preview: Option<String>,
     pub queued: u32,
+    /// What can wake it without the user ([`Control::armed`]).
+    pub armed: Option<chasm_protocol::Armed>,
     /// It was never sent a prompt ([`Control::unprompted`]).
     pub unprompted: bool,
     /// What its first background command still running runs, while its
@@ -237,6 +239,7 @@ impl SessionFacts {
                 .is_some_and(|end| matches!(end.outcome, TurnOutcome::Error { .. })),
             draft_preview: None,
             queued: 0,
+            armed: None,
             unprompted: false,
             background: background(live),
             subagents: SubagentSummary::all(live),
@@ -419,6 +422,7 @@ impl SessionFacts {
                 .or_else(|| d.attachments.first().map(|a| preview(&a.label())))
         });
         self.queued = control.queued.len() as u32;
+        self.armed = control.armed();
         self.unprompted = control.unprompted;
         // No evidence tells of a prompt until the first run shows some.
         if matches!(live.run, RunState::NotStarted {}) {
@@ -522,6 +526,7 @@ impl SessionFacts {
             && self.last_turn_failed == other.last_turn_failed
             && self.draft_preview == other.draft_preview
             && self.queued == other.queued
+            && self.armed == other.armed
             && self.unprompted == other.unprompted
             && self.background == other.background
             && self.subagents == other.subagents

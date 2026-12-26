@@ -157,6 +157,7 @@ mod tests {
             stop: None,
             draft: false,
             queued: 0,
+            armed: None,
             unprompted: false,
             setup: None,
             background: None,

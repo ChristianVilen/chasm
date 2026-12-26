@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use chasm_model::{ActionId, RunSeq, SessionId};
-use chasm_protocol::{ActResult, Action, Created, Rejection, SnoozeUntil};
+use chasm_protocol::{ActResult, Action, Created, Rejection, SnoozeUntil, Stopped};
 
 use super::draft::{Readiness, describe};
 
@@ -100,6 +100,8 @@ struct UndoEntry {
     session: SessionId,
     title: String,
     undo: Undo,
+    /// What the archive stopped, which the undo brings back.
+    stopped: Stopped,
 }
 
 impl UndoOffer {
@@ -121,6 +123,15 @@ impl UndoOffer {
             [one] => format!("{done} “{}”", one.title),
             all => format!("{done} {} sessions", all.len()),
         }
+    }
+    /// What the archive stopped, all its sessions' added up: "1 watch
+    /// stopped".
+    pub fn stopped(&self) -> Option<String> {
+        let mut stopped = Stopped::default();
+        for entry in &self.entries {
+            stopped += entry.stopped;
+        }
+        (!stopped.is_empty()).then(|| format!("{} stopped", stopped.words()))
     }
 }
 
@@ -332,6 +343,13 @@ impl FocusActions {
                 session,
                 title: title.clone(),
                 undo,
+                stopped: match result {
+                    ActResult::Done {
+                        created: Some(Created::Archived { stopped }),
+                        ..
+                    } => *stopped,
+                    _ => Stopped::default(),
+                },
             }],
             expires: now + UNDO_WINDOW,
             undoing: false,
@@ -594,6 +612,48 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_says_what_it_stopped() {
+        let t0 = Instant::now();
+        let mut f = FocusActions::default();
+        let mut sent = Sent::default();
+        let archived = |stopped| ActResult::Done {
+            created: Some(Created::Archived { stopped }),
+            draft_rev: None,
+        };
+        let watch = Stopped {
+            watches: 1,
+            ..Stopped::default()
+        };
+        f.start(sid(1), "a".into(), FocusOp::Archive);
+        advance(&mut f, &mut sent, Readiness::Ready);
+        f.acked(sent.last(), &archived(watch), t0);
+        let offer = f.undo_offer().unwrap();
+        assert_eq!(offer.text(), "Archived “a”");
+        assert_eq!(offer.stopped().as_deref(), Some("1 watch stopped"));
+
+        // A group's are added up, whether or not each had something.
+        let titled = |n: u16| (sid(n), n.to_string());
+        f.group(vec![titled(1), titled(2), titled(3)], FocusOp::Archive);
+        advance(&mut f, &mut sent, Readiness::Ready);
+        let ids: Vec<_> = sent.0[1..].iter().map(|(id, _)| *id).collect();
+        let more = Stopped {
+            wake_ups: 1,
+            heartbeats: 2,
+            ci_watches: 1,
+            watches: 1,
+        };
+        f.acked(ids[0], &archived(watch), t0);
+        f.acked(ids[1], &done(), t0);
+        f.acked(ids[2], &archived(more), t0);
+        let offer = f.undo_offer().unwrap();
+        assert_eq!(offer.text(), "Archived 3 sessions");
+        assert_eq!(
+            offer.stopped().as_deref(),
+            Some("1 wake-up, 2 heartbeats, 1 CI watch and 2 watches stopped")
+        );
+    }
+
+    #[test]
     fn a_draft_that_wont_save_or_no_chasmd_cancels_it() {
         let mut f = FocusActions::default();
         let mut sent = Sent::default();
@@ -635,6 +695,7 @@ mod tests {
         let offer = f.undo_offer().unwrap();
         assert_eq!(offer.token(), Undo::Archive(archive));
         assert_eq!(offer.text(), "Archived “a”");
+        assert_eq!(offer.stopped(), None);
         assert_eq!(offer.expires, t0 + UNDO_WINDOW);
         f.expire(t0 + UNDO_WINDOW - Duration::from_millis(1));
         assert!(f.undo_offer().is_some());

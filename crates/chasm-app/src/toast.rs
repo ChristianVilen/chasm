@@ -216,13 +216,31 @@ fn toast_shadow() -> Vec<gpui::BoxShadow> {
 
 /// A toast's card, saying `text` on one line: add its buttons after it.
 pub fn card(id: impl Into<ElementId>, text: SharedString) -> Stateful<gpui::Div> {
+    card_with_note(id, text, None)
+}
+
+/// A [`card`] with a `note` on lines of its own below the text. The text is
+/// cut short where it doesn't fit; the note wraps, to be read in full.
+pub fn card_with_note(
+    id: impl Into<ElementId>,
+    text: SharedString,
+    note: Option<SharedString>,
+) -> Stateful<gpui::Div> {
+    let text = div()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(text);
     div()
         .id(id)
         .flex_none()
         .flex()
         .items_center()
         .gap(style::r(8.))
-        .h(style::r(30.))
+        .map(|card| match note {
+            Some(_) => card.py(style::r(6.)),
+            None => card.h(style::r(30.)),
+        })
         .pl(style::r(10.))
         .pr(style::r(4.))
         .rounded(style::radius::R7)
@@ -236,10 +254,8 @@ pub fn card(id: impl Into<ElementId>, text: SharedString) -> Stateful<gpui::Div>
             div()
                 .flex_1()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(text),
+                .child(text)
+                .children(note.map(|note| div().text_color(style::muted()).child(note))),
         )
 }
 

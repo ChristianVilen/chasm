@@ -1442,6 +1442,16 @@ fn a_session_whose_worktree_is_gone_archives_with_its_queued_prompt_kept() {
         *prompt = None;
     }
     let session = created(&app.act(create)).1.unwrap();
+    let armed = app.act(Action::AddHeartbeat {
+        session,
+        prompt: "Check CI.".into(),
+        name: None,
+        cadence: chasm_protocol::HeartbeatCadence::Every { every_ms: 600_000 },
+        expires_in_ms: None,
+        max_runs: None,
+        from: None,
+    });
+    assert!(matches!(armed, ActResult::Done { .. }), "{armed:?}");
     let shown = inspect(&mut app, worktree.clone());
     let removed = app.act(Action::RemoveWorktree {
         worktree: worktree.clone(),
@@ -1465,6 +1475,16 @@ fn a_session_whose_worktree_is_gone_archives_with_its_queued_prompt_kept() {
         })
     };
     app.wait("its former checkout", |app| former(app).is_some());
+    // What the removal's archive ended has nowhere to go on.
+    let Ok(chasm_protocol::FetchBody::Heartbeats { heartbeats }) =
+        app.fetch(chasm_protocol::FetchReq::Heartbeats { session })
+    else {
+        panic!()
+    };
+    assert!(matches!(
+        heartbeats[0].ended,
+        Some((chasm_protocol::HeartbeatEnd::FolderGone {}, _))
+    ));
 
     // A follow-up queued for it waits for a checkout that isn't there.
     let send = app.act(Action::Send {

@@ -281,6 +281,7 @@ fn state_text(state: &WatchState, now: i64) -> String {
                 WatchEnd::Expired {} => "expired".to_owned(),
                 WatchEnd::MaxRuns {} => "ran its checks".to_owned(),
                 WatchEnd::Archived {} => "agent archived".to_owned(),
+                WatchEnd::FolderGone {} => "folder gone".to_owned(),
                 WatchEnd::Replaced { by } => format!("replaced by {}", by.0),
                 WatchEnd::Other { detail } => detail.clone(),
             };

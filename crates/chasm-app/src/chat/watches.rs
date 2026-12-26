@@ -227,7 +227,8 @@ pub(crate) fn end_text(reason: &WatchEnd) -> &'static str {
         WatchEnd::Matched { .. } => "Ended with its finding",
         WatchEnd::Expired {} => "Expired",
         WatchEnd::MaxRuns {} => "Ran all its checks",
-        WatchEnd::Archived {} => "Ended when its chat was archived",
+        WatchEnd::Archived {} => "Stopped when its chat was archived",
+        WatchEnd::FolderGone {} => "Ended: the chat's folder is gone",
         WatchEnd::Replaced { .. } => "Replaced by a new watch",
         WatchEnd::Other { .. } => "Ended",
     }

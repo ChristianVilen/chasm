@@ -8647,13 +8647,11 @@ esac
         2
     );
     hold();
-    assert_eq!(
-        app.act(Action::Archive {
-            session: other,
-            force: true
-        }),
-        done(None)
-    );
+    let archived = app.act(Action::Archive {
+        session: other,
+        force: true,
+    });
+    assert!(matches!(archived, ActResult::Done { .. }), "{archived:?}");
     release();
     assert!(app.fetch(watch.clone()).is_ok());
     fs::write(
@@ -9228,13 +9226,11 @@ fn removing_or_archiving_cancels_a_pending_wake() {
         )),
         ActResult::Done { .. }
     ));
-    assert_eq!(
-        app.act(Action::Archive {
-            session,
-            force: false
-        }),
-        done(None)
-    );
+    let archived = app.act(Action::Archive {
+        session,
+        force: false,
+    });
+    assert!(matches!(archived, ActResult::Done { .. }), "{archived:?}");
     let all = heartbeats(&mut app, session);
     assert!(all.iter().all(|b| matches!(
         b.ended,
@@ -9244,6 +9240,65 @@ fn removing_or_archiving_cancels_a_pending_wake() {
         all.iter()
             .any(|b| matches!(b.ended, Some((HeartbeatEnd::Archived {}, _))))
     );
+}
+
+/// A wake-up whose time passes while its session is archived wakes the agent
+/// at the undo, once, and the result says so. A heartbeat that missed slots
+/// doesn't.
+#[test]
+fn undoing_an_archive_wakes_the_agent_for_a_wake_up_due_meanwhile() {
+    use chasm_protocol::{HeartbeatCadence, HeartbeatEnd};
+    let live = Live::new(&["### respond", "### respond"]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    app.act(send(session, "first", SendMode::Queue));
+    wait_until("the first turn", || {
+        live.live_state(&session_id).last_turn_end.is_some()
+    });
+    for cadence in [
+        HeartbeatCadence::At {
+            at_ms: wall_ms() + 1_500,
+        },
+        HeartbeatCadence::Every { every_ms: 600_000 },
+    ] {
+        let added = app.act(heartbeat(session, cadence));
+        assert!(matches!(added, ActResult::Done { .. }), "{added:?}");
+    }
+    let archive = chasm_client::new_action_id();
+    let archived = app.act_as(
+        archive,
+        Action::Archive {
+            session,
+            force: false,
+        },
+    );
+    let ActResult::Done {
+        created: Some(Created::Archived { stopped }),
+        ..
+    } = archived
+    else {
+        panic!("{archived:?}");
+    };
+    assert_eq!(stopped.words(), "1 wake-up and 1 heartbeat");
+    std::thread::sleep(Duration::from_millis(1_600));
+    let mut undone = None;
+    wait_until("the undo", || {
+        undone = match app.act(Action::UndoArchive { session, archive }) {
+            ActResult::Done { created, .. } => Some(created),
+            ActResult::Rejected { .. } => None,
+        };
+        undone.is_some()
+    });
+    assert_eq!(undone.unwrap(), Some(Created::Restored { waking: 1 }));
+    wait_until("the wake", || {
+        chasm_prompts(&live.timeline(&session_id)).len() == 1
+    });
+    let all = heartbeats(&mut app, session);
+    let (live_ones, ended): (Vec<_>, Vec<_>) = all.iter().partition(|b| b.ended.is_none());
+    assert_eq!((live_ones.len(), live_ones[0].runs), (1, 0));
+    assert!(matches!(ended[0].ended, Some((HeartbeatEnd::Fired {}, _))));
 }
 
 /// A heartbeat at clock times is due at the next one, keeps its schedule

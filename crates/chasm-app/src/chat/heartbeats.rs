@@ -640,6 +640,9 @@ impl ChatView {
                     clock(at, now)
                 )
             }
+            Some((HeartbeatEnd::FolderGone {}, _)) => {
+                "Never woke the agent: the chat's folder is gone".to_owned()
+            }
             Some((_, at)) => format!("Ended at {}", clock(at, now)),
             None => {
                 let at = beat.next_ms.unwrap_or(at_ms);

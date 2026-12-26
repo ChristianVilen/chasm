@@ -6,7 +6,7 @@ use chasm_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::index::{ProjectIcon, ProjectId, TurnClock, WorktreeRef};
+use crate::index::{ProjectIcon, ProjectId, TurnClock, WorktreeRef, is_default};
 use crate::layout::{Binding, LayoutAction, LayoutRev, Placed};
 
 /// A draft's revision; compare-and-set on it guards against overwriting a
@@ -877,7 +877,8 @@ pub enum Action {
     /// started. It leaves the Focus list, its attention and counts, and
     /// takes no prompts, until it is restored; its transcript, draft and
     /// seen mark stay, and each prompt still queued is kept as a stashed
-    /// draft. Rejected as `Busy` while a turn runs, a request is open or a
+    /// draft. Its heartbeats, CI watch and watches end until it is restored;
+    /// [`Created::Archived`] counts them. Rejected as `Busy` while a turn runs, a request is open or a
     /// prompt is on its way to its agent, and as `Archived` if it is
     /// archived already. A blank tab's session that was never sent anything
     /// and holds no draft goes instead, as closing its pane makes it go:
@@ -903,8 +904,11 @@ pub enum Action {
     /// this as its window closes.
     DiscardUntouched {},
     /// Restores an archived session, in no pane, once its run has stopped:
-    /// until then rejected as `StopPending`. Nothing is started or sent
-    /// again; its draft is as it was. Rejected as `AlreadyResolved` for a
+    /// until then rejected as `StopPending`. No run is started or prompt sent
+    /// again; its draft is as it was. The heartbeats, CI watch and watches the
+    /// archive ended go on, a recurring one from its next time. A wake-up due
+    /// meanwhile wakes the agent now ([`Created::Restored`]). If the
+    /// session's folder is gone, they end instead. Rejected as `AlreadyResolved` for a
     /// session that isn't archived.
     Restore { session: SessionId },
     /// Names the session `title`, which then stands over every other
@@ -1247,8 +1251,68 @@ pub enum MoveTarget {
     Worktree { path: String },
 }
 
+/// What archiving a session stopped, by kind; what was paused already
+/// doesn't count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stopped {
+    /// Heartbeats that wake the agent once.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub wake_ups: u32,
+    /// Recurring heartbeats.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub heartbeats: u32,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub ci_watches: u32,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub watches: u32,
+}
+
+impl Stopped {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// What stopped, counted: "1 wake-up and 2 watches". Empty for nothing.
+    pub fn words(&self) -> String {
+        let kinds = [
+            (self.wake_ups, "wake-up", "wake-ups"),
+            (self.heartbeats, "heartbeat", "heartbeats"),
+            (self.ci_watches, "CI watch", "CI watches"),
+            (self.watches, "watch", "watches"),
+        ];
+        let mut parts: Vec<String> = (kinds.into_iter())
+            .filter(|(n, ..)| *n > 0)
+            .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
+            .collect();
+        match (parts.pop(), parts.is_empty()) {
+            (None, _) => String::new(),
+            (Some(last), true) => last,
+            (Some(last), false) => format!("{} and {last}", parts.join(", ")),
+        }
+    }
+}
+
+impl std::ops::AddAssign for Stopped {
+    fn add_assign(&mut self, other: Self) {
+        self.wake_ups += other.wake_ups;
+        self.heartbeats += other.heartbeats;
+        self.ci_watches += other.ci_watches;
+        self.watches += other.watches;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Created {
+    /// What an `Archive` stopped, its side chats' included, if anything was
+    /// armed. Restoring the session brings it back.
+    Archived {
+        stopped: Stopped,
+    },
+    /// How many wake-ups a `Restore` or `UndoArchive` brought back that fell
+    /// due while archived, if any: they start the agent now.
+    Restored {
+        waking: u32,
+    },
     /// The heartbeat an `AddHeartbeat` made.
     Heartbeat {
         id: String,

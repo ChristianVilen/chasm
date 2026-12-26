@@ -488,6 +488,8 @@ pub struct AgentRow {
     pub unprompted: bool,
     /// The setup of its new worktree, while that holds its prompts.
     pub setup: Option<Setup>,
+    /// What can wake its agent without the user.
+    pub armed: Option<chasm_protocol::Armed>,
     /// What the background command keeping its idle process up runs.
     pub background: Option<String>,
     /// Its project, if registered.
@@ -570,6 +572,7 @@ impl AgentRow {
             queued: s.queued,
             unprompted: s.unprompted,
             setup: None,
+            armed: s.armed.clone(),
             background: s.background.clone(),
             project: None,
             worktree: None,
@@ -1399,6 +1402,7 @@ pub(crate) mod tests {
             last_turn_failed: false,
             draft_preview: None,
             queued: 0,
+            armed: None,
             unprompted: false,
             background: None,
             subagents: Vec::new(),

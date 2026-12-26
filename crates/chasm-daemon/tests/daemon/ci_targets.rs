@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_model::{ChasmSource, ItemBody, PromptSource, SessionId};
-use chasm_protocol::{CiCommand, CiTarget, FetchBody, FetchError, FetchReq, SendMode, Topic};
+use chasm_protocol::{
+    ActResult, Action, CiCommand, CiTarget, Created, FetchBody, FetchError, FetchReq, SendMode,
+    Topic,
+};
 use serde_json::{Value, json};
 
 use crate::commands::send;
@@ -217,6 +220,33 @@ impl Fx {
     }
     fn status(&self) -> String {
         self.fetch(CiCommand::Status).unwrap()
+    }
+    /// Archives the session; whether that stopped a CI watch.
+    fn archive(&self) -> bool {
+        let archive = Action::Archive {
+            session: self.session,
+            force: false,
+        };
+        match self.app.borrow_mut().as_mut().unwrap().act(archive) {
+            ActResult::Done { created, .. } => {
+                matches!(created, Some(Created::Archived { stopped }) if stopped.ci_watches == 1)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    fn restore(&self) {
+        let session = self.session;
+        wait_until("the restore", || {
+            let mut app = self.app.borrow_mut();
+            let restored = app.as_mut().unwrap().act(Action::Restore { session });
+            matches!(restored, ActResult::Done { .. })
+        });
+    }
+    /// The latest word on CI in the chat.
+    fn notice(&self) -> String {
+        let latest = "SELECT text FROM ci_notices ORDER BY rowid DESC LIMIT 1";
+        let db = self.live.env.db();
+        db.query_row(latest, [], |r| r.get(0)).unwrap()
     }
     fn unwatch(&self) {
         self.fetch(CiCommand::Stop { generation: None }).unwrap();
@@ -481,4 +511,91 @@ fn ci_watch_of_the_previous_release_goes_on() {
     // It is still the checkout's.
     git(&fx.main, &["checkout", "-qb", "elsewhere"]);
     assert!(fx.status().contains("paused"));
+}
+
+/// The watch an archive ended goes on after a restart and a restore, and
+/// tells what happened since. One whose target is gone by then ends with a
+/// notice, without waking the agent.
+#[test]
+fn a_restored_session_watches_ci_again() {
+    let mut fx = Fx::new();
+    fx.git_ref("heads_topic", commit(&sha("a"), &[("ci", "")]));
+    // Nothing watched, nothing stopped or brought back.
+    assert!(!fx.archive());
+    fx.restore();
+    assert_eq!(fx.status(), "Not watching CI");
+
+    fx.watch(branch("topic"), None).unwrap();
+    assert!(fx.archive());
+    assert_eq!(fx.status(), "Not watching CI");
+    fx.app.take();
+    fx.live.kill9();
+    fx.live.start();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("session after restart", |a| {
+        a.summary(index, fx.session).is_some()
+    });
+    fx.app.replace(Some(app));
+    fx.git_ref("heads_topic", commit(&sha("a"), &[("ci", "FAILURE")]));
+    assert!(fx.wakes().is_empty());
+    fx.restore();
+    assert!(fx.woken(1).contains("ci · Failing"));
+
+    assert!(fx.archive());
+    fs::remove_file(fx.stub.path().join("heads_topic")).unwrap();
+    fx.restore();
+    wait_until("the end", || fx.status() == "Not watching CI");
+    let notice = fx.notice();
+    assert!(
+        notice.contains("CI watch ended, its target is no longer on GitHub"),
+        "{notice}"
+    );
+    assert_eq!(fx.wakes().len(), 1);
+}
+
+/// A restore doesn't take a watch back from the session that has it now,
+/// and one paused on another branch isn't armed.
+#[test]
+fn a_restored_session_leaves_ci_to_who_watches_it_now() {
+    let fx = Fx::new();
+    fx.git_ref("heads_main", commit(&sha("a"), &[("ci", "")]));
+    fx.ordinary(None).unwrap();
+    let index = (fx.app.borrow_mut().as_mut().unwrap()).subscribe(Topic::Index {});
+    let armed = |on: bool| {
+        let mut app = fx.app.borrow_mut();
+        app.as_mut().unwrap().wait(&format!("armed {on}"), |app| {
+            (app.summary(index, fx.session)).is_some_and(|s| s.armed.is_some() == on)
+        });
+    };
+    armed(true);
+    git(&fx.main, &["checkout", "-qb", "elsewhere"]);
+    armed(false);
+    git(&fx.main, &["checkout", "-q", "main"]);
+    armed(true);
+    assert!(fx.archive());
+    let Response::SessionStarted { session_id, .. } = fx.live.ctl(Ctl::SessionNew {
+        cwd: fx.main.clone(),
+        harness: chasm_model::Harness::Claude,
+        ask_approvals: false,
+    }) else {
+        panic!()
+    };
+    let other = FetchReq::Ci {
+        session: session_id.parse().unwrap(),
+        command: CiCommand::Watch {
+            head: None,
+            success: None,
+            after_run: None,
+            takeover: None,
+        },
+    };
+    assert!(fx.app.borrow_mut().as_mut().unwrap().fetch(other).is_ok());
+    fx.restore();
+    assert_eq!(fx.status(), "Not watching CI");
+    let notice = fx.notice();
+    assert!(
+        notice.contains(&format!("{session_id} watches it now")),
+        "{notice}"
+    );
 }
