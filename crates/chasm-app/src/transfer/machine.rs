@@ -2815,7 +2815,7 @@ impl UseCurrentFilesMachine {
                         let (stale, err) = match failure {
                             TransferFailure::PreviewChanged(_) => (
                                 Some(
-                                    "Local files changed since preview. Review the refreshed snapshot and retry."
+                                    "The files changed meanwhile. Check them, then send them."
                                         .to_owned(),
                                 ),
                                 None,
@@ -3651,8 +3651,10 @@ impl BringBackMachine {
                     Err(failure) => {
                         let msg = match failure {
                             TransferFailure::PreviewChanged(_) => {
-                                "Remote files changed since preview. Review the refreshed snapshot or choose the last committed revision."
-                                    .to_owned()
+                                format!(
+                                    "The files on {} changed meanwhile. Check them, then bring them back.",
+                                    self.ctx.host_name
+                                )
                             }
                             other => other.into_message(),
                         };

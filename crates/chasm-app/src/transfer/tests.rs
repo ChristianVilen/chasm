@@ -949,7 +949,7 @@ fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
             stale_error: Some(msg),
             trust_setup: false,
             ..
-        } if msg.contains("changed since preview")
+        } if msg == "The files changed meanwhile. Check them, then send them."
     ));
     m.apply(UseCurrentFilesEvent::SetBranch("taken".into()));
     assert!(!m.can_send());
