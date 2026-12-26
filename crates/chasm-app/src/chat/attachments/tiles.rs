@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::{Pasted, images, video};
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, icon, status_icon};
 use crate::style;
 use crate::style::Typed as _;
 use crate::style::over_picture as over;
@@ -79,6 +79,52 @@ fn corner(left: bool, button: impl IntoElement) -> Div {
         false => at.right(style::r(INSET)),
     }
     .child(button)
+}
+
+/// `tile` while its file is on its way: dimmed, with a spinner in the corner
+/// opposite the button that removes it.
+pub(in crate::chat) fn busy(id: usize, tile: Stateful<Div>) -> Div {
+    div()
+        .relative()
+        .flex_none()
+        .child(tile.opacity(0.6))
+        .child(corner(
+            true,
+            div()
+                .debug_selector(move || format!("attachment-busy-{id}"))
+                .size(style::r(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(over::scrim())
+                .child(status_icon(
+                    Icon::StatusRunning,
+                    style::icon::I12,
+                    over::ink(),
+                )),
+        ))
+}
+
+/// The tile of a file still being read, which has nothing to show yet.
+pub(in crate::chat) fn reading() -> Div {
+    div()
+        .debug_selector(|| "attachment-reading".into())
+        .relative()
+        .flex_none()
+        .w(style::r(WIDTH))
+        .h(style::r(HEIGHT))
+        .rounded(style::radius::R10)
+        .bg(style::panel2())
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(status_icon(
+            Icon::StatusRunning,
+            style::icon::I14,
+            style::faint(),
+        ))
+        .child(edge(style::border(), false))
 }
 
 /// The tile's edge, over what it shows: the accent's, thicker, when it is

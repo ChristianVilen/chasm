@@ -1874,7 +1874,7 @@ impl ChatView {
                         attachments::tiles::file_tile(ix, a.label(), *bytes, picked, open, remove)
                     }
                     _ if attachments::tiles::tiled(a) => {
-                        let markup = (self.answering.is_none() && a.is_image() && !arriving)
+                        let markup = (self.answering.is_none() && a.is_image() && !busy)
                             .then(|| self.marked(a));
                         attachments::tiles::tile(ix, a, picked, markup, open, remove, window, cx)
                     }
@@ -1887,8 +1887,6 @@ impl ChatView {
                     true => attachments::tiles::busy(ix, tile).into_any_element(),
                     false => tile.into_any_element(),
                 }
-                .when(arriving, |tile| tile.opacity(0.6))
-                .into_any_element()
             })
             .collect();
         let area = div()
