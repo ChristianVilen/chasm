@@ -240,10 +240,10 @@ fn check_tree(path: &Path, uid: u32) -> io::Result<()> {
     let mut sticky = false;
     for part in path.components() {
         prefix.push(part);
-        let invalid = || {
+        let invalid = |why: &str| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                prefix.display().to_string(),
+                format!("{} {why}", prefix.display()),
             )
         };
         let meta = match fs::symlink_metadata(&prefix) {
@@ -252,12 +252,18 @@ fn check_tree(path: &Path, uid: u32) -> io::Result<()> {
             }
             other => other?,
         };
-        if !meta.is_dir() || (meta.uid() != uid && meta.uid() != 0) {
-            return Err(invalid());
+        if meta.is_symlink() {
+            return Err(invalid("is a symbolic link"));
+        }
+        if !meta.is_dir() {
+            return Err(invalid("is not a folder"));
+        }
+        if meta.uid() != uid && meta.uid() != 0 {
+            return Err(invalid("belongs to another user"));
         }
         sticky = meta.mode() & 0o022 != 0;
         if sticky && meta.mode() & 0o1000 == 0 {
-            return Err(invalid());
+            return Err(invalid("can be changed by other users"));
         }
     }
     Ok(())

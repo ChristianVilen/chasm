@@ -26,6 +26,8 @@ from urllib.parse import quote
 # chasm-app's servers module).
 START_TIMEOUT = 20
 START_POLL = 0.5
+# What an install that fails says of itself, rather than with a traceback.
+FAILURES = (OSError, ValueError, subprocess.SubprocessError)
 
 # chasm-app runs the WebKitGTK page helper beside it, and no other.
 HELPER = "chasm-webkit"
@@ -309,24 +311,31 @@ def check_channel_data_dir_safe(channel, create_data_base=False):
             break
     uid = os.getuid()
     sticky = False
+    writable = []
     prefix = Path("/")
     for part in data_dir.parts[1:]:
         prefix = prefix / part
         try:
             info = prefix.lstat()
         except FileNotFoundError:
-            if not sticky:
+            if writable or not sticky:
                 break
             raise ValueError(f"unsafe channel path: {prefix}") from None
-        if not stat.S_ISDIR(info.st_mode) or (info.st_uid != uid and info.st_uid != 0):
-            raise ValueError(f"unsafe channel path: {prefix}")
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"unsafe channel path: {prefix} is a symbolic link")
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"unsafe channel path: {prefix} is not a folder")
+        if info.st_uid != uid and info.st_uid != 0:
+            raise ValueError(f"unsafe channel path: {prefix} belongs to another user")
         mode = stat.S_IMODE(info.st_mode)
         sticky = bool(mode & 0o022)
         if sticky and not (mode & 0o1000):
-            raise ValueError(
-                f"unsafe channel path: {prefix} (mode {mode:#o}); "
-                f"fix with: chmod go-w {shlex.quote(str(prefix))}"
-            )
+            writable.append((prefix, mode))
+    if writable:
+        # All at once, so that one repair is enough.
+        paths = ", ".join(f"{path} (mode {mode:#o})" for path, mode in writable)
+        fix = shlex.join(["chmod", "go-w", *(str(path) for path, _ in writable)])
+        raise ValueError(f"unsafe channel path: {paths}; fix with: {fix}")
     if create_data_base:
         mkdir_safe(raw_data)
 
@@ -600,6 +609,13 @@ def put_back(app, old, kept, channel, manifest, unit_path, old_unit, schema, why
             f"either.\n{keep(new)}\nNew version: {why}\nPrevious version: {still}")
 
 
+def is_active(unit):
+    try:
+        return run_systemctl("is-active", "--quiet", unit, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def install_headless(args):
     channel = args.channel
     if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,47}", channel):
@@ -622,17 +638,19 @@ def install_headless(args):
         raise ValueError("installation and links overlap")
     if not args.uninstall:
         check_channel_data_dir_safe(channel, create_data_base=not args.check)
-        if args.check:
-            return
-        mkdir_safe(app.parent)
+        if not args.check:
+            mkdir_safe(app.parent)
     lock = os.open(app.parent, os.O_DIRECTORY) if app.parent.exists() else None
     try:
         if lock is not None:
             fcntl.flock(lock, fcntl.LOCK_EX)
         if app.is_dir() and not app.is_symlink() and not any(app.iterdir()):
             # What an uninstall leaves that couldn't remove the folder.
-            app.rmdir()
-        existing = os.path.lexists(app)
+            if not args.check:
+                app.rmdir()
+            existing = False
+        else:
+            existing = os.path.lexists(app)
         if existing:
             check_owned(app, channel, manifest, HEADLESS_FILES, headless=True)
         link_missing = not os.path.lexists(command)
@@ -643,6 +661,8 @@ def install_headless(args):
             raise ValueError(f"refusing to change an unrelated file: {unit_path}")
         if unit_existed and not existing:
             raise ValueError(f"refusing to overwrite an existing service unit: {unit_path}")
+        if args.check:
+            return
         if args.uninstall:
             check_removable(app, app / "chasm", command, unit_path)
         if args.uninstall and args.end_agents:
@@ -744,6 +764,8 @@ def install_headless(args):
                 discard(app, HEADLESS_FILES)
             elif new.exists():
                 discard(new, HEADLESS_FILES)
+            if existing and isinstance(failure, FAILURES) and is_active(unit_name):
+                raise ValueError(f"{failure}\nThe previous version still runs.") from failure
             raise
         if existing and old is not None:
             try:
@@ -959,7 +981,7 @@ def main():
             install_headless(args)
         else:
             install(args)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except FAILURES as error:
         sys.exit(f"install: {error}")
 
 

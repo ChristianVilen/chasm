@@ -644,6 +644,31 @@ exit 0
         assert (checked.returncode, checked.stderr) == (0, ""), checked
         assert sorted(fresh_home.rglob("*")) == before
 
+        # It refuses an installation that isn't its own, as an install does,
+        # and leaves it as it was.
+        foreign = [htree / "install", "--headless", "--channel", "srv"]
+        marker = fresh_home / ".local/lib/chasm-srv/.chasm-headless"
+        kept = marker.read_bytes()
+        marker.unlink()
+        before = sorted(fresh_home.rglob("*"))
+        said = []
+        for args in (["--check"], []):
+            res = subprocess.run([*foreign, *args], env=fresh_env, capture_output=True, text=True)
+            assert res.returncode == 1, res
+            assert "refusing to change" in res.stderr, res.stderr
+            said.append(res.stderr)
+        assert said[0] == said[1], said
+        assert sorted(fresh_home.rglob("*")) == before
+        marker.write_bytes(kept)
+
+        # All writable folders are told at once.
+        for rel in (".local", ".local/share"):
+            (fresh_home / rel).chmod(0o775)
+        res = subprocess.run(check, env=fresh_env, capture_output=True, text=True)
+        assert f"chmod go-w {fresh}/.local {fresh}/.local/share" in res.stderr, res.stderr
+        for rel in (".local", ".local/share"):
+            (fresh_home / rel).chmod(0o755)
+
         # Reject XDG_DATA_HOME containing '..' before normalization.
         (fresh_home / ".local").chmod(0o755)
         parent_env = dict(fresh_env, XDG_DATA_HOME=f"{fresh}/a/../b")
