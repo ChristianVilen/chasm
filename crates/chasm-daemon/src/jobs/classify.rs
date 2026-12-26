@@ -7,13 +7,13 @@
 //! descendant in another session leads, with everything below it, one
 //! `command`. A CLI that starts its MCP servers in sessions of their own
 //! names them ([`Root::mcp`]): a direct child running one is runtime, with
-//! everything below it. OpenCode's stdio server is itself runtime, and
-//! commands below it are classified separately. Under a shell, the
-//! terminal's foreground group is the `foreground` job, another group a
-//! background `command`, and the rest the `shell`. A stray is found by
-//! its working directory; a process tree
-//! working in one worktree is one job, with the trees whose tops share its
-//! process group.
+//! everything below it, and so is git's file watcher, which Claude keeps
+//! for its own git calls ([`git_watchers`]). OpenCode's stdio server is
+//! itself runtime, and commands below it are classified separately. Under a
+//! shell, the terminal's foreground group is the `foreground` job, another
+//! group a background `command`, and the rest the `shell`. A stray is found
+//! by its working directory; a process tree working in one worktree is one
+//! job, with the trees whose tops share its process group.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -150,7 +150,10 @@ pub(crate) fn group(
         if root.shell {
             jobs.extend(shell_jobs(table, child, &tree, job));
         } else {
-            let mcp = mcp_servers(table, child.pid, &root.mcp, &sid, &mut args);
+            let mut helpers = mcp_servers(table, child.pid, &root.mcp, &sid, &mut args);
+            if root.harness == Some(Harness::Claude) {
+                helpers.extend(git_watchers(table, child.pid, &sid, &mut args));
+            }
             let stdio_server = if root.harness == Some(Harness::OpenCode) {
                 opencode_stdio_server(table, child.pid, &mut args)
             } else {
@@ -161,7 +164,7 @@ pub(crate) fn group(
                 child.pid,
                 &tree,
                 &sid,
-                &mcp,
+                &helpers,
                 stdio_server,
                 job,
             ));
@@ -207,6 +210,28 @@ fn mcp_servers(
     found
 }
 
+/// The direct children of `cli` outside its session that run git's file
+/// watcher, which Claude Code keeps for its own git calls under a shell that
+/// ends it with the CLI.
+fn git_watchers(
+    table: &Table,
+    cli: i32,
+    sid: &impl Fn(i32) -> Option<i32>,
+    args: &mut impl FnMut(i32) -> Option<Vec<String>>,
+) -> Vec<i32> {
+    let session = sid(cli);
+    (table.children(cli).iter())
+        .map(|&c| table.procs[c].pid)
+        .filter(|&pid| session.is_none() || sid(pid) != session)
+        .filter(|&pid| {
+            args(pid).is_some_and(|argv| {
+                matches!(argv.as_slice(), [.., daemon, run]
+                    if daemon == "fsmonitor--daemon" && run == "run")
+            })
+        })
+        .collect()
+}
+
 /// The ACP CLI starts one direct child to serve its stdio transport.
 fn opencode_stdio_server(
     table: &Table,
@@ -234,7 +259,7 @@ fn agent_jobs(
     cli: i32,
     tree: &[i32],
     sid: &impl Fn(i32) -> Option<i32>,
-    mcp: &HashSet<i32>,
+    helpers: &HashSet<i32>,
     stdio_server: Option<i32>,
     job: impl Fn(JobRole, i32, Vec<i32>) -> Grouped,
 ) -> Vec<Grouped> {
@@ -253,7 +278,7 @@ fn agent_jobs(
             if Some(c) == stdio_server || (session.is_some() && sid(c) == session) {
                 runtime.push(c);
                 stack.push(c);
-            } else if mcp.contains(&c) {
+            } else if helpers.contains(&c) {
                 runtime.extend(table.tree(c).into_iter().filter(|p| in_tree.contains(p)));
             } else {
                 let members: Vec<i32> = table
@@ -791,6 +816,52 @@ mod tests {
                 .filter(|j| j.role == JobRole::Command {})
                 .count(),
             4
+        );
+    }
+
+    #[test]
+    fn claude_s_git_watcher_is_runtime_and_its_other_git_calls_are_not() {
+        // shim 10 → claude 11 (session 10)
+        //   → sh 20 (own session) → git 21 fsmonitor--daemon, sh 22
+        //   → git 30 (own session)
+        let table = Table::new(vec![
+            p(10, 1, 10),
+            p(11, 10, 11),
+            p(20, 11, 20),
+            p(21, 20, 20),
+            p(22, 20, 20),
+            p(30, 11, 30),
+        ]);
+        let args = |pid| {
+            let args: &[&str] = match pid {
+                20 => &[
+                    "/bin/sh",
+                    "-c",
+                    "exec 3<&0; \"$@\" & watcher=$!",
+                    "sh",
+                    "/opt/homebrew/bin/git",
+                    "-c",
+                    "core.fsmonitor=",
+                    "fsmonitor--daemon",
+                    "run",
+                ],
+                30 => &["git", "log"],
+                _ => return None,
+            };
+            Some(args.iter().map(|arg| (*arg).into()).collect())
+        };
+        let sid = |pid| Some(if pid <= 11 { 10 } else { pid / 10 * 10 });
+        let root = Root {
+            harness: Some(Harness::Claude),
+            ..agent(11)
+        };
+        let (jobs, _) = group(&table, &[root], sid, args);
+        assert_eq!(
+            summary(&jobs),
+            vec![
+                (JobRole::Runtime {}, 11, vec![11, 20, 21, 22]),
+                (JobRole::Command {}, 30, vec![30]),
+            ]
         );
     }
 
