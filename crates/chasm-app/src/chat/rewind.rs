@@ -1223,6 +1223,7 @@ mod tests {
             blob: "a".repeat(64).parse().unwrap(),
             bytes: 6,
             lines: 1,
+            terminal: None,
         }
     }
 

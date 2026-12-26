@@ -324,6 +324,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "find-prev",
     "terminal-select-all",
     "terminal-clear",
+    "terminal-add-to-chat",
     "text-larger",
     "text-smaller",
     "text-reset",

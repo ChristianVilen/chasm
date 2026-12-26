@@ -105,7 +105,7 @@ pub fn segments(reference: &GitReference, zoom: f32) -> Vec<Segment> {
 
 impl ChatView {
     /// Why the chat has no composer to write in now, if it has none.
-    fn no_composer(&self) -> Option<NoComposer> {
+    pub(super) fn no_composer(&self) -> Option<NoComposer> {
         if self.archived {
             Some(NoComposer::Archived)
         } else if self.checkout_missing && self.answering.is_none() {

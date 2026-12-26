@@ -2155,6 +2155,7 @@ pub(super) mod tests {
             blob: "a".repeat(64).parse().unwrap(),
             bytes: 1,
             lines: 1,
+            terminal: None,
         });
         rows.push(row);
         serve(cx, rows, Some(20));

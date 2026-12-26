@@ -775,6 +775,7 @@ mod tests {
             blob: blob.parse().unwrap(),
             bytes: 1,
             lines: 1,
+            terminal: None,
         };
         let items = serde_json::to_string(&[said("x", vec![paste]), said(&long, vec![])]).unwrap();
         db.execute(

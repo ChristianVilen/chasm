@@ -196,6 +196,25 @@ impl CopyText {
         true
     }
 
+    /// Copies the lines `rows` has when no more will come: the last of them
+    /// that follow one another. Returns whether every line is copied.
+    pub fn finish<'a>(&mut self, cols: usize, rows: impl Fn(LineId) -> Option<&'a Row>) -> bool {
+        let mut whole = true;
+        while !self.advance(cols, &rows) {
+            whole = false;
+            while let Some(line) = self.next.filter(|line| rows(*line).is_none()) {
+                self.next = (line != self.selection.end.line)
+                    .then(|| line.next())
+                    .flatten();
+            }
+            // Lines on both sides of a gap would read as one text.
+            if self.next.is_some() {
+                self.text.clear();
+            }
+        }
+        whole
+    }
+
     /// The text, once [`CopyText::advance`] returned true.
     pub fn into_text(self) -> String {
         self.text

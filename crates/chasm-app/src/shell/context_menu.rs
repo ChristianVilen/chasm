@@ -251,7 +251,13 @@ impl Shell {
             } => {
                 self.terminals.get(id)?;
                 let in_pane = self.terminal_pane_on_screen(*id).is_some();
-                Some(menu::terminal_menu(link.as_deref(), *selection, in_pane))
+                let addable = can_act && selection.as_ref().is_some_and(|to| self.takes_text(to));
+                Some(menu::terminal_menu(
+                    link.as_deref(),
+                    selection.as_ref(),
+                    addable,
+                    in_pane,
+                ))
             }
             MenuTarget::WebLink { url, browser } => Some(menu::web_link_menu(url, *browser)),
             MenuTarget::File(file) => Some(menu::file_menu(file)),
@@ -587,8 +593,13 @@ impl Shell {
                         }
                         menu::Pick::CopyImage(path) => this.copy_image(path, cx),
                         menu::Pick::Terminal(pick) => {
-                            if let Some(MenuTarget::Terminal { id, .. }) = target {
-                                this.terminal_pick(id, pick, window, cx);
+                            if let Some(MenuTarget::Terminal { id, selection, .. }) = target {
+                                match (pick, selection) {
+                                    (menu::TerminalPick::AddToChat, Some(to)) => {
+                                        this.add_selection(id, to, cx)
+                                    }
+                                    _ => this.terminal_pick(id, pick, window, cx),
+                                }
                             }
                         }
                         menu::Pick::DismissRunaway { pid, start_us } => {
@@ -616,7 +627,7 @@ impl Shell {
     }
 
     /// The pane of the tab on screen that shows terminal `id`.
-    fn terminal_pane_on_screen(&self, id: TerminalId) -> Option<PaneId> {
+    pub(super) fn terminal_pane_on_screen(&self, id: TerminalId) -> Option<PaneId> {
         if self.loose.is_some() {
             return None;
         }
@@ -642,6 +653,8 @@ impl Shell {
         window.focus(&gpui::Focusable::focus_handle(pane.read(cx), cx), cx);
         let cmd = match pick {
             TerminalPick::Copy => return pane.update(cx, |p, cx| p.copy(cx)),
+            // The menu says which chat, so it is added from there.
+            TerminalPick::AddToChat => return,
             TerminalPick::CopyRecentContext => {
                 return self.copy_terminal_context(id, mounted.run, cx);
             }

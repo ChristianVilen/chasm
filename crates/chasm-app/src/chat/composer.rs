@@ -538,6 +538,41 @@ impl ChatView {
         }
     }
 
+    /// Takes `texts` selected in terminals as attachments, to where a file
+    /// dropped on the composer goes. `false` while the chat isn't ready for
+    /// them: its draft hasn't arrived, or something covers it.
+    pub fn take_terminal_texts(
+        &mut self,
+        texts: &[attachments::SelectedText],
+        cx: &mut Context<Self>,
+    ) -> Result<bool, super::NoComposer> {
+        match self.no_composer() {
+            Some(super::NoComposer::Covered) => return Ok(false),
+            Some(why) => return Err(why),
+            None => {}
+        }
+        // A draft made before chasmd's own arrives would conflict with it.
+        if self.live_ref(cx).is_none() {
+            return Ok(false);
+        }
+        let files = (texts.iter().cloned())
+            .map(attachments::Pending::Terminal)
+            .collect();
+        // The chat may not have been drawn since it came on screen, and what
+        // it asks decides what a draft begun now is for.
+        self.note_request(cx);
+        self.leave_unread_form();
+        match self.answering.clone() {
+            Some((request, qi)) => self.attach_to_own(request, qi, files, cx),
+            None => {
+                let session = self.session;
+                self.actions
+                    .update(cx, |a, cx| a.import(session, files, cx));
+            }
+        }
+        Ok(true)
+    }
+
     /// Opens, updates or closes the completion menu for the word at the
     /// caret. Unless `again`, choices already found for it are kept.
     pub(super) fn complete(&mut self, again: bool, cx: &mut Context<Self>) {
@@ -1527,12 +1562,12 @@ impl ChatView {
                     }
                 };
                 match a {
-                    Attachment::Text {
-                        blob, bytes, lines, ..
-                    } => {
+                    Attachment::Text { blob, .. } => {
                         let pasted = (self.draft_texts.get(blob))
                             .map_or(attachments::Pasted::Loading, |p| p.shown(cx));
-                        let on_edit = editing.then(|| {
+                        // In the message, a terminal's output would pass
+                        // for the user's words.
+                        let on_edit = (editing && a.terminal().is_none()).then(|| {
                             let (chat, attachment) = (chat.clone(), a.clone());
                             Box::new(move |window: &mut Window, cx: &mut App| {
                                 chat.update(cx, |this, cx| {
@@ -1543,8 +1578,7 @@ impl ChatView {
                         });
                         attachments::tiles::text_tile(
                             ix,
-                            *bytes,
-                            *lines,
+                            a,
                             by_file.contains(a),
                             &pasted,
                             picked == Some(ix),

@@ -7089,6 +7089,7 @@ fn a_queued_prompt_keeps_its_attachments() {
             blob: paste.parse().unwrap(),
             bytes: 12,
             lines: 2,
+            terminal: None,
         },
     ];
     let with = |text: &str, attachments: Vec<Attachment>| Action::Send {
@@ -7105,6 +7106,7 @@ fn a_queued_prompt_keeps_its_attachments() {
         blob: "0".repeat(64).parse().unwrap(),
         bytes: 1,
         lines: 1,
+        terminal: None,
     };
     assert!(matches!(
         app.act(with("x", vec![missing])),

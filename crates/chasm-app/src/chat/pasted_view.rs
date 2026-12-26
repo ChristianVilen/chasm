@@ -258,29 +258,31 @@ impl ChatView {
         let pasted = view.preview.shown(cx);
         self.sync_pasted(&pasted, window, cx);
 
-        let insert =
-            (self.mode == Mode::Active && self.answering.is_none() && pasted.shown().is_some())
-                .then(|| {
-                    div()
-                        .id("pasted-insert")
-                        .debug_selector(|| "pasted-insert".to_owned())
-                        .flex_none()
-                        .h(style::height::H24)
-                        .px(style::space::S9)
-                        .flex()
-                        .items_center()
-                        .rounded(style::radius::R5)
-                        .border_1()
-                        .border_color(style::border())
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::muted())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                        .child("Insert as text")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.insert_pasted(window, cx)
-                        }))
-                });
+        let insert = (self.mode == Mode::Active
+            && self.answering.is_none()
+            && attachment.terminal().is_none()
+            && pasted.shown().is_some())
+        .then(|| {
+            div()
+                .id("pasted-insert")
+                .debug_selector(|| "pasted-insert".to_owned())
+                .flex_none()
+                .h(style::height::H24)
+                .px(style::space::S9)
+                .flex()
+                .items_center()
+                .rounded(style::radius::R5)
+                .border_1()
+                .border_color(style::border())
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                .child("Insert as text")
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.insert_pasted(window, cx)),
+                )
+        });
         let copy = pasted.shown().is_some().then(|| {
             let blob = blob.clone();
             self.copy_control(
@@ -296,21 +298,26 @@ impl ChatView {
             true => format!("{}goes as a file", rows::DOT),
             false => String::new(),
         };
+        let (glyph, title) = attachments::text_title(&attachment);
+        let dir = match attachment.terminal() {
+            Some(from) => format!("{}{}", rows::DOT, crate::paths::tilde(&from.dir)),
+            None => String::new(),
+        };
         let detail = format!(
-            "{} {}{}{}{by_file}",
+            "{} {}{}{}{by_file}{dir}",
             crate::fmt::thousands((*lines).into()),
             if *lines == 1 { "line" } else { "lines" },
             rows::DOT,
             crate::fmt::bytes(*bytes)
         );
         let head = output_view::head()
-            .child(icon(Icon::Paste, style::icon::I12).text_color(style::faint()))
+            .child(icon(glyph, style::icon::I12).text_color(style::faint()))
             .child(
                 div()
                     .flex_none()
                     .ty(style::ty::CAPTION)
                     .text_color(style::text())
-                    .child("Pasted text"),
+                    .child(SharedString::from(title.clone())),
             )
             .child(
                 rows::ellipsis(detail)
@@ -345,7 +352,7 @@ impl ChatView {
         };
         let body = match &pasted {
             Pasted::Loading => say("Loading…"),
-            Pasted::Gone => say("The pasted text's file is gone from Chasm's store."),
+            Pasted::Gone => say(attachments::TEXT_GONE),
             Pasted::Shown(_) => list(
                 view.list.clone(),
                 cx.processor(|this, ix: usize, _, _| this.pasted_line(ix)),
@@ -410,7 +417,7 @@ impl ChatView {
             .key_context(CONTEXT)
             .track_focus(&view.focus)
             .role(gpui::Role::Dialog)
-            .aria_label("Pasted text")
+            .aria_label(SharedString::from(title))
             .on_action(
                 cx.listener(|this, _: &ClosePasted, window, cx| this.dismiss_pasted(window, cx)),
             )

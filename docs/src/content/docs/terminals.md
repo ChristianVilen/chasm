@@ -15,6 +15,19 @@ Out of the box, terminals support:
 - **Scrollback search:** search across both the live screen and scrollback history with case-sensitivity and regex toggles.
 - **Clickable links and paths:** `⌘`-click (`Ctrl`-click on Linux/Windows) a URL to open it in your browser, or a file path from a compiler error or stack trace (like `src/main.rs:12:5`) to jump straight to that file and line. Local pages, such as `http://localhost:5173`, open in [Chasm's browser](/agents/#browser-previews-and-annotations) beside an agent of the same tab or worktree; add `Shift` to open them in your system browser.
 - **Copy on select:** selecting text copies it to your clipboard automatically (can be toggled in [Configuration](/configuration/)).
+- **Add output to a chat:** select text, right-click it and choose **Add to 'chat title'** to put it in that chat's draft. See [Send output to an agent](#send-output-to-an-agent).
+
+## Send output to an agent
+
+Select text in a terminal, right-click and choose **Add to 'Fix login'**. The text becomes a chip in that chat's draft, such as **Terminal: just dev**, and the chat takes the keyboard so you can write your question. Nothing is sent until you send it, and anything already in the draft stays. While you edit a queued prompt, the chip goes to that prompt instead.
+
+The menu names the chat the text goes to: the one beside the terminal in its tab, or under it for a popup. If the tab has several chats, it's the one you used last. If it has none, it's the chat you used last in the terminal's worktree, and if the worktree has no chat, **Add to a new chat** opens one there.
+
+The selection can reach into the scrollback. Wrapped lines are joined and colors are left out, as when you copy. The agent gets the text marked as output of that terminal, with the terminal's name and directory, and is told that it isn't your own words. Large selections go to the agent as a file, as [long pastes](/agents/#working-in-the-composer) do.
+
+To do the same without the mouse, run **Add terminal selection to chat** from the command palette, or bind a key to `terminal-add-to-chat` in [Configuration](/configuration/). It has no key by default.
+
+If a command is still running in a popup, the popup stays open and the chip is added once it closes.
 
 ## Tabs and nested splits
 

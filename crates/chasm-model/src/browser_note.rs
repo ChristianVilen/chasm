@@ -335,6 +335,7 @@ mod tests {
             blob: "b".repeat(64).parse().unwrap(),
             bytes: 1,
             lines: 1,
+            terminal: None,
         }
     }
 

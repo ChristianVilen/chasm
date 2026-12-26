@@ -88,6 +88,7 @@ mod status_items;
 mod subagent_tests;
 mod support;
 mod terminal_links;
+mod terminal_to_chat;
 mod themes;
 mod toasts;
 #[cfg(test)]
@@ -494,6 +495,8 @@ pub struct Shell {
     pending_worktree_forms: HashSet<SessionId>,
     /// What created sessions' chats are filled in with once they show.
     pending_prefills: HashMap<SessionId, Rc<Prefill>>,
+    /// Terminals' output on its way to chats' drafts.
+    to_chat: terminal_to_chat::ToChat,
     /// A session's subagent to open once that session's chat is the
     /// selected one; showing anything else drops it.
     pending_subagent: Option<crate::subagents::OpenSubagent>,
@@ -1081,6 +1084,7 @@ impl Shell {
             worktree_retry: None,
             pending_worktree_forms: HashSet::new(),
             pending_prefills: HashMap::new(),
+            to_chat: Default::default(),
             pending_subagent: None,
             pending_turn: None,
             pending_message: None,
@@ -1308,6 +1312,10 @@ impl Shell {
             };
             self.pending_worktree_forms.retain(|&id| waits(id));
             self.pending_prefills.retain(|&id, _| waits(id));
+            self.to_chat.retain(|id| match model.agent(id) {
+                Some(agent) => !agent.archived(),
+                None => !fresh_snapshot && all.agent(id).is_none(),
+            });
         }
         // Only a change in a view that carried on shows as one: not the
         // first load, nor a fresh snapshot after a reconnect.
@@ -2918,7 +2926,10 @@ impl Shell {
         let listed =
             |p: &sidebar::model::ProjectGroup| focus.projects.iter().any(|f| f.group.id == p.id);
         let anywhere = match intent {
-            AgentIntent::Chat | AgentIntent::Found(_) | AgentIntent::Behind => true,
+            AgentIntent::Chat
+            | AgentIntent::Attach(_)
+            | AgentIntent::Found(_)
+            | AgentIntent::Behind => true,
             AgentIntent::Prefill(prefill) => !prefill.worktree,
             AgentIntent::NewWorktree => false,
         };
@@ -3524,6 +3535,7 @@ impl Shell {
                 Outcome::Prefill(session, prefill) => {
                     self.pending_prefills.insert(session, prefill);
                 }
+                Outcome::Attach(session, text) => self.to_chat.add(session, &text),
                 // A selection or a divider of something gone since, or
                 // moved on, isn't news.
                 // Its worktree is gone from chasmd's view, though the
@@ -3722,6 +3734,9 @@ impl Shell {
                 {
                     self.pending_worktree_forms.insert(*session);
                 }
+                if let AgentIntent::Attach(text) = &intent {
+                    self.to_chat.add(*session, text);
+                }
                 match intent {
                     AgentIntent::Behind => {}
                     AgentIntent::Found(found) => self.show_found(*session, found, cx),
@@ -3801,7 +3816,7 @@ impl Shell {
                         target: MenuTarget::Terminal {
                             id,
                             link: link.clone(),
-                            selection: *selection,
+                            selection: selection.then(|| this.chat_beside(id)),
                         },
                         at: *at,
                         opened: sidebar::local_now(),
@@ -4974,6 +4989,7 @@ impl Shell {
         self.reconcile_panes(window, cx);
         self.open_pending_worktree_form(cx);
         self.fill_pending_prefill(cx);
+        self.fill_to_chat(window, cx);
         self.open_pending_subagent(cx);
         self.open_pending_turn(cx);
         self.open_pending_message(cx);

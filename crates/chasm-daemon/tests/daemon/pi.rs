@@ -866,6 +866,7 @@ fn a_rewind_goes_back_to_before_a_prompt_of_an_attachment_alone() {
                 blob: paste.parse().unwrap(),
                 bytes: 12,
                 lines: 2,
+                terminal: None,
             }],
             session,
             text: String::new(),

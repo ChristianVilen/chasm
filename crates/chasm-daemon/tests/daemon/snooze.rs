@@ -461,6 +461,7 @@ fn the_users_prompt_wakes_a_snooze_and_an_agents_does_not() {
         blob: "0".repeat(64).parse().unwrap(),
         bytes: 1,
         lines: 1,
+        terminal: None,
     };
     let refused = send(None, vec![missing]);
     let (result, _) = act(&mut app, chasm_client::new_action_id(), refused);

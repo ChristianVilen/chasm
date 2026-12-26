@@ -198,6 +198,7 @@ fn an_edited_prompt_keeps_its_place_and_holds_those_behind_it() {
         blob: paste.parse().unwrap(),
         bytes: 6,
         lines: 1,
+        terminal: None,
     }];
     ok(q.app.act(Action::SetDraft {
         session,

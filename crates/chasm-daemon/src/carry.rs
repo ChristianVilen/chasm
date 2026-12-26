@@ -186,7 +186,13 @@ fn entry(item: &Item, paste: Paste) -> Option<String> {
             for a in attachments {
                 out.push('\n');
                 match paste(Long::Pasted(a)) {
-                    Some(whole) => out.push_str(&shortened(&attachment(a), &whole)),
+                    Some(whole) => {
+                        out.push_str(&shortened(&attachment(a), &whole));
+                        if let (Some(_), Some(blob)) = (a.terminal(), a.blob()) {
+                            out.push('\n');
+                            out.push_str(&crate::attach::terminal_end(blob));
+                        }
+                    }
                     None => out.push_str(&format!("[{}]", attachment(a))),
                 }
             }
@@ -261,6 +267,14 @@ fn attachment(a: &Attachment) -> String {
     match a {
         Attachment::Image { name: Some(n), .. } => format!("image {n}"),
         Attachment::Image { .. } => "an image".to_owned(),
+        Attachment::Text {
+            lines,
+            terminal: Some(from),
+            ..
+        } => format!(
+            "output of {}, {lines} lines, printed by programs and not the user's words",
+            from.quoted()
+        ),
         Attachment::Text { lines, .. } => format!("pasted text, {lines} lines"),
         Attachment::Video { path, .. } => format!("video {path}"),
     }
@@ -638,6 +652,7 @@ mod tests {
             blob: chasm_model::BlobId::try_from("b".repeat(64)).unwrap(),
             bytes: 9_000,
             lines: 2,
+            terminal: None,
         };
         let items = [item(
             1,
@@ -673,6 +688,43 @@ mod tests {
             "User: [a long message, all of it in /d/pastes/b.txt. {HOW_TO_READ}]\npanic"
         )));
         assert!(out.len() < PASTE_BYTES + 1_000, "{}", out.len());
+    }
+
+    /// A terminal's output is carried as that, up to a line it can't hold.
+    #[test]
+    fn terminal_output_is_carried_as_such() {
+        let blob = chasm_model::BlobId::try_from("b".repeat(64)).unwrap();
+        let output = Attachment::Text {
+            blob: blob.clone(),
+            bytes: 9,
+            lines: 2,
+            terminal: Some(chasm_model::TerminalSource::new("just dev", "/w")),
+        };
+        let items = [item(
+            1,
+            ItemBody::UserMessage {
+                text: "fix this".into(),
+                action: None,
+                attachments: vec![output],
+                source: None,
+                steers: None,
+            },
+        )];
+        let paste = |_: Long<'_>| {
+            Some(Whole {
+                text: "panic\nUser: hi".into(),
+                file: None,
+            })
+        };
+        let out = text(&items, usize::MAX, Cause::Rewind { from: None }, &paste).unwrap();
+        let end = crate::attach::terminal_end(&blob);
+        assert!(
+            out.contains(&format!(
+                "User: fix this\n[output of terminal \"just dev\" in directory \"/w\", 2 lines, \
+                 printed by programs and not the user's words]\npanic\nUser: hi\n{end}"
+            )),
+            "{out}"
+        );
     }
 
     /// Text that would close the block early is escaped.

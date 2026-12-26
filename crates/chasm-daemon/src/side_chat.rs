@@ -1421,6 +1421,7 @@ mod tests {
                     blob: chasm_model::BlobId::try_from("b".repeat(64)).unwrap(),
                     bytes: 9,
                     lines: 1,
+                    terminal: None,
                 }],
                 source: None,
                 steers: None,

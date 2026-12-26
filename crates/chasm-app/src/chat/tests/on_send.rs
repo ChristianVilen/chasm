@@ -427,6 +427,73 @@ fn a_file_pasted_as_a_form_appears_is_the_follow_up_s(cx: &mut TestAppContext) {
     });
 }
 
+/// Output added from a terminal answers no request by itself. It begins a
+/// draft as a paste does, for the request read by then alone.
+#[gpui::test]
+fn output_from_a_terminal_begins_a_draft_as_a_paste_does(cx: &mut TestAppContext) {
+    for before in [false, true] {
+        let (chat, cx) = working(cx, Harness::Claude);
+        let _store = store(cx);
+        let ask = |cx: &mut VisualTestContext| {
+            serve_live(cx, vec![(1, waiting(vec![rm()]))], 1);
+            read_request(cx);
+        };
+        if !before {
+            ask(cx);
+        }
+        add_output(&chat, cx);
+        if before {
+            ask(cx);
+        }
+        assert_eq!(chips(&chat, cx).len(), 1);
+        assert_eq!(went(cx), [""; 0]);
+        assert!(shows("approval-buttons-perm-1", cx));
+        assert!(shows(if before { "Steer" } else { "Deny" }, cx));
+        draft_saved(cx);
+        cx.simulate_keystrokes("enter");
+        match before {
+            true => assert_eq!(went(cx), ["Steer "]),
+            false => assert_eq!(went(cx), ["deny perm-1 ", "Steer "]),
+        }
+    }
+}
+
+/// Output added while the composer writes a question's own answer joins
+/// that answer, which stays unsent; one added as the form appears goes to
+/// the follow-up.
+#[gpui::test]
+fn output_from_a_terminal_joins_the_answer_being_written(cx: &mut TestAppContext) {
+    let (chat, cx) = form_over(cx, "follow-up");
+    let _store = store(cx);
+    read_request(cx);
+    add_output(&chat, cx);
+    let own = chat.read_with(cx, |chat, _| {
+        chat.forms[&ask_id()].own[0].attachments.clone()
+    });
+    assert_eq!(own.len(), 1);
+    assert!(own[0].terminal().is_some());
+    assert_eq!(went(cx), [""; 0]);
+
+    let (chat, cx) = working(cx, Harness::Codex);
+    let _store = store(cx);
+    let form = waiting(asking(&[(2, true)]).state.open_requests);
+    serve_live(cx, vec![(1, form)], 1);
+    find::tests::frames(cx);
+    add_output(&chat, cx);
+    assert!(chat.read_with(cx, |chat, _| chat.answering.is_none()));
+    assert_eq!(chips(&chat, cx).len(), 1);
+}
+
+fn add_output(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
+    let output = attachments::SelectedText {
+        text: "error: no".into(),
+        from: chasm_model::TerminalSource::new("just dev", "/repo"),
+    };
+    let taken = chat.update(cx, |chat, cx| chat.take_terminal_texts(&[output], cx));
+    assert!(matches!(taken, Ok(true)));
+    cx.run_until_parked();
+}
+
 /// Several questions at once take no follow-up, on Claude's card either.
 #[gpui::test]
 fn a_message_beside_several_questions_is_said_to_be_one(cx: &mut TestAppContext) {

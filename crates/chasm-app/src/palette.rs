@@ -895,6 +895,12 @@ const SPECS: &[Spec] = &[
         "scrollback history erase reset screen cls",
     ),
     spec(
+        "terminal-add-to-chat",
+        "Add terminal selection to chat",
+        Group::View,
+        "send output text agent draft attach context",
+    ),
+    spec(
         "text-larger",
         "Larger text",
         Group::View,

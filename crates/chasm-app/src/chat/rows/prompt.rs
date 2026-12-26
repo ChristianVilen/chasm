@@ -600,7 +600,9 @@ impl ChatView {
                 },
                 cx,
             );
-            out.push(crate::chat::attachments::pasted_panel(copy, &shown, text).into_any_element());
+            out.push(
+                crate::chat::attachments::pasted_panel(a, copy, &shown, text).into_any_element(),
+            );
         }
         out
     }

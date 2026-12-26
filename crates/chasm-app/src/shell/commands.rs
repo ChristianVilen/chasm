@@ -137,6 +137,7 @@ impl Shell {
             return why(CHASMD_AWAY);
         }
         match cmd {
+            Cmd::TerminalAddToChat => self.selection_blocked(cx).and_then(why),
             Cmd::Navigate { forward } => {
                 if self.switch_pending() || (self.all.multi() && self.profile.is_none()) {
                     return why("Waiting for the active profile.");

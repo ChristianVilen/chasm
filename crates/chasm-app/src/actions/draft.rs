@@ -1369,6 +1369,7 @@ mod tests {
             blob: "a".repeat(64).parse().unwrap(),
             bytes: 3,
             lines: 1,
+            terminal: None,
         };
         let (mut m, mut ids) = machine();
         let t0 = Instant::now();
@@ -1400,6 +1401,7 @@ mod tests {
             blob: "b".repeat(64).parse().unwrap(),
             bytes: 3,
             lines: 1,
+            terminal: None,
         };
         m.set_attachments(vec![other.clone()], t0);
         m.acked(

@@ -180,6 +180,8 @@ pub enum Pick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalPick {
     Copy,
+    /// Adds the selection to the draft of the menu's chat.
+    AddToChat,
     CopyRecentContext,
     Paste,
     SelectAll,
@@ -187,6 +189,34 @@ pub enum TerminalPick {
     Find,
     Split(chasm_protocol::layout::Axis),
     Close,
+}
+
+/// The chat a terminal's selection is added to, chosen once: as its menu
+/// opens or its command runs.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AddTo {
+    Chat {
+        session: SessionId,
+        title: String,
+    },
+    /// A new one, in the worktree if there is one.
+    New(Option<WorktreeRef>),
+}
+
+impl AddTo {
+    /// The longest title it says, in characters.
+    const TITLE: usize = 32;
+
+    /// The chat as a message names it: "'Fix login'".
+    pub fn name(&self) -> String {
+        match self {
+            Self::Chat { title, .. } => {
+                let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                format!("'{}'", chasm_model::shorten(&line, Self::TITLE))
+            }
+            Self::New(_) => "a new chat".to_owned(),
+        }
+    }
 }
 
 /// Where a worktree opens outside Chasm.
@@ -244,12 +274,12 @@ pub enum MenuTarget {
     /// The jobs listening on a line's ports, by the processes that name
     /// them.
     Jobs(Vec<(i32, u64)>),
-    /// A terminal, at a link when `link`, with text selected when
-    /// `selection`.
+    /// A terminal, at a link when `link`, with text selected when there is
+    /// a chat to add it to.
     Terminal {
         id: chasm_model::TerminalId,
         link: Option<String>,
-        selection: bool,
+        selection: Option<AddTo>,
     },
     /// A web link in a chat, and the session whose browser can show it.
     WebLink {
@@ -1533,15 +1563,23 @@ pub fn status_bar_menu(own: bool, can_act: bool) -> Vec<MenuItem<Pick>> {
 }
 
 /// A terminal's menu: a link's items first when it opened on one, Copy
-/// while text is selected, and splitting only for a terminal in a pane.
-pub fn terminal_menu(link: Option<&str>, selection: bool, in_pane: bool) -> Vec<MenuItem<Pick>> {
+/// and adding to a chat while text is selected, the latter `addable` while
+/// that chat takes it, and splitting only for a terminal in a pane.
+pub fn terminal_menu(
+    link: Option<&str>,
+    selection: Option<&AddTo>,
+    addable: bool,
+    in_pane: bool,
+) -> Vec<MenuItem<Pick>> {
     let term = |label: &str, pick| item(label.to_owned(), None, Pick::Terminal(pick));
     let mut items = link.map(link_menu).unwrap_or_default();
     if !items.is_empty() {
         items.push(separator());
     }
-    if selection {
+    if let Some(to) = selection {
         items.push(term("Copy", TerminalPick::Copy));
+        let add = term(&format!("Add to {}", to.name()), TerminalPick::AddToChat);
+        items.push(add.enabled(addable));
     }
     items.extend([
         term(
@@ -2995,8 +3033,9 @@ pub(crate) mod tests {
 
     #[test]
     fn terminal_context_copy_is_independent_of_selection() {
+        let to = AddTo::New(None);
         for selected in [false, true] {
-            let items = terminal_menu(None, selected, true);
+            let items = terminal_menu(None, selected.then_some(&to), true, true);
             let has = |label: &str, pick| {
                 items.iter().any(|item| {
                     item.enabled && item.label == label && item.action == Some(Pick::Terminal(pick))
@@ -3007,7 +3046,39 @@ pub(crate) mod tests {
                 TerminalPick::CopyRecentContext
             ));
             assert_eq!(has("Copy", TerminalPick::Copy), selected);
+            assert_eq!(has("Add to a new chat", TerminalPick::AddToChat), selected);
         }
+    }
+
+    #[test]
+    fn a_terminal_s_menu_names_the_chat_its_selection_goes_to() {
+        let label = |title: &str, addable| {
+            let to = AddTo::Chat {
+                session: format!("{:026}", 1).parse().unwrap(),
+                title: title.into(),
+            };
+            let items = terminal_menu(None, Some(&to), addable, true);
+            let add = Some(Pick::Terminal(TerminalPick::AddToChat));
+            let item = items.iter().find(|i| i.action == add).unwrap();
+            (item.label.to_string(), item.enabled)
+        };
+        assert_eq!(
+            label("Fix login", true),
+            ("Add to 'Fix login'".into(), true)
+        );
+        // Its chat closed while it was open: it still says which.
+        assert_eq!(
+            label("Fix login", false),
+            ("Add to 'Fix login'".into(), false)
+        );
+        assert_eq!(
+            label(
+                "Fix the login page's\nredirect after a session expires",
+                true
+            )
+            .0,
+            "Add to 'Fix the login page's redirect…'"
+        );
     }
 
     #[test]

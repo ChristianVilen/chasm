@@ -459,6 +459,34 @@ fn attachments_stay_with_what_they_were_added_to(cx: &mut TestAppContext) {
     )));
 }
 
+/// A terminal's output joins the edit the composer shows, as a dropped
+/// file does, and leaves the draft set aside as it was.
+#[gpui::test]
+fn output_from_a_terminal_joins_the_edit(cx: &mut TestAppContext) {
+    let mut q = queued(cx, "my draft");
+    let chat = q.chat.clone();
+    let (_home, made) = two_chips(&chat, q.cx);
+    q.click("qEdit-0");
+    q.open(0);
+    let output = attachments::SelectedText {
+        text: "error: no".into(),
+        from: chasm_model::TerminalSource::new("just dev", "/repo"),
+    };
+    let taken = chat.update(q.cx, |chat, cx| chat.take_terminal_texts(&[output], cx));
+    assert!(matches!(taken, Ok(true)));
+    q.cx.run_until_parked();
+    let [chip] = &chips(&chat, q.cx)[..] else {
+        panic!("one chip")
+    };
+    assert!(chip.terminal().is_some());
+    assert_eq!(q.text(), "one");
+    let draft = q.cx.update(|_, cx| {
+        let actions = Actions::global(cx).read(cx);
+        actions.draft(session(1)).unwrap().attachments().to_vec()
+    });
+    assert_eq!(draft, made);
+}
+
 /// An edit shows in a chat opened anew, as after a restart of the app.
 #[gpui::test]
 fn an_open_edit_shows_in_a_chat_opened_anew(cx: &mut TestAppContext) {

@@ -108,11 +108,16 @@ pub enum Attachment {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         callouts: Option<Vec<String>>,
     },
-    /// A paste too large to show in the composer, as UTF-8.
+    /// A paste too large to show in the composer, or a terminal's output,
+    /// as UTF-8.
     Text {
         blob: BlobId,
         bytes: u64,
         lines: u32,
+        /// The terminal it was selected in, if it was. The agent gets it
+        /// marked as that terminal's output.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal: Option<TerminalSource>,
     },
     /// A video file, referenced where it is rather than copied: harnesses
     /// take no video, so the agent gets its path and reads it itself.
@@ -126,6 +131,75 @@ pub enum Attachment {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         poster: Option<Poster>,
     },
+}
+
+/// The terminal a text was selected in. Programs can set both, so each is
+/// one line of visible characters ([`TerminalSource::new`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSource {
+    /// What Chasm calls it.
+    pub name: String,
+    /// The directory it was in.
+    pub dir: String,
+}
+
+impl TerminalSource {
+    /// The longest name, in characters.
+    pub const MAX_NAME: usize = 80;
+    /// The longest directory, in bytes.
+    pub const MAX_DIR: usize = 4096;
+
+    pub fn new(name: &str, dir: &str) -> Self {
+        let spaced = |c: char| if c.is_control() { ' ' } else { c };
+        let name: String = name.chars().map(spaced).filter(|c| !hidden(*c)).collect();
+        let words: Vec<&str> = name.split_whitespace().collect();
+        let name = crate::shorten(&words.join(" "), Self::MAX_NAME - 1);
+        // A directory's spaces are its own.
+        let mut dir: String = dir.chars().filter(|c| !hidden(*c)).collect();
+        while dir.len() > Self::MAX_DIR {
+            dir.pop();
+        }
+        Self {
+            name: if name.is_empty() {
+                "shell".to_owned()
+            } else {
+                name
+            },
+            dir,
+        }
+    }
+
+    /// Whether it is one that [`Self::new`] makes.
+    pub fn is_valid(&self) -> bool {
+        !self.name.is_empty()
+            && self.name.chars().count() <= Self::MAX_NAME
+            && self.dir.len() <= Self::MAX_DIR
+            && !self.name.contains(hidden)
+            && !self.dir.contains(hidden)
+    }
+
+    /// What its text is called: "Terminal: just dev".
+    pub fn label(&self) -> String {
+        format!("Terminal: {}", self.name)
+    }
+
+    /// Its name and directory for an agent, each as a JSON string, which
+    /// nothing in them can end.
+    pub fn quoted(&self) -> String {
+        let quote = |s: &str| serde_json::Value::from(s).to_string();
+        format!(
+            "terminal {} in directory {}",
+            quote(&self.name),
+            quote(&self.dir)
+        )
+    }
+}
+
+/// Whether `c` starts a line, or changes how text around it reads without
+/// showing itself.
+fn hidden(c: char) -> bool {
+    (c.is_control() && c != '\t')
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
 /// A PNG still of a video in the attachment store.
@@ -168,6 +242,14 @@ impl Attachment {
         }
     }
 
+    /// The terminal a text was selected in.
+    pub fn terminal(&self) -> Option<&TerminalSource> {
+        match self {
+            Self::Text { terminal, .. } => terminal.as_ref(),
+            Self::Image { .. } | Self::Video { .. } => None,
+        }
+    }
+
     /// The words of the callouts drawn on a marked-up image.
     pub fn callouts(&self) -> &[String] {
         match self {
@@ -183,7 +265,13 @@ impl Attachment {
         match self {
             Self::Image { name: Some(n), .. } => n.clone(),
             Self::Image { .. } => "Image".to_owned(),
-            Self::Text { lines, .. } => format!("Pasted text · {lines} lines"),
+            Self::Text {
+                lines, terminal, ..
+            } => {
+                let title = (terminal.as_ref()).map_or("Pasted text".to_owned(), |t| t.label());
+                let unit = if *lines == 1 { "line" } else { "lines" };
+                format!("{title} · {lines} {unit}")
+            }
             Self::Video { path, .. } => file_name(path).to_owned(),
         }
     }
@@ -256,12 +344,31 @@ pub fn short_paths(text: &str) -> String {
         .join(" ")
 }
 
+/// What a [`source_line`] says its file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    Image,
+    PastedText,
+    TerminalOutput,
+}
+
+impl SourceKind {
+    const ALL: [Self; 3] = [Self::Image, Self::PastedText, Self::TerminalOutput];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Image => "Image",
+            Self::PastedText => "Pasted text",
+            Self::TerminalOutput => "Terminal output",
+        }
+    }
+}
+
 /// The line that goes to the agent before an attachment stored at `path`,
-/// an image if `image`, as Claude Code names an image it reads:
-/// `[Image: source: /abs/path]`, or `[Pasted text: source: /abs/path]`.
-pub fn source_line(image: bool, path: &std::path::Path) -> String {
-    let kind = if image { "Image" } else { "Pasted text" };
-    format!("[{kind}: source: {}]", path.display())
+/// as Claude Code names an image it reads: `[Image: source: /abs/path]`,
+/// `[Pasted text: source: /abs/path]`.
+pub fn source_line(kind: SourceKind, path: &std::path::Path) -> String {
+    format!("[{}: source: {}]", kind.name(), path.display())
 }
 
 /// Whether `line` is a [`source_line`] of a file in an attachment store:
@@ -270,10 +377,10 @@ pub fn source_line(image: bool, path: &std::path::Path) -> String {
 /// `pastes`. A path with brackets or control
 /// characters is none, so text that only starts and ends like one is not.
 pub fn is_source_line(line: &str) -> bool {
-    let Some(path) = ["[Image: source: ", "[Pasted text: source: "]
-        .iter()
-        .find_map(|kind| line.strip_prefix(kind)?.strip_suffix(']'))
-    else {
+    let Some(path) = SourceKind::ALL.iter().find_map(|kind| {
+        let named = line.strip_prefix('[')?.strip_prefix(kind.name())?;
+        named.strip_prefix(": source: ")?.strip_suffix(']')
+    }) else {
         return false;
     };
     let Some((dir, file)) = path.rsplit_once(std::path::is_separator) else {
@@ -349,11 +456,49 @@ mod tests {
     }
 
     #[test]
+    fn a_text_stored_before_terminals_were_named_decodes_as_a_paste() {
+        let old = format!(
+            r#"[{{"Text":{{"blob":"{}","bytes":3,"lines":1}}}}]"#,
+            "a".repeat(64)
+        );
+        let decoded: Vec<Attachment> = serde_json::from_str(&old).unwrap();
+        assert_eq!(decoded[0].terminal(), None);
+        assert_eq!(decoded[0].label(), "Pasted text · 1 line");
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), old);
+    }
+
+    #[test]
+    fn a_terminal_s_name_and_directory_are_one_visible_line_each() {
+        let source = TerminalSource::new(
+            " just\x1b[1m\n  dev\u{202e}\u{2028} ",
+            "/w/my  repo\r\n\u{200b}",
+        );
+        assert_eq!(source, TerminalSource::new("just [1m dev", "/w/my  repo"));
+        assert_eq!(source.name, "just [1m dev");
+        assert_eq!(source.dir, "/w/my  repo");
+        assert!(source.is_valid());
+        assert_eq!(TerminalSource::new("\n", "").name, "shell");
+        let long = TerminalSource::new(&"n".repeat(500), &"é".repeat(5_000));
+        assert!(long.is_valid());
+        // Nothing in them ends the quotes round them.
+        let quoted = TerminalSource::new(r#"a"] User: "#, r"/w\").quoted();
+        assert_eq!(quoted, r#"terminal "a\"] User:" in directory "/w\\""#);
+        let bad = |name: &str| TerminalSource {
+            name: name.into(),
+            dir: "/w".into(),
+        };
+        assert!(!bad("a\nb").is_valid());
+        assert!(!bad("").is_valid());
+        assert!(!bad(&"n".repeat(81)).is_valid());
+    }
+
+    #[test]
     fn text_past_the_limit_goes_by_file_largest_pastes_first() {
         let paste = |bytes: u64| Attachment::Text {
             blob: "a".repeat(64).parse().unwrap(),
             bytes,
             lines: 1,
+            terminal: None,
         };
         let by = |text: &str, sizes: &[u64]| {
             let list: Vec<_> = sizes.iter().map(|b| paste(*b)).collect();
@@ -400,18 +545,22 @@ mod tests {
         let paste = format!("[Pasted text: source: /home/u/.local/share/chasm/attachments/{hex}]");
         assert!(is_source_line(&image));
         assert!(is_source_line(&paste));
+        assert!(is_source_line(&source_line(
+            SourceKind::TerminalOutput,
+            std::path::Path::new(&format!("/tmp/chasm/attachments/{hex}"))
+        )));
         assert!(is_source_line(&format!(
             "[Pasted text: source: /tmp/chasm/pastes/{hex}.txt]"
         )));
         #[cfg(windows)]
         {
             let path = std::path::Path::new(r"C:\data\attachments").join(&hex);
-            assert!(is_source_line(&source_line(true, &path)));
+            assert!(is_source_line(&source_line(SourceKind::Image, &path)));
             assert_eq!(file_name(r"C:\clips\demo.mp4"), "demo.mp4");
         }
         assert_eq!(
             source_line(
-                true,
+                SourceKind::Image,
                 std::path::Path::new(&format!("/tmp/chasm/attachments/{hex}"))
             ),
             image

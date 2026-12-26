@@ -231,6 +231,9 @@ pub enum Cmd {
     /// Drops the focused terminal's scrollback and the rows above its
     /// cursor.
     TerminalClear,
+    /// Adds the text selected in the terminal on screen to the draft of
+    /// the chat beside it.
+    TerminalAddToChat,
     /// A step up in the text size.
     TextLarger,
     /// A step down in the text size.

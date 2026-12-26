@@ -105,6 +105,22 @@ struct PendingPrimary {
     generation: u64,
 }
 
+/// A selection's text on its way to who asked for it.
+#[derive(Debug)]
+struct PendingText {
+    text: CopyText,
+    to: async_channel::Sender<SelectedText>,
+}
+
+/// The text of a selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedText {
+    pub text: String,
+    /// Whether it is all of the selection. A terminal that ended has only
+    /// the rows its view holds.
+    pub whole: bool,
+}
+
 /// Pending copies waiting for history rows, tracked independently per target
 /// so a PRIMARY selection never cancels an explicit CLIPBOARD copy.
 #[derive(Debug, Default)]
@@ -112,26 +128,25 @@ pub(crate) struct PendingCopies {
     clipboard: Option<CopyText>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     primary: Option<PendingPrimary>,
+    /// Asked for with [`TerminalView::selected_text`].
+    asked: Option<PendingText>,
 }
 
 impl PendingCopies {
-    fn is_empty(&self) -> bool {
+    /// The texts being copied.
+    fn texts(&self) -> impl Iterator<Item = &CopyText> {
+        let texts = self.clipboard.iter();
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        {
-            self.clipboard.is_none() && self.primary.is_none()
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        {
-            self.clipboard.is_none()
-        }
+        let texts = texts.chain(self.primary.as_ref().map(|p| &p.text));
+        texts.chain(self.asked.as_ref().map(|p| &p.text))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.texts().next().is_none()
     }
 
     fn clear(&mut self) {
-        self.clipboard = None;
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        {
-            self.primary = None;
-        }
+        *self = Self::default();
     }
 
     /// Clears state superseded when a new mouse selection starts.
@@ -148,52 +163,24 @@ impl PendingCopies {
 
     /// The next missing line range to fetch from history.
     fn next_lines_left(&self) -> Option<Range<u64>> {
-        let clip = self.clipboard.as_ref().and_then(CopyText::lines_left);
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        {
-            clip.or_else(|| self.primary.as_ref().and_then(|p| p.text.lines_left()))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        {
-            clip
-        }
+        self.texts().find_map(CopyText::lines_left)
     }
 
     /// Bounding range of all pending copy lines to keep pinned in cache.
     fn pinned_lines(&self) -> Option<Range<u64>> {
-        let clip = self.clipboard.as_ref().and_then(CopyText::lines_left);
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        {
-            let prim = self.primary.as_ref().and_then(|p| p.text.lines_left());
-            match (clip, prim) {
-                (Some(a), Some(b)) => Some(a.start.min(b.start)..a.end.max(b.end)),
-                (a, b) => a.or(b),
-            }
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        {
-            clip
-        }
+        (self.texts().filter_map(CopyText::lines_left))
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
     }
 
     fn drop_evicted(&mut self, scroll: &Scrollback, screen: &Screen) {
-        if self
-            .clipboard
-            .as_ref()
-            .and_then(CopyText::lines_left)
-            .is_some_and(|left| !scroll.exists(screen, LineId::Primary(left.start)))
-        {
-            self.clipboard = None;
-        }
+        let gone = |text: &CopyText| {
+            (text.lines_left())
+                .is_some_and(|left| !scroll.exists(screen, LineId::Primary(left.start)))
+        };
+        self.clipboard.take_if(|text| gone(text));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        if self
-            .primary
-            .as_ref()
-            .and_then(|p| p.text.lines_left())
-            .is_some_and(|left| !scroll.exists(screen, LineId::Primary(left.start)))
-        {
-            self.primary = None;
-        }
+        self.primary.take_if(|p| gone(&p.text));
+        self.asked.take_if(|p| gone(&p.text));
     }
 }
 
@@ -578,6 +565,41 @@ impl TerminalView {
         }
     }
 
+    /// The selection's text as [`Self::copy`] copies it, once its rows are
+    /// fetched; `None` when nothing is selected. The channel closes empty
+    /// if the rows go before they are read, or another text is asked for.
+    pub fn selected_text(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<async_channel::Receiver<SelectedText>> {
+        let selection = self.selection.clone().filter(|s| !s.is_empty())?;
+        let (to, text) = async_channel::bounded(1);
+        self.copy.asked = Some(PendingText {
+            text: CopyText::new(selection),
+            to,
+        });
+        if !self.finish_copy(cx) {
+            cx.emit(ViewRequest::History);
+        }
+        Some(text)
+    }
+
+    /// Gives who asked for the selection's text what the view holds of it,
+    /// for a terminal that sends no more rows.
+    pub(crate) fn finish_selected_text(&mut self) {
+        let Some(mut pending) = self.copy.asked.take() else {
+            return;
+        };
+        let Some(screen) = &self.screen else {
+            return;
+        };
+        let cols = usize::from(screen.size.0);
+        let scroll = &self.scroll;
+        let whole = (pending.text).finish(cols, |line| scroll.row(screen, line).map(|(r, _)| r));
+        let text = pending.text.into_text();
+        pending.to.try_send(SelectedText { text, whole }).ok();
+    }
+
     /// Takes the rows each pending copy can, and writes it once it has them
     /// all. Returns whether no pending copies remain.
     fn finish_copy(&mut self, cx: &mut Context<Self>) -> bool {
@@ -596,6 +618,13 @@ impl TerminalView {
                 .text
                 .advance(cols, |line| scroll.row(screen, line).map(|(r, _)| r))
         });
+        let asked_done = self.copy.asked.as_mut().is_some_and(|pending| {
+            (pending.text).advance(cols, |line| scroll.row(screen, line).map(|(r, _)| r))
+        });
+        if asked_done && let Some(pending) = self.copy.asked.take() {
+            let text = pending.text.into_text();
+            pending.to.try_send(SelectedText { text, whole: true }).ok();
+        }
         if clip_done && let Some(copy) = self.copy.clipboard.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(copy.into_text()));
         }
@@ -1179,6 +1208,64 @@ mod tests {
             cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
             Some("line0\nline1\nline2\nline3\nline4\nline5")
         );
+    }
+
+    #[gpui::test]
+    fn an_asked_for_text_waits_for_the_scrollback_and_leaves_the_clipboard(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, first_live, evicted_before, history_gen) = view_with_scrollback(cx);
+        let mut requests = cx.events(&view);
+        view.update(cx, |v, cx| assert!(v.selected_text(cx).is_none()));
+        let text = view.update(cx, |v, cx| {
+            v.selection = Some(select_range(first_live - 1, first_live, 5));
+            let text = v.selected_text(cx).unwrap();
+            // The text is of what was selected when it was asked for.
+            v.clear_selection();
+            text
+        });
+        assert_eq!(requests.try_recv().unwrap(), ViewRequest::History);
+        assert!(text.try_recv().is_err());
+        let page = |rows: &[&str]| HistoryPage {
+            from_abs_line: first_live - 1,
+            evicted_before,
+            rows: rows.iter().map(|t| make_row(t)).collect(),
+            history_gen,
+            links: Vec::new(),
+        };
+        view.update(cx, |v, cx| v.sync_scroll(vec![page(&["hist1"])], false, cx));
+        let whole = |text: &str| SelectedText {
+            text: text.into(),
+            whole: true,
+        };
+        assert_eq!(text.try_recv().unwrap(), whole("hist1\nline2"));
+        assert!(cx.read_from_clipboard().is_none());
+
+        // One whose rows are renumbered is given up, which its asker sees.
+        let text = view.update(cx, |v, cx| {
+            v.selection = Some(select_range(first_live - 2, first_live, 5));
+            let text = v.selected_text(cx).unwrap();
+            v.copy.clear();
+            text
+        });
+        assert!(text.is_closed());
+    }
+
+    #[gpui::test]
+    fn an_ended_terminal_gives_the_rows_it_holds(cx: &mut TestAppContext) {
+        let (view, first_live, ..) = view_with_scrollback(cx);
+        let text = view.update(cx, |v, cx| {
+            v.selection = Some(select_range(first_live - 2, first_live, 5));
+            let text = v.selected_text(cx).unwrap();
+            assert!(text.try_recv().is_err());
+            v.finish_selected_text();
+            text
+        });
+        let held = SelectedText {
+            text: "line2".into(),
+            whole: false,
+        };
+        assert_eq!(text.try_recv().unwrap(), held);
     }
 
     #[gpui::test]

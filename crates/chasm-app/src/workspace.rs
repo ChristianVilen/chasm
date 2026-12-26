@@ -18,6 +18,7 @@ use chasm_protocol::layout::{
 use chasm_protocol::{ActResult, Action, AttentionRank, Created, Rejection, WorktreeRef};
 
 use crate::actions::draft::Readiness;
+use crate::chat::attachments::SelectedText;
 use crate::chat::launch::Prefill;
 use crate::sidebar::Mark;
 use crate::sidebar::model::{AgentRow, SidebarModel};
@@ -436,6 +437,8 @@ pub enum AgentIntent {
     NewWorktree,
     /// Filled in with a prompt and where it starts.
     Prefill(Rc<Prefill>),
+    /// With a terminal's output in its draft.
+    Attach(Rc<SelectedText>),
     /// It continues a session a search found, and goes to the message it
     /// was found by, if one.
     Found(Option<Rc<crate::chat::FoundMessage>>),
@@ -447,7 +450,7 @@ impl AgentIntent {
     /// Whether the agent starts with the model and effort last picked.
     pub fn last_picked(&self) -> bool {
         match self {
-            Self::Chat | Self::NewWorktree => true,
+            Self::Chat | Self::NewWorktree | Self::Attach(_) => true,
             Self::Prefill(prefill) => prefill.last_picked,
             // It goes on with the session's own.
             Self::Found(_) | Self::Behind => false,
@@ -530,6 +533,7 @@ pub enum Outcome {
     Done,
     OpenWorktreeForm(SessionId),
     Prefill(SessionId, Rc<Prefill>),
+    Attach(SessionId, Rc<SelectedText>),
     /// Rejected. A `quiet` one only moved a selection, or a divider as it
     /// was when the user saw it: its target going away or moving on since
     /// isn't news.
@@ -751,6 +755,7 @@ impl LayoutOps {
                 ..
             } if sent.intent != AgentIntent::Chat => Some(match sent.intent {
                 AgentIntent::Prefill(prefill) => Outcome::Prefill(*session, prefill),
+                AgentIntent::Attach(text) => Outcome::Attach(*session, text),
                 AgentIntent::NewWorktree => Outcome::OpenWorktreeForm(*session),
                 _ => Outcome::Done,
             }),

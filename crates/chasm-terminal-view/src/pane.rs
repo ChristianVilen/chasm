@@ -48,7 +48,7 @@ use crate::keyboard::{Clear, KEY_CONTEXT, KeyDown, Keyboard, Paste, SelectAll, f
 use crate::pointer;
 use crate::theme::TerminalTheme;
 use crate::trace;
-use crate::view::{TerminalFont, TerminalView, ViewRequest};
+use crate::view::{SelectedText, TerminalFont, TerminalView, ViewRequest};
 
 mod paste;
 
@@ -523,6 +523,9 @@ impl TerminalPane {
         if updates.status != self.status {
             reattached = matches!(updates.status, Status::Ready(_));
             self.status = updates.status;
+            if !self.takes_input() {
+                self.view.update(cx, |view, _| view.finish_selected_text());
+            }
             cx.notify();
         }
         self.find_updates(updates.found.take(), reattached, cx);
@@ -762,6 +765,26 @@ impl TerminalPane {
     /// Copies the selection to the clipboard, as ⌘C does.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
         self.view.update(cx, |view, cx| view.copy(cx));
+    }
+
+    /// Whether text is selected.
+    pub fn has_selection(&self, cx: &App) -> bool {
+        self.view.read(cx).has_selection()
+    }
+
+    /// The selection's text: see [`TerminalView::selected_text`].
+    pub fn selected_text(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<async_channel::Receiver<SelectedText>> {
+        let ended = !self.takes_input();
+        self.view.update(cx, |view, cx| {
+            let text = view.selected_text(cx);
+            if ended {
+                view.finish_selected_text();
+            }
+            text
+        })
     }
 
     /// Selects the scrollback and the screen.

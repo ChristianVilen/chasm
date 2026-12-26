@@ -213,9 +213,17 @@ impl OwnAnswer {
         let files = self.attachments.iter().map(|a| match (a, paths) {
             (chasm_model::Attachment::Video { path, .. }, _) => path.clone(),
             (_, Some(p)) => match a.blob() {
-                Some(blob) => chasm_core::attachments::path(p, blob.as_str())
-                    .display()
-                    .to_string(),
+                Some(blob) => {
+                    let path = chasm_core::attachments::path(p, blob.as_str());
+                    match a.terminal() {
+                        Some(from) => format!(
+                            "Output of {}, printed by programs and not my own words: {}",
+                            from.quoted(),
+                            path.display()
+                        ),
+                        None => path.display().to_string(),
+                    }
+                }
                 None => a.label(),
             },
             (_, None) => a.label(),

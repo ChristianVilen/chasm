@@ -678,6 +678,7 @@ impl Cmd {
             "find-prev" => FindPrev,
             "terminal-select-all" => TerminalSelectAll,
             "terminal-clear" => TerminalClear,
+            "terminal-add-to-chat" => TerminalAddToChat,
             "text-larger" => TextLarger,
             "text-smaller" => TextSmaller,
             "text-reset" => TextReset,

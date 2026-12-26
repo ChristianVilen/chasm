@@ -297,7 +297,7 @@ use std::path::{Path, PathBuf};
 use png_rows::Size;
 
 use chasm_core::channel::ChannelPaths;
-use chasm_model::{Attachment, BlobId};
+use chasm_model::{Attachment, BlobId, TerminalSource};
 use chasm_ui::selectable::Select;
 use gpui::{
     AnyElement, App, Div, ElementId, Global, MouseButton, ObjectFit, Pixels, SharedString,
@@ -426,6 +426,14 @@ pub enum Pending {
     /// A video, attached by its path.
     Video(PathBuf),
     Text(String),
+    Terminal(SelectedText),
+}
+
+/// Text selected in a terminal, on its way into a draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedText {
+    pub text: String,
+    pub from: TerminalSource,
 }
 
 /// What dropped `paths` bring: their images and videos as attachments,
@@ -544,16 +552,24 @@ pub fn import(paths: &ChannelPaths, pending: Pending) -> Result<Attachment, Stri
         Pending::Image { bytes, name } => import_image::bytes(paths, bytes, name),
         Pending::ImageFile(path) => import_image::file(paths, &path),
         Pending::Video(path) => video::import(paths, &path),
-        Pending::Text(text) => {
-            let id = chasm_core::attachments::store(paths, text.as_bytes())
-                .map_err(|e| format!("cannot store the paste: {e}"))?;
-            Ok(Attachment::Text {
-                blob: id.parse()?,
-                bytes: text.len() as u64,
-                lines: text.lines().count().max(1) as u32,
-            })
-        }
+        Pending::Text(text) => import_text(paths, &text, None),
+        Pending::Terminal(SelectedText { text, from }) => import_text(paths, &text, Some(from)),
     }
+}
+
+fn import_text(
+    paths: &ChannelPaths,
+    text: &str,
+    terminal: Option<TerminalSource>,
+) -> Result<Attachment, String> {
+    let id = chasm_core::attachments::store(paths, text.as_bytes())
+        .map_err(|e| format!("cannot store the text: {e}"))?;
+    Ok(Attachment::Text {
+        blob: id.parse()?,
+        bytes: text.len() as u64,
+        lines: text.lines().count().max(1) as u32,
+        terminal,
+    })
 }
 
 /// `attachments` in a few words, for a row that shows only text: "2
@@ -562,7 +578,8 @@ pub fn summary(attachments: &[Attachment]) -> Option<String> {
     let count = |kind: fn(&Attachment) -> bool| attachments.iter().filter(|a| kind(a)).count();
     let images = count(|a| matches!(a, Attachment::Image { .. }));
     let videos = count(|a| matches!(a, Attachment::Video { .. }));
-    let texts = count(|a| matches!(a, Attachment::Text { .. }));
+    let texts = count(|a| matches!(a, Attachment::Text { terminal: None, .. }));
+    let terminals = count(|a| a.terminal().is_some());
     let mut parts = Vec::new();
     match images {
         0 => {}
@@ -578,6 +595,11 @@ pub fn summary(attachments: &[Attachment]) -> Option<String> {
         0 => {}
         1 => parts.push("pasted text".to_owned()),
         n => parts.push(format!("{n} pasted texts")),
+    }
+    match terminals {
+        0 => {}
+        1 => parts.push("terminal output".to_owned()),
+        n => parts.push(format!("{n} terminal outputs")),
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
@@ -755,19 +777,22 @@ fn whole_chars(bytes: &[u8]) -> usize {
     }
 }
 
-/// What a pasted text is in a chip: its glyph, title and size.
-fn text_parts(bytes: u64, lines: u32) -> (AnyElement, String, String) {
-    (
-        icon(Icon::Paste, style::icon::I12)
-            .text_color(style::faint())
-            .into_any_element(),
-        "Pasted text".to_owned(),
-        format!(
-            "{} lines · {}",
-            crate::fmt::thousands(lines.into()),
-            crate::fmt::bytes(bytes)
-        ),
-    )
+/// Said in place of a text that can't be read.
+pub(super) const TEXT_GONE: &str = "The text's file is gone from Chasm's store.";
+
+/// What text `a` is called, with its glyph: a paste, or the terminal it is
+/// from.
+pub(super) fn text_title(a: &Attachment) -> (Icon, String) {
+    match a.terminal() {
+        Some(from) => (Icon::Terminal, from.label()),
+        None => (Icon::Paste, "Pasted text".to_owned()),
+    }
+}
+
+/// How long a text is: "14 lines".
+fn line_count(lines: u32) -> String {
+    let unit = if lines == 1 { "line" } else { "lines" };
+    format!("{} {unit}", crate::fmt::thousands(lines.into()))
 }
 
 /// The chevron of a pasted text's chip, which opens its contents below.
@@ -788,7 +813,11 @@ pub type OnEdit = Box<dyn Fn(&mut gpui::Window, &mut App)>;
 /// A sent pasted text's contents under its chip: a header with the `copy`
 /// control over
 /// `body`, whose text is [`pasted_body`]. One whose file is gone says so.
-pub fn pasted_panel(copy: Stateful<Div>, pasted: &Pasted, body: AnyElement) -> Div {
+pub fn pasted_panel(a: &Attachment, copy: Stateful<Div>, pasted: &Pasted, body: AnyElement) -> Div {
+    let title = match a.terminal() {
+        Some(from) => format!("{} · {}", from.label(), crate::paths::tilde(&from.dir)),
+        None => "Pasted text".to_owned(),
+    };
     let shown = pasted.shown();
     let header = div()
         .flex()
@@ -799,8 +828,13 @@ pub fn pasted_panel(copy: Stateful<Div>, pasted: &Pasted, body: AnyElement) -> D
         .bg(style::panel())
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
-        .child("Pasted text")
-        .child(div().flex_1())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SharedString::from(title)),
+        )
         .children(
             shown
                 .is_some()
@@ -859,13 +893,15 @@ pub fn pasted_body(pasted: &Pasted, select: Option<Select>) -> Div {
         Pasted::Gone => body
             .ty(style::ty::CAPTION)
             .text_color(style::faint())
-            .child("The pasted text's file is gone from Chasm's store."),
+            .child(TEXT_GONE),
     }
 }
 
-/// A sent pasted text's chip, which opens its contents below on a click.
-fn sent_chip(id: ElementId, bytes: u64, lines: u32, open: bool) -> Stateful<Div> {
-    let (lead, title, detail) = text_parts(bytes, lines);
+/// A sent text's chip, which opens its contents below on a click.
+fn sent_chip(id: ElementId, a: &Attachment, bytes: u64, lines: u32, open: bool) -> Stateful<Div> {
+    let (glyph, title) = text_title(a);
+    let lead = icon(glyph, style::icon::I12).text_color(style::faint());
+    let detail = format!("{} · {}", line_count(lines), crate::fmt::bytes(bytes));
     div()
         .id(id)
         .flex_none()
@@ -884,9 +920,10 @@ fn sent_chip(id: ElementId, bytes: u64, lines: u32, open: bool) -> Stateful<Div>
         .cursor_pointer()
         .hover(|s| s.bg(style::panel2()))
         .child(lead)
-        .child(SharedString::from(title))
+        .child(div().min_w_0().truncate().child(SharedString::from(title)))
         .child(
             div()
+                .flex_none()
                 .text_color(style::faint())
                 .child(SharedString::from(detail)),
         )
@@ -911,7 +948,9 @@ pub fn chip(
             bytes,
             ..
         } => format!("{width}×{height} · {}", crate::fmt::bytes(*bytes)),
-        Attachment::Text { bytes, lines, .. } => text_parts(*bytes, *lines).2,
+        Attachment::Text { bytes, lines, .. } => {
+            format!("{} · {}", line_count(*lines), crate::fmt::bytes(*bytes))
+        }
         Attachment::Video {
             bytes, duration_ms, ..
         } => video::detail(*duration_ms, *bytes),
@@ -993,16 +1032,15 @@ pub fn inline_chip(a: &Attachment, named: bool, window: &Window, cx: &mut App) -
             picture(a, 16., 16., style::radius::R3, window, cx),
             name.clone().unwrap_or_else(|| "Image".to_owned()),
         ),
-        Attachment::Text { lines, .. } => (
-            icon(Icon::Paste, style::icon::I12)
-                .text_color(style::faint())
-                .into_any_element(),
-            format!(
-                "Pasted text · {} {}",
-                crate::fmt::thousands((*lines).into()),
-                if *lines == 1 { "line" } else { "lines" }
-            ),
-        ),
+        Attachment::Text { lines, .. } => {
+            let (glyph, title) = text_title(a);
+            (
+                icon(glyph, style::icon::I12)
+                    .text_color(style::faint())
+                    .into_any_element(),
+                format!("{title} · {}", line_count(*lines)),
+            )
+        }
         Attachment::Video { .. } => (
             picture(a, 16., 16., style::radius::R3, window, cx),
             a.label(),
@@ -1094,7 +1132,7 @@ pub fn thumbnails(
             }
             Attachment::Text { bytes, lines, .. } => {
                 let on_open = on_open.clone();
-                sent_chip(("pasted", i).into(), *bytes, *lines, open(i))
+                sent_chip(("pasted", i).into(), a, *bytes, *lines, open(i))
                     .on_click(move |_, _, cx| on_open(i, cx))
                     .into_any_element()
             }
@@ -1572,6 +1610,37 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_s_text_is_stored_with_its_source_however_large() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let from = TerminalSource::new("just dev", "/repo");
+        let text = "a line of output\n".repeat(200_000);
+        let selected = SelectedText {
+            text: text.clone(),
+            from: from.clone(),
+        };
+        let made = import(&paths, Pending::Terminal(selected)).unwrap();
+        let Attachment::Text {
+            blob,
+            bytes,
+            lines,
+            terminal,
+        } = &made
+        else {
+            panic!("{made:?}")
+        };
+        assert_eq!((*bytes, *lines), (text.len() as u64, 200_000));
+        assert_eq!(terminal.as_ref(), Some(&from));
+        let file = chasm_core::attachments::path(&paths, blob.as_str());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+        assert_eq!(
+            chasm_model::by_file("", std::slice::from_ref(&made)).pasted,
+            [0]
+        );
+        assert_eq!(with_summary("why", &[made]), "why · terminal output");
+    }
+
+    #[test]
     fn only_a_large_paste_becomes_a_chip() {
         let mut small = gpui::ClipboardItem::new_string("hi".into());
         assert_eq!(pasted(&mut small), None);
@@ -1600,6 +1669,7 @@ mod tests {
             blob,
             bytes: 1,
             lines: 1,
+            terminal: None,
         };
         assert_eq!(with_summary("hi", &[]), "hi");
         assert_eq!(with_summary("", std::slice::from_ref(&image)), "1 image");

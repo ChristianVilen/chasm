@@ -368,6 +368,7 @@ mod tests {
             blob: "a".repeat(64).parse().unwrap(),
             bytes: 6,
             lines: 1,
+            terminal: None,
         };
         let (_tmp, cache) = fixture(vec![
             sent(0, ItemStatus::Complete, vec![pasted.clone()]),

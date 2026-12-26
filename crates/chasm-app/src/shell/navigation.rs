@@ -1,6 +1,7 @@
 //! Back and Forward within one window, across its profiles.
 
 use chasm_client::{View, WorkspaceView};
+use chasm_model::SessionId;
 use gpui::{App, Context};
 
 use super::Shell;
@@ -34,6 +35,8 @@ pub(super) struct Navigation {
     /// Repeated keys step from the requested visit while chasmd catches
     /// up. Only landing on it commits the cursor.
     pending: Option<usize>,
+    /// The agents that were selected, the latest last.
+    agents: Vec<SessionId>,
 }
 
 impl Navigation {
@@ -44,6 +47,12 @@ impl Navigation {
     pub(super) fn observe(&mut self, shown: Option<Selection>, loose: bool, profile: Option<&str>) {
         let pending = self.pending.take();
         let Some(shows) = shown else { return };
+        if let Selection::Agent(id) = shows
+            && self.agents.last() != Some(&id)
+        {
+            self.agents.retain(|a| *a != id);
+            self.agents.push(id);
+        }
         if let Some(at) = pending
             && self.entries[at].shows == shows
         {
@@ -67,6 +76,14 @@ impl Navigation {
             loose,
             profile,
         });
+    }
+}
+
+impl Navigation {
+    /// How late `agent` was last selected, against others; `None` if it
+    /// wasn't since the window opened.
+    pub(super) fn used(&self, agent: SessionId) -> Option<usize> {
+        self.agents.iter().position(|a| *a == agent)
     }
 }
 

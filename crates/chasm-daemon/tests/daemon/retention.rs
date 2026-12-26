@@ -122,6 +122,7 @@ fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
         blob: id.parse().unwrap(),
         bytes: 5,
         lines: 1,
+        terminal: None,
     };
     let db = live.env.db();
     db.execute(
@@ -288,6 +289,7 @@ fn a_sent_attachment_stays_a_window_past_its_send() {
             blob: id.parse().unwrap(),
             bytes: 4,
             lines: 1,
+            terminal: None,
         }],
         session,
         text: "done".into(),
@@ -331,6 +333,7 @@ fn a_text_sent_as_a_file_stays_while_its_session_does() {
             .unwrap(),
         bytes: huge.len() as u64,
         lines: 180_000,
+        terminal: None,
     };
     let typed = "do this\n".repeat(20_000);
     let sends = [("why?", vec![paste]), (typed.as_str(), Vec::new())];
