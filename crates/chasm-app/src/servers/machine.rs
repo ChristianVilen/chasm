@@ -3,8 +3,8 @@
 use chasm_client::bridge::{validate_destination, validate_store_id};
 
 use super::types::{
-    InstallMode, InstallReceipt, InstallStep, InstallationDetails, InstallationStatus, Preflight,
-    SetupEffect, SetupError, SetupEvent, SetupPhase, SetupTarget, SkewKind, StepState,
+    Goal, InstallMode, InstallReceipt, InstallStep, InstallationDetails, InstallationStatus,
+    Preflight, SetupEffect, SetupError, SetupEvent, SetupPhase, SetupTarget, SkewKind, StepState,
     VerifiedServer, classify_protocol_skew, may_push_headless,
 };
 use crate::hosts::ServerId;
@@ -88,6 +88,7 @@ impl SetupMachine {
                 self.phase = SetupPhase::PreflightBlocked {
                     target,
                     error: err,
+                    goal: Goal::Connect,
                     manual_open: false,
                 };
                 Vec::new()
@@ -213,6 +214,7 @@ impl SetupMachine {
 
     fn handle_step1_done(&mut self, res: Result<InstallReceipt, SetupError>) -> Vec<SetupEffect> {
         let SetupPhase::Installing {
+            mode,
             steps,
             receipt,
             error,
@@ -229,6 +231,10 @@ impl SetupMachine {
                 vec![SetupEffect::RunStartService(rec)]
             }
             Err(err) => {
+                let err = match mode {
+                    InstallMode::Update => err.nothing_changed(),
+                    InstallMode::FreshInstall => err,
+                };
                 steps[0].state = StepState::Failed {
                     message: err.detail(),
                 };
@@ -454,6 +460,7 @@ impl SetupMachine {
             self.phase = SetupPhase::PreflightBlocked {
                 target,
                 error: issue,
+                goal: pf.goal(),
                 manual_open: false,
             };
             return Vec::new();
@@ -491,6 +498,7 @@ impl SetupMachine {
                     error: SetupError::new(format!(
                         "Chasm is installed on {host}, but its background service isn't running. Start it with `systemctl --user start {unit}` on {host}, then retry."
                     )),
+                    goal: Goal::Use,
                     manual_open: false,
                 };
                 Vec::new()
@@ -499,6 +507,7 @@ impl SetupMachine {
                 self.phase = SetupPhase::PreflightBlocked {
                     target,
                     error: SetupError::new(detail),
+                    goal: Goal::Use,
                     manual_open: false,
                 };
                 Vec::new()
@@ -521,6 +530,7 @@ impl SetupMachine {
                     self.phase = SetupPhase::PreflightBlocked {
                         target,
                         error: SetupError::new("The remote daemon didn't report a valid store ID."),
+                        goal: Goal::Use,
                         manual_open: false,
                     };
                     return Vec::new();

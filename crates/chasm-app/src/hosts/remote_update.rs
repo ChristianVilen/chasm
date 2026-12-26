@@ -188,7 +188,7 @@ pub(super) fn skew_of(status: &BridgeStatus, older_build: bool) -> Option<SkewKi
 /// Whether `ours`, the release this app can install, replaces a server's
 /// build. It must also be a later build, or the server's chasmd wouldn't
 /// give way to it.
-fn is_outdated(build_id: &str, build_seq: u64, ours: Option<&Build>) -> bool {
+pub(crate) fn is_outdated(build_id: &str, build_seq: u64, ours: Option<&Build>) -> bool {
     matches!((Build::parse(build_id, build_seq), ours), (Some(theirs), Some(ours))
         if theirs.is_replaced_by(&ours.version, ours.build_seq))
 }
@@ -261,13 +261,15 @@ pub(super) fn is_version_skew(status: &HostStatus) -> bool {
 
 /// Installs this build's release on `target` over SSH and checks the
 /// server comes back as the store `expected_store_id`, speaking this app's
-/// protocol. Blocks.
+/// protocol. `runs`: Chasm is known to run there now. Blocks.
 pub(super) fn install_update(
     runner: &dyn ServerRunner,
     target: &SetupTarget,
     expected_store_id: &str,
+    runs: bool,
 ) -> Result<(), SetupError> {
-    let receipt = runner.copy_binaries(target, true)?;
+    let receipt = (runner.copy_binaries(target, true))
+        .map_err(|err| if runs { err.nothing_changed() } else { err })?;
     let result = runner
         .start_service(&receipt)
         .and_then(|()| runner.verify_service(&receipt))
@@ -490,7 +492,7 @@ impl HostRegistry {
                 remote_bin: preflight.remote_bin.clone().or(record.remote_bin.clone()),
                 platform: preflight.platform.clone(),
             };
-            self.install_on(id, op, runner, target, record.store_id, cx);
+            self.install_on(id, op, runner, target, record.store_id, false, cx);
             return self.notify_update(id, cx);
         }
         let Some(status) = probed_status(&preflight) else {
@@ -527,6 +529,10 @@ impl HostRegistry {
         if outdated {
             state.attempted.insert(AttemptKey::of(&status));
         }
+        let decision = match (decision, preflight.foreign_install()) {
+            (Decision::Install(_), Some(foreign)) => Decision::Refuse(foreign.detail()),
+            (decision, _) => decision,
+        };
         match decision {
             Decision::Install(key) => {
                 state.attempted.insert(key);
@@ -540,7 +546,7 @@ impl HostRegistry {
                     remote_bin: preflight.remote_bin.clone().or(record.remote_bin.clone()),
                     platform: status.platform,
                 };
-                self.install_on(id, op, runner, target, record.store_id, cx);
+                self.install_on(id, op, runner, target, record.store_id, true, cx);
             }
             Decision::Reconnect(key) => {
                 if !explicit {
@@ -561,7 +567,9 @@ impl HostRegistry {
         self.notify_update(id, cx);
     }
 
-    /// Installs on `target`, `id`'s server, as operation `op`.
+    /// Installs on `target`, `id`'s server, as operation `op`. `runs`: as
+    /// for [`install_update`].
+    #[allow(clippy::too_many_arguments)]
     fn install_on(
         &self,
         id: &ServerId,
@@ -569,10 +577,12 @@ impl HostRegistry {
         runner: Arc<dyn ServerRunner>,
         target: SetupTarget,
         store_id: String,
+        runs: bool,
         cx: &mut Context<Self>,
     ) {
-        let install =
-            cx.background_spawn(async move { install_update(runner.as_ref(), &target, &store_id) });
+        let install = cx.background_spawn(async move {
+            install_update(runner.as_ref(), &target, &store_id, runs)
+        });
         let id = id.clone();
         cx.spawn(async move |this, cx| {
             let result = install.await;
@@ -808,6 +818,9 @@ mod tests {
     struct FakeServer {
         status: Mutex<BridgeStatus>,
         fail_install: Mutex<bool>,
+        fail_copy: Mutex<bool>,
+        /// What the installer has against the server.
+        refused: Mutex<Option<String>>,
         release: Mutex<Option<Build>>,
         fail_uninstall: Mutex<bool>,
         /// Its chasmd isn't running.
@@ -820,6 +833,8 @@ mod tests {
             Arc::new(Self {
                 status: Mutex::new(status),
                 fail_install: Mutex::new(false),
+                fail_copy: Mutex::new(false),
+                refused: Mutex::new(None),
                 release: Mutex::new(None),
                 fail_uninstall: Mutex::new(false),
                 stopped: Mutex::new(false),
@@ -869,7 +884,7 @@ mod tests {
                 linger: CheckResult::Ok,
                 git: CheckResult::Ok,
                 versions: Default::default(),
-                refused: None,
+                refused: self.refused.lock().unwrap().clone(),
             })
         }
 
@@ -881,6 +896,9 @@ mod tests {
             assert!(is_update);
             assert_eq!(target.platform.as_deref(), Some("linux-x86_64"));
             self.calls.lock().unwrap().push("copy");
+            if *self.fail_copy.lock().unwrap() {
+                return Err(SetupError::new("The connection was lost."));
+            }
             Ok(InstallReceipt {
                 target: target.clone(),
                 staging_dir: "/tmp/s".into(),
@@ -1010,6 +1028,37 @@ mod tests {
                     .clone()
             })
         }
+    }
+
+    #[gpui::test]
+    fn a_chasm_installed_by_hand_is_told_instead_of_updated(cx: &mut gpui::TestAppContext) {
+        let server = FakeServer::new(status(older(), Some(true)));
+        *server.refused.lock().unwrap() =
+            Some("refusing to change an unrelated or modified installation: /x".into());
+        let f = fixture(cx, &server, record());
+        f.refuse(cx);
+        assert_eq!(server.installs(), 0);
+        let UpdateHint::Blocked(why) = f.update(cx).hint() else {
+            panic!("{:?}", f.update(cx));
+        };
+        assert!(why.contains("wasn't installed by this app"), "{why}");
+        assert!(why.contains("refusing to change"), "{why}");
+    }
+
+    #[gpui::test]
+    fn a_failed_upload_says_that_the_old_version_still_runs(cx: &mut gpui::TestAppContext) {
+        let server = FakeServer::new(status(older(), Some(true)));
+        *server.fail_copy.lock().unwrap() = true;
+        let f = fixture(cx, &server, record());
+        f.refuse(cx);
+        assert_eq!(server.installs(), 1);
+        let UpdateHint::Failed(why) = f.update(cx).hint() else {
+            panic!("{:?}", f.update(cx));
+        };
+        assert!(
+            why.contains("The connection was lost. The previous version still runs."),
+            "{why}"
+        );
     }
 
     #[gpui::test]

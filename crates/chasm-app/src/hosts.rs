@@ -42,6 +42,7 @@ use crate::sync::SyncHub;
 mod remote_update;
 mod uninstall;
 
+pub(crate) use remote_update::is_outdated;
 pub use remote_update::{RemoteUpdate, RemoteUpdatePhase, UpdateHint};
 pub use uninstall::Uninstall;
 

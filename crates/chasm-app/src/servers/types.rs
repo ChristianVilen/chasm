@@ -101,7 +101,7 @@ pub struct Preflight {
     pub linger: CheckResult,
     pub git: CheckResult,
     pub versions: Versions,
-    /// Why the installer would refuse the server's folders, as it says it.
+    /// Why the installer would refuse the server, as it says it.
     pub refused: Option<String>,
 }
 
@@ -134,101 +134,142 @@ fn version_in(line: &str) -> Option<(u32, u32)> {
 
 impl Versions {
     /// What `host` lacks to have Chasm installed, or updated if
-    /// `is_update`: all of it at once, with what the server printed. A
-    /// version it doesn't tell is let through. `refused` is what the
-    /// installer has against the server's folders.
-    fn missing(&self, host: &str, is_update: bool, refused: Option<&str>) -> Option<SetupError> {
+    /// `is_update`, each with what the server printed. A version it doesn't
+    /// tell is let through.
+    fn missing(&self, host: &str, is_update: bool) -> Vec<(String, String)> {
         let mut lacks = Vec::new();
-        let mut printed = Vec::new();
-        let mut check = |line: &str,
-                         (major, minor): (u32, u32),
-                         name: &str,
-                         absent: Option<String>| {
-            let why = match version_in(line) {
-                Some(found) if found >= (major, minor) => return,
-                Some((a, b)) => {
-                    format!("{host} has {name} {a}.{b}, but Chasm needs {major}.{minor} or later.")
-                }
-                None => match absent {
-                    Some(absent) => {
-                        format!("{absent} Chasm needs {name} {major}.{minor} or later.")
-                    }
-                    None => return,
-                },
+        let mut check = |line: &str, min: (u32, u32), name: &str, absent: Option<&str>| {
+            let found = match (version_in(line), absent) {
+                (Some(found), _) if found >= min => return,
+                (Some((major, minor)), _) => format!("has {major}.{minor}"),
+                (None, Some(absent)) => absent.to_owned(),
+                (None, None) => return,
             };
-            lacks.push(why);
-            printed.push(line.to_owned());
+            let (major, minor) = min;
+            lacks.push((
+                format!("Chasm needs {name} {major}.{minor} or later; {host} {found}."),
+                line.to_owned(),
+            ));
         };
-        let musl = self.libc.contains("musl");
-        check(
-            &self.libc,
-            MIN_GLIBC,
-            "glibc",
-            musl.then(|| format!("{host} uses musl instead of glibc.")),
-        );
-        check(
-            &self.python,
-            MIN_PYTHON,
-            "Python",
-            (!self.python.is_empty()).then(|| format!("Python 3 isn't installed on {host}.")),
-        );
+        let musl = self.is_musl().then_some("uses musl");
+        check(&self.libc, MIN_GLIBC, "glibc", musl);
+        let absent = (!self.python.is_empty()).then_some("has none");
+        check(&self.python, MIN_PYTHON, "Python", absent);
         // An installed Chasm does without a newer Git as well as before.
         if !is_update {
-            let absent = self.git.contains("not found");
-            check(
-                &self.git,
-                MIN_GIT,
-                "Git",
-                absent.then(|| format!("Git isn't installed on {host}.")),
-            );
+            let absent = self.git.contains("not found").then_some("has none");
+            check(&self.git, MIN_GIT, "Git", absent);
         }
-        if let Some(refused) = refused {
-            lacks.push(format!(
-                "Other users could change a folder that Chasm needs on {host}."
-            ));
-            printed.push(refused.to_owned());
+        lacks
+    }
+
+    /// No published build runs on musl.
+    fn is_musl(&self) -> bool {
+        self.libc.contains("musl")
+    }
+}
+
+/// Whether the installer refuses a server, as `refused` says, for a Chasm
+/// or files there that it didn't install itself.
+fn is_foreign(refused: &str) -> bool {
+    refused.starts_with("refusing to ") || refused.starts_with("use the original ")
+}
+
+/// What the installer's reason `refused` means for `host`.
+fn refusal_text(host: &str, is_update: bool, refused: &str) -> String {
+    let folder = format!("A folder that Chasm needs on {host}");
+    if is_foreign(refused) {
+        match is_update {
+            true => format!(
+                "Chasm on {host} wasn't installed by this app, so it can't be updated from here."
+            ),
+            false => format!("{host} has files where Chasm would be installed."),
         }
-        (!lacks.is_empty())
-            .then(|| SetupError::new(lacks.join(" ")).with_output(&printed.join("\n")))
+    } else if !refused.starts_with("unsafe channel path: ") {
+        format!("The installer can't install Chasm on {host}.")
+    } else if refused.ends_with(" is a symbolic link") {
+        format!("{folder} is a symbolic link, which Chasm doesn't support.")
+    } else if refused.ends_with(" is not a folder") {
+        format!("{folder} is a file.")
+    } else if refused.ends_with(" belongs to another user") {
+        format!("{folder} belongs to another user.")
+    } else {
+        format!("Other users could change a folder that Chasm needs on {host}.")
     }
 }
 
 impl Preflight {
-    /// Returns the first blocking preflight issue with a concrete impact
-    /// message, if any.
+    /// Why the Chasm on the server can't be updated from here, if the app
+    /// didn't install it.
+    pub fn foreign_install(&self) -> Option<SetupError> {
+        let refused = self.refused.as_deref().filter(|r| is_foreign(r))?;
+        let host = host_label(&self.destination);
+        Some(SetupError::non_retryable(refusal_text(host, true, refused)).with_output(refused))
+    }
+
+    /// What setup would do next.
+    pub(super) fn goal(&self) -> Goal {
+        match self.installs() {
+            Some(false) => Goal::Install,
+            Some(true) => Goal::Update,
+            None => Goal::Use,
+        }
+    }
+
+    /// Everything that keeps the server from being used, a line for each,
+    /// so that one repair is enough.
     pub fn blocking_issue(&self) -> Option<SetupError> {
         let host = host_label(&self.destination);
         if let Some(platform) = &self.platform
             && !platform.starts_with("linux-")
         {
-            return Some(SetupError::new(format!(
-                "Guided setup supports Linux hosts; {host} reports {platform}."
+            return Some(SetupError::non_retryable(format!(
+                "Chasm runs only on Linux servers; {host} reports {platform}."
             )));
         }
-        if let Some(is_update) = self.installs()
-            && let Some(missing) = self
-                .versions
-                .missing(host, is_update, self.refused.as_deref())
+        let installs = self.installs();
+        if installs == Some(true)
+            && let Some(foreign) = self.foreign_install()
         {
-            return Some(missing);
+            return Some(foreign);
+        }
+        let mut lacks = Vec::new();
+        let mut printed = Vec::new();
+        let mut git_told = false;
+        if let Some(is_update) = installs {
+            for (why, line) in self.versions.missing(host, is_update) {
+                git_told |= line == self.versions.git;
+                lacks.push(why);
+                printed.push(line);
+            }
+            if let Some(refused) = &self.refused {
+                lacks.push(refusal_text(host, is_update, refused));
+                printed.push(refused.clone());
+            }
         }
         if let CheckResult::Failed { detail } = &self.systemd_user {
-            return Some(SetupError::new(format!(
+            lacks.push(format!(
                 "Agents would stop when you disconnect because systemd user services aren't available on {host} ({detail})."
-            )));
+            ));
         }
         if let CheckResult::Failed { .. } = &self.linger {
-            return Some(SetupError::new(format!(
+            lacks.push(format!(
                 "Agents would stop when you disconnect. Set up background execution on {host} (loginctl enable-linger {}).",
                 self.account
-            )));
+            ));
         }
-        if let CheckResult::Failed { .. } = &self.git {
-            return Some(SetupError::new(format!(
-                "Git isn't installed on {host}. Install git on {host}, then retry."
-            )));
+        if let CheckResult::Failed { .. } = &self.git
+            && !git_told
+        {
+            lacks.push(format!("Git isn't installed on {host}."));
         }
-        None
+        if lacks.is_empty() {
+            return None;
+        }
+        Some(SetupError {
+            retryable: installs.is_none() || !self.versions.is_musl(),
+            ..SetupError::new(lacks.join("\n")).with_output(&printed.join("\n"))
+        })
     }
 
     /// Whether setup goes on to install Chasm on the server
@@ -495,6 +536,13 @@ impl SetupError {
         self
     }
 
+    /// The error of an update that ended before it changed the server, where
+    /// Chasm runs.
+    pub fn nothing_changed(mut self) -> Self {
+        self.message = format!("{} The previous version still runs.", self.message);
+        self
+    }
+
     /// The message with SSH's own output, for a place that shows one text.
     pub fn detail(&self) -> String {
         match &self.output {
@@ -569,6 +617,17 @@ pub enum InstallMode {
     Update,
 }
 
+/// What setup was about to do when something held it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    /// Reaching the server over SSH.
+    Connect,
+    Install,
+    Update,
+    /// Using the Chasm that is on the server.
+    Use,
+}
+
 /// Pure UI/workflow phase of server setup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetupPhase {
@@ -582,6 +641,8 @@ pub enum SetupPhase {
     PreflightBlocked {
         target: SetupTarget,
         error: SetupError,
+        /// What the server is held back from.
+        goal: Goal,
         manual_open: bool,
     },
     ProtocolSkew {
@@ -625,8 +686,14 @@ impl SetupPhase {
     pub fn heading(&self) -> String {
         match self {
             Self::Destination { .. } | Self::Checking { .. } => "Add server".to_owned(),
-            Self::PreflightBlocked { target, .. } => {
-                format!("Can't connect to {}", target.host_label())
+            Self::PreflightBlocked { target, goal, .. } => {
+                let host = target.host_label();
+                match goal {
+                    Goal::Connect => format!("Can't connect to {host}"),
+                    Goal::Install => format!("Can't install Chasm on {host}"),
+                    Goal::Update => format!("Can't update Chasm on {host}"),
+                    Goal::Use => format!("Can't use Chasm on {host}"),
+                }
             }
             Self::ProtocolSkew {
                 target,

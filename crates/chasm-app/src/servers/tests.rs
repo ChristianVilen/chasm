@@ -2,8 +2,9 @@ use std::sync::{Arc, Mutex};
 
 use chasm_client::bridge::{BridgeStatus, DaemonState};
 
+use super::types::Goal;
 use super::*;
-use crate::hosts::{HostRegistry, ServerId};
+use crate::hosts::{HostId, HostRegistry, HostStatus, ServerId, ServerRecord};
 
 fn status(daemon_protocol: u16, store_id: &str) -> BridgeStatus {
     BridgeStatus {
@@ -371,6 +372,86 @@ fn preflight_blocks_when_linger_disabled_or_git_missing() {
         }
         other => panic!("expected PreflightBlocked, got {other:?}"),
     }
+
+    // All that is missing is told together, a line for each.
+    let mut pf = base_preflight("dev@build", InstallationStatus::Missing);
+    pf.versions.libc = "glibc 2.31".into();
+    pf.versions.git = "sh: 1: git: not found".into();
+    pf.git = CheckResult::Failed {
+        detail: "missing".into(),
+    };
+    pf.linger = CheckResult::Failed {
+        detail: "disabled".into(),
+    };
+    let issue = pf.blocking_issue().unwrap();
+    let lines: Vec<_> = issue.message.lines().collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(
+        lines[..2],
+        [
+            "Chasm needs glibc 2.35 or later; build has 2.31.",
+            "Chasm needs Git 2.36 or later; build has none."
+        ]
+    );
+    assert!(lines[2].contains("loginctl enable-linger dev"));
+}
+
+#[test]
+fn a_blocked_setup_says_what_it_can_t_do_and_retries_only_what_can_change() {
+    let blocked = |pf: Preflight| {
+        let phase = phase_after(pf);
+        let SetupPhase::PreflightBlocked { error, goal, .. } = &phase else {
+            panic!("expected PreflightBlocked, got {phase:?}");
+        };
+        (phase.heading(), *goal, error.clone())
+    };
+    let old = || {
+        let status = status(chasm_protocol::PROTOCOL - 1, "store-1");
+        InstallationStatus::ProtocolMismatch(Box::new(status))
+    };
+
+    let mut pf = base_preflight("dev@build", InstallationStatus::Missing);
+    pf.versions.libc = "musl libc (x86_64)".into();
+    let (heading, _, error) = blocked(pf);
+    assert_eq!(heading, "Can't install Chasm on build");
+    assert!(!error.retryable);
+
+    let mut pf = base_preflight("dev@build", InstallationStatus::Missing);
+    pf.platform = Some("darwin-arm64".into());
+    assert!(!blocked(pf).2.retryable);
+
+    let mut pf = base_preflight("dev@build", old());
+    pf.versions.python = "Python 3.6.8".into();
+    let (heading, _, error) = blocked(pf);
+    assert_eq!(heading, "Can't update Chasm on build");
+    assert!(error.retryable);
+
+    let stopped = Box::new(status(chasm_protocol::PROTOCOL, "store-1"));
+    let pf = base_preflight("dev@build", InstallationStatus::Stopped(stopped));
+    let (heading, goal, _) = blocked(pf);
+    assert_eq!(
+        (heading.as_str(), goal),
+        ("Can't use Chasm on build", Goal::Use)
+    );
+
+    // One installed by hand is told before anything is uploaded.
+    let refused = "refusing to change an unrelated or modified installation: /home/dev/x";
+    let mut pf = base_preflight("dev@build", old());
+    pf.refused = Some(refused.into());
+    let (_, _, error) = blocked(pf);
+    assert_eq!(
+        error.message,
+        "Chasm on build wasn't installed by this app, so it can't be updated from here."
+    );
+    assert_eq!(error.output.as_deref(), Some(refused));
+    assert!(!error.retryable);
+
+    let mut pf = base_preflight("dev@build", InstallationStatus::Missing);
+    pf.refused = Some("unsafe channel path: /home/dev is a symbolic link".into());
+    assert_eq!(
+        blocked(pf).2.message,
+        "A folder that Chasm needs on build is a symbolic link, which Chasm doesn't support."
+    );
 }
 
 /// The phase setup reaches with what preflight found, and that it asked
@@ -399,7 +480,7 @@ fn requirements_a_server_lacks_are_told_before_an_install() {
         };
         match phase_after(pf) {
             SetupPhase::PreflightBlocked { error, .. } => {
-                assert!(error.retryable);
+                assert_eq!(error.retryable, !libc.contains("musl"));
                 Some((error.message, error.output.unwrap()))
             }
             SetupPhase::ConfirmInstall { .. } => None,
@@ -426,21 +507,21 @@ fn requirements_a_server_lacks_are_told_before_an_install() {
     assert_eq!(
         lacking("glibc 2.31", python, git),
         told(
-            "build has glibc 2.31, but Chasm needs 2.35 or later.",
+            "Chasm needs glibc 2.35 or later; build has 2.31.",
             "glibc 2.31"
         )
     );
     assert_eq!(
         lacking("musl libc (x86_64)", python, git),
         told(
-            "build uses musl instead of glibc. Chasm needs glibc 2.35 or later.",
+            "Chasm needs glibc 2.35 or later; build uses musl.",
             "musl libc (x86_64)"
         )
     );
     assert_eq!(
         lacking(glibc, "Python 3.6.8", git),
         told(
-            "build has Python 3.6, but Chasm needs 3.8 or later.",
+            "Chasm needs Python 3.8 or later; build has 3.6.",
             "Python 3.6.8"
         )
     );
@@ -448,8 +529,8 @@ fn requirements_a_server_lacks_are_told_before_an_install() {
     assert_eq!(
         lacking(glibc, "sh: 1: python3: not found", "git version 2.34.1"),
         told(
-            "Python 3 isn't installed on build. Chasm needs Python 3.8 or later. \
-             build has Git 2.34, but Chasm needs 2.36 or later.",
+            "Chasm needs Python 3.8 or later; build has none.\n\
+             Chasm needs Git 2.36 or later; build has 2.34.",
             "sh: 1: python3: not found\ngit version 2.34.1"
         )
     );
@@ -482,6 +563,23 @@ fn a_folder_others_can_write_to_is_told_before_an_install() {
         (code, super::ssh::refusal(code, &stderr))
     };
     assert_eq!(check(0o755), (0, None));
+    // Every folder at once, or the link that it is.
+    let share = local.join("share");
+    std::fs::create_dir(&share).unwrap();
+    std::fs::set_permissions(&share, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let both = check(0o775).1.unwrap();
+    let fix = format!("chmod go-w {} {}", local.display(), share.display());
+    assert!(both.ends_with(&fix), "{both}");
+    std::fs::remove_dir(&share).unwrap();
+    std::os::unix::fs::symlink("elsewhere", &share).unwrap();
+    assert_eq!(
+        check(0o755).1.unwrap(),
+        format!(
+            "unsafe channel path: {} is a symbolic link",
+            share.display()
+        )
+    );
+    std::fs::remove_file(&share).unwrap();
     // It only looks.
     assert!(std::fs::read_dir(&local).unwrap().next().is_none());
     let refused = check(0o775).1.unwrap();
@@ -499,7 +597,7 @@ fn a_folder_others_can_write_to_is_told_before_an_install() {
             assert!(error.retryable);
             assert_eq!(
                 error.message,
-                "build has Python 3.6, but Chasm needs 3.8 or later. \
+                "Chasm needs Python 3.8 or later; build has 3.6.\n\
                  Other users could change a folder that Chasm needs on build."
             );
             assert_eq!(error.output.unwrap(), format!("Python 3.6.8\n{refused}"));
@@ -530,7 +628,7 @@ fn requirements_hold_back_an_update_but_not_a_server_in_use() {
     match phase_after(pf) {
         SetupPhase::PreflightBlocked { error, .. } => assert_eq!(
             error.message,
-            "Python 3 isn't installed on build. Chasm needs Python 3.8 or later."
+            "Chasm needs Python 3.8 or later; build has none."
         ),
         other => panic!("expected PreflightBlocked, got {other:?}"),
     }
@@ -728,6 +826,104 @@ fn modal_runs_fake_runner_and_waits_for_done(cx: &mut gpui::TestAppContext) {
             "verify_service"
         ]
     );
+}
+
+/// Lets a sheet with `reg` register `server` as one it just checked.
+fn register(
+    reg: &gpui::Entity<HostRegistry>,
+    server: VerifiedServer,
+    cx: &mut gpui::TestAppContext,
+) {
+    let (runner, _) = FakeRunner::new(false);
+    let window = cx.add_window(|window, cx| {
+        let mut modal =
+            ServerSetupModal::new("stable".into(), runner, Some(reg.clone()), window, cx);
+        modal.offline_registration = true;
+        modal
+    });
+    window
+        .update(cx, |m, _, cx| m.register_verified(server, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn verified(destination: &str, store_id: &str) -> VerifiedServer {
+    VerifiedServer {
+        destination: destination.into(),
+        channel: "stable".into(),
+        store_id: store_id.into(),
+        remote_bin: None,
+        display_name: "build".into(),
+        hostname: Some("build".into()),
+    }
+}
+
+#[gpui::test]
+fn a_paired_server_that_answers_again_is_connected_to(cx: &mut gpui::TestAppContext) {
+    use chasm_client::Event;
+
+    let reg = cx.update(HostRegistry::init_offline);
+    register(&reg, verified("dev@build", "store-1"), cx);
+    let host = reg.read_with(cx, |r, _| {
+        HostId::Remote(r.remotes().next().unwrap().0.clone())
+    });
+    let hub = reg.read_with(cx, |r, _| r.entry(&host).unwrap().hub().clone());
+    hub.update(cx, |h, cx| {
+        h.apply_events(vec![Event::ConnectFailed("the key changed".into())], cx)
+    });
+    let state = |cx: &mut gpui::TestAppContext| {
+        reg.read_with(cx, |r, cx| {
+            let entry = r.entry(&host).unwrap();
+            (entry.status(cx), entry.offline_reason(cx))
+        })
+    };
+    assert_eq!(
+        state(cx),
+        (HostStatus::Unavailable, Some("the key changed".into()))
+    );
+    register(&reg, verified("dev@build", "store-1"), cx);
+    assert_eq!(state(cx).1, None, "it tries again");
+    assert_eq!(reg.read_with(cx, |r, _| r.remote_count()), 1);
+}
+
+#[gpui::test]
+fn two_accounts_on_a_server_have_names_of_their_own(cx: &mut gpui::TestAppContext) {
+    let reg = cx.update(HostRegistry::init_offline);
+    register(&reg, verified("dev@build", "store-1"), cx);
+    register(&reg, verified("ops@build", "store-2"), cx);
+    let mut names = reg.read_with(cx, |r, _| {
+        (r.remotes().map(|(_, e)| e.display_name().to_owned())).collect::<Vec<_>>()
+    });
+    names.sort();
+    assert_eq!(names, ["build", "ops@build"]);
+}
+
+#[gpui::test]
+fn a_changed_identity_stops_the_forwarded_ports(cx: &mut gpui::TestAppContext) {
+    use chasm_client::{Event, IdentityMismatch};
+
+    let reg = cx.update(HostRegistry::init_offline);
+    let id = ServerId::parse("srv").unwrap();
+    let forwards = Arc::new(crate::remote_ports::tests::FakeForwards::default());
+    let hub = reg.update(cx, |r, cx| {
+        let record = ServerRecord::new(id.clone(), "build", "dev@build", "store", "stable");
+        let handle = r.attach_remote_offline(record, cx).unwrap();
+        r.set_forwards(&id, forwards.clone());
+        handle.hub().clone()
+    });
+    let calls = || forwards.calls.lock().unwrap().clone();
+    let mismatch = Event::IdentityChanged(IdentityMismatch::MissingStoreId);
+    hub.update(cx, |h, cx| h.apply_events(vec![mismatch], cx));
+    cx.run_until_parked();
+    assert_eq!(calls(), ["suspend"]);
+    // Only the right server's answer opens them again.
+    reg.update(cx, |r, cx| r.reconnect_remote(&id, cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(calls(), ["suspend"]);
+    let welcome = crate::sync::state::tests::welcome(chasm_protocol::DaemonPhase::Ready {});
+    hub.update(cx, |h, cx| h.apply_events(vec![welcome], cx));
+    cx.run_until_parked();
+    assert_eq!(calls()[..2], ["suspend", "resume"]);
 }
 
 #[gpui::test]

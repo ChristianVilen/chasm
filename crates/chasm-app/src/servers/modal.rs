@@ -20,7 +20,7 @@ use super::types::{
 };
 use super::{Confirm, Dismiss, Next, Previous};
 use crate::dev_control::maybe_target;
-use crate::hosts::{HostRegistry, ServerId, ServerRecord};
+use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
 use crate::icons::{Icon, icon};
 use crate::sheet::{Look, button, kbd, note};
 use crate::style::{self, Typed as _};
@@ -301,7 +301,7 @@ impl ServerSetupModal {
         }
     }
 
-    fn register_verified(&mut self, server: VerifiedServer, cx: &mut Context<Self>) {
+    pub(super) fn register_verified(&mut self, server: VerifiedServer, cx: &mut Context<Self>) {
         let Some(reg) = self.registry.clone() else {
             self.dispatch(
                 SetupEvent::Registered(Err("Host registry is unavailable.".into())),
@@ -325,12 +325,16 @@ impl ServerSetupModal {
                     ..
                 }
             );
-            let res = if updated {
-                reg.update(cx, |r, cx| r.finish_manual_update(&id, cx))
-                    .map(|()| id)
-            } else {
+            let res = reg.update(cx, |r, cx| {
+                let host = HostId::Remote(id.clone());
+                if updated {
+                    r.finish_manual_update(&id, cx)?;
+                } else if !r.entry(&host).is_some_and(|e| e.status(cx).is_ready()) {
+                    // It just answered, whatever kept it away before.
+                    r.reconnect_remote(&id, cx)?;
+                }
                 Ok(id)
-            };
+            });
             self.dispatch(SetupEvent::Registered(res), cx);
             return;
         }
@@ -364,9 +368,15 @@ impl ServerSetupModal {
             );
             return;
         }
+        // Another account on the same machine has the same host name.
+        let taken = (reg.read(cx).remotes()).any(|(_, e)| e.display_name() == server.display_name);
+        let name = match taken {
+            true => server.destination.clone(),
+            false => server.display_name,
+        };
         let mut record = ServerRecord::new(
             ServerId::generate(),
-            server.display_name,
+            name,
             server.destination,
             server.store_id,
             server.channel,

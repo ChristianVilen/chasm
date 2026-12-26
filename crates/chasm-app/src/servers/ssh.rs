@@ -14,6 +14,8 @@ use chasm_client::ssh::{SshError, SshOptions, build_ssh_command, fetch_status};
 use chasm_update::headless::{ARCHIVE_ENV, Resolver, platform_for, release_version};
 use chasm_update::version::Build;
 
+use crate::hosts::is_outdated;
+
 use super::types::{
     CheckResult, InstallReceipt, InstallationStatus, Preflight, ServerRunner, SetupError,
     SetupTarget, VerifiedServer, Versions, classify_protocol_skew, may_uninstall,
@@ -391,7 +393,14 @@ impl ServerRunner for SshServerRunner {
             versions,
             refused: None,
         };
-        if found.installs().is_some() {
+        // An older release is updated even if it speaks this app's protocol.
+        let outdated = match &found.installation {
+            InstallationStatus::Compatible(status) => (status.build_id.as_deref())
+                .zip(status.build_seq)
+                .is_some_and(|(id, seq)| is_outdated(id, seq, self.release().as_ref())),
+            _ => false,
+        };
+        if found.installs().is_some() || outdated {
             found.refused = Self::refused(target);
         }
         Ok(found)

@@ -68,6 +68,7 @@ impl Render for ServerSetupModal {
                 target,
                 error,
                 manual_open,
+                ..
             } => {
                 let host_label = target.host_label().to_owned();
                 let channel = target.channel.clone();
@@ -82,35 +83,37 @@ impl Render for ServerSetupModal {
                     .into_any_element()
                 });
                 let output = error.output.clone().map(ssh_output);
+                // Where Retry can't help, neither does another installer.
+                let manual = error.retryable.then(|| {
+                    Self::manual_disclosure(
+                        *manual_open,
+                        &host_label,
+                        &channel,
+                        copied,
+                        |this, cx| this.dispatch(SetupEvent::ToggleManual, cx),
+                        cx,
+                    )
+                    .into_any_element()
+                });
                 [inline_error(&error.message).into_any_element()]
                     .into_iter()
                     .chain(command)
                     .chain(output)
-                    .chain([
-                        Self::manual_disclosure(
-                            *manual_open,
-                            &host_label,
-                            &channel,
-                            copied,
-                            |this, cx| this.dispatch(SetupEvent::ToggleManual, cx),
-                            cx,
-                        )
-                        .into_any_element(),
-                        Self::buttons(
-                            [Self::cancel_button("Cancel", cx).into_any_element()]
-                                .into_iter()
-                                .chain(error.retryable.then(|| {
-                                    Self::primary_button(
-                                        "server-setup-retry",
-                                        "Retry",
-                                        SetupEvent::Retry,
-                                        cx,
-                                    )
-                                    .into_any_element()
-                                })),
-                        )
-                        .into_any_element(),
-                    ])
+                    .chain(manual)
+                    .chain([Self::buttons(
+                        [Self::cancel_button("Cancel", cx).into_any_element()]
+                            .into_iter()
+                            .chain(error.retryable.then(|| {
+                                Self::primary_button(
+                                    "server-setup-retry",
+                                    "Retry",
+                                    SetupEvent::Retry,
+                                    cx,
+                                )
+                                .into_any_element()
+                            })),
+                    )
+                    .into_any_element()])
                     .collect()
             }
             SetupPhase::ProtocolSkew {
@@ -166,7 +169,10 @@ impl Render for ServerSetupModal {
                 ..
             } => {
                 let pending = *pending_launches;
-                let noun = if pending == 1 { "launch" } else { "launches" };
+                let (launches, them) = match pending {
+                    1 => ("launch belongs", "it"),
+                    _ => ("launches belong", "them"),
+                };
                 let repair = if pending > 0 {
                     button("server-setup-repair", "Abandon & Re-pair", Look::Danger)
                         .children(maybe_target(|| "server-setup-repair".to_owned()))
@@ -202,7 +208,7 @@ impl Render for ServerSetupModal {
                 .into_iter()
                 .chain((pending > 0).then(|| {
                     note(
-                        &format!("{pending} unresolved {noun} belong to the old server and can't be checked on it. Re-pairing abandons them."),
+                        &format!("{pending} unresolved {launches} to the old server and can't be checked on it. Re-pairing abandons {them}."),
                         style::wait(),
                     )
                     .into_any_element()
