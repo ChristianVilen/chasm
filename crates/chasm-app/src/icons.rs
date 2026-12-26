@@ -278,6 +278,8 @@ pub(crate) mod tests {
         running: bool,
         text: bool,
         caret_only: bool,
+        /// Something opaque in the view, over its ink.
+        covered: bool,
     }
 
     impl Render for Rows {
@@ -312,12 +314,25 @@ pub(crate) mod tests {
                     color,
                 )),
             };
+            let rows = rows.relative().children(self.covered.then(cover));
             spin_scope(cx.entity_id(), rows).into_any_element()
         }
     }
 
+    /// An opaque box over the top left, where the ink is.
+    fn cover() -> gpui::Div {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(100.))
+            .child(chasm_ui::spin::ink_cover())
+    }
+
     struct Root {
         rows: Entity<Rows>,
+        /// Something opaque over the view, before the layer.
+        covered: bool,
         spinners: Entity<Spinners>,
     }
 
@@ -329,6 +344,7 @@ pub(crate) mod tests {
                 .size_full()
                 .relative()
                 .child(self.rows.clone().cached(style))
+                .children(self.covered.then(cover))
                 .child(self.spinners.clone())
         }
     }
@@ -350,9 +366,14 @@ pub(crate) mod tests {
                 running: true,
                 text,
                 caret_only,
+                covered: false,
             });
             let spinners = cx.new(|_| Spinners::new(vec![rows.entity_id()]));
-            Root { rows, spinners }
+            Root {
+                rows,
+                covered: false,
+                spinners,
+            }
         })
     }
 
@@ -399,6 +420,41 @@ pub(crate) mod tests {
         let painted = layer_paints();
         tick(cx, 5);
         assert_eq!(layer_paints(), painted, "a stopped spinner kept turning");
+    }
+
+    /// Under what is drawn over it before the layer, in its own view or
+    /// over that, a spinner isn't drawn, and turns again once that goes.
+    #[gpui::test]
+    fn a_covered_spinner_shows_through_nothing(cx: &mut TestAppContext) {
+        let (root, cx) = mount(cx);
+        cx.run_until_parked();
+        let turns = |cx: &mut VisualTestContext| {
+            let painted = layer_paints();
+            tick(cx, 5);
+            layer_paints() > painted
+        };
+        assert!(turns(cx));
+        let rows = root.read_with(cx, |root, _| root.rows.clone());
+        for covered in [true, false] {
+            root.update(cx, |root, cx| {
+                root.covered = covered;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(turns(cx), !covered, "over the view");
+        }
+        for covered in [true, false] {
+            rows.update(cx, |rows, cx| {
+                rows.covered = covered;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(turns(cx), !covered, "in the view");
+            // The view's cached paint keeps what covers its ink.
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert_eq!(turns(cx), !covered, "in the cached view");
+        }
     }
 
     #[gpui::test]

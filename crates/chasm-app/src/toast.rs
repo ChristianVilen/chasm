@@ -250,6 +250,7 @@ pub fn card_with_note(
         .shadow(toast_shadow())
         .ty(style::ty::LABEL)
         .text_color(style::text2())
+        .child(chasm_ui::spin::ink_cover())
         .child(
             div()
                 .flex_1()

@@ -96,6 +96,9 @@ struct SpinClock {
     /// The visible spinners each scope last painted, kept while its view
     /// reuses that paint.
     slots: HashMap<EntityId, Vec<Slot>>,
+    /// Where an [`ink_cover`] outside every scope is, for the next layer
+    /// painted.
+    covers: Vec<Bounds<Pixels>>,
 }
 
 struct Booking {
@@ -126,6 +129,19 @@ impl Slot {
             .flat_map(|part| outside(*part, cover))
             .filter(|part| part.intersects(&self.bounds))
             .collect();
+    }
+}
+
+/// Hides the ink of the scope being painted that `cover` is over, or
+/// outside every scope all that the next layer draws there.
+fn hide_ink(cover: Bounds<Pixels>, cx: &mut App) {
+    let clock = cx.default_global::<SpinClock>();
+    let Some(scope) = clock.painting else {
+        return clock.covers.push(cover);
+    };
+    if let Some(slots) = clock.slots.get_mut(&scope) {
+        slots.iter_mut().for_each(|slot| slot.hide(cover));
+        slots.retain(|slot| !slot.shown.is_empty());
     }
 }
 
@@ -454,6 +470,7 @@ impl Default for SpinClock {
             painting: None,
             frame: Frame::default(),
             slots: HashMap::new(),
+            covers: Vec::new(),
         }
     }
 }
@@ -812,15 +829,26 @@ impl Element for CoversInk {
             window.pixel_snap_point(bounds.bottom_right()),
         )
         .intersect(&window.content_mask().bounds);
-        let clock = cx.default_global::<SpinClock>();
-        if let Some(scope) = clock.painting
-            && let Some(slots) = clock.slots.get_mut(&scope)
-        {
-            slots.iter_mut().for_each(|slot| slot.hide(cover));
-            slots.retain(|slot| !slot.shown.is_empty());
-        }
+        hide_ink(cover, cx);
         child.paint(window, cx);
     }
+}
+
+/// As [`covers_ink`], as the first child of an opaque box, which it fills
+/// up to the box's hairline border. It works outside every scope as well,
+/// for a box over whole views before the [`Spinners`] that draw their ink.
+pub fn ink_cover() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, _, window, cx| {
+            let bounds = bounds
+                .dilate(px(1.))
+                .intersect(&window.content_mask().bounds);
+            hide_ink(bounds, cx);
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// How many spinners the layers turn: those visible when their scopes
@@ -925,13 +953,22 @@ impl Element for SpinLayer {
         cx: &mut App,
     ) {
         // Taken out while painting, which can't paint more of them.
+        let mut covers = Vec::new();
         let slots: Vec<(EntityId, Vec<Slot>)> = {
             let clock = cx.default_global::<SpinClock>();
+            covers.append(&mut clock.covers);
             (self.0.iter())
                 .filter_map(|scope| Some((*scope, clock.slots.remove(scope)?)))
                 .collect()
         };
-        if slots.iter().all(|(_, slots)| slots.is_empty()) {
+        // The slots stay whole: a cached view doesn't paint them anew once
+        // what is over it goes.
+        let mut shown: Vec<Slot> = slots.iter().flat_map(|(_, s)| s).cloned().collect();
+        for cover in covers {
+            shown.iter_mut().for_each(|slot| slot.hide(cover));
+        }
+        shown.retain(|slot| !slot.shown.is_empty());
+        if shown.is_empty() {
             cx.default_global::<SpinClock>().slots.extend(slots);
             SpinClock::layer_painted(None, window, cx);
             return;
@@ -939,7 +976,7 @@ impl Element for SpinLayer {
         LAYER_PAINTS.with(|n| n.set(n.get() + 1));
         let still = cx.reduce_motion();
         let mut next = None::<Duration>;
-        for slot in slots.iter().flat_map(|(_, slots)| slots) {
+        for slot in &shown {
             for &bounds in &slot.shown {
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     slot.ink

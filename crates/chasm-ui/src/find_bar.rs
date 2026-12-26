@@ -225,6 +225,7 @@ pub fn compose(spec: FindBar) -> Stateful<Div> {
     bar(spec.focused)
         .id(spec.id)
         .key_context(spec.context)
+        .child(crate::spin::ink_cover())
         .child(field(spec.editor))
         .child(count_el)
         .children(spec.toggles)
