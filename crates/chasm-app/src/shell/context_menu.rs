@@ -265,7 +265,7 @@ impl Shell {
                 ))
             }
             MenuTarget::WebLink { url, browser } => Some(menu::web_link_menu(url, *browser)),
-            MenuTarget::File(file) => Some(menu::file_menu(file)),
+            MenuTarget::File(file) => Some(menu::file_menu(file, self.editor_blocked(false, cx))),
             MenuTarget::Commit(of) => {
                 let project = of.commit.as_ref().map(|c| &c.worktree.project);
                 let github = (self.model.projects.iter())
@@ -273,7 +273,10 @@ impl Shell {
                     .and_then(|p| Some(p.github.as_ref()?.url.as_str()));
                 Some(menu::commit_menu(of, github))
             }
-            MenuTarget::Image { image, file } => Some(menu::image_menu(image, file.as_ref())),
+            MenuTarget::Image { image, file } => {
+                let blocked = self.editor_blocked(false, cx);
+                Some(menu::image_menu(image, file.as_ref(), blocked))
+            }
             MenuTarget::Worktrees(worktrees) => {
                 let rows = self.with_kinds(worktrees);
                 (!rows.is_empty()).then(|| menu::worktrees_menu(&rows, can_act))
@@ -300,6 +303,7 @@ impl Shell {
                         busy.is_some_and(|b| b.stops_merge()),
                     )
                 };
+                let editor_blocked = self.editor_blocked(true, cx);
                 Some(menu::worktree_menu(
                     worktree,
                     menu::WorktreeMenu {
@@ -311,6 +315,7 @@ impl Shell {
                         merge_busy: busy.filter(|_| merge_busy),
                         pr: group.and_then(|w| w.pr.as_ref()).map(|pr| pr.url.as_str()),
                         remote: !self.host.id().is_local(),
+                        editor_blocked: editor_blocked.as_deref(),
                     },
                 ))
             }

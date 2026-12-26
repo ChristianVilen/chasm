@@ -127,8 +127,11 @@ impl Shell {
             }
             Cmd::CopyBranchName => return self.selected_branch().err().and_then(why),
             Cmd::OpenInEditor => {
-                return (self.selected_worktree().is_none() && self.file_in_view(cx).is_none())
-                    .then(|| "No worktree is selected to open.".into());
+                let worktree = self.selected_worktree().is_some();
+                if !worktree && self.file_in_view(cx).is_none() {
+                    return why("No worktree is selected to open.");
+                }
+                return self.editor_blocked(worktree, cx).map(Into::into);
             }
             Cmd::OpenFile => {
                 return (self.selected_worktree().is_none())

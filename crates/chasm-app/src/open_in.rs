@@ -321,6 +321,188 @@ pub fn plan(
     })
 }
 
+/// The user's `editor` in this machine's config, which also opens what is on
+/// a server.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditorConfig(pub chasm_config::Editor);
+
+impl gpui::Global for EditorConfig {}
+
+/// Why an editor doesn't open what is on a server.
+pub const SERVER_EDITORS: &str = "Needs VS Code, Cursor or Zed";
+
+/// A file or directory on a server.
+#[derive(Clone, Copy, Debug)]
+pub struct ServerTarget<'a> {
+    /// The server as `ssh` is given it: an alias, `user@host` or
+    /// `ssh://user@host:port`.
+    pub destination: &'a str,
+    /// Absolute.
+    pub path: &'a str,
+    /// Counted from 1.
+    pub line: Option<u32>,
+    pub dir: bool,
+}
+
+/// The command opening `target` in the editor that opens such things here,
+/// which connects to the server itself, or why it can't.
+pub fn plan_on_server(
+    config: &chasm_config::Editor,
+    env: &EditorEnv,
+    probe: &impl Probe,
+    target: ServerTarget,
+) -> Result<Vec<OsString>, String> {
+    let env = EditorEnv {
+        configured: match config.file.as_ref().filter(|_| !target.dir) {
+            // Its words name the file as this machine's.
+            Some(file) => shlex::try_quote(&file.words[0]).ok().map(Into::into),
+            None => config.command.clone(),
+        },
+        ..env.clone()
+    };
+    let Opener::App(launch) = resolve(&env, probe)? else {
+        return Err(SERVER_EDITORS.to_owned());
+    };
+    let (user, host, port) = ssh_address(target.destination);
+    let path = percent_encoded(target.path, "/");
+    let line = target.line.filter(|_| !target.dir);
+    let at_line = line.map(|l| format!(":{l}")).unwrap_or_default();
+    let mut args = Vec::new();
+    match launch.program.file_name().and_then(|n| n.to_str()) {
+        Some("code" | "code-insiders" | "cursor") => {
+            if line.is_some() {
+                args.push("-g".to_owned());
+            }
+            args.push(match target.dir {
+                true => "--folder-uri".to_owned(),
+                false => "--file-uri".to_owned(),
+            });
+            let authority = remote_ssh_authority(user, host, port);
+            args.push(format!(
+                "vscode-remote://ssh-remote+{authority}{path}{at_line}"
+            ));
+        }
+        Some("zed" | "zed-preview" | "zeditor") => {
+            let user = user.map(|u| format!("{}@", percent_encoded(u, "")));
+            let host = match host.contains(':') {
+                true => format!("[{host}]"),
+                false => host.to_owned(),
+            };
+            let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+            args.push(format!(
+                "ssh://{}{host}{port}{path}{at_line}",
+                user.unwrap_or_default()
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        Some("open") if env.configured.is_none() => {
+            return Err("Needs the editor's command-line tool".to_owned());
+        }
+        _ => return Err(SERVER_EDITORS.to_owned()),
+    }
+    Ok(std::iter::once(launch.program.into_os_string())
+        .chain(launch.args.into_iter().chain(args).map(OsString::from))
+        .collect())
+}
+
+/// The user, host and port of `destination`, as `ssh` reads it. Only the
+/// `ssh://` form has a port, and brackets round an IPv6 address.
+fn ssh_address(destination: &str) -> (Option<&str>, &str, Option<u16>) {
+    let url = destination.strip_prefix("ssh://");
+    let address = url.map_or(destination, |u| u.trim_end_matches('/'));
+    let (user, host) = match address.rsplit_once('@') {
+        Some((user, host)) => (Some(user), host),
+        None => (None, address),
+    };
+    if url.is_none() {
+        return (user, host, None);
+    }
+    let (host, port) = match host.rsplit_once(':') {
+        Some((host, port)) if !port.ends_with(']') => (host, port.parse().ok()),
+        _ => (host, None),
+    };
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    (user, bare.unwrap_or(host), port)
+}
+
+/// A server as Remote-SSH names it: plainly where that reads back the same,
+/// else as JSON in hex, since URIs lose capitals and a plain name ends at a
+/// `+` or `:`.
+fn remote_ssh_authority(user: Option<&str>, host: &str, port: Option<u16>) -> String {
+    let plain = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._".contains(&b))
+    };
+    if port.is_none() && plain(host) && user.is_none_or(plain) {
+        return match user {
+            Some(user) => format!("{user}%40{host}"),
+            None => host.to_owned(),
+        };
+    }
+    let mut named = serde_json::json!({ "hostName": host });
+    if let Some(user) = user {
+        named["user"] = user.into();
+    }
+    if let Some(port) = port {
+        named["port"] = port.into();
+    }
+    (named.to_string().bytes())
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `text` for a URI, with the characters of `keep` as they are.
+fn percent_encoded(text: &str, keep: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        match b.is_ascii_alphanumeric() || b"-._~".contains(&b) || keep.as_bytes().contains(&b) {
+            true => out.push(b as char),
+            false => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// The command opening `path` on the server `host` in the user's editor, or
+/// why there is none.
+pub fn on_server(
+    host: &crate::hosts::HostId,
+    path: &str,
+    line: Option<u32>,
+    dir: bool,
+    cx: &gpui::App,
+) -> Result<Vec<OsString>, String> {
+    let config = cx.try_global::<EditorConfig>();
+    // Tests never look for the user's editor.
+    if cfg!(test) && config.is_none() {
+        return Err(SERVER_EDITORS.to_owned());
+    }
+    let destination = crate::hosts::HostRegistry::try_global(cx)
+        .and_then(|r| Some(r.read(cx).entry(host)?.record()?.destination.clone()))
+        .ok_or("The server isn't set up any more")?;
+    let target = ServerTarget {
+        destination: &destination,
+        path,
+        line,
+        dir,
+    };
+    plan_on_server(
+        &config.cloned().unwrap_or_default().0,
+        &EditorEnv::from_process(None),
+        &System::new(),
+        target,
+    )
+}
+
+/// Why files, or directories (`dir`), of `host` don't open in the editor,
+/// where it is a server and they don't.
+pub fn blocked_on(host: &crate::hosts::HostId, dir: bool, cx: &gpui::App) -> Option<String> {
+    match host.is_local() {
+        true => None,
+        false => on_server(host, "/", None, dir, cx).err(),
+    }
+}
+
 /// The prefix of the environment variables holding a terminal command's
 /// words.
 const WORD_VAR: &str = "CHASM_EDIT_";
@@ -688,6 +870,73 @@ mod tests {
 
     fn terminal(program: &str, args: &[&str]) -> Result<Opener, String> {
         Ok(Opener::Terminal(launch(program, args)))
+    }
+
+    #[test]
+    fn a_servers_path_opens_in_the_editors_that_connect_over_ssh() {
+        let probe = fake(&[
+            ("code", "/bin/code"),
+            ("cursor", "/bin/cursor"),
+            ("zed", "/bin/zed"),
+            ("subl", "/bin/subl"),
+            ("vim", "/bin/vim"),
+        ]);
+        let planned = |editor: &str, destination, path, line, dir| {
+            let config = chasm_config::Editor {
+                command: Some(editor.to_owned()),
+                ..Default::default()
+            };
+            let target = ServerTarget {
+                destination,
+                path,
+                line,
+                dir,
+            };
+            plan_on_server(&config, &EditorEnv::default(), &probe, target).map(|a| shown(&a))
+        };
+        let ok = |s: &str| Ok(s.to_owned());
+        assert_eq!(
+            planned("code -n", "dev@build", "/w/my app", None, true),
+            ok("/bin/code -n --folder-uri 'vscode-remote://ssh-remote+dev%40build/w/my%20app'")
+        );
+        assert_eq!(
+            planned("cursor", "build-box", "/w/a#b.rs", Some(7), false),
+            ok("/bin/cursor -g --file-uri 'vscode-remote://ssh-remote+build-box/w/a%23b.rs:7'")
+        );
+        // A port or a capital goes as JSON in hex.
+        for destination in ["ssh://dev@build:2222", "Build"] {
+            let line = planned("code", destination, "/w", None, true).unwrap();
+            let hex = (line.split_once("ssh-remote+").unwrap().1)
+                .strip_suffix("/w")
+                .unwrap();
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            let named: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                named,
+                match destination {
+                    "Build" => serde_json::json!({ "hostName": "Build" }),
+                    _ => serde_json::json!({ "hostName": "build", "user": "dev", "port": 2222 }),
+                }
+            );
+        }
+        assert_eq!(
+            planned("zed", "ssh://dev@build:2222", "/w/a b.rs", Some(7), false),
+            ok("/bin/zed 'ssh://dev@build:2222/w/a%20b.rs:7'")
+        );
+        assert_eq!(
+            planned("zed", "dev@::1", "/w", None, true),
+            ok("/bin/zed 'ssh://dev@[::1]/w'")
+        );
+        // Another editor isn't replaced by one of them.
+        for editor in ["subl", "vim"] {
+            assert_eq!(
+                planned(editor, "build", "/w", None, true),
+                Err(SERVER_EDITORS.to_owned())
+            );
+        }
     }
 
     #[test]

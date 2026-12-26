@@ -626,6 +626,9 @@ pub struct Shell {
     /// The command the editor is, in place of one found on the system.
     #[cfg(test)]
     test_editor: Option<crate::open_in::Planned>,
+    /// The editor commands that would have run for a server's files.
+    #[cfg(test)]
+    launched: Vec<String>,
     /// A session or project to rename once its surface renders, which holds
     /// the editor: focus given to an editor not yet drawn is lost.
     pending_rename: Option<rename::PendingRename>,
@@ -1203,6 +1206,8 @@ impl Shell {
             edited: Vec::new(),
             #[cfg(test)]
             test_editor: None,
+            #[cfg(test)]
+            launched: Vec::new(),
             cleanup: None,
             pending_rename: None,
             submitted_titles: HashMap::new(),
@@ -1875,6 +1880,14 @@ impl Shell {
                 .update(cx, |page, cx| page.set_config(config.as_ref(), cx));
         }
         self.sidebar_rev += 1;
+        if self.host.id().is_local()
+            && let Some(config) = self.app_config(cx)
+        {
+            let editor = crate::open_in::EditorConfig(config.editor);
+            if cx.try_global() != Some(&editor) {
+                cx.set_global(editor);
+            }
+        }
         let hub = self.hub.read(cx);
         let Some((View::Workspace(view), _)) = hub.view(&self.workspace) else {
             cx.notify();

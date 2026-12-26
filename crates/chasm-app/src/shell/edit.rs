@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use chasm_config::Place;
 use chasm_protocol::WorktreeRef;
 use chasm_protocol::layout::{Axis, LayoutAction, PlaceResource, Placement, Side};
-use gpui::{AppContext, Context, Window};
+use gpui::{App, AppContext, Context, Window};
 
 use super::Shell;
 use super::command_popup::PopupCommand;
@@ -86,7 +86,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if !self.host.id().is_local() {
-            return self.hint("Open in editor isn't available on remote servers.", cx);
+            return self.edit_on_server(&path.to_string_lossy(), line, false, cx);
         }
         match opens(&path) {
             Opens::Edit => self.edit(path, line, worktree, cx),
@@ -253,14 +253,55 @@ impl Shell {
                 None => {}
             }
         }
-        // A demo never starts the user's apps.
-        if crate::dev_control::enabled() {
-            return;
-        }
         let to_set = match self.app_config(cx) {
             Some(c) => format!("Set editor in {} to the command to use.", c.path),
             None => "Set editor in Chasm's config.yaml to the command to use.".to_owned(),
         };
+        self.launch_editor(argv, to_set, cx);
+    }
+
+    /// Why the editor doesn't open this server's files, or its worktrees
+    /// (`dir`); `None` where it does, and on this machine.
+    pub(super) fn editor_blocked(&self, dir: bool, cx: &App) -> Option<String> {
+        open_in::blocked_on(self.host.id(), dir, cx)
+    }
+
+    /// Opens `path`, a file or a directory (`dir`) of this shell's server,
+    /// in this machine's editor, which connects there itself, saying why if
+    /// it can't.
+    pub(super) fn edit_on_server(
+        &mut self,
+        path: &str,
+        line: Option<u32>,
+        dir: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let argv = match open_in::on_server(self.host.id(), path, line, dir, cx) {
+            Ok(argv) => argv,
+            Err(why) => return self.hint(why, cx),
+        };
+        #[cfg(test)]
+        self.launched.push(open_in::shown(&argv));
+        // Tests never start the user's apps.
+        if cx.is_test() {
+            return;
+        }
+        let to_set = "Set editor in Chasm's config.yaml to the command to use.";
+        self.launch_editor(argv, to_set.to_owned(), cx);
+    }
+
+    /// Runs `argv` as a process of its own, and if that fails says so and
+    /// `to_set`.
+    fn launch_editor(
+        &mut self,
+        argv: Vec<std::ffi::OsString>,
+        to_set: String,
+        cx: &mut Context<Self>,
+    ) {
+        // A demo never starts the user's apps.
+        if crate::dev_control::enabled() {
+            return;
+        }
         let opened = cx.background_spawn(async move { open_in::launch(&argv) });
         cx.spawn(async move |this, cx| {
             if let Err(why) = opened.await {

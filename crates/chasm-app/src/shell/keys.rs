@@ -1877,10 +1877,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if !self.host.id().is_local() {
-            let what = match how {
-                OpenIn::FileManager => crate::open_in::REVEAL,
-                OpenIn::Editor => "Open in editor",
-            };
+            if how == OpenIn::Editor {
+                return self.edit_on_server(&worktree.path, None, true, cx);
+            }
+            let what = crate::open_in::REVEAL;
             return self.hint(format!("{what} isn't available on remote servers."), cx);
         }
         let path = std::path::PathBuf::from(&worktree.path);
@@ -1924,10 +1924,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if !self.host.id().is_local() {
-            let what = match how {
-                OpenIn::FileManager => crate::open_in::REVEAL,
-                OpenIn::Editor => "Open in editor",
-            };
+            if how == OpenIn::Editor {
+                return self.edit_on_server(path, line, false, cx);
+            }
+            let what = crate::open_in::REVEAL;
             return self.hint(format!("{what} isn't available on remote servers."), cx);
         }
         let path = std::path::PathBuf::from(path);

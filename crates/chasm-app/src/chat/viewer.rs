@@ -807,7 +807,7 @@ pub(crate) trait ImageHost: Sized + 'static {
         let (image, named) = self.viewed_file(cx)?;
         let is_remote = !self.image_host_id(cx).is_local();
         let file = named.then(|| self.image_menu_file(&image, cx)).flatten();
-        let items = image_menu(&image, file.as_ref());
+        let items = image_menu(&image, file.as_ref(), None);
         let (pick, dismiss) = (cx.entity().downgrade(), cx.entity().downgrade());
         let close = |this: &mut Self| {
             if let Some(viewer) = this.image_viewer_mut() {

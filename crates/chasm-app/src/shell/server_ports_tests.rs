@@ -184,3 +184,56 @@ fn forwards_follow_their_server(cx: &mut TestAppContext) {
         ["suspend", "resume", "probe", "end"]
     );
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn the_editor_connects_to_the_server_itself(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::sidebar::menu::OpenIn;
+
+    let (w, cx) = window(0, cx);
+    let worktree = WorktreeRef {
+        project: chasm_protocol::ProjectId("p".into()),
+        path: "/srv/app".into(),
+    };
+    let use_editor = |name: &str, cx: &mut VisualTestContext| {
+        let program = w._dir.path().join(name);
+        std::fs::write(&program, "").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = program.to_str().unwrap().to_owned();
+        cx.update(|_, cx| {
+            cx.set_global(crate::open_in::EditorConfig(chasm_config::Editor {
+                command: Some(command.clone()),
+                ..Default::default()
+            }))
+        });
+        command
+    };
+    let open = |cx: &mut VisualTestContext| {
+        w.shell.update(cx, |s, cx| {
+            s.open_worktree(&worktree, OpenIn::Editor, cx);
+            s.open_changed_file("/srv/app/a.rs", Some(3), OpenIn::Editor, cx);
+            std::mem::take(&mut s.launched)
+        })
+    };
+    let blocked =
+        |cx: &mut VisualTestContext| (w.shell).read_with(cx, |s, cx| s.editor_blocked(true, cx));
+    let code = use_editor("code", cx);
+    let at = "vscode-remote://ssh-remote+dev%40build/srv/app";
+    assert_eq!(
+        open(cx),
+        [
+            format!("{code} --folder-uri '{at}'"),
+            format!("{code} -g --file-uri '{at}/a.rs:3'"),
+        ]
+    );
+    assert_eq!(blocked(cx), None);
+    use_editor("subl", cx);
+    assert!(open(cx).is_empty());
+    let why = crate::open_in::SERVER_EDITORS;
+    assert_eq!(blocked(cx).as_deref(), Some(why));
+    w.shell.read_with(cx, |s, _| {
+        assert_eq!(s.hint.as_ref().unwrap().0.to_string(), why);
+    });
+}

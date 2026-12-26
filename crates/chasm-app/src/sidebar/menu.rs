@@ -1073,6 +1073,8 @@ pub struct WorktreeMenu<'a> {
     /// The worktree lives on a remote server; local-only items are disabled
     /// and paths are never passed through local `$HOME` expansion.
     pub remote: bool,
+    /// Why the editor doesn't open a server's worktree, if it doesn't.
+    pub editor_blocked: Option<&'a str>,
 }
 
 pub fn new_tab_menu(
@@ -1104,6 +1106,7 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         merge_busy,
         pr,
         remote,
+        editor_blocked,
     } = menu;
     let startable = |label, pick| match can_start {
         true => item(label, None, pick),
@@ -1129,7 +1132,14 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
             Icon::Terminal,
         ),
         separator(),
-        local_only("Open in editor", OpenIn::Editor),
+        match editor_blocked {
+            Some(why) => disabled(
+                OPEN_IN_EDITOR,
+                Some(why.to_owned()),
+                Pick::OpenIn(OpenIn::Editor),
+            ),
+            None => item(OPEN_IN_EDITOR, None, Pick::OpenIn(OpenIn::Editor)),
+        },
         local_only(crate::open_in::REVEAL, OpenIn::FileManager),
         item(
             if remote {
@@ -1734,11 +1744,17 @@ pub fn terminal_menu(
     items
 }
 
+const OPEN_IN_EDITOR: &str = "Open in editor";
+
 /// A changed or linked file's menu: copy its path from its worktree's
 /// root, its whole path unless that is the path, and a changed file's
 /// diff, open it in the editor and reveal it in the file manager. A file
-/// gone from disk can only be copied.
-pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> {
+/// gone from disk can only be copied. `editor_blocked` is why the editor
+/// doesn't open a server's file, if it doesn't.
+pub fn file_menu(
+    file: &crate::file_actions::FileTarget,
+    editor_blocked: Option<String>,
+) -> Vec<MenuItem<Pick>> {
     let remote = !file.host.is_local();
     let gone = || Some("missing".to_owned());
     let there = |label: &str, how| {
@@ -1785,7 +1801,11 @@ pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> 
     }
     items.extend([
         separator(),
-        there("Open in editor", OpenIn::Editor),
+        match editor_blocked {
+            Some(why) => disabled(OPEN_IN_EDITOR, Some(why), Pick::OpenIn(OpenIn::Editor)),
+            None if remote => item(OPEN_IN_EDITOR, None, Pick::OpenIn(OpenIn::Editor)),
+            None => there(OPEN_IN_EDITOR, OpenIn::Editor),
+        },
         there(crate::open_in::REVEAL, OpenIn::FileManager),
     ]);
     // The lookup finishes after the menu opens. Keep earlier items in order.
@@ -1855,11 +1875,12 @@ pub fn commit_menu(of: &crate::changes::CommitMenu, github: Option<&str>) -> Vec
 pub fn image_menu(
     image: &std::path::Path,
     file: Option<&crate::file_actions::FileTarget>,
+    editor_blocked: Option<String>,
 ) -> Vec<MenuItem<Pick>> {
     let mut items = vec![item("Copy Image", None, Pick::CopyImage(image.to_owned()))];
     if let Some(file) = file {
         items.push(separator());
-        items.extend(file_menu(file));
+        items.extend(file_menu(file, editor_blocked));
     }
     items
 }
@@ -2514,7 +2535,7 @@ pub(crate) mod tests {
                 .map(|i| i.label.to_string())
                 .collect()
         };
-        let sent = image_menu(std::path::Path::new("/store/ab"), None);
+        let sent = image_menu(std::path::Path::new("/store/ab"), None, None);
         assert_eq!(labels(&sent), ["Copy Image"]);
         assert_eq!(sent[0].action, Some(Pick::CopyImage("/store/ab".into())));
         let file = crate::file_actions::FileTarget::linked(
@@ -2522,7 +2543,7 @@ pub(crate) mod tests {
             std::path::Path::new("/w/shot.png"),
             None,
         );
-        let named = image_menu(std::path::Path::new("/w/shot.png"), Some(&file));
+        let named = image_menu(std::path::Path::new("/w/shot.png"), Some(&file), None);
         assert_eq!(
             labels(&named),
             [
@@ -2555,7 +2576,7 @@ pub(crate) mod tests {
             discards: None,
             whole: None,
         };
-        let items = file_menu(&file);
+        let items = file_menu(&file, None);
         assert_eq!(items[0].action, Some(Pick::Copy("src/a.rs".into())));
         assert_eq!(items[1].action, Some(Pick::Copy("/w/src/a.rs".into())));
         assert_eq!(
@@ -2571,7 +2592,7 @@ pub(crate) mod tests {
             ..file
         };
         assert_eq!(
-            shown(&file_menu(&gone)),
+            shown(&file_menu(&gone, None)),
             [
                 ("Copy path".into(), true),
                 ("Copy absolute path".into(), true),
@@ -2590,7 +2611,7 @@ pub(crate) mod tests {
             ..crate::file_actions::FileTarget::at("/w", "/w", "a.md", None)
         };
         let first = |file: &_| {
-            let first = file_menu(file).remove(0);
+            let first = file_menu(file, None).remove(0);
             let detail = first.detail.map(|d| d.to_string());
             (first.label.to_string(), detail, first.action, first.enabled)
         };
@@ -2614,7 +2635,7 @@ pub(crate) mod tests {
     #[test]
     fn a_linked_files_menu_offers_only_a_verified_turn_and_copies_a_whole_path_once() {
         let labels = |file| -> Vec<String> {
-            (file_menu(&file).iter())
+            (file_menu(&file, None).iter())
                 .filter(|i| i.action.is_some())
                 .map(|i| i.label.to_string())
                 .collect()
@@ -2642,7 +2663,7 @@ pub(crate) mod tests {
             format!("{:026}", 2).parse().unwrap(),
         ));
         assert_eq!(
-            file_menu(&file).last().unwrap().action,
+            file_menu(&file, None).last().unwrap().action,
             Some(Pick::OpenDiff)
         );
         assert_eq!(labels(file), [original, vec!["Open diff".into()]].concat());
@@ -2680,6 +2701,7 @@ pub(crate) mod tests {
             merge_busy: None,
             pr: None,
             remote: false,
+            editor_blocked: None,
         }
     }
 
@@ -3223,7 +3245,13 @@ pub(crate) mod tests {
             !target.exists,
             "remote FileTarget must never stat local disk"
         );
-        let items = file_menu(&target);
+        let open = |blocked: Option<&str>| {
+            let items = file_menu(&target, blocked.map(str::to_owned));
+            let editor = items.iter().find(|i| i.label == OPEN_IN_EDITOR);
+            editor.unwrap().enabled
+        };
+        assert!(open(None) && !open(Some("why")));
+        let items = file_menu(&target, Some("why".into()));
         assert!(
             items
                 .iter()
@@ -3231,7 +3259,7 @@ pub(crate) mod tests {
         );
         let editor = items.iter().find(|i| i.label == "Open in editor").unwrap();
         assert!(!editor.enabled);
-        assert_eq!(editor.detail.as_deref(), Some("remote"));
+        assert_eq!(editor.detail.as_deref(), Some("why"));
         let reveal = items
             .iter()
             .find(|i| i.label == crate::open_in::REVEAL)
@@ -3258,6 +3286,7 @@ pub(crate) mod tests {
             &wt,
             WorktreeMenu {
                 remote: true,
+                editor_blocked: Some("why"),
                 ..linked(WorktreeKind::Main, Some("main"), None)
             },
         );
