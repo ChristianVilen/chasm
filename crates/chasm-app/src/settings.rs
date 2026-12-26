@@ -3075,8 +3075,13 @@ impl SettingsPage {
                 .items_center()
                 .gap(style::r(10.))
                 .child(
-                    toggle(&format!("server-auto-update-{server_id}"), auto_update, false)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    toggle(
+                        &format!("server-auto-update-{server_id}"),
+                        auto_update,
+                        false,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
                             if let Some(reg) = HostRegistry::try_global(cx) {
                                 this.servers.error = reg
                                     .update(cx, |r, cx| {
@@ -3090,7 +3095,8 @@ impl SettingsPage {
                                     .err();
                             }
                             cx.notify();
-                        })),
+                        },
+                    )),
                 )
                 .child(
                     div()
@@ -3108,7 +3114,9 @@ impl SettingsPage {
                             div()
                                 .ty(style::ty::CAPTION)
                                 .text_color(style::muted())
-                                .child("Keeps a headless server on this app's version. A desktop install updates through its own app."),
+                                .child(
+                                    "Updates Chasm on this server when it's too old for this app.",
+                                ),
                         ),
                 )
         });
