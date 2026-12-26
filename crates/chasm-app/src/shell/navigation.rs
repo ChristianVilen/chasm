@@ -1,10 +1,11 @@
-//! Back and Forward within one window, across its profiles.
+//! Back and Forward within one window, across its machines and profiles.
 
 use chasm_client::{View, WorkspaceView};
 use chasm_model::SessionId;
 use gpui::{App, Context};
 
-use super::Shell;
+use super::{Shell, WindowEvent};
+use crate::hosts::HostId;
 use crate::workspace::{self, Place, Selection};
 
 #[cfg(test)]
@@ -12,6 +13,7 @@ mod tests;
 
 #[derive(Clone)]
 struct Visit {
+    host: HostId,
     shows: Selection,
     // A closed pane mustn't turn into a loose visit just because its
     // session still exists in the index.
@@ -20,14 +22,23 @@ struct Visit {
     profile: Option<String>,
 }
 
+impl Visit {
+    fn shows(&self, host: &HostId, selection: Selection) -> bool {
+        self.host == *host && self.shows == selection
+    }
+}
+
 /// Where a visit shows again.
 pub(super) enum Destination {
     Place(Place),
     Loose,
     /// Another profile's visit, placed once the window shows that profile.
     Profile(String),
+    /// Another machine's visit, placed once the window shows that machine.
+    Machine(HostId),
 }
 
+/// Where the user went in the window, whichever machine it was on.
 #[derive(Default)]
 pub(super) struct Navigation {
     entries: Vec<Visit>,
@@ -44,7 +55,21 @@ impl Navigation {
         self.pending = None;
     }
 
-    pub(super) fn observe(&mut self, shown: Option<Selection>, loose: bool, profile: Option<&str>) {
+    /// Drops the visits of a machine that was removed.
+    pub(super) fn forget(&mut self, host: &HostId) {
+        self.pending = None;
+        let before = self.entries.iter().take(self.cursor + 1);
+        self.cursor = (before.filter(|v| v.host != *host).count()).saturating_sub(1);
+        self.entries.retain(|v| v.host != *host);
+    }
+
+    fn observe(
+        &mut self,
+        host: &HostId,
+        shown: Option<Selection>,
+        loose: bool,
+        profile: Option<&str>,
+    ) {
         let pending = self.pending.take();
         let Some(shows) = shown else { return };
         if let Selection::Agent(id) = shows
@@ -54,13 +79,13 @@ impl Navigation {
             self.agents.push(id);
         }
         if let Some(at) = pending
-            && self.entries[at].shows == shows
+            && self.entries[at].shows(host, shows)
         {
             self.cursor = at;
         }
         let profile = profile.map(str::to_owned);
         if let Some(current) = self.entries.get_mut(self.cursor)
-            && current.shows == shows
+            && current.shows(host, shows)
         {
             current.loose = loose;
             current.profile = profile;
@@ -72,6 +97,7 @@ impl Navigation {
         }
         self.cursor = self.entries.len();
         self.entries.push(Visit {
+            host: host.clone(),
             shows,
             loose,
             profile,
@@ -88,6 +114,8 @@ impl Navigation {
 }
 
 impl Shell {
+    /// Notes what the window shows. Only the machine in view tells where
+    /// the user is.
     pub(super) fn note_navigation(&mut self) {
         if self.workspace_loaded
             && self.loaded
@@ -95,12 +123,43 @@ impl Shell {
             && self.pending_jump.is_none()
             && (self.loose.is_some() || !self.ops.selecting())
         {
-            self.navigation.observe(
+            self.observe_visit(self.loose.is_some());
+        }
+    }
+
+    /// Notes the visit to what shows, chasmd having confirmed it or not.
+    pub(super) fn observe_visit(&self, loose: bool) {
+        if self.active_host {
+            self.peers.navigation.borrow_mut().observe(
+                self.host.id(),
                 self.selected(),
-                self.loose.is_some(),
+                loose,
                 self.profile.as_deref(),
             );
         }
+    }
+
+    /// Notes what this machine shows as the user comes to it, unless
+    /// something else is about to show or covers it.
+    pub(super) fn note_arrival(&mut self) {
+        if !self.page_open() && !self.hides_tabs() {
+            self.note_navigation();
+        }
+    }
+
+    /// Gives up on the visit on its way: the user went elsewhere.
+    pub(super) fn cancel_navigation(&self) {
+        if self.active_host {
+            self.peers.navigation.borrow_mut().cancel();
+        }
+    }
+
+    /// The visit on its way, if it is this machine's to show.
+    fn pending_visit(&self) -> Option<(usize, Visit)> {
+        let history = self.peers.navigation.borrow();
+        let at = history.pending?;
+        let visit = history.entries.get(at)?;
+        (self.active_host && visit.host == *self.host.id()).then(|| (at, visit.clone()))
     }
 
     pub(super) fn navigation_target(
@@ -108,36 +167,63 @@ impl Shell {
         forward: bool,
         cx: &App,
     ) -> Option<(usize, Destination)> {
-        let Some((View::Workspace(view), true)) = self.hub.read(cx).view(&self.workspace) else {
-            return None;
-        };
-        let history = &self.navigation;
+        let history = self.peers.navigation.borrow();
         let mut at = history.pending.unwrap_or(history.cursor);
-        // An empty worktree isn't a destination. Back from there returns
-        // to the most recent visit, even if it's the only one.
-        let current = if history.pending.is_none() && self.selected().is_none() {
+        let from = history.entries.get(at)?;
+        let shown = self.selected();
+        // What shows here isn't always a visit: an empty worktree, or what
+        // this machine showed as the user came to it for something else.
+        // Back from there returns to the most recent visit, even if it's
+        // the only one.
+        let unvisited = shown.is_none() || from.host != *self.host.id();
+        let current = if history.pending.is_none() && unvisited {
             if !forward {
                 at += 1;
             }
             None
         } else {
-            Some(history.entries.get(at)?.shows)
+            Some((&from.host, from.shows))
         };
         loop {
             at = if forward { at + 1 } else { at.checked_sub(1)? };
             let visit = history.entries.get(at)?;
-            if Some(visit.shows) == current {
+            if Some((&visit.host, visit.shows)) == current {
                 continue;
             }
-            if let Some(to) = self.destination(view, visit) {
+            if let Some(to) = self.destination(visit, cx) {
                 return Some((at, to));
             }
         }
     }
 
+    /// Where `visit` shows, on whichever machine; `None` if it closed or
+    /// went, or its machine can't show it now.
+    fn destination(&self, visit: &Visit, cx: &App) -> Option<Destination> {
+        if visit.host == *self.host.id() {
+            return self.own_destination(visit, cx);
+        }
+        let peer = self.peers.get(&visit.host)?;
+        let peer = peer.read(cx);
+        (peer.has_in_view(visit) || peer.own_destination(visit, cx).is_some())
+            .then(|| Destination::Machine(visit.host.clone()))
+    }
+
+    /// This machine shows `visit` as it is, which needs no answer from its
+    /// chasmd.
+    fn has_in_view(&self, visit: &Visit) -> bool {
+        self.selected() == Some(visit.shows) && !self.ops.selecting() && !self.switch_pending()
+    }
+
+    fn own_destination(&self, visit: &Visit, cx: &App) -> Option<Destination> {
+        match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), true)) => self.visit_place(view, visit),
+            _ => None,
+        }
+    }
+
     /// Where `visit` shows in the profile shown, or the other profile to
     /// switch to for it. What closed or went is no destination.
-    fn destination(&self, view: &WorkspaceView, visit: &Visit) -> Option<Destination> {
+    fn visit_place(&self, view: &WorkspaceView, visit: &Visit) -> Option<Destination> {
         let shows = visit.shows;
         let here = match shows {
             Selection::Agent(id) => self.model.agent(id).is_some_and(|a| !a.archived()),
@@ -173,41 +259,63 @@ impl Shell {
     }
 
     fn navigate_to(&mut self, at: usize, forward: bool, to: Destination, cx: &mut Context<Self>) {
-        let shows = self.navigation.entries[at].shows;
+        let shows = self.peers.navigation.borrow().entries[at].shows;
+        let pend = |this: &Self| this.peers.navigation.borrow_mut().pending = Some(at);
         self.pending_subagent = None;
         self.traversal = None;
         match to {
+            Destination::Machine(host) => {
+                pend(self);
+                cx.emit(WindowEvent::GoToVisit { host, forward });
+                return;
+            }
             Destination::Profile(profile) => {
-                self.navigation.cancel();
+                self.cancel_navigation();
                 if self.switch_for_navigation(profile, forward, cx) {
-                    self.navigation.pending = Some(at);
+                    pend(self);
                 }
                 return;
             }
             Destination::Place(place) => {
                 self.unfold_workers_showing(shows, cx);
                 self.show_place(place, None, cx);
-                self.navigation.pending = Some(at);
+                pend(self);
             }
             Destination::Loose => {
                 self.unfold_workers_showing(shows, cx);
-                self.navigation.pending = Some(at);
+                pend(self);
                 self.show_loose(shows, cx);
             }
         }
         self.reveal_line(shows, cx);
     }
 
+    /// Shows the pending visit now that the window shows its machine.
+    pub(super) fn arrive_at_visit(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some((at, visit)) = self.pending_visit() else {
+            return;
+        };
+        self.close_page(cx);
+        if self.has_in_view(&visit) {
+            self.observe_visit(self.loose.is_some());
+            return;
+        }
+        match self.own_destination(&visit, cx) {
+            Some(to) => self.navigate_to(at, forward, to, cx),
+            None => self.navigate_past(forward, cx),
+        }
+    }
+
     /// Shows the pending visit once its profile shows, or continues past
     /// it if it closed there.
     pub(super) fn land_navigation(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(at) = self.navigation.pending else {
+        let Some((at, visit)) = self.pending_visit() else {
             return;
         };
         let to = match self.hub.read(cx).view(&self.workspace) {
-            Some((View::Workspace(view), _)) => (self.navigation.entries.get(at))
-                .and_then(|visit| self.destination(view, visit))
-                .filter(|to| !matches!(to, Destination::Profile(_))),
+            Some((View::Workspace(view), _)) => {
+                (self.visit_place(view, &visit)).filter(|to| !matches!(to, Destination::Profile(_)))
+            }
             _ => None,
         };
         match to {
@@ -219,7 +327,7 @@ impl Shell {
     /// The worktree selection may succeed even when its pane vanished.
     /// Continue past that visit before recording the worktree's fallback.
     pub(super) fn skip_closed_target(&mut self, cx: &mut Context<Self>) {
-        let Some(at) = self.navigation.pending else {
+        let Some((at, visit)) = self.pending_visit() else {
             return;
         };
         if self.ops.selecting() || self.switch_pending() || !self.hub.read(cx).state().can_act() {
@@ -228,8 +336,9 @@ impl Shell {
         let Some((View::Workspace(view), true)) = self.hub.read(cx).view(&self.workspace) else {
             return;
         };
-        if workspace::find(view, self.navigation.entries[at].shows).is_none() {
-            self.navigate_past(at > self.navigation.cursor, cx);
+        if workspace::find(view, visit.shows).is_none() {
+            let cursor = self.peers.navigation.borrow().cursor;
+            self.navigate_past(at > cursor, cx);
         }
     }
 
@@ -241,7 +350,7 @@ impl Shell {
                 return self.navigate_to(at, direction, to, cx);
             }
         }
-        self.navigation.cancel();
+        self.cancel_navigation();
         self.note_navigation();
     }
 }

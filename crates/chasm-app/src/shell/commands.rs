@@ -147,25 +147,28 @@ impl Shell {
                 }
                 return self.editor_blocked(false, cx).map(Into::into);
             }
+            Cmd::TerminalAddToChat => return self.selection_blocked(cx).and_then(why),
+            // Another machine may have the visit to go to.
+            Cmd::Navigate { forward } => {
+                if self.switch_pending() || (self.all.multi() && self.profile.is_none()) {
+                    return why("Waiting for the active profile.");
+                }
+                if self.navigation_target(forward, cx).is_some() {
+                    return None;
+                }
+                if self.hub.read(cx).state().can_act() {
+                    return why(match forward {
+                        true => "No next chat or terminal.",
+                        false => "No previous chat or terminal.",
+                    });
+                }
+            }
             _ => {}
         }
         if !self.hub.read(cx).state().can_act() {
             return why(CHASMD_AWAY);
         }
         match cmd {
-            Cmd::TerminalAddToChat => self.selection_blocked(cx).and_then(why),
-            Cmd::Navigate { forward } => {
-                if self.switch_pending() || (self.all.multi() && self.profile.is_none()) {
-                    return why("Waiting for the active profile.");
-                }
-                self.navigation_target(forward, cx).is_none().then(|| {
-                    if forward {
-                        "No next chat or terminal.".into()
-                    } else {
-                        "No previous chat or terminal.".into()
-                    }
-                })
-            }
             Cmd::NewShellTab if self.selected_worktree().is_none() => {
                 why("No worktree is selected")
             }

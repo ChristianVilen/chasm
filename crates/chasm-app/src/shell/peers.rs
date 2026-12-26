@@ -7,6 +7,7 @@ use std::rc::Rc;
 use gpui::{App, Entity, WeakEntity};
 
 use super::Shell;
+use super::navigation::Navigation;
 use crate::hosts::{HostId, HostRegistry};
 use crate::status_bar::agents::Machine;
 
@@ -16,6 +17,9 @@ use crate::status_bar::agents::Machine;
 #[derive(Default)]
 pub(super) struct Peers {
     shells: RefCell<BTreeMap<HostId, WeakEntity<Shell>>>,
+    /// Never borrowed while a shell is told to do something, as that may
+    /// note a visit.
+    pub navigation: RefCell<Navigation>,
 }
 
 impl Peers {
@@ -25,6 +29,11 @@ impl Peers {
 
     pub fn remove(&self, host: &HostId) {
         self.shells.borrow_mut().remove(host);
+    }
+
+    /// The shell of `host`, which isn't the one asking.
+    pub fn get(&self, host: &HostId) -> Option<Entity<Shell>> {
+        self.shells.borrow().get(host)?.upgrade()
     }
 
     /// Every shell but the one of `host`, this machine's first.

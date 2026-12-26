@@ -2271,7 +2271,7 @@ impl Shell {
     ) {
         self.notice = None;
         if workspace::changes_selection(&action) {
-            self.navigation.cancel();
+            self.cancel_navigation();
         }
         self.ops.push_with_intent(action, intent);
         self.send_layout(cx);
@@ -2294,7 +2294,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.notice = None;
-        self.navigation.cancel();
+        self.cancel_navigation();
         self.ops.push_showing(action, selection);
         self.send_layout(cx);
     }
@@ -5891,6 +5891,11 @@ pub(crate) enum WindowEvent {
     DisconnectServer(crate::hosts::ServerId),
     ReconnectServer(crate::hosts::ServerId),
     OpenSession(Hosted<SessionId>),
+    /// Switches to the machine of the visit Back or Forward is going to.
+    GoToVisit {
+        host: HostId,
+        forward: bool,
+    },
     OpenLocalWorktree(WorktreeRef),
     /// Opens the program of a status bar item, at this path on this
     /// machine, in the editor.
@@ -6066,6 +6071,7 @@ impl Root {
                 HostChange::Removed(host_id) => {
                     if !host_id.is_local() {
                         this.unmount_host(host_id, cx);
+                        this.peers.navigation.borrow_mut().forget(host_id);
                         if &this.active_host == host_id {
                             this.activate_host(HostId::Local, window, cx);
                         }
@@ -6237,7 +6243,7 @@ impl Root {
                 query,
                 opens,
             } => {
-                self.activate_host(to.clone(), window, cx);
+                self.switch_host(to.clone(), window, cx);
                 let shell = self.active_shell().clone();
                 shell.update(cx, |s, cx| {
                     s.carry_on_picker(from.clone(), query, *opens, window, cx)
@@ -6251,6 +6257,7 @@ impl Root {
                     }
                     None => {
                         let host = self.active_host.clone();
+                        self.note_arrival(window, cx);
                         self.collapsed_hosts.remove(&host);
                         self.request_scroll_to_host(host, cx);
                     }
@@ -6260,7 +6267,7 @@ impl Root {
             WindowEvent::OpenRemoteWorktree(server_id, worktree) => {
                 let host = HostId::Remote(server_id.clone());
                 self.collapsed_hosts.remove(&host);
-                self.activate_host(host.clone(), window, cx);
+                self.switch_host(host.clone(), window, cx);
                 self.request_scroll_to_host(host.clone(), cx);
                 if let Some(shell) = self.shell_for(&host).cloned() {
                     let worktree = worktree.clone();
@@ -6305,6 +6312,14 @@ impl Root {
                         cx.notify();
                     });
                 }
+                cx.notify();
+            }
+            WindowEvent::GoToVisit { host, forward } => {
+                self.collapsed_hosts.remove(host);
+                self.switch_host(host.clone(), window, cx);
+                self.request_scroll_to_host(host.clone(), cx);
+                let shell = self.active_shell().clone();
+                shell.update(cx, |s, cx| s.arrive_at_visit(*forward, cx));
                 cx.notify();
             }
             WindowEvent::OpenSession(session) => {
@@ -6354,7 +6369,7 @@ impl Root {
                     && let Some(host) = self.settings_return_host.take()
                     && self.shells.contains_key(&host)
                 {
-                    self.activate_host(host, window, cx);
+                    self.switch_host(host, window, cx);
                 }
             }
             WindowEvent::ClearSettingsReturn => {
@@ -6392,7 +6407,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let prev = (!self.active_host.is_local()).then(|| self.active_host.clone());
-        self.activate_host(HostId::Local, window, cx);
+        self.switch_host(HostId::Local, window, cx);
         self.settings_return_host = prev;
         let local = self.shell().clone();
         local.update(cx, |s, cx| match req {
@@ -6416,7 +6431,7 @@ impl Root {
             return;
         }
         self.collapsed_hosts.remove(&host);
-        self.activate_host(host.clone(), window, cx);
+        self.switch_host(host.clone(), window, cx);
         if let Some(shell) = self.shell_for(&host).cloned() {
             shell.update(cx, |s, cx| {
                 s.continue_hit(&hit, None, window, cx);
@@ -7007,6 +7022,26 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let switched = self.switch_host(host, window, cx);
+        if switched {
+            self.note_arrival(window, cx);
+        }
+        switched
+    }
+
+    /// Has Back lead away from what the machine now in view shows, unless
+    /// what brought the user to it opens something else there.
+    fn note_arrival(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |this, _, cx| {
+            this.active_shell()
+                .clone()
+                .update(cx, |shell, _| shell.note_arrival());
+        });
+    }
+
+    /// [`Self::activate_host`] on the way to something there: what the
+    /// machine shows meanwhile is no place the user went to.
+    fn switch_host(&mut self, host: HostId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.active_host == host || !self.shells.contains_key(&host) {
             return false;
         }

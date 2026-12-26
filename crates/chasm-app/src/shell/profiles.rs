@@ -135,7 +135,7 @@ impl Shell {
 
     pub(super) fn choose_profile(&mut self, profile: &str, cx: &mut Context<Self>) {
         self.pending_jump = None;
-        self.navigation.cancel();
+        self.cancel_navigation();
         self.switch_profile(profile, cx);
         self.focus_selected = true;
     }
@@ -279,7 +279,7 @@ impl Shell {
         self.switching = None;
         if let ActResult::Rejected { reason } = &result {
             self.pending_jump = None;
-            self.navigation.cancel();
+            self.cancel_navigation();
             traversal::refused(&mut self.traversal);
             self.notice = Some(Notice::Failed(format!(
                 "Couldn't switch profile: {}",

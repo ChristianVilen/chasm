@@ -146,6 +146,41 @@ impl Machines {
         cx.run_until_parked();
     }
 
+    /// Answers the pane and worktree selections `host` was last asked for,
+    /// showing the chat `at`.
+    pub fn grant(&self, host: &HostId, at: u8, cx: &mut VisualTestContext) {
+        self.select(host, at, cx);
+        self.hub(host, cx).update(cx, |hub, cx| {
+            let asked = hub.acted().iter();
+            let events = asked
+                .filter(|(_, action)| matches!(action, Action::Layout(_)))
+                .map(|(id, _)| Event::Ack {
+                    action_id: *id,
+                    result: ActResult::Done {
+                        created: None,
+                        draft_rev: None,
+                    },
+                })
+                .collect();
+            hub.apply_events(events, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// The user picks the chat `n` of `host` in the sidebar.
+    pub fn go(&self, host: &HostId, n: u8, cx: &mut VisualTestContext) {
+        self.root.update_in(cx, |root, window, cx| {
+            let target = Hosted::new(host.clone(), Selection::Agent(sid(n)));
+            root.open_selection(target, window, cx);
+        });
+        cx.run_until_parked();
+        self.grant(host, n, cx);
+        assert_eq!(
+            self.shown(cx),
+            (host.clone(), Some(Selection::Agent(sid(n))))
+        );
+    }
+
     pub fn drop_connection(&self, host: &HostId, cx: &mut VisualTestContext) {
         self.hub(host, cx).update(cx, |hub, cx| {
             hub.apply_events(vec![Event::State(ConnState::Disconnected)], cx)
@@ -295,4 +330,71 @@ fn the_bar_counts_and_opens_every_connected_machines_agents(cx: &mut TestAppCont
 
     m.drop_connection(&build, cx);
     assert_eq!(counted(cx), (1, false));
+}
+
+const BACK: &str = chasm_editor::by_platform!("cmd-[", "ctrl-pageup");
+const FORWARD: &str = chasm_editor::by_platform!("cmd-]", "ctrl-pagedown");
+
+#[gpui::test]
+fn back_and_forward_go_from_machine_to_machine(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let (here, build) = (HostId::Local, server("build"));
+    m.connect(&here, chats(&[1, 2]), 1, cx);
+    m.connect(&build, chats(&[1, 2, 3]), 3, cx);
+    let at = |host: &HostId, n| (host.clone(), Some(Selection::Agent(sid(n))));
+    assert_eq!(m.shown(cx), at(&here, 1));
+    m.go(&build, 1, cx);
+    m.go(&here, 2, cx);
+    m.go(&build, 2, cx);
+
+    let step = |key: &str, host: &HostId, n, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(m.root.read_with(cx, |r, _| r.active_host().clone()), *host);
+        m.grant(host, n, cx);
+        assert_eq!(m.shown(cx), at(host, n));
+    };
+    step(BACK, &here, 2, cx);
+    step(BACK, &build, 1, cx);
+    // Not chat 3, which the server showed before the user went there.
+    step(BACK, &here, 1, cx);
+    cx.simulate_keystrokes(BACK);
+    assert_eq!(m.shown(cx), at(&here, 1));
+    step(FORWARD, &build, 1, cx);
+    step(FORWARD, &here, 2, cx);
+
+    // An unreachable server is only gone back to for what it shows still.
+    m.drop_connection(&build, cx);
+    m.select(&here, 1, cx);
+    step(BACK, &here, 2, cx);
+    step(BACK, &build, 1, cx);
+    // From there Back works though the server can't act.
+    step(BACK, &here, 1, cx);
+
+    // A server removed is no longer gone back to.
+    m.reg.update(cx, |reg, cx| {
+        reg.remove_remote(build.remote_id().unwrap(), cx).unwrap()
+    });
+    cx.run_until_parked();
+    step(FORWARD, &here, 2, cx);
+}
+
+#[gpui::test]
+fn back_leads_to_the_chat_a_servers_heading_was_opened_from(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let (here, build) = (HostId::Local, server("build"));
+    m.connect(&here, chats(&[1]), 1, cx);
+    m.connect(&build, chats(&[2, 3]), 3, cx);
+    let host = build.clone();
+    m.root
+        .update_in(cx, |root, window, cx| root.activate_host(host, window, cx));
+    cx.run_until_parked();
+    let at = |host: &HostId, n| (host.clone(), Some(Selection::Agent(sid(n))));
+    assert_eq!(m.shown(cx), at(&build, 3));
+    cx.simulate_keystrokes(BACK);
+    cx.run_until_parked();
+    assert_eq!(m.shown(cx), at(&here, 1));
+    cx.simulate_keystrokes(FORWARD);
+    cx.run_until_parked();
+    assert_eq!(m.shown(cx), at(&build, 3));
 }
