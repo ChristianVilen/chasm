@@ -22,6 +22,8 @@
 //! A `--file` bridge takes one file of any size: [`BulkFile`] names it, and
 //! once that is answered by a [`BulkAck`] of nothing its chunks follow, each
 //! acknowledged, then [`BulkFinish`], answered by [`BulkStored`].
+//! A `--read` bridge is asked for one file with [`BulkRead`] and
+//! answers with [`BulkFound`] and the chunks, which the client acknowledges.
 //! [`BulkError`] answers any of them instead.
 //!
 //! Because heartbeats are stripped by the bridge and never forwarded onto the
@@ -78,6 +80,16 @@ pub const TAG_BULK_ERROR: u8 = 0x15;
 pub const TAG_BULK_FILE: u8 = 0x16;
 /// Frame tag saying where a `--file` bridge put the file.
 pub const TAG_BULK_STORED: u8 = 0x17;
+
+/// First byte tag for [`BulkRead`].
+pub const TAG_BULK_READ: u8 = 0x18;
+/// First byte tag for [`BulkFound`].
+pub const TAG_BULK_FOUND: u8 = 0x19;
+/// The largest file a server gives, in bytes.
+pub const MAX_READ_BYTES: u64 = 32 << 20;
+/// How far a server is ahead of what the client says it has. Small, as a
+/// chat's connection may share the way.
+pub const READ_WINDOW: u64 = 512 << 10;
 
 /// Maximum raw data bytes in a single [`TAG_BULK_CHUNK`] frame (256 KiB).
 pub const MAX_BULK_CHUNK_LEN: usize = 256 << 10;
@@ -160,6 +172,8 @@ pub enum BridgeMode {
     Picture,
     /// One file of any size, for agents to read by its path.
     File,
+    /// One file, for the client.
+    Read,
 }
 
 /// First frame emitted on stdout when a bridge session is verified and ready.
@@ -376,6 +390,28 @@ pub struct BulkError {
     pub retryable: bool,
 }
 
+/// What the client wants of the server's projects' folders. Paths are
+/// absolute or start with `~/`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BulkRead {
+    /// The file at `path`. Of one larger than `max` bytes only the first
+    /// `max` if `cut`, else nothing.
+    File { path: String, max: u64, cut: bool },
+}
+
+/// What the server found, before its chunks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkFound {
+    /// How many bytes the chunks have.
+    pub bytes: u64,
+    /// The file's whole size.
+    #[serde(default)]
+    pub size: u64,
+    /// When the file was last written, in milliseconds since 1970.
+    #[serde(default)]
+    pub modified_ms: i64,
+}
+
 /// Decoded frame on the dedicated off-command-stream bulk transfer bridge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BulkFrame {
@@ -387,6 +423,8 @@ pub enum BulkFrame {
     Error(BulkError),
     File(BulkFile),
     Stored(BulkStored),
+    Read(BulkRead),
+    Found(BulkFound),
     Ping(u64),
     Pong(u64),
 }
@@ -838,6 +876,16 @@ pub fn encode_bulk_frame(frame: &BulkFrame) -> io::Result<Vec<u8>> {
             serde_json::to_writer(&mut payload, v)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         }
+        BulkFrame::Read(v) => {
+            payload.push(TAG_BULK_READ);
+            serde_json::to_writer(&mut payload, v)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        BulkFrame::Found(v) => {
+            payload.push(TAG_BULK_FOUND);
+            serde_json::to_writer(&mut payload, v)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
         BulkFrame::Ping(seq) => {
             payload.push(TAG_PING);
             payload.extend_from_slice(&seq.to_le_bytes());
@@ -896,6 +944,12 @@ pub fn decode_bulk_frame(payload: &[u8]) -> io::Result<BulkFrame> {
             serde_json::from_slice(rest).map_err(json_err)?,
         )),
         TAG_BULK_STORED => Ok(BulkFrame::Stored(
+            serde_json::from_slice(rest).map_err(json_err)?,
+        )),
+        TAG_BULK_READ => Ok(BulkFrame::Read(
+            serde_json::from_slice(rest).map_err(json_err)?,
+        )),
+        TAG_BULK_FOUND => Ok(BulkFrame::Found(
             serde_json::from_slice(rest).map_err(json_err)?,
         )),
         TAG_PING | TAG_PONG => {

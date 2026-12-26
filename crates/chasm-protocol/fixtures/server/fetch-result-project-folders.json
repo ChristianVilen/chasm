@@ -1,0 +1,14 @@
+{
+  "FetchResult": {
+    "req": 35,
+    "body": {
+      "Ok": {
+        "ProjectFolders": {
+          "folders": [
+            "/srv/app"
+          ]
+        }
+      }
+    }
+  }
+}

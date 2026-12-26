@@ -11,6 +11,10 @@
 //! is scrolled. Only its first [`VIEW_BYTES`] are read, and binary or
 //! non-UTF-8 files aren't shown.
 //!
+//! A server's file shows alike, from a copy of it here
+//! ([`crate::server_files`]). Neither its path nor the copy is offered to
+//! this machine's apps.
+//!
 //! The bar says what the branch did to a file of the worktree. One it
 //! changed shows bars beside the lines added and changed and a notch
 //! where lines were removed, and has a switch to its diff on the branch:
@@ -23,11 +27,16 @@ use std::sync::Arc;
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 
 use super::*;
+use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
+use crate::server_files::{For, ServerFiles, Want};
 
 /// How often the file shown is checked for a change on disk.
 pub(super) const REREAD: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How often a server's is, which takes a question to it.
+const SERVER_REREAD: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The width under which a bar with a switch or a diff drops the file's
 /// folder, its buttons' labels and the diff's split and wrap buttons.
@@ -182,7 +191,7 @@ pub(super) enum Mark {
 pub(super) enum FileRef {
     /// Relative to the worktree.
     Worktree(String),
-    /// Wherever it is.
+    /// Wherever it is on the panel's host.
     Local(PathBuf),
 }
 
@@ -268,12 +277,15 @@ impl ChangesView {
         self.viewing.as_ref().filter(|v| v.tab == Tab::File)
     }
 
+    /// The server the panel's files are on; `None` for this machine.
+    pub(super) fn server(&self, cx: &App) -> Option<HostId> {
+        let host = self.hub.read(cx).host();
+        (!host.is_local()).then(|| host.clone())
+    }
+
     /// Shows the file at `path`, relative to the worktree, whole at
-    /// `line`. Disabled on remote hosts so a matching local path is never read.
+    /// `line`.
     pub fn open_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).host().is_local() {
-            return;
-        }
         if let Some(folder) = &self.folder {
             let path = Path::new(&folder.path).join(path);
             return self.visit(FileRef::Local(path), line, cx);
@@ -281,12 +293,21 @@ impl ChangesView {
         self.visit(FileRef::Worktree(path), line, cx);
     }
 
-    /// Shows the local file at `path`, which may be outside the worktree,
-    /// whole at `line`. A file in the worktree shows as a citation of it
-    /// does. Refused on remote hosts so a matching local path is never read.
+    /// Shows the file at `path` on the panel's host, which may be outside
+    /// the worktree, whole at `line`. A file in the worktree shows as a
+    /// citation of it does.
     pub fn view_local(&mut self, path: PathBuf, line: Option<u32>, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).host().is_local() {
-            return;
+        if self.server(cx).is_some() {
+            // Where links lead is the server's to say.
+            let path = rendered::normal(&path);
+            let inside = (self.worktree.as_ref().filter(|_| self.folder.is_none()))
+                .and_then(|w| path.strip_prefix(&w.path).ok()?.to_str())
+                .filter(|inside| !inside.is_empty())
+                .map(str::to_owned);
+            return match inside {
+                Some(inside) => self.open_file(inside, line, cx),
+                None => self.visit(FileRef::Local(path), line, cx),
+            };
         }
         if self.folder.is_none()
             && let Some(worktree) = &self.worktree
@@ -432,7 +453,27 @@ impl ChangesView {
                 }
             }
             Place::File { file, line, top } => {
-                if !self.hub.read(cx).host().is_local() {
+                if let Some(server) = self.server(cx) {
+                    let (shown, local, path) = match file {
+                        FileRef::Worktree(path) => {
+                            let Some(worktree) = &self.worktree else {
+                                return;
+                            };
+                            let absolute = Path::new(&worktree.path).join(&path);
+                            (path, None, absolute)
+                        }
+                        FileRef::Local(path) => (
+                            path.to_string_lossy().into_owned(),
+                            Some(path.clone()),
+                            path,
+                        ),
+                    };
+                    self.going = None;
+                    self.show_server_file(server, shown, local, path, line, top, cx);
+                    self.relist();
+                    self.ask_git(cx);
+                    self.refind(cx);
+                    cx.notify();
                     return;
                 }
                 let (shown, local, path, read): (_, _, _, Reader) = match file {
@@ -544,12 +585,122 @@ impl ChangesView {
             }
         });
         self.show_viewing(path, local, absolute, line, top, task, picture, cx);
-        if markdown && let Some(viewing) = &mut self.viewing {
+        if markdown {
+            self.render_markdown(None, cx);
+        }
+    }
+
+    /// Has the Markdown file shown, on `server` if on one, show rendered.
+    fn render_markdown(&mut self, server: Option<HostId>, cx: &mut Context<Self>) {
+        if let Some(viewing) = &mut self.viewing {
             viewing.rendered = Some(rendered::Rendered::new(
+                server,
                 &viewing.absolute,
                 self.web_links.clone(),
                 cx,
             ));
+        }
+    }
+
+    /// [`Self::show_read`], of a file on `server`, whose copies here are
+    /// read. Once it shows, it stays while the server can't be asked.
+    #[allow(clippy::too_many_arguments)]
+    fn show_server_file(
+        &mut self,
+        server: HostId,
+        path: String,
+        local: Option<PathBuf>,
+        absolute: PathBuf,
+        line: Option<u32>,
+        top: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = picture::kind(&absolute);
+        let markdown = rendered::is_markdown(&absolute);
+        let (shown, from) = (path.clone(), absolute.to_string_lossy().into_owned());
+        let svg = cx.svg_renderer();
+        let host = server.clone();
+        let task = cx.spawn(async move |this, cx| {
+            if kind == Some(picture::Kind::Still) {
+                let note =
+                    Patch::Note("Chasm can't show a file of this kind from a server.".into());
+                let _ = this.update(cx, |this, cx| this.viewed(note, None, None, true, cx));
+                return;
+            }
+            let want = match kind {
+                Some(_) => Want::Whole,
+                None => Want::Start(VIEW_BYTES + 1),
+            };
+            let mut seen = None;
+            let mut told: Option<String> = None;
+            let mut first = true;
+            loop {
+                let copy = this.update(cx, |_, cx| {
+                    ServerFiles::global(cx).update(cx, |files, cx| {
+                        files.fetch(&server, &from, want, For::Opening, cx)
+                    })
+                });
+                let Ok(copy) = copy else {
+                    return;
+                };
+                let shown = match copy.await {
+                    Ok(copy) if seen == Some(copy.facts) => Ok(()),
+                    Ok(copy) => {
+                        seen = Some(copy.facts);
+                        told = None;
+                        let was_first = std::mem::take(&mut first);
+                        if let Some(kind) = kind {
+                            let svg = svg.clone();
+                            let loaded = cx
+                                .background_spawn(async move {
+                                    picture::load(kind, &copy.path, None, &svg)
+                                })
+                                .await
+                                .map_err(SharedString::from);
+                            this.update(cx, |this, cx| this.pictured(loaded, was_first, cx))
+                        } else {
+                            let (text, blocks) = cx
+                                .background_spawn(async move {
+                                    let mut text = read_text(&copy.path);
+                                    if let Ok(Text {
+                                        cut: Some(size), ..
+                                    }) = &mut text
+                                    {
+                                        *size = copy.facts.size;
+                                    }
+                                    let blocks = (text.as_ref().ok())
+                                        .filter(|_| markdown)
+                                        .map(|t| rendered::parse(&t.lines));
+                                    (text, blocks)
+                                })
+                                .await;
+                            let (patch, cut) = shown_whole(&shown, text);
+                            this.update(cx, |this, cx| {
+                                this.viewed(patch, cut, blocks, was_first, cx)
+                            })
+                        }
+                    }
+                    Err(e) if (e.sure || seen.is_none()) && told.as_ref() != Some(&e.why) => {
+                        seen = None;
+                        told = Some(e.why.clone());
+                        this.update(cx, |this, cx| match kind {
+                            Some(_) => this.pictured(Err(e.why.into()), first, cx),
+                            None => this.viewed(Patch::Note(e.why), None, None, first, cx),
+                        })
+                    }
+                    Err(_) => Ok(()),
+                };
+                if shown.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(SERVER_REREAD).await;
+            }
+        });
+        let picture = (kind == Some(picture::Kind::Image))
+            .then(|| picture::Picture::new(picture::Kind::Image));
+        self.show_viewing(path, local, absolute, line, top, task, picture, cx);
+        if markdown {
+            self.render_markdown(Some(host), cx);
         }
     }
 
@@ -566,7 +717,11 @@ impl ChangesView {
         picture: Option<picture::Picture>,
         cx: &mut Context<Self>,
     ) {
-        let external = crate::chat::opens_externally(&absolute);
+        // Nothing here opens what is on a server.
+        let external = match self.server(cx) {
+            Some(_) => None,
+            None => crate::chat::opens_externally(&absolute),
+        };
         let list = ListState::new(0, ListAlignment::Top, px(200.));
         let selection = code_selection(&list, cx);
         let source = self.sources.contains(&absolute);
@@ -983,7 +1138,12 @@ impl ChangesView {
         if let Some(label) = viewing.external {
             items.push(MenuItem::action(label, MenuPick::OpenExternally));
         }
-        items.push(MenuItem::action(crate::open_in::REVEAL, MenuPick::Reveal));
+        if self.server(cx).is_none() {
+            items.push(MenuItem::action(crate::open_in::REVEAL, MenuPick::Reveal));
+        } else {
+            // Its separator parts nothing.
+            items.pop();
+        }
         items
     }
 
@@ -1436,7 +1596,9 @@ impl ChangesView {
         let body = match &viewing.patch {
             None => loading("file-loading", "Reading the file…"),
             // It may open in another app: one picked, never launched.
-            Some(Patch::Note(note)) => picture::note(note, &viewing.absolute),
+            Some(Patch::Note(note)) => {
+                picture::note(note, &viewing.absolute, self.server(cx).is_none())
+            }
             Some(Patch::Ready { widest, .. }) => {
                 let max_x = match self.wrap_on {
                     true => px(0.),

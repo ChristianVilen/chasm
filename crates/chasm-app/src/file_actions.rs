@@ -122,6 +122,7 @@ impl FileTarget {
     /// worktree.
     pub fn is_absolute(&self) -> bool {
         std::path::Path::new(&self.path).is_absolute()
+            || !self.host.is_local() && crate::paths::is_tilded(&self.path)
     }
 
     pub fn absolute(&self) -> String {

@@ -4772,6 +4772,10 @@ impl Shell {
         let Some(worktree) = self.selected_worktree() else {
             return self.copy(hash, cx);
         };
+        // The lookup reads this machine's repositories.
+        if !self.host.id().is_local() {
+            return self.show_commit(hash, window, cx);
+        }
         let (root, named) = (std::path::PathBuf::from(&worktree.path), [hash]);
         let read = cx.background_spawn(async move {
             let found = chat::commit_links::lookup(&root, &named);

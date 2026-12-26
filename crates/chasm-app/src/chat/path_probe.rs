@@ -6,15 +6,20 @@
 //! probe notifies its observers when an answer changes what is known. An
 //! answer older than [`FRESH`] is read again the next time the path is
 //! asked about, keeping the old answer until then, so files written after
-//! a chat named them, or removed since, show up as such.
+//! a chat named them, or removed since, show up as such. Paths on a server
+//! are asked of the server.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use chasm_protocol::FileFact;
 use gpui::{App, AppContext as _, Context, Entity, Global};
+
+use crate::hosts::HostId;
+use crate::server_files::ServerFiles;
 
 /// How long an answer stands before asking reads the path again.
 const FRESH: Duration = Duration::from_secs(5);
@@ -47,6 +52,11 @@ enum Check {
         root: PathBuf,
         relative: String,
     },
+    /// A file on a server, which chasmd there looks at.
+    Server {
+        host: HostId,
+        path: String,
+    },
 }
 
 impl Check {
@@ -77,6 +87,8 @@ impl Check {
                 }
                 false
             }
+            // Asked of the server instead.
+            Self::Server { .. } => false,
         }
     }
 }
@@ -95,6 +107,11 @@ impl PathProbe {
         probe
     }
 
+    /// The probe, if any chat made it.
+    pub(crate) fn try_probe(cx: &App) -> Option<Probe> {
+        (cx.try_global::<GlobalProbe>()).map(|g| g.0.read(cx).probe())
+    }
+
     fn new(cx: &mut Context<Self>) -> Self {
         let (ask, asked) = async_channel::unbounded::<Check>();
         cx.spawn(async move |this, cx| {
@@ -104,6 +121,25 @@ impl PathProbe {
                     && let Ok(path) = asked.try_recv()
                 {
                     batch.push(path);
+                }
+                let mut servers: BTreeMap<HostId, Vec<String>> = BTreeMap::new();
+                batch.retain(|check| match check {
+                    Check::Server { host, path } => {
+                        (servers.entry(host.clone()).or_default()).push(path.clone());
+                        false
+                    }
+                    _ => true,
+                });
+                let asked = this.update(cx, |_, cx| {
+                    for (host, paths) in servers {
+                        Self::ask_server(host, paths, cx);
+                    }
+                });
+                if asked.is_err() {
+                    break;
+                }
+                if batch.is_empty() {
+                    continue;
                 }
                 let read = cx
                     .background_spawn(async move {
@@ -135,6 +171,35 @@ impl PathProbe {
         }
     }
 
+    /// Asks `host` about `paths`, on its own so that a slow server doesn't
+    /// hold up other answers. One that can't say leaves things as they are.
+    fn ask_server(host: HostId, paths: Vec<String>, cx: &mut Context<Self>) {
+        let facts =
+            ServerFiles::global(cx).update(cx, |files, cx| files.facts(&host, paths.clone(), cx));
+        cx.spawn(async move |this, cx| {
+            let facts = facts.await;
+            let _ = this.update(cx, |this, cx| {
+                let read = (paths.into_iter().enumerate())
+                    .map(|(at, path)| {
+                        let check = Check::Server {
+                            host: host.clone(),
+                            path,
+                        };
+                        let file = match &facts {
+                            Ok(facts) => matches!(facts[at], FileFact::File { .. }),
+                            Err(_) => this.probe.known(&check),
+                        };
+                        (check, file)
+                    })
+                    .collect();
+                if this.probe.learn(read) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn probe(&self) -> Probe {
         self.probe.clone()
     }
@@ -145,6 +210,22 @@ impl Probe {
     /// isn't, or the answer is stale.
     pub(crate) fn is_file(&self, path: &Path) -> Option<bool> {
         self.answer(Check::File(path.to_owned()))
+    }
+
+    /// [`Self::is_file`], of a path on `host`.
+    pub(crate) fn is_file_on(&self, host: &HostId, path: &Path) -> Option<bool> {
+        if host.is_local() {
+            return self.is_file(path);
+        }
+        self.answer(Check::Server {
+            host: host.clone(),
+            path: path.to_str()?.to_owned(),
+        })
+    }
+
+    /// Whether `check` was a file when last looked at.
+    fn known(&self, check: &Check) -> bool {
+        (self.0.borrow().known.get(check)).is_some_and(|(file, _)| *file)
     }
 
     /// Check just a cited path in a folder without listing the whole tree.

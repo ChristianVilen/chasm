@@ -30,6 +30,8 @@ use markup::{Block, Length, Picture};
 
 use super::*;
 use crate::chat::quote::{QuoteUi, is_quote_key};
+use crate::hosts::HostId;
+use crate::server_files::{ServerFiles, Shown};
 
 /// A Markdown file as read.
 #[derive(Default)]
@@ -55,6 +57,8 @@ pub(super) struct Rendered {
     texts: Vec<Vec<String>>,
     pub list: ListState,
     pub selection: Entity<TextSelection>,
+    /// The server the file is on, if one.
+    server: Option<HostId>,
     style: Rc<MarkupStyle>,
     front_style: Rc<MarkupStyle>,
 }
@@ -122,8 +126,10 @@ fn front_matter_end(lines: &[String]) -> Option<usize> {
 }
 
 impl Rendered {
-    /// A view of the file at `absolute`, its blocks yet to be read.
+    /// A view of the file at `absolute`, on `server` if on one, its blocks
+    /// yet to be read.
     pub fn new(
+        server: Option<HostId>,
         absolute: &Path,
         web_links: Option<ExplicitLink>,
         cx: &mut Context<ChangesView>,
@@ -138,7 +144,8 @@ impl Rendered {
             texts: Vec::new(),
             list,
             selection,
-            style: file_style(absolute, &folds, web_links, cx),
+            style: file_style(server.clone(), absolute, &folds, web_links, cx),
+            server,
             front_style: Rc::new(front_markup()),
             folds,
         }
@@ -152,7 +159,7 @@ impl Rendered {
         web_links: Option<ExplicitLink>,
         cx: &mut Context<ChangesView>,
     ) {
-        self.style = file_style(absolute, &self.folds, web_links, cx);
+        self.style = file_style(self.server.clone(), absolute, &self.folds, web_links, cx);
         self.front_style = Rc::new(front_markup());
         style::refresh_found_colors(&self.selection, cx);
     }
@@ -380,6 +387,7 @@ fn slug(text: &str) -> String {
 }
 
 fn file_style(
+    server: Option<HostId>,
     absolute: &Path,
     folds: &Folds,
     web_links: Option<ExplicitLink>,
@@ -388,19 +396,29 @@ fn file_style(
     let dir = absolute.parent().map(Path::to_path_buf).unwrap_or_default();
     Rc::new(MarkupStyle {
         web_link: web_links,
-        ..file_markup(dir, folds.clone(), cx.weak_entity())
+        ..file_markup(server, dir, folds.clone(), cx.weak_entity())
     })
 }
 
 /// The chat's Markdown, with links and images resolved from `dir`, the
-/// file's folder, what they open shown by `panel`, and its details open
+/// file's folder, on `server` if on one, what they open shown by `panel`, and its details open
 /// as `folds` says.
-fn file_markup(dir: PathBuf, folds: Folds, panel: WeakEntity<ChangesView>) -> MarkupStyle {
+fn file_markup(
+    server: Option<HostId>,
+    dir: PathBuf,
+    folds: Folds,
+    panel: WeakEntity<ChangesView>,
+) -> MarkupStyle {
     let mut s = style::chat_markup(true, 1.);
     let images = dir.clone();
     let view = panel.clone();
-    s.explicit_link = Some(Rc::new(move |target| link(target, &dir, &panel)));
-    s.image = Some(Rc::new(move |src, _, picture| image(src, picture, &images)));
+    let (from, opener) = (server.clone(), panel.clone());
+    s.explicit_link = Some(Rc::new(move |target| {
+        link(target, server.as_ref(), &dir, &panel)
+    }));
+    s.image = Some(Rc::new(move |src, _, picture| {
+        image(src, picture, from.as_ref(), &images, &opener)
+    }));
     s.image_rows = true;
     s.disclosure = Some(Disclosure {
         is_open: Rc::new(move |item, ix| {
@@ -432,7 +450,7 @@ fn front_markup() -> MarkupStyle {
 }
 
 /// `path` with its `.` and `..` parts taken out.
-fn normal(path: &Path) -> PathBuf {
+pub(super) fn normal(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -447,8 +465,9 @@ fn normal(path: &Path) -> PathBuf {
 }
 
 /// The file `target` names from `dir`, with its fragment: a relative or
-/// absolute path, or a `file://` URL.
-fn locate<'t>(target: &'t str, dir: &Path) -> Option<(PathBuf, Option<&'t str>)> {
+/// absolute path, or a `file://` URL. One on a `server` may be in its home
+/// directory, `~`.
+fn locate<'t>(target: &'t str, dir: &Path, server: bool) -> Option<(PathBuf, Option<&'t str>)> {
     let (path, fragment) = match target.split_once('#') {
         Some((path, fragment)) => (path, Some(fragment).filter(|f| !f.is_empty())),
         None => (target, None),
@@ -473,9 +492,11 @@ fn locate<'t>(target: &'t str, dir: &Path) -> Option<(PathBuf, Option<&'t str>)>
         return None;
     }
     let path = Path::new(&path);
-    let path = match path.is_absolute() {
+    let whole =
+        |path: &Path| path.is_absolute() || (server && path.starts_with(crate::paths::SERVER_HOME));
+    let path = match whole(path) {
         true => normal(path),
-        false if dir.is_absolute() => normal(&dir.join(path)),
+        false if whole(dir) => normal(&dir.join(path)),
         false => return None,
     };
     Some((path, fragment))
@@ -491,8 +512,14 @@ fn fragment_line(fragment: Option<&str>) -> Option<u32> {
 /// What a link to `target` in a file in `dir` does: `#heading` scrolls
 /// to it, another file opens in `panel`, at the line a `#L42` fragment
 /// names, an HTML document in the browser, and a folder or an executable
-/// is revealed. Web and mail links don't come here.
-fn link(target: &str, dir: &Path, panel: &WeakEntity<ChangesView>) -> Option<Link> {
+/// is revealed. Any file on a `server` opens in `panel`, which says so if
+/// it can't. Web and mail links don't come here.
+fn link(
+    target: &str,
+    server: Option<&HostId>,
+    dir: &Path,
+    panel: &WeakEntity<ChangesView>,
+) -> Option<Link> {
     let shown: SharedString = target.to_owned().into();
     let tip = shown.clone();
     let tooltip =
@@ -512,8 +539,17 @@ fn link(target: &str, dir: &Path, panel: &WeakEntity<ChangesView>) -> Option<Lin
             menu: None,
         })));
     }
-    let (path, fragment) = locate(target, dir)?;
+    let (path, fragment) = locate(target, dir, server.is_some())?;
     let line = fragment_line(fragment);
+    if server.is_some() {
+        return Some(Link::Action(Rc::new(LinkAction {
+            shift: false,
+            target: shown,
+            open: view_in(panel, path, line),
+            tooltip,
+            menu: None,
+        })));
+    }
     if !path.exists() {
         return None;
     }
@@ -542,14 +578,28 @@ fn link(target: &str, dir: &Path, panel: &WeakEntity<ChangesView>) -> Option<Lin
     })))
 }
 
-/// An image a file in `dir` shows, at the size `picture` gives it or its
-/// own, up to the width.
+/// Shows the file at `path` in `panel`, at `line`.
+fn view_in(
+    panel: WeakEntity<ChangesView>,
+    path: PathBuf,
+    line: Option<u32>,
+) -> chasm_ui::inline_text::OpenLink {
+    Box::new(move |_, cx| {
+        let path = path.clone();
+        (panel.update(cx, |panel, cx| panel.view_local(path, line, cx))).ok();
+    })
+}
+
+/// An image that a file in `dir`, on `server` if there, shows: at the size
+/// `picture` gives it or its own, up to the width.
 fn image(
     src: &str,
     picture: Option<&Picture>,
+    server: Option<&HostId>,
     dir: &Path,
+    panel: &WeakEntity<ChangesView>,
 ) -> Option<(chasm_markup_view::RenderPreview, Link)> {
-    let (path, None) = locate(src, dir)? else {
+    let (path, None) = locate(src, dir, server.is_some())? else {
         return None;
     };
     let ext = path.extension()?.to_ascii_lowercase();
@@ -565,21 +615,35 @@ fn image(
     let link = Link::Action(Rc::new(LinkAction {
         shift: false,
         target: target.clone(),
-        open: Box::new(move |_, cx| crate::shell::reveal(&revealed, cx)),
+        open: match server {
+            Some(_) => view_in(panel.clone(), revealed, None),
+            None => Box::new(move |_, cx| crate::shell::reveal(&revealed, cx)),
+        },
         tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
         menu: None,
     }));
     let (width, height) = picture.map_or((None, None), |p| (p.width, p.height));
     let svg = ext == "svg";
+    let server = server.cloned();
     let render: chasm_markup_view::RenderPreview = Box::new(move |window, cx| {
-        if !path.is_file() {
-            return None;
-        }
         let shown = |element: gpui::Div| {
             Some(Preview {
                 element: element.mt(style::space::S4),
                 zoom: None,
             })
+        };
+        let path = match &server {
+            Some(server) => {
+                let there = path.to_string_lossy();
+                let files = ServerFiles::global(cx);
+                match files.update(cx, |files, cx| files.preview(server, &there, cx)) {
+                    Shown::Ready(copy) => copy,
+                    Shown::Reading => return shown(div()),
+                    Shown::Failed => return None,
+                }
+            }
+            None if !path.is_file() => return None,
+            None => path,
         };
         let file = Resource::Path(path.clone().into());
         let read = match window.use_asset::<ImgResourceLoader>(&file, cx) {
@@ -914,8 +978,17 @@ mod tests {
     #[cfg(windows)]
     fn drive_links_reject_streams_and_encoded_shares() {
         for link in ["file:///C:/repo/a.md:stream", "%5C%5Cserver%5Cshare%5Ca.md"] {
-            assert_eq!(locate(link, Path::new("C:/repo")), None);
+            assert_eq!(locate(link, Path::new("C:/repo"), false), None);
         }
+    }
+
+    #[test]
+    fn a_servers_links_may_be_in_its_home_directory() {
+        let at = |target, dir| locate(target, Path::new(dir), true).map(|(p, _)| p);
+        assert_eq!(at("a.md", "~/notes"), Some("~/notes/a.md".into()));
+        assert_eq!(at("../a.md", "~/notes"), Some("~/a.md".into()));
+        assert_eq!(at("~/b.md", "~/notes"), Some("~/b.md".into()));
+        assert_eq!(at("~/b.md", "/r/docs"), Some("~/b.md".into()));
     }
 
     #[test]
@@ -926,7 +999,7 @@ mod tests {
             "/r/docs"
         });
         let at = |t| {
-            locate(t, dir).map(|(p, f)| {
+            locate(t, dir, false).map(|(p, f)| {
                 (
                     p.to_string_lossy()
                         .replace('\\', "/")

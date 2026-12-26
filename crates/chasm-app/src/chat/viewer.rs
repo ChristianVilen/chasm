@@ -24,6 +24,7 @@ use super::ChatView;
 use super::attachments::images::local::Decoded;
 use super::model::RowKey;
 use crate::icons::{Icon, icon};
+use crate::server_files::ServerFiles;
 use crate::style;
 use crate::style::Typed as _;
 
@@ -453,6 +454,18 @@ fn deliver<H: ImageHost>(read: Task<Option<Arc<RenderImage>>>, cx: &mut Context<
 pub(super) const MARGIN_X: gpui::Rems = style::r(24.);
 pub(super) const MARGIN_Y: gpui::Rems = style::r(56.);
 
+/// The file that the image file at `path` stands for: on a server, if it is
+/// a copy of one there.
+fn named_file(path: &std::path::Path, cx: &App) -> PathBuf {
+    ServerFiles::origin(path, cx).map_or_else(|| path.to_owned(), |(_, there)| there)
+}
+
+/// Whether a view of `host` may show the image file at `path`: one of this
+/// machine, or a copy of one of the server's.
+fn shown_from(host: &crate::hosts::HostId, path: &std::path::Path, cx: &App) -> bool {
+    host.is_local() || ServerFiles::origin(path, cx).is_some_and(|(from, _)| from == *host)
+}
+
 impl ChatView {
     /// Asks the host for the menu of an image whose pixels are in the file
     /// at `image`, at `at`: a file the chat names where `named`, else one
@@ -467,7 +480,8 @@ impl ChatView {
         let file = named.then(|| {
             let root = self.worktree().map(|w| w.path);
             let host = self.host_id(cx);
-            crate::file_actions::FileTarget::linked_on(host, root.as_deref(), &image, None)
+            let named = named_file(&image, cx);
+            crate::file_actions::FileTarget::linked_on(host, root.as_deref(), &named, None)
         });
         cx.emit(crate::file_actions::ImageMenuRequested { image, file, at });
     }
@@ -523,6 +537,7 @@ impl ChatView {
                 _ => {}
             }
         }
+        let host = self.host_id(cx);
         let mut shots: Vec<Shot> = Vec::new();
         let mut add = |shot: Shot| {
             if !shots.iter().any(|seen| seen.same(&shot)) {
@@ -557,7 +572,16 @@ impl ChatView {
             // A file that isn't there shows as its alt text.
             for span in found {
                 for mut paths in self.span_images(span, reply) {
-                    paths.retain(|path| path.is_file());
+                    match host.is_local() {
+                        true => paths.retain(|path| path.is_file()),
+                        // Those of a server's that were read already.
+                        false => {
+                            paths = (paths.iter())
+                                .find_map(|p| ServerFiles::at_hand(&host, &p.to_string_lossy(), cx))
+                                .into_iter()
+                                .collect();
+                        }
+                    }
                     if !paths.is_empty() {
                         add(Shot::File(paths));
                     }
@@ -665,7 +689,7 @@ impl ImageHost for ChatView {
         Some(crate::file_actions::FileTarget::linked_on(
             self.host_id(cx),
             root.as_deref(),
-            image,
+            &named_file(image, cx),
             None,
         ))
     }
@@ -731,7 +755,7 @@ pub(crate) trait ImageHost: Sized + 'static {
                 Some((super::attachments::images::stored(image, cx)?, false))
             }
             Picture::Local { path, .. } => {
-                (self.image_host_id(cx).is_local()).then(|| (path.clone(), true))
+                shown_from(&self.image_host_id(cx), path, cx).then(|| (path.clone(), true))
             }
             Picture::Revision { .. } => None,
         }
@@ -904,7 +928,7 @@ pub(crate) trait ImageHost: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.image_host_id(cx).is_local() {
+        if !shown_from(&self.image_host_id(cx), &path, cx) {
             return;
         }
         let (picture, read) = local_picture(path, shown, cx);

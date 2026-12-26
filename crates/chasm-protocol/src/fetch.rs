@@ -418,6 +418,12 @@ pub enum FetchReq {
         after: Option<String>,
         limit: u32,
     },
+    /// The folders of the registered projects, all their worktrees
+    /// included: what an app elsewhere may read files in.
+    ProjectFolders {},
+    /// What is at each of `paths`, absolute or starting with `~/`, at most
+    /// [`MAX_FILE_FACTS`] of them.
+    FileFacts { paths: Vec<String> },
     /// Validates a path on the destination host as a Git checkout or folder
     /// project without creating or modifying anything.
     ValidateCheckout { path: String },
@@ -692,12 +698,40 @@ pub enum FetchBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
     },
+    ProjectFolders {
+        folders: Vec<String>,
+    },
+    /// In the order of the paths asked about.
+    FileFacts {
+        facts: Vec<FileFact>,
+    },
     ValidateCheckout {
         result: crate::CheckoutValidation,
     },
     Transfer {
         body: Box<crate::TransferFetchBody>,
     },
+}
+
+/// The most paths one [`FetchReq::FileFacts`] asks about.
+pub const MAX_FILE_FACTS: usize = 256;
+
+/// What is at a path of chasmd's machine, for an app elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileFact {
+    /// Nothing, in a project's folder.
+    Missing {},
+    /// The path is or leads outside the projects' folders, whatever is
+    /// there.
+    Outside {},
+    File {
+        bytes: u64,
+        /// When it was last written, in milliseconds since 1970.
+        modified_ms: i64,
+    },
+    Folder {},
+    /// A pipe, socket or device.
+    Other {},
 }
 
 /// Which changes of a worktree a review shows.

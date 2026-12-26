@@ -1363,6 +1363,7 @@ fn custom_project_names_rename_persist_promote_and_stay_display_only() {
         effort: None,
         issue: None,
         issue_title: None,
+        mode: None,
         last_picked: false,
     }) {
         ActResult::Rejected {
@@ -1702,6 +1703,63 @@ fn host_info_advertises_remote_browse_and_serves_directory_and_checkout_fetches(
         }) => {}
         other => panic!("expected Missing, got {other:?}"),
     }
+}
+
+#[test]
+fn file_facts_tell_only_of_the_projects_folders() {
+    use chasm_protocol::FileFact;
+
+    let live = Live::with_config(&[], &[], ROOTS);
+    let home = live.env.home.path().canonicalize().unwrap();
+    let (mut app, _index) = app_with_index(&live);
+    let folder = home.join("notes");
+    fs::create_dir_all(folder.join("sub")).unwrap();
+    fs::write(folder.join("a.md"), "hello").unwrap();
+    fs::write(home.join("secret"), "s").unwrap();
+    std::os::unix::fs::symlink(home.join("secret"), folder.join("link")).unwrap();
+    let paths: Vec<String> = ["a.md", "sub", "none", "link", "../secret"]
+        .iter()
+        .map(|name| folder.join(name).to_str().unwrap().to_owned())
+        .collect();
+    let mut facts = |paths: &[String]| match app.fetch(FetchReq::FileFacts {
+        paths: paths.to_vec(),
+    }) {
+        Ok(FetchBody::FileFacts { facts }) => facts,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(facts(&paths), [FileFact::Outside {}; 5]);
+
+    let root = folder.to_str().unwrap().to_owned();
+    open(&mut app, &folder);
+    // The folders found before stand for a moment.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        match app.fetch(FetchReq::ProjectFolders {}) {
+            Ok(FetchBody::ProjectFolders { folders }) if folders.contains(&root) => break,
+            Ok(FetchBody::ProjectFolders { .. }) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let Ok(FetchBody::FileFacts { facts }) = app.fetch(FetchReq::FileFacts { paths }) else {
+        panic!("no facts")
+    };
+    let FileFact::File { bytes, modified_ms } = facts[0] else {
+        panic!("{facts:?}")
+    };
+    assert!(bytes == 5 && modified_ms > 0);
+    assert_eq!(
+        facts[1..],
+        [
+            FileFact::Folder {},
+            FileFact::Missing {},
+            FileFact::Outside {},
+            FileFact::Outside {}
+        ]
+    );
+    let many = vec![root; chasm_protocol::MAX_FILE_FACTS + 1];
+    assert!(app.fetch(FetchReq::FileFacts { paths: many }).is_err());
 }
 
 /// Muting a project is stored with it: it holds over a restart, and for one

@@ -1,0 +1,561 @@
+//! A server's files as this machine shows them: what is at a path there,
+//! asked over the chat's connection, and copies of files, read over
+//! connections of their own so that nothing else waits for them.
+//!
+//! The copies are in a private temporary directory, each under its own
+//! name in a folder of its own, until Chasm quits or they are too many.
+//! What reads local files then shows them; menus and titles name the file
+//! on the server ([`ServerFiles::origin`]).
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use chasm_client::bridge::MAX_READ_BYTES;
+use chasm_client::read_file::Facts;
+use chasm_client::ssh::SshError;
+use chasm_protocol::{FetchBody, FetchError, FetchReq, FileFact};
+use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use tempfile::TempDir;
+
+use crate::hosts::{HostId, HostRegistry};
+use crate::remote_files::{ServerStore, reason, run_blocking};
+
+/// How long a preview shows before a look whether its file changed.
+const RECHECK: Duration = Duration::from_secs(5);
+/// How many bytes of copies are kept.
+const KEPT_BYTES: u64 = 256 << 20;
+
+/// How much of a file is wanted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    /// All of it, or nothing of one larger than a server gives.
+    Whole,
+    /// Its first bytes, this many at most.
+    Start(u64),
+}
+
+/// What a read is for. Those for one thing take turns, so that together
+/// they don't crowd out the chat's connection, and none waits for a read
+/// for something else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum For {
+    /// A file the user opened.
+    Opening,
+    /// An image that a chat or a document shows.
+    Preview,
+}
+
+/// Why there is no file to show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    /// As a sentence.
+    pub why: String,
+    /// The file itself is why, rather than the way to it.
+    pub sure: bool,
+}
+
+/// A copy of a server's file, or of its start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerCopy {
+    /// Where it is on this machine.
+    pub path: PathBuf,
+    /// The file as it was when it was read.
+    pub facts: Facts,
+}
+
+struct Kept {
+    /// What the copy is in, deleted with this.
+    _folder: TempDir,
+    host: HostId,
+    path: String,
+    want: Want,
+    copy: ServerCopy,
+    bytes: u64,
+    used: Instant,
+}
+
+/// An image a view asked for with [`ServerFiles::preview`].
+#[derive(Default)]
+struct Preview {
+    copy: Option<PathBuf>,
+    failed: bool,
+    asked: Option<Instant>,
+    reading: Option<Task<()>>,
+}
+
+/// What there is to show of an image on a server.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown {
+    Reading,
+    Failed,
+    /// The copy to show.
+    Ready(PathBuf),
+}
+
+/// The copies; it notifies when a preview arrives, changes or fails.
+#[derive(Default)]
+pub struct ServerFiles {
+    dir: Option<TempDir>,
+    kept: Vec<Kept>,
+    previews: HashMap<(HostId, String), Preview>,
+}
+
+struct GlobalFiles(Entity<ServerFiles>);
+
+impl Global for GlobalFiles {}
+
+/// Stops a read when nobody waits for it any more.
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// What the reads from `server` for one thing take turns by.
+fn turn(server: &HostId, what: For) -> Arc<async_lock::Mutex<()>> {
+    type Turns = BTreeMap<(HostId, For), Arc<async_lock::Mutex<()>>>;
+    static TURNS: Mutex<Turns> = Mutex::new(BTreeMap::new());
+    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    turns.entry((server.clone(), what)).or_default().clone()
+}
+
+impl ServerFiles {
+    pub fn global(cx: &mut App) -> Entity<Self> {
+        if let Some(g) = cx.try_global::<GlobalFiles>() {
+            return g.0.clone();
+        }
+        let files = cx.new(|cx: &mut Context<Self>| {
+            // Statics and globals aren't dropped as the app quits.
+            cx.on_app_quit(|this: &mut Self, _| {
+                this.dir.take();
+                async {}
+            })
+            .detach();
+            Self::default()
+        });
+        cx.set_global(GlobalFiles(files.clone()));
+        files
+    }
+
+    fn try_global(cx: &App) -> Option<&Self> {
+        cx.try_global::<GlobalFiles>().map(|g| g.0.read(cx))
+    }
+
+    /// The server's file that `path`, on this machine, is a copy of.
+    pub fn origin(path: &Path, cx: &App) -> Option<(HostId, PathBuf)> {
+        (Self::try_global(cx)?.kept.iter())
+            .find(|kept| kept.copy.path == path)
+            .map(|kept| (kept.host.clone(), kept.path.clone().into()))
+    }
+
+    /// The latest whole copy of the file at `path` on `host`, if there is
+    /// one.
+    pub fn at_hand(host: &HostId, path: &str, cx: &App) -> Option<PathBuf> {
+        (Self::try_global(cx)?.kept.iter().rev())
+            .find(|k| k.path == path && k.host == *host && k.want == Want::Whole)
+            .map(|kept| kept.copy.path.clone())
+    }
+
+    /// What is at each of `paths` on `host`.
+    pub fn facts(
+        &mut self,
+        host: &HostId,
+        paths: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<FileFact>, Failure>> {
+        let entry = HostRegistry::try_global(cx).and_then(|registry| {
+            let entry = registry.read(cx).entry(host)?;
+            Some((entry.hub().clone(), entry.display_name().to_owned()))
+        });
+        let Some((hub, server)) = entry else {
+            return Task::ready(Err(away("The server")));
+        };
+        let asked = paths.len();
+        let (done, answer) = async_channel::bounded(1);
+        let me = cx.weak_entity();
+        hub.update(cx, |hub, _| {
+            hub.fetch_then(FetchReq::FileFacts { paths }, me, move |_, _, body, _| {
+                let _ = done.try_send(body);
+            })
+        });
+        cx.background_spawn(async move {
+            match answer.recv().await {
+                Ok(Ok(FetchBody::FileFacts { facts })) if facts.len() == asked => Ok(facts),
+                Ok(Err(FetchError::Unsupported {})) => Err(outdated(&server)),
+                Ok(Err(FetchError::Internal { message })) => Err(Failure {
+                    why: format!("{server} can't be asked for the file: {message}"),
+                    sure: false,
+                }),
+                _ => Err(away(&server)),
+            }
+        })
+    }
+
+    /// A copy of the file at `path` on `host`, one made before if the file
+    /// is the same. Dropping the task stops the read.
+    pub fn fetch(
+        &mut self,
+        host: &HostId,
+        path: &str,
+        want: Want,
+        what: For,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ServerCopy, Failure>> {
+        let facts = self.facts(host, vec![path.to_owned()], cx);
+        let (host, path) = (host.clone(), path.to_owned());
+        cx.spawn(async move |this, cx| {
+            let gone = || away("The server");
+            let fact = facts.await?.into_iter().next().ok_or_else(gone)?;
+            let turn = turn(&host, what).lock_arc().await;
+            let started = this.update(cx, |this, cx| {
+                let store = ServerStore::of(&host, cx).ok_or_else(gone)?;
+                let now = seen(fact, store.name())?;
+                if let Some(copy) = this.reuse(&host, &path, want, now) {
+                    return Ok(Err(copy));
+                }
+                if want == Want::Whole && now.size > MAX_READ_BYTES {
+                    return Err(Failure {
+                        why: format!(
+                            "The file is {}: Chasm shows files of up to {} MB from a server.",
+                            crate::fmt::bytes(now.size),
+                            MAX_READ_BYTES >> 20
+                        ),
+                        sure: true,
+                    });
+                }
+                let (folder, into) = this.place(&path)?;
+                let forwards = store.forwards().map_err(|_| away(store.name()))?.clone();
+                let stop = Stop(Arc::default());
+                let stopped = stop.0.clone();
+                let (from, to) = (path.clone(), into.clone());
+                let server = store.name().to_owned();
+                let read = run_blocking(
+                    move || {
+                        let _turn = turn;
+                        let mut file = File::create(&to).map_err(|e| unwritten(&e))?;
+                        let (max, cut) = match want {
+                            Want::Whole => (MAX_READ_BYTES, false),
+                            Want::Start(max) => (max, true),
+                        };
+                        (forwards.read_file(&from, max, cut, &mut file, &stopped))
+                            .map_err(|e| unread(&server, &e))
+                    },
+                    cx,
+                );
+                Ok(Ok((read, folder, into, stop)))
+            });
+            let (read, folder, into, _stop) = match started.map_err(|_| gone())?? {
+                Ok(started) => started,
+                Err(copy) => return Ok(copy),
+            };
+            let copy = ServerCopy {
+                facts: read.await.ok_or_else(gone)??,
+                path: into,
+            };
+            let kept = copy.clone();
+            let _ = this.update(cx, |this, _| this.keep(folder, host, path, want, kept));
+            Ok(copy)
+        })
+    }
+
+    /// The copy of a file that is still as `now`.
+    fn reuse(&mut self, host: &HostId, path: &str, want: Want, now: Facts) -> Option<ServerCopy> {
+        let kept = (self.kept.iter_mut())
+            .find(|k| k.path == path && k.host == *host && k.want == want && k.copy.facts == now)?;
+        kept.used = Instant::now();
+        Some(kept.copy.clone())
+    }
+
+    /// Where the next copy goes, of the file at `path`, and the folder of
+    /// its own it is in.
+    fn place(&mut self, path: &str) -> Result<(TempDir, PathBuf), Failure> {
+        if self.dir.is_none() {
+            let dir = tempfile::Builder::new().prefix("chasm-files-").tempdir();
+            self.dir = Some(dir.map_err(|e| unwritten(&e))?);
+        }
+        let dir = self.dir.as_ref().expect("just made").path();
+        let folder = tempfile::tempdir_in(dir).map_err(|e| unwritten(&e))?;
+        // Windows takes the others for separators, or for a drive's.
+        let name = path.rsplit(['/', '\\', ':']).next();
+        let name = name.filter(|name| !matches!(*name, "" | "." | ".."));
+        let into = folder.path().join(name.unwrap_or("file"));
+        Ok((folder, into))
+    }
+
+    fn keep(&mut self, folder: TempDir, host: HostId, path: String, want: Want, copy: ServerCopy) {
+        self.kept.push(Kept {
+            _folder: folder,
+            bytes: match want {
+                Want::Whole => copy.facts.size,
+                Want::Start(max) => copy.facts.size.min(max),
+            },
+            host,
+            path,
+            want,
+            copy,
+            used: Instant::now(),
+        });
+        while self.kept.iter().map(|k| k.bytes).sum::<u64>() > KEPT_BYTES && self.kept.len() > 1 {
+            let oldest = (self.kept.iter().enumerate())
+                .min_by_key(|(_, kept)| kept.used)
+                .map_or(0, |(at, _)| at);
+            self.kept.remove(oldest);
+        }
+    }
+
+    /// The image at `path` on `host` as there is to show now, reading it
+    /// if it wasn't or is due a look.
+    pub fn preview(&mut self, host: &HostId, path: &str, cx: &mut Context<Self>) -> Shown {
+        let key = (host.clone(), path.to_owned());
+        let preview = self.previews.entry(key.clone()).or_default();
+        let due = preview.asked.is_none_or(|at| at.elapsed() >= RECHECK);
+        if due && preview.reading.is_none() {
+            let read = self.fetch(host, path, Want::Whole, For::Preview, cx);
+            let reading = cx.spawn(async move |this, cx| {
+                let read = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    let preview = this.previews.entry(key).or_default();
+                    preview.reading = None;
+                    preview.asked = Some(Instant::now());
+                    let before = (preview.copy.clone(), preview.failed);
+                    match read {
+                        Ok(copy) => (preview.copy, preview.failed) = (Some(copy.path), false),
+                        // What shows stays while the server is away.
+                        Err(e) => {
+                            preview.failed = true;
+                            if e.sure {
+                                preview.copy = None;
+                            }
+                        }
+                    }
+                    if before != (preview.copy.clone(), preview.failed) {
+                        cx.notify();
+                    }
+                });
+            });
+            let preview = self.previews.entry((host.clone(), path.to_owned()));
+            preview.or_default().reading = Some(reading);
+        }
+        let preview = &self.previews[&(host.clone(), path.to_owned())];
+        match &preview.copy {
+            Some(copy) if copy.is_file() => Shown::Ready(copy.clone()),
+            _ if preview.failed => Shown::Failed,
+            _ => Shown::Reading,
+        }
+    }
+}
+
+/// The regular file that `fact` says `server` has, or what is there
+/// instead.
+fn seen(fact: FileFact, server: &str) -> Result<Facts, Failure> {
+    let why = match fact {
+        FileFact::File { bytes, modified_ms } => {
+            return Ok(Facts {
+                size: bytes,
+                modified_ms,
+            });
+        }
+        FileFact::Missing {} => format!("The file doesn't exist on {server}."),
+        FileFact::Outside {} => {
+            format!("The file is outside the folders of the projects on {server}.")
+        }
+        FileFact::Folder {} | FileFact::Other {} => "It isn't a file.".into(),
+    };
+    Err(Failure { why, sure: true })
+}
+
+fn away(server: &str) -> Failure {
+    Failure {
+        why: format!("{server} isn't connected."),
+        sure: false,
+    }
+}
+
+fn outdated(server: &str) -> Failure {
+    Failure {
+        why: format!(
+            "Chasm on {server} is too old to show its files. Update it there and try again."
+        ),
+        sure: true,
+    }
+}
+
+fn unwritten(e: &std::io::Error) -> Failure {
+    Failure {
+        why: format!("The file can't be copied to this machine: {e}."),
+        sure: false,
+    }
+}
+
+fn unread(server: &str, error: &SshError) -> Failure {
+    if matches!(error, SshError::Outdated) {
+        return outdated(server);
+    }
+    Failure {
+        why: format!(
+            "The file didn't arrive from {server}: {}.",
+            reason(server, error)
+        ),
+        sure: false,
+    }
+}
+
+#[cfg(test)]
+impl ServerFiles {
+    /// Makes every preview due a look, as time passing does.
+    pub fn age(&mut self) {
+        for preview in self.previews.values_mut() {
+            preview.asked = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::hosts::{ServerId, ServerRecord};
+    use crate::remote_ports::tests::FakeForwards;
+    use crate::sync::SyncHub;
+
+    struct Fixture {
+        host: HostId,
+        hub: Entity<SyncHub>,
+        server: Arc<FakeForwards>,
+        files: Entity<ServerFiles>,
+    }
+
+    fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+        let id = ServerId::parse("srv").unwrap();
+        let server = Arc::new(FakeForwards::default());
+        let (hub, files) = cx.update(|cx| {
+            let registry = HostRegistry::init_offline(cx);
+            let hub = registry.update(cx, |r, cx| {
+                let record =
+                    ServerRecord::new(id.clone(), "build-box", "dev@build", "store", "stable");
+                let handle = r.attach_remote_offline(record, cx).unwrap();
+                r.set_forwards(&id, server.clone());
+                handle.hub().clone()
+            });
+            (hub, ServerFiles::global(cx))
+        });
+        let host = HostId::Remote(id);
+        let fixture = Fixture {
+            host,
+            hub,
+            server,
+            files,
+        };
+        (fixture, cx.add_empty_window())
+    }
+
+    impl Fixture {
+        fn fetch(
+            &self,
+            path: &str,
+            want: Want,
+            cx: &mut VisualTestContext,
+        ) -> Result<ServerCopy, Failure> {
+            let read = (self.files).update(cx, |files, cx| {
+                files.fetch(&self.host, path, want, For::Opening, cx)
+            });
+            self.server.tell(&self.hub, cx);
+            cx.foreground_executor().block_test(read)
+        }
+
+        fn reads(&self) -> usize {
+            self.server.read.lock().unwrap().len()
+        }
+    }
+
+    #[gpui::test]
+    fn a_file_is_read_again_only_once_it_changed(cx: &mut TestAppContext) {
+        let (it, cx) = fixture(cx);
+        it.server.serve("/srv/app/a b.md", b"one", 1);
+        let first = it.fetch("/srv/app/a b.md", Want::Whole, cx).unwrap();
+        assert_eq!(std::fs::read(&first.path).unwrap(), b"one");
+        assert_eq!(first.path.file_name().unwrap(), "a b.md");
+        assert_eq!(it.fetch("/srv/app/a b.md", Want::Whole, cx).unwrap(), first);
+        assert_eq!(it.reads(), 1);
+
+        it.server.serve("/srv/app/a b.md", b"two", 2);
+        let next = it.fetch("/srv/app/a b.md", Want::Whole, cx).unwrap();
+        assert_eq!(std::fs::read(&next.path).unwrap(), b"two");
+        assert_eq!(it.reads(), 2);
+        cx.update(|_, cx| {
+            let there = Some((it.host.clone(), PathBuf::from("/srv/app/a b.md")));
+            assert_eq!(ServerFiles::origin(&next.path, cx), there);
+            let at_hand = ServerFiles::at_hand(&it.host, "/srv/app/a b.md", cx);
+            assert_eq!(at_hand, Some(next.path.clone()));
+            assert_eq!(ServerFiles::origin(Path::new("/srv/app/a b.md"), cx), None);
+        });
+
+        let start = it.fetch("/srv/app/a b.md", Want::Start(2), cx).unwrap();
+        assert_eq!(std::fs::read(&start.path).unwrap(), b"tw");
+        assert_eq!(start.facts.size, 3);
+    }
+
+    #[gpui::test]
+    fn a_file_that_cant_be_shown_says_why(cx: &mut TestAppContext) {
+        let (it, cx) = fixture(cx);
+        let failed = |path: &str, cx: &mut VisualTestContext| {
+            let failure = it.fetch(path, Want::Whole, cx).unwrap_err();
+            (failure.why, failure.sure)
+        };
+        assert_eq!(
+            failed("/srv/none", cx),
+            ("The file doesn't exist on build-box.".into(), true)
+        );
+        it.server
+            .serve("/srv/big", &vec![0; (MAX_READ_BYTES + 1) as usize], 1);
+        let (why, sure) = failed("/srv/big", cx);
+        assert!(sure && why.contains("up to 32 MB"), "{why}");
+        assert_eq!(it.reads(), 0);
+
+        it.server.serve("/srv/a", b"a", 1);
+        *it.server.refuses.lock().unwrap() = Some(|| SshError::Outdated);
+        let (why, sure) = failed("/srv/a", cx);
+        assert!(sure && why.contains("too old"), "{why}");
+        *it.server.away.lock().unwrap() = true;
+        assert_eq!(
+            failed("/srv/a", cx),
+            ("build-box isn't connected.".into(), false)
+        );
+    }
+
+    #[gpui::test]
+    fn a_preview_stays_while_the_server_is_away(cx: &mut TestAppContext) {
+        let (it, cx) = fixture(cx);
+        it.server.serve("/srv/a.png", b"one", 1);
+        let look = |cx: &mut VisualTestContext| {
+            it.files.update(cx, |files, _| files.age());
+            let shown = |cx: &mut VisualTestContext| {
+                (it.files).update(cx, |files, cx| files.preview(&it.host, "/srv/a.png", cx))
+            };
+            let before = shown(cx);
+            it.server.tell(&it.hub, cx);
+            (before, shown(cx))
+        };
+        let (before, first) = look(cx);
+        assert_eq!(before, Shown::Reading);
+        let Shown::Ready(copy) = &first else {
+            panic!("{first:?}");
+        };
+        assert_eq!(std::fs::read(copy).unwrap(), b"one");
+        *it.server.away.lock().unwrap() = true;
+        assert_eq!(look(cx), (first.clone(), first.clone()));
+        *it.server.away.lock().unwrap() = false;
+        it.server.serve("/srv/a.png", b"two", 2);
+        let (before, next) = look(cx);
+        assert!(before == first && next != first);
+        it.server.served.lock().unwrap().clear();
+        assert_eq!(look(cx), (next, Shown::Failed));
+    }
+}

@@ -836,33 +836,19 @@ impl ChatView {
     ) -> Option<Vec<Segment>> {
         use crate::chat::file_mention;
         let facts = self.facts.as_ref()?;
-        let home = crate::paths::home_dir();
+        let home = self.home(cx);
         let m = file_mention::resolve(path, std::path::Path::new(&facts.cwd), home.as_deref())?;
-        if self.is_remote(cx) {
-            let remote_path = m.path.clone();
-            let weak = cx.weak_entity();
-            let open: chasm_ui::inline_text::OpenLink = Box::new(|_, _| {});
-            let menu: chasm_ui::inline_text::LinkMenu = Box::new(move |at, _, cx| {
-                let remote_path = remote_path.clone();
-                weak.update(cx, |chat, cx| {
-                    let root = chat.worktree().map(|w| w.path);
-                    let host = chat.host_id(cx);
-                    let file = crate::file_actions::FileTarget::linked_on(
-                        host,
-                        root.as_deref(),
-                        &remote_path,
-                        None,
-                    );
-                    cx.emit(crate::file_actions::FileMenuRequested { file, at });
-                })
-                .ok();
-            });
-            let look = m.look(None).editable();
-            return Some(file_mention::segments(&look, self.zoom, open, Some(menu)));
-        }
-        let kind = file_mention::kind(&m.path, cx);
-        let (open, menu) =
-            crate::chat::file_links::mention_actions(m.path.clone(), cx.weak_entity());
+        // What a server has there isn't asked.
+        let (kind, (open, menu)) = match self.is_remote(cx) {
+            true => (
+                None,
+                crate::chat::file_links::server_mention_actions(m.path.clone(), cx.weak_entity()),
+            ),
+            false => (
+                file_mention::kind(&m.path, cx),
+                crate::chat::file_links::mention_actions(m.path.clone(), cx.weak_entity()),
+            ),
+        };
         let look = m.look(kind).editable();
         Some(file_mention::segments(&look, self.zoom, open, Some(menu)))
     }

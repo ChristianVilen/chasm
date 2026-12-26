@@ -824,15 +824,15 @@ impl ChatView {
         let answers = (Kind::Mention, query.clone());
         self.completing.search += 1;
         self.completing.searching = None;
-        if self.is_remote(cx) {
-            self.show_choices(answers, Vec::new(), cx);
-            return;
-        }
         let Some((root, inside)) = self.files_root() else {
             self.show_files(answers, Vec::new(), cx);
             return;
         };
         let index = FileIndex::global(cx);
+        if self.is_remote(cx) {
+            self.show_choices(answers, Vec::new(), cx);
+            return;
+        }
         let Some(paths) = index.update(cx, |index, cx| index.paths(&root, cx)) else {
             return;
         };
@@ -967,7 +967,7 @@ impl ChatView {
         let text = self.editor.read(cx).text().to_owned();
         let harness = self.harness();
         let cwd = self.facts.as_ref().map(|f| PathBuf::from(&f.cwd));
-        let home = crate::paths::home_dir();
+        let home = self.home(cx);
         let commands: Vec<_> = self.prompt_commands(cx).cloned().collect();
         // An answer names no commands.
         let commands = if self.answering.is_some() {
@@ -1056,7 +1056,7 @@ impl ChatView {
         let Some(facts) = self.facts.as_ref() else {
             return;
         };
-        let home = crate::paths::home_dir();
+        let home = self.home(cx);
         let Some(m) = file_mention::resolve(typed, Path::new(&facts.cwd), home.as_deref()) else {
             return;
         };
@@ -1064,6 +1064,14 @@ impl ChatView {
         let host = self.host_id(cx);
         let file = crate::file_actions::FileTarget::linked_on(host, root, &m.path, None);
         cx.emit(crate::file_actions::FileMenuRequested { file, at });
+    }
+
+    /// The home directory `~` stands for in the session's paths.
+    pub(super) fn home(&self, cx: &App) -> Option<PathBuf> {
+        match self.is_remote(cx) {
+            true => Some(crate::paths::SERVER_HOME.into()),
+            false => crate::paths::home_dir(),
+        }
     }
 
     /// The worktree whose files `@` completes, and the session's directory

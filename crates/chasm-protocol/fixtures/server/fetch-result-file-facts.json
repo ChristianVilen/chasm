@@ -1,0 +1,31 @@
+{
+  "FetchResult": {
+    "req": 36,
+    "body": {
+      "Ok": {
+        "FileFacts": {
+          "facts": [
+            {
+              "Missing": {}
+            },
+            {
+              "Outside": {}
+            },
+            {
+              "File": {
+                "bytes": 5120,
+                "modified_ms": 1750000000000
+              }
+            },
+            {
+              "Folder": {}
+            },
+            {
+              "Other": {}
+            }
+          ]
+        }
+      }
+    }
+  }
+}

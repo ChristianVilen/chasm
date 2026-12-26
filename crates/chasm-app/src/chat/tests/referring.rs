@@ -144,7 +144,8 @@ fn a_sent_prompt_shows_the_chip_whatever_the_subject_holds(cx: &mut TestAppConte
             ]
         );
         // History draws it too.
-        let past = cx.update(|_, cx| super::super::file_mention::prompt_chips(&doc, None, 1., cx));
+        let past =
+            cx.update(|_, cx| super::super::file_mention::prompt_chips(&doc, None, None, 1., cx));
         assert_eq!(
             past.values().flatten().filter(|s| s.chip.is_some()).count(),
             2

@@ -18,8 +18,13 @@
 //! - `chasm bridge --file` verifies the channel's daemon likewise, then
 //!   writes one file of any size to disk as it arrives, for agents to read
 //!   by its path ([`chasm_core::attachments::Incoming`]).
+//! - `chasm bridge --read` verifies the channel's daemon likewise, then
+//!   gives the client one file, if it is in a project's folder
+//!   ([`chasm_core::project_files`]).
 //! - `chasm bridge --terminal <id> --run <seq>` attaches to the verified
 //!   terminal run's live PTY shim socket on its own stream.
+
+mod read;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -156,6 +161,15 @@ pub(crate) struct BridgeCmd {
         ]
     )]
     file: bool,
+    /// Give the client a file of the projects' folders.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "status", "terminal", "run", "transfer_upload", "transfer_download", "tunnel",
+            "attachment", "picture", "file"
+        ]
+    )]
+    read: bool,
     /// Expected exact bundle byte length for `--transfer-upload`.
     #[arg(long, requires = "transfer_upload")]
     expected_bytes: Option<u64>,
@@ -271,6 +285,9 @@ pub(crate) fn run(args: BridgeCmd) -> ExitCode {
     }
     if args.file {
         return run_incoming(&paths, args.store_id.as_deref(), timing);
+    }
+    if args.read {
+        return read::run(&paths, args.store_id.as_deref(), timing);
     }
     if let (Some(terminal), Some(run)) = (&args.terminal, &args.run) {
         run_terminal(&paths, args.store_id.as_deref(), terminal, run, timing)
@@ -1987,6 +2004,8 @@ fn run_transfer_upload(
             BulkFrame::Error(_)
             | BulkFrame::File(_)
             | BulkFrame::Stored(_)
+            | BulkFrame::Read(_)
+            | BulkFrame::Found(_)
             | BulkFrame::Resume(_)
             | BulkFrame::Ack(_)
             | BulkFrame::Complete(_) => {

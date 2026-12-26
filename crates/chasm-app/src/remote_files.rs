@@ -203,12 +203,12 @@ pub fn run_blocking<T: Send + 'static>(
     }
     let (done, result) = async_channel::bounded(1);
     let started = std::thread::Builder::new()
-        .name("chasm-upload".into())
+        .name("chasm-file".into())
         .spawn(move || {
             let _ = done.try_send(work());
         });
     if let Err(e) = started {
-        eprintln!("chasm-app: cannot start an upload: {e}");
+        eprintln!("chasm-app: cannot start a file: {e}");
     }
     cx.background_spawn(async move { result.recv().await.ok() })
 }
@@ -261,6 +261,10 @@ impl ServerStore {
         }))
     }
 
+    pub fn name(&self) -> &str {
+        &self.server
+    }
+
     /// Puts the file of `upload` where the server's agents get it, and
     /// returns the attachment that names it there, or the reason it didn't
     /// get there, in which `what` names it. Blocks until then.
@@ -301,7 +305,7 @@ impl ServerStore {
             SshError::Outdated => format!(
                 "Chasm on {server} is too old to take {what}. Update it there and try again."
             ),
-            e => format!("{what} didn't reach {server}: {}", self.reason(&e)),
+            e => format!("{what} didn't reach {server}: {}", reason(server, &e)),
         })
     }
 
@@ -322,21 +326,20 @@ impl ServerStore {
         Ok(chasm_core::attachments::id_of(bytes))
     }
 
-    fn forwards(&self) -> Result<&Arc<dyn Forwards>, String> {
+    pub fn forwards(&self) -> Result<&Arc<dyn Forwards>, String> {
         (self.forwards.as_ref()).ok_or_else(|| format!("{} is disconnected", self.server))
     }
+}
 
-    /// `error` in a few words; the log has all of it.
-    fn reason(&self, error: &SshError) -> String {
-        eprintln!("chasm-app: file to {}: {error}", self.server);
-        match error {
-            SshError::Io(e) if e.kind() == io::ErrorKind::TimedOut => {
-                "the connection stalled".into()
-            }
-            // What the server itself answered.
-            SshError::Io(e) if e.kind() == io::ErrorKind::Other => e.to_string(),
-            SshError::Io(_) => "the server can't be reached".into(),
-            e => e.to_string(),
-        }
+/// `error`, about a file between here and `server`, in a few words; the log
+/// has all of it.
+pub fn reason(server: &str, error: &SshError) -> String {
+    eprintln!("chasm-app: file and {server}: {error}");
+    match error {
+        SshError::Io(e) if e.kind() == io::ErrorKind::TimedOut => "the connection stalled".into(),
+        // What the server itself answered.
+        SshError::Io(e) if e.kind() == io::ErrorKind::Other => e.to_string(),
+        SshError::Io(_) => "the server can't be reached".into(),
+        e => e.to_string(),
     }
 }

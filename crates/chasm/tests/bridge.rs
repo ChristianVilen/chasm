@@ -17,6 +17,7 @@ use chasm_client::bridge::{
     encode_bounded_frame, read_bounded_payload, read_bridge_frame, read_handshake,
     write_bridge_frame, write_handshake,
 };
+use chasm_client::read_file::{Facts, read_file};
 use chasm_client::send_file::{Transfer, send_file};
 use chasm_client::ssh::{
     SshConfig, SshConnector, SshError, SshTransport, download_transfer_bundle,
@@ -188,6 +189,14 @@ fn main() {
         (
             "picture_reaches_the_agent_on_the_server",
             picture_reaches_the_agent_on_the_server,
+        ),
+        (
+            "files_of_the_projects_folders_are_read",
+            files_of_the_projects_folders_are_read,
+        ),
+        (
+            "a_read_that_stalls_or_is_stopped_ends",
+            a_read_that_stalls_or_is_stopped_ends,
         ),
     ];
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2158,4 +2167,150 @@ fn tunnel_says_when_the_server_is_too_old_or_another() {
         Err(ForwardError::Outdated)
     );
     assert!(asked.elapsed() < Duration::from_secs(5));
+}
+
+/// Reads a server's file as the app does, whole.
+fn read_whole(config: &SshConfig, path: &str) -> Result<(Vec<u8>, Facts), SshError> {
+    let mut bytes = Vec::new();
+    let facts = read_file(config, path, 32 << 20, false, &mut bytes, &going())?;
+    Ok((bytes, facts))
+}
+
+fn going() -> std::sync::atomic::AtomicBool {
+    std::sync::atomic::AtomicBool::new(false)
+}
+
+/// The app opens a server's files, but only those in its projects' folders,
+/// wherever links and `..` lead.
+fn files_of_the_projects_folders_are_read() {
+    let server = Reached::start("read");
+    let config = server.config();
+    let repo = &server.chasm.repo;
+    let home = server.chasm.home.path();
+    let at = |name: &str| repo.join(name).to_str().unwrap().to_owned();
+    let refusal = |path: &str| match read_whole(&config, path) {
+        Err(SshError::Io(e)) => e.to_string(),
+        other => panic!("{path}: {other:?}"),
+    };
+
+    // More than is ever on its way at once.
+    let picture: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
+    std::fs::write(repo.join("shot.png"), &picture).unwrap();
+    std::fs::write(repo.join("empty"), "").unwrap();
+    let (bytes, facts) = read_whole(&config, &at("shot.png")).unwrap();
+    assert!(bytes == picture);
+    assert_eq!(facts.size, 3_000_000);
+    assert!(facts.modified_ms > 0);
+    assert_eq!(read_whole(&config, &at("empty")).unwrap().0, b"");
+    assert_eq!(read_whole(&config, "~/proj/empty").unwrap().0, b"");
+
+    // The start of a text that is too long to show.
+    let mut start = Vec::new();
+    let facts = read_file(&config, &at("shot.png"), 1_000, true, &mut start, &going()).unwrap();
+    assert_eq!(
+        (start.as_slice(), facts.size),
+        (&picture[..1_000], 3_000_000)
+    );
+    let large = std::fs::File::create(repo.join("large")).unwrap();
+    large.set_len((32 << 20) + 1).unwrap();
+    assert_eq!(refusal(&at("large")), "it is larger than 32 MB");
+
+    // A worktree beside the project is the project's too.
+    let beside = home.join("proj__wt");
+    let added = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["worktree", "add", "-q", "-b", "wt"])
+        .arg(&beside)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    std::fs::write(beside.join("a.md"), "# A").unwrap();
+    wait_until("the worktree to be known", || {
+        read_whole(&config, beside.join("a.md").to_str().unwrap()).is_ok()
+    });
+
+    std::fs::write(home.join("secret"), "s").unwrap();
+    std::os::unix::fs::symlink(home.join("secret"), repo.join("link")).unwrap();
+    std::os::unix::fs::symlink(home, repo.join("up")).unwrap();
+    let outside = "it isn't in a project's folder";
+    for path in [
+        home.join("secret").to_str().unwrap(),
+        "~/secret",
+        "~/none",
+        "/etc/hosts",
+        "proj/empty",
+        &at("link"),
+        &at("up/secret"),
+        &at("../secret"),
+    ] {
+        assert_eq!(refusal(path), outside, "{path}");
+    }
+    assert_eq!(refusal(&at("none")), "it doesn't exist");
+    assert_eq!(refusal(repo.to_str().unwrap()), "it isn't a file");
+
+    let other = server.config().with_pinned_store_id("0000000000000000");
+    assert!(read_whole(&other, &at("empty")).is_err());
+    let old = "echo \"error: unexpected argument '--read' found\" >&2; exit 2";
+    let config = SshConfig::new(
+        SshTransport::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), old.into()],
+            env: Vec::new(),
+        },
+        &server.chasm.channel,
+    );
+    assert!(matches!(
+        read_whole(&config, &at("empty")),
+        Err(SshError::Outdated)
+    ));
+}
+
+/// A read ends when the server goes quiet, or when it is asked to.
+fn a_read_that_stalls_or_is_stopped_ends() {
+    let server = Reached::start("read-stall");
+    let path = server.chasm.repo.join("a");
+    std::fs::write(&path, vec![7u8; 4 << 20]).unwrap();
+    let path = path.to_str().unwrap();
+
+    // A server that says it is ready, and then nothing.
+    let here = tempfile::tempdir().unwrap();
+    let mut config = server.config();
+    config.timing.heartbeat_timeout = Duration::from_millis(300);
+    let SshTransport::Command { program, .. } = &mut config.transport else {
+        unreachable!()
+    };
+    let quiet = here.path().join("quiet");
+    std::fs::write(
+        &quiet,
+        format!(
+            "#!/bin/sh\n(exec sleep 5) | '{}' \"$@\"\n",
+            program.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&quiet, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    *program = quiet;
+    let start = Instant::now();
+    assert!(read_whole(&config, path).is_err());
+    assert!(start.elapsed() < Duration::from_secs(4));
+
+    let config = server.config();
+    let stop = going();
+    let mut sink = StopAfter(&stop);
+    assert!(read_file(&config, path, 32 << 20, false, &mut sink, &stop).is_err());
+}
+
+/// Asks for the read to stop once something of it arrived.
+struct StopAfter<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Write for StopAfter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }

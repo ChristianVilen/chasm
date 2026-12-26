@@ -4,8 +4,11 @@
 //!
 //! [`crate::hosts::HostRegistry`] keeps one [`Forwards`] per server.
 
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
+use chasm_client::read_file::{self, Facts};
 use chasm_client::send_file::{Transfer, send_file};
 use chasm_client::ssh::{SshError, put_attachment, put_picture};
 use chasm_client::tunnel::{ForwardError, Forwarded, PortForwarder};
@@ -39,6 +42,16 @@ pub trait Forwards: Send + Sync {
     /// Puts the picture `bytes` among the server's page pictures, for the
     /// agent there that asked for it. Blocks until it is there.
     fn put_picture(&self, bytes: &[u8]) -> Result<(), SshError>;
+    /// Reads the server's file at `path` into `into`, as
+    /// [`read_file::read_file`] does.
+    fn read_file(
+        &self,
+        path: &str,
+        max: u64,
+        cut: bool,
+        into: &mut dyn Write,
+        stop: &AtomicBool,
+    ) -> Result<Facts, SshError>;
     /// Closes the connection, keeping the ports, until [`Self::resume`].
     fn suspend(&self);
     fn resume(&self);
@@ -74,6 +87,16 @@ impl Forwards for PortForwarder {
     }
     fn put_picture(&self, bytes: &[u8]) -> Result<(), SshError> {
         put_picture(&self.config(), bytes)
+    }
+    fn read_file(
+        &self,
+        path: &str,
+        max: u64,
+        cut: bool,
+        mut into: &mut dyn Write,
+        stop: &AtomicBool,
+    ) -> Result<Facts, SshError> {
+        read_file::read_file(&self.config(), path, max, cut, &mut into, stop)
     }
     fn suspend(&self) {
         self.suspend();
@@ -331,6 +354,15 @@ pub mod tests {
         pub pictures: Mutex<Vec<Vec<u8>>>,
         /// The files sent, by name.
         pub files: Mutex<Vec<String>>,
+        /// The files the server has to read: what is in them and when they
+        /// were last written.
+        pub served: Mutex<std::collections::BTreeMap<String, (Vec<u8>, i64)>>,
+        /// How many of the hub's fetches [`Self::tell`] went through.
+        pub told: Mutex<usize>,
+        /// The server doesn't say what is at a path.
+        pub away: Mutex<bool>,
+        /// The files read, by path.
+        pub read: Mutex<Vec<String>>,
         /// The server's chasm takes no pictures of pages.
         pub outdated: std::sync::atomic::AtomicBool,
         /// Why the server takes no attachment or file, if it doesn't.
@@ -342,6 +374,54 @@ pub mod tests {
     impl FakeForwards {
         fn call(&self, name: &'static str) {
             self.calls.lock().unwrap().push(name);
+        }
+
+        /// Answers, as chasmd there, what `hub` asked about files, until it
+        /// asks no more.
+        pub fn tell(
+            &self,
+            hub: &gpui::Entity<crate::sync::SyncHub>,
+            cx: &mut gpui::VisualTestContext,
+        ) {
+            use chasm_protocol::FetchReq;
+            cx.run_until_parked();
+            loop {
+                let mut told = self.told.lock().unwrap();
+                let next = hub.read_with(cx, |hub, _| hub.asked().get(*told).cloned());
+                let Some((req, what)) = next else {
+                    return;
+                };
+                *told += 1;
+                drop(told);
+                if let FetchReq::FileFacts { paths } = what {
+                    let body = match *self.away.lock().unwrap() {
+                        true => Err(chasm_protocol::FetchError::Superseded {}),
+                        false => Ok(self.facts(&paths)),
+                    };
+                    hub.update(cx, |hub, cx| hub.answer(req, body, cx));
+                    cx.run_until_parked();
+                }
+            }
+        }
+
+        pub fn serve(&self, path: &str, bytes: &[u8], modified_ms: i64) {
+            let file = (bytes.to_vec(), modified_ms);
+            self.served.lock().unwrap().insert(path.to_owned(), file);
+        }
+
+        /// What chasmd there says is at each of `paths`.
+        pub fn facts(&self, paths: &[String]) -> chasm_protocol::FetchBody {
+            let served = self.served.lock().unwrap();
+            let fact = |path: &String| match served.get(path) {
+                Some((bytes, modified_ms)) => chasm_protocol::FileFact::File {
+                    bytes: bytes.len() as u64,
+                    modified_ms: *modified_ms,
+                },
+                None => chasm_protocol::FileFact::Missing {},
+            };
+            chasm_protocol::FetchBody::FileFacts {
+                facts: paths.iter().map(fact).collect(),
+            }
         }
     }
 
@@ -402,6 +482,31 @@ pub mod tests {
             }
             self.pictures.lock().unwrap().push(bytes.to_owned());
             Ok(())
+        }
+        fn read_file(
+            &self,
+            path: &str,
+            max: u64,
+            cut: bool,
+            into: &mut dyn Write,
+            _: &AtomicBool,
+        ) -> Result<Facts, SshError> {
+            self.read.lock().unwrap().push(path.to_owned());
+            if let Some(why) = *self.refuses.lock().unwrap() {
+                return Err(why());
+            }
+            let served = self.served.lock().unwrap();
+            let (bytes, modified_ms) =
+                (served.get(path)).ok_or_else(|| std::io::Error::other("it doesn't exist"))?;
+            let size = bytes.len() as u64;
+            if size > max && !cut {
+                return Err(std::io::Error::other("it is too large").into());
+            }
+            into.write_all(&bytes[..size.min(max) as usize])?;
+            Ok(Facts {
+                size,
+                modified_ms: *modified_ms,
+            })
         }
         fn suspend(&self) {
             self.call("suspend");

@@ -1,0 +1,13 @@
+{
+  "Fetch": {
+    "req": 36,
+    "what": {
+      "FileFacts": {
+        "paths": [
+          "/srv/app/README.md",
+          "~/app/shot.png"
+        ]
+      }
+    }
+  }
+}

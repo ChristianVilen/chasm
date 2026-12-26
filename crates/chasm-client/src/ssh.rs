@@ -61,6 +61,8 @@ const ATTACHMENT_ARG: &str = "--attachment";
 const PICTURE_ARG: &str = "--picture";
 /// Argument that starts a bridge in [`BridgeMode::File`].
 const FILE_ARG: &str = "--file";
+/// Argument that starts a bridge in [`BridgeMode::Read`].
+const READ_ARG: &str = "--read";
 /// Grace wait for a bridge child to exit on clean EOF before SIGKILL.
 const CHILD_EXIT_GRACE: Duration = Duration::from_millis(500);
 
@@ -1465,6 +1467,7 @@ fn mode_arg(mode: BridgeMode) -> Option<&'static str> {
         BridgeMode::Attachment => Some(ATTACHMENT_ARG),
         BridgeMode::Picture => Some(PICTURE_ARG),
         BridgeMode::File => Some(FILE_ARG),
+        BridgeMode::Read => Some(READ_ARG),
         _ => None,
     }
 }
@@ -1536,14 +1539,15 @@ fn read_bulk_answer(mut stdout: &std::process::ChildStdout) -> io::Result<Option
     crate::bridge::read_bulk_frame(&mut stdout)
 }
 
-/// A verified `chasm bridge --file` process and its two ends, unless `stop`
-/// is set before it is up.
+/// A verified `chasm bridge` process in `mode` and its two ends, unless
+/// `stop` is set before it is up.
 pub(crate) fn open_file_bridge(
     config: &SshConfig,
+    mode: BridgeMode,
     stop: &AtomicBool,
 ) -> Result<BridgeEnds, SshError> {
     config.validate().map_err(SshError::InvalidConfig)?;
-    let (proc, _) = start_bridge_until(config, BridgeMode::File, None, None, stop)?;
+    let (proc, _) = start_bridge_until(config, mode, None, None, stop)?;
     let (child, stdin, stdout) = proc.into_proxy_parts()?;
     Ok(BridgeEnds {
         stdin,
@@ -1767,7 +1771,8 @@ fn validate_handshake(
                     | BridgeMode::Tunnel
                     | BridgeMode::Attachment
                     | BridgeMode::Picture
-                    | BridgeMode::File,
+                    | BridgeMode::File
+                    | BridgeMode::Read,
                     _,
                     None,
                 ) => {

@@ -411,6 +411,9 @@ pub struct ChatView {
     markup_thought_plain: Rc<MarkupStyle>,
     /// The workspace and optional source listing used by the markup styles.
     links_for: Option<file_links::LinkContext>,
+    /// Asks for and reads the file of a server's that a click opens. A
+    /// later click takes its place.
+    opening: Option<gpui::Task<()>>,
     /// Opens the web links the chat draws; without it the system does.
     web_links: Option<chasm_markup_view::ExplicitLink>,
     /// The image files inline code and words of replies cite, as the
@@ -803,6 +806,15 @@ impl ChatView {
         // Its text only changes colour, so the rows keep their heights.
         let commits = commit_links::CommitProbe::global(cx);
         cx.observe(&commits, |_, _, cx| cx.notify()).detach();
+        if !hub.read(cx).host().is_local() {
+            // An image of the server's that the transcript shows arrived.
+            let files = crate::server_files::ServerFiles::global(cx);
+            cx.observe(&files, |this, _, cx| {
+                this.list.remeasure();
+                cx.notify();
+            })
+            .detach();
+        }
         // The start of a mentioned turn's prompt came, for its tooltip.
         let excerpts = session_mention::Excerpts::global(cx);
         cx.observe(&excerpts, |this, _, cx| {
@@ -1001,6 +1013,7 @@ impl ChatView {
             markup_thought: Rc::new(style::thought_markup(true, zoom)),
             markup_thought_plain: Rc::new(style::thought_markup(false, zoom)),
             links_for: None,
+            opening: None,
             web_links: None,
             cited_images: None,
             zoom,

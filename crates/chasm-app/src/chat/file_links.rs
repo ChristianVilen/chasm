@@ -33,6 +33,11 @@
 //! main thread, so one shows plain until its check finds a file, and the
 //! chat draws again then. Citations in the index take precedence.
 //! What cites no file may be a commit's hash ([`super::commit_links`]).
+//!
+//! In a chat on a server all of these name the server's files, which
+//! chasmd there tells of and gives ([`crate::server_files`]). They open in
+//! the image viewer or the file viewer, HTML as its source, and never the
+//! file of this machine at the same path.
 
 use crate::chat::viewer::ImageHost as _;
 use std::path::{Path, PathBuf};
@@ -40,9 +45,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use chasm_markup_view::{ExplicitLink, FileLinks, LinkCard, MarkupStyle};
-use chasm_protocol::WorktreeRef;
+use chasm_protocol::{FileFact, WorktreeRef};
 use chasm_ui::inline_text::{Link, LinkAction, LinkMenu};
-use gpui::{Context, SharedString, WeakEntity};
+use gpui::{Context, SharedString, WeakEntity, Window};
 use markup::file_links;
 
 use super::ChatView;
@@ -52,6 +57,8 @@ use super::facts::Place;
 use super::path_probe::{PathProbe, Probe};
 use crate::file_actions::{FileMenuRequested, FileTarget};
 use crate::files::FileIndex;
+use crate::hosts::HostId;
+use crate::server_files::{For, ServerFiles, Want};
 use crate::style;
 
 /// The chat asks its host to show the file at `path` in `worktree`, at
@@ -66,8 +73,8 @@ pub struct OpenFile {
 
 impl gpui::EventEmitter<OpenFile> for ChatView {}
 
-/// The chat asks its host to show the local file at `path`, which may be
-/// outside the worktree, read-only at `line`.
+/// The chat asks its host to show the file at `path` on the machine the
+/// chat runs on, which may be outside the worktree, read-only at `line`.
 pub struct ViewFile {
     /// The chat's worktree, which a file inside opens in as cited.
     pub worktree: Option<WorktreeRef>,
@@ -143,6 +150,94 @@ pub(super) fn mention_actions(
         Link::Url(_) => Box::new(|_, _| {}),
     };
     (open, file_menu(chat, vec![path], None))
+}
+
+/// [`mention_actions`], of a path on the chat's server.
+pub(super) fn server_mention_actions(
+    path: PathBuf,
+    chat: WeakEntity<ChatView>,
+) -> (chasm_ui::inline_text::OpenLink, LinkMenu) {
+    let target: SharedString = path.display().to_string().into();
+    let open: chasm_ui::inline_text::OpenLink =
+        match server_link(target, vec![path.clone()], None, chat.clone()) {
+            Link::Action(action) => Box::new(move |window, cx| (action.open)(window, cx)),
+            Link::Url(_) => Box::new(|_, _| {}),
+        };
+    (open, file_menu(chat, vec![path], None))
+}
+
+/// A link to the first of `paths` that is a file on `chat`'s server, at
+/// `line`.
+pub(super) fn server_link(
+    target: SharedString,
+    paths: Vec<PathBuf>,
+    line: Option<u32>,
+    chat: WeakEntity<ChatView>,
+) -> Link {
+    let shown = paths
+        .first()
+        .map_or(String::new(), |p| p.display().to_string());
+    let shown = match line {
+        Some(line) => format!("{shown}:{line}"),
+        None => shown,
+    };
+    let tip = edit_tip(&shown.into());
+    let menu = file_menu(chat.clone(), paths.clone(), line);
+    Link::Action(Rc::new(LinkAction {
+        shift: false,
+        target,
+        open: Box::new(move |window, cx| {
+            let edit = edit_click(window, cx);
+            let paths = paths.clone();
+            chat.update(cx, |chat, cx| {
+                chat.open_server_file(paths, line, edit, window, cx)
+            })
+            .ok();
+        }),
+        tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
+        menu: Some(menu),
+    }))
+}
+
+/// Links explicit Markdown link targets to files of `chat`'s server. What
+/// is there is asked when one is clicked.
+fn server_document_links(
+    workspace: Option<(PathBuf, String)>,
+    chat: WeakEntity<ChatView>,
+) -> ExplicitLink {
+    Rc::new(move |target| {
+        // `mailto:` and such, but not `main.rs:42`.
+        let scheme = target.split_once(':').is_some_and(|(scheme, rest)| {
+            !scheme.contains('/')
+                && !scheme.eq_ignore_ascii_case("file")
+                && !rest.starts_with(|c: char| c.is_ascii_digit())
+        });
+        if scheme || target.starts_with('#') {
+            return None;
+        }
+        let home = |path: &str| {
+            let path = file_links::percent_decode(path).unwrap_or_else(|| path.to_owned());
+            crate::paths::is_tilded(&path).then(|| (PathBuf::from(path), None))
+        };
+        let document = document_target(target)
+            .and_then(|(path, _)| home(&path).or_else(|| locate(&path, workspace.as_ref())))
+            .filter(|(path, _)| is_document(path) || is_image(path))
+            .map(|(path, fallback)| (path, fallback, None));
+        let below_home = || {
+            let cite = file_links::parse(target.strip_prefix("~/")?, false)?;
+            let path = Path::new(crate::paths::SERVER_HOME).join(cite.path);
+            Some((path, None, cite.line))
+        };
+        let (path, fallback, line) =
+            (document.or_else(below_home)).or_else(|| linked_file(target, workspace.as_ref()))?;
+        let paths = std::iter::once(path).chain(fallback).collect();
+        Some(server_link(
+            target.to_owned().into(),
+            paths,
+            line,
+            chat.clone(),
+        ))
+    })
 }
 
 /// Whether `path` names a document a link opens as one: HTML in the
@@ -653,6 +748,73 @@ pub(crate) fn open_externally(path: &Path, cx: &mut gpui::App) {
 }
 
 impl ChatView {
+    /// Opens the first of `paths` that is a file on the chat's server, or
+    /// else the first, for the viewer to say why it can't: an image in the
+    /// chat's viewer, any other at `line` in the viewer of the chat's host,
+    /// or with `edit` in its editor.
+    pub(super) fn open_server_file(
+        &mut self,
+        mut paths: Vec<PathBuf>,
+        line: Option<u32>,
+        edit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.host_id(cx);
+        let files = ServerFiles::global(cx);
+        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut file = 0;
+            if paths.len() > 1 {
+                let named = paths.iter().map(|p| p.to_string_lossy().into_owned());
+                let named = named.collect();
+                let facts = files.update(cx, |files, cx| files.facts(&host, named, cx));
+                if let Ok(facts) = facts.await {
+                    let is_file = |fact: &FileFact| matches!(fact, FileFact::File { .. });
+                    file = facts.iter().position(is_file).unwrap_or(0);
+                }
+            }
+            if file >= paths.len() {
+                return;
+            }
+            let path = paths.swap_remove(file);
+            if !edit && line.is_none() && is_image(&path) {
+                let there = path.to_string_lossy().into_owned();
+                let copy = files.update(cx, |files, cx| {
+                    files.fetch(&host, &there, Want::Whole, For::Opening, cx)
+                });
+                if let Ok(copy) = copy.await {
+                    let copy = copy.path;
+                    let read = cx.update(|_, cx| {
+                        super::attachments::images::local::original(copy.clone(), cx)
+                    });
+                    if let Ok(read) = read
+                        && let Some(image) = read.await
+                    {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.open_local_image(copy, image, window, cx)
+                        });
+                        return;
+                    }
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                let worktree = this.worktree();
+                match edit {
+                    true => cx.emit(EditFile {
+                        worktree,
+                        path,
+                        line,
+                    }),
+                    false => cx.emit(ViewFile {
+                        worktree,
+                        path,
+                        line,
+                    }),
+                }
+            });
+        }));
+    }
+
     /// The image files the viewer opens from `span`, each as the paths to
     /// try in turn: the image it draws, then a PNG or JPEG its link names,
     /// or, in a reply, the images its inline code or words cite.
@@ -710,43 +872,18 @@ impl ChatView {
     /// files are listed now, if that changed since they last did, or
     /// `restyle` asks for new styles anyway.
     pub(super) fn style_links(&mut self, restyle: bool, cx: &mut Context<Self>) -> bool {
-        if self.is_remote(cx) {
-            let had = self.links_for.take().is_some();
-            if !restyle && !had && self.markup.file_links.is_none() && self.markup.image.is_none() {
-                return false;
-            }
-            let tables = style::table_tools(self.tables.clone(), self.zoom);
-            let chat = cx.weak_entity();
-            let url_link: chasm_markup_view::UrlLink = Rc::new(move |url| {
-                if crate::remote_ports::own_port(url).is_some() {
-                    return Some(server_page(url, chat.clone()));
-                }
-                (!crate::shell::link_policy::is_local_only_url(url))
-                    .then(|| Link::Url(url.to_owned().into()))
-            });
-            let remote_style = |mut markup: MarkupStyle| {
-                markup.url_link = Some(url_link.clone());
-                Rc::new(markup)
-            };
-            let reply = |mut markup: MarkupStyle| {
-                markup.tables = Some(tables.clone());
-                remote_style(markup)
-            };
-            self.markup = reply(style::chat_markup(true, self.zoom));
-            self.markup_plain = reply(style::chat_markup(false, self.zoom));
-            self.markup_thought = remote_style(style::thought_markup(true, self.zoom));
-            self.markup_thought_plain = remote_style(style::thought_markup(false, self.zoom));
-            self.markup_prompt = remote_style(style::prompt_markup(self.zoom));
-            return true;
-        }
+        let server = self.is_remote(cx).then(|| self.host_id(cx));
         let worktree = self.facts.as_ref().and_then(|f| f.worktree.as_ref());
         let folder = matches!(
             self.facts.as_ref().and_then(|f| f.place),
             Some(Place::Home | Place::Folder)
         );
-        let paths = worktree.filter(|_| !folder).and_then(|(w, _)| {
-            FileIndex::global(cx).update(cx, |index, cx| index.citations(Path::new(&w.path), cx))
-        });
+        let paths = worktree
+            .filter(|_| !folder && server.is_none())
+            .and_then(|(w, _)| {
+                FileIndex::global(cx)
+                    .update(cx, |index, cx| index.citations(Path::new(&w.path), cx))
+            });
         let key = self
             .files_root()
             .zip(self.facts.as_ref())
@@ -761,16 +898,30 @@ impl ChatView {
         }
         self.links_for = key;
         let workspace = self.links_for.as_ref().map(|key| key.workspace.clone());
+        let host = server.clone().unwrap_or(HostId::Local);
         // Paths in the worktree wait for its index, so they link as cited.
         let locator = (self.links_for.as_ref())
-            .filter(|_| folder || worktree.is_none() || paths.is_some())
+            .filter(|_| folder || server.is_some() || worktree.is_none() || paths.is_some())
             .map(|key| Locator {
                 root: key.workspace.0.clone(),
                 cwd: key.cwd.clone(),
-                home: crate::paths::home_dir(),
+                home: self.home(cx),
+                host: host.clone(),
                 probe: PathProbe::global(cx).read(cx).probe(),
             });
         let indexed = match (worktree, &workspace, paths) {
+            // A server's files are asked about one by one, as cited.
+            (Some((w, _)), Some((root, inside)), _) if server.is_some() => {
+                let probe = PathProbe::global(cx).read(cx).probe();
+                let (root, host) = (root.clone(), host.clone());
+                Some(Index {
+                    root: w.path.clone(),
+                    inside: inside.clone(),
+                    contains: Box::new(move |p| {
+                        probe.is_file_on(&host, &root.join(p)) == Some(true)
+                    }),
+                })
+            }
             (Some((w, _)), Some((root, inside)), _) if folder => {
                 let probe = PathProbe::global(cx).read(cx).probe();
                 let root = root.clone();
@@ -787,11 +938,12 @@ impl ChatView {
             }),
             _ => None,
         };
-        let checkout = worktree.filter(|_| !folder).map(|(w, _)| w.clone());
+        // Commits are looked up in this machine's repositories.
+        let checkout = (worktree.filter(|_| !folder && server.is_none())).map(|(w, _)| w.clone());
         let worktree = indexed.as_ref().and(worktree).map(|(w, _)| w.clone());
         let cites = cites(indexed, locator);
         self.cited_images = (cites.clone()).map(|c| cited_images(c, worktree.clone()));
-        let files = cites.map(|c| cited_links(c, worktree, cx.weak_entity()));
+        let files = cites.map(|c| cited_links(c, server.is_some(), worktree, cx.weak_entity()));
         let links = match checkout {
             Some(checkout) => {
                 let commits = CommitProbe::global(cx).read(cx).commits();
@@ -804,14 +956,31 @@ impl ChatView {
             None => files,
         };
         let images = super::attachments::images::local::previews(
+            host,
             self.links_for.as_ref().map(|k| k.cwd.clone()),
             cx.weak_entity(),
         );
-        let cards = local_video_cards(workspace.clone(), cx.weak_entity());
-        let documents = local_document_links(workspace, Some(cx.weak_entity()));
+        // A server's video doesn't come here to play.
+        let cards =
+            (server.is_none()).then(|| local_video_cards(workspace.clone(), cx.weak_entity()));
+        let documents = match &server {
+            Some(_) => server_document_links(workspace, cx.weak_entity()),
+            None => local_document_links(workspace, Some(cx.weak_entity())),
+        };
+        let chat = cx.weak_entity();
+        let url_link = server.is_some().then(|| -> chasm_markup_view::UrlLink {
+            Rc::new(move |url| {
+                if crate::remote_ports::own_port(url).is_some() {
+                    return Some(server_page(url, chat.clone()));
+                }
+                (!crate::shell::link_policy::is_local_only_url(url))
+                    .then(|| Link::Url(url.to_owned().into()))
+            })
+        });
         let styled = |mut markup: MarkupStyle| {
             markup.file_links = links.clone();
-            markup.link_card = Some(cards.clone());
+            markup.link_card = cards.clone();
+            markup.url_link = url_link.clone();
             markup.explicit_link = Some(documents.clone());
             markup.web_link = self.web_links.clone();
             markup.image = Some(images.clone());
@@ -827,7 +996,8 @@ impl ChatView {
         self.markup_plan = Rc::new(MarkupStyle {
             tables: Some(tables.clone()),
             file_links: links.clone(),
-            link_card: Some(cards.clone()),
+            link_card: cards.clone(),
+            url_link: url_link.clone(),
             explicit_link: Some(documents.clone()),
             image: Some(images.clone()),
             ..style::chat_markup(true, self.zoom)
@@ -837,6 +1007,7 @@ impl ChatView {
         let mut prompt = style::prompt_markup(self.zoom);
         prompt.image = Some(images);
         prompt.web_link = self.web_links.clone();
+        prompt.url_link = url_link;
         self.markup_prompt = Rc::new(prompt);
         true
     }
@@ -849,6 +1020,8 @@ struct Locator {
     root: PathBuf,
     cwd: PathBuf,
     home: Option<PathBuf>,
+    /// Whose paths they are.
+    host: HostId,
     probe: Probe,
 }
 
@@ -880,7 +1053,9 @@ impl Locator {
         };
         // Ask about every candidate at once; the first that is a file
         // wins once those before it are known not to be.
-        let answers: Vec<_> = tried.iter().map(|p| self.probe.is_file(p)).collect();
+        let answers: Vec<_> = (tried.iter())
+            .map(|p| self.probe.is_file_on(&self.host, p))
+            .collect();
         let at = answers.iter().position(|file| *file != Some(false))?;
         (answers[at] == Some(true)).then(|| (tried[at].clone(), cite.line))
     }
@@ -953,13 +1128,29 @@ fn cited_images(cites: Cites, worktree: Option<WorktreeRef>) -> CitedImages {
 }
 
 /// Links what `cites` finds: a file in `worktree`'s index opens as cited,
-/// one outside it as an explicit link to it does.
+/// one outside it as an explicit link to it does. One of a server's opens
+/// from there.
 fn cited_links(
     cites: Cites,
+    on_server: bool,
     worktree: Option<WorktreeRef>,
     chat: WeakEntity<ChatView>,
 ) -> FileLinks {
     Rc::new(move |text: &str, plain: bool| match cites(text, plain)? {
+        cite if on_server => {
+            let (path, line) = match cite {
+                Cite::Indexed { path, line } => {
+                    (Path::new(&worktree.as_ref()?.path).join(path), line)
+                }
+                Cite::Found { path, line } => (path, line),
+            };
+            Some(server_link(
+                text.to_owned().into(),
+                vec![path],
+                line,
+                chat.clone(),
+            ))
+        }
         Cite::Indexed { path, line } => indexed_link(path, line, worktree.clone()?, &chat),
         Cite::Found { path, line } => {
             let target: SharedString = text.to_owned().into();
@@ -1495,12 +1686,18 @@ mod tests {
             probe.read(cx).probe()
         });
         let locator = Locator {
+            host: HostId::Local,
             root: root.clone(),
             cwd: cwd.clone(),
             home: Some(home.clone()),
             probe: probe.clone(),
         };
-        let files = cited_links(cites(None, Some(locator)).unwrap(), None, chat.downgrade());
+        let files = cited_links(
+            cites(None, Some(locator)).unwrap(),
+            false,
+            None,
+            chat.downgrade(),
+        );
         let absolute = markdown_path(&outside);
         let linked = [
             "~/shot.png",
@@ -1670,12 +1867,18 @@ mod tests {
             PathProbe::global(cx).read(cx).probe()
         });
         let locator = Locator {
+            host: HostId::Local,
             root: dir.path().join("repo"),
             cwd: dir.path().join("repo"),
             home: Some(home.clone()),
             probe,
         };
-        let files = cited_links(cites(None, Some(locator)).unwrap(), None, chat.downgrade());
+        let files = cited_links(
+            cites(None, Some(locator)).unwrap(),
+            false,
+            None,
+            chat.downgrade(),
+        );
         assert!(files("~/Movies/glide.mp4", false).is_none());
         cx.run_until_parked();
         let explicit = local_document_links(None, Some(chat.downgrade()));

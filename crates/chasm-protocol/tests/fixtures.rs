@@ -357,6 +357,7 @@ fn fixtures_cover_every_variant() {
         ("RunOutcome", variants::<model::RunOutcome>()),
         ("RewoundFiles", variants::<model::RewoundFiles>()),
         ("RewindFiles", variants::<chasm_protocol::RewindFiles>()),
+        ("FileFact", variants::<chasm_protocol::FileFact>()),
         ("ChangeScope", variants::<chasm_protocol::ChangeScope>()),
         ("GitAct", variants::<chasm_protocol::GitAct>()),
         ("Discard", variants::<chasm_protocol::Discard>()),

@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 
 pub(crate) use chasm_core::os::home_dir;
 
+/// The home directory in paths of a server, which only the server knows:
+/// they go to it with the `~`.
+pub(crate) const SERVER_HOME: &str = "~";
+
 pub(crate) fn is_tilded(path: &str) -> bool {
     path == "~"
         || path

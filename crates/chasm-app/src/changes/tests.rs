@@ -12,6 +12,7 @@ mod columns;
 mod drafts;
 mod file_list;
 mod reading;
+mod server;
 mod timeline;
 mod unchanged;
 mod whole;

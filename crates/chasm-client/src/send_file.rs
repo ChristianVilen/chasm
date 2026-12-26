@@ -14,7 +14,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::bridge::{
-    BulkFile, BulkFinish, BulkFrame, FILE_CHUNK, FILE_WINDOW, file_stall, hex_lower,
+    BridgeMode, BulkFile, BulkFinish, BulkFrame, FILE_CHUNK, FILE_WINDOW, file_stall, hex_lower,
     write_bulk_frame,
 };
 use crate::ssh::{BridgeEnds, SshConfig, SshError, open_file_bridge};
@@ -66,13 +66,13 @@ pub fn send_file(
         mut stdin,
         stdout,
         mut child,
-    } = open_file_bridge(config, &transfer.canceled)?;
+    } = open_file_bridge(config, BridgeMode::File, &transfer.canceled)?;
     let named = BulkFrame::File(BulkFile {
         name: name.to_owned(),
         bytes,
     });
     write_bulk_frame(&mut stdin, &named)?;
-    match read_answer(&stdout, stall, transfer)? {
+    match read_answer(&stdout, stall, &transfer.canceled)? {
         BulkFrame::Ack(_) => {}
         other => return Err(refusal(other)),
     }
@@ -125,7 +125,7 @@ pub fn send_file(
             Ok(())
         });
         let answer = loop {
-            match read_answer(&stdout, stall, transfer) {
+            match read_answer(&stdout, stall, &transfer.canceled) {
                 Ok(BulkFrame::Ack(ack)) => {
                     transfer
                         .arrived
@@ -157,7 +157,7 @@ fn changed() -> io::Error {
 }
 
 /// What an answer other than the one expected says went wrong.
-fn refusal(answer: BulkFrame) -> SshError {
+pub(crate) fn refusal(answer: BulkFrame) -> SshError {
     match answer {
         BulkFrame::Error(e) => io::Error::other(e.message),
         _ => io::Error::new(io::ErrorKind::InvalidData, "an unexpected answer"),
@@ -166,28 +166,24 @@ fn refusal(answer: BulkFrame) -> SshError {
 }
 
 #[cfg(unix)]
-fn read_answer(
+pub(crate) fn read_answer(
     stdout: &std::process::ChildStdout,
     stall: Duration,
-    transfer: &Transfer,
+    canceled: &AtomicBool,
 ) -> Result<BulkFrame, SshError> {
     use std::os::unix::io::AsRawFd;
-    let frame = crate::bridge::polled::read_bulk_frame(
-        stdout.as_raw_fd(),
-        stall,
-        || false,
-        &transfer.canceled,
-    )?;
+    let frame =
+        crate::bridge::polled::read_bulk_frame(stdout.as_raw_fd(), stall, || false, canceled)?;
     frame.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof).into())
 }
 
 #[cfg(not(unix))]
-fn read_answer(
+pub(crate) fn read_answer(
     mut stdout: &std::process::ChildStdout,
     _stall: Duration,
-    transfer: &Transfer,
+    canceled: &AtomicBool,
 ) -> Result<BulkFrame, SshError> {
-    if transfer.is_canceled() {
+    if canceled.load(Ordering::Acquire) {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
     let frame = crate::bridge::read_bulk_frame(&mut stdout)?;

@@ -1043,6 +1043,7 @@ mod referring;
 mod remote_files;
 mod replies;
 mod sending;
+mod server_files;
 mod slash;
 mod stopping;
 mod theming;

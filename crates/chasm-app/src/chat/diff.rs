@@ -999,10 +999,9 @@ impl ChatView {
     /// What a click on a row of a diff of the file an edit names at `path`
     /// does: opens the file at the row's line in the changes panel's
     /// viewer, or in the editor with [`EDIT_CLICK`](super::file_links::EDIT_CLICK).
-    /// A click ending a drag only selects. Disabled on remote hosts so a
-    /// matching local path is never opened or executed.
+    /// A click ending a drag only selects.
     pub(super) fn line_opener(&self, path: &str, cx: &Context<Self>) -> Option<OpenLine> {
-        if path.is_empty() || self.is_remote(cx) {
+        if path.is_empty() {
             return None;
         }
         let cwd = &self.facts.as_ref()?.cwd;

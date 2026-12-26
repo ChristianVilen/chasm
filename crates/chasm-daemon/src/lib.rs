@@ -80,6 +80,7 @@ pub mod plugin;
 mod pool;
 pub mod power;
 pub(crate) mod profile;
+mod project_files;
 mod project_icon;
 pub(crate) mod project_name;
 pub mod projector;
@@ -285,6 +286,8 @@ pub struct Shared {
     pub(crate) refs: refs_memo::Refs,
     /// Checkout sizes measured lately, by checkout.
     pub(crate) sizes: Mutex<cleanup::Sizes>,
+    /// The projects' folders, found lately.
+    pub(crate) project_folders: project_files::Kept,
     /// The projects whose worktrees git can't list, and why, as logged.
     pub(crate) unlisted: Mutex<failures::Failures>,
     /// Projects being asked for their worktrees.
@@ -495,6 +498,7 @@ impl Daemon {
             histories: Default::default(),
             refs: Default::default(),
             sizes: Mutex::default(),
+            project_folders: Default::default(),
             unlisted: Mutex::default(),
             listing: Default::default(),
             merge_removals: merge_removal::State::default(),

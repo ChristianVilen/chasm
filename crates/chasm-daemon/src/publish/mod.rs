@@ -1811,6 +1811,26 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 move || crate::remote::browse_directory(&path, after.as_deref(), limit),
             );
         }
+        FetchReq::ProjectFolders {} => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || crate::project_files::folders(&job_shared),
+            );
+        }
+        FetchReq::FileFacts { paths } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || crate::project_files::facts(&job_shared, &paths),
+            );
+        }
         FetchReq::ValidateCheckout { path } => {
             let job_shared = shared.clone();
             submit_fetch(

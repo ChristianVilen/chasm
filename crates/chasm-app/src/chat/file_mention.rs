@@ -43,7 +43,8 @@ const NAME_MAX: usize = 40;
 const PARENT_MAX: usize = 24;
 
 /// `typed`, a mention's path, as the agent working in `cwd` reads it:
-/// from `~`, from the root, or from `cwd`.
+/// from `~`, from the root, or from `cwd`. `home` is
+/// [`SERVER_HOME`](crate::paths::SERVER_HOME) for an agent on a server.
 pub fn resolve(typed: &str, cwd: &Path, home: Option<&Path>) -> Option<Mention> {
     let folder = typed.ends_with('/') && typed.len() > 1;
     let trimmed = match typed.trim_end_matches('/') {
@@ -51,7 +52,7 @@ pub fn resolve(typed: &str, cwd: &Path, home: Option<&Path>) -> Option<Mention> 
         t => t,
     };
     let path = match crate::paths::expand_tilde(trimmed, home)? {
-        p if p.is_absolute() => p,
+        p if p.is_absolute() || crate::paths::is_tilded(trimmed) => p,
         p => cwd.join(p),
     };
     let shown = match home.map(|h| path.strip_prefix(h)) {
@@ -327,17 +328,18 @@ pub fn segments(
 }
 
 /// Chips for paths, sessions, worktrees, git references and GitHub items in prompt `doc`, keyed by the
-/// address of each plain text run. Paths resolve from `cwd` if known.
+/// address of each plain text run. Paths resolve from `cwd` if known, and
+/// `home`.
 pub fn prompt_chips(
     doc: &markup::Document,
     cwd: Option<&Path>,
+    home: Option<&Path>,
     zoom: f32,
     cx: &mut App,
 ) -> std::collections::HashMap<*const u8, Vec<Segment>> {
     use super::mentions::{self, Token};
     let mut runs = Vec::new();
     super::markdown::plain_runs(&doc.blocks, &mut runs);
-    let home = crate::paths::home_dir();
     let mut out = std::collections::HashMap::new();
     for run in runs {
         let mut segments = Vec::new();
@@ -345,13 +347,17 @@ pub fn prompt_chips(
         for token in mentions::tokens(run) {
             let chip = match &token.kind {
                 Token::Path(typed) => {
-                    let resolved = resolve(typed, cwd.unwrap_or(Path::new("")), home.as_deref());
+                    let resolved = resolve(typed, cwd.unwrap_or(Path::new("")), home);
                     // Without a folder to read it from, a relative mention
                     // names nothing.
-                    let Some(m) = resolved.filter(|m| m.path.is_absolute()) else {
+                    let Some(m) =
+                        resolved.filter(|m| m.path.is_absolute() || crate::paths::is_tilded(typed))
+                    else {
                         continue;
                     };
-                    let kind = kind(&m.path, cx);
+                    // What a server has there isn't asked.
+                    let here = home != Some(Path::new(crate::paths::SERVER_HOME));
+                    let kind = here.then(|| kind(&m.path, cx)).flatten();
                     let path = m.path.clone();
                     let open: inline_text::OpenLink = Box::new(move |window, cx| {
                         let open = OpenMentioned {

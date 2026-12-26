@@ -15,16 +15,19 @@
 //!   opens with the system.
 //! - From a server's terminal, a public web or mail address opens in the
 //!   system browser, as does a web address of the server itself, such as
-//!   `localhost`, by way of a port of this machine. A path is copied.
+//!   `localhost`, by way of a port of this machine. A file reference opens
+//!   in the file viewer, once the server says it is a file; what isn't one,
+//!   or with Shift, is copied.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use chasm_protocol::{SessionId, TerminalId, WorktreeRef};
+use chasm_protocol::{FileFact, SessionId, TerminalId, WorktreeRef};
 use chasm_terminal_view::{LinkRouter, LinkTarget};
 use gpui::{App, Context, SharedString, Window};
 
 use super::*;
+use crate::chat::PathProbe;
 
 /// Where a link goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +52,12 @@ pub(super) enum LinkRoute {
         worktree: WorktreeRef,
         label: String,
     },
+    /// The first of `files` that the server says is one, at its line, in the
+    /// file viewer, or `otherwise`.
+    ServerFile {
+        files: Vec<(PathBuf, Option<u32>)>,
+        otherwise: Box<LinkRoute>,
+    },
     /// A path printed by a remote terminal: copied only, never opened locally.
     CopyRemotePath(String),
     /// A web page on the server itself, opened through a port of this
@@ -62,7 +71,7 @@ pub(super) enum LinkRoute {
 impl LinkRoute {
     pub(super) fn hint(&self) -> SharedString {
         match self {
-            Self::View { .. } => "Open in the file viewer".into(),
+            Self::View { .. } | Self::ServerFile { .. } => "Open in the file viewer".into(),
             Self::Edit { .. } => "Open in the editor".into(),
             Self::Browser { name, .. } => format!("Open in Chasm's browser beside {name}").into(),
             Self::System(url)
@@ -212,7 +221,10 @@ impl Shell {
         Place {
             cwd: row.and_then(|r| r.cwd.as_ref()).map(PathBuf::from),
             worktree: row.map(|r| r.worktree.clone()),
-            home: crate::paths::home_dir(),
+            home: match self.host.id().is_local() {
+                true => crate::paths::home_dir(),
+                false => Some(crate::paths::SERVER_HOME.into()),
+            },
             worktrees,
             browser: self.link_browser(id, row.map(|r| &r.worktree), cx),
         }
@@ -266,12 +278,15 @@ impl Shell {
         Rc::new(move |target, inverted, cx| {
             let shell = shell.upgrade()?;
             let shell = shell.read(cx);
-            if !shell.host.id().is_local() {
-                return route_for_host(shell.host.id(), target, inverted, &Place::default())
-                    .map(|r| r.hint());
+            let host = shell.host.id();
+            let route = route_for_host(host, target, inverted, &shell.link_place(id, cx))?;
+            if let LinkRoute::ServerFile { files, otherwise } = &route
+                && let Some(probe) = PathProbe::try_probe(cx)
+                && (files.iter()).all(|(p, _)| probe.is_file_on(host, p) == Some(false))
+            {
+                return Some(otherwise.hint());
             }
-            route_for_host(shell.host.id(), target, inverted, &shell.link_place(id, cx))
-                .map(|r| r.hint())
+            Some(route.hint())
         })
     }
 
@@ -295,6 +310,50 @@ impl Shell {
         self.request_browser(&open, window, cx);
     }
 
+    /// Shows the first of `files` that the server says is one, or else does
+    /// `otherwise`.
+    fn open_server_reference(
+        &mut self,
+        worktree: Option<WorktreeRef>,
+        mut files: Vec<(PathBuf, Option<u32>)>,
+        otherwise: LinkRoute,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = files.iter().map(|(p, _)| p.to_string_lossy().into_owned());
+        let (host, paths) = (self.host.id().clone(), paths.collect());
+        let facts = crate::server_files::ServerFiles::global(cx)
+            .update(cx, |files, cx| files.facts(&host, paths, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let is_file = |fact: &FileFact| matches!(fact, FileFact::File { .. });
+            let found = (facts.await.ok()).and_then(|facts| facts.iter().position(is_file));
+            let _ = this.update_in(cx, |this, window, cx| match found {
+                _ if *this.host.id() != host => {}
+                Some(at) => {
+                    let (path, line) = files.swap_remove(at);
+                    let view = crate::chat::ViewFile {
+                        worktree,
+                        path,
+                        line,
+                    };
+                    this.view_file(&view, window, cx);
+                }
+                None => this.copy_remote(otherwise, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn copy_remote(&mut self, route: LinkRoute, cx: &mut Context<Self>) {
+        let (what, text) = match route {
+            LinkRoute::CopyRemotePath(path) => ("path", path),
+            LinkRoute::CopyRemoteUrl(url) => ("URL", url),
+            _ => return,
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+        self.toast(format!("Copied remote {what} {text}"), None, cx);
+    }
+
     /// Opens the link terminal `id` was ⌘-clicked on, where its hint
     /// said.
     pub(super) fn open_terminal_link(
@@ -306,11 +365,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let is_remote = !self.host.id().is_local();
-        let place = if is_remote {
-            Place::default()
-        } else {
-            self.link_place(id, cx)
-        };
+        let place = self.link_place(id, cx);
         let Some(route) = route_for_host(self.host.id(), target, inverted, &place) else {
             if is_remote {
                 self.hint("This link can't be opened from a server.", cx);
@@ -318,13 +373,11 @@ impl Shell {
             return;
         };
         match route {
-            LinkRoute::CopyRemotePath(path) => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
-                self.toast(format!("Copied remote path {path}"), None, cx);
+            LinkRoute::ServerFile { files, otherwise } => {
+                self.open_server_reference(place.worktree, files, *otherwise, window, cx);
             }
-            LinkRoute::CopyRemoteUrl(url) => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
-                self.toast(format!("Copied remote URL {url}"), None, cx);
+            route @ (LinkRoute::CopyRemotePath(_) | LinkRoute::CopyRemoteUrl(_)) => {
+                self.copy_remote(route, cx)
             }
             LinkRoute::View { path, line } => {
                 let view = crate::chat::ViewFile {
@@ -364,9 +417,37 @@ impl Shell {
     }
 }
 
+/// Where a link to one of a server's `files` goes; `copied` if none can be.
+fn server_file(files: Vec<(PathBuf, Option<u32>)>, inverted: bool, copied: LinkRoute) -> LinkRoute {
+    match files.is_empty() || inverted {
+        true => copied,
+        false => LinkRoute::ServerFile {
+            files,
+            otherwise: Box::new(copied),
+        },
+    }
+}
+
+/// The files that a server's `file://` `url` may name, whatever it calls
+/// its host, and their lines: with a citation's line, then without.
+fn url_files(url: &str) -> Vec<(PathBuf, Option<u32>)> {
+    let path = (url::Url::parse(url).ok())
+        .filter(|url| url.scheme() == "file")
+        .and_then(|url| markup::file_links::percent_decode(url.path()));
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    let (bare, line, _) = chasm_terminal_view::split_citation(&path);
+    let mut files = vec![(PathBuf::from(&path), None)];
+    if line.is_some() {
+        files.push((PathBuf::from(bare), line));
+    }
+    files
+}
+
 /// Routes a terminal link respecting host provenance: remote terminals open
-/// public URLs, and web pages of their server through a port of this
-/// machine, but never stat local disk or open paths or `file://`.
+/// public URLs, web pages of their server through a port of this machine,
+/// and files of the server, but never stat local disk or open its files.
 pub(super) fn route_for_host(
     host: &crate::hosts::HostId,
     target: &LinkTarget,
@@ -381,8 +462,15 @@ pub(super) fn route_for_host(
             LinkTarget::Url(url) if crate::remote_ports::own_port(url).is_some() => {
                 Some(LinkRoute::ServerPage(url.clone()))
             }
-            LinkTarget::Url(url) => Some(LinkRoute::CopyRemoteUrl(url.clone())),
-            LinkTarget::Path { path, .. } => Some(LinkRoute::CopyRemotePath(path.clone())),
+            LinkTarget::Url(url) => {
+                let copied = LinkRoute::CopyRemoteUrl(url.clone());
+                Some(server_file(url_files(url), inverted, copied))
+            }
+            LinkTarget::Path { path, line, .. } => {
+                let files = candidates(path, place).into_iter().map(|p| (p, *line));
+                let copied = LinkRoute::CopyRemotePath(path.clone());
+                Some(server_file(files.collect(), inverted, copied))
+            }
         };
     }
     route(target, inverted, place)
@@ -602,23 +690,48 @@ mod tests {
     }
 
     #[test]
-    fn a_servers_public_links_open_and_the_rest_are_copied() {
+    fn a_servers_public_links_and_files_open() {
         let remote = crate::hosts::HostId::Remote(crate::hosts::ServerId::parse("srv-1").unwrap());
-        let place = Place::default();
+        let (dir, mut place) = fixture();
+        place.home = Some(crate::paths::SERVER_HOME.into());
+        let main = dir.path().join("main");
+        let files =
+            |target: &LinkTarget, inverted| match route_for_host(&remote, target, inverted, &place)
+            {
+                Some(LinkRoute::ServerFile { files, otherwise }) => (files, *otherwise),
+                other => panic!("{other:?}"),
+            };
+        // Whether this machine has them or not.
+        for name in ["lib.rs", "none.rs"] {
+            assert_eq!(
+                files(&path(name, Some(42)), false),
+                (
+                    vec![
+                        (main.join("src").join(name), Some(42)),
+                        (main.join(name), Some(42)),
+                    ],
+                    LinkRoute::CopyRemotePath(name.into())
+                )
+            );
+            assert_eq!(
+                route_for_host(&remote, &path(name, None), true, &place),
+                Some(LinkRoute::CopyRemotePath(name.into()))
+            );
+        }
         assert_eq!(
-            route_for_host(
-                &remote,
-                &LinkTarget::Path {
-                    path: "/home/dev/repo/src/main.rs".into(),
-                    line: Some(42),
-                    col: None,
-                },
-                false,
-                &place
-            ),
-            Some(LinkRoute::CopyRemotePath(
-                "/home/dev/repo/src/main.rs".into()
-            ))
+            files(&path("~/a.md", None), false).0,
+            [(PathBuf::from("~/a.md"), None)]
+        );
+        let at_line = "file://build-box/srv/a%20b.rs:12";
+        assert_eq!(
+            files(&url(at_line), false),
+            (
+                vec![
+                    (PathBuf::from("/srv/a b.rs:12"), None),
+                    (PathBuf::from("/srv/a b.rs"), Some(12)),
+                ],
+                LinkRoute::CopyRemoteUrl(at_line.into())
+            )
         );
         assert_eq!(
             route_for_host(
@@ -628,17 +741,6 @@ mod tests {
                 &place
             ),
             Some(LinkRoute::ServerPage("http://127.0.0.1:5173/app".into()))
-        );
-        assert_eq!(
-            route_for_host(
-                &remote,
-                &LinkTarget::Url("file:///home/dev/index.html".into()),
-                false,
-                &place
-            ),
-            Some(LinkRoute::CopyRemoteUrl(
-                "file:///home/dev/index.html".into()
-            ))
         );
         assert_eq!(
             route_for_host(

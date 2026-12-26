@@ -1452,9 +1452,9 @@ impl Shell {
         self.shown_changes().cloned()
     }
 
-    /// Shows the local file a chat links to in the changes panel's
-    /// viewer, over the changes until the panel closes, and gives the
-    /// panel the keys. A video plays in the system's default app instead,
+    /// Shows the file a chat links to, on the machine the chat runs on, in
+    /// the changes panel's viewer, over the changes until the panel closes,
+    /// and gives the panel the keys. A video of this machine plays in the system's default app instead,
     /// or is revealed if it is marked executable.
     pub(super) fn view_file(
         &mut self,
@@ -1462,14 +1462,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.host.id().is_local() {
-            return self.hint(
-                "Local file previews aren't available on remote servers.",
-                cx,
-            );
-        }
         use crate::chat::attachments::video;
-        if video::is_video_path(&view.path) && view.path.is_file() {
+        let here = self.host.id().is_local();
+        if here && video::is_video_path(&view.path) && view.path.is_file() {
             video::open(&view.path, cx);
             return;
         }
@@ -1964,18 +1959,27 @@ impl Shell {
     /// changes panel's viewer, HTML in the browser, an image in the
     /// default app, and a folder or anything else in the file manager;
     /// saying so if it doesn't exist. HTML and images marked executable
-    /// open in the viewer, as the system could run them.
+    /// open in the viewer, as the system could run them, and so does
+    /// anything on a server.
     pub(super) fn open_mentioned(
         &mut self,
         open: &crate::chat::OpenMentioned,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.host.id().is_local() {
-            return self.hint("Remote files can't be opened locally.", cx);
-        }
         use crate::chat::file_links::{is_html, is_image};
         let path = &open.path;
+        if !self.host.id().is_local() {
+            if open.edit {
+                return self.edit_file(path.clone(), None, None, cx);
+            }
+            let view = crate::chat::ViewFile {
+                worktree: None,
+                path: path.clone(),
+                line: None,
+            };
+            return self.view_file(&view, window, cx);
+        }
         let Ok(meta) = std::fs::metadata(path) else {
             let shown = crate::paths::tilde(&path.display().to_string());
             return self.hint(format!("{shown} doesn't exist"), cx);

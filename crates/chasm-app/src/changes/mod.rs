@@ -312,7 +312,8 @@ struct Viewing {
     /// As shown: relative to the worktree, or for a local file, its path
     /// from the home directory.
     path: String,
-    /// A local file's path, which may be outside the worktree.
+    /// The path of a file named by its whole path, which may be outside the
+    /// worktree.
     local: Option<std::path::PathBuf>,
     /// The line it was opened at or sent to, marked.
     line: Option<u32>,
@@ -681,6 +682,17 @@ impl ChangesView {
         })
         .detach();
         style::observe_theme_colors(cx).detach();
+        if !hub.read(cx).host().is_local() {
+            // An image a rendered file shows arrived.
+            let files = crate::server_files::ServerFiles::global(cx);
+            cx.observe(&files, |this: &mut Self, _, cx| {
+                if let Some(rendered) = this.rendered() {
+                    rendered.list.remeasure();
+                }
+                cx.notify();
+            })
+            .detach();
+        }
         // Its spinners and shimmers turn in the shell's layer.
         let scope = cx.entity_id();
         cx.on_release(move |_, cx| forget_spin_scope(scope, cx))

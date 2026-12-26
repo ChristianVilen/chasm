@@ -272,6 +272,8 @@ fn shown(messages: &[HistoryMessage]) -> Vec<Shown> {
 
 pub struct HistoryBrowser {
     fetch: FetchFn,
+    /// The home directory in the paths of the sessions listed.
+    home: Option<std::path::PathBuf>,
     model: Rc<SidebarModel>,
     query: Entity<Editor>,
     filters: Filters,
@@ -385,11 +387,17 @@ impl HistoryBrowser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let home = match hub.read(cx).host().is_local() {
+            true => crate::paths::home_dir(),
+            false => Some(crate::paths::SERVER_HOME.into()),
+        };
         let fetch: FetchFn = Box::new(move |what, cx| {
             let me = cx.weak_entity();
             hub.update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched))
         });
-        Self::with_fetch(fetch, model, profile, results, window, cx)
+        let mut this = Self::with_fetch(fetch, model, profile, results, window, cx);
+        this.home = home;
+        this
     }
 
     /// History sending its fetches through `fetch`; their answers come to
@@ -425,6 +433,7 @@ impl HistoryBrowser {
         let zoom = chasm_ui::theme::zoom(cx);
         let mut this = Self {
             fetch,
+            home: crate::paths::home_dir(),
             model,
             query,
             filters: Filters::default(),
@@ -2234,7 +2243,8 @@ impl HistoryBrowser {
             };
             let doc = preview.prompt_docs.get(&shown);
             let cwd = dirs.first().map(std::path::Path::new);
-            let chips = crate::chat::file_mention::prompt_chips(&doc, cwd, zoom, cx);
+            let chips =
+                crate::chat::file_mention::prompt_chips(&doc, cwd, self.home.as_deref(), zoom, cx);
             let text = chasm_markup_view::render_decorated(
                 &doc,
                 &prompt_markup,

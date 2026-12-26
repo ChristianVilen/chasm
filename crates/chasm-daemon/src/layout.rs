@@ -609,6 +609,12 @@ fn listed(shared: &Shared, profile: Option<&str>, until: Instant) -> Result<Proj
     })
 }
 
+/// The folder of every worktree and folder project.
+pub(crate) fn folders(shared: &Shared) -> Result<Vec<PathBuf>, String> {
+    let listed = listed(shared, false, None)?;
+    Ok(listed.into_iter().map(|(_, path, _)| path).collect())
+}
+
 /// Where a terminal `chasm terminal create` asks for goes: the worktree,
 /// and the directory it starts in, `None` for the worktree's root.
 #[derive(Debug)]

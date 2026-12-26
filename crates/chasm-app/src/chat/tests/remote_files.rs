@@ -11,16 +11,25 @@ use crate::remote_ports::tests::FakeForwards;
 
 type Refusal = fn() -> SshError;
 
-struct Fixture {
-    chat: Entity<ChatView>,
-    hub: Entity<SyncHub>,
-    server: Arc<FakeForwards>,
+pub(super) struct Fixture {
+    pub(super) chat: Entity<ChatView>,
+    pub(super) hub: Entity<SyncHub>,
+    pub(super) server: Arc<FakeForwards>,
     paths: chasm_core::channel::ChannelPaths,
     home: tempfile::TempDir,
 }
 
-fn fixture(
+pub(super) fn fixture(
     live: chasm_protocol::LiveSnapshot,
+    cx: &mut TestAppContext,
+) -> (Fixture, &mut VisualTestContext) {
+    fixture_with(live, Vec::new(), cx)
+}
+
+/// [`fixture`], its transcript holding `rows`.
+pub(super) fn fixture_with(
+    live: chasm_protocol::LiveSnapshot,
+    rows: Vec<chasm_protocol::TimelineRow>,
     cx: &mut TestAppContext,
 ) -> (Fixture, &mut VisualTestContext) {
     let id = ServerId::parse("srv").unwrap();
@@ -44,7 +53,7 @@ fn fixture(
         cx.add_window_view(|w, cx| ChatView::new_for_host(handle, session(1), Mode::Active, w, cx));
     let (home, paths) = store(cx);
     serve_live_to(&hub, cx, vec![(1, live)], 0, 0);
-    serve_scope_to(&hub, cx, 1, ScopeId::Main {}, 201, Vec::new());
+    serve_scope_to(&hub, cx, 1, ScopeId::Main {}, 201, rows);
     cx.update(|window, cx| {
         let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -60,7 +69,7 @@ fn fixture(
     (fixture, cx)
 }
 
-fn png(shade: u8) -> Vec<u8> {
+pub(super) fn png(shade: u8) -> Vec<u8> {
     let mut bytes = std::io::Cursor::new(Vec::new());
     image::RgbImage::from_pixel(4, 3, image::Rgb([shade, 8, 7]))
         .write_to(&mut bytes, image::ImageFormat::Png)

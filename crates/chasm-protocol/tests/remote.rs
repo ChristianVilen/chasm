@@ -2,9 +2,9 @@ use chasm_model::{ActionId, Harness, InstanceId, SessionId};
 use chasm_protocol::ctl::{Phase, Status};
 use chasm_protocol::{
     Action, CheckoutValidation, ClientKind, ClientMsg, Created, DaemonPhase, DirectoryEntry,
-    FetchBody, FetchError, FetchReq, HostInfo, LaunchAgent, LaunchRequestId, LaunchStatus,
-    LaunchTarget, PROTOCOL, ProjectId, ProjectKind, Refusal, Rejection, RemoteActivity,
-    RemoteActivityKind, RemoteLaunch, ServerMsg, WorktreeRef,
+    FetchBody, FetchError, FetchReq, FileFact, HostInfo, LaunchAgent, LaunchRequestId,
+    LaunchStatus, LaunchTarget, PROTOCOL, ProjectId, ProjectKind, Refusal, Rejection,
+    RemoteActivity, RemoteActivityKind, RemoteLaunch, ServerMsg, WorktreeRef,
 };
 use serde::Deserialize;
 
@@ -335,6 +335,10 @@ fn remote_types_round_trip_and_unknown_variants_fail() {
         FetchReq::ValidateCheckout {
             path: "/srv/repo".into(),
         },
+        FetchReq::ProjectFolders {},
+        FetchReq::FileFacts {
+            paths: vec!["/srv/repo/a.md".into(), "~/repo/b.md".into()],
+        },
     ];
     for req in reqs {
         assert_eq!(
@@ -397,6 +401,29 @@ fn remote_types_round_trip_and_unknown_variants_fail() {
     ];
     for result in validations {
         let body = FetchBody::ValidateCheckout { result };
+        assert_eq!(
+            serde_json::from_str::<FetchBody>(&serde_json::to_string(&body).unwrap()).unwrap(),
+            body
+        );
+    }
+
+    for body in [
+        FetchBody::ProjectFolders {
+            folders: vec!["/srv/repo".into()],
+        },
+        FetchBody::FileFacts {
+            facts: vec![
+                FileFact::Missing {},
+                FileFact::Outside {},
+                FileFact::File {
+                    bytes: 5,
+                    modified_ms: 7,
+                },
+                FileFact::Folder {},
+                FileFact::Other {},
+            ],
+        },
+    ] {
         assert_eq!(
             serde_json::from_str::<FetchBody>(&serde_json::to_string(&body).unwrap()).unwrap(),
             body

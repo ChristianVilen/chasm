@@ -19,7 +19,9 @@ use image::{ImageDecoder, ImageFormat, ImageReader};
 use super::super::{MediaRead, MediaReadQueue};
 use super::{PngRows, Size, animation, fit, png_preview};
 use crate::chat::ChatView;
+use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
+use crate::server_files::{self, ServerFiles};
 use crate::style;
 
 const BOUNDS: (u32, u32) = (1280, 840);
@@ -60,18 +62,25 @@ pub(in crate::chat) fn resolve(src: &str, cwd: Option<&Path>) -> Option<PathBuf>
     Some(cwd.filter(|p| p.is_absolute())?.join(path))
 }
 
+/// Previews of the images that Markdown names from `cwd` on `host`.
 pub(in crate::chat) fn previews(
+    host: HostId,
     cwd: Option<PathBuf>,
     chat: gpui::WeakEntity<ChatView>,
 ) -> ImagePreview {
     Rc::new(move |src, body, _| {
         let path = resolve(src, cwd.as_deref())?;
         let preview = Preview {
+            host: host.clone(),
             path: path.clone(),
             chat: chat.clone(),
             ix: body? / 2,
         };
         let target = gpui::SharedString::from(src.to_owned());
+        if !host.is_local() {
+            let link = crate::chat::file_links::server_link(target, vec![path], None, chat.clone());
+            return Some((Box::new(move |window, cx| preview.render(window, cx)), link));
+        }
         // Revealing an unsupported file must never launch it.
         let link = Link::Action(Rc::new(LinkAction {
             shift: false,
@@ -85,13 +94,23 @@ pub(in crate::chat) fn previews(
 }
 
 struct Preview {
+    host: HostId,
     path: PathBuf,
     chat: gpui::WeakEntity<ChatView>,
     ix: usize,
 }
 
 impl Preview {
-    fn render(self, window: &mut Window, cx: &mut App) -> Option<Shown> {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> Option<Shown> {
+        if !self.host.is_local() {
+            let there = self.path.to_string_lossy().into_owned();
+            let files = ServerFiles::global(cx);
+            let shown = files.update(cx, |files, cx| files.preview(&self.host, &there, cx));
+            let server_files::Shown::Ready(copy) = shown else {
+                return None;
+            };
+            self.path = copy;
+        }
         let (path, chat) = (self.path.clone(), self.chat.clone());
         let owner = chat.clone();
         let (asked, named) = (chat.clone(), path.clone());

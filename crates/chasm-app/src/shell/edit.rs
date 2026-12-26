@@ -276,6 +276,10 @@ impl Shell {
         dir: bool,
         cx: &mut Context<Self>,
     ) {
+        // An editor's address of a file has no `~`.
+        if crate::paths::is_tilded(path) {
+            return self.hint("A path from ~ on a server doesn't open in the editor", cx);
+        }
         let argv = match open_in::on_server(self.host.id(), path, line, dir, cx) {
             Ok(argv) => argv,
             Err(why) => return self.hint(why, cx),

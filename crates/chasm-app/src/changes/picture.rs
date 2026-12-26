@@ -248,7 +248,7 @@ fn load_revision(
 pub(super) struct Picture {
     pub kind: Kind,
     /// `None` until first read.
-    pub read: Option<Result<Bitmap, &'static str>>,
+    pub read: Option<Result<Bitmap, SharedString>>,
     zoom: Zoom,
     /// Where the picture was drawn at the last frame.
     area: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -412,8 +412,9 @@ fn actions(path: &Path, reveal: bool) -> gpui::Div {
         })
 }
 
-/// Why the file at `path` isn't shown, and what can be done with it.
-pub(super) fn note(note: &str, path: &Path) -> AnyElement {
+/// Why the file at `path` isn't shown and, if it is `here` on this
+/// machine, what can be done with it.
+pub(super) fn note(note: &str, path: &Path, here: bool) -> AnyElement {
     div()
         .flex_1()
         .flex()
@@ -422,7 +423,7 @@ pub(super) fn note(note: &str, path: &Path) -> AnyElement {
         .justify_center()
         .gap(style::space::S8)
         .child(message(note))
-        .child(actions(path, true))
+        .when(here, |d| d.child(actions(path, true)))
         .into_any_element()
 }
 
@@ -451,6 +452,7 @@ impl ChangesView {
                     })
                     .await;
                 if let Some(loaded) = loaded {
+                    let loaded = loaded.map_err(SharedString::from);
                     let shown = this.update(cx, |this, cx| this.pictured(loaded, first, cx));
                     if shown.is_err() {
                         return;
@@ -465,9 +467,9 @@ impl ChangesView {
 
     /// The picture shown was read as `loaded`; read again, it stays at its
     /// zoom while its size is the same.
-    fn pictured(
+    pub(super) fn pictured(
         &mut self,
-        loaded: Result<Loaded, &'static str>,
+        loaded: Result<Loaded, SharedString>,
         first: bool,
         cx: &mut Context<Self>,
     ) {
@@ -498,7 +500,10 @@ impl ChangesView {
         let picture = viewing.picture.as_ref()?;
         let bitmap = match &picture.read {
             None => return Some(loading("file-loading", "Reading the file…")),
-            Some(Err(why)) => return Some(note(why, &viewing.absolute)),
+            Some(Err(why)) => {
+                let here = self.server(cx).is_none();
+                return Some(note(why, &viewing.absolute, here));
+            }
             Some(Ok(bitmap)) => bitmap,
         };
         let stage = stage_element(bitmap, picture.zoom, Some(picture.area.clone()));

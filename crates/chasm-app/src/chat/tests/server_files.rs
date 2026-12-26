@@ -1,0 +1,160 @@
+//! A chat on a server names the server's files, never this machine's.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use chasm_protocol::{ProjectId, WorktreeRef};
+use chasm_ui::inline_text::Link;
+
+use super::remote_files::{Fixture, fixture_with, png};
+use super::*;
+use crate::chat::file_links::ViewFile;
+
+type Viewed = Rc<RefCell<Vec<(PathBuf, Option<u32>)>>>;
+
+/// The chat in the folder `sub` of a worktree at `root`, a path this machine
+/// has too.
+fn chat_in(
+    root: &std::path::Path,
+    rows: Vec<chasm_protocol::TimelineRow>,
+    cx: &mut TestAppContext,
+) -> (Fixture, Viewed, VisualTestContext) {
+    let (it, cx) = fixture_with(live(1, ""), rows, cx);
+    let viewed: Viewed = Rc::default();
+    let seen = viewed.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&it.chat, move |_, view: &ViewFile, _| {
+            seen.borrow_mut().push((view.path.clone(), view.line));
+        })
+        .detach();
+    });
+    let root = root.to_str().unwrap().to_owned();
+    it.chat.update(cx, |chat, cx| {
+        let mut session = facts(chasm_model::Harness::Claude, format!("{root}/sub"));
+        let worktree = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: root,
+        };
+        session.worktree = Some((worktree, None));
+        chat.facts = Some(session);
+        chat.style_links(false, cx);
+    });
+    (it, viewed, cx.clone())
+}
+
+impl Fixture {
+    fn cited(&self, text: &str, cx: &mut VisualTestContext) -> Option<Link> {
+        let links = (self.chat).read_with(cx, |chat, _| chat.markup.file_links.clone());
+        links.unwrap()(text, false)
+    }
+
+    fn linked(&self, target: &str, cx: &mut VisualTestContext) -> Option<Link> {
+        let links = (self.chat).read_with(cx, |chat, _| chat.markup.explicit_link.clone());
+        links.unwrap()(target)
+    }
+
+    fn click(&self, link: Option<Link>, cx: &mut VisualTestContext) {
+        let Some(Link::Action(link)) = link else {
+            panic!("no link");
+        };
+        cx.update(|window, cx| (link.open)(window, cx));
+        self.server.tell(&self.hub, cx);
+    }
+}
+
+#[gpui::test]
+fn links_open_the_servers_files(cx: &mut TestAppContext) {
+    let here = tempfile::tempdir().unwrap();
+    std::fs::create_dir(here.path().join("sub")).unwrap();
+    for name in ["main.rs", "only-here.rs", "shot.png"] {
+        std::fs::write(here.path().join(name), "this machine's").unwrap();
+    }
+    let (it, viewed, mut cx) = chat_in(here.path(), Vec::new(), cx);
+    let cx = &mut cx;
+    let at = |name: &str| here.path().join(name);
+    it.server
+        .serve(at("main.rs").to_str().unwrap(), b"fn main() {}", 1);
+    it.server
+        .serve(at("shot.png").to_str().unwrap(), &png(9), 1);
+    it.server.serve("~/notes.txt", b"n", 1);
+
+    // Citations link once the server says the file is there.
+    for text in ["main.rs:4", "only-here.rs", "~/notes.txt"] {
+        assert!(it.cited(text, cx).is_none(), "{text}");
+    }
+    it.server.tell(&it.hub, cx);
+    assert!(it.cited("only-here.rs", cx).is_none());
+    let link = it.cited("main.rs:4", cx);
+    it.click(link, cx);
+    let link = it.cited("~/notes.txt", cx);
+    it.click(link, cx);
+    assert_eq!(
+        viewed.take(),
+        [
+            (at("main.rs"), Some(4)),
+            (PathBuf::from("~/notes.txt"), None)
+        ]
+    );
+
+    // A link the agent wrote is one before that: the first file there is
+    // opens, or the viewer says why none does.
+    let link = it.linked("main.rs#L2", cx);
+    it.click(link, cx);
+    let link = it.linked("gone.md", cx);
+    it.click(link, cx);
+    assert_eq!(
+        viewed.take(),
+        [(at("main.rs"), Some(2)), (at("sub/gone.md"), None)]
+    );
+    let link = it.linked("~/notes.txt:3", cx);
+    it.click(link, cx);
+    assert_eq!(viewed.take(), [(PathBuf::from("~/notes.txt"), Some(3))]);
+    assert!(it.linked("mailto:a@b.c", cx).is_none());
+
+    // An image shows in the chat's viewer, as the server has it.
+    let link = it
+        .linked("../shot.png", cx)
+        .or_else(|| it.linked("shot.png", cx));
+    it.click(link, cx);
+    it.chat.update(cx, |chat, cx| {
+        let (copy, named) = chat.viewed_file(cx).expect("the image shows");
+        assert!(named && copy != at("shot.png"));
+        assert_eq!(std::fs::read(&copy).unwrap(), png(9));
+        let file = chat.image_menu_file(&copy, cx).unwrap();
+        assert!(!file.host.is_local());
+        assert_eq!(file.path, "shot.png");
+    });
+    assert!(viewed.take().is_empty());
+}
+
+#[gpui::test]
+fn an_image_a_reply_shows_comes_from_the_server(cx: &mut TestAppContext) {
+    let here = tempfile::tempdir().unwrap();
+    std::fs::create_dir(here.path().join("sub")).unwrap();
+    std::fs::write(here.path().join("sub/shot.png"), png(1)).unwrap();
+    let text = "Look: ![shot](shot.png)";
+    let rows = vec![reply(1, text, chasm_model::ItemStatus::Complete)];
+    let (it, _, mut cx) = chat_in(here.path(), rows, cx);
+    let cx = &mut cx;
+    let path = here.path().join("sub/shot.png");
+    let bounds = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        it.chat.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.debug_bounds("markdown-image")
+    };
+    assert!(bounds(cx).is_none());
+    it.server.tell(&it.hub, cx);
+    assert!(bounds(cx).is_none(), "drew this machine's image");
+    it.server.serve(path.to_str().unwrap(), &png(2), 1);
+    cx.update(|_, cx| {
+        let files = crate::server_files::ServerFiles::global(cx);
+        files.update(cx, |files, _| files.age());
+    });
+    assert!(bounds(cx).is_none());
+    it.server.tell(&it.hub, cx);
+    assert!(bounds(cx).is_some());
+    let gallery = it.chat.update(cx, |chat, cx| chat.gallery(cx));
+    assert_eq!(gallery.len(), 1);
+}
