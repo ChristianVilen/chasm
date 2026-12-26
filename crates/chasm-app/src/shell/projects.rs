@@ -7,12 +7,16 @@
 //! one, and to remove one when it is closed or has no live work and the
 //! user removes it.
 
+use std::path::PathBuf;
+
 use chasm_protocol::{FetchBody, FetchError, FetchReq, HistoryHit};
 
 use super::*;
+use crate::chat::attachments::video::import_file;
 use crate::chat::launch::Prefill;
 use crate::history::filter::{Filters, Place, ran_in};
 use crate::prefix::Cmd;
+use crate::remote_files::{ServerStore, Upload, run_blocking};
 use crate::search;
 use crate::sidebar::folds::{DropAt, TabDropAt, WorktreeDropAt};
 use crate::sidebar::model::ProjectGroup;
@@ -112,6 +116,11 @@ const WORKTREES_PROMPT: &str = include_str!("set_up_worktrees.md");
 /// the user to say what it shows.
 const STATUS_ITEM_PROMPT: &str =
     "Read `chasm skill statusbar`, then add an item to my status bar in Chasm that shows ";
+
+/// Says `text` in the window, whichever machine it shows.
+pub(super) fn failed(text: String, cx: &mut Context<Shell>) {
+    cx.emit(WindowEvent::Say { text, failed: true });
+}
 
 impl Shell {
     /// Gives `project` `icon`, or without one lets it follow its
@@ -225,9 +234,6 @@ impl Shell {
 
     /// Asks for an image file to be `project`'s icon.
     pub(super) fn choose_project_icon(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        if !self.host.id().is_local() {
-            return;
-        }
         let Some(chosen) = crate::folder_dialog::choose_file("Choose", cx) else {
             return;
         };
@@ -236,9 +242,8 @@ impl Shell {
                 Ok(Some(path)) => path,
                 Ok(None) => return,
                 Err(()) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.notice = Some(Notice::Failed("The file chooser didn't open.".into()));
-                        cx.notify();
+                    let _ = this.update(cx, |_, cx| {
+                        failed("The file chooser didn't open.".into(), cx);
                     });
                     return;
                 }
@@ -248,20 +253,44 @@ impl Shell {
             }) else {
                 return;
             };
-            let readable = read.await;
-            let _ = this.update(cx, |this, cx| {
-                let path = path.to_string_lossy().into_owned();
-                if readable {
-                    this.set_project_icon(project, Some(ProjectIcon::Image { path }), cx);
-                } else {
-                    let path = crate::paths::tilde(&path);
+            if !read.await {
+                let _ = this.update(cx, |_, cx| {
+                    let path = crate::paths::tilde(&path.to_string_lossy());
                     let why = format!("Chasm can't show {path} as an icon. Choose an SVG, PNG, JPEG, WebP or ICO image under 4 MB.");
-                    this.notice = Some(Notice::Failed(why));
-                    cx.notify();
-                }
+                    failed(why, cx);
+                });
+                return;
+            }
+            let Ok(there) = this.update(cx, |this, cx| this.on_its_machine(path, cx)) else {
+                return;
+            };
+            let there = there.await;
+            let _ = this.update(cx, |this, cx| match there {
+                Ok(path) => this.set_project_icon(project, Some(ProjectIcon::Image { path }), cx),
+                Err(why) => failed(why, cx),
             });
         })
         .detach();
+    }
+
+    /// The path by which this shell's machine has the file at `path` of
+    /// this one: a server is sent a copy.
+    pub(super) fn on_its_machine(&self, path: PathBuf, cx: &App) -> Task<Result<String, String>> {
+        let Some(store) = ServerStore::of(self.host.id(), cx) else {
+            return Task::ready(Ok(path.to_string_lossy().into_owned()));
+        };
+        let paths = self.paths.clone();
+        let sent = run_blocking(
+            move || {
+                let upload = Upload::new(import_file(&path)?);
+                let there = store.put(&paths, &upload, &upload.file.label())?;
+                Ok(there.path().unwrap_or_default().to_owned())
+            },
+            cx,
+        );
+        cx.background_spawn(async move {
+            (sent.await).unwrap_or_else(|| Err("The file couldn't be sent".into()))
+        })
     }
 
     /// The IDs of the projects the sidebar lists out of focus mode, in

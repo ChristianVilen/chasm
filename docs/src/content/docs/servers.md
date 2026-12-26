@@ -80,6 +80,8 @@ Paste, drop or attach files in a chat to copy them to the server for the agent. 
 
 Files dropped or pasted into a terminal are copied too, and their paths on the server are typed for you. Folders can't be sent either way. The server deletes copies after a week by default, unless an unsent prompt still uses them.
 
+To use an image from your computer as the icon of a project on a server, right-click the project and choose **Change icon…**. Chasm copies the file to the server, which keeps it as long as the project uses it.
+
 ### Open in an editor
 
 **Open in Editor** opens a worktree or file from the server in the editor on your computer. It works with VS Code, Cursor and Zed, which connect to the server over SSH themselves. VS Code and Cursor need their Remote - SSH extension. If the editor's command-line tool, such as `code`, isn't installed, the menu item is disabled and says so.

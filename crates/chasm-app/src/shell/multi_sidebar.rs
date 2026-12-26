@@ -363,12 +363,10 @@ impl MultiSidebar {
 
         let alive: BTreeSet<HostId> = targets.iter().map(|(h, _, _, _)| h.clone()).collect();
         for (host_id, shell_entity, peek_entity, key) in &targets {
-            if host_id.is_local() {
-                shell_entity.update(cx, |s, cx| {
-                    let model = s.ghost().map_or(&s.model, |g| &g.model).clone();
-                    s.project_icons.refresh(&model, s.sidebar_rev, window, cx);
-                });
-            }
+            shell_entity.update(cx, |s, cx| {
+                let model = s.ghost().map_or(&s.model, |g| &g.model).clone();
+                s.project_icons.refresh(&model, s.sidebar_rev, window, cx);
+            });
             self.sync_section_cache(host_id, shell_entity, peek_entity, key.clone(), cx);
         }
         self.sections.retain(|h, _| alive.contains(h));

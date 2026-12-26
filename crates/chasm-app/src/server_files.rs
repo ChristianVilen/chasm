@@ -48,6 +48,8 @@ pub enum For {
     Opening,
     /// An image that a chat or a document shows.
     Preview,
+    /// A project's icon.
+    Icon,
     /// The files `@` completes.
     List,
 }

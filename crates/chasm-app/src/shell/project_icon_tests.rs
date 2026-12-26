@@ -8,7 +8,7 @@ use std::sync::Arc;
 use chasm_protocol::{ProjectIcon, ProjectImage, Row};
 use gpui::{RenderImage, TestAppContext, VisualTestContext};
 
-use super::sidebar_toggle::tests::load_rows;
+use super::sidebar_toggle::tests::load_rows_of;
 use super::sidebar_view::tests::{mount, rows};
 use super::*;
 use crate::sidebar::project_icon::Shown;
@@ -42,6 +42,17 @@ fn load(cx: &mut VisualTestContext, seq: u64, images: &[ProjectImage]) {
 }
 
 fn send(cx: &mut VisualTestContext, seq: u64, images: &[ProjectImage], icon: Option<ProjectIcon>) {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    send_to(&hub, cx, seq, images, icon);
+}
+
+fn send_to(
+    hub: &Entity<SyncHub>,
+    cx: &mut VisualTestContext,
+    seq: u64,
+    images: &[ProjectImage],
+    icon: Option<ProjectIcon>,
+) {
     let config = super::tests::theme_app_config(
         chasm_config::ThemeSetting::System,
         chasm_config::Ui::DEFAULT_LIGHT_THEME,
@@ -54,7 +65,7 @@ fn send(cx: &mut VisualTestContext, seq: u64, images: &[ProjectImage], icon: Opt
             p.icon = icon.clone();
         }
     }
-    load_rows(cx, seq, "{}", Some(config), rows);
+    load_rows_of(hub, cx, seq, "{}", Some(config), rows);
 }
 
 /// Steps the text size, which draws one frame.
@@ -306,4 +317,89 @@ fn the_icon_menu_keeps_its_pictures_as_the_size_changes(cx: &mut TestAppContext)
         assert!(!Arc::ptr_eq(old, new));
         assert!(on_gpu(new, cx) && !on_gpu(old, cx));
     }
+}
+
+/// The colour of the middle of `project`'s icon, blue first.
+fn middle(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> [u8; 3] {
+    let Shown::Image { image, .. } = shown(shell, cx) else {
+        panic!("no image: {:?}", shown(shell, cx));
+    };
+    let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
+    let size = image.size(0);
+    let [b, g, r, _] = pixels[(size.width.0 * (size.height.0 / 2) + size.width.0 / 2) as usize];
+    [b, g, r]
+}
+
+#[gpui::test]
+fn a_servers_project_has_its_image_from_there(cx: &mut TestAppContext) {
+    cx.update(chasm_ui::theme::init);
+    let (w, cx) = super::server_ports::tests::window(0, cx);
+    let hub = w.shell.read_with(cx, |s, _| s.hub.clone());
+    let dir = tempfile::tempdir().unwrap();
+    // This machine has another file at the same path.
+    let path = dir.path().join("icon.svg");
+    let serve = |fill: &str, at: i64| {
+        svg(&path, 32, fill);
+        let there = std::fs::read(&path).unwrap();
+        w.forwards.serve(path.to_str().unwrap(), &there, at);
+        svg(&path, 32, "#0f0");
+    };
+    serve("#f00", 1);
+    *w.forwards.away.lock().unwrap() = true;
+    send_to(&hub, cx, 0, &[image(&path, 1)], None);
+    w.forwards.tell(&hub, cx);
+    assert_eq!(shown(&w.shell, cx), Shown::Letter);
+
+    // Once the server answers again.
+    *w.forwards.away.lock().unwrap() = false;
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    w.forwards.tell(&hub, cx);
+    assert_eq!(middle(&w.shell, cx), [0, 0, 255]);
+
+    serve("#00f", 2);
+    w.shell.update(cx, |s, cx| {
+        let model = Rc::make_mut(&mut s.model);
+        model.projects[0].images = vec![image(&path, 2)];
+        s.sidebar_rev += 1;
+        cx.notify();
+    });
+    assert_eq!(middle(&w.shell, cx), [0, 0, 255], "until it is read");
+    w.forwards.tell(&hub, cx);
+    assert_eq!(middle(&w.shell, cx), [255, 0, 0]);
+
+    // The images to choose from show too.
+    w.shell.update(cx, |s, cx| {
+        s.project_icons.choose(project());
+        cx.notify();
+    });
+    w.forwards.tell(&hub, cx);
+    w.shell.read_with(cx, |s, _| {
+        assert!(s.project_icons.picture(&image(&path, 2)).is_some());
+    });
+}
+
+#[gpui::test]
+fn a_file_of_this_machine_goes_to_the_server_it_is_an_icon_on(cx: &mut TestAppContext) {
+    cx.update(chasm_ui::theme::init);
+    let (w, cx) = super::server_ports::tests::window(0, cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drawn.svg");
+    svg(&path, 32, "red");
+    let send = |cx: &mut VisualTestContext| {
+        let sent = w
+            .shell
+            .update(cx, |s, cx| s.on_its_machine(path.clone(), cx));
+        cx.run_until_parked();
+        futures_lite::future::block_on(sent)
+    };
+    assert_eq!(send(cx), Ok("/srv/pastes/1/drawn.svg".into()));
+
+    *w.forwards.refuses.lock().unwrap() = Some(|| std::io::Error::other("disk full").into());
+    let why = "drawn.svg didn't reach build-box: disk full";
+    assert_eq!(send(cx), Err(why.into()));
+    w.shell
+        .update(cx, |_, cx| super::projects::failed(why.into(), cx));
+    cx.run_until_parked();
+    assert_eq!(w.said(cx), [why]);
 }

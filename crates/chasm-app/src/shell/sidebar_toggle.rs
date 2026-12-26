@@ -282,11 +282,23 @@ pub(super) mod tests {
         config: Option<chasm_protocol::AppConfig>,
         rows: Vec<chasm_protocol::Row>,
     ) {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        load_rows_of(&hub, cx, seq, display, config, rows);
+    }
+
+    /// [`load_rows`] for the machine of `hub`.
+    pub(in crate::shell) fn load_rows_of(
+        hub: &Entity<SyncHub>,
+        cx: &mut VisualTestContext,
+        seq: u64,
+        display: &str,
+        config: Option<chasm_protocol::AppConfig>,
+        rows: Vec<chasm_protocol::Row>,
+    ) {
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
 
         use crate::shell::sidebar_view::tests::index_events;
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
         let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
         let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
         let body = TopicSnapshot::Workspace {

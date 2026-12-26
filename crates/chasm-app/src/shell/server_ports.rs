@@ -162,4 +162,4 @@ fn say(text: String, failed: bool, cx: &mut Context<Shell>) {
 
 #[cfg(test)]
 #[path = "server_ports_tests.rs"]
-mod tests;
+pub(super) mod tests;

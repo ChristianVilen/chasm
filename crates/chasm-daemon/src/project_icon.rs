@@ -25,6 +25,11 @@ const MAX_FILE: u64 = 4 * 1024 * 1024;
 /// been carried out yet.
 const GRACE: Duration = Duration::from_secs(3600);
 
+/// What the copies are in, once there are any.
+pub(crate) fn folder(shared: &Shared) -> PathBuf {
+    shared.paths.data_dir.join("project-icons")
+}
+
 /// `icon` as it is stored for `project`: an image by a path that lasts. The
 /// error says why the image can't be an icon.
 pub(crate) fn lasting(
@@ -50,7 +55,7 @@ pub(crate) fn lasting(
     if is_repositorys(shared, project, path)? {
         return Ok(icon.clone());
     }
-    let dir = shared.paths.data_dir.join("project-icons");
+    let dir = folder(shared);
     if path.parent() == Some(&dir) {
         return Ok(icon.clone());
     }

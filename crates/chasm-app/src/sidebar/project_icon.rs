@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 use chasm_protocol::{ProjectIcon, ProjectId, ProjectImage, ProjectKind};
 use chasm_ui::menu::Picture;
 use gpui::{
-    App, Context, Div, ObjectFit, RenderImage, Rgba, SharedString, SvgRenderer, Task, Window, div,
-    img, prelude::*,
+    App, AsyncApp, Context, Div, ObjectFit, RenderImage, Rgba, SharedString, SvgRenderer, Task,
+    WeakEntity, Window, div, img, prelude::*,
 };
 
 use super::model::{ProjectGroup, SidebarModel};
 use crate::afterimage::StoredIcon;
 use crate::chat::attachments::images::local as local_image;
+use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
+use crate::server_files::{For, ServerFiles, Want};
 use crate::shell::Shell;
 use crate::style::{self, Typed as _};
 
@@ -32,6 +34,11 @@ const MAX_ASPECT: f32 = 1.6;
 
 /// How long the first frame waits, at most, for the icons read for it.
 const PRELOAD: Duration = Duration::from_millis(30);
+
+/// How long after a server didn't answer an image is asked for again, at
+/// first and at most.
+const RETRY: Duration = Duration::from_secs(5);
+const RETRY_MOST: Duration = Duration::from_secs(60);
 
 /// What stands for a project.
 #[derive(Clone, Debug)]
@@ -163,6 +170,9 @@ pub struct ProjectIcons {
     /// The sidebar and colour revisions and the sizes in pixels `shown`
     /// was found from, until a read lands.
     seen: Option<(u64, u64, u32, u32)>,
+    /// The server the last read of an image went to didn't answer. Projects
+    /// whose icon isn't known have their letter meanwhile.
+    away: bool,
     /// The reads [`Self::preload`] started, which the next frame takes.
     preloads: Option<mpsc::Receiver<(FileKey, Found)>>,
 }
@@ -331,6 +341,7 @@ impl ProjectIcons {
                             self.settled.insert(project.id.clone(), source);
                             shown
                         }
+                        None if self.away => Shown::Letter,
                         None => Shown::Reading,
                     }
                 }
@@ -471,6 +482,7 @@ impl ProjectIcons {
     fn landed(&mut self, key: FileKey, read: Found) {
         let read = read.map_or(Read::Failed, |(image, fit)| Read::Ready { image, fit });
         self.reads.insert(key, read);
+        self.away = false;
         self.seen = None;
     }
 }
@@ -492,18 +504,64 @@ pub fn readable(path: PathBuf, cx: &App) -> Task<bool> {
     cx.background_spawn(async move { read(&path, 32, false, &svg).is_some() })
 }
 
+/// Reads the file of `key` on the shell's machine.
 fn read_file(key: FileKey, cx: &mut Context<Shell>) -> Task<()> {
     let svg = cx.svg_renderer();
     cx.spawn(async move |shell, cx| {
-        let (path, pixels, dark) = (key.path.clone(), key.pixels, key.dark);
+        let Some(path) = at_hand(&shell, &key.path, cx).await else {
+            return;
+        };
+        let (pixels, dark) = (key.pixels, key.dark);
         let read = cx
-            .background_spawn(async move { read(Path::new(&path), pixels, dark, &svg) })
+            .background_spawn(async move { read(&path?, pixels, dark, &svg) })
             .await;
         let _ = shell.update(cx, |shell, cx| {
             shell.project_icons.landed(key, read);
             cx.notify();
         });
     })
+}
+
+/// Where this machine has the file at `path` of the machine of `shell`,
+/// copied from it if that is a server. `Some(None)` if there is no such
+/// file, and `None` once `shell` is gone. Waits for a server that doesn't
+/// answer.
+async fn at_hand(
+    shell: &WeakEntity<Shell>,
+    path: &str,
+    cx: &mut AsyncApp,
+) -> Option<Option<PathBuf>> {
+    let mut wait = RETRY;
+    loop {
+        let copy = shell.update(cx, |shell, cx| {
+            let host: &HostId = shell.host_id();
+            (!host.is_local()).then(|| {
+                let host = host.clone();
+                // A byte more than is read tells a file that is too large.
+                let want = Want::Start(MAX_FILE + 1);
+                ServerFiles::global(cx).update(cx, |files, cx| {
+                    files.fetch(&host, path, want, For::Icon, cx)
+                })
+            })
+        });
+        let Some(copy) = copy.ok()? else {
+            return Some(Some(path.into()));
+        };
+        match copy.await {
+            Ok(copy) => return Some(Some(copy.path)),
+            Err(e) if e.sure => return Some(None),
+            Err(_) => {}
+        }
+        let told = shell.update(cx, |shell, cx| {
+            if !std::mem::replace(&mut shell.project_icons.away, true) {
+                shell.project_icons.seen = None;
+                cx.notify();
+            }
+        });
+        told.ok()?;
+        cx.background_executor().timer(wait).await;
+        wait = (wait * 2).min(RETRY_MOST);
+    }
 }
 
 /// The image at `path` within `pixels` on each side, without its clear

@@ -1,5 +1,6 @@
 //! The projects' folders, and what is at the paths an app elsewhere asks
-//! about in them ([`chasm_core::project_files`]). The files themselves are
+//! about in them ([`chasm_core::project_files`]). The folder of the icons
+//! users chose is one of them. The files themselves are
 //! read by a `chasm bridge --read`.
 
 use std::path::PathBuf;
@@ -39,8 +40,9 @@ fn found(shared: &Shared, age: Duration) -> Result<Arc<Found>, FetchError> {
         return Ok(found.clone());
     }
     let start = Instant::now();
-    let named =
+    let mut named =
         crate::layout::folders(shared).map_err(|message| FetchError::Internal { message })?;
+    named.push(crate::project_icon::folder(shared));
     let found = Arc::new(Found {
         folders: Folders::new(named.clone()),
         named,

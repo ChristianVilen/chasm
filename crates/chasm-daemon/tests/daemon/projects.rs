@@ -1563,6 +1563,14 @@ fn a_project_lists_the_images_its_repository_could_be_known_by() {
     let first = copy(&mut app, "<svg/>");
     let second = copy(&mut app, "<svg></svg>");
     assert_ne!(first, second);
+    // An app elsewhere may read it.
+    let paths = vec![second.clone()];
+    let facts = app.fetch(FetchReq::FileFacts { paths });
+    assert!(
+        matches!(&facts, Ok(FetchBody::FileFacts { facts })
+            if matches!(facts[..], [chasm_protocol::FileFact::File { bytes: 11, .. }])),
+        "{facts:?}"
+    );
 
     // A file that is no image, or gone, changes nothing.
     fs::write(&drawn, "text").unwrap();

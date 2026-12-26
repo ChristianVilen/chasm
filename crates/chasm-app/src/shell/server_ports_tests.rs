@@ -9,17 +9,20 @@ use super::*;
 use crate::hosts::{HostRegistry, ServerRecord};
 use crate::remote_ports::tests::FakeForwards;
 
-struct Window {
-    root: Entity<Root>,
-    shell: Entity<Shell>,
-    forwards: Arc<FakeForwards>,
+pub(in crate::shell) struct Window {
+    pub root: Entity<Root>,
+    pub shell: Entity<Shell>,
+    pub forwards: Arc<FakeForwards>,
     host: HostId,
     _dir: tempfile::TempDir,
 }
 
 /// A window with this machine shown and the server `build-box`, whose
 /// ports go to the ones `offset` above.
-fn window(offset: u16, cx: &mut TestAppContext) -> (Window, &mut VisualTestContext) {
+pub(in crate::shell) fn window(
+    offset: u16,
+    cx: &mut TestAppContext,
+) -> (Window, &mut VisualTestContext) {
     let dir = tempfile::tempdir().unwrap();
     let id = ServerId::parse("srv").unwrap();
     let host = HostId::Remote(id.clone());
@@ -53,7 +56,7 @@ fn window(offset: u16, cx: &mut TestAppContext) -> (Window, &mut VisualTestConte
 
 impl Window {
     /// What the machine shown says: its toasts, then its notice.
-    fn said(&self, cx: &VisualTestContext) -> Vec<String> {
+    pub fn said(&self, cx: &VisualTestContext) -> Vec<String> {
         self.root.read_with(cx, |r, cx| {
             let shown = r.active_shell().read(cx);
             let toasts = shown.toasts.toasts.iter().map(|t| t.text.to_string());
