@@ -171,10 +171,21 @@ pub fn follows_system(cx: &App) -> bool {
         .is_some_and(|t| matches!(t.setting, ThemeSetting::System))
 }
 
+static STILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reduces motion from the next time a theme is applied on, whatever the
+/// system asks. For demos.
+pub fn hold_still() {
+    STILL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether motion is reduced: as the system asks, or while a demo holds
-/// the clock still, so its screenshots come out the same.
+/// the clock still, so its screenshots come out the same, or asks for it
+/// with [`hold_still`].
 fn reduce_motion() -> bool {
-    chasm_core::clock::frozen() || system::reduce_motion()
+    chasm_core::clock::frozen()
+        || STILL.load(std::sync::atomic::Ordering::Relaxed)
+        || system::reduce_motion()
 }
 
 /// Applies [`reduce_motion`] to GPUI and the hover fades.

@@ -145,7 +145,10 @@ impl SyncHub {
         };
         let channel = config.channel.clone();
         let stages = Stages::new(&paths.data_dir);
-        let (client, events) = Client::start(config, ChannelConnector::new(paths, true));
+        let connector = ChannelConnector::new(paths, true);
+        #[cfg(feature = "demo-capture")]
+        let connector = crate::launch_demo::Held::new(connector);
+        let (client, events) = Client::start(config, connector);
         let hub = cx.new(|cx| Self::new(client, Some((events, stages)), channel, cx));
         cx.set_global(GlobalHub(hub.clone()));
         hub
@@ -193,6 +196,8 @@ impl SyncHub {
                 .name("chasm-sync-events".into())
                 .spawn(move || {
                     while let Some(event) = events.recv() {
+                        #[cfg(feature = "demo-capture")]
+                        crate::launch_demo::hold_event(&event);
                         stages.note(&event);
                         if tx.send_blocking(event).is_err() {
                             break;

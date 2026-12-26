@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Records launches of chasm-app offscreen at real speed: scripts/launch-demo
+# STATE OUT CASE..., where STATE is a showcase demo's directory (made when it
+# is missing) and each CASE one of:
+#
+#   normal       the last run's afterimage, live at 400 ms
+#   cold         the same, live at 2 s
+#   first        no afterimage, live at 1.5 s
+#   still        the cold start with Reduce Motion
+#   unheld       the last run's afterimage, no stage held back
+#
+# Leaves OUT/CASE.mp4 and stills OUT/CASE-MS.png. STILLS="0 500" picks when
+# the stills are of, in ms. See crates/chasm-app/src/launch_demo.rs for the
+# variables it sets, which `scripts/demo-app up --local` also takes.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+state="$1" out="$2"
+shift 2
+mkdir -p "$out"
+up() { scripts/demo-app up --control --local --scenario showcase --clock live --no-build --state "$state"; }
+if [[ ! -f "$state/demo.env" ]]; then
+  up >/dev/null
+  # A session to come back to, so there are tabs and a chat.
+  scripts/demo-app click --state "$state" 180 502
+fi
+state="$(cd "$state" && pwd -P)"
+
+# The afterimage is written 5 s after a change.
+saved() { find "$state/home" -name afterimage.json; }
+
+for case in "$@"; do
+  # The last launch's, or the fixture's own.
+  until [[ -n "$(saved)" ]]; do sleep 0.2; done
+  slow='' ms=1500 still='' stills='0 200 380 480 900'
+  case "$case" in
+    normal) slow=connect=250,index=380,workspace=400 ;;
+    cold) slow=connect=1500,index=1960,workspace=2000 ms=3200 stills='0 900 1500 2060 3000' ;;
+    first) slow=connect=1000,index=1460,workspace=1500 ms=2700 stills='0 900 1400 1560 2500' ;;
+    still) still=1 slow=connect=1500,index=1960,workspace=2000 ms=3200 stills='500 1500 2060' ;;
+    unheld) ;;
+    *) echo "unknown case $case" >&2; exit 2 ;;
+  esac
+  pkill -f "$state/bin/chasm-app" || true
+  while pgrep -f "$state/bin/chasm-app" >/dev/null; do sleep 0.1; done
+  if [[ "$case" == first ]]; then
+    saved | while read -r file; do rm "$file"; done
+  fi
+  raw="$(mktemp -d)"
+  CHASM_DEMO_LAUNCH_SLOW=$slow CHASM_DEMO_STILL=$still \
+    CHASM_DEMO_LAUNCH_RECORD="$raw" CHASM_DEMO_LAUNCH_RECORD_MS=$ms up >"$out/$case.log"
+  until [[ -s "$raw/frames.txt" ]]; do sleep 0.2; done
+  python3 -I scripts/lib/encode-launch.py "$raw" "$out/$case" "$ms" ${STILLS:-$stills}
+  rm -r "$raw"
+done

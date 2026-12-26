@@ -212,6 +212,11 @@ holds the active profile's rows, is written at most every 5 s and on quitting,
 and is ignored if another version of the app wrote it. Bump `VERSION` in
 `afterimage.rs` when its form changes.
 
+`scripts/launch-demo STATE OUT CASE...` records launches at real speed. Builds
+with the `demo-capture` feature also read `CHASM_DEMO_LAUNCH_SLOW`, which holds
+back the stages of connecting, and `CHASM_DEMO_STILL`, which reduces motion:
+see `launch_demo.rs`.
+
 ## Toasts and banners
 
 Say that a routine action went as asked (removed, merged, rebased, copied) with a toast, `Shell::toast` (`crates/chasm-app/src/toast.rs`): one line at the main area's bottom right, with at most one action, which goes by itself after 5 s, 8 s with an action, and holds while the pointer is on it. It never takes focus. A failure, a refusal or something that needs the user stays a banner (`Notice` in `shell.rs`) until dismissed, as do the connection, config and crash banners.
