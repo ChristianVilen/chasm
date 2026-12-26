@@ -126,9 +126,52 @@ pub(super) fn refusal(code: i32, stderr: &str) -> Option<String> {
     said.filter(|_| code == 1).map(|why| why.trim().to_owned())
 }
 
-/// Runs `cmd` for at most `timeout`: its exit code, output and errors.
-/// `input` is written to a piped `stdin`.
-fn run_bounded(
+/// Unpacks the archive on stdin into a folder of its own and prints the
+/// folder, which stays only if all of that worked.
+pub(super) const COPY_SCRIPT: &str = r#"
+d="$(mktemp -d "${TMPDIR:-/tmp}/chasm-install.XXXXXX")" || exit 1
+trap 'rm -rf -- "$d"' EXIT
+trap 'exit 1' HUP INT PIPE TERM
+tar -xzf - -C "$d" && printf '%s\n' "$d" || exit 1
+trap - EXIT
+"#;
+
+/// Runs the installer that [`COPY_SCRIPT`] unpacked in `$1` for channel
+/// `$2`, and removes the folder whatever comes of it, also if the
+/// connection is gone by then.
+pub(super) const INSTALL_SCRIPT: &str = r#"
+python3 "$1/chasm-linux/install" --headless --channel "$2"
+code=$?
+rm -rf -- "$1"
+exit "$code"
+"#;
+
+/// Why the installer that exited with `code` and printed `stderr` didn't
+/// install Chasm on `target`: its own sentence, with the details after it as
+/// output.
+pub(super) fn install_error(target: &SetupTarget, code: i32, stderr: &str) -> SetupError {
+    let host = target.host_label();
+    if code == 255 {
+        return SetupError {
+            message: format!("Lost the connection to {host} during the installation."),
+            ..SetupError::ssh(target, code, stderr)
+        };
+    }
+    let said = (stderr.starts_with("install: ").then_some(0))
+        .or_else(|| stderr.find("\ninstall: ").map(|at| at + 1))
+        .map(|at| &stderr[at + "install: ".len()..]);
+    match said {
+        Some(said) => {
+            let (why, details) = said.split_once('\n').unwrap_or((said, ""));
+            SetupError::new(why.trim()).with_output(details)
+        }
+        None => SetupError::new(format!("The installer failed on {host}.")).with_output(stderr),
+    }
+}
+
+/// Runs `cmd`, of [`build_ssh_command`], for at most `timeout`: its exit code,
+/// output and errors. `input` is written to a piped `stdin`.
+pub(super) fn run_bounded(
     cmd: &mut Command,
     stdin: Stdio,
     input: &'static [u8],
@@ -369,10 +412,7 @@ impl ServerRunner for SshServerRunner {
                 Resolver::for_process(data_dir, chasm_protocol::PROTOCOL)
             },
         )?;
-        let args = vec![
-            "-c".to_owned(),
-            "d=$(mktemp -d \"${TMPDIR:-/tmp}/chasm-install.XXXXXX\") && if tar -xzf - -C \"$d\"; then printf '%s\\n' \"$d\"; else rm -rf -- \"$d\"; exit 1; fi".to_owned(),
-        ];
+        let args = vec!["-c".to_owned(), COPY_SCRIPT.to_owned()];
         let mut opts = SshOptions::new(target.destination.clone());
         opts.remote_bin = "sh".to_owned();
         let mut cmd = build_ssh_command(&opts, &args).map_err(SetupError::non_retryable)?;
@@ -382,46 +422,41 @@ impl ServerRunner for SshServerRunner {
         let (code, stdout, stderr) =
             run_bounded(&mut cmd, Stdio::from(archive_file), b"", INSTALL_TIMEOUT)?;
         if code != 0 {
+            let why = match code {
+                255 => ": the connection was lost.",
+                _ => ".",
+            };
             return Err(SetupError::new(format!(
-                "Couldn't copy Chasm binaries to {}: {}",
-                target.host_label(),
-                stderr.trim()
-            )));
+                "Couldn't copy Chasm to {}{why}",
+                target.host_label()
+            ))
+            .with_output(&stderr));
         }
         let staging_dir = stdout.trim().to_owned();
         if staging_dir.is_empty() || !staging_dir.starts_with('/') {
             return Err(SetupError::new("Remote staging directory was invalid."));
         }
-        let installer_path = format!("{staging_dir}/chasm-linux/install");
         Ok(InstallReceipt {
             target: target.clone(),
             staging_dir,
             is_update,
-            installer_path,
         })
     }
 
     fn start_service(&self, receipt: &InstallReceipt) -> Result<(), SetupError> {
         let args = vec![
-            receipt.installer_path.clone(),
-            "--headless".to_owned(),
-            "--channel".to_owned(),
+            "-c".to_owned(),
+            INSTALL_SCRIPT.to_owned(),
+            "--".to_owned(),
+            receipt.staging_dir.clone(),
             receipt.target.channel.clone(),
         ];
-        let (code, _, stderr) = Self::run_ssh(
-            &receipt.target.destination,
-            "python3",
-            &args,
-            INSTALL_TIMEOUT,
-        )?;
-        if code != 0 {
-            return Err(SetupError::new(format!(
-                "Couldn't start Chasm service on {}: {}",
-                receipt.target.host_label(),
-                stderr.trim()
-            )));
+        let (code, _, stderr) =
+            Self::run_ssh(&receipt.target.destination, "sh", &args, INSTALL_TIMEOUT)?;
+        match code {
+            0 => Ok(()),
+            _ => Err(install_error(&receipt.target, code, &stderr)),
         }
-        Ok(())
     }
 
     fn verify_service(&self, receipt: &InstallReceipt) -> Result<VerifiedServer, SetupError> {
@@ -453,9 +488,6 @@ impl ServerRunner for SshServerRunner {
             .store_id
             .filter(|s| validate_store_id(s).is_ok())
             .ok_or_else(|| SetupError::new("Server daemon didn't report a valid store ID."))?;
-        // Staging cleanup runs in `cleanup_staging` only after `HostRegistry`
-        // persists the new registration, so a registration failure can still
-        // invoke the staged installer during rollback.
         Ok(VerifiedServer {
             destination: receipt.target.destination.clone(),
             channel: receipt.target.channel.clone(),
@@ -497,37 +529,15 @@ impl ServerRunner for SshServerRunner {
     }
 
     fn rollback(&self, receipt: &InstallReceipt) -> Result<(), String> {
-        let mut errors = Vec::new();
-        if receipt.is_update {
-            errors.push(format!(
-                "Update rollback on {} requires manual restoration of the previous binaries.",
-                receipt.target.host_label()
-            ));
-        } else {
-            match Self::run_ssh(
-                &receipt.target.destination,
-                "python3",
-                &[
-                    receipt.installer_path.clone(),
-                    "--headless".to_owned(),
-                    "--uninstall".to_owned(),
-                    "--channel".to_owned(),
-                    receipt.target.channel.clone(),
-                ],
-                INSTALL_TIMEOUT,
-            ) {
-                Ok((0, _, _)) => {}
-                Ok((code, _, stderr)) => {
-                    errors.push(format!("uninstall exited {code}: {}", stderr.trim()));
-                }
-                Err(err) => errors.push(err.message),
-            }
-        }
         self.cleanup_staging(receipt);
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("; "))
+        // The installer puts the previous version back by itself.
+        if receipt.is_update {
+            return Ok(());
+        }
+        match Self::run_installer(&receipt.target, &["--uninstall"], INSTALL_TIMEOUT) {
+            Ok((0, _, _)) => Ok(()),
+            Ok((code, _, stderr)) => Err(format!("uninstall exited {code}: {}", stderr.trim())),
+            Err(err) => Err(err.message),
         }
     }
 }

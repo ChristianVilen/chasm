@@ -230,9 +230,9 @@ impl SetupMachine {
             }
             Err(err) => {
                 steps[0].state = StepState::Failed {
-                    message: err.message.clone(),
+                    message: err.detail(),
                 };
-                *error = Some(err.message);
+                *error = Some(err.detail());
                 Vec::new()
             }
         }
@@ -260,9 +260,9 @@ impl SetupMachine {
             }
             Err(err) => {
                 steps[1].state = StepState::Failed {
-                    message: err.message.clone(),
+                    message: err.detail(),
                 };
-                *error = Some(err.message);
+                *error = Some(err.detail());
                 *rolling_back = true;
                 vec![SetupEffect::Rollback(rec)]
             }

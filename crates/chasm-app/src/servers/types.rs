@@ -406,7 +406,6 @@ pub struct InstallReceipt {
     pub target: SetupTarget,
     pub staging_dir: String,
     pub is_update: bool,
-    pub installer_path: String,
 }
 
 /// Errors produced by [`ServerRunner`] steps.
@@ -775,6 +774,12 @@ pub fn server_status_label(
         HostStatus::IdentityMismatch(_) => ("Identity mismatch", style::fail()),
         _ if update.is_updating() => ("Updating…", style::wait()),
         HostStatus::Ready => ("Connected", style::run()),
+        // Rather than only that it is away.
+        HostStatus::Unavailable | HostStatus::Connecting | HostStatus::Synchronizing
+            if matches!(update.hint(), UpdateHint::Failed(_)) =>
+        {
+            ("Update failed", style::fail())
+        }
         HostStatus::InUse => ("In use elsewhere", style::wait()),
         HostStatus::Incompatible(_) => match update.hint() {
             UpdateHint::Failed(_) => ("Update failed", style::fail()),

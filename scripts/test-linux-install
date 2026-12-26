@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -279,17 +280,49 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copy(script, htree / "install")
     for name in installer["NOTICES"]:
         (htree / name).write_text(f"{name} notice\n")
-    for name in installer["HEADLESS_PROGRAMS"]:
-        (htree / name).write_text(f"#!/bin/sh\necho {name} build1\n")
-        (htree / name).chmod(0o755)
+    # Names the build of the chasmd that runs, which `chasm` then finds.
+    running = '"${XDG_CONFIG_HOME:-$HOME/.config}/running"'
+
+    def hbuild(build):
+        """Makes the distribution one of `build`."""
+        for name in installer["HEADLESS_PROGRAMS"]:
+            (htree / name).write_text(f"#!/bin/sh\necho {name} {build}\n")
+            (htree / name).chmod(0o755)
+        (htree / "chasm").write_text(f"""#!/bin/sh
+[ "$1" = bridge ] || {{ echo chasm {build}; exit; }}
+if [ -e {running} ]; then
+  echo '{{"daemon_state": "running", "phase": "ready", "build_id": "'$(cat {running})'"}}'
+else
+  echo '{{"daemon_state": "not_running", "error": "no live chasmd"}}'
+fi
+""")
+
+    hbuild("build1")
+    # Starts the chasmd its unit names, unless home/dies has its build. One
+    # that home/converts has raises the database's version first.
+    hdb = data / "chasm/srv/chasm.sqlite"
     fake_systemctl = hsys / "systemctl"
-    fake_systemctl.write_text(
-        f'#!/bin/sh\n'
-        f'echo "$@" >> "{hlog}"\n'
-        f'[ -n "${{FAIL_SYSTEMCTL:-}}" ] && [ "$2" = "$FAIL_SYSTEMCTL" ] && '
-        f'echo "mock failure on $2" >&2 && exit 1\n'
-        f'exit 0\n'
-    )
+    fake_systemctl.write_text(f"""#!/bin/sh
+echo "$@" >> "{hlog}"
+[ -n "${{FAIL_SYSTEMCTL:-}}" ] && [ "$2" = "$FAIL_SYSTEMCTL" ] && echo "mock failure on $2" >&2 && exit 1
+for unit; do :; done
+case "$2" in
+  start|restart|enable)
+    exe=$(sed -n 's/^ExecStart="\\(.*\\)"$/\\1/p' "${{XDG_CONFIG_HOME:-$HOME/.config}}/systemd/user/$unit")
+    build=$("$exe" --version | cut -d' ' -f2)
+    rm -f {running}
+    if grep -qsx "$build" "{home}/converts"; then
+      python3 -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("PRAGMA user_version = 41")' "{hdb}"
+    fi
+    grep -qsx "$build" "{home}/dies" || echo "$build" > {running} ;;
+  stop|disable) rm -f {running} ;;
+  show)
+    case "$*" in *ActiveState*)
+      [ -e {running} ] || printf 'ActiveState=activating\\nResult=exit-code\\nExecMainCode=1\\nExecMainStatus=7\\n' ;;
+    esac ;;
+esac
+exit 0
+""")
     fake_systemctl.chmod(0o755)
     fake_loginctl = hsys / "loginctl"
     fake_loginctl.write_text('#!/bin/sh\necho "${MOCK_LINGER:-yes}"\n')
@@ -351,9 +384,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert bad_desktop.returncode != 0, bad_desktop
 
     # Upgrade rollback when systemctl restart fails restores previous binaries & unit.
-    for name in installer["HEADLESS_PROGRAMS"]:
-        (htree / name).write_text(f"#!/bin/sh\necho {name} build2\n")
-        (htree / name).chmod(0o755)
+    hbuild("build2")
     hlog.write_text("")
     hrun(ok=False, why="mock failure on restart",
          extra_env={"FAIL_SYSTEMCTL": "restart"})
@@ -386,6 +417,77 @@ with tempfile.TemporaryDirectory() as tmp:
     assert hunit.read_text() == unit_text
     assert not list(hdest.glob(".chasm-save-*"))
     assert not list(hdest.glob(".chasm-stage-*"))
+
+    # An update whose chasmd starts and then dies, though systemctl reports
+    # success, runs the previous version again and says why.
+    def hfails(timeout=1):
+        """The error of an install in this process, which gives a chasmd
+        `timeout` seconds to answer."""
+        install = hinstaller["install_headless"]
+        install.__globals__.update(START_TIMEOUT=timeout, START_POLL=0.05)
+        with patch.dict(os.environ, {
+                "HOME": tmp, "PATH": f"{hsys}:/usr/bin:/bin",
+                "XDG_DATA_HOME": str(data), "XDG_CONFIG_HOME": str(hcfg)}):
+            try:
+                install(hargs)
+            except ValueError as err:
+                return str(err)
+        raise AssertionError("the install didn't fail")
+
+    def hversion(at=happ):
+        return subprocess.check_output([at / "chasmd", "--version"], text=True).split()[1]
+
+    def hleft():
+        return [p.name for p in hdest.iterdir() if p.name.startswith(".chasm-")]
+
+    dies = home / "dies"
+    dies.write_text("build2\n")
+    hkept = hdest / "chasm-srv.kept"
+    error = hfails()
+    assert error == ("the new version didn't start, so the previous one runs again.\n"
+                     "chasmd exited with status 7."), error
+    assert hversion() == "build1" and (hcfg / "running").read_text() == "build1\n"
+    assert hunit.read_text() == unit_text
+    assert not hleft() and not hkept.exists()
+
+    # When it converted the database first, the previous version couldn't
+    # read it: both stay, and the database is left as it is.
+    hdb.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(hdb) as db:
+        db.execute("PRAGMA user_version = 40")
+    (home / "converts").write_text("build2\n")
+    error = hfails()
+    assert "already converted the database" in error, error
+    assert str(hkept) in error and "from version 40 to 41" in error, error
+    assert "status 7" in error, error
+    assert hversion() == "build2" and hversion(hkept) == "build1"
+    assert sqlite3.connect(hdb).execute("PRAGMA user_version").fetchone() == (41,)
+    assert not hleft()
+    # A retry that fails too keeps what the first one kept.
+    error = hfails()
+    assert "doesn't start either" in error, error
+    assert hversion() == "build2" and hversion(hkept) == "build1" and not hleft()
+    # One that works leaves nothing.
+    dies.unlink()
+    hrun()
+    assert hversion() == "build2" and not hkept.exists() and not hleft()
+    (home / "converts").unlink()
+
+    # A first install whose chasmd dies removes what it put there.
+    hrun("--uninstall")
+    dies.write_text("build2\n")
+    error = hfails()
+    assert error == "chasmd didn't start.\nchasmd exited with status 7.", error
+    assert not any(os.path.lexists(p) for p in (happ, hcmd, hunit)) and not hleft()
+    dies.unlink()
+    hbuild("build1")
+    hrun()
+    # Uninstalling also removes what a failed update kept.
+    shutil.copytree(happ, hkept)
+    hrun("--uninstall")
+    assert not hkept.exists() and not happ.exists()
+    hrun()
+    hbuild("build2")
 
     # Successful headless upgrade swaps binaries and restarts the service.
     hlog.write_text("")

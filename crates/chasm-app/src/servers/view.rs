@@ -282,7 +282,7 @@ impl Render for ServerSetupModal {
                     Some(checking("Rolling back setup changes…", cx))
                 } else if let Some(rb_err) = rollback_error {
                     Some(inline_error(&format!("Rollback failed: {rb_err}")).into_any_element())
-                } else if *rolled_back {
+                } else if *rolled_back && *mode == InstallMode::FreshInstall {
                     Some(note("Setup changes were rolled back.", style::muted()).into_any_element())
                 } else {
                     None

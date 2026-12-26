@@ -2876,8 +2876,11 @@ impl SettingsPage {
         let update_hint = update.hint();
         let idle = is_incompatible && !update.is_busy();
         let can_update = idle && update_hint == crate::hosts::UpdateHint::Needed;
-        // An update a server in use didn't need to connect can fail too.
-        let shows_failure = is_incompatible || status.is_ready();
+        // An update can fail for a server in use, and leave one offline.
+        let shows_failure = !matches!(
+            status,
+            HostStatus::ExplicitlyDisconnected | HostStatus::IdentityMismatch(_)
+        );
         let can_retry = shows_failure
             && !update.is_busy()
             && matches!(update_hint, crate::hosts::UpdateHint::Failed(_));

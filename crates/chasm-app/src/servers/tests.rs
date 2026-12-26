@@ -85,7 +85,6 @@ impl ServerRunner for FakeRunner {
             target: target.clone(),
             staging_dir: "/tmp/chasm-stage".into(),
             is_update: false,
-            installer_path: "/tmp/chasm-stage/chasm-linux/install".into(),
         })
     }
 
@@ -192,7 +191,6 @@ fn guided_install_shows_all_three_steps_and_stays_open_until_done() {
         target: SetupTarget::new("dev@build", "stable"),
         staging_dir: "/tmp/s".into(),
         is_update: false,
-        installer_path: "/tmp/s/install".into(),
     };
     let effects = machine.transition(SetupEvent::Step1Done(Ok(receipt)));
     assert!(matches!(
@@ -261,7 +259,6 @@ fn failed_install_step_rolls_back_before_registration() {
         target: SetupTarget::new("build", "stable"),
         staging_dir: "/tmp/s".into(),
         is_update: false,
-        installer_path: "/tmp/s/install".into(),
     };
     machine.transition(SetupEvent::Step1Done(Ok(receipt)));
     let effects = machine.transition(SetupEvent::Step2Done(Err(SetupError::new("boom"))));
@@ -1052,6 +1049,135 @@ fn a_service_that_is_still_starting_is_asked_again() {
         error.message,
         "Chasm was installed on build, but its service doesn't answer: cannot connect to chasmd"
     );
+}
+
+#[test]
+fn the_installer_waits_as_long_as_the_app() {
+    let line = format!("\nSTART_TIMEOUT = {}\n", SERVICE_START_TIMEOUT.as_secs());
+    assert!(ssh::INSTALLER.contains(&line));
+}
+
+#[test]
+fn the_installer_s_reason_comes_first_and_its_details_after_it() {
+    let target = SetupTarget::new("dev@build", "stable");
+    // After what the server's shell printed.
+    let error = ssh::install_error(
+        &target,
+        1,
+        "hello\ninstall: the new version didn't start.\nchasmd exited with status 1.\nmore\n",
+    );
+    assert_eq!(error.message, "the new version didn't start.");
+    assert_eq!(
+        error.output.as_deref(),
+        Some("chasmd exited with status 1.\nmore")
+    );
+    let error = ssh::install_error(&target, 1, "Traceback\n");
+    assert_eq!(error.detail(), "The installer failed on build.\nTraceback");
+    let error = ssh::install_error(&target, 255, "Connection closed\n");
+    assert!(error.message.contains("Lost the connection to build"));
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_server_s_shell_prints_first_is_no_part_of_an_answer() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::Stdio;
+
+    use chasm_client::ssh::{SshOptions, build_ssh_command};
+
+    let dir = tempfile::tempdir().unwrap();
+    let run = |noise: &str, command: &str| {
+        // Runs its last argument, as a server's shell does.
+        let ssh = dir.path().join("ssh");
+        let text = format!("#!/bin/sh\n{noise}\nfor last; do :; done\nexec sh -c \"$last\"\n");
+        std::fs::write(&ssh, text).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut opts = SshOptions::new("dev@build");
+        opts.ssh_bin = ssh;
+        opts.remote_bin = "sh".into();
+        let mut cmd = build_ssh_command(&opts, &["-c".into(), command.into()]).unwrap();
+        ssh::run_bounded(
+            &mut cmd,
+            Stdio::null(),
+            b"",
+            std::time::Duration::from_secs(20),
+        )
+    };
+    let noise = "echo 'Welcome!'; echo; printf 'os=plan9 '";
+    let (code, out, _) = run(noise, "echo /tmp/staging").unwrap();
+    assert_eq!((code, out.trim()), (0, "/tmp/staging"));
+    assert_eq!(run(noise, "exit 3").unwrap().0, 3);
+    // A login that failed ran nothing, and SSH says why.
+    let refused = run("echo 'Permission denied' >&2; exit 255", "true").unwrap();
+    assert_eq!(refused, (255, String::new(), "Permission denied\n".into()));
+    let endless = run("yes | head -c 200000", "echo hi").unwrap_err();
+    assert!(endless.message.contains("prints too much"), "{endless:?}");
+}
+
+/// Runs the server's side of an install, without SSH.
+#[cfg(unix)]
+#[test]
+fn no_unpacked_files_stay_on_the_server() {
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let package = tempfile::tempdir().unwrap();
+    let archive = package.path().join("a.tar.gz");
+    std::fs::create_dir(package.path().join("chasm-linux")).unwrap();
+    std::fs::write(
+        package.path().join("chasm-linux/install"),
+        "import sys; sys.exit('install: ' + ' '.join(sys.argv[1:]))",
+    )
+    .unwrap();
+    let packed = Command::new("tar")
+        .args(["-czf"])
+        .arg(&archive)
+        .arg("-C")
+        .arg(package.path())
+        .arg("chasm-linux")
+        .status();
+    assert!(packed.unwrap().success());
+    let sh = |script: &str, args: &[&str], stdin: Stdio| {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script, "--"])
+            .args(args)
+            .env("TMPDIR", tmp.path())
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = chasm_core::spawn::spawn(&mut cmd).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let left = || std::fs::read_dir(tmp.path()).unwrap().count();
+
+    let copied = sh(
+        ssh::COPY_SCRIPT,
+        &[],
+        std::fs::File::open(&archive).unwrap().into(),
+    );
+    assert!(copied.status.success());
+    assert_eq!(left(), 1);
+    let staging = String::from_utf8(copied.stdout).unwrap();
+    let installed = sh(
+        ssh::INSTALL_SCRIPT,
+        &[staging.trim_end(), "a channel"],
+        Stdio::null(),
+    );
+    assert_eq!(installed.status.code(), Some(1));
+    let said = String::from_utf8(installed.stderr).unwrap();
+    assert_eq!(said.trim(), "install: --headless --channel a channel");
+    assert_eq!(left(), 0);
+
+    // An upload that breaks off.
+    let whole = std::fs::read(&archive).unwrap();
+    std::fs::write(&archive, &whole[..whole.len() / 2]).unwrap();
+    let broken = sh(
+        ssh::COPY_SCRIPT,
+        &[],
+        std::fs::File::open(&archive).unwrap().into(),
+    );
+    assert!(!broken.status.success());
+    assert_eq!(left(), 0);
 }
 
 #[gpui::test]

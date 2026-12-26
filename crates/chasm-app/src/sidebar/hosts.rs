@@ -81,6 +81,13 @@ impl HostHealth {
             return Self::Updating(detail.clone());
         }
         match self {
+            away @ (Self::Offline {
+                explicit: false, ..
+            }
+            | Self::Connecting) => match update.hint() {
+                UpdateHint::Failed(why) => Self::UpdateFailed(why),
+                _ => away,
+            },
             Self::Incompatible(detail) => match update.hint() {
                 UpdateHint::Failed(why) => Self::UpdateFailed(why),
                 UpdateHint::Blocked(why) => Self::UpdateBlocked(why),
@@ -159,7 +166,7 @@ impl HostHealth {
                 "{detail} Agents and terminals on the server keep running."
             )),
             Self::UpdateFailed(detail) => Some(format!(
-                "{detail} Retry from Settings → Servers."
+                "{detail}\nRetry from Settings → Servers."
             )),
             Self::UpdateBlocked(detail) => Some(detail.clone()),
             Self::UpdateElsewhere { this_app: true } => Some(
@@ -1156,6 +1163,22 @@ mod tests {
             off.cold_empty_message("build"),
             "build is disconnected. Reconnect to view sessions."
         );
+    }
+
+    #[test]
+    fn a_server_that_an_update_left_offline_says_so() {
+        use crate::hosts::RemoteUpdate;
+
+        let failed = RemoteUpdate::failed("Couldn't update build: why.\nstatus 1");
+        for status in [HostStatus::Unavailable, HostStatus::Connecting] {
+            let health = HostHealth::of(&status, None).with_update(&failed);
+            assert_eq!(health.status_words()[0], "Update failed");
+            assert!(health.status_tip().unwrap().contains("status 1"));
+        }
+        let off = HostStatus::ExplicitlyDisconnected;
+        let health = HostHealth::of(&off, None).with_update(&failed);
+        assert_eq!(health.status_words()[0], "Disconnected");
+        assert!(health.is_explicit_disconnect());
     }
 
     #[test]

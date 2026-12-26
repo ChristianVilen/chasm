@@ -63,6 +63,9 @@ pub struct RemoteUpdate {
     /// protocols match.
     skew: Option<SkewKind>,
     attempted: HashSet<AttemptKey>,
+    /// The last install failed after its check confirmed the server's store,
+    /// so a server that no longer answers may be installed on again.
+    failed_install: bool,
     /// The operation whose result is awaited; any other is stale.
     in_flight: Option<u64>,
 }
@@ -85,6 +88,16 @@ pub enum UpdateHint {
 }
 
 impl RemoteUpdate {
+    #[cfg(test)]
+    pub fn failed(detail: &str) -> Self {
+        Self {
+            phase: RemoteUpdatePhase::Failed {
+                detail: detail.into(),
+            },
+            ..Self::default()
+        }
+    }
+
     pub fn phase(&self) -> &RemoteUpdatePhase {
         &self.phase
     }
@@ -282,6 +295,22 @@ fn probed_status(preflight: &Preflight) -> Option<&BridgeStatus> {
     }
 }
 
+/// Whether an install that failed may be tried again on a server whose
+/// chasmd, as `preflight` found, no longer answers and so can't tell its
+/// store. The install itself checks the store once chasmd runs. `headless`:
+/// how the server's `chasm` was installed, from the check before.
+fn may_install_again(headless: Option<bool>, preflight: &Preflight) -> bool {
+    match &preflight.installation {
+        InstallationStatus::Stopped(status) => {
+            status.headless == Some(true) && status.client_protocol <= chasm_protocol::PROTOCOL
+        }
+        InstallationStatus::Broken { .. } => headless == Some(true),
+        InstallationStatus::Missing
+        | InstallationStatus::Compatible(_)
+        | InstallationStatus::ProtocolMismatch(_) => false,
+    }
+}
+
 impl HostRegistry {
     /// The runner that reaches servers over SSH, `None` in tests that
     /// never should.
@@ -366,7 +395,9 @@ impl HostRegistry {
         if record.explicitly_disconnected
             || entry.remote_update.in_flight.is_some()
             || entry.uninstall.is_running()
-            || !(outdated || is_version_skew(&entry.status(cx)))
+            || !(outdated
+                || is_version_skew(&entry.status(cx))
+                || (trigger == Trigger::Explicit && entry.remote_update.failed_install))
         {
             return;
         }
@@ -448,12 +479,29 @@ impl HostRegistry {
                 return self.notify_update(id, cx);
             }
         };
+        if explicit && state.failed_install && may_install_again(state.headless, &preflight) {
+            state.in_flight = Some(op);
+            state.phase = RemoteUpdatePhase::Updating {
+                detail: format!("Updating {name}…"),
+            };
+            let target = SetupTarget {
+                destination: record.destination.clone(),
+                channel: record.channel.clone(),
+                remote_bin: preflight.remote_bin.clone().or(record.remote_bin.clone()),
+                platform: preflight.platform.clone(),
+            };
+            self.install_on(id, op, runner, target, record.store_id, cx);
+            return self.notify_update(id, cx);
+        }
         let Some(status) = probed_status(&preflight) else {
             fail(state, format!("Couldn't check which Chasm {name} runs."));
             return self.notify_update(id, cx);
         };
         state.headless = status.headless;
         state.skew = skew_of(status, older_build);
+        // A server whose update just failed may not be connected yet.
+        let still_skewed =
+            still_skewed || (explicit && state.failed_install && state.skew.is_some());
         // The server just told what it runs, whether or not the connection
         // holds at this moment.
         let outdated = !still_skewed
@@ -492,17 +540,7 @@ impl HostRegistry {
                     remote_bin: preflight.remote_bin.clone().or(record.remote_bin.clone()),
                     platform: status.platform,
                 };
-                let store_id = record.store_id;
-                let install = cx.background_spawn(async move {
-                    install_update(runner.as_ref(), &target, &store_id)
-                });
-                let id = id.clone();
-                cx.spawn(async move |this, cx| {
-                    let result = install.await;
-                    this.update(cx, |this, cx| this.finish_install(&id, op, result, cx))
-                        .ok();
-                })
-                .detach();
+                self.install_on(id, op, runner, target, record.store_id, cx);
             }
             Decision::Reconnect(key) => {
                 if !explicit {
@@ -521,6 +559,27 @@ impl HostRegistry {
             Decision::Refuse(detail) => state.phase = RemoteUpdatePhase::Blocked { detail },
         }
         self.notify_update(id, cx);
+    }
+
+    /// Installs on `target`, `id`'s server, as operation `op`.
+    fn install_on(
+        &self,
+        id: &ServerId,
+        op: u64,
+        runner: Arc<dyn ServerRunner>,
+        target: SetupTarget,
+        store_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let install =
+            cx.background_spawn(async move { install_update(runner.as_ref(), &target, &store_id) });
+        let id = id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = install.await;
+            this.update(cx, |this, cx| this.finish_install(&id, op, result, cx))
+                .ok();
+        })
+        .detach();
     }
 
     fn finish_install(
@@ -545,6 +604,7 @@ impl HostRegistry {
             .is_some_and(|r| r.explicitly_disconnected);
         let state = &mut entry.remote_update;
         state.in_flight = None;
+        state.failed_install = false;
         match result {
             Ok(()) => {
                 state.phase = RemoteUpdatePhase::Idle;
@@ -557,8 +617,9 @@ impl HostRegistry {
             // connected to.
             Err(_) if updated => state.phase = RemoteUpdatePhase::Idle,
             Err(err) => {
+                state.failed_install = true;
                 state.phase = RemoteUpdatePhase::Failed {
-                    detail: format!("Couldn't update {name}: {}", err.message),
+                    detail: format!("Couldn't update {name}: {}", err.detail()),
                 };
             }
         }
@@ -749,6 +810,8 @@ mod tests {
         fail_install: Mutex<bool>,
         release: Mutex<Option<Build>>,
         fail_uninstall: Mutex<bool>,
+        /// Its chasmd isn't running.
+        stopped: Mutex<bool>,
         calls: Mutex<Vec<&'static str>>,
     }
 
@@ -759,6 +822,7 @@ mod tests {
                 fail_install: Mutex::new(false),
                 release: Mutex::new(None),
                 fail_uninstall: Mutex::new(false),
+                stopped: Mutex::new(false),
                 calls: Mutex::new(Vec::new()),
             })
         }
@@ -788,6 +852,15 @@ mod tests {
                 installation: {
                     let status = Box::new(self.status.lock().unwrap().clone());
                     match classify_protocol_skew(&status) {
+                        _ if *self.stopped.lock().unwrap() => {
+                            let mut found = BridgeStatus::unavailable(
+                                "stable".into(),
+                                DaemonState::NotRunning,
+                                chasm_protocol::PROTOCOL,
+                            );
+                            found.headless = status.headless;
+                            InstallationStatus::Stopped(Box::new(found))
+                        }
                         Some(_) => InstallationStatus::ProtocolMismatch(status),
                         None => InstallationStatus::Compatible(status),
                     }
@@ -812,7 +885,6 @@ mod tests {
                 target: target.clone(),
                 staging_dir: "/tmp/s".into(),
                 is_update,
-                installer_path: "/tmp/s/install".into(),
             })
         }
 
@@ -1036,6 +1108,39 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(server.installs(), 2);
         assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
+    }
+
+    #[gpui::test]
+    fn a_failed_update_that_left_the_server_offline_is_tried_again(cx: &mut gpui::TestAppContext) {
+        let server = talking("0.0.3", Some(true), Build::parse("0.0.4", 11));
+        *server.fail_install.lock().unwrap() = true;
+        let f = fixture(cx, &server, record());
+        f.welcome(cx, &server);
+        cx.run_until_parked();
+        assert_eq!(server.installs(), 1);
+
+        *server.stopped.lock().unwrap() = true;
+        f.set_conn(cx, ConnState::Connecting);
+        let shown = |cx: &mut gpui::TestAppContext| {
+            let status = f.status(cx);
+            crate::servers::server_status_label(&status, &f.update(cx), 0).0
+        };
+        assert_eq!(shown(cx), "Update failed");
+        f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
+        cx.run_until_parked();
+        assert_eq!(server.installs(), 2);
+        assert_eq!(shown(cx), "Update failed");
+
+        *server.fail_install.lock().unwrap() = false;
+        f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
+        cx.run_until_parked();
+        assert_eq!(server.installs(), 3);
+        assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
+
+        // Without a failed install, a stopped server is left alone.
+        f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
+        cx.run_until_parked();
+        assert_eq!(server.installs(), 3);
     }
 
     #[gpui::test]
