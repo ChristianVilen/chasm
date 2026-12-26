@@ -8,7 +8,9 @@ use chasm_client::View;
 use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
-use chasm_protocol::{Action, AttentionRank, HistoryHit, Interaction, SessionStatus, WorktreeRef};
+use chasm_protocol::{
+    Action, AttentionRank, FetchBody, FetchReq, HistoryHit, Interaction, SessionStatus, WorktreeRef,
+};
 use gpui::{
     AnyView, App, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString,
     Subscription, Task, Window,
@@ -2052,7 +2054,11 @@ impl Shell {
     ) {
         match self.app_config(cx) {
             Some(config) if problem.file.is_some() => {
-                self.edit(problem.path(&config.path).into(), problem.line, None, cx)
+                let path = problem.path(&config.path);
+                match self.host.id().is_local() {
+                    true => self.edit(path.into(), problem.line, None, cx),
+                    false => self.edit_on_server(&path.to_string(), problem.line, false, cx),
+                }
             }
             _ => self.open_config(problem.line, cx),
         }
@@ -2062,7 +2068,7 @@ impl Shell {
     /// one.
     pub(super) fn open_config(&mut self, line: Option<u32>, cx: &mut Context<Self>) {
         if !self.host.id().is_local() {
-            return self.hint("Editing remote config files isn't available yet.", cx);
+            return self.open_server_config(line, cx);
         }
         match self.app_config(cx) {
             Some(config) => {
@@ -2081,6 +2087,26 @@ impl Shell {
             }
             None => self.hint("chasmd hasn't sent the config file's place yet.", cx),
         }
+    }
+
+    /// Opens the server's config file in this machine's editor, as its other
+    /// files open.
+    fn open_server_config(&mut self, line: Option<u32>, cx: &mut Context<Self>) {
+        if let Some(why) = self.editor_blocked(false, cx) {
+            return self.hint(why, cx);
+        }
+        let this = cx.weak_entity();
+        let reply = move |this: &mut Self, _, body, cx: &mut Context<Self>| match body {
+            Ok(FetchBody::ConfigFile { path }) => this.edit_on_server(&path, line, false, cx),
+            Ok(_) => {}
+            Err(e) => {
+                let why = crate::sheet::fetch_error(&e);
+                this.hint(format!("Can't open the server's config: {why}"), cx)
+            }
+        };
+        self.hub.update(cx, |hub, _| {
+            hub.fetch_then(FetchReq::ConfigFile {}, this, reply)
+        });
     }
 
     /// Puts the pixels of the image file at `path` on the clipboard and

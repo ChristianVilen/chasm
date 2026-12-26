@@ -241,6 +241,51 @@ fn the_editor_connects_to_the_server_itself(cx: &mut TestAppContext) {
     });
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn the_servers_config_opens_in_an_editor_as_its_files_do(cx: &mut TestAppContext) {
+    use chasm_protocol::{FetchBody, FetchReq};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (w, cx) = window(0, cx);
+    let hub = w.shell.read_with(cx, |s, _| s.hub.clone());
+    let asked = |cx: &mut VisualTestContext| {
+        hub.read_with(cx, |hub, _| {
+            let of = |r: &FetchReq| matches!(r, FetchReq::ConfigFile {});
+            let asked = hub.asked().iter().filter(|(_, r)| of(r));
+            asked.map(|(req, _)| *req).collect::<Vec<_>>()
+        })
+    };
+    // No editor here opens files over SSH: said, and nothing is made there.
+    w.shell.update(cx, |s, cx| s.open_config(None, cx));
+    w.shell.read_with(cx, |s, _| {
+        let said = s.hint.as_ref().unwrap().0.to_string();
+        assert_eq!(said, crate::open_in::SERVER_EDITORS);
+    });
+    assert!(asked(cx).is_empty());
+
+    let code = w._dir.path().join("code");
+    std::fs::write(&code, "").unwrap();
+    std::fs::set_permissions(&code, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let code = code.to_str().unwrap().to_owned();
+    cx.update(|_, cx| {
+        cx.set_global(crate::open_in::EditorConfig(chasm_config::Editor {
+            command: Some(code.clone()),
+            ..Default::default()
+        }))
+    });
+    w.shell.update(cx, |s, cx| s.open_config(Some(4), cx));
+    let path = "/home/dev/.config/chasm/config.yaml".to_owned();
+    let body = Ok(FetchBody::ConfigFile { path });
+    let req = asked(cx)[0];
+    hub.update(cx, |hub, cx| hub.answer(req, body, cx));
+    cx.run_until_parked();
+    let at = "vscode-remote://ssh-remote+dev%40build/home/dev/.config/chasm/config.yaml:4";
+    w.shell.read_with(cx, |s, _| {
+        assert_eq!(s.launched, [format!("{code} -g --file-uri '{at}'")]);
+    });
+}
+
 #[gpui::test]
 fn files_for_a_terminal_go_to_its_server(cx: &mut TestAppContext) {
     let (w, cx) = window(0, cx);

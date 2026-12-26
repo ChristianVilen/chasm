@@ -1,0 +1,12 @@
+{
+  "FetchResult": {
+    "req": 33,
+    "body": {
+      "Ok": {
+        "ConfigFile": {
+          "path": "/home/dev/.config/chasm/config.yaml"
+        }
+      }
+    }
+  }
+}

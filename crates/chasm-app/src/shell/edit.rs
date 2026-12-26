@@ -163,7 +163,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if !self.host.id().is_local() {
-            return self.hint("Editing remote config files isn't available yet.", cx);
+            return self.edit_on_server(&path.to_string_lossy(), line, false, cx);
         }
         let page = self.diagnostics.as_ref().map(|open| open.view.entity_id());
         let worktree = self.worktree_holding(&path);

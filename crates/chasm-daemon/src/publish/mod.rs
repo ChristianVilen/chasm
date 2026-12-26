@@ -1806,6 +1806,20 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 },
             );
         }
+        FetchReq::ConfigFile {} => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    (job_shared.settings.ensure_file())
+                        .map(|path| FetchBody::ConfigFile { path })
+                        .map_err(|message| FetchError::Internal { message })
+                },
+            );
+        }
         FetchReq::LaunchStatus { request_id } => {
             let job_shared = shared.clone();
             submit_fetch(

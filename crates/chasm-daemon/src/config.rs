@@ -152,6 +152,25 @@ impl Settings {
         std::path::absolute(dir).ok()
     }
 
+    /// The config file's path, once there is a file to edit: a missing one
+    /// is made empty.
+    pub(crate) fn ensure_file(&self) -> Result<String, String> {
+        let path = self
+            .path
+            .as_deref()
+            .ok_or("there is no config file without a HOME")?;
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        let made = path
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| {
+                let mut file = chasm_core::os::private_file();
+                file.append(true).create(true).open(&path)
+            });
+        made.map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        Ok(path.display().to_string())
+    }
+
     /// The channel the config is read for.
     pub(crate) fn channel(&self) -> &str {
         &self.channel

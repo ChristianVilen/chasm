@@ -410,6 +410,9 @@ pub enum FetchReq {
     /// Runs a script of the asking app's own config, which chasmd's needn't
     /// have, and answers once it ended.
     RunScript { call: Box<crate::pane::Launch> },
+    /// Where chasmd's config file is, made empty if it isn't there, for an
+    /// editor to open.
+    ConfigFile {},
     /// Durable status of a remote launch request by its logical ID,
     /// independent of ordinary action receipt expiry.
     LaunchStatus { request_id: crate::LaunchRequestId },
@@ -694,6 +697,9 @@ pub enum FetchBody {
         text: String,
     },
     RunScript {},
+    ConfigFile {
+        path: String,
+    },
     LaunchStatus {
         request_id: crate::LaunchRequestId,
         status: crate::LaunchStatus,

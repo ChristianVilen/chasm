@@ -142,10 +142,10 @@ impl Shell {
                     .then(|| "No worktree is selected to search the files of.".into());
             }
             Cmd::OpenConfig => {
-                return self
-                    .app_config(cx)
-                    .is_none()
-                    .then(|| "chasmd hasn't sent the config file's place yet.".into());
+                if self.app_config(cx).is_none() {
+                    return why("chasmd hasn't sent the config file's place yet.");
+                }
+                return self.editor_blocked(false, cx).map(Into::into);
             }
             _ => {}
         }

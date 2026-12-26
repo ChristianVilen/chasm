@@ -7,7 +7,7 @@ use std::fs;
 
 use chasm_client::View;
 use chasm_config::Severity;
-use chasm_protocol::{AppConfig, Topic};
+use chasm_protocol::{AppConfig, FetchBody, FetchReq, Topic};
 use support::app::App;
 use support::live::Live;
 
@@ -27,6 +27,26 @@ fn wait_for(
 ) -> AppConfig {
     app.wait(what, |app| config(app, handle).is_some_and(|c| cond(&c)));
     config(app, handle).unwrap()
+}
+
+/// An editor needs a file to open: a missing one is made, empty and the
+/// user's alone, and one that is there is left as it is.
+#[test]
+fn the_config_file_is_there_once_asked_for() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let live = Live::with_config(&[], &[], "editor: zed\n");
+    let mut app = App::new(&live);
+    let path = live.env.config_path();
+    let told = Ok(FetchBody::ConfigFile {
+        path: path.display().to_string(),
+    });
+    assert_eq!(app.fetch(FetchReq::ConfigFile {}), told);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "editor: zed\n");
+    fs::remove_file(&path).unwrap();
+    assert_eq!(app.fetch(FetchReq::ConfigFile {}), told);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "");
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[test]
