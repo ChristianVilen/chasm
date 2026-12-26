@@ -3609,6 +3609,15 @@ mod tests {
     }
 
     #[test]
+    fn uninstalling_says_which_agents_it_stops() {
+        assert_eq!(uninstall_stops(Some(0)), None);
+        let says = |n| uninstall_stops(n).unwrap();
+        assert!(says(Some(1)).starts_with("1 agent is running"));
+        assert!(says(Some(3)).starts_with("3 agents are running"));
+        assert!(says(None).starts_with("Agents running there"));
+    }
+
+    #[test]
     fn a_step_stops_at_its_bounds() {
         assert_eq!(step_to(31.5, 1., 6., 32.), 32.);
         assert_eq!(step_to(32., 1., 6., 32.), 32.);
