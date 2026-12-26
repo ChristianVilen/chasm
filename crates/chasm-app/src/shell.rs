@@ -68,6 +68,7 @@ mod open_file;
 #[cfg(test)]
 mod open_file_tests;
 mod open_links;
+mod opening;
 mod past_sessions;
 mod peers;
 mod popup;
@@ -269,7 +270,6 @@ struct Mounted {
     pane: Entity<TerminalPane>,
     _events: Subscription,
     /// A popup's: follows its pane so the popup ends when its shell does.
-    /// A shell's typed for before it ran: gives it that.
     _observe: Option<Subscription>,
 }
 
@@ -322,8 +322,12 @@ struct Popup {
     over: Option<Selection>,
     /// The shell's run it shows, once it has one.
     shown: Option<(TerminalId, RunSeq)>,
-    /// Holds the keys while the shell starts.
+    /// Holds the keys once the command failed, and where there is no
+    /// `pane`.
     focus: FocusHandle,
+    /// Takes the keys, and keeps what is typed, until the terminal it is
+    /// for runs and takes it over.
+    pane: Option<Entity<TerminalPane>>,
     /// The shown pane takes focus once.
     focus_pane: bool,
     /// The run that had ended when it opened: it waits for another.
@@ -804,6 +808,9 @@ pub struct Shell {
     /// What was typed for shells that wait for their worktree's files,
     /// given to each once it runs.
     typed: HashMap<TerminalId, String>,
+    /// The terminals asked for that aren't on screen yet, the newest last.
+    opening_terminals: Vec<opening::Opening>,
+    last_opening: u64,
     /// What the branches opened for these sessions are.
     about: HashMap<SessionId, crate::branch_picker::About>,
     /// What the pane was last rendered for.
@@ -1300,6 +1307,8 @@ impl Shell {
             setups: setup::Setups::default(),
             moves: moving::Moves::default(),
             typed: HashMap::new(),
+            opening_terminals: Vec::new(),
+            last_opening: 0,
             about: HashMap::new(),
             peekable: Peekable::default(),
             pane_drawn: None,
@@ -1360,6 +1369,7 @@ impl Shell {
         }
         self.active_host = active;
         if !active {
+            self.stop_typing_ahead();
             self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
             self.cancel_prefix(window, cx);
             self.prefix.held = None;
@@ -2277,7 +2287,10 @@ impl Shell {
         if workspace::changes_selection(&action) {
             self.cancel_navigation();
         }
-        self.ops.push_with_intent(action, intent);
+        match self.opens_terminal(&action, cx) {
+            Some(opens) => self.ops.push_opening(action, opens),
+            None => self.ops.push_with_intent(action, intent),
+        }
         self.send_layout(cx);
     }
 
@@ -2299,6 +2312,7 @@ impl Shell {
     ) {
         self.notice = None;
         self.cancel_navigation();
+        self.opens_terminal(&action, cx);
         self.ops.push_showing(action, selection);
         self.send_layout(cx);
     }
@@ -2527,6 +2541,7 @@ impl Shell {
             self.save_ui_state(cx);
         }
         self.unmaximise_browser(cx);
+        self.stop_typing_ahead();
         self.notice = None;
         self.showing = Some(selection);
         self.recovery = None;
@@ -3981,8 +3996,15 @@ impl Shell {
             {
                 self.preview = None;
             }
+            if let Outcome::Rejected {
+                opens: Some(opens), ..
+            } = &outcome
+            {
+                self.terminal_refused(*opens, cx);
+            }
             match outcome {
                 Outcome::Done => {}
+                Outcome::Opened(opens, terminal) => self.terminal_opened(opens, terminal),
                 Outcome::OpenWorktreeForm(session) => {
                     if dismissed.is_none_or(|sessions| !sessions.contains(&session)) {
                         self.pending_worktree_forms.insert(session);
@@ -4058,11 +4080,7 @@ impl Shell {
                     .as_ref()
                     .is_some_and(|p| p.of == of && p.shown.is_none())
             {
-                self.hide_popup(cx);
-                self.notice = Some(Notice::Failed(format!(
-                    "No popup shell: {}",
-                    describe(reason)
-                )));
+                self.fail_popup(format!("No popup shell: {}", describe(reason)), cx);
             }
             cx.notify();
         }
@@ -4352,13 +4370,15 @@ impl Shell {
             || !hub.state().daemon_ready()
     }
 
-    /// Opens a view of terminal `id`'s run `run`. A popup's view is
-    /// followed so the popup ends when its shell does.
+    /// Opens a view of terminal `id`'s run `run`: `awaiting`, if there is
+    /// one, with what was typed in it. A popup's view is followed so the
+    /// popup ends when its shell does.
     fn mount(
         &mut self,
         id: TerminalId,
         run: RunSeq,
         popup: bool,
+        awaiting: Option<Entity<TerminalPane>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -4367,16 +4387,23 @@ impl Shell {
             HostId::Local => {
                 let paths = self.paths.clone();
                 let router = Self::link_router(id, cx);
-                cx.new(|cx| {
-                    let mut pane = TerminalPane::open(paths, id, run, window, cx);
+                let pane = match awaiting {
+                    Some(pane) => {
+                        let endpoint = chasm_terminal_view::TerminalEndpoint::local(paths);
+                        pane.update(cx, |pane, cx| pane.start(endpoint, id, run, cx));
+                        pane
+                    }
+                    None => cx.new(|cx| TerminalPane::open(paths, id, run, window, cx)),
+                };
+                pane.update(cx, |pane, cx| {
                     pane.set_padding(terminal_padding(), cx);
                     pane.set_link_router(router, cx);
                     // A split pane's own line says it ended, and how to go on.
                     if !popup {
                         pane.hide_exit_notice();
                     }
-                    pane
-                })
+                });
+                pane
             }
             HostId::Remote(server_id) => {
                 // Never fall back to a local shim socket for a remote terminal.
@@ -4403,15 +4430,25 @@ impl Shell {
                     && self.hub.read(cx).state().identity_mismatch().is_none();
                 let paths = self.paths.clone();
                 let router = Self::link_router(id, cx);
-                cx.new(|cx| {
-                    // Mount directly in suspended state when the host isn't
-                    // Ready so we never open an SSH viewer stream while offline.
-                    let mut pane = if suspended {
+                // Mount directly in suspended state when the host isn't
+                // Ready so we never open an SSH viewer stream while offline.
+                let pane = match awaiting {
+                    Some(pane) => {
+                        pane.update(cx, |pane, cx| match suspended {
+                            true => pane.start_suspended(endpoint, id, run, reconnecting, cx),
+                            false => pane.start(endpoint, id, run, cx),
+                        });
+                        pane
+                    }
+                    None if suspended => cx.new(|cx| {
                         TerminalPane::open_suspended(endpoint, id, run, reconnecting, window, cx)
-                    } else {
+                    }),
+                    None => cx.new(|cx| {
                         TerminalPane::open_with_endpoint(endpoint, id, run, window, cx)
                             .expect("validated remote terminal endpoint")
-                    };
+                    }),
+                };
+                pane.update(cx, |pane, cx| {
                     pane.set_padding(terminal_padding(), cx);
                     pane.set_link_router(router, cx);
                     pane.set_host_ended(ended, cx);
@@ -4456,10 +4493,14 @@ impl Shell {
                         chasm_terminal_view::TerminalEndpoint::remote(cfg)
                             .map(chasm_terminal_view::ReconnectOutcome::Attach)
                     });
-                    pane
-                })
+                });
+                pane
             }
         };
+        // One in a tab is on screen once that is.
+        if popup {
+            pane.update(cx, |pane, cx| pane.set_offstage(false, cx));
+        }
         let events = cx.subscribe_in(
             &pane,
             window,
@@ -4504,20 +4545,6 @@ impl Shell {
                 }
             },
         );
-        // What was typed before it ran goes to it once it takes input.
-        let ahead = (self.typed.remove(&id)).filter(|text| !popup && !text.is_empty());
-        let mut ahead = ahead.map(|text| {
-            cx.observe(&pane, {
-                let mut text = Some(text);
-                move |_, pane, cx| {
-                    if matches!(pane.read(cx).status(), Status::Ready(_))
-                        && let Some(text) = text.take()
-                    {
-                        pane.update(cx, |pane, cx| pane.type_text(&text, cx));
-                    }
-                }
-            })
-        });
         let observe = popup.then(|| {
             cx.observe(&pane, move |this, pane, cx| {
                 let shown = this.popup.as_ref().and_then(|p| p.shown) == Some((id, run));
@@ -4532,7 +4559,7 @@ impl Shell {
                 run,
                 pane,
                 _events: events,
-                _observe: observe.or_else(|| ahead.take()),
+                _observe: observe,
             },
         );
     }
@@ -4588,6 +4615,10 @@ impl Shell {
     fn focus_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The popup and the armed prefix keep focus until they're done.
         if self.holds_focus() {
+            return;
+        }
+        // A terminal on its way has them.
+        if self.typing_ahead() {
             return;
         }
         // A replacement may have mounted while a chooser held the keys.
@@ -7293,6 +7324,7 @@ impl Shell {
             self.open_pending_rename(window, cx);
         }
         self.reopen_kept_changes(window, cx);
+        self.settle_opening(window, cx);
         self.focus_selection(window, cx);
         if self.lost_focus.is_some() {
             // Once this frame is drawn.
@@ -7629,6 +7661,7 @@ impl Shell {
                     .key_context(prefix::KEY_CONTEXT)
                     .on_key_down(cx.listener(Self::prefix_key)),
             )
+            .children(self.opening_panes().cloned().collect::<Vec<_>>())
     }
 }
 

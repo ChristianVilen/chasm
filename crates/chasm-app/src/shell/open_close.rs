@@ -40,6 +40,7 @@ impl Shell {
         }
         self.place_shell(&worktree, cwd, cx);
         self.select_worktree(worktree, cx);
+        self.type_in_newest(cx);
     }
 
     /// Opens a shell in a new tab of `worktree`, which stays out of view

@@ -581,8 +581,10 @@ impl Shell {
             }
             self.terminals.remove(&id);
         }
-        if row.lifecycle == (TerminalLifecycle::Running {}) {
-            self.mount(id, run, false, window, cx);
+        // It may be one asked for here, whose pane has what was typed.
+        if row.lifecycle == (TerminalLifecycle::Running {}) && !self.may_be_opening(id) {
+            let pane = self.typed_pane(id, window, cx);
+            self.mount(id, run, false, pane, window, cx);
         }
     }
 
@@ -2584,7 +2586,7 @@ mod tests {
             cx.add_window_view(|window, cx| Shell::new_for_host(handle, paths, true, window, cx));
         let tid: TerminalId = format!("{:026}", 7).parse().unwrap();
         shell.update_in(cx, |s, window, cx| {
-            s.mount(tid, RunSeq(1), false, window, cx);
+            s.mount(tid, RunSeq(1), false, None, window, cx);
             assert!(
                 !s.terminals.contains_key(&tid),
                 "disconnected remote terminal must never mount locally"

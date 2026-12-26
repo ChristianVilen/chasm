@@ -256,8 +256,8 @@ type SendFilesFn = std::rc::Rc<dyn Fn(Vec<PathBuf>, &mut App) -> Sending>;
 /// A live view of one terminal run.
 pub struct TerminalPane {
     endpoint: TerminalEndpoint,
-    terminal: TerminalId,
-    run: RunSeq,
+    /// The terminal and the run it shows; none before [`Self::start`].
+    of: Option<(TerminalId, RunSeq)>,
     pub(crate) viewer: Option<Viewer>,
     pub(crate) view: Entity<TerminalView>,
     pub(crate) focus_handle: FocusHandle,
@@ -290,6 +290,11 @@ pub struct TerminalPane {
     _blink: Option<Task<()>>,
     keyboard: Keyboard,
     pending_paste: Option<paste::Pending>,
+    /// What was typed for a new terminal, from when it was asked for until
+    /// it first takes input.
+    ahead: Option<paste::Ahead>,
+    /// It takes the keys without being on screen, so it has no size.
+    offstage: bool,
     /// Why files didn't get to the server, until dismissed.
     paste_failed: Option<SharedString>,
     /// Text an input method is composing, drawn at the cursor.
@@ -398,10 +403,98 @@ impl TerminalPane {
         pane
     }
 
+    /// A pane for a terminal that was asked for and has no ID yet. It
+    /// keeps what is typed and pasted for it, off screen until
+    /// [`Self::set_offstage`] says otherwise, and gives it to the terminal
+    /// it is [started](Self::start) with.
+    pub fn awaiting(
+        endpoint: TerminalEndpoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let pump = gpui::Task::ready(());
+        let mut pane = Self::build(endpoint, None, None, pump, window, cx);
+        pane.ahead = Some(paste::Ahead::default());
+        pane.offstage = true;
+        pane
+    }
+
+    /// Attaches an [awaiting](Self::awaiting) pane to run `run` of
+    /// `terminal`.
+    pub fn start(
+        &mut self,
+        endpoint: TerminalEndpoint,
+        terminal: TerminalId,
+        run: RunSeq,
+        cx: &mut Context<Self>,
+    ) {
+        self.of = Some((terminal, run));
+        self.endpoint = endpoint;
+        self.reconnect(cx);
+    }
+
+    /// Like [`Self::start`] while the terminal's host is away, as
+    /// [`Self::open_suspended`].
+    pub fn start_suspended(
+        &mut self,
+        endpoint: TerminalEndpoint,
+        terminal: TerminalId,
+        run: RunSeq,
+        waiting_for_host: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.of = Some((terminal, run));
+        self.endpoint = endpoint;
+        self.suspended = true;
+        self.needs_reattach = true;
+        self.waiting_for_host = waiting_for_host;
+        self.start_grace = None;
+        cx.notify();
+    }
+
+    /// The terminal couldn't be opened: what was typed for it is dropped,
+    /// and what is typed yet goes nowhere.
+    pub fn refuse(&mut self, cx: &mut Context<Self>) {
+        self.set_host_ended(true, cx);
+    }
+
+    /// Has the pane only take the keys, or be on screen.
+    pub fn set_offstage(&mut self, offstage: bool, cx: &mut Context<Self>) {
+        if self.offstage != offstage {
+            self.offstage = offstage;
+            cx.notify();
+        }
+    }
+
+    /// Whether anything was typed or pasted for a terminal that takes no
+    /// input yet.
+    pub fn has_ahead(&self) -> bool {
+        self.ahead.as_ref().is_some_and(|ahead| !ahead.is_empty())
+    }
+
+    /// The text typed so far for a terminal that takes no input yet.
+    pub fn text_ahead(&self) -> String {
+        self.ahead
+            .as_ref()
+            .map(paste::Ahead::text)
+            .unwrap_or_default()
+    }
+
     fn with_viewer(
         endpoint: TerminalEndpoint,
         terminal: TerminalId,
         run: RunSeq,
+        viewer: Option<Viewer>,
+        pump: Task<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(endpoint, Some((terminal, run)), viewer, pump, window, cx)
+    }
+
+    fn build(
+        endpoint: TerminalEndpoint,
+        of: Option<(TerminalId, RunSeq)>,
         viewer: Option<Viewer>,
         pump: Task<()>,
         window: &mut Window,
@@ -480,8 +573,7 @@ impl TerminalPane {
         keyboard.option_as_meta = TerminalSettings::get(cx).option_as_meta;
         let pane = Self {
             endpoint,
-            terminal,
-            run,
+            of,
             viewer,
             view,
             focus_handle,
@@ -500,6 +592,8 @@ impl TerminalPane {
             _blink: None,
             keyboard,
             pending_paste: None,
+            ahead: None,
+            offstage: false,
             paste_failed: None,
             preedit: None,
             notice: None,
@@ -566,6 +660,7 @@ impl TerminalPane {
                 self.needs_reattach = false;
                 self.waiting_for_host = false;
                 self.pending_paste = None;
+                self.ahead = None;
             }
             let accepts = self.takes_input();
             self.view
@@ -680,10 +775,13 @@ impl TerminalPane {
         if self.host_ended || matches!(self.status, Status::Exited { .. }) {
             return;
         }
+        let Some((terminal, run)) = self.of else {
+            return;
+        };
         let (wake, pump) = pump(cx);
         let viewer = match match &self.viewer {
-            Some(prev) => self.endpoint.reattach(prev, self.terminal, self.run, wake),
-            None => self.endpoint.attach(self.terminal, self.run, wake),
+            Some(prev) => self.endpoint.reattach(prev, terminal, run, wake),
+            None => self.endpoint.attach(terminal, run, wake),
         } {
             Ok(viewer) => viewer,
             Err(err) => {
@@ -698,8 +796,11 @@ impl TerminalPane {
         self.suspended = false;
         self.needs_reattach = false;
         self.waiting_for_host = false;
-        self.keyboard.reset();
-        self.preedit = None;
+        // Typing for a terminal that takes no input yet goes on.
+        if self.ahead.is_none() {
+            self.keyboard.reset();
+            self.preedit = None;
+        }
         self.pending_paste = None;
         self.send_theme(cx);
         if let Some((cols, rows, w, h)) = self.size
@@ -780,7 +881,7 @@ impl TerminalPane {
     ) {
         match request {
             ViewRequest::Input(input) => {
-                if !self.takes_input() {
+                if !self.takes_input() || self.ahead.is_some() {
                     return;
                 }
                 let Some(viewer) = &self.viewer else {
@@ -918,8 +1019,10 @@ impl TerminalPane {
         if next_conn != self.last_conn {
             // Never carry key-release or IME composition state across drops
             // or reconnects to a different connection generation.
-            self.keyboard.reset();
-            self.preedit = None;
+            if self.ahead.is_none() {
+                self.keyboard.reset();
+                self.preedit = None;
+            }
             self.last_conn = next_conn;
         }
         if updates.status != self.status {
@@ -929,6 +1032,9 @@ impl TerminalPane {
                 self.pending_paste = None;
             }
             cx.notify();
+        }
+        if matches!(self.status, Status::Ready(_)) && !self.suspended {
+            self.send_ahead(cx);
         }
         // Pane is the single source of truth for effective input eligibility.
         let accepts = self.takes_input();
@@ -1016,6 +1122,9 @@ impl TerminalPane {
     /// Sends `event`, showing the live screen again if it was scrolled
     /// back; false if it wasn't sent.
     fn deliver(&mut self, event: InputEvent, cx: &mut Context<Self>) -> bool {
+        if self.ahead.is_some() {
+            return self.keep_ahead(paste::Held::Input(event), cx);
+        }
         if let Some(pending) = &mut self.pending_paste {
             if pending.push(event) {
                 return true;
@@ -1056,8 +1165,12 @@ impl TerminalPane {
 
     /// Whether the program can take input. Remote terminals require a live
     /// verified `Ready` stream so offline keystrokes are discarded instead of
-    /// buffered or sent later.
+    /// buffered or sent later. What is typed for a new one is kept until it
+    /// first has that.
     fn takes_input(&self) -> bool {
+        if self.ahead.is_some() {
+            return !self.host_ended;
+        }
         if self.host_ended || self.suspended || self.needs_reattach {
             return false;
         }
@@ -1094,7 +1207,7 @@ impl TerminalPane {
             Status::Exited { .. } => return,
             _ if !self.takes_input() => {
                 // Discard offline input cleanly on disconnected/suspended remotes.
-                if self.endpoint.is_remote() {
+                if self.endpoint.is_remote() || self.offstage {
                     cx.stop_propagation();
                 }
                 return;
@@ -1298,7 +1411,13 @@ impl TerminalPane {
                 || self.needs_reattach
                 || matches!(self.status, Status::Failed(_))
                 || (is_remote && has_screen && matches!(self.status, Status::Connecting)));
-        let text: SharedString = if self.suspended {
+        let text: SharedString = if self.ahead.is_some() && self.needs_reattach {
+            if self.suspended && !self.waiting_for_host {
+                "Disconnected".into()
+            } else {
+                "Disconnected · reconnecting…".into()
+            }
+        } else if self.suspended {
             if self.waiting_for_host {
                 "Disconnected · reconnecting… (input blocked)".into()
             } else {
@@ -1469,18 +1588,10 @@ impl Focusable for TerminalPane {
     }
 }
 
-impl Render for TerminalPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Focus given before the pane first rendered.
-        self.sync_focus(window, cx);
-        let pane = cx.entity().downgrade();
-        let pane_handle = pane.clone();
-        let element = TerminalElement::new(self.view.clone(), self.focused)
-            .blink_off(self.blink_off)
-            .on_layout(move |geometry, _, cx| {
-                pane.update(cx, |pane, _| pane.layout(geometry)).ok();
-            });
-        let terminal = pointer::pane_listeners(div(), &self.view)
+impl TerminalPane {
+    /// `el` with the focus, the keys and the actions of the terminal.
+    fn takes_keys<E: InteractiveElement>(&self, el: E, cx: &mut Context<Self>) -> E {
+        let el = el
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_key_down(cx.listener(Self::key_down))
@@ -1489,7 +1600,34 @@ impl Render for TerminalPane {
             .on_action(cx.listener(Self::select_all_action))
             .on_action(cx.listener(Self::clear_action));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        let terminal = terminal.on_action(cx.listener(Self::paste_primary));
+        let el = el.on_action(cx.listener(Self::paste_primary));
+        el
+    }
+}
+
+impl Render for TerminalPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Focus given before the pane first rendered.
+        self.sync_focus(window, cx);
+        let pane = cx.entity().downgrade();
+        let pane_handle = pane.clone();
+        if self.offstage {
+            return self
+                .takes_keys(div().absolute().size_0(), cx)
+                .child(ime_layer(
+                    pane_handle,
+                    self.view.clone(),
+                    self.focus_handle.clone(),
+                    self.preedit.clone(),
+                ))
+                .into_any_element();
+        }
+        let element = TerminalElement::new(self.view.clone(), self.focused)
+            .blink_off(self.blink_off)
+            .on_layout(move |geometry, _, cx| {
+                pane.update(cx, |pane, _| pane.layout(geometry)).ok();
+            });
+        let terminal = self.takes_keys(pointer::pane_listeners(div(), &self.view), cx);
         let terminal = terminal
             .on_drag_move(paste::file_drag)
             .on_drop(cx.listener(Self::drop_paths))
@@ -1512,6 +1650,7 @@ impl Render for TerminalPane {
             .size_full()
             .child(terminal)
             .children(self.render_find(window, cx))
+            .into_any_element()
     }
 }
 

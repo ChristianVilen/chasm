@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chasm_client::terminal::{MAX_INPUT_BYTES, MAX_INPUT_EVENTS, Status, Viewer, input_bytes};
 use chasm_run::session_dir::{EXIT, PASTES, SessionLock};
-use chasm_shim_protocol::InputEvent;
+use chasm_shim_protocol::{InputEvent, Key, KeyKind};
 use gpui::{
     App, AsyncApp, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, ExternalPaths,
     PlatformInput, Task, WeakEntity, Window,
@@ -83,7 +83,97 @@ impl Pending {
     }
 }
 
+/// Reads an image from the clipboard.
+type ReadImage = Box<dyn FnOnce() -> Result<Vec<u8>, &'static str> + Send>;
+
+/// What a terminal that takes no input yet is to be given.
+pub(super) enum Held {
+    Input(InputEvent),
+    Files(ExternalPaths),
+    Image(ReadImage),
+}
+
+/// What was typed and pasted for a new terminal, in order.
+#[derive(Default)]
+pub(super) struct Ahead {
+    held: Vec<Held>,
+    bytes: usize,
+}
+
+impl Ahead {
+    /// Keeps `held`, unless that is more than a connection's queue takes.
+    fn push(&mut self, held: Held) -> bool {
+        let bytes = match &held {
+            Held::Input(event) => self.bytes + input_bytes(event),
+            Held::Files(_) | Held::Image(_) => self.bytes,
+        };
+        if bytes > MAX_INPUT_BYTES || self.held.len() >= MAX_INPUT_EVENTS {
+            return false;
+        }
+        self.bytes = bytes;
+        self.held.push(held);
+        true
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// The text it comes to, for showing it before there is a terminal.
+    pub(super) fn text(&self) -> String {
+        let mut out = String::new();
+        for held in &self.held {
+            match held {
+                Held::Input(InputEvent::Key {
+                    key, text, kind, ..
+                }) if *kind != KeyKind::Release => match key {
+                    Key::Enter => out.push('\n'),
+                    Key::Tab => out.push('\t'),
+                    Key::Backspace => {
+                        out.pop();
+                    }
+                    _ => out.push_str(text.as_deref().unwrap_or_default()),
+                },
+                Held::Input(InputEvent::Paste(text) | InputEvent::ImeCommit { text }) => {
+                    out.push_str(text)
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
 impl TerminalPane {
+    /// Keeps `held` for when the terminal first takes input; false if it
+    /// is too much.
+    pub(super) fn keep_ahead(&mut self, held: Held, cx: &mut Context<Self>) -> bool {
+        let kept = self.ahead.as_mut().is_some_and(|ahead| ahead.push(held));
+        if !kept {
+            self.show_notice("Not sent: too much input before it started".into(), cx);
+        }
+        kept
+    }
+
+    /// Gives the terminal, which now takes input, what was typed and pasted
+    /// for it, once.
+    pub(super) fn send_ahead(&mut self, cx: &mut Context<Self>) {
+        let Some(ahead) = self.ahead.take() else {
+            return;
+        };
+        for held in ahead.held {
+            match held {
+                Held::Input(event) => {
+                    if !self.deliver(event, cx) {
+                        break;
+                    }
+                }
+                Held::Files(paths) => self.paste_paths(&paths, cx),
+                Held::Image(read) => self.paste_image(read, cx),
+            }
+        }
+    }
+
     pub(crate) fn paste_item(&mut self, mut item: ClipboardItem, cx: &mut Context<Self>) {
         // Finder can supply the files' icons as well as their paths.
         if let Some(paths) = item.entries().iter().find_map(|e| match e {
@@ -116,6 +206,10 @@ impl TerminalPane {
         if !self.takes_input() || paths.paths().is_empty() {
             return;
         }
+        if self.ahead.is_some() {
+            self.keep_ahead(Held::Files(paths.clone()), cx);
+            return;
+        }
         if self.endpoint.is_remote() {
             let paths = paths.paths().to_vec();
             self.paste_sent(cx, async move |pane, cx| send(&pane, paths, cx).await);
@@ -137,6 +231,10 @@ impl TerminalPane {
         read: impl FnOnce() -> Result<Vec<u8>, &'static str> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        if self.ahead.is_some() {
+            self.keep_ahead(Held::Image(Box::new(read)), cx);
+            return;
+        }
         let ready = |v: &Viewer| matches!(v.status(), Status::Ready(_));
         if !self.takes_input() || !self.viewer.as_ref().is_some_and(ready) {
             self.show_notice("Cannot paste image: terminal not ready".into(), cx);
@@ -159,7 +257,10 @@ impl TerminalPane {
         if self.busy_pasting(cx) {
             return;
         }
-        let dir = chasm_run::run_dir(&paths, &self.terminal.to_string(), &self.run.to_string());
+        let Some((terminal, run)) = self.of else {
+            return;
+        };
+        let dir = chasm_run::run_dir(&paths, &terminal.to_string(), &run.to_string());
         // The weak pane belongs to exactly one run. Never look up focus or
         // the terminal's current run when the background work finishes.
         let task = cx.spawn(async move |pane, cx| {

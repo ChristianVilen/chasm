@@ -2501,6 +2501,7 @@ mod tests {
                 over: None,
                 shown: Some((id(2), chasm_model::RunSeq(1))),
                 focus: cx.focus_handle(),
+                pane: None,
                 focus_pane: false,
                 after: None,
                 command: None,

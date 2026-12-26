@@ -472,7 +472,13 @@ struct Queued {
     /// The agent or shell it brings into view, for showing it by itself
     /// if chasmd can't place it.
     shows: Option<Selection>,
+    /// Which of the terminals asked for it opens, if it opens one.
+    opens: Option<OpensId>,
 }
+
+/// Names a terminal that was asked for until chasmd gives it an ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpensId(pub u64);
 
 impl Queued {
     fn new(action: LayoutAction, panes: Option<Vec<PaneId>>) -> Self {
@@ -483,6 +489,7 @@ impl Queued {
             panes,
             pinned: None,
             shows: None,
+            opens: None,
         }
     }
 
@@ -542,6 +549,8 @@ pub enum Outcome {
         quiet: bool,
         /// What the action was to bring into view, if anything.
         shows: Option<Selection>,
+        /// The terminal it was to open, if one.
+        opens: Option<OpensId>,
         /// The action, when chasmd rejected it for its place having no
         /// profile: it can go again once one is chosen.
         unplaced: Option<(Box<LayoutAction>, AgentIntent)>,
@@ -557,6 +566,14 @@ impl LayoutOps {
     pub fn push_with_intent(&mut self, action: LayoutAction, intent: AgentIntent) {
         self.enqueue(Queued {
             intent,
+            ..Queued::new(action, None)
+        });
+    }
+
+    /// Asks for a new terminal; the outcome names it by `opens`.
+    pub fn push_opening(&mut self, action: LayoutAction, opens: OpensId) {
+        self.enqueue(Queued {
+            opens: Some(opens),
             ..Queued::new(action, None)
         });
     }
@@ -759,6 +776,14 @@ impl LayoutOps {
                 AgentIntent::NewWorktree => Outcome::OpenWorktreeForm(*session),
                 _ => Outcome::Done,
             }),
+            ActResult::Done {
+                created:
+                    Some(Created::Placed {
+                        resource: Placed::Terminal { terminal, .. },
+                        ..
+                    }),
+                ..
+            } if let Some(opens) = sent.opens => Some(Outcome::Opened(opens, *terminal)),
             ActResult::Done { .. } => Some(Outcome::Done),
             ActResult::Rejected {
                 reason: Rejection::LayoutConflict { .. },
@@ -773,6 +798,7 @@ impl LayoutOps {
                 reason: reason.clone(),
                 quiet: selects(&sent.action) || sent.pinned.is_some(),
                 shows: sent.shows,
+                opens: sent.opens,
                 unplaced: matches!(reason, Rejection::ProfileRequired { .. })
                     .then(|| (Box::new(sent.action), sent.intent)),
             }),
@@ -1247,6 +1273,7 @@ mod tests {
                 },
                 quiet: true,
                 shows: None,
+                opens: None,
                 unplaced: None,
             })
         );
@@ -1274,6 +1301,7 @@ mod tests {
                 reason: Rejection::NotFound {},
                 quiet: false,
                 shows: Some(Selection::Agent(id::<_>(7))),
+                opens: None,
                 unplaced: None,
             })
         );

@@ -203,7 +203,9 @@ impl Shell {
         let action = self.hub.update(cx, |hub, _| hub.act(action));
         let restore = focused;
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
+        let pane = self.awaiting_pane(window, cx);
+        let keys = pane.as_ref().map(|pane| pane.focus_handle(cx));
+        window.focus(keys.as_ref().unwrap_or(&focus), cx);
         self.notice = None;
         self.popup = Some(Popup {
             of: PopupOf::Worktree(worktree),
@@ -211,6 +213,7 @@ impl Shell {
             over: self.selected(),
             shown: None,
             focus,
+            pane,
             focus_pane: true,
             after: None,
             command: Some(Box::new(CommandRun {
@@ -319,8 +322,7 @@ impl Shell {
                     "Couldn't open the popup: {}",
                     crate::actions::draft::describe(reason)
                 );
-                self.hide_popup(cx);
-                self.notice = Some(Notice::Failed(notice));
+                self.fail_popup(notice, cx);
             }
             (_, terminal) => command.terminal = terminal,
         }
@@ -390,18 +392,12 @@ impl Shell {
                 }
                 TerminalLifecycle::Failed { message } | TerminalLifecycle::Blocked { message } => {
                     let notice = format!("The popup's command couldn't run: {message}");
-                    self.hide_popup(cx);
-                    self.notice = Some(Notice::Failed(notice));
-                    return;
+                    return self.fail_popup(notice, cx);
                 }
                 TerminalLifecycle::Waiting {} | TerminalLifecycle::Starting {} => None,
             },
             (None, None) if index => {
-                self.hide_popup(cx);
-                self.notice = Some(Notice::Failed(
-                    "The popup's command ended as it started.".to_owned(),
-                ));
-                return;
+                return self.fail_popup("The popup's command ended as it started.".to_owned(), cx);
             }
             (None, None) => None,
         };
@@ -435,7 +431,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if !self.terminals.get(&id).is_some_and(|m| m.run == run) {
-            self.mount(id, run, true, window, cx);
+            let pane = self.popup.as_mut().and_then(|p| p.pane.take());
+            self.mount(id, run, true, pane, window, cx);
             // The popup's own footer says how the command ended.
             if let Some(mounted) = self.terminals.get(&id) {
                 mounted.pane.update(cx, |pane, _| pane.hide_exit_notice());

@@ -1889,7 +1889,7 @@ pub(crate) mod tests {
         let id = "00000000000000000000000001".parse().unwrap();
         shell.update_in(cx, |shell, window, cx| {
             shell.workspace_loaded = true;
-            shell.mount(id, chasm_model::RunSeq(1), false, window, cx);
+            shell.mount(id, chasm_model::RunSeq(1), false, None, window, cx);
         });
         let font = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {

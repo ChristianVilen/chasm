@@ -400,6 +400,7 @@ impl Shell {
             cx,
         );
         self.select_worktree(worktree, cx);
+        self.type_in_newest(cx);
         self.focus_selected = true;
     }
 

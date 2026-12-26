@@ -821,3 +821,82 @@ fn open_suspended_skips_viewer_attach_until_reconnected(cx: &mut TestAppContext)
         assert!(matches!(pane.status(), Status::Connecting));
     });
 }
+
+/// What is typed and pasted for a new terminal on a server arrives there
+/// once, in order; after a drop, input is discarded as before.
+#[gpui::test]
+fn input_for_a_new_terminal_waits_until_it_first_connects(cx: &mut TestAppContext) {
+    use gpui::ClipboardItem;
+
+    cx.update(chasm_ui::theme::init);
+    cx.update(crate::bind_keys);
+    let config = SshConfig::new(
+        chasm_client::ssh::SshTransport::Command {
+            program: "/bin/false".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+        },
+        "stable",
+    )
+    .with_pinned_store_id("store");
+    let endpoint = TerminalEndpoint::remote(config).unwrap();
+    let id = format!("{:026}", 5).parse().unwrap();
+    let (viewer, mut socket) = attach(Target::for_channel("stable", id, RunSeq(1)));
+    let (pane, cx) = cx.add_window_view(|window, cx| TerminalPane::awaiting(endpoint, window, cx));
+    cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("a up");
+    cx.write_to_clipboard(ClipboardItem::new_string("b\nc".into()));
+    cx.simulate_keystrokes(crate::PASTE_KEY);
+    cx.simulate_keystrokes("enter");
+    pane.update(cx, |pane, cx| {
+        assert_eq!(pane.text_ahead(), "ab\nc\n");
+        pane.of = Some((id, RunSeq(1)));
+        pane.viewer = Some(viewer);
+        pane.pump(cx);
+        assert!(!pane.has_ahead());
+        pane.pump(cx);
+        pane.paste_text("last".into(), cx);
+    });
+    let mut got = Vec::new();
+    loop {
+        match read_msg(&mut socket).unwrap().unwrap() {
+            Request::Input(InputEvent::Key { key, kind, .. }) if kind != KeyKind::Release => {
+                got.push(format!("{key:?}"))
+            }
+            Request::Input(InputEvent::Paste(text)) => {
+                got.push(text.clone());
+                if text == "last" {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(got, ["Char(\"a\")", "Up", "b\nc", "Enter", "last"]);
+
+    pane.update(cx, |pane, cx| {
+        pane.set_suspended(true, cx);
+        pane.paste_text("lost".into(), cx);
+        assert!(!pane.has_ahead());
+    });
+}
+
+#[gpui::test]
+fn a_refused_terminal_drops_what_was_typed(cx: &mut TestAppContext) {
+    cx.update(chasm_ui::theme::init);
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = ChannelPaths::new(Channel::parse("test-ref").unwrap(), tmp.path(), u32::MAX);
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        TerminalPane::awaiting(TerminalEndpoint::local(paths), window, cx)
+    });
+    cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("a");
+    pane.update(cx, |pane, cx| {
+        assert!(pane.has_ahead());
+        pane.refuse(cx);
+    });
+    cx.simulate_keystrokes("b enter");
+    assert!(!pane.read_with(cx, |pane, _| pane.has_ahead()));
+}

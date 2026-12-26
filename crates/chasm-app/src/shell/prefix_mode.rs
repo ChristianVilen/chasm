@@ -346,8 +346,11 @@ impl Shell {
         let pane = self
             .terminals
             .values()
-            .find(|m| Some(m.pane.focus_handle(cx)) == focused)
-            .map(|m| m.pane.clone());
+            .map(|m| &m.pane)
+            .chain(self.opening_panes())
+            .chain(self.popup.as_ref().and_then(|p| p.pane.as_ref()))
+            .find(|pane| Some(pane.focus_handle(cx)) == focused)
+            .cloned();
         let Some(pane) = pane else {
             if let Some(action) = chasm_editor::action_for(&keystroke) {
                 window.dispatch_action(action, cx);

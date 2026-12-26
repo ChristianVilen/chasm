@@ -104,7 +104,9 @@ impl Shell {
         };
         let restore = window.focused(cx);
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
+        let pane = self.popup_pane(&of, window, cx);
+        let keys = pane.as_ref().map(|pane| pane.focus_handle(cx));
+        window.focus(keys.as_ref().unwrap_or(&focus), cx);
         self.notice = None;
         self.popup = Some(Popup {
             of,
@@ -112,6 +114,7 @@ impl Shell {
             over: self.selected(),
             shown: None,
             focus,
+            pane,
             focus_pane: true,
             after,
             command: None,
@@ -156,6 +159,37 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// The pane that takes what is typed for popup shell `of` until its
+    /// terminal does; `None` if that has a view already, or its server is
+    /// away.
+    fn popup_pane(
+        &self,
+        of: &PopupOf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalPane>> {
+        let live = self.popup_row(of).filter(|row| self.popup_live(row, cx));
+        if live.is_some_and(|row| {
+            self.terminals.contains_key(&row.id) || self.remote_terminals_suspended(cx)
+        }) {
+            return None;
+        }
+        self.awaiting_pane(window, cx)
+    }
+
+    /// Hides a popup whose terminal couldn't be opened, saying why. What is
+    /// typed for it yet goes nowhere, rather than to what is under it.
+    pub(super) fn fail_popup(&mut self, notice: String, cx: &mut Context<Self>) {
+        let pane = self.popup.as_mut().and_then(|p| p.pane.take());
+        self.hide_popup(cx);
+        if let Some(pane) = pane {
+            self.refocus = None;
+            self.focus_selected = false;
+            self.keep_keys_from(pane, cx);
+        }
+        self.notice = Some(Notice::Failed(notice));
     }
 
     /// Whether `row`'s run is live, as far as the app knows: its view may
@@ -205,7 +239,8 @@ impl Shell {
             None => match row.map(|r| (r.id, r.run, &r.lifecycle)) {
                 Some((id, run, TerminalLifecycle::Running {})) => {
                     if !self.terminals.get(&id).is_some_and(|m| m.run == run) {
-                        self.mount(id, run, true, window, cx);
+                        let pane = self.popup.as_mut().and_then(|p| p.pane.take());
+                        self.mount(id, run, true, pane, window, cx);
                     }
                     if let Some(popup) = &mut self.popup {
                         popup.shown = Some((id, run));
@@ -226,29 +261,19 @@ impl Shell {
                 // Toggled again, it is replaced.
                 Some((_, _, TerminalLifecycle::Blocked { message })) => {
                     let notice = format!("chasmd can't reach the popup shell: {message}");
-                    self.hide_popup(cx);
-                    self.notice = Some(Notice::Failed(notice));
-                    return;
+                    return self.fail_popup(notice, cx);
                 }
                 Some((
                     _,
                     _,
                     TerminalLifecycle::Exited { .. } | TerminalLifecycle::Failed { .. },
                 )) => {
-                    self.hide_popup(cx);
-                    self.notice = Some(Notice::Failed(
-                        "The popup shell ended as it started.".to_owned(),
-                    ));
-                    return;
+                    return self.fail_popup("The popup shell ended as it started.".to_owned(), cx);
                 }
                 // chasmd answered, and the current Index has no run for it:
                 // it ended, or was closed, before it ran.
                 None if !self.ensuring.contains_key(&popup.of) && self.index_current(cx) => {
-                    self.hide_popup(cx);
-                    self.notice = Some(Notice::Failed(
-                        "The popup shell ended as it started.".to_owned(),
-                    ));
-                    return;
+                    return self.fail_popup("The popup shell ended as it started.".to_owned(), cx);
                 }
                 _ => {}
             },
@@ -419,7 +444,8 @@ impl Shell {
                 // A command that ended isn't starting.
                 .when(popup.start_grace.is_none() && failed.is_none(), |body| {
                     body.child(placeholder(starting))
-                }),
+                })
+                .children(popup.pane.clone()),
         };
         Some(
             div()

@@ -1232,3 +1232,249 @@ fn the_undo_key_outside_a_field_takes_back_an_archive(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(undone(cx));
 }
+
+/// Asks for a terminal with `ask` in `/repo`, whose chat has the keys, and
+/// returns its action.
+fn ask_for_terminal(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    ask: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>),
+) -> ActionId {
+    shell.update_in(cx, ask);
+    let (action, _) = last_acted(cx, |a| {
+        matches!(
+            a,
+            Action::Layout(LayoutAction::Place {
+                resource: PlaceResource::Shell { .. },
+                ..
+            })
+        )
+    })
+    .expect("asked for a terminal");
+    action
+}
+
+fn composer_text(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    shell.read_with(cx, |s, cx| {
+        let chat = s
+            .slots
+            .values()
+            .find_map(|slot| slot.chat.as_ref())
+            .unwrap();
+        chat.read(cx).composer_editor().read(cx).text().to_owned()
+    })
+}
+
+fn type_and_paste(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("l s enter");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
+    cx.simulate_keystrokes(chasm_terminal_view::PASTE_KEY);
+    cx.simulate_keystrokes("enter");
+}
+
+/// Terminal 3 in a tab of its own beside the chat's, or in a split.
+fn with_terminal(split: bool) -> WorktreeLayout {
+    use chasm_protocol::layout::{Axis, Side};
+    let binding = Binding::Terminal { terminal: id(3) };
+    let mut layout = WorktreeLayout::new(repo(), LayoutRev(2));
+    let chat = Binding::Agent { session: id(2) };
+    layout
+        .open_window(id(10), id(11), chat, None, true)
+        .unwrap();
+    if split {
+        layout
+            .split_background(
+                id(10),
+                id(11),
+                id(12),
+                id(13),
+                binding,
+                Axis::LeftRight,
+                Side::After,
+            )
+            .unwrap();
+        layout.select_pane(id(10), id(12)).unwrap();
+    } else {
+        layout
+            .open_window(id(20), id(12), binding, None, true)
+            .unwrap();
+    }
+    layout.rev = LayoutRev(3);
+    layout
+}
+
+fn opened() -> ActResult {
+    done(Some(Created::Placed {
+        row: None,
+        window: id(20),
+        pane: id(12),
+        resource: Placed::Terminal {
+            terminal: id(3),
+            run: chasm_model::RunSeq(1),
+        },
+    }))
+}
+
+fn ready_chat(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(chasm_ui::theme::init);
+    cx.update(chasm_terminal_view::bind_keys);
+    let (shell, cx) = shown(cx, Start::Placed);
+    placement(cx);
+    index(cx, false, vec![agent(2, SessionStatus::New {})]);
+    shell.update_in(cx, |s, w, cx| {
+        let focus = s
+            .selected_chat()
+            .unwrap()
+            .read(cx)
+            .composer_focus(cx)
+            .unwrap();
+        w.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+#[gpui::test]
+fn what_is_typed_for_a_new_terminal_is_its_own_from_the_key_press(cx: &mut TestAppContext) {
+    typed_is_its_own(false, cx);
+}
+
+#[gpui::test]
+fn what_is_typed_for_a_new_split_is_its_own_from_the_key_press(cx: &mut TestAppContext) {
+    typed_is_its_own(true, cx);
+}
+
+fn typed_is_its_own(split: bool, cx: &mut TestAppContext) {
+    use crate::sidebar::model::tests::terminal;
+    let (shell, cx) = ready_chat(cx);
+    let composer = shell.read_with(cx, |s, cx| {
+        let chat = s.selected_chat().unwrap().read(cx);
+        chat.composer_editor().clone()
+    });
+    let action = ask_for_terminal(&shell, cx, |s, w, cx| match split {
+        false => s.new_shell(repo(), cx),
+        true => s.run(
+            crate::prefix::Cmd::Split {
+                agent: false,
+                axis: chasm_protocol::layout::Axis::LeftRight,
+            },
+            w,
+            cx,
+        ),
+    });
+    type_and_paste(cx);
+    assert_eq!(composer.read_with(cx, |c, _| c.text().to_owned()), "");
+    let typed = |s: &Shell, cx: &App| {
+        let pane = s.opening_panes().next().expect("a terminal on its way");
+        pane.read(cx).text_ahead()
+    };
+    assert_eq!(shell.read_with(cx, typed), "ls\npasted\n");
+
+    // chasmd's rows come before its answer, and the shell runs after it.
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let row = |cx: &mut VisualTestContext, seq, lifecycle| {
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            let mut row = terminal(3, "p", "/repo", chasm_protocol::TerminalKind::Shell);
+            if let Row::Terminal(row) = &mut row {
+                row.id = id(3);
+                row.lifecycle = lifecycle;
+            }
+            hub.apply_events(index_events(index, false, seq, vec![row]), cx);
+        });
+        cx.run_until_parked();
+    };
+    row(cx, 2, chasm_protocol::TerminalLifecycle::Starting {});
+    workspace(cx, with_terminal(split));
+    cx.simulate_keystrokes("x");
+    ack(cx, action, opened());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("y");
+    row(cx, 3, chasm_protocol::TerminalLifecycle::Running {});
+    cx.simulate_keystrokes("z");
+    shell.update_in(cx, |s, w, cx| {
+        assert!(s.opening_terminals.is_empty());
+        let pane = &s.terminals[&id::<TerminalId>(3)].pane;
+        assert!(pane.focus_handle(cx).is_focused(w));
+        assert_eq!(pane.read(cx).text_ahead(), "ls\npasted\nxyz");
+    });
+    assert_eq!(composer.read_with(cx, |c, _| c.text().to_owned()), "");
+}
+
+#[gpui::test]
+fn what_is_typed_for_a_terminal_that_is_refused_goes_nowhere(cx: &mut TestAppContext) {
+    let (shell, cx) = ready_chat(cx);
+    let action = ask_for_terminal(&shell, cx, |s, _, cx| s.new_shell(repo(), cx));
+    type_and_paste(cx);
+    ack(
+        cx,
+        action,
+        ActResult::Rejected {
+            reason: Rejection::NotFound {},
+        },
+    );
+    cx.run_until_parked();
+    type_and_paste(cx);
+    assert_eq!(composer_text(&shell, cx), "");
+    assert!(last_acted(cx, |a| matches!(a, Action::Send { .. })).is_none());
+    // Until the user goes back to the composer.
+    shell.update_in(cx, |s, w, cx| {
+        assert!(s.notice.is_some());
+        let focus = s
+            .selected_chat()
+            .unwrap()
+            .read(cx)
+            .composer_focus(cx)
+            .unwrap();
+        w.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("hi");
+    assert_eq!(composer_text(&shell, cx), "hi");
+}
+
+#[gpui::test]
+fn another_choice_takes_the_keys_from_a_terminal_on_its_way(cx: &mut TestAppContext) {
+    let (shell, cx) = ready_chat(cx);
+    ask_for_terminal(&shell, cx, |s, _, cx| s.new_shell(repo(), cx));
+    cx.simulate_keystrokes("l s");
+    shell.update(cx, |s, cx| s.show(Selection::Agent(id(2)), cx));
+    cx.run_until_parked();
+    cx.simulate_input("hi");
+    assert_eq!(composer_text(&shell, cx), "hi");
+    // It still gets what was typed for it.
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(
+            s.opening_panes().next().unwrap().read(cx).text_ahead(),
+            "ls"
+        );
+    });
+}
+
+#[gpui::test]
+fn what_is_typed_for_a_popup_shell_is_its_own(cx: &mut TestAppContext) {
+    let (shell, cx) = ready_chat(cx);
+    let popup = |cx: &mut VisualTestContext| {
+        shell.update_in(cx, |s, w, cx| s.toggle_popup(w, cx));
+        type_and_paste(cx);
+        last_acted(cx, |a| matches!(a, Action::EnsurePopup { .. }))
+            .unwrap()
+            .0
+    };
+    let action = popup(cx);
+    shell.read_with(cx, |s, cx| {
+        let pane = s.popup.as_ref().unwrap().pane.as_ref().unwrap();
+        assert_eq!(pane.read(cx).text_ahead(), "ls\npasted\n");
+    });
+    ack(
+        cx,
+        action,
+        ActResult::Rejected {
+            reason: Rejection::NotFound {},
+        },
+    );
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.popup.is_none()));
+    type_and_paste(cx);
+    assert_eq!(composer_text(&shell, cx), "");
+}
