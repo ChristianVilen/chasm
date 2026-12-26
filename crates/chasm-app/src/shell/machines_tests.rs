@@ -932,3 +932,70 @@ fn history_follows_servers_as_they_come_and_go(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(previewed(cx), Some(here));
 }
+
+#[gpui::test]
+fn a_side_chat_on_a_server_takes_the_attachments(cx: &mut TestAppContext) {
+    use chasm_model::Attachment;
+    let (m, cx) = mount(&["build"], cx);
+    let build = server("build");
+    m.connect(&HostId::Local, chats(&[1]), 1, cx);
+    m.connect(&build, chats(&[2, 3]), 2, cx);
+    m.go(&build, 2, cx);
+    let shell = m.shell(&build, cx);
+    let (parent, side) = (sid(2), sid(3));
+    let image = Attachment::Image {
+        blob: chasm_model::BlobId::try_from("a".repeat(64)).unwrap(),
+        media_type: "image/png".into(),
+        width: 1,
+        height: 1,
+        bytes: 1,
+        name: None,
+        layout: None,
+        callouts: None,
+    };
+    let actions = shell.read_with(cx, |s, _| s.actions.clone());
+    actions.update(cx, |a, cx| {
+        a.set_attachments(parent, vec![image.clone()], cx)
+    });
+    let chat = shell.read_with(cx, |s, _| {
+        (s.slots.values().find_map(|slot| slot.chat.clone())).expect("a chat")
+    });
+    let asked = chat::SideChatRequested {
+        question: None,
+        draft: "/side".into(),
+        attachments: vec![image.clone()],
+    };
+    let hub = m.hub(&build, cx);
+    tests::serve_chats_of(&hub, crate::chat::tests::live(1, ""), cx);
+    shell.update(cx, |s, cx| s.start_side_chat(parent, &asked, &chat, cx));
+    hub.update(cx, |hub, cx| {
+        let sent = (hub.acted().iter())
+            .find(|(_, action)| matches!(action, Action::StartSideChat { .. }))
+            .map(|(id, _)| *id)
+            .expect("asked its server");
+        let result = ActResult::Done {
+            created: Some(Created::Placed {
+                row: None,
+                window: sid(50).to_string().parse().unwrap(),
+                pane: sid(51).to_string().parse().unwrap(),
+                resource: chasm_protocol::layout::Placed::Agent { session: side },
+            }),
+            draft_rev: None,
+        };
+        let ack = Event::Ack {
+            action_id: sent,
+            result,
+        };
+        hub.apply_events(vec![ack], cx);
+    });
+    cx.run_until_parked();
+    let attached = |session, cx: &mut VisualTestContext| {
+        actions.read_with(cx, |a, _| {
+            (a.draft(session))
+                .map(|d| d.attachments().to_vec())
+                .unwrap_or_default()
+        })
+    };
+    assert_eq!(attached(side, cx), [image]);
+    assert_eq!(attached(parent, cx), []);
+}

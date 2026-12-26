@@ -179,7 +179,7 @@ impl Shell {
                     }
                 }
                 if let Some(side) = this.side_chat_placed(&result, cx) {
-                    Actions::global(cx).update(cx, |a, cx| {
+                    this.actions.clone().update(cx, |a, cx| {
                         a.move_attachments(parent, side, &attachments, cx)
                     });
                 }

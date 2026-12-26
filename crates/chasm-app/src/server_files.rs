@@ -252,8 +252,7 @@ impl ServerFiles {
                 if want == Want::Whole && now.size > MAX_READ_BYTES {
                     return Err(Failure {
                         why: format!(
-                            "The file is {}: Chasm shows files of up to {} MB from a server.",
-                            crate::fmt::bytes(now.size),
+                            "The file is over {} MB, the most Chasm shows from a server.",
                             MAX_READ_BYTES >> 20
                         ),
                         sure: true,
@@ -654,7 +653,7 @@ mod tests {
         it.server
             .serve("/srv/big", &vec![0; (MAX_READ_BYTES + 1) as usize], 1);
         let (why, sure) = failed("/srv/big", cx);
-        assert!(sure && why.contains("up to 32 MB"), "{why}");
+        assert!(sure && why.contains("over 32 MB"), "{why}");
         assert_eq!(it.reads(), 0);
 
         it.server.serve("/srv/a", b"a", 1);

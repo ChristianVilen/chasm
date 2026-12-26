@@ -8267,6 +8267,15 @@ pub(crate) mod tests {
     /// [`serve_chats`], each session in the state `live`.
     pub(super) fn serve_chats_with(cx: &mut VisualTestContext, live: chasm_protocol::LiveSnapshot) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
+        serve_chats_of(&hub, live, cx);
+    }
+
+    /// [`serve_chats_with`] for the chats of `hub`'s host.
+    pub(super) fn serve_chats_of(
+        hub: &gpui::Entity<SyncHub>,
+        live: chasm_protocol::LiveSnapshot,
+        cx: &mut VisualTestContext,
+    ) {
         let stale = hub.update(cx, |hub, _| hub.stale());
         let events = stale.into_iter().flat_map(|(handle, topic)| {
             let body = match topic {
