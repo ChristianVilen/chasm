@@ -52,7 +52,7 @@ use thought::*;
 use tool::*;
 use tool::{card::*, input::*, title::*};
 
-pub(super) use frame::{DOT, centered, column, plain, row_gap, ticking, toggle, whole_secs};
+pub(super) use frame::{DOT, centered, column, plain, row_gap, running_for, toggle, whole_secs};
 pub(crate) use frame::{ellipsis, fold_header};
 pub(crate) use notice::{context_row, context_text};
 pub(super) use prompt::bubble_text;

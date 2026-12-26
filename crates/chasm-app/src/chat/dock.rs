@@ -3344,9 +3344,10 @@ mod rate_limit_tests {
 #[cfg(test)]
 mod running_tasks_tests {
     use super::*;
-    use crate::chat::find::tests::frames;
-    use crate::chat::tests::{live, mount_split, serve_live};
-    use chasm_model::{RunSeq, TaskId, TaskKind, TaskState};
+    use crate::chat::find::tests::{command, frames, prompt};
+    use crate::chat::tests::{live, mount_split, reply, serve_live, serve_timeline};
+    use chasm_model::{ItemId, ItemStatus, RunSeq, TaskId, TaskKind, TaskState, TurnId};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
     /// The strip lists the agent's own commands; a subagent's own, which
     /// the header and sidebar don't count either, is left to its pane.
@@ -3372,6 +3373,122 @@ mod running_tasks_tests {
         serve_live(cx, vec![(1, own)], 1);
         frames(cx);
         assert!(cx.debug_bounds("running-tasks").is_some());
+    }
+
+    /// The first chat, whose latest turn is over but left the command of
+    /// the call returned running. A notice splits the turn's work in two
+    /// folds, the command in the second after some prose.
+    fn left_running(cx: &mut TestAppContext) -> (Entity<ChatView>, ItemId, &mut VisualTestContext) {
+        let (chats, cx) = mount_split(cx);
+        chats[0].update(cx, |c, _| c.glide.borrow_mut().enabled = true);
+        let turn = |n| Some(TurnId { run: RunSeq(1), n });
+        let mut rows = Vec::new();
+        for n in 0..10 {
+            let mut asked = prompt(2 * n, "and then?");
+            let mut said = reply(1 + 2 * n, "a reply that takes a line", ItemStatus::Complete);
+            asked.item.turn = turn(1 + n as u32);
+            said.item.turn = asked.item.turn;
+            rows.extend([asked, said]);
+        }
+        let mut notice = reply(25, "", ItemStatus::Complete);
+        notice.item.body = ItemBody::Notice {
+            notice: chasm_model::Notice::Error {
+                message: "it moved".into(),
+            },
+        };
+        let long = "A paragraph of the report.\n\n".repeat(20);
+        let work = [
+            prompt(20, "Yes"),
+            reply(21, "Writing the notes.", ItemStatus::Complete),
+            command(22, "git log", "a\nb", false),
+            command(23, "git commit", "a\nb", false),
+            notice,
+            reply(26, "Next is the check.", ItemStatus::Complete),
+            command(27, "make check\nmake follow", "Started.", false),
+            command(28, "make status", "running", false),
+            reply(29, "While that goes, the build.", ItemStatus::Complete),
+            command(30, "make tools", "ok", false),
+            reply(31, &long, ItemStatus::Complete),
+        ];
+        rows.extend(work.into_iter().map(|mut row| {
+            row.item.turn = turn(11);
+            row
+        }));
+        let item = rows[26].item.id.clone();
+        let mut snapshot = live(1, "");
+        snapshot.state.run = RunState::Running { run: RunSeq(1) };
+        snapshot.state.tasks = vec![TaskState {
+            backgrounded: true,
+            item: Some(item.clone()),
+            ..TaskState::started(TaskId("sh0".into()), TaskKind::Bash, "Follow the steps")
+        }];
+        serve_live(cx, vec![(1, snapshot)], 0);
+        serve_timeline(cx, 1, rows);
+        frames(cx);
+        (chats[0].clone(), item, cx)
+    }
+
+    #[gpui::test]
+    fn a_click_opens_the_closed_fold_and_goes_to_the_command(cx: &mut TestAppContext) {
+        let (chat, item, cx) = left_running(cx);
+        assert!(!shows(&chat, &item, cx));
+        click_strip(cx);
+        assert!(shows(&chat, &item, cx));
+    }
+
+    #[gpui::test]
+    fn a_click_goes_to_the_command_in_an_open_fold(cx: &mut TestAppContext) {
+        let (chat, item, cx) = left_running(cx);
+        open_fold(&chat, &item, cx);
+        chat.update(cx, |c, cx| c.jump_to_bottom(cx));
+        frames(cx);
+        assert!(!shows(&chat, &item, cx));
+        click_strip(cx);
+        assert!(shows(&chat, &item, cx));
+    }
+
+    fn click_strip(cx: &mut VisualTestContext) {
+        let strip = cx.debug_bounds("running-tasks").expect("the strip");
+        cx.simulate_click(strip.center(), gpui::Modifiers::none());
+        frames(cx);
+    }
+
+    /// Whether `item`'s card is open, its header in view.
+    fn shows(chat: &Entity<ChatView>, item: &ItemId, cx: &mut VisualTestContext) -> bool {
+        let key = RowKey::Item(ScopeId::Main {}, item.clone());
+        chat.read_with(cx, |c, _| {
+            let view = c.list.viewport_bounds();
+            let top = c.glide.borrow().top(&key);
+            c.model.is_open(&key)
+                && top.is_some_and(|top| {
+                    top >= view.top()
+                        && top + style::height::H28.to_pixels(px(16.)) <= view.bottom()
+                })
+        })
+    }
+
+    fn open_fold(chat: &Entity<ChatView>, item: &ItemId, cx: &mut VisualTestContext) {
+        chat.update(cx, |c, cx| {
+            let fold = c.rows.iter().find(|r| r.members.contains(item));
+            let fold = fold.expect("the fold").key.clone();
+            c.toggle(fold, cx);
+        });
+        frames(cx);
+    }
+
+    /// The call that started a background command is over at once; its
+    /// row says so only once the command is over too.
+    #[gpui::test]
+    fn a_commands_row_says_running_until_the_command_ends(cx: &mut TestAppContext) {
+        let (chat, item, cx) = left_running(cx);
+        click_strip(cx);
+        assert!(cx.debug_bounds("tool-left-running").is_some());
+        let mut over = live(1, "");
+        over.state.run = RunState::Running { run: RunSeq(1) };
+        serve_live(cx, vec![(1, over)], 1);
+        frames(cx);
+        assert!(shows(&chat, &item, cx));
+        assert!(cx.debug_bounds("tool-left-running").is_none());
     }
 }
 

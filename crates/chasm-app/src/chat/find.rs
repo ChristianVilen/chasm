@@ -1543,7 +1543,12 @@ pub(super) mod tests {
 
     /// A finished command at `pos` that printed `output`, all of it
     /// unless `cut`.
-    fn command(pos: u64, command: &str, output: &str, cut: bool) -> TimelineRow {
+    pub(in crate::chat) fn command(
+        pos: u64,
+        command: &str,
+        output: &str,
+        cut: bool,
+    ) -> TimelineRow {
         use chasm_model::{RunSeq, SpoolFile, SpoolPos, ToolKind, ToolOutcome, ToolResult};
         let mut row = prompt(pos, "");
         row.item.id = ItemId::user(&format!("c{pos}"));

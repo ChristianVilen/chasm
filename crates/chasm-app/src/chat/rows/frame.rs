@@ -42,6 +42,15 @@ pub(in crate::chat) fn ticking(
     )
 }
 
+/// "Running", with for how long from two seconds after `since_ms`.
+pub(in crate::chat) fn running_for(id: String, since_ms: i64) -> Div {
+    ticking(ElementId::Name(id.into()), since_ms, |ms| match ms {
+        ..2000 => "Running".to_owned(),
+        // Whole seconds gone by, as the dock's strip counts them.
+        _ => format!("Running{DOT}{}", crate::chat::dock::duration(ms / 1000)),
+    })
+}
+
 /// `body` with the caret under it while `item` streams, unless `caret` is
 /// unset because the text draws it, or a note if it was cut off.
 pub(in crate::chat::rows) fn text_end(mut body: Div, status: ItemStatus, caret: bool) -> Div {

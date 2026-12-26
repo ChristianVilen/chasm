@@ -178,6 +178,9 @@ struct Shown {
     live_cut: bool,
     exit_code: Option<i32>,
     at_ms: i64,
+    /// Since when the command it left in the background has run, while it
+    /// does.
+    left_running: Option<i64>,
     ended_ms: Option<i64>,
 }
 
@@ -432,6 +435,7 @@ impl ChatView {
                 && live.is_some_and(|tail| tail.len() + 4 > chasm_model::TAIL_MAX),
             exit_code: result.as_ref().and_then(|r| r.exit_code),
             at_ms: item.at_ms,
+            left_running: self.left_running_since(item, cx),
             ended_ms: *ended_ms,
         })
     }
@@ -730,15 +734,12 @@ impl ChatView {
                 .text_color(style::faint())
                 .child("Preparing")
                 .into_any_element(),
-            ToolState::Running => rows::ticking(
-                gpui::ElementId::Name(format!("output-time-{item}").into()),
-                shown.at_ms,
-                |ms| match ms {
-                    ..2000 => "Running".to_owned(),
-                    _ => format!("Running{}{}", rows::DOT, rows::whole_secs(ms)),
-                },
-            )
-            .into_any_element(),
+            ToolState::Running => {
+                rows::running_for(format!("output-time-{item}"), shown.at_ms).into_any_element()
+            }
+            ToolState::Done if let Some(since) = shown.left_running => {
+                rows::running_for(format!("output-time-{item}"), since).into_any_element()
+            }
             state => div()
                 .text_color(style::faint())
                 .child(status(state, shown.exit_code, lines, took))

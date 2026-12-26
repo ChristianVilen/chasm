@@ -1,4 +1,5 @@
 use super::*;
+use chasm_model::{TaskKind, TaskStatus};
 
 pub(super) mod card;
 pub(super) mod details;
@@ -112,16 +113,14 @@ impl ChatView {
             Some(end) => format!("{what}{DOT}{}", whole_secs(*end - item.at_ms)),
             None => what,
         };
+        let left_running = self.left_running_since(item, cx);
         let annotation = match state {
+            // The call that started it is over, but the command isn't.
+            ToolState::Done if let Some(since) = left_running => {
+                running_for(format!("tool-time-{}", item.id), since)
+            }
             ToolState::Running if pending => text("Preparing".to_owned(), style::faint()),
-            ToolState::Running => ticking(
-                ElementId::Name(format!("tool-time-{}", item.id).into()),
-                item.at_ms,
-                |ms| match ms {
-                    ..2000 => "Running".to_owned(),
-                    _ => format!("Running{DOT}{}", whole_secs(ms)),
-                },
-            ),
+            ToolState::Running => running_for(format!("tool-time-{}", item.id), item.at_ms),
             ToolState::Interrupted => text(took("Interrupted".to_owned()), style::faint()),
             ToolState::Failed if permission_denied(self.harness(), result.as_ref()) => {
                 text("Permission denied".to_owned(), style::faint())
@@ -243,6 +242,9 @@ impl ChatView {
             .child(
                 annotation
                     .flex_none()
+                    .when(left_running.is_some(), |d| {
+                        d.debug_selector(|| "tool-left-running".to_owned())
+                    })
                     .beside(style::ty::CAPTION, style::ty::LABEL),
             );
         let mut card = div()
@@ -274,6 +276,18 @@ impl ChatView {
             card = card.child(live_tail_well(tail));
         }
         card.into_any_element()
+    }
+
+    /// Since when the command that call `item` started has run, while it
+    /// does: one in the background outlives its call.
+    pub(in crate::chat) fn left_running_since(&self, item: &Item, cx: &App) -> Option<i64> {
+        let tasks = &self.live_ref(cx)?.state.tasks;
+        let task = tasks.iter().find(|t| {
+            t.kind == TaskKind::Bash
+                && t.status == TaskStatus::Running
+                && t.item.as_ref() == Some(&item.id)
+        })?;
+        Some(task.started_ms.unwrap_or(item.at_ms))
     }
 
     /// A run's latest call while its turn runs, as its card, with the
