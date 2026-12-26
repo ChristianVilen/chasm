@@ -348,9 +348,17 @@ from the same binaries, the headless server archive
 binary in both prints `NAME X.Y.Z` for `--version` and lacks the `update-test`
 feature, and runs `chasm-release verify-archive` on both (extraction,
 `SHA256SUMS`, `--version`; `--headless` also refuses an archive with
-`chasm-app`). When an earlier release exists,
-`scripts/release-linux check` upgrades its Linux archive to the new one with
-live sessions. It also hands `release.yml` its build of `chasm-release`.
+`chasm-app`). The container also cross-compiles the arm64 server archive,
+`chasm-X.Y.Z-linux-aarch64-headless.tar.gz`. The app has no arm64 Linux build.
+When an earlier release exists, `scripts/release-linux check` upgrades its Linux
+archive to the new one with live sessions. It also hands `release.yml` its build of `chasm-release`.
+
+Its **check-arm64** job (ubuntu-22.04-arm, no secrets) runs `scripts/release-linux
+check-arm64` on the arm64 archive in an arm64 Ubuntu 22.04 container: the files
+and `--version`, the libraries and glibc the binaries need, and an installed
+chasmd that answers `chasm bridge` and runs a terminal. Publication waits for
+it. To run it on an x86-64 machine, see
+[linux-install.md](linux-install.md#building-and-checking-archives-from-source).
 
 **`release-windows.yml`** (windows-2025, no secrets) runs `python
 scripts/release-windows.py`. It checks that `chasm-app.exe` is a GUI program
@@ -456,8 +464,9 @@ A release `vX.Y.Z` has these assets:
 | `chasm-X.Y.Z-macos-aarch64.tar.gz` | `Chasm.app/` at the root, signed, notarized and stapled |
 | `chasm-X.Y.Z-macos-aarch64-dsym.tar.gz` | The macOS binaries' debug symbols (`NAME.dSYM`), to symbolicate crash reports |
 | `chasm-X.Y.Z-linux-x86_64.tar.gz` | `chasm-linux/` from `scripts/release-linux` |
+| `chasm-X.Y.Z-linux-x86_64-headless.tar.gz`, `chasm-X.Y.Z-linux-aarch64-headless.tar.gz` | `chasm-linux/` with only the server: `chasm`, `chasmd` and `chasm-shim` |
 | `chasm-X.Y.Z-windows-x86_64.tar.gz` | `chasm-windows/` with the app, CLI, daemon, shim, version marker and licenses |
-| `chasm-macos-aarch64.tar.gz`, `chasm-linux-x86_64.tar.gz`, `chasm-windows-x86_64.tar.gz` | Copies for `releases/latest/download/NAME`. The manifest and the updater use only the versioned names |
+| `chasm-macos-aarch64.tar.gz`, `chasm-linux-x86_64.tar.gz`, `chasm-linux-x86_64-headless.tar.gz`, `chasm-linux-aarch64-headless.tar.gz`, `chasm-windows-x86_64.tar.gz` | Copies for `releases/latest/download/NAME`. The manifest and the updater use only the versioned names |
 | `*.sha256` | Each archive's checksum, in `shasum -a 256` format, naming the file beside it |
 | `CHANGELOG.md` | The repository's changelog at the tag |
 | `manifest.json`, `manifest.json.sig` | From `chasm-release manifest` |

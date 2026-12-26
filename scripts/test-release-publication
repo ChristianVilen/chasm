@@ -135,7 +135,7 @@ done(release)
 
 FILES = {
     "macos": ["macos-aarch64", "macos-aarch64-dsym"],
-    "linux": ["linux-x86_64", "linux-x86_64-headless"],
+    "linux": ["linux-x86_64", "linux-x86_64-headless", "linux-aarch64-headless"],
     "windows": ["windows-x86_64"],
 }
 
@@ -283,7 +283,7 @@ class Release(unittest.TestCase):
     def check_one_release(self, content="built"):
         releases = self.state()["releases"]
         self.assertEqual([(r["tag_name"], r["draft"]) for r in releases], [(TAG, False)])
-        self.assertEqual(len(releases[0]["assets"]), 21)
+        self.assertEqual(len(releases[0]["assets"]), 25)
         self.assertEqual(self.state()["latest"], releases[0]["id"])
         for platform in FILES:
             for name, data in self.archives(platform, content).items():

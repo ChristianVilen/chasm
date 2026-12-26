@@ -1,0 +1,11 @@
+# The oldest supported system for the arm64 server archive, with only what
+# its installer and check use. Apart from Containerfile, as older Podman builds
+# the stages before a target too, which an arm64 machine can't run.
+FROM --platform=linux/arm64 docker.io/library/ubuntu:22.04@sha256:477286735e8d748f06cd3ed2891148bf5cdd1cd1651f1ec6931b79b5d308c056
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    python3 ca-certificates binutils git \
+    && rm -rf /var/lib/apt/lists/* && useradd -m -s /bin/bash tester
+USER tester
+WORKDIR /home/tester
+ENV HOME=/home/tester
+ENTRYPOINT ["python3", "-I", "-u", "/check.py"]

@@ -189,7 +189,8 @@ unsupported() {
   refused "$3" || fail "$1 $2 not refused with '$3': $out"
 }
 unsupported FreeBSD amd64 "supports macOS (Apple silicon) and Linux (x86-64), not FreeBSD"
-unsupported Linux aarch64 "for x86-64 only; this machine is aarch64"
+unsupported Linux riscv64 "for x86-64 and arm64 only; this machine is riscv64"
+unsupported Linux aarch64 "Set CHASM_HEADLESS=1 to install only the server on this aarch64 machine"
 if [[ $platform != macos-aarch64 ]]; then
   # sysctl tells Rosetta apart from an Intel Mac; only check where it's absent.
   unsupported Darwin x86_64 "Apple silicon Macs only; this Mac is x86_64"
@@ -207,6 +208,21 @@ if [[ $platform == linux-x86_64 ]]; then
   [[ $status == 0 ]] || fail "headless channel install failed: $out"
   grep -q "^install --headless --dest $home/.local/lib --bin-dir $home/.local/bin --channel dev-chasm$" "$home/log" ||
     fail "headless channel install didn't pass --channel: $(cat "$home/log" 2>/dev/null)"
+  # On arm64 it takes the server archive, the only one there is.
+  cp "$feed/latest/download/$archive" "$feed/latest/download/chasm-linux-aarch64-headless.tar.gz"
+  (cd "$feed/latest/download" &&
+    sha256 chasm-linux-aarch64-headless.tar.gz >chasm-linux-aarch64-headless.tar.gz.sha256)
+  # shellcheck disable=SC2016 # $1 is the fake uname's own argument
+  printf '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac\n' >"$work/bin/uname"
+  chmod +x "$work/bin/uname"
+  home="$work/arm64"
+  run "$home" CHASM_HEADLESS=1
+  rm "$work/bin/uname"
+  [[ $status == 0 ]] || fail "arm64 headless install failed: $out"
+  grep -q "Downloading chasm-linux-aarch64-headless.tar.gz" <<<"$out" ||
+    fail "arm64 didn't take the server archive: $out"
+  grep -q "^install --headless --dest $home/.local/lib --bin-dir $home/.local/bin$" "$home/log" ||
+    fail "arm64 headless install didn't pass --headless: $(cat "$home/log" 2>/dev/null)"
   run "$work/bad-channel" CHASM_HEADLESS=1 CHASM_CHANNEL="bad/channel"
   refused "valid channel name" || fail "bad CHASM_CHANNEL accepted: $out"
 fi

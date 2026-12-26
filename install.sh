@@ -44,7 +44,8 @@ updates chasm instead.
 Environment variables:
   CHASM_VERSION       Install this version (0.1.0) rather than the latest
   CHASM_HEADLESS      Set to 1 on Linux to install only the headless server
-                      binaries and systemd user service (no desktop app)
+                      binaries and systemd user service (no desktop app);
+                      required on arm64, which has no desktop app
   CHASM_CHANNEL       Channel name on Linux (default stable)
   CHASM_INSTALL_DIR   The directory holding Chasm.app on macOS (default
                      ~/Applications), the parent of chasm/ on Linux (default
@@ -73,8 +74,14 @@ detect_platform() {
           echo linux-x86_64
           return
           ;;
+        aarch64 | arm64)
+          [[ "${CHASM_HEADLESS:-0}" == 1 ]] ||
+            die "chasm's desktop app for Linux is for x86-64 only. Set CHASM_HEADLESS=1 to install only the server on this $arch machine."
+          echo linux-aarch64
+          return
+          ;;
       esac
-      die "chasm's Linux release is for x86-64 only; this machine is $arch."
+      die "chasm's Linux release is for x86-64 and arm64 only; this machine is $arch."
       ;;
   esac
   die "chasm supports macOS (Apple silicon) and Linux (x86-64), not $os."
@@ -167,7 +174,7 @@ install_macos() {
 }
 
 install_linux() {
-  local dest="${CHASM_INSTALL_DIR:-$HOME/.local/lib}" archive=chasm-linux-x86_64.tar.gz
+  local dest="${CHASM_INSTALL_DIR:-$HOME/.local/lib}" archive=$1
   local headless="${CHASM_HEADLESS:-0}"
   local channel="${CHASM_CHANNEL:-stable}"
   if [[ "$channel" != "stable" && ! "$channel" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
@@ -228,7 +235,8 @@ main() {
   cd "$work"
   case "$platform" in
     macos-aarch64) install_macos ;;
-    linux-x86_64) install_linux ;;
+    linux-x86_64) install_linux chasm-linux-x86_64.tar.gz ;;
+    linux-aarch64) install_linux chasm-linux-aarch64-headless.tar.gz ;;
   esac
 }
 

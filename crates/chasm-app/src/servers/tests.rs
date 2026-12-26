@@ -615,7 +615,7 @@ fn a_suggested_host_is_picked_by_key_or_typed_past(cx: &mut gpui::TestAppContext
 
 mod headless_archive {
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use chasm_update::headless::Resolver;
     use chasm_update::manifest::{self, Manifest};
@@ -666,13 +666,17 @@ mod headless_archive {
     }
 
     /// Publishes release `version` at `root` as GitHub serves it, signed
-    /// by `key`, with a headless archive for x86_64.
-    fn publish(root: &Path, key: &minisign::KeyPair, version: &Version, protocol: u16) -> PathBuf {
+    /// by `key`, with a headless archive for x86_64 and one for aarch64.
+    fn publish(root: &Path, key: &minisign::KeyPair, version: &Version, protocol: u16) {
         let dir = root.join(format!("download/v{version}"));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("CHANGELOG.md"), "# Changelog\n").unwrap();
-        let name = manifest::archive_name(version, "linux-x86_64-headless");
-        fs::write(dir.join(&name), b"server").unwrap();
+        for (platform, archive) in [
+            ("linux-x86_64-headless", "server"),
+            ("linux-aarch64-headless", "arm server"),
+        ] {
+            fs::write(dir.join(manifest::archive_name(version, platform)), archive).unwrap();
+        }
         let json = Manifest::describe(
             &dir,
             version.clone(),
@@ -688,7 +692,6 @@ mod headless_archive {
             .unwrap()
             .into_string();
         fs::write(dir.join(manifest::SIGNATURE), signature).unwrap();
-        dir.join(name)
     }
 
     #[test]
@@ -724,6 +727,13 @@ mod headless_archive {
         .unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"server");
         assert!(path.starts_with(cache.path()));
+        let arm = resolve_headless_archive(
+            None,
+            &target(Some("linux-aarch64")),
+            resolver(key.pk.to_base64()),
+        )
+        .unwrap();
+        assert_eq!(fs::read(arm).unwrap(), b"arm server");
 
         // A release signed by another key is refused.
         let other =

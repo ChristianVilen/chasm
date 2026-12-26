@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# Local x86-64 builds and installed upgrades. See dev/linux-install.md.
+# Local builds on x86-64 and checks of them. See dev/linux-install.md.
 # CHASM_RELEASE=1 makes the build a release build (dev/releasing.md).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 usage() {
-  echo "usage: scripts/release-linux build VERSION SEQUENCE | check OLD.tar.gz NEW.tar.gz" >&2
+  echo "usage: scripts/release-linux build VERSION SEQUENCE | check OLD.tar.gz NEW.tar.gz | check-arm64 VERSION HEADLESS.tar.gz" >&2
   exit 2
 }
-[[ $# == 3 && $(uname -sm) == 'Linux x86_64' ]] || usage
+[[ $# == 3 ]] || usage
+case "$1 $(uname -sm)" in
+  'build Linux x86_64' | 'check Linux x86_64') ;;
+  # An x86-64 machine needs QEMU registered in binfmt_misc for this one.
+  'check-arm64 Linux '*) ;;
+  *) usage ;;
+esac
 out="$root/target/linux-release"
 mkdir -p "$out"
 image() {
@@ -21,6 +27,8 @@ case $1 in
     [[ $2 =~ ^[0-9][0-9a-zA-Z.+_-]*$ && $3 =~ ^[1-9][0-9]*$ ]] || usage
     version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
     rust=$(rustup which --toolchain "$version" rustc)
+    # For the arm64 server binaries, which the builder cross-compiles.
+    rustup target add --toolchain "$version" aarch64-unknown-linux-gnu >&2
     # The builder has no cargo-about; every archive carries the notices.
     licenses=$(scripts/third-party-licenses --required)
     image builder
@@ -51,6 +59,15 @@ case $1 in
     podman run "${checks[@]}" --timeout=120 "${mounts[@]:2}" localhost/chasm-linux-release-core
     image browser
     podman run "${checks[@]}" --timeout=120 "${mounts[@]:2}" localhost/chasm-linux-release-browser
+    ;;
+  check-arm64)
+    archive=$(realpath -e "$3")
+    (cd "$(dirname "$archive")" && sha256sum -- "$(basename "$archive")" | diff -u "$archive.sha256" -)
+    podman build -f "$root/scripts/linux-release/Containerfile.arm64" \
+      -t localhost/chasm-linux-release-arm64 "$root/scripts/linux-release" >&2
+    podman run --rm --network=none --timeout=300 \
+      -v "$root/scripts/linux-release/check-arm64.py:/check.py:ro" \
+      -v "$archive:/new.tar.gz:ro" localhost/chasm-linux-release-arm64 "$2"
     ;;
   *) usage ;;
 esac

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs inside the builder. Keep GPUI features out of the daemon.
 # Writes the desktop archive and, from the same binaries, the headless
-# server archive; --headless writes only the latter.
+# server archive, and cross-compiles the arm64 server archive; --headless
+# writes only the server archives.
 set -euo pipefail
 umask 022
 export LC_ALL=C
@@ -21,7 +22,11 @@ while (($#)); do
   esac
 done
 
-cargo build --locked --release -p chasm -p chasm-daemon -p chasm-shim
+arm64=aarch64-unknown-linux-gnu
+server=(-p chasm -p chasm-daemon -p chasm-shim)
+cargo build --locked --release "${server[@]}"
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+  cargo build --locked --release --target "$arm64" "${server[@]}"
 if ((!headless)); then
   CHASM_REQUIRE_WEBKIT=1 cargo build --locked --release -p chasm-app
   cargo build --locked --release -p chasm-fake --bin fake-claude
@@ -30,27 +35,28 @@ fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-# Packs the tree for KIND (desktop or headless) into /out with its .sha256.
+# Packs the tree for KIND (desktop or headless) and ARCH, with the binaries
+# in BIN, into /out with its .sha256.
 pack() {
-  local kind=$1 dir="$stage/$1" tree archive
+  local kind=$1 arch=$2 bin=$3 dir="$stage/$1-$2" tree archive name
   tree=$dir/chasm-linux
   mkdir -p "$tree"
   if [[ $kind == headless ]]; then
     for name in chasm chasmd chasm-shim; do
-      install -m755 "/target/release/$name" "$tree/"
+      install -m755 "$bin/$name" "$tree/"
     done
-    archive="chasm-$CHASM_BUILD_ID-linux-x86_64-headless.tar.gz"
+    archive="chasm-$CHASM_BUILD_ID-linux-$arch-headless.tar.gz"
   else
-    scripts/bundle-files /target/release >"$dir/files"
+    scripts/bundle-files "$bin" >"$dir/files"
     while IFS= read -r file; do
       install -m755 "$file" "$tree/"
     done <"$dir/files"
     # The page helper build.rs made for this chasm-app.
     local helper
-    helper=$(/target/release/chasm-app --print-webkit-helper)
+    helper=$("$bin/chasm-app" --print-webkit-helper)
     install -m755 "$helper" "$tree/chasm-webkit"
     install -m644 assets/icon/chasm-{32,48,64,128,256,512}.png "$tree/"
-    archive="chasm-$CHASM_BUILD_ID-linux-x86_64.tar.gz"
+    archive="chasm-$CHASM_BUILD_ID-linux-$arch.tar.gz"
   fi
   install -m755 scripts/install-linux "$tree/install"
   # scripts/release-linux generates THIRD_PARTY_LICENSES outside the builder.
@@ -62,12 +68,13 @@ pack() {
   mv "$dir/$archive" /out/
   (cd /out && sha256sum "$archive" >"$archive.sha256")
   if [[ $kind == desktop ]]; then
-    install -m755 /target/release/fake-claude "/out/$archive.fake-claude"
+    install -m755 "$bin/fake-claude" "/out/$archive.fake-claude"
   fi
   echo "target/linux-release/$archive"
 }
 
 if ((!headless)); then
-  pack desktop
+  pack desktop x86_64 /target/release
 fi
-pack headless
+pack headless x86_64 /target/release
+pack headless aarch64 "/target/$arm64/release"

@@ -20,6 +20,9 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      archives: ${{ steps.archives.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -124,6 +127,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: scripts/release-linux check "$OLD" "target/linux-release/chasm-$VERSION-linux-x86_64.tar.gz"
       - uses: actions/upload-artifact@v7
+        id: archives
         with:
           name: release-linux
           path: |
@@ -131,6 +135,8 @@ jobs:
             target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz.sha256
             target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-x86_64-headless.tar.gz
             target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-x86_64-headless.tar.gz.sha256
+            target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-aarch64-headless.tar.gz
+            target/linux-release/chasm-${{ steps.version.outputs.version }}-linux-aarch64-headless.tar.gz.sha256
           if-no-files-found: error
       # release.yml writes the manifest with it, so that its jobs compile
       # nothing.
@@ -140,10 +146,35 @@ jobs:
           path: target/release/chasm-release
           if-no-files-found: error
 
+  # build cross-compiles the arm64 server archive and can't run it.
+  check-arm64:
+    needs: build
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # By its ID: a rerun of build leaves the earlier artifact in place.
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.archives }}
+          path: archives
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+      - name: Install and run the arm64 server
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          scripts/release-linux check-arm64 "$VERSION" \
+            "archives/chasm-$VERSION-linux-aarch64-headless.tar.gz"
+
   # No checkout and no secrets: this job can start workflows. release.yml
   # knows it by its name.
   start-publication:
-    needs: build
+    needs: [build, check-arm64]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5

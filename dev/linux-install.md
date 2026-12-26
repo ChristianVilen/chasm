@@ -2,7 +2,8 @@
 
 ## Requirements
 
-The experimental archive targets x86-64 Linux with glibc 2.35 or later.
+The experimental archive targets x86-64 Linux with glibc 2.35 or later. The
+headless server archive also comes for arm64.
 Use **Git 2.36 or later** for `git worktree list --porcelain -z`. Ubuntu
 22.04 ships Git 2.34, so upgrade Git first (for example with the Ubuntu
 Git maintainers' `ppa:git-core/ppa`). No compiler is needed.
@@ -166,8 +167,11 @@ The version becomes the build ID. Archive timestamps, owners and order are
 fixed. System packages receive updates, so separate builds need not be
 byte-identical. Each build writes the desktop archive and a headless
 server archive, `chasm-VERSION-linux-x86_64-headless.tar.gz`, from the same
-binaries. The archives, SHA-256 files and Cargo cache stay under
-`target/linux-release/`. Nothing is published.
+binaries. It also cross-compiles the arm64 server archive,
+`chasm-VERSION-linux-aarch64-headless.tar.gz`, adding Rust's
+`aarch64-unknown-linux-gnu` target to the toolchain. The archives, SHA-256
+files and Cargo cache stay under `target/linux-release/`. Nothing is
+published.
 
 Check trusted local archives with the newer archive's `.fake-claude`
 test executable alongside it. Keep this fixture out of the distribution.
@@ -185,8 +189,21 @@ Ubuntu 24.04, installs the newer archive and must show and freeze the
 page, installed and moved. Networking is disabled in all three, and the
 container's `/proc` paths are unmasked so WebKit's sandbox can mount its
 own. This is separate from the merge gate.
-It tests reopening from disk. For the in-app restart path, also run
-`scripts/nextest -p chasm-app restart_after_linux_tree_replacement` on Linux.
+
+Check the arm64 server archive on an arm64 Linux machine with Podman:
+
+```sh
+scripts/release-linux check-arm64 0.1.0-test.2 \
+  target/linux-release/chasm-0.1.0-test.2-linux-aarch64-headless.tar.gz
+```
+
+It installs the archive in an arm64 Ubuntu 22.04 container with networking
+disabled, starts chasmd, talks to it through `chasm bridge` and runs a
+terminal. An x86-64 machine can run it once `qemu-aarch64-static` is
+registered in `binfmt_misc` with the `F` flag.
+
+The upgrade check tests reopening from disk. For the in-app restart path,
+also run `scripts/nextest -p chasm-app restart_after_linux_tree_replacement` on Linux.
 
 The archive contains one `chasm-linux/` directory with this guide as
 `README.md`, `SHA256SUMS` and executable `scripts/install-linux` as `install`,
