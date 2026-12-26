@@ -105,6 +105,10 @@ pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Default timeout for a stalled write on the bridge transport.
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How much of a frame is written at once. Small, so that a slow connection
+/// takes one well within the write timeout.
+const WRITE_PIECE: usize = 4 << 10;
+
 /// Default maximum queued data frames in a bridge [`Outbox`].
 pub const DEFAULT_MAX_DATA_FRAMES: usize = 1024;
 /// Default maximum queued data bytes in a bridge [`Outbox`].
@@ -621,6 +625,7 @@ pub struct HeartbeatState {
     write_started_ms: AtomicU64,
     next_ping_seq: AtomicU64,
     wake_seq: AtomicU64,
+    wake_timeout_ms: AtomicU64,
     wake_deadline_ms: AtomicU64,
 }
 
@@ -638,6 +643,7 @@ impl HeartbeatState {
             write_started_ms: AtomicU64::new(0),
             next_ping_seq: AtomicU64::new(0),
             wake_seq: AtomicU64::new(0),
+            wake_timeout_ms: AtomicU64::new(0),
             wake_deadline_ms: AtomicU64::new(0),
         }
     }
@@ -646,8 +652,25 @@ impl HeartbeatState {
         self.started.elapsed().as_millis().max(1) as u64
     }
 
+    /// Notes that bytes arrived from the peer, of a whole frame or not.
+    ///
+    /// An awaited wake pong gets its time anew: it may be queued behind the
+    /// frame that is arriving. Bytes don't replace it, because those that
+    /// were buffered before a sleep still arrive over a dead connection.
     pub fn note_peer_activity(&self) {
-        self.last_peer_ms.store(self.now_ms(), Ordering::Release);
+        let now = self.now_ms();
+        self.last_peer_ms.store(now, Ordering::Release);
+        let due = self.wake_deadline_ms.load(Ordering::Acquire);
+        if due != 0 {
+            let renewed = now.saturating_add(self.wake_timeout_ms.load(Ordering::Acquire));
+            // Leaves a deadline that was met or armed again meanwhile.
+            let _ = self.wake_deadline_ms.compare_exchange(
+                due,
+                renewed,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
     }
 
     pub fn note_pong(&self, seq: u64) {
@@ -664,7 +687,9 @@ impl HeartbeatState {
     /// Advances the ping sequence counter and arms a bounded pong deadline.
     pub fn arm_wake_probe(&self, timeout: Duration) -> u64 {
         let seq = self.next_ping_seq();
-        let deadline = self.now_ms().saturating_add(timeout.as_millis() as u64);
+        let timeout = timeout.as_millis() as u64;
+        let deadline = self.now_ms().saturating_add(timeout);
+        self.wake_timeout_ms.store(timeout, Ordering::Release);
         self.wake_seq.store(seq, Ordering::Release);
         self.wake_deadline_ms.store(deadline, Ordering::Release);
         seq
@@ -692,15 +717,33 @@ impl HeartbeatState {
         self.now_ms().saturating_sub(last) >= timeout.as_millis().max(1) as u64
     }
 
-    pub fn mark_write_start(&self) {
+    fn mark_write_start(&self) {
         self.write_started_ms
             .store(self.now_ms(), Ordering::Release);
     }
 
-    pub fn mark_write_end(&self) {
+    fn mark_write_end(&self) {
         self.write_started_ms.store(0, Ordering::Release);
     }
 
+    /// Writes `frame` in pieces, so that [`Self::write_stalled`] counts from
+    /// the last piece the transport took.
+    pub fn write_frame(&self, to: &mut impl Write, frame: &[u8]) -> io::Result<()> {
+        let wrote = frame
+            .chunks(WRITE_PIECE)
+            .try_for_each(|piece| {
+                self.mark_write_start();
+                to.write_all(piece)
+            })
+            .and_then(|()| {
+                self.mark_write_start();
+                to.flush()
+            });
+        self.mark_write_end();
+        wrote
+    }
+
+    /// Whether the transport has taken nothing of a frame for `timeout`.
     pub fn write_stalled(&self, timeout: Duration) -> bool {
         let started = self.write_started_ms.load(Ordering::Acquire);
         started != 0 && self.now_ms().saturating_sub(started) >= timeout.as_millis().max(1) as u64
@@ -729,10 +772,7 @@ pub fn run_outbox_writer<W: Write>(
             }
             NextFrame::Closed => break,
         };
-        heartbeat.mark_write_start();
-        let res = writer.write_all(&frame).and_then(|()| writer.flush());
-        heartbeat.mark_write_end();
-        if res.is_err() {
+        if heartbeat.write_frame(&mut writer, &frame).is_err() {
             on_error();
             break;
         }
@@ -1177,6 +1217,7 @@ pub fn sanitize_snippet(bytes: &[u8]) -> String {
 /// past frame boundaries.
 #[cfg(unix)]
 pub mod polled {
+    use std::cell::Cell;
     use std::io;
     use std::os::unix::io::RawFd;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1208,7 +1249,8 @@ pub mod polled {
         deadline: impl Fn() -> Option<Instant>,
         stop: &AtomicBool,
     ) -> io::Result<BridgeHandshake> {
-        let Some(payload) = read_payload(fd, MAX_HANDSHAKE_FRAME_LEN, deadline, stop)? else {
+        let Some(payload) = read_payload(fd, MAX_HANDSHAKE_FRAME_LEN, deadline, || {}, stop)?
+        else {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "bridge closed before ready frame",
@@ -1218,35 +1260,63 @@ pub mod polled {
     }
 
     /// Reads one tagged [`BridgeFrame`], consulting `deadline()` on every poll
-    /// slice so active heartbeat renewals can extend the deadline while a
-    /// partial or stalled frame expires cleanly.
+    /// slice and calling `heard()` whenever bytes arrive, so a frame may take
+    /// any time to cross a slow connection while one that stops partway
+    /// expires.
     pub fn read_bridge_frame(
         fd: RawFd,
         deadline: impl Fn() -> Option<Instant>,
+        heard: impl Fn(),
         stop: &AtomicBool,
     ) -> io::Result<Option<BridgeFrame>> {
-        read_payload(fd, MAX_BRIDGE_PAYLOAD_LEN, deadline, stop)?
+        read_payload(fd, MAX_BRIDGE_PAYLOAD_LEN, deadline, heard, stop)?
             .map(|payload| decode_bridge_frame(&payload))
             .transpose()
     }
 
-    /// Reads one [`BulkFrame`], consulting `deadline()` on every poll slice so
-    /// half-open uploads time out and cancellations abort promptly.
-    pub fn read_bulk_frame(
+    /// Reads one [`BulkFrame`] that must be whole by `deadline`.
+    pub fn read_bulk_frame_by(
         fd: RawFd,
-        deadline: impl Fn() -> Option<Instant>,
+        deadline: Instant,
         stop: &AtomicBool,
     ) -> io::Result<Option<BulkFrame>> {
-        read_payload(fd, MAX_BULK_CHUNK_LEN as u32 + 9, deadline, stop)?
+        read_payload(
+            fd,
+            MAX_BULK_CHUNK_LEN as u32 + 9,
+            || Some(deadline),
+            || {},
+            stop,
+        )?
+        .map(|payload| decode_bulk_frame(&payload))
+        .transpose()
+    }
+
+    /// Reads one [`BulkFrame`], timing out once nothing arrived for
+    /// `silence`, or as soon as `canceled()`.
+    pub fn read_bulk_frame(
+        fd: RawFd,
+        silence: Duration,
+        canceled: impl Fn() -> bool,
+        stop: &AtomicBool,
+    ) -> io::Result<Option<BulkFrame>> {
+        let last = Cell::new(Instant::now());
+        let deadline = || match canceled() {
+            true => Some(Instant::now()),
+            false => Some(last.get() + silence),
+        };
+        let heard = || last.set(Instant::now());
+        read_payload(fd, MAX_BULK_CHUNK_LEN as u32 + 9, deadline, heard, stop)?
             .map(|payload| decode_bulk_frame(&payload))
             .transpose()
     }
 
-    /// Reads one checksummed frame payload using `poll()` before every `read()`.
+    /// Reads one checksummed frame payload using `poll()` before every
+    /// `read()`, and calling `heard()` after each that got something.
     pub fn read_payload(
         fd: RawFd,
         max_len: u32,
         deadline: impl Fn() -> Option<Instant>,
+        heard: impl Fn(),
         stop: &AtomicBool,
     ) -> io::Result<Option<Vec<u8>>> {
         let mut header = [0u8; HEADER_LEN];
@@ -1260,7 +1330,10 @@ pub mod polled {
                         "bridge stream ended inside frame header",
                     ));
                 }
-                n => filled += n,
+                n => {
+                    heard();
+                    filled += n;
+                }
             }
         }
         let (len, expected) = parse_header(&header, max_len)?;
@@ -1279,6 +1352,7 @@ pub mod polled {
                     ));
                 }
                 n => {
+                    heard();
                     payload.extend_from_slice(&chunk[..n]);
                     remaining -= n;
                 }
@@ -1521,6 +1595,77 @@ mod tests {
         // Matching pong clears it.
         hb.note_pong(seq);
         assert_eq!(hb.wake_deadline_ms.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn arriving_bytes_renew_a_wake_probe_without_meeting_it() {
+        let hb = HeartbeatState::new();
+        // Nothing waits for a pong, and bytes don't make it so.
+        hb.note_peer_activity();
+        assert_eq!(hb.wake_deadline_ms.load(Ordering::Acquire), 0);
+
+        hb.arm_wake_probe(Duration::from_millis(500));
+        let armed = hb.wake_deadline_ms.load(Ordering::Acquire);
+        std::thread::sleep(Duration::from_millis(5));
+        hb.note_peer_activity();
+        let renewed = hb.wake_deadline_ms.load(Ordering::Acquire);
+        assert!(renewed > armed);
+        assert!(
+            hb.deadline(Duration::from_secs(60)) <= Instant::now() + Duration::from_millis(500)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_frame_that_stops_partway_times_out_from_its_last_byte() {
+        use std::os::unix::io::AsRawFd;
+        let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let frame = encode_bulk_frame(&BulkFrame::Chunk {
+            offset: 0,
+            data: vec![7; 64],
+        })
+        .unwrap();
+        let sender = std::thread::spawn(move || {
+            for piece in frame.chunks(16).take(3) {
+                theirs.write_all(piece).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            (theirs, Instant::now())
+        });
+        let silence = Duration::from_millis(500);
+        let stop = AtomicBool::new(false);
+        let started = Instant::now();
+        let err = polled::read_bulk_frame(ours.as_raw_fd(), silence, || false, &stop).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() >= Duration::from_millis(400) + silence);
+        let (_theirs, quiet) = sender.join().unwrap();
+        assert!(quiet.elapsed() < silence + Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_write_stalls_from_the_last_piece_taken() {
+        /// Takes a few pieces slowly, then none.
+        struct Slow<'a>(&'a HeartbeatState, usize);
+        impl Write for Slow<'_> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                assert!(!self.0.write_stalled(Duration::from_millis(100)));
+                if self.1 == 0 {
+                    std::thread::sleep(Duration::from_millis(120));
+                    assert!(self.0.write_stalled(Duration::from_millis(100)));
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                self.1 -= 1;
+                std::thread::sleep(Duration::from_millis(40));
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let hb = HeartbeatState::new();
+        let frame = vec![0; WRITE_PIECE * 8];
+        assert!(hb.write_frame(&mut Slow(&hb, 5), &frame).is_err());
+        assert!(!hb.write_stalled(Duration::from_millis(0)));
     }
 
     #[test]

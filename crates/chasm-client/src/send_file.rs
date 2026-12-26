@@ -172,10 +172,10 @@ fn read_answer(
     transfer: &Transfer,
 ) -> Result<BulkFrame, SshError> {
     use std::os::unix::io::AsRawFd;
-    let deadline = std::time::Instant::now() + stall;
     let frame = crate::bridge::polled::read_bulk_frame(
         stdout.as_raw_fd(),
-        || Some(deadline),
+        stall,
+        || false,
         &transfer.canceled,
     )?;
     frame.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof).into())

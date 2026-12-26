@@ -86,6 +86,7 @@ pub fn read_frames(
         from.as_raw_fd(),
         mux::MAX_TUNNEL_PAYLOAD,
         until,
+        || mux.heard(),
         &going,
     )? {
         if let Some(incoming) = mux.receive(&payload)? {

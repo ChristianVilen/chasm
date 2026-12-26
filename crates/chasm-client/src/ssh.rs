@@ -686,17 +686,11 @@ pub fn upload_transfer_bundle_with_cancel(
     }
 
     // First frame is either BulkFrame::Complete (already staged) or Resume.
-    let first_deadline = Instant::now() + hb_timeout;
     #[cfg(unix)]
     let first_read = crate::bridge::polled::read_bulk_frame(
         stdout_fd,
-        || {
-            if is_canceled(&cancel) {
-                Some(Instant::now())
-            } else {
-                Some(first_deadline)
-            }
-        },
+        hb_timeout,
+        || is_canceled(&cancel),
         &stop,
     );
     #[cfg(not(unix))]
@@ -833,17 +827,11 @@ pub fn upload_transfer_bundle_with_cancel(
         if is_canceled(&cancel) {
             break Err(canceled_err());
         }
-        let frame_deadline = Instant::now() + hb_timeout;
         #[cfg(unix)]
         let next = crate::bridge::polled::read_bulk_frame(
             stdout_fd,
-            || {
-                if is_canceled(&cancel) {
-                    Some(Instant::now())
-                } else {
-                    Some(frame_deadline)
-                }
-            },
+            hb_timeout,
+            || is_canceled(&cancel),
             &stop,
         );
         #[cfg(not(unix))]
@@ -1131,17 +1119,11 @@ pub fn download_transfer_bundle_with_cancel(
                 stop.store(true, Ordering::Release);
                 return Err(canceled_err());
             }
-            let frame_deadline = Instant::now() + hb_timeout;
             #[cfg(unix)]
             let next = crate::bridge::polled::read_bulk_frame(
                 stdout_fd,
-                || {
-                    if is_canceled(&cancel) {
-                        Some(Instant::now())
-                    } else {
-                        Some(frame_deadline)
-                    }
-                },
+                hb_timeout,
+                || is_canceled(&cancel),
                 &stop,
             );
             #[cfg(not(unix))]
@@ -1546,7 +1528,7 @@ fn read_bulk_answer(stdout: &std::process::ChildStdout) -> io::Result<Option<Bul
     use std::os::unix::io::AsRawFd;
     let deadline = Instant::now() + ATTACHMENT_TIMEOUT;
     let going = AtomicBool::new(false);
-    crate::bridge::polled::read_bulk_frame(stdout.as_raw_fd(), || Some(deadline), &going)
+    crate::bridge::polled::read_bulk_frame_by(stdout.as_raw_fd(), deadline, &going)
 }
 
 #[cfg(not(unix))]
@@ -1869,12 +1851,13 @@ impl ActiveProxy {
         self.outbox.close(ShutdownMode::Abort);
     }
 
-    fn deadline(&self, timeout: Duration) -> Instant {
-        self.heartbeat.deadline(timeout)
-    }
-
-    fn write_stalled(&self, write_timeout: Duration) -> bool {
-        self.heartbeat.write_stalled(write_timeout)
+    /// When the connection counts as lost unless the server is heard before.
+    /// It is past once a write has stalled.
+    fn deadline(&self, timing: &BridgeTiming) -> Instant {
+        if self.heartbeat.write_stalled(timing.write_timeout) {
+            return Instant::now();
+        }
+        self.heartbeat.deadline(timing.heartbeat_timeout)
     }
 }
 
@@ -1975,15 +1958,10 @@ fn start_proxy(
             let _ = local_writer.set_write_timeout(Some(cfg.timing.write_timeout));
             let mut welcome_verified = mode != BridgeMode::Daemon;
             while !down_proxy.stop.load(Ordering::Acquire) {
-                if down_proxy.write_stalled(cfg.timing.write_timeout) {
-                    break;
-                }
-                let frame =
-                    match read_next_frame(&child_stdout, &down_proxy, cfg.timing.heartbeat_timeout)
-                    {
-                        Ok(Some(frame)) => frame,
-                        Ok(None) | Err(_) => break,
-                    };
+                let frame = match read_next_frame(&child_stdout, &down_proxy, &cfg.timing) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) | Err(_) => break,
+                };
                 down_proxy.note_peer_activity();
                 match frame {
                     BridgeFrame::Ping(seq) => {
@@ -2034,12 +2012,13 @@ fn start_proxy(
 fn read_next_frame(
     stdout: &std::process::ChildStdout,
     proxy: &ActiveProxy,
-    heartbeat_timeout: Duration,
+    timing: &BridgeTiming,
 ) -> io::Result<Option<BridgeFrame>> {
     use std::os::unix::io::AsRawFd;
     crate::bridge::polled::read_bridge_frame(
         stdout.as_raw_fd(),
-        || Some(proxy.deadline(heartbeat_timeout)),
+        || Some(proxy.deadline(timing)),
+        || proxy.note_peer_activity(),
         &proxy.stop,
     )
 }
@@ -2048,7 +2027,7 @@ fn read_next_frame(
 fn read_next_frame(
     stdout: &std::process::ChildStdout,
     _proxy: &ActiveProxy,
-    _heartbeat_timeout: Duration,
+    _timing: &BridgeTiming,
 ) -> io::Result<Option<BridgeFrame>> {
     let mut reader = stdout;
     crate::bridge::read_bridge_frame(&mut reader)

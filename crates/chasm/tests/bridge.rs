@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use chasm_client::bridge::{
     BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame, BridgeHandshake, BridgeMode,
-    BridgeReady, BridgeStatus, BridgeTiming, DaemonState, read_bounded_payload, read_bridge_frame,
-    read_handshake, write_bridge_frame, write_handshake,
+    BridgeReady, BridgeStatus, BridgeTiming, DaemonState, MAX_DATA_PAYLOAD_LEN,
+    encode_bounded_frame, read_bounded_payload, read_bridge_frame, read_handshake,
+    write_bridge_frame, write_handshake,
 };
 use chasm_client::send_file::{Transfer, send_file};
 use chasm_client::ssh::{
@@ -71,6 +72,10 @@ fn sample_action() -> (ActionId, Action) {
 }
 
 fn main() {
+    if let Ok(rate) = std::env::var("CHASM_TEST_SLOW_LINK") {
+        run_slow_link(rate.parse().unwrap());
+        return;
+    }
     if let Ok(mode) = std::env::var("CHASM_TEST_FAKE_BRIDGE") {
         run_fake_peer(&mode);
         return;
@@ -123,6 +128,18 @@ fn main() {
         (
             "bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses",
             bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses,
+        ),
+        (
+            "large_frames_cross_a_slow_connection",
+            large_frames_cross_a_slow_connection,
+        ),
+        (
+            "a_bundle_crosses_a_slow_connection",
+            a_bundle_crosses_a_slow_connection,
+        ),
+        (
+            "a_stuck_write_is_noticed_while_a_frame_arrives",
+            a_stuck_write_is_noticed_while_a_frame_arrives,
         ),
         (
             "bridge_bulk_transfer_upload_resume_download_and_rejections",
@@ -852,6 +869,24 @@ fn run_fake_peer(mode: &str) {
             while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
             std::process::exit(0);
         }
+        "sends_without_reading" => {
+            write_handshake(
+                &mut stdout,
+                &ready("store-ok", "01ARZ3NDEKTSV4RRFFQ69G5FA1"),
+            )
+            .unwrap();
+            // The start of a frame that goes on for minutes.
+            stdout.write_all(&(1u32 << 20).to_le_bytes()).unwrap();
+            stdout.write_all(&[0; 4]).unwrap();
+            while stdout
+                .write_all(&[1; 64])
+                .and_then(|()| stdout.flush())
+                .is_ok()
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            std::process::exit(0);
+        }
         other => panic!("unknown fake bridge mode {other}"),
     }
 }
@@ -1201,6 +1236,181 @@ fn bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses() {
     drop(stdin);
     assert!(child.wait().unwrap().success());
     server.join().unwrap();
+}
+
+/// Runs `chasm` with this process's arguments, passing on at most `rate`
+/// bytes a second in each direction.
+fn run_slow_link(rate: usize) {
+    fn crawl(mut from: impl Read, mut to: impl Write, rate: usize) {
+        const TURNS: usize = 20;
+        let mut buf = vec![0; rate / TURNS];
+        while let Ok(n @ 1..) = from.read(&mut buf) {
+            if to.write_all(&buf[..n]).and_then(|()| to.flush()).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1) / TURNS as u32);
+        }
+    }
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Uploads leave it at its default, longer than the tests' timeouts.
+    if !args.iter().any(|arg| arg == "--heartbeat-ms") {
+        args.extend(["--heartbeat-ms".into(), "200".into()]);
+    }
+    let mut child = chasm_fake::locate::channel_command(chasm_bin())
+        .args(args)
+        .args(["--write-timeout-ms", "2000"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    std::thread::spawn(move || crawl(io::stdin(), stdin, rate));
+    crawl(stdout, io::stdout(), rate);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// A frame that takes several times the timeouts to cross, in both
+/// directions at once.
+fn large_frames_cross_a_slow_connection() {
+    const RATE: usize = 100 << 10;
+    const LARGE: usize = 600 << 10;
+
+    let prepared = Chasm::prepare("bridge-slow", 0);
+    let uid = std::os::unix::fs::MetadataExt::uid(&prepared.home.path().metadata().unwrap());
+    let paths = ChannelPaths::new(
+        Channel::parse(&prepared.channel).unwrap(),
+        prepared.home.path(),
+        uid,
+    );
+    daemon::ensure_data_dir(&paths.data_dir).unwrap();
+    let _lock = DaemonLock::try_acquire(&paths.data_dir).unwrap().unwrap();
+    paths.ensure_runtime_dir().unwrap();
+    let listener = UnixListener::bind(&prepared.socket).unwrap();
+    let large = |byte: u8| encode_bounded_frame(&vec![byte; LARGE], MAX_DATA_PAYLOAD_LEN).unwrap();
+
+    // The bridge asks who chasmd is, then connects again to forward.
+    let from_server = large(b's');
+    let server = std::thread::spawn(move || {
+        for forwarded in [false, true] {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let _hello: ClientMsg = wire::read(&mut reader).unwrap().unwrap();
+            let welcome = ServerMsg::Welcome {
+                protocol: PROTOCOL,
+                instance: "01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+                build_id: chasm_build::BUILD_ID.to_owned(),
+                build_seq: chasm_build::BUILD_SEQ,
+                projection_epoch: 1,
+                phase: chasm_protocol::DaemonPhase::Ready {},
+                store_id: "store-slow".into(),
+            };
+            wire::write(&mut writer, &welcome).unwrap();
+            if forwarded {
+                writer.write_all(&from_server).unwrap();
+                return read_bounded_payload(&mut reader, MAX_DATA_PAYLOAD_LEN);
+            }
+        }
+        unreachable!()
+    });
+
+    let env = [
+        ("HOME", prepared.home.path().display().to_string()),
+        ("CHASM_CHANNEL", prepared.channel.clone()),
+        ("CHASM_TEST_SLOW_LINK", RATE.to_string()),
+    ];
+    let cfg = SshConfig::new(
+        SshTransport::Command {
+            program: std::env::current_exe().unwrap(),
+            args: Vec::new(),
+            env: env.map(|(k, v)| (k.to_owned(), v)).to_vec(),
+        },
+        &prepared.channel,
+    )
+    .with_pinned_store_id("store-slow")
+    .with_timing(BridgeTiming {
+        heartbeat_interval: Duration::from_millis(200),
+        heartbeat_timeout: Duration::from_secs(2),
+        startup_timeout: Duration::from_secs(10),
+        write_timeout: Duration::from_secs(2),
+    });
+    let mut connector = SshConnector::new(cfg).unwrap();
+    let stream = chasm_client::Connector::connect(&mut connector).unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    wire::write(&mut writer, &hello_msg(&prepared.channel, ClientKind::Ctl)).unwrap();
+    let _welcome: ServerMsg = wire::read(&mut reader).unwrap().unwrap();
+
+    let started = Instant::now();
+    writer.write_all(&large(b'c')).unwrap();
+    let got = read_bounded_payload(&mut reader, MAX_DATA_PAYLOAD_LEN);
+    let took = started.elapsed();
+    let got = got
+        .unwrap_or_else(|e| panic!("broke off after {took:?}: {e}"))
+        .unwrap_or_else(|| panic!("ended after {took:?}"));
+    assert!(got == vec![b's'; LARGE], "got {} bytes", got.len());
+    let arrived = server.join().unwrap().unwrap().expect("the client's frame");
+    assert!(arrived == vec![b'c'; LARGE], "got {} bytes", arrived.len());
+    assert!(took > Duration::from_secs(4), "too fast to tell: {took:?}");
+}
+
+fn a_bundle_crosses_a_slow_connection() {
+    use sha2::{Digest, Sha256};
+    const RATE: usize = 400 << 10;
+    const BYTES: usize = 3 << 20;
+
+    let server = Reached::start("bridge-slow-up");
+    let status = (server.chasm).ok(&["bridge", "--status", "--channel", &server.chasm.channel]);
+    let status: BridgeStatus = serde_json::from_str(&status).unwrap();
+    let mut cfg = server
+        .config()
+        .with_pinned_store_id(status.store_id.unwrap())
+        .with_timing(BridgeTiming {
+            heartbeat_interval: Duration::from_millis(200),
+            heartbeat_timeout: Duration::from_secs(3),
+            startup_timeout: Duration::from_secs(10),
+            write_timeout: Duration::from_secs(3),
+        });
+    let SshTransport::Command { program, env, .. } = &mut cfg.transport else {
+        unreachable!()
+    };
+    *program = std::env::current_exe().unwrap();
+    env.push(("CHASM_TEST_SLOW_LINK".into(), RATE.to_string()));
+
+    let bundle = server.dir.path().join("slow.bundle");
+    std::fs::write(&bundle, vec![7; BYTES]).unwrap();
+    let sha: String = (Sha256::digest(vec![7; BYTES]).iter())
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let started = Instant::now();
+    let receipt = upload_transfer_bundle(
+        &cfg,
+        "tx-slow",
+        &bundle,
+        BYTES as u64,
+        &sha,
+        10 << 20,
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("broke off after {:?}: {e}", started.elapsed()));
+    assert_eq!(receipt.received_bytes, BYTES as u64);
+    assert!(
+        started.elapsed() > Duration::from_secs(5),
+        "too fast to tell"
+    );
+}
+
+fn a_stuck_write_is_noticed_while_a_frame_arrives() {
+    let cfg = fake_cfg("sends_without_reading", "test-ch", "store-ok", Vec::new());
+    let mut connector = SshConnector::new(cfg).unwrap();
+    let mut stream = chasm_client::Connector::connect(&mut connector).unwrap();
+    let frame = encode_bounded_frame(&vec![b'c'; 1 << 20], MAX_DATA_PAYLOAD_LEN).unwrap();
+    stream.write_all(&frame).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    assert_eq!(stream.read(&mut [0; 8]).unwrap(), 0, "the connection ends");
 }
 
 fn bridge_bulk_transfer_upload_resume_download_and_rejections() {

@@ -919,10 +919,9 @@ fn next_bulk_frame(stall: Duration) -> io::Result<Option<BulkFrame>> {
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
-        let deadline = Instant::now() + stall;
         let stop = AtomicBool::new(false);
         let stdin = io::stdin().as_raw_fd();
-        chasm_client::bridge::polled::read_bulk_frame(stdin, || Some(deadline), &stop)
+        chasm_client::bridge::polled::read_bulk_frame(stdin, stall, || false, &stop)
     }
     #[cfg(not(unix))]
     {
@@ -1414,6 +1413,7 @@ fn read_stdin_loop(
             let frame = match chasm_client::bridge::polled::read_bridge_frame(
                 stdin_fd,
                 || Some(state.client_deadline(hb_timeout)),
+                || state.note_client_activity(),
                 &state.stop,
             ) {
                 Ok(Some(frame)) => frame,
@@ -1782,11 +1782,11 @@ fn run_transfer_upload(
     let mut stdin_lock = stdin.lock();
     let stop = AtomicBool::new(false);
     let hb_timeout = timing.heartbeat_timeout;
+    let mut pinged = Instant::now();
     loop {
-        let deadline = Instant::now() + hb_timeout;
         #[cfg(unix)]
         let read_res =
-            chasm_client::bridge::polled::read_bulk_frame(stdin_fd, || Some(deadline), &stop);
+            chasm_client::bridge::polled::read_bulk_frame(stdin_fd, hb_timeout, || false, &stop);
         #[cfg(not(unix))]
         let read_res = chasm_client::bridge::read_bulk_frame(&mut stdin_lock);
         let frame = match read_res {
@@ -1884,6 +1884,14 @@ fn run_transfer_upload(
                 }
                 hasher.update(&data);
                 current_offset = next;
+                // On a slow connection acknowledgements are further apart
+                // than the client waits for a sign of life.
+                if pinged.elapsed() >= timing.heartbeat_interval {
+                    pinged = Instant::now();
+                    if write_bulk_frame(&mut stdout, &BulkFrame::Ping(0)).is_err() {
+                        return ExitCode::FAILURE;
+                    }
+                }
                 if current_offset.saturating_sub(last_ack) >= BULK_ACK_INTERVAL {
                     if let Err(e) = file.sync_data() {
                         let _ = write_bulk_frame(

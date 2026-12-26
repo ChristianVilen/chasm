@@ -360,6 +360,11 @@ impl Mux {
         })
     }
 
+    /// Notes that bytes arrived, of a whole frame or not.
+    pub fn heard(&self) {
+        self.heartbeat.note_peer_activity();
+    }
+
     /// Whether the other end was heard within the last `time`.
     pub fn heard_within(&self, time: Duration) -> bool {
         !self.heartbeat.heartbeat_expired(time)
@@ -404,7 +409,7 @@ impl Mux {
     /// asks for, if it does. After an error the connection can't go on.
     pub fn receive(self: &Arc<Self>, payload: &[u8]) -> io::Result<Option<Incoming>> {
         let frame = Frame::decode(payload)?;
-        self.heartbeat.note_peer_activity();
+        self.heard();
         let mut state = self.lock();
         match frame {
             Frame::Ping(seq) => {
@@ -493,11 +498,7 @@ impl Mux {
         let ping_every = ping_every.max(Duration::from_millis(25));
         let mut pinged = Instant::now();
         while let Some(frame) = self.next_frame(&mut pinged, ping_every) {
-            let bytes = frame.encode();
-            self.heartbeat.mark_write_start();
-            let wrote = to.write_all(&bytes).and_then(|()| to.flush());
-            self.heartbeat.mark_write_end();
-            wrote?;
+            self.heartbeat.write_frame(&mut to, &frame.encode())?;
         }
         Ok(())
     }
