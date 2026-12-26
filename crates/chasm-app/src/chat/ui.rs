@@ -6,9 +6,10 @@ use gpui::{
     px,
 };
 
+use crate::dev_control::maybe_target;
 use crate::icons::{Icon, icon, status_icon};
 use crate::style;
-use crate::style::Typed as _;
+use crate::style::{Pressable as _, Typed as _};
 
 /// How a key cap sits on what holds it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,34 @@ pub fn button(
     };
     b.when(enabled, |b| b.cursor_pointer())
         .when(!enabled, |b| b.opacity(0.5))
+}
+
+/// A square button of a toolbar that is only an icon, dimmed and inert
+/// unless `enabled`.
+pub fn icon_button(id: &'static str, glyph: Icon, enabled: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .group(id)
+        .debug_selector(|| id.into())
+        .relative()
+        .flex_none()
+        .size(style::height::H24)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R5)
+        .map(|b| match enabled {
+            true => b.cursor_pointer().tinted(),
+            false => b.opacity(0.4),
+        })
+        .child(
+            icon(glyph, style::icon::I14)
+                .text_color(style::muted())
+                .when(enabled, |i| {
+                    i.group_hover(id, |s| s.text_color(style::text()))
+                }),
+        )
+        .children(maybe_target(|| id))
 }
 
 /// A small text button in a strip's header or row (`.qdock .qi button`).

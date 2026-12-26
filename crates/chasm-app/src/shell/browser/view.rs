@@ -33,29 +33,6 @@ fn note_shadows() -> Vec<gpui::BoxShadow> {
     ]
 }
 
-/// A square button of the toolbar that is only an icon.
-pub(super) fn icon_button(id: &'static str, glyph: Icon) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .group(id)
-        .debug_selector(|| id.into())
-        .relative()
-        .flex_none()
-        .size(style::height::H24)
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(style::radius::R5)
-        .cursor_pointer()
-        .tinted()
-        .child(
-            icon(glyph, style::icon::I14)
-                .text_color(style::muted())
-                .group_hover(id, |s| s.text_color(style::text())),
-        )
-        .children(maybe_target(|| id))
-}
-
 /// A button of the toolbar that goes back or forward in the page's
 /// history, dimmed and inert with nowhere to go.
 fn history_button(
@@ -65,7 +42,7 @@ fn history_button(
     forward: bool,
     cx: &Context<Browser>,
 ) -> gpui::Stateful<Div> {
-    let button = icon_button(id, glyph);
+    let button = ui::icon_button(id, glyph, true);
     match enabled {
         true => button.on_click(cx.listener(move |b, _: &ClickEvent, _, cx| b.go(forward, cx))),
         false => button.opacity(0.4).cursor_default(),
@@ -257,7 +234,7 @@ impl Browser {
                 false => bar.bg(style::panel()).border_color(style::border()),
             });
         let close = || {
-            icon_button("browser-close", Icon::X)
+            ui::icon_button("browser-close", Icon::X, true)
                 .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.close(cx)))
         };
         // As the changes panel's own pair.
@@ -265,8 +242,8 @@ impl Browser {
             let max = self.maximised;
             // An id each, so neither shows the other's tooltip.
             let maximise = match max {
-                true => icon_button("browser-restore", Icon::Restore),
-                false => icon_button("browser-maximise", Icon::Maximise),
+                true => ui::icon_button("browser-restore", Icon::Restore, true),
+                false => ui::icon_button("browser-maximise", Icon::Maximise, true),
             }
             .tooltip_beside(move |_, cx| {
                 let label = if max {
@@ -314,7 +291,7 @@ impl Browser {
                     cx,
                 ))
                 .child(
-                    icon_button("browser-reload", Icon::Refresh)
+                    ui::icon_button("browser-reload", Icon::Refresh, true)
                         .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.reload(cx))),
                 )
                 .child(self.address_field(window, cx))

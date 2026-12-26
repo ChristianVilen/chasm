@@ -3,8 +3,8 @@
 //! one of them always. One choice for every pane, kept under the
 //! `browser_appearance` key of the `Workspace` topic's `display` blob.
 
-use super::view::icon_button;
 use super::*;
+use crate::chat::ui;
 use crate::display_blob;
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::theme;
@@ -137,7 +137,7 @@ impl Browser {
             .relative()
             .flex_none()
             .child(
-                icon_button("browser-appearance", chosen.icon())
+                ui::icon_button("browser-appearance", chosen.icon(), true)
                     .when(self.appearance_menu, |button| button.bg(style::hover()))
                     .tooltip_beside(move |_, cx| {
                         crate::tooltip::text(format!("Appearance: {}", chosen.label()), cx)
