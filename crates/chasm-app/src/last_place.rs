@@ -1,12 +1,13 @@
 //! What the window showed that no chasmd keeps, as it takes in more than
-//! one machine or belongs to this one: the machine in view and the page
-//! open beside its chat. Kept in [`FILE`] in the channel's data directory,
+//! one machine or belongs to this one: the machine in view, the page open
+//! beside its chat and the machines folded in the sidebar. Kept in [`FILE`] in the channel's data directory,
 //! private to the user. Which chat a machine shows its own chasmd knows.
 //!
 //! [`init`] reads it, [`get`] gives it to a window that opens, and [`set`]
 //! takes what a window shows now, writing a change once it settles and any
 //! unwritten one when the app quits.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -30,6 +31,8 @@ pub struct Place {
     /// The server in view; `None` for this machine.
     server: Option<String>,
     pub page: Option<Page>,
+    /// The machines folded in the sidebar, by [`HostId`]'s text.
+    folded: BTreeSet<String>,
 }
 
 /// The browser open beside a chat.
@@ -46,7 +49,18 @@ impl Place {
         Self {
             server: host.remote_id().map(|id| id.as_str().to_owned()),
             page,
+            folded: BTreeSet::new(),
         }
+    }
+
+    /// This place with `hosts` folded in the sidebar.
+    pub fn folding(mut self, hosts: &BTreeSet<HostId>) -> Self {
+        self.folded = hosts.iter().map(HostId::to_string).collect();
+        self
+    }
+
+    pub fn folds(&self, host: &HostId) -> bool {
+        self.folded.contains(&host.to_string())
     }
 
     /// Whether `host` is the machine in view.

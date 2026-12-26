@@ -145,13 +145,17 @@ impl Root {
             .into_any_element()
     }
 
-    /// Keeps what the window shows for the next one, except while it is
-    /// still to show what the last one did.
+    /// Keeps what the window shows for the next one: of the machine and its
+    /// page what the last one did, while it is still to show that.
     pub(super) fn keep_place(&self, cx: &mut Context<Self>) {
-        if self.reopening.is_none() {
-            let page = self.active_shell().read(cx).page_beside_chat(cx);
-            last_place::set(Place::new(&self.active_host, page), cx);
-        }
+        let place = match self.reopening {
+            Some(_) => last_place::get(cx),
+            None => {
+                let page = self.active_shell().read(cx).page_beside_chat(cx);
+                Place::new(&self.active_host, page)
+            }
+        };
+        last_place::set(place.folding(&self.collapsed_hosts), cx);
     }
 }
 

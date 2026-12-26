@@ -526,6 +526,38 @@ fn what_is_opened_while_waiting_for_a_server_stays_until_closed(cx: &mut TestApp
     }
 }
 
+#[gpui::test]
+fn a_folded_machine_stays_folded_in_the_next_window(cx: &mut TestAppContext) {
+    let build = server("build");
+    let fold = |m: &Machines, host: &HostId, cx: &mut VisualTestContext| {
+        m.root.update_in(cx, |root, window, cx| {
+            let fold = crate::sidebar::hosts::HostAction::ToggleCollapse(host.clone());
+            root.handle_host_action(fold, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| crate::last_place::get(cx))
+    };
+    let mut first = cx.new_app();
+    let (m, first) = mount(&["build", "lab"], &mut first);
+    fold(&m, &HostId::Local, first);
+    let place = fold(&m, &build, first);
+    let written = serde_json::to_vec(&place).unwrap();
+    let place = serde_json::from_slice(&written).unwrap();
+
+    let (m, cx) = mount_after(place, &["build", "lab"], cx);
+    let folded = |cx: &mut VisualTestContext| {
+        m.root
+            .read_with(cx, |root, _| root.collapsed_hosts().clone())
+    };
+    assert_eq!(folded(cx), [HostId::Local, build.clone()].into());
+    // Connecting doesn't unfold it, nor does what the file held before.
+    m.connect(&build, chats(&[1]), 1, cx);
+    assert_eq!(folded(cx), [HostId::Local, build.clone()].into());
+    assert!(!fold(&m, &build, cx).folds(&build));
+    let old: crate::last_place::Place = serde_json::from_str(r#"{"server":null}"#).unwrap();
+    assert!(!old.folds(&HostId::Local));
+}
+
 fn past(n: usize) -> chasm_protocol::HistoryHit {
     chasm_protocol::HistoryHit {
         profile: None,

@@ -6098,6 +6098,11 @@ impl Root {
         let mut shells = std::collections::BTreeMap::new();
         let peers = Rc::<peers::Peers>::default();
         let (active_host, mut page) = reopening::place(cx);
+        let last = crate::last_place::get(cx);
+        let collapsed_hosts = (handles.iter().map(|h| h.id()))
+            .filter(|id| last.folds(id))
+            .cloned()
+            .collect();
         for handle in handles {
             let id = handle.id().clone();
             let active = id == active_host;
@@ -6256,7 +6261,7 @@ impl Root {
             shells,
             active_host,
             settings_return_host: None,
-            collapsed_hosts: std::collections::BTreeSet::new(),
+            collapsed_hosts,
             multi_sidebar: None,
             pending_scroll_to_host: None,
             while_away: std::collections::BTreeMap::new(),
