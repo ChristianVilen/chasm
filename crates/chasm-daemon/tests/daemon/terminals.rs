@@ -3,7 +3,7 @@
 
 use crate::support;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -840,16 +840,47 @@ fn wait_row(
 }
 
 /// Waits for `app`'s `Index` to equal what a fresh subscription shows.
+///
+/// chasmd merges updates a client has yet to be sent, so `app` may never
+/// show a state that a fresh snapshot caught in passing, such as a project
+/// whose worktrees are read and whose images aren't. Each time `app` hasn't
+/// come to equal a snapshot in a while, it is compared with a newer one; an
+/// update that `app` never gets makes it differ from them all.
 fn matches_fresh(fx: &Fixture, app: &mut App, handle: TopicHandle) {
-    let mut fresh = fx.app();
-    let fresh_handle = fresh.subscribe(Topic::Index {});
-    fresh.wait("a fresh Index snapshot", |f| {
-        index(f, fresh_handle).is_some()
-    });
-    let want = index(&fresh, fresh_handle).unwrap();
-    app.wait("the Index to equal a fresh subscription", |app| {
-        index(app, handle).as_ref() == Some(&want)
-    });
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let mut fresh = fx.app();
+        let fresh_handle = fresh.subscribe(Topic::Index {});
+        fresh.wait("a fresh Index snapshot", |f| {
+            index(f, fresh_handle).is_some()
+        });
+        let want = index(&fresh, fresh_handle).unwrap();
+        if app.holds_within(Duration::from_secs(1), |app| {
+            index(app, handle).as_ref() == Some(&want)
+        }) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Index still differs from a fresh subscription:\n{}",
+            index(app, handle).map_or("it isn't current".into(), |got| differences(&got, &want))
+        );
+    }
+}
+
+/// The rows that differ between an `Index` and a fresh subscription's.
+fn differences(got: &HashMap<Key, Row>, fresh: &HashMap<Key, Row>) -> String {
+    let keys: HashSet<&Key> = got.keys().chain(fresh.keys()).collect();
+    keys.into_iter()
+        .filter(|key| got.get(key) != fresh.get(key))
+        .map(|key| {
+            format!(
+                "{key:?}\n  shown: {:?}\n  fresh: {:?}\n",
+                got.get(key),
+                fresh.get(key)
+            )
+        })
+        .collect()
 }
 
 #[test]

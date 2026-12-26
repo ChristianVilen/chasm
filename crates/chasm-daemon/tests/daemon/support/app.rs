@@ -221,7 +221,6 @@ impl App {
         let _ = self.store.apply(event);
     }
 
-    /// Applies events until `cond` holds of the store.
     /// Waits until `session`'s turn has started and `index` shows its
     /// clock. Its row works from the send on, before the turn shows.
     pub fn wait_turn(&mut self, live: &Live, index: TopicHandle, session: SessionId) {
@@ -239,11 +238,23 @@ impl App {
         });
     }
 
-    pub fn wait(&mut self, what: &str, mut cond: impl FnMut(&Self) -> bool) {
-        let deadline = Instant::now() + TIMEOUT;
+    /// Applies events until `cond` holds of the store.
+    pub fn wait(&mut self, what: &str, cond: impl FnMut(&Self) -> bool) {
+        assert!(
+            self.holds_within(TIMEOUT, cond),
+            "timed out waiting for {what}"
+        );
+    }
+
+    /// Applies events until `cond` holds of the store, for up to `limit`.
+    /// Whether it came to hold.
+    pub fn holds_within(&mut self, limit: Duration, mut cond: impl FnMut(&Self) -> bool) -> bool {
+        let deadline = Instant::now() + limit;
         while !cond(self) {
             let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "timed out waiting for {what}");
+            if left.is_zero() {
+                return false;
+            }
             if let Ok(event) = self
                 .events
                 .recv_timeout(left.min(Duration::from_millis(100)))
@@ -251,5 +262,6 @@ impl App {
                 self.apply(event);
             }
         }
+        true
     }
 }
