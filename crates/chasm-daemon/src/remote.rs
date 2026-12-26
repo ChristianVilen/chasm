@@ -1,8 +1,6 @@
 //! Read-only host identity metadata and durable remote launch/activity
 //! queries backed by the tables added in migration `0049_remote_servers.sql`.
 
-use std::collections::HashSet;
-
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     CheckoutValidation, DirectoryEntry, FetchBody, FetchError, LaunchRequestId, LaunchStatus,
@@ -282,30 +280,6 @@ pub(crate) fn belongs_to_remote_tree(
     b: SessionId,
 ) -> rusqlite::Result<bool> {
     Ok(remote_root(db, a)?.is_some() || remote_root(db, b)?.is_some())
-}
-
-/// Returns every session ID belonging to an accepted remote launch tree
-/// (accepted roots and all descendants along `sessions.parent_session`).
-/// Uses `UNION` so any malformed parent cycle terminates cleanly.
-pub(crate) fn remote_session_ids(db: &Connection) -> rusqlite::Result<HashSet<SessionId>> {
-    let mut stmt = db.prepare_cached(
-        "WITH RECURSIVE tree(session_id) AS ( \
-             SELECT session_id FROM launch_requests \
-             WHERE state = 'accepted' AND session_id IS NOT NULL \
-             UNION \
-             SELECT s.session_id \
-             FROM sessions s \
-             JOIN tree t ON s.parent_session = t.session_id \
-         ) \
-         SELECT session_id FROM tree",
-    )?;
-    let mut ids = HashSet::new();
-    for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
-        if let Ok(id) = row?.parse::<SessionId>() {
-            ids.insert(id);
-        }
-    }
-    Ok(ids)
 }
 
 /// Durable remote-lineage activity event written to `remote_activity`.
@@ -1079,8 +1053,6 @@ mod tests {
         assert_eq!(remote_root(&db, local_child).unwrap(), None);
         assert_eq!(remote_root(&db, cyc_a).unwrap(), None);
 
-        let tree = remote_session_ids(&db).unwrap();
-        assert_eq!(tree, HashSet::from([root, child, grandchild]));
         assert!(belongs_to_remote_tree(&db, local, grandchild).unwrap());
         assert!(!belongs_to_remote_tree(&db, local, local_child).unwrap());
     }

@@ -1320,6 +1320,12 @@ impl Shell {
         self.active_host && self.window_visible
     }
 
+    /// Takes the window as on screen, which a test's never is.
+    #[cfg(test)]
+    pub(crate) fn show_window_for_tests(&mut self) {
+        self.window_visible = true;
+    }
+
     /// Updates whether this shell's host is the one shown in the window.
     pub(crate) fn set_active_host(
         &mut self,

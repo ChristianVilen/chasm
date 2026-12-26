@@ -2,44 +2,50 @@
 //! programs' notifications in shells (OSC 9 and 777), the Dock's count,
 //! and routing a clicked banner to its agent or shell.
 //!
-//! [`Notifier`] is an app global. It follows chasmd's attention edges
-//! through [`SyncHub`], decides with [`policy::Policy`] against the current
-//! `Index` and what the main window shows, posts through
-//! [`chasm_ui::notify`] and plays sounds through [`chasm_ui::sound`].
+//! [`Notifier`] is an app global. It follows the attention edges of this
+//! machine's chasmd and every server's through their hubs, each as a
+//! [`Followed`] of its own as session IDs may be equal on two hosts, decides
+//! with [`policy::Policy`] against the host's current `Index` and what the
+//! main window shows, posts through [`chasm_ui::notify`] and plays sounds
+//! through [`chasm_ui::sound`]. What arose while a server wasn't connected
+//! raises nothing: its edges are live only.
 //! Banners are off until the user turns them on from the app menu, the
 //! command palette or Settings; the choice is kept per channel in its data
 //! directory.
 //! `notifications.banners` says which alerts show one. Sounds follow
-//! `notifications.sound` alone, with or without banners. A muted project
-//! gets neither.
+//! `notifications.sound` alone, with or without banners. Both are this
+//! machine's, for its agents and its servers'. A muted project gets
+//! neither.
 
 #[cfg(target_os = "linux")]
 mod activation;
 mod content;
 mod policy;
 #[cfg(test)]
+mod server_tests;
+#[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
 use chasm_client::View;
 use chasm_config::{BannerScope, NotificationSounds};
 use chasm_core::channel::ChannelPaths;
-use chasm_model::{SessionId, TerminalId};
+use chasm_model::TerminalId;
 use chasm_protocol::{FetchBody, FetchReq, Key, PeekPreview, ProjectId, Row, Topic};
 use chasm_ui::notify::{self, Content, PostOutcome, Status, Tag};
 use chasm_ui::sound;
 use gpui::{
-    App, AppContext as _, Context, Entity, Global, PromptLevel, Subscription, Task, WindowHandle,
-    WindowId, actions,
+    App, AppContext as _, Context, Entity, EntityId, Global, PromptLevel, Subscription, Task,
+    WindowHandle, WindowId, actions,
 };
 use policy::{Banner, Policy, SoundGate};
 
-use crate::hosts::{HostId, HostRegistry, Hosted, ServerId};
-use crate::shell::Root;
-use crate::sync::{AttentionEdge, AttentionEdges, Lease, SyncHub};
+use crate::hosts::{HostChange, HostHandle, HostId, HostRegistry, Hosted, ServerId};
+use crate::shell::{Root, Shell};
+use crate::sync::{AttentionEdge, AttentionEdges, Lease};
 use crate::workspace::Selection;
 
 actions!(notifications, [EnableBanners, DisableBanners]);
@@ -120,23 +126,14 @@ impl Banners {
     }
 }
 
-pub struct Notifier {
-    hub: Entity<SyncHub>,
+/// What the notifier keeps of one host: this machine or a server.
+struct Followed {
+    handle: HostHandle,
     index: Lease,
     workspace: Lease,
-    channel: String,
-    enabled_file: PathBuf,
-    /// The user turned banners on.
-    enabled: bool,
-    /// Counts the times banners were turned on, so only the latest
-    /// request's answer is acted on.
-    opt_ins: u64,
     policy: Policy,
-    sound_gate: SoundGate,
     /// Wakes when the next burst is due.
     timer: Option<Task<()>>,
-    /// The count last put on the Dock.
-    badge: Option<usize>,
     /// What the Dock leaves out as seen.
     seen: policy::Badge,
     /// The banners to take back once seen.
@@ -145,13 +142,127 @@ pub struct Notifier {
     muted: Option<HashSet<ProjectId>>,
     /// The `Index` snapshot bursts were gathered against.
     index_snapshot: u64,
+    _subs: Vec<Subscription>,
+}
+
+impl Followed {
+    fn new(handle: HostHandle, cx: &mut Context<Notifier>) -> Self {
+        let hub = handle.hub().clone();
+        let (index, workspace) = hub.update(cx, |hub, cx| {
+            (
+                hub.acquire(Topic::Index {}, cx),
+                hub.acquire(Topic::Workspace {}, cx),
+            )
+        });
+        let index_snapshot = hub.read(cx).snapshots(&index);
+        let id = handle.id().clone();
+        let (of_edges, of_index) = (id.clone(), id.clone());
+        let subs = vec![
+            cx.subscribe(
+                &hub,
+                move |this: &mut Notifier, _, edges: &AttentionEdges, cx| {
+                    this.edges(&of_edges, edges, cx)
+                },
+            ),
+            cx.observe(index.cell(), move |this, _, cx| {
+                this.index_changed(&of_index, cx)
+            }),
+            cx.observe(workspace.cell(), |this, _, cx| this.route_click(cx)),
+            // The connection going ends what the rows tell, and chasmd
+            // taking actions again can let a click through.
+            cx.observe(&hub, move |this, _, cx| this.index_changed(&id, cx)),
+        ];
+        Self {
+            handle,
+            index,
+            workspace,
+            policy: Policy::default(),
+            timer: None,
+            seen: policy::Badge::default(),
+            posted: policy::Posted::default(),
+            muted: None,
+            index_snapshot,
+            _subs: subs,
+        }
+    }
+
+    /// The `Index` rows while chasmd's view of them is current.
+    fn rows<'a>(&self, cx: &'a App) -> Option<&'a HashMap<Key, Row>> {
+        match self.handle.hub().read(cx).view(&self.index) {
+            Some((View::Index(rows), true)) => Some(rows),
+            _ => None,
+        }
+    }
+
+    /// Drops what waits for a banner or sound in muted projects, and has
+    /// the banners of one just muted taken back, an earlier process's too.
+    fn follow_muted(&mut self, cx: &App) {
+        let hub = self.handle.hub().read(cx);
+        let Some((View::Index(rows), true)) = hub.view(&self.index) else {
+            return;
+        };
+        self.policy.drop_muted(rows);
+        let muted = policy::muted_projects(rows);
+        if let Some(before) = &self.muted {
+            for project in muted.difference(before) {
+                self.posted.adopt(rows, project);
+            }
+        }
+        self.muted = Some(muted);
+    }
+
+    /// Whether a clicked banner's agent or shell can be opened. A server's
+    /// opens from what was last heard of it, connected or not.
+    fn can_open(&self, cx: &App) -> bool {
+        let hub = self.handle.hub().read(cx);
+        let local = self.handle.id().is_local();
+        (!local || hub.state().can_act())
+            && [&self.index, &self.workspace].into_iter().all(|lease| {
+                hub.view(lease).is_some_and(|(view, current)| {
+                    if local {
+                        current
+                    } else {
+                        !matches!(view, View::Empty)
+                    }
+                })
+            })
+    }
+}
+
+/// A clicked banner's agent or shell.
+struct Click {
+    target: Hosted<Selection>,
+    /// The window shows its server, which hasn't told yet what it runs.
+    awaited: bool,
+}
+
+impl Click {
+    /// Whether the window is still to show its server.
+    fn shows_host(&self) -> bool {
+        !self.awaited && !self.target.host.is_local()
+    }
+}
+
+pub struct Notifier {
+    hosts: BTreeMap<HostId, Followed>,
+    channel: String,
+    enabled_file: PathBuf,
+    /// The user turned banners on.
+    enabled: bool,
+    /// Counts the times banners were turned on, so only the latest
+    /// request's answer is acted on.
+    opt_ins: u64,
+    sound_gate: SoundGate,
+    /// The count last put on the Dock.
+    badge: Option<usize>,
     /// The shell's window, while one is open.
     shell: Option<WindowHandle<Root>>,
-    /// Following what [`Self::shell`] shows and whether it's active.
+    /// Following which hosts [`Self::shell`] has and whether it's active.
     shell_watch: Vec<Subscription>,
-    /// A clicked banner's host-qualified agent or shell, until the views can
-    /// show it.
-    click: Option<Hosted<Selection>>,
+    /// Following what each host's view in the window shows.
+    host_watch: Vec<(EntityId, Subscription)>,
+    /// A clicked banner, until the views can show what it is for.
+    click: Option<Click>,
     /// A banner was clicked before the window was there to bring forward.
     raise: Option<Option<String>>,
 }
@@ -161,49 +272,41 @@ struct GlobalNotifier(Entity<Notifier>);
 impl Global for GlobalNotifier {}
 
 impl Notifier {
-    /// Starts following the channel's attention and sets the app menu.
-    /// Call after [`notify::init`] and [`SyncHub::init`].
+    /// Starts following every host's attention and sets the app menu.
+    /// Call after [`notify::init`] and [`HostRegistry::init`].
     pub fn init(paths: &ChannelPaths, cx: &mut App) {
-        let hub = SyncHub::global(cx);
+        let registry = HostRegistry::global(cx);
         let enabled_file = paths.data_dir.join(ENABLED_FILE);
         let enabled = cfg!(unix) && enabled_file.exists();
         let channel = paths.channel.to_string();
         let notifier = cx.new(|cx| {
-            let (index, workspace) = hub.update(cx, |hub, cx| {
-                (
-                    hub.acquire(Topic::Index {}, cx),
-                    hub.acquire(Topic::Workspace {}, cx),
-                )
-            });
-            cx.subscribe(&hub, |this: &mut Self, _, edges: &AttentionEdges, cx| {
-                this.edges(edges, cx)
-            })
+            cx.subscribe(
+                &registry,
+                |this: &mut Self, registry, change, cx| match change {
+                    HostChange::Added(id) => this.follow(registry.read(cx).get(id), cx),
+                    HostChange::Removed(id) => this.unfollow(id, cx),
+                    HostChange::Replaced(id) => {
+                        this.unfollow(id, cx);
+                        this.follow(registry.read(cx).get(id), cx);
+                    }
+                    HostChange::Updated(_) | HostChange::Reconnected { .. } => {}
+                },
+            )
             .detach();
-            cx.observe(index.cell(), |this, _, cx| this.index_changed(cx))
-                .detach();
-            cx.observe(workspace.cell(), |this, _, cx| this.route_click(cx))
-                .detach();
-            // chasmd taking actions again can let a click through.
-            cx.observe(&hub, |this, _, cx| this.route_click(cx))
-                .detach();
+            let handles = registry.read(cx).handles();
             Self {
-                hub: hub.clone(),
-                index,
-                workspace,
+                hosts: (handles.into_iter())
+                    .map(|handle| (handle.id().clone(), Followed::new(handle, cx)))
+                    .collect(),
                 channel,
                 enabled_file,
                 enabled,
                 opt_ins: 0,
-                policy: Policy::default(),
                 sound_gate: SoundGate::default(),
-                timer: None,
                 badge: None,
-                seen: policy::Badge::default(),
-                posted: policy::Posted::default(),
-                muted: None,
-                index_snapshot: 0,
                 shell: None,
                 shell_watch: Vec::new(),
+                host_watch: Vec::new(),
                 click: None,
                 raise: None,
             }
@@ -220,11 +323,32 @@ impl Notifier {
         }
         notifier.update(cx, |this, cx| {
             this.set_menus(cx);
-            this.index_changed(cx);
+            this.update_badge(cx);
             if this.enabled {
                 this.restore(cx);
             }
         });
+    }
+
+    /// Follows a host the registry got.
+    fn follow(&mut self, handle: Option<HostHandle>, cx: &mut Context<Self>) {
+        if let Some(handle) = handle {
+            (self.hosts).insert(handle.id().clone(), Followed::new(handle, cx));
+            self.update_badge(cx);
+        }
+    }
+
+    /// Lets go of a server the registry dropped, its banners and a click
+    /// waiting for it with it.
+    fn unfollow(&mut self, id: &HostId, cx: &mut Context<Self>) {
+        let Some(mut host) = self.hosts.remove(id) else {
+            return;
+        };
+        for leaf in host.posted.stale(None, |_| true) {
+            self.dismiss(id, leaf, cx);
+        }
+        self.click.take_if(|click| &click.target.host == id);
+        self.update_badge(cx);
     }
 
     fn global(cx: &App) -> Entity<Self> {
@@ -294,10 +418,21 @@ impl Notifier {
             .update(cx, |root, window, cx| {
                 // What the window shows, and whether it's key, changes
                 // what the Dock counts.
-                let shell = root.shell().clone();
-                notifier.update(cx, |_, cx| {
+                let shells = root.shells().cloned().collect();
+                let root = cx.entity();
+                notifier.update(cx, |this, cx| {
+                    this.watch_hosts(shells, cx);
                     vec![
-                        cx.observe(&shell, |this, _, cx| this.update_badge(cx)),
+                        cx.observe(&root, |this, root, cx| {
+                            let root = root.read(cx);
+                            this.click.take_if(|click| {
+                                click.awaited && root.active_host() != &click.target.host
+                            });
+                            let shells = root.shells().cloned().collect();
+                            if this.watch_hosts(shells, cx) {
+                                this.update_badge(cx);
+                            }
+                        }),
                         cx.observe_window_activation(window, |this, window, cx| {
                             if window.is_window_active() {
                                 this.refresh(cx);
@@ -315,6 +450,22 @@ impl Notifier {
         });
     }
 
+    /// Follows what `shells`, one for each host in the window, show.
+    /// Returns whether they are others than before.
+    fn watch_hosts(&mut self, shells: Vec<Entity<Shell>>, cx: &mut Context<Self>) -> bool {
+        let watched = self.host_watch.iter().map(|(id, _)| *id);
+        if watched.eq(shells.iter().map(Entity::entity_id)) {
+            return false;
+        }
+        self.host_watch = (shells.iter())
+            .map(|shell| {
+                let watch = cx.observe(shell, |this, _, cx| this.update_badge(cx));
+                (shell.entity_id(), watch)
+            })
+            .collect();
+        true
+    }
+
     /// Lets go of the main window once it closed: what it showed is no
     /// longer seen, and a click opens a new one.
     pub fn window_closed(id: WindowId, cx: &mut App) {
@@ -325,6 +476,7 @@ impl Notifier {
             if this.shell.is_some_and(|shell| shell.window_id() == id) {
                 this.shell = None;
                 this.shell_watch.clear();
+                this.host_watch.clear();
                 this.update_badge(cx);
             }
         });
@@ -346,44 +498,35 @@ impl Notifier {
         .detach();
     }
 
-    fn index_changed(&mut self, cx: &mut Context<Self>) {
-        let snapshot = self.hub.read(cx).snapshots(&self.index);
-        let current = current_rows(&self.hub, &self.index, cx).is_some();
+    fn index_changed(&mut self, id: &HostId, cx: &mut Context<Self>) {
+        let Some(host) = self.hosts.get_mut(id) else {
+            return;
+        };
+        let snapshot = host.handle.hub().read(cx).snapshots(&host.index);
         // What waits was gathered against a view that's gone, even if a
         // new snapshot replaced it within one batch.
-        if !current || snapshot != self.index_snapshot {
-            self.index_snapshot = snapshot;
-            self.policy.reset();
-            self.timer = None;
+        if host.rows(cx).is_none() || snapshot != host.index_snapshot {
+            host.index_snapshot = snapshot;
+            host.policy.reset();
+            host.timer = None;
         }
-        self.follow_muted(cx);
+        host.follow_muted(cx);
         self.update_badge(cx);
         self.route_click(cx);
     }
 
-    /// Drops what waits for a banner or sound in muted projects, and has
-    /// the banners of one just muted taken back, an earlier process's too.
-    fn follow_muted(&mut self, cx: &App) {
-        let Some(rows) = current_rows(&self.hub, &self.index, cx) else {
-            return;
-        };
-        self.policy.drop_muted(rows);
-        let muted = policy::muted_projects(rows);
-        if let Some(before) = &self.muted {
-            for project in muted.difference(before) {
-                self.posted.adopt(rows, project);
-            }
-        }
-        self.muted = Some(muted);
-    }
-
-    /// Puts the count on the Dock, leaving out what the user has seen,
-    /// and takes back the banners gone stale.
+    /// Puts the count on the Dock, leaving out what the user has seen and
+    /// the servers not connected, and takes back the banners gone stale.
     fn update_badge(&mut self, cx: &mut App) {
-        let visible = self.visible_agents(cx);
-        let count = current_rows(&self.hub, &self.index, cx).map_or(0, |rows| {
-            (self.seen).count(rows.values(), |id| visible.contains(&id))
-        });
+        let shell = self.shell;
+        let count = (self.hosts.iter_mut())
+            .map(|(id, host)| {
+                let visible = visible_leaves(shell, id, cx);
+                host.rows(cx).map_or(0, |rows| {
+                    (host.seen).count(rows.values(), |id| visible.contains(&Selection::Agent(id)))
+                })
+            })
+            .sum();
         if self.badge != Some(count) {
             self.badge = Some(count);
             notify::set_badge(cx, count);
@@ -394,38 +537,32 @@ impl Notifier {
     /// Takes back the banners whose agent or shell the user looks at in
     /// the active window, or whose agent no longer waits on their cause.
     fn dismiss_stale(&mut self, cx: &mut App) {
-        let seen = if self.window_active(cx) {
-            self.visible_leaves(cx)
-        } else {
-            Vec::new()
-        };
-        let rows = current_rows(&self.hub, &self.index, cx);
-        let stale = self.posted.stale(rows, |leaf| seen.contains(&leaf));
-        for leaf in stale {
-            let id = encode_target_tag(&Hosted::new(self.hub.read(cx).host().clone(), leaf));
-            if let Some(tag) = Tag::new(self.channel.clone(), id) {
-                eprintln!("chasm-app: banner dismissed for {leaf:?}");
-                notify::dismiss(cx, &tag);
-            }
+        let (shell, active) = (self.shell, self.window_active(cx));
+        let mut stale = Vec::new();
+        for (id, host) in &mut self.hosts {
+            let seen = if active {
+                visible_leaves(shell, id, cx)
+            } else {
+                Vec::new()
+            };
+            let rows = host.rows(cx);
+            let gone = host.posted.stale(rows, |leaf| seen.contains(&leaf));
+            stale.extend(gone.into_iter().map(|leaf| id.bind(leaf)));
+        }
+        for Hosted { host, value } in stale {
+            self.dismiss(&host, value, cx);
         }
     }
 
-    /// The agents and shells the active host currently shows in the window.
-    fn visible_leaves(&self, cx: &App) -> Vec<Selection> {
-        let Some(root) = self.shell.and_then(|root| root.read(cx).ok()) else {
-            return Vec::new();
-        };
-        if root.active_host() != self.hub.read(cx).host() {
-            return Vec::new();
+    fn dismiss(&self, host: &HostId, leaf: Selection, cx: &mut App) {
+        if let Some(tag) = self.tag(host, leaf) {
+            eprintln!("chasm-app: banner dismissed for {leaf:?} on {host}");
+            notify::dismiss(cx, &tag);
         }
-        root.active_shell().read(cx).visible_leaves()
     }
 
-    /// The agents the window shows now.
-    fn visible_agents(&self, cx: &App) -> Vec<SessionId> {
-        (self.visible_leaves(cx).into_iter())
-            .filter_map(Selection::agent)
-            .collect()
+    fn tag(&self, host: &HostId, leaf: Selection) -> Option<Tag> {
+        Tag::new(self.channel.clone(), encode_target_tag(&host.bind(leaf)))
     }
 
     /// Whether banners post now. Sounds don't depend on it.
@@ -445,14 +582,14 @@ impl Notifier {
     }
 
     /// Plays `sound` unless one played within [`policy::SOUND_GAP`].
-    fn play(&mut self, sound: &chasm_config::NotificationSound, what: &str) {
-        if self.sound_gate.allow(Instant::now()) {
+    fn play(&mut self, sound: &chasm_config::NotificationSound, what: &str, now: Instant) {
+        if self.sound_gate.allow(now) {
             eprintln!("chasm-app: sound {} for {what}", sound.name());
             sound::play(sound);
         }
     }
 
-    fn edges(&mut self, edges: &AttentionEdges, cx: &mut Context<Self>) {
+    fn edges(&mut self, id: &HostId, edges: &AttentionEdges, cx: &mut Context<Self>) {
         // A program's notification is told once and says all it needs.
         for edge in &edges.0 {
             if !cfg!(target_os = "linux")
@@ -462,34 +599,40 @@ impl Notifier {
                     body,
                 } = edge
             {
-                self.post_notice(*terminal, title, body, cx);
+                self.post_notice(id, *terminal, title, body, cx);
             }
         }
         // Attention edges count only against a current view; one arriving
         // before the view is lost with the connection anyway.
-        if current_rows(&self.hub, &self.index, cx).is_none() {
+        let Some(host) = self.hosts.get_mut(id).filter(|h| h.rows(cx).is_some()) else {
             return;
-        }
-        let now = Instant::now();
+        };
+        let now = cx.background_executor().now();
         for edge in &edges.0 {
-            self.policy.edge(edge, now);
+            host.policy.edge(edge, now);
         }
-        self.follow_muted(cx);
-        self.arm(cx);
+        host.follow_muted(cx);
+        self.arm(id, cx);
     }
 
-    /// Whether the agent's or shell's project is muted, by the rows last
-    /// heard while chasmd is away.
-    fn is_muted(&self, leaf: Selection, cx: &App) -> bool {
-        match self.hub.read(cx).view(&self.index) {
+    /// Whether the project of host `id`'s agent or shell is muted, by the
+    /// rows last heard while its chasmd is away.
+    fn is_muted(&self, id: &HostId, leaf: Selection, cx: &App) -> bool {
+        let Some(host) = self.hosts.get(id) else {
+            return false;
+        };
+        match host.handle.hub().read(cx).view(&host.index) {
             Some((View::Index(rows), _)) => policy::muted(rows, leaf),
             _ => false,
         }
     }
 
-    /// `notifications.banners`.
+    /// This machine's `notifications.banners`, for every host.
     fn scope(&self, cx: &App) -> BannerScope {
-        match self.hub.read(cx).view(&self.workspace) {
+        let Some(local) = self.hosts.get(&HostId::Local) else {
+            return BannerScope::default();
+        };
+        match local.handle.hub().read(cx).view(&local.workspace) {
             Some((View::Workspace(view), _)) => {
                 view.config.as_ref().map(|c| c.banners).unwrap_or_default()
             }
@@ -497,8 +640,10 @@ impl Notifier {
         }
     }
 
+    /// This machine's sounds, for every host.
     fn sounds<'a>(&self, cx: &'a App) -> Option<&'a NotificationSounds> {
-        workspace_sounds(self.hub.read(cx).view(&self.workspace)?)
+        let local = self.hosts.get(&HostId::Local)?;
+        workspace_sounds(local.handle.hub().read(cx).view(&local.workspace)?)
     }
 
     /// Posts a program's notification from `terminal` at once, unless the
@@ -507,22 +652,22 @@ impl Notifier {
     /// terminal's.
     fn post_notice(
         &mut self,
+        host: &HostId,
         terminal: TerminalId,
         title: &str,
         body: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.is_muted(Selection::Terminal(terminal), cx) {
+        if self.is_muted(host, Selection::Terminal(terminal), cx) {
             eprintln!("chasm-app: no alert for terminal {terminal}: its project is muted");
             return;
         }
-        let shown = self
-            .visible_leaves(cx)
-            .contains(&Selection::Terminal(terminal));
+        let shown = visible_leaves(self.shell, host, cx).contains(&Selection::Terminal(terminal));
         if !(shown && self.window_active(cx))
             && let Some(sound) = self.sounds(cx).and_then(|sounds| sounds.shell.clone())
         {
-            self.play(&sound, &format!("terminal {terminal}"));
+            let now = cx.background_executor().now();
+            self.play(&sound, &format!("terminal {terminal}"), now);
         }
         if !self.banners(cx) || self.scope(cx) == BannerScope::NeedsYou {
             return;
@@ -531,17 +676,12 @@ impl Notifier {
             eprintln!("chasm-app: no banner for terminal {terminal}: it is shown");
             return;
         }
-        let Some(tag) = Tag::new(
-            self.channel.clone(),
-            encode_target_tag(&Hosted::new(
-                self.hub.read(cx).host().clone(),
-                Selection::Terminal(terminal),
-            )),
-        ) else {
+        let Some(tag) = self.tag(host, Selection::Terminal(terminal)) else {
             return;
         };
         let title = match title {
-            "" => current_rows(&self.hub, &self.index, cx)
+            "" => (self.hosts.get(host))
+                .and_then(|host| host.rows(cx))
                 .and_then(|rows| match rows.get(&Key::Terminal { id: terminal }) {
                     Some(Row::Terminal(t)) => t.title.clone().or_else(|| t.foreground.clone()),
                     _ => None,
@@ -550,56 +690,69 @@ impl Notifier {
                 .unwrap_or_else(|| "Shell".to_owned()),
             title => title.to_owned(),
         };
+        let (label, host_thread) = host_label(host, cx).unzip();
         let shown = Content {
             title,
+            subtitle: label.unwrap_or_default(),
             body: body.to_owned(),
-            thread: format!("{TERMINAL_TAG}{terminal}"),
-            ..Content::default()
+            thread: content::host_thread(
+                host_thread.as_deref(),
+                format!("{TERMINAL_TAG}{terminal}"),
+            ),
         };
         let outcome = notify::post(cx, &tag, &shown);
         eprintln!("chasm-app: banner for terminal {terminal}: {outcome:?}");
-        if outcome == PostOutcome::Posted {
-            self.posted.shell(terminal);
+        if outcome == PostOutcome::Posted
+            && let Some(host) = self.hosts.get_mut(host)
+        {
+            host.posted.shell(terminal);
         }
         if outcome == PostOutcome::NotAuthorized {
             self.refresh(cx);
         }
     }
 
-    /// Wakes for the next burst due.
-    fn arm(&mut self, cx: &mut Context<Self>) {
-        let Some(due) = self.policy.next_due() else {
-            self.timer = None;
+    /// Wakes for the next burst due on host `id`.
+    fn arm(&mut self, id: &HostId, cx: &mut Context<Self>) {
+        let Some(host) = self.hosts.get_mut(id) else {
             return;
         };
-        self.timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(due.saturating_duration_since(Instant::now()))
-                .await;
-            this.update(cx, |this, cx| this.post_due(cx)).ok();
+        let Some(due) = host.policy.next_due() else {
+            host.timer = None;
+            return;
+        };
+        let id = id.clone();
+        host.timer = Some(cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor();
+            let wait = due.saturating_duration_since(executor.now());
+            executor.timer(wait).await;
+            this.update(cx, |this, cx| this.post_due(&id, cx)).ok();
         }));
     }
 
-    fn post_due(&mut self, cx: &mut Context<Self>) {
-        let visible = self.visible_agents(cx);
-        let Some(rows) = current_rows(&self.hub, &self.index, cx) else {
-            self.policy.reset();
-            self.timer = None;
+    fn post_due(&mut self, id: &HostId, cx: &mut Context<Self>) {
+        let visible = visible_leaves(self.shell, id, cx);
+        let now = cx.background_executor().now();
+        let Some(host) = self.hosts.get_mut(id) else {
             return;
         };
-        let banners = self
-            .policy
-            .due(Instant::now(), rows, |id| visible.contains(&id));
+        let Some(rows) = host.rows(cx) else {
+            host.policy.reset();
+            host.timer = None;
+            return;
+        };
+        let banners = (host.policy).due(now, rows, |id| visible.contains(&Selection::Agent(id)));
+        let handle = host.handle.clone();
         let window_active = self.window_active(cx);
         let sound = self
             .sounds(cx)
             .and_then(|sounds| policy::burst_sound(&banners, sounds, window_active))
             .cloned();
         if let Some(sound) = sound {
-            self.play(&sound, &format!("{} alerts", banners.len()));
+            self.play(&sound, &format!("{} alerts on {id}", banners.len()), now);
         }
         if !self.banners(cx) {
-            self.arm(cx);
+            self.arm(id, cx);
             return;
         }
         // The banner says what the session's peek tells: the start of its
@@ -613,33 +766,36 @@ impl Notifier {
                 preview: true,
                 before: None,
             };
-            self.hub.update(cx, |hub, _| {
+            let of = handle.clone();
+            handle.hub().update(cx, |hub, _| {
                 hub.fetch_then(what, this.clone(), move |this, _, body, cx| {
                     let preview = match body {
                         Ok(FetchBody::Peek { preview, .. }) => preview,
                         _ => None,
                     };
-                    this.post_banner(&banner, preview.as_ref(), cx);
+                    this.post_banner(&of, &banner, preview.as_ref(), cx);
                 })
             });
         }
-        self.arm(cx);
+        self.arm(id, cx);
     }
 
-    /// Posts `banner` with what `preview` tells, unless its cause went,
-    /// its agent came into view or its project was muted while the peek was
-    /// fetched.
+    /// Posts `banner` of host `of` with what `preview` tells, unless its
+    /// cause or its server went, its agent came into view or its project was
+    /// muted while the peek was fetched.
     fn post_banner(
         &mut self,
+        of: &HostHandle,
         banner: &Banner,
         preview: Option<&PeekPreview>,
         cx: &mut Context<Self>,
     ) {
-        if !self.banners(cx) {
+        if of.is_revoked() || !self.banners(cx) {
             return;
         }
-        let visible = self.visible_agents(cx);
-        let Some(rows) = current_rows(&self.hub, &self.index, cx) else {
+        let id = of.id();
+        let agent = Selection::Agent(banner.session);
+        let Some(rows) = self.hosts.get(id).and_then(|host| host.rows(cx)) else {
             return;
         };
         let Some(Row::Session(row)) = rows.get(&Key::Session { id: banner.session }) else {
@@ -647,45 +803,32 @@ impl Notifier {
         };
         if row.disposition.is_some()
             || row.effective_attention.as_ref().map(|a| &a.cause_id) != Some(&banner.cause_id)
-            || visible.contains(&banner.session)
-            || policy::muted(rows, Selection::Agent(banner.session))
+            || visible_leaves(self.shell, id, cx).contains(&agent)
+            || policy::muted(rows, agent)
         {
             return;
         }
-        let host_id = self.hub.read(cx).host().clone();
-        let (host_label, host_thread_id) = match HostRegistry::try_global(cx) {
-            Some(reg) => {
-                let reg = reg.read(cx);
-                if reg.is_multi_host() || !host_id.is_local() {
-                    (
-                        Some(reg.host_display_name(&host_id).to_owned()),
-                        Some(host_id.to_string()),
-                    )
-                } else {
-                    (None, None)
-                }
-            }
-            None => (None, None),
-        };
+        let (host_label, host_thread) = host_label(id, cx).unzip();
         let shown = content::content_for_host(
             row,
             rows,
             &banner.reason,
             preview,
             host_label.as_deref(),
-            host_thread_id.as_deref(),
+            host_thread.as_deref(),
         );
-        let tag_id = encode_target_tag(&Hosted::new(host_id, Selection::Agent(banner.session)));
-        let Some(tag) = Tag::new(self.channel.clone(), tag_id) else {
+        let Some(tag) = self.tag(id, agent) else {
             return;
         };
         let outcome = notify::post(cx, &tag, &shown);
         eprintln!(
-            "chasm-app: banner for {} ({}): {outcome:?}",
+            "chasm-app: banner for {} on {id} ({}): {outcome:?}",
             banner.session, banner.cause_id
         );
-        if outcome == PostOutcome::Posted {
-            self.posted.agent(banner.session, &banner.cause_id);
+        if outcome == PostOutcome::Posted
+            && let Some(host) = self.hosts.get_mut(id)
+        {
+            host.posted.agent(banner.session, &banner.cause_id);
         }
         if outcome == PostOutcome::NotAuthorized {
             // Allowed in System Settings since it was last read?
@@ -732,10 +875,7 @@ impl Notifier {
         };
         // Ignore clicks targeting a forgotten remote host so they never
         // mutate or focus a similarly named local session.
-        if !target.host.is_local()
-            && !HostRegistry::try_global(cx)
-                .is_some_and(|reg| reg.read(cx).entry(&target.host).is_some())
-        {
+        if !self.hosts.contains_key(&target.host) {
             eprintln!(
                 "chasm-app: ignored banner for forgotten host {}",
                 target.host
@@ -743,7 +883,10 @@ impl Notifier {
             return;
         }
         eprintln!("chasm-app: banner clicked for {target:?}");
-        self.click = Some(target);
+        self.click = Some(Click {
+            target,
+            awaited: false,
+        });
         if let Some(shell) = self.shell {
             Self::raise_window(shell, token, cx);
         } else {
@@ -758,36 +901,28 @@ impl Notifier {
     }
 
     /// Opens the clicked banner's agent once the window is there and its
-    /// owning host can route it. Stale or forgotten remote targets never
-    /// fall back to local sessions.
+    /// host's views can show it. A server that hasn't told yet what it runs
+    /// shows meanwhile; the click is over once the user leaves it.
     fn route_click(&mut self, cx: &mut Context<Self>) {
-        if self.shell.is_none() || self.click.is_none() || !self.can_route_click(cx) {
+        let (Some(shell), Some(click)) = (self.shell, &self.click) else {
+            return;
+        };
+        if !click.shows_host() && !self.can_route_click(cx) {
             return;
         }
         // After the window has followed the views that just changed.
         let this = cx.entity().downgrade();
         cx.defer(move |cx| {
-            let Some((shell, target)) = this
-                .update(cx, |this, cx| {
-                    let shell = this.shell?;
-                    this.can_route_click(cx).then_some(())?;
-                    Some((shell, this.click.take()?))
-                })
-                .ok()
-                .flatten()
-            else {
+            let next = this.update(cx, |this, cx| this.next_click(cx));
+            let Some((target, open)) = next.ok().flatten() else {
                 return;
             };
             shell
                 .update(cx, |root, window, cx| {
-                    if let Some(host_shell) = root.shell_for(&target.host).cloned() {
-                        root.activate_host(target.host.clone(), window, cx);
-                        host_shell.update(cx, |shell, cx| {
+                    root.activate_host(target.host.clone(), window, cx);
+                    if open && let Some(shell) = root.shell_for(&target.host).cloned() {
+                        shell.update(cx, |shell, cx| {
                             shell.open_from_banner(target.value, window, cx)
-                        });
-                    } else {
-                        (root.shell().clone()).update(cx, |shell, cx| {
-                            shell.say("That server is no longer connected", cx)
                         });
                     }
                 })
@@ -795,22 +930,21 @@ impl Notifier {
         });
     }
 
-    fn can_route_click(&self, cx: &App) -> bool {
-        let Some(target) = &self.click else {
-            return false;
-        };
-        if target.host.is_local() {
-            return self.can_route(cx);
+    /// The click to act on now, and whether it can open its agent or shell
+    /// or only show its server for now.
+    fn next_click(&mut self, cx: &App) -> Option<(Hosted<Selection>, bool)> {
+        if self.can_route_click(cx) {
+            return self.click.take().map(|click| (click.target, true));
         }
-        // Remote clicks only need the target host to still be registered (or
-        // safely dropped if forgotten); never block on the local hub.
-        HostRegistry::try_global(cx).is_some()
+        let click = self.click.as_mut().filter(|click| click.shows_host())?;
+        click.awaited = true;
+        Some((click.target.clone(), false))
     }
 
-    fn can_route(&self, cx: &App) -> bool {
-        let hub = self.hub.read(cx);
-        let current = |lease: &Lease| hub.view(lease).is_some_and(|(_, current)| current);
-        hub.state().can_act() && current(&self.index) && current(&self.workspace)
+    fn can_route_click(&self, cx: &App) -> bool {
+        (self.click.as_ref())
+            .and_then(|click| self.hosts.get(&click.target.host))
+            .is_some_and(|host| host.can_open(cx))
     }
 
     /// Turns banners on. On macOS it first explains what they do, as the
@@ -961,7 +1095,7 @@ impl Notifier {
         if let Some(shell) = self.shell {
             shell
                 .update(cx, |root, _, cx| {
-                    (root.shell().clone()).update(cx, |shell, cx| shell.say(text, cx))
+                    (root.active_shell().clone()).update(cx, |shell, cx| shell.say(text, cx))
                 })
                 .ok();
         }
@@ -972,7 +1106,8 @@ impl Notifier {
         if let Some(shell) = self.shell {
             shell
                 .update(cx, |root, _, cx| {
-                    (root.shell().clone()).update(cx, |shell, cx| shell.say_banners_denied(cx))
+                    (root.active_shell().clone())
+                        .update(cx, |shell, cx| shell.say_banners_denied(cx))
                 })
                 .ok();
         }
@@ -1038,21 +1173,32 @@ fn last_workspace_sounds_survive_a_reconnect() {
     );
 }
 
-/// The `Index` rows while chasmd's view of them is current.
-fn current_rows<'a>(
-    hub: &Entity<SyncHub>,
-    index: &Lease,
-    cx: &'a App,
-) -> Option<&'a HashMap<Key, Row>> {
-    match hub.read(cx).view(index) {
-        Some((View::Index(rows), true)) => Some(rows),
-        _ => None,
-    }
+/// The agents and shells of `host` the window shows now.
+fn visible_leaves(shell: Option<WindowHandle<Root>>, host: &HostId, cx: &App) -> Vec<Selection> {
+    (shell.and_then(|root| root.read(cx).ok()))
+        .and_then(|root| root.shell_for(host))
+        .map(|shell| shell.read(cx).visible_leaves())
+        .unwrap_or_default()
+}
+
+/// What a banner calls `host`, and what tells its threads from other hosts'.
+/// `None` while there is only this machine.
+fn host_label(host: &HostId, cx: &App) -> Option<(String, String)> {
+    let registry = HostRegistry::try_global(cx)?.read(cx);
+    (registry.is_multi_host()).then(|| {
+        (
+            registry.host_display_name(host).to_owned(),
+            host.to_string(),
+        )
+    })
 }
 
 #[cfg(test)]
 mod host_tests {
+    use chasm_model::SessionId;
+
     use super::*;
+    use crate::sync::SyncHub;
 
     fn sid(n: u16) -> SessionId {
         format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
@@ -1117,6 +1263,7 @@ mod host_tests {
             unprompted: false,
             last_turn_failed: false,
             disposition: None,
+            armed: None,
             stop: None,
             draft_preview: None,
             queued: 0,

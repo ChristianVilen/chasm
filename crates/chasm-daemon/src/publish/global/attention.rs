@@ -52,18 +52,12 @@ pub(super) struct Attention {
     edges: Vec<ServerMsg>,
     /// The snoozes recovery's facts may wake were checked once it finished.
     rechecked: bool,
-    /// Cause IDs already emitted via `AttentionRaised` in this daemon lifetime,
-    /// keyed by session so `forget` releases them cleanly.
-    raised: BTreeMap<SessionId, HashSet<String>>,
-    /// Sessions whose startup open-request check has already run (both remote
-    /// and non-remote once recovery completes, avoiding repeated DB queries).
-    open_reconciled: HashSet<SessionId>,
 }
 
 impl Attention {
     /// When the startup scan finished, if it has. `recovered` reads it from
     /// chasmd until it is known.
-    pub fn live_since(&mut self, recovered: impl FnOnce() -> Option<i64>) -> Option<i64> {
+    fn live_since(&mut self, recovered: impl FnOnce() -> Option<i64>) -> Option<i64> {
         if self.live_since.is_none() {
             self.live_since = recovered();
         }
@@ -124,8 +118,6 @@ impl Attention {
     pub fn forget(&mut self, id: SessionId) {
         self.sessions.remove(&id);
         self.seeding.remove(&id);
-        self.open_reconciled.remove(&id);
-        self.raised.remove(&id);
     }
 
     /// The sessions with a cause that lapsed or a snooze that came due at
@@ -164,83 +156,6 @@ impl Attention {
             .filter(|(id, t)| t.fresh && snoozed(**id))
             .map(|(id, _)| *id)
             .collect()
-    }
-
-    /// Whether `id`'s startup open-request check has already run.
-    pub fn is_open_reconciled(&self, id: SessionId) -> bool {
-        self.open_reconciled.contains(&id)
-    }
-
-    /// Reconciles outstanding `NeedsYou` causes for every pending session in
-    /// `sessions` using a single batch `remote_session_ids(db)` query. When the
-    /// query fails, no session is marked in `open_reconciled` so transient SQL
-    /// errors remain retryable.
-    pub fn reconcile_pending<'a>(
-        &mut self,
-        db: &Connection,
-        sessions: impl IntoIterator<Item = (SessionId, &'a SessionFacts, bool)>,
-        now: i64,
-        recovered: impl FnOnce() -> Option<i64>,
-    ) {
-        if self.live_since(recovered).is_none() {
-            return;
-        }
-        let pending: Vec<(SessionId, &'a SessionFacts, bool)> = sessions
-            .into_iter()
-            .filter(|(id, _, _)| !self.open_reconciled.contains(id))
-            .collect();
-        if pending.is_empty() {
-            return;
-        }
-        let remote_ids = match crate::remote::remote_session_ids(db) {
-            Ok(ids) => ids,
-            // Do not mark sessions reconciled on transient SQL errors.
-            Err(e) => {
-                eprintln!("chasmd: cannot list remote sessions for attention: {e}");
-                return;
-            }
-        };
-        let live_since = self.live_since;
-        for (id, facts, quiet) in pending {
-            self.reconcile_open(id, facts, remote_ids.contains(&id), quiet, now, || {
-                live_since
-            });
-        }
-    }
-
-    /// Reconciles outstanding `NeedsYou` causes already open at startup once
-    /// recovery finishes and `id`'s facts are whole, deduplicating by cause ID
-    /// against both live tracking and prior reconciliation calls. Non-remote
-    /// sessions are simply marked reconciled so they are never queried again.
-    pub fn reconcile_open(
-        &mut self,
-        id: SessionId,
-        facts: &SessionFacts,
-        is_remote: bool,
-        quiet: bool,
-        now: i64,
-        recovered: impl FnOnce() -> Option<i64>,
-    ) {
-        if self.live(id, recovered).is_none() {
-            return;
-        }
-        if !self.open_reconciled.insert(id) || !is_remote || quiet {
-            return;
-        }
-        let raised = self.raised.entry(id).or_default();
-        for a in facts
-            .in_force_at(now)
-            .filter(|a| a.rank == AttentionRank::NeedsYou)
-        {
-            if raised.insert(a.cause_id.clone()) {
-                self.edges.push(ServerMsg::AttentionRaised {
-                    cause_id: a.cause_id.clone(),
-                    session: id,
-                    at_ms: a.cause_ms,
-                    reason: Some(a.reason.clone()),
-                });
-            }
-        }
     }
 
     /// Records when session `id` next needs its row rebuilt: when a cause
@@ -291,14 +206,9 @@ impl Attention {
                     });
                 }
             }
-            let raised = self.raised.entry(id).or_default();
             for a in &next {
                 let marked = facts.marked_unread && a.reason == AttentionReason::TurnCompleted {};
-                if a.cause_ms > since
-                    && !marked
-                    && !tracked.known.contains(&a.cause_id)
-                    && raised.insert(a.cause_id.clone())
-                {
+                if a.cause_ms > since && !marked && !tracked.known.contains(&a.cause_id) {
                     self.edges.push(ServerMsg::AttentionRaised {
                         cause_id: a.cause_id.clone(),
                         session: id,
@@ -372,132 +282,5 @@ impl Attention {
                 tracked.fresh |= needed;
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chasm_model::{LiveState, OpenRequest, Request, RequestId, RunSeq};
-
-    fn session(n: u8) -> SessionId {
-        format!("01ARZ3NDEKTSV4RRFFQ69G5FB{}", (b'0' + n) as char)
-            .parse()
-            .unwrap()
-    }
-
-    fn facts_with_request(session: &SessionId, provider: &str, cause_ms: i64) -> SessionFacts {
-        let mut live = LiveState::default();
-        live.open_requests.push(OpenRequest {
-            id: RequestId {
-                run: RunSeq(1),
-                provider: provider.to_owned(),
-            },
-            req: Request::Approval {
-                tool: "Bash".into(),
-                input: serde_json::json!({}),
-                item: None,
-                always: None,
-                options: None,
-                subagent: None,
-                flagged: None,
-            },
-            opened_ms: cause_ms,
-        });
-        SessionFacts::from_live(session, &live, cause_ms)
-    }
-
-    #[test]
-    fn reconcile_open_surfaces_startup_requests_once_and_dedups_against_live_track() {
-        let mut attn = Attention::default();
-        let s1 = session(1);
-        let quiet_s = session(2);
-        let facts = facts_with_request(&s1, "p1", 100);
-        let expected_cause = facts.in_force_at(600).next().unwrap().cause_id.clone();
-        let recovered = || Some(500);
-
-        // Silent seeding during startup misses the pre-existing request.
-        attn.track(s1, &facts, false, 600, recovered);
-        assert!(attn.take_edges().is_empty());
-
-        // Startup open-request reconciliation raises it once.
-        attn.reconcile_open(s1, &facts, true, false, 600, recovered);
-        let edges = attn.take_edges();
-        assert_eq!(edges.len(), 1);
-        assert!(matches!(
-            &edges[0],
-            ServerMsg::AttentionRaised { cause_id, session, .. }
-            if cause_id == &expected_cause && *session == s1
-        ));
-
-        // Repeated reconciliation and live track do not duplicate the cause.
-        attn.reconcile_open(s1, &facts, true, false, 650, recovered);
-        attn.track(s1, &facts, false, 650, recovered);
-        assert!(attn.take_edges().is_empty());
-
-        // Quiet sessions stay silent.
-        let quiet_facts = facts_with_request(&quiet_s, "p2", 100);
-        attn.reconcile_open(quiet_s, &quiet_facts, true, true, 650, recovered);
-        assert!(attn.take_edges().is_empty());
-    }
-
-    #[test]
-    fn reconcile_pending_leaves_sessions_retryable_on_sql_error() {
-        let mut attn = Attention::default();
-        let s_remote = session(1);
-        let s_local = session(2);
-        let f_remote = facts_with_request(&s_remote, "p1", 100);
-        let f_local = facts_with_request(&s_local, "p2", 100);
-        let recovered = || Some(500);
-
-        // Missing schema triggers a SQL error: neither session may be marked reconciled.
-        let empty_db = Connection::open_in_memory().unwrap();
-        attn.reconcile_pending(
-            &empty_db,
-            [(s_remote, &f_remote, false), (s_local, &f_local, false)],
-            600,
-            recovered,
-        );
-        assert!(!attn.is_open_reconciled(s_remote));
-        assert!(!attn.is_open_reconciled(s_local));
-        assert!(attn.take_edges().is_empty());
-
-        // Once the DB is readable, retrying reconciles both sessions in one batch.
-        let tmp = tempfile::tempdir().unwrap();
-        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
-        crate::command::insert_session(
-            &db,
-            s_remote,
-            "default",
-            "/tmp",
-            chasm_model::Harness::Claude,
-            false,
-            1,
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO launch_requests \
-             (request_id, digest, state, project_id, worktree_path, \
-              session_id, prompt_action_id, created_at, updated_at) \
-             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FA1', 'd', 'accepted', 'p1', '/wt/r', \
-                     ?1, '01ARZ3NDEKTSV4RRFFQ69G5FA2', 1, 1)",
-            [s_remote.to_string()],
-        )
-        .unwrap();
-
-        attn.reconcile_pending(
-            &db,
-            [(s_remote, &f_remote, false), (s_local, &f_local, false)],
-            600,
-            recovered,
-        );
-        assert!(attn.is_open_reconciled(s_remote));
-        assert!(attn.is_open_reconciled(s_local));
-        let edges = attn.take_edges();
-        assert_eq!(edges.len(), 1);
-        assert!(matches!(
-            &edges[0],
-            ServerMsg::AttentionRaised { session, .. } if *session == s_remote
-        ));
     }
 }

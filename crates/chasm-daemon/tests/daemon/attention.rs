@@ -652,6 +652,18 @@ fn edges_follow_rows_and_stay_silent_for_what_a_restart_finds() {
         text: "later".into(),
         base_rev: DraftRev(0),
     });
+    // As one launched here from another machine is recorded.
+    live.env
+        .db()
+        .execute(
+            "INSERT INTO launch_requests \
+             (request_id, digest, state, project_id, worktree_path, \
+              session_id, prompt_action_id, created_at, updated_at) \
+             VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FA1', 'd', 'accepted', 'p1', '/wt/r', \
+                     ?1, '01ARZ3NDEKTSV4RRFFQ69G5FA2', 1, 1)",
+            [b.to_string()],
+        )
+        .unwrap();
     drop(app);
 
     // A restart finds both open causes and raises neither: the next edge

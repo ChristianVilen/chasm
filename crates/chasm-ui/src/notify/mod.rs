@@ -350,18 +350,32 @@ pub fn badge_label(cx: &App) -> Option<String> {
     cx.global::<Notifications>().native.badge_label()
 }
 
+/// What a system made by [`init_for_tests`] was given.
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+pub struct Given {
+    pub posted: std::cell::RefCell<Vec<(Tag, Content)>>,
+    pub dismissed: std::cell::RefCell<Vec<Tag>>,
+}
+
 /// Like [`init`], with a system that grants every request at once and
 /// reads `status` as the permission, for hosts' tests.
 #[cfg(feature = "test-support")]
-pub fn init_for_tests(cx: &mut App, status: Status) {
-    struct Granting(Status);
+pub fn init_for_tests(cx: &mut App, status: Status) -> Rc<Given> {
+    struct Granting(Status, Rc<Given>);
     impl Native for Granting {
         fn supported(&self) -> bool {
             self.0 != Status::Unavailable
         }
         fn listen(&self, _: ClickSender) {}
-        fn post(&self, _: &str, _: &Content) {}
-        fn dismiss(&self, _: &str) {}
+        fn post(&self, identifier: &str, content: &Content) {
+            let tag = Tag::parse(identifier).expect("a tag");
+            self.1.posted.borrow_mut().push((tag, content.clone()));
+        }
+        fn dismiss(&self, identifier: &str) {
+            let tag = Tag::parse(identifier).expect("a tag");
+            self.1.dismissed.borrow_mut().push(tag);
+        }
         fn request_authorization(&self, done: Box<dyn FnOnce(Result<bool, String>) + Send>) {
             done(Ok(self.0 != Status::Denied));
         }
@@ -373,7 +387,9 @@ pub fn init_for_tests(cx: &mut App, status: Status) {
             None
         }
     }
-    install(Rc::new(Granting(status)), cx);
+    let given = Rc::new(Given::default());
+    install(Rc::new(Granting(status, given.clone())), cx);
+    given
 }
 
 #[cfg(test)]

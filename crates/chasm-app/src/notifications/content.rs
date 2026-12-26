@@ -65,15 +65,20 @@ pub fn content_for_host(
         Some(project) => format!("project:{}", project.0),
         None => format!("session:{}", row.id),
     };
-    let thread = match host_thread_id.map(str::trim).filter(|h| !h.is_empty()) {
-        Some(id) => format!("host:{id}:{thread_base}"),
-        None => thread_base,
-    };
     Content {
         title: title.or(project).unwrap_or_else(|| "Chasm".to_owned()),
         subtitle: subtitle.join(SEPARATOR),
         body: body(row, reason, preview),
-        thread,
+        thread: host_thread(host_thread_id, thread_base),
+    }
+}
+
+/// `thread` as host `id`'s own, so that banners of two hosts never stack
+/// together.
+pub fn host_thread(id: Option<&str>, thread: String) -> String {
+    match id {
+        Some(id) => format!("host:{id}:{thread}"),
+        None => thread,
     }
 }
 

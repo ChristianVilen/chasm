@@ -1725,27 +1725,6 @@ impl Actor {
         let quiet = entry.disposition.set_aside() || entry.side_chat_of.is_some();
         self.attention
             .track(id, &entry.facts, quiet, now, recovered(&self.setup.shared));
-        if !self.attention.is_open_reconciled(id)
-            && self
-                .attention
-                .live_since(recovered(&self.setup.shared))
-                .is_some()
-        {
-            match crate::remote::remote_root(&self.setup.db, id) {
-                Ok(root) => {
-                    self.attention.reconcile_open(
-                        id,
-                        &entry.facts,
-                        root.is_some(),
-                        quiet,
-                        now,
-                        recovered(&self.setup.shared),
-                    );
-                }
-                // Keep the session retryable when the SQL lookup fails.
-                Err(e) => eprintln!("chasmd: cannot check remote lineage for {id}: {e}"),
-            }
-        }
         self.attention
             .schedule(id, &entry.facts, entry.disposition.snooze.as_ref(), now);
         // Until it runs and its agent reports its own; read each time
@@ -1912,8 +1891,7 @@ impl Actor {
     }
 
     fn update_phase(&mut self) {
-        // Recovery's facts are whole: they may wake snoozes and surface open
-        // requests on remote-lineage sessions that edge-only tracking missed.
+        // Recovery's facts are whole: they may wake snoozes.
         let sessions = &self.sessions;
         let woken = self.attention.recheck(recovered(&self.setup.shared), |id| {
             sessions[&id].snooze().is_some()
@@ -1922,22 +1900,6 @@ impl Actor {
             self.publish_session(id);
         }
         let phase = self.phase();
-        if matches!(phase, DaemonPhase::Ready {}) {
-            let now = now_ms();
-            let pending = self.sessions.iter().map(|(id, entry)| {
-                let quiet = entry.disposition.set_aside() || entry.side_chat_of.is_some();
-                (*id, &entry.facts, quiet)
-            });
-            self.attention.reconcile_pending(
-                &self.setup.db,
-                pending,
-                now,
-                recovered(&self.setup.shared),
-            );
-            for edge in self.attention.take_edges() {
-                self.broadcast(edge);
-            }
-        }
         if self.index.phase.as_ref() == Some(&phase) {
             return;
         }
