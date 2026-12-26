@@ -1,6 +1,8 @@
 //! Read-only host identity metadata and durable remote launch/activity
 //! queries backed by the tables added in migration `0049_remote_servers.sql`.
 
+use std::sync::LazyLock;
+
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     CheckoutValidation, DirectoryEntry, FetchBody, FetchError, LaunchRequestId, LaunchStatus,
@@ -292,17 +294,21 @@ pub(crate) fn remote_root(
     Ok(found.and_then(|s| s.parse().ok()))
 }
 
-/// Returns whether either `a` or `b` belongs to an accepted remote launch
-/// lineage tree.
-pub(crate) fn belongs_to_remote_tree(
-    db: &Connection,
-    a: SessionId,
-    b: SessionId,
-) -> rusqlite::Result<bool> {
-    Ok(remote_root(db, a)?.is_some() || remote_root(db, b)?.is_some())
+/// Whether this chasmd is a server's. Asked first as chasmd starts, before
+/// an update can replace the files that tell.
+pub(crate) fn on_server() -> bool {
+    static SERVER: LazyLock<bool> = LazyLock::new(|| chasm_core::remote::headless() == Some(true));
+    *SERVER
 }
 
-/// Durable remote-lineage activity event written to `remote_activity`.
+/// Whether `session`'s work is recorded for a user who is away: every
+/// session's on a server, and elsewhere that of a remote launch and of the
+/// sessions started from it.
+pub(crate) fn recorded(db: &Connection, session: SessionId) -> rusqlite::Result<bool> {
+    Ok(on_server() || remote_root(db, session)?.is_some())
+}
+
+/// Durable activity event written to `remote_activity`.
 pub(crate) enum Activity<'a> {
     Started {
         session: SessionId,
@@ -1075,8 +1081,8 @@ mod tests {
         assert_eq!(remote_root(&db, local_child).unwrap(), None);
         assert_eq!(remote_root(&db, cyc_a).unwrap(), None);
 
-        assert!(belongs_to_remote_tree(&db, local, grandchild).unwrap());
-        assert!(!belongs_to_remote_tree(&db, local, local_child).unwrap());
+        assert!(recorded(&db, grandchild).unwrap());
+        assert!(!recorded(&db, local_child).unwrap());
     }
 
     #[test]

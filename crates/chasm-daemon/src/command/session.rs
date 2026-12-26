@@ -93,7 +93,7 @@ pub(super) fn decide(
                 insert_session(tx, session, &profile, &cwd, *harness, *ask_approvals, now)?;
                 set_parent(tx, session, *parent)?;
                 if let Some(parent) = *parent
-                    && crate::remote::remote_root(tx, parent)?.is_some()
+                    && crate::remote::recorded(tx, parent)?
                 {
                     crate::remote::record_activity(
                         tx,

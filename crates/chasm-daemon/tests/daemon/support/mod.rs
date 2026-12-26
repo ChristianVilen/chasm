@@ -44,6 +44,10 @@ pub fn shim_bin() -> &'static Path {
     })
 }
 
+fn chasmd_bin() -> PathBuf {
+    chasm_fake::locate::own_bin("CHASM_TEST_CHASMD_BIN", env!("CARGO_BIN_EXE_chasmd"))
+}
+
 pub fn uid() -> u32 {
     // SAFETY: no preconditions.
     unsafe { libc::geteuid() }
@@ -310,6 +314,20 @@ impl Env {
         shim
     }
 
+    fn server_bin(&self) -> PathBuf {
+        self.home.path().join("server/chasmd")
+    }
+
+    /// Has the next chasmd be a server's: one of a headless installation.
+    pub fn install_headless(&self) {
+        let bin = self.server_bin();
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(bin.with_file_name(".chasm-headless"), "1\n").unwrap();
+        if fs::hard_link(chasmd_bin(), &bin).is_err() {
+            fs::copy(chasmd_bin(), &bin).unwrap();
+        }
+    }
+
     /// Runs the chasmd binary on this channel.
     /// Its stderr is appended to [`Env::chasmd_log`].
     pub fn chasmd(&self) -> Child {
@@ -323,28 +341,31 @@ impl Env {
             .append(true)
             .open(self.chasmd_log())
             .unwrap();
-        chasm_fake::locate::channel_command(chasm_fake::locate::own_bin(
-            "CHASM_TEST_CHASMD_BIN",
-            env!("CARGO_BIN_EXE_chasmd"),
-        ))
-        .env("HOME", self.home.path())
-        // History must index only the test's transcripts. Explicit harness
-        // directories in `vars` still override the temporary home.
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .env_remove("CODEX_HOME")
-        .env_remove("CHASM_AGY_STORE")
-        .env_remove("PI_CODING_AGENT_DIR")
-        .env_remove("PI_CODING_AGENT_SESSION_DIR")
-        .env(chasm_config::CONFIG_ENV, self.config_path())
-        .env("CHASM_CHANNEL", self.paths.channel.as_str())
-        // No test asks a model for a title unless it says so.
-        .env(chasm_daemon::titles::TITLE_BIN_ENV, "")
-        .envs(vars.iter().copied())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log)
-        .spawn()
-        .unwrap()
+        let server = self.server_bin();
+        let bin = if server.exists() {
+            server
+        } else {
+            chasmd_bin()
+        };
+        chasm_fake::locate::channel_command(bin)
+            .env("HOME", self.home.path())
+            // History must index only the test's transcripts. Explicit harness
+            // directories in `vars` still override the temporary home.
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env_remove("CHASM_AGY_STORE")
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env(chasm_config::CONFIG_ENV, self.config_path())
+            .env("CHASM_CHANNEL", self.paths.channel.as_str())
+            // No test asks a model for a title unless it says so.
+            .env(chasm_daemon::titles::TITLE_BIN_ENV, "")
+            .envs(vars.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap()
     }
 
     /// Waits until no chasmd holds the channel's lock. A killed chasmd can

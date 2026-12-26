@@ -281,11 +281,6 @@ impl Turn {
         self.first
     }
 
-    /// Its last reply so far, as its report would carry it.
-    pub fn reply(&self) -> Option<&str> {
-        self.reply.as_ref().map(|(_, text)| text.as_str())
-    }
-
     pub fn record(&mut self, change: &ItemChange) {
         let ItemChange::Upsert { seq, item } = change else {
             return;
@@ -514,7 +509,7 @@ pub(crate) fn owed(
 }
 
 /// Like [`owed`], except prompts listed in `enrolled` (unsettled
-/// `report_obligations` for newly enrolled remote work) bypass the
+/// `report_obligations` of recorded work) bypass the
 /// [`RECENT`] window so delayed reports survive outages longer than
 /// ten minutes without waking previously completed local sessions.
 #[allow(clippy::too_many_arguments)]
@@ -595,7 +590,7 @@ fn with_reset(live: &LiveState, outcome: &TurnOutcome, now_ms: i64) -> TurnOutco
     }
 }
 /// Returns unsettled `(prompt_action_id, parent_session_id)` pairs enrolled in
-/// `report_obligations` for `worker`. Local sessions have no rows here.
+/// `report_obligations` for `worker`.
 pub(crate) fn open_turn_prompts(
     db: &rusqlite::Connection,
     worker: SessionId,
@@ -623,8 +618,8 @@ fn turn_obligation(worker: SessionId, action: ActionId) -> String {
     format!("turn:{worker}:{action}")
 }
 
-/// Enrolls a durable `kind = 'turn'` report obligation for newly submitted
-/// remote-lineage agent prompts inside the caller's prompt-insert transaction.
+/// Enrolls a durable `kind = 'turn'` report obligation for a newly submitted
+/// agent prompt of recorded work ([`crate::remote::recorded`]) inside the caller's prompt-insert transaction.
 pub(crate) fn enroll_turn_obligation(
     tx: &rusqlite::Connection,
     worker: SessionId,
@@ -632,8 +627,7 @@ pub(crate) fn enroll_turn_obligation(
     action_id: ActionId,
     now_ms: i64,
 ) -> rusqlite::Result<()> {
-    let is_remote = crate::remote::belongs_to_remote_tree(tx, sender, worker)?;
-    if !is_remote {
+    if !(crate::remote::recorded(tx, sender)? || crate::remote::recorded(tx, worker)?) {
         return Ok(());
     }
     let id = turn_obligation(worker, action_id);
@@ -989,8 +983,8 @@ fn merge_text(worker: &str, name: &str, merged: &str, subjects: &[String]) -> St
     text
 }
 
-/// Records inside `tx` that `worker` merged its worktree, when either session
-/// belongs to a remote tree: as activity, and as the obligation to report it.
+/// Records inside `tx` that `worker` merged its worktree, when either
+/// session's work is recorded ([`crate::remote::recorded`]): as activity, and as the obligation to report it.
 /// A merge that `remove`s the worktree has no report of its own, as that of
 /// the worker's turn tells of it.
 #[allow(clippy::too_many_arguments)]
@@ -1005,7 +999,7 @@ fn enroll_merge(
     worktree: &str,
     now: i64,
 ) -> rusqlite::Result<()> {
-    if !crate::remote::belongs_to_remote_tree(tx, parent, worker)? {
+    if !(crate::remote::recorded(tx, parent)? || crate::remote::recorded(tx, worker)?) {
         return Ok(());
     }
     if !remove {
@@ -1433,101 +1427,30 @@ pub(crate) fn reconcile_obligations(shared: &Arc<Shared>) {
                 else {
                     continue;
                 };
-                let meta: Option<(String, Option<String>)> = shared
-                    .with_db(|db| {
-                        let cwd: Option<String> = db
-                            .query_row(
-                                "SELECT cwd FROM sessions WHERE session_id = ?1",
-                                [&row.worker],
-                                |r| r.get(0),
-                            )
-                            .optional()?;
-                        let Some(cwd) = cwd else {
-                            return Ok::<_, rusqlite::Error>(None);
-                        };
-                        let status: Option<String> = db
-                            .query_row(
-                                "SELECT status FROM prompts WHERE action_id = ?1",
-                                [action.to_string()],
-                                |r| r.get(0),
-                            )
-                            .optional()?;
-                        Ok(Some((cwd, status)))
-                    })
-                    .ok()
-                    .flatten();
-                let Some((cwd, prompt_status)) = meta else {
-                    // Worker session no longer exists; settle obligation cleanly.
-                    let _ = shared.with_db(|db| {
-                        db.execute(
-                            "UPDATE report_obligations SET settled_at = ?1 WHERE obligation_id = ?2",
-                            params![crate::now_ms(), row.id],
+                let settled = shared.with_db(|db| {
+                    let gone = !db
+                        .prepare("SELECT 1 FROM sessions WHERE session_id = ?1")?
+                        .exists([&row.worker])?;
+                    let status: Option<String> = db
+                        .query_row(
+                            "SELECT status FROM prompts WHERE action_id = ?1",
+                            [action.to_string()],
+                            |r| r.get(0),
                         )
-                    });
-                    continue;
-                };
-                if matches!(prompt_status.as_deref(), Some("queued")) {
-                    continue;
-                }
-                if matches!(prompt_status.as_deref(), Some("failed" | "unsent")) {
-                    let _ = shared.with_db(|db| {
-                        db.execute(
-                            "UPDATE report_obligations SET settled_at = ?1 WHERE obligation_id = ?2",
-                            params![crate::now_ms(), row.id],
-                        )
-                    });
-                    continue;
-                }
-                let Ok(snapshot) = shared.engine().snapshot(&row.worker) else {
-                    continue;
-                };
-                if matches!(snapshot.live.turn, TurnState::Running { .. }) {
-                    continue;
-                }
-                // Only settle from last_turn_end when that turn actually
-                // contains this prompt obligation; otherwise an earlier turn
-                // could prematurely close a newly dispatched prompt.
-                if !snapshot.owes.contains(&(action, parent)) {
-                    continue;
-                }
-                let Some(end) = snapshot.live.last_turn_end.clone() else {
-                    continue;
-                };
-                let name = Path::new(&cwd)
-                    .file_name()
-                    .map_or_else(|| row.worker.clone(), |n| n.to_string_lossy().into_owned());
-                let what = What::Ended {
-                    turn: end.turn,
-                    outcome: with_reset(&snapshot.live, &end.outcome, crate::now_ms()),
-                    reply: snapshot.reply,
-                };
-                let report_key = key(&what, action);
-                // An interrupt is not reported: the obligation stays open.
-                let Some(report_text) = text(&what, &name, &row.worker[..10.min(row.worker.len())])
-                else {
-                    continue;
-                };
-                let completed = (!matches!(end.outcome, TurnOutcome::Interrupted {})).then(|| {
-                    (
-                        format!("complete:{worker}:{}.{}", end.turn.run.0, end.turn.n),
-                        cwd,
-                    )
+                        .optional()?;
+                    if !gone && !matches!(status.as_deref(), Some("failed" | "unsent")) {
+                        return Ok(false);
+                    }
+                    db.execute(
+                        "UPDATE report_obligations SET settled_at = ?1 WHERE obligation_id = ?2",
+                        params![crate::now_ms(), row.id],
+                    )?;
+                    Ok::<_, rusqlite::Error>(true)
                 });
-                if let Err(e) = send_one(
-                    shared,
-                    worker,
-                    parent,
-                    &[report_key],
-                    &[row.id],
-                    &report_text,
-                    completed.as_ref().map(|(c, w)| (c.as_str(), w.as_str())),
-                    ChasmSource::Report {
-                        session: worker,
-                        request: None,
-                    },
-                    None,
-                ) {
-                    eprintln!("chasmd: cannot reconcile turn obligation: {e}");
+                // Its actor offers the report as after any turn, held for
+                // background work or a wake-up where one is due.
+                if matches!(settled, Ok(false)) {
+                    shared.engine().reoffer_reports(&row.worker);
                 }
             }
             _ => {}
@@ -1636,7 +1559,8 @@ fn send_one(
             (false, true)
         };
         if let Some((cause, worktree)) = completed
-            && crate::remote::belongs_to_remote_tree(&tx, session, to).map_err(sql)?
+            && (crate::remote::recorded(&tx, session).map_err(sql)?
+                || crate::remote::recorded(&tx, to).map_err(sql)?)
         {
             crate::remote::record_activity(
                 &tx,

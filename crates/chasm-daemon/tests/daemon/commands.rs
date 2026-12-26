@@ -9283,6 +9283,90 @@ fn a_wake_up_armed_in_a_reported_turn_reports_the_turn_it_wakes() {
     );
 }
 
+/// A worker's turn, prompted by another agent, that ends while chasmd is
+/// down for an hour. chasmd is a server's from the start if `before`, and
+/// from the outage on in any case. Returns the texts of the reports queued
+/// for the sender and the activity kept, after two more restarts.
+fn report_after_an_outage(before: bool) -> (Vec<String>, Vec<String>) {
+    let u = "00000000-0000-4000-8000-000000000001";
+    let init = r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#;
+    let boss_script = format!(">>> {INIT}\n{init}\n### hang\n");
+    let worker_script = format!(
+        ">>> {INIT}\n{init}\n### prompt {u}\n{}\n{}\n### await $FAKE_CLAUDE_DIR/go\n{}\n{}\n### hang\n",
+        system_init(),
+        replay(u, "task"),
+        assistant("msg_1", "all done"),
+        result(),
+    );
+    let mut live = Live::new(&[&boss_script, &worker_script]);
+    let clock = live.env.home.path().join("clock");
+    live.os_vars
+        .push((chasm_core::clock::ENV, clock.clone().into()));
+    live.kill9();
+    if before {
+        live.env.install_headless();
+    }
+    live.start();
+    let (boss_id, _) = live.new_session();
+    live.sent(&boss_id, INIT);
+    let (worker_id, run) = live.new_session();
+    live.sent(&worker_id, INIT);
+    let mut app = App::new(&live);
+    let mut task = send(worker_id.parse().unwrap(), "task", SendMode::Queue);
+    if let Action::Send { from, .. } = &mut task {
+        *from = Some(boss_id.parse().unwrap());
+    }
+    assert_eq!(app.act(task), done(None));
+    wait_until("the worker's turn to start", || {
+        live.live_state(&worker_id).last_turn.is_some()
+    });
+    drop(app);
+
+    live.kill9();
+    fs::write(live.fake.path().join("go"), "").unwrap();
+    let out = live.dir(&worker_id, &run).join(session_dir::OUT);
+    wait_until("the worker's turn to end", || {
+        fs::read_to_string(&out).is_ok_and(|o| o.contains(r#""type":"result""#))
+    });
+    if !before {
+        live.env.install_headless();
+    }
+    fs::write(&clock, (wall_ms() + 3_600_000).to_string()).unwrap();
+    for _ in 0..3 {
+        live.start();
+        assert!(live.live_state(&worker_id).last_turn_end.is_some());
+        // Time for a report to go out.
+        std::thread::sleep(Duration::from_millis(700));
+        live.kill9();
+    }
+    let db = live.env.db();
+    let texts = |sql: &str| -> Vec<String> {
+        let mut stmt = db.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    (
+        texts("SELECT text FROM prompts WHERE text LIKE '%finished its turn%'"),
+        texts("SELECT kind FROM remote_activity"),
+    )
+}
+
+/// On a server a report outlasts any outage, however its sessions were
+/// started, and is delivered once.
+#[test]
+fn a_servers_report_outlasts_a_long_outage() {
+    let (reports, activity) = report_after_an_outage(true);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].contains("all done"), "{reports:?}");
+    assert_eq!(activity, ["worker_completed"]);
+}
+
+/// What was asked for before chasmd was a server's wakes nobody later.
+#[test]
+fn work_from_before_a_server_wakes_nobody_after_a_long_outage() {
+    assert_eq!(report_after_an_outage(false), (Vec::new(), Vec::new()));
+}
+
 /// A recurring heartbeat carries no report: the turn that set it is
 /// reported at once, and its wakes are the agent's own.
 #[test]

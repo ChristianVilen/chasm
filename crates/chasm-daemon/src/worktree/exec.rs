@@ -805,9 +805,7 @@ pub(super) fn reopen(
                 .map_err(internal)?;
             command::set_parent(&tx, *session, from).map_err(internal)?;
             if let Some(parent) = from
-                && crate::remote::remote_root(&tx, parent)
-                    .map_err(internal)?
-                    .is_some()
+                && crate::remote::recorded(&tx, parent).map_err(internal)?
             {
                 crate::remote::record_activity(
                     &tx,
@@ -1021,7 +1019,7 @@ pub(super) fn attach(
         command::insert_session(&tx, session, &profile, &cwd, harness, false, now)?;
         command::set_parent(&tx, session, op.request.from)?;
         if let Some(parent) = op.request.from
-            && crate::remote::remote_root(&tx, parent)?.is_some()
+            && crate::remote::recorded(&tx, parent)?
         {
             crate::remote::record_activity(
                 &tx,

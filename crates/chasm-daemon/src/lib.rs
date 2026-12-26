@@ -428,6 +428,7 @@ impl Daemon {
         #[cfg(target_os = "linux")]
         lock.record_runtime(&runtime_lock, runtime_dir)
             .map_err(|e| other("cannot record the runtime directory", &e))?;
+        remote::on_server();
         let mut conn = db::open(&paths.data_dir.join(db::DB_FILE))
             .map_err(|e| other("cannot open the database", &e))?;
         let store_id = db::store_id(&conn).map_err(|e| other("cannot read store_id", &e))?;

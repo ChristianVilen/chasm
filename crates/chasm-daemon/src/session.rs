@@ -145,10 +145,7 @@ pub(crate) struct Snapshot {
     pub shell_activity: Option<crate::idle_stop::ShellActivity>,
     pub missed_steers: Vec<ActionId>,
     pub control: Option<(String, Vec<u8>)>,
-    /// The last reply of its latest turn an agent's prompt could start,
-    /// as its report would carry it.
-    pub reply: Option<String>,
-    /// The first turn ID of that turn, which a steer doesn't change.
+    /// The first turn ID of its latest turn an agent's prompt could start, which a steer doesn't change.
     pub turn: Option<chasm_model::TurnId>,
     /// The prompts of other agents that turn reports on: each one's action
     /// and sender.
@@ -181,6 +178,8 @@ enum Msg {
     UserMessages(Sender<Result<Vec<Item>, String>>),
     Item(chasm_model::ItemId, Sender<Result<Option<Item>, String>>),
     Live(Sender<Result<Snapshot, String>>),
+    /// Offer what the session owes other agents again.
+    ReofferReports,
     /// Decode every run whose end is recorded, report the facts, answer
     /// whether the decoding failed, and exit if nothing keeps the actor.
     CatchUp(Sender<CaughtUp>),
@@ -858,6 +857,13 @@ impl Engine {
     /// projected first, and their transcripts captured.
     pub fn live(&self, session: &str) -> Result<LiveState, String> {
         Ok(self.snapshot(session)?.live)
+    }
+
+    /// Has the actor of `session` offer what it owes again ([`crate::report`]).
+    pub(crate) fn reoffer_reports(&self, session: &str) {
+        if self.exists(session) {
+            self.send(session, Msg::ReofferReports);
+        }
     }
 
     pub(crate) fn snapshot(&self, session: &str) -> Result<Snapshot, String> {
@@ -1580,6 +1586,15 @@ impl Actor {
                 let _ = reply.send(item);
             }
             Msg::Mcp(run, servers) => self.publish.mcp = Some((run, servers)),
+            Msg::ReofferReports => {
+                match self.catch_up() {
+                    Ok(()) => {
+                        self.observe();
+                    }
+                    Err(e) => eprintln!("chasmd: session {}: {e}", self.session),
+                }
+                self.reported = None;
+            }
             Msg::Live(reply) => {
                 let live = self.catch_up().map(|()| {
                     self.observe();
@@ -1590,7 +1605,6 @@ impl Actor {
                         shell_activity: self.projector().shell_activity(),
                         missed_steers: self.projector().missed_steers().to_vec(),
                         control: self.projector().pending_control(),
-                        reply: self.projector().report().reply().map(str::to_owned),
                         turn: self.projector().report().first(),
                         owes: match self.session.parse() {
                             Ok(me) => self.projector().report().owes(me),
