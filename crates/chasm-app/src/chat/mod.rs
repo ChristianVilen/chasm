@@ -40,6 +40,7 @@ pub mod file_mention;
 pub mod find;
 mod findings;
 mod follow;
+mod follow_up;
 mod foot;
 mod git_mention;
 mod glide;
@@ -181,6 +182,8 @@ pub struct ChatView {
     answered: HashMap<RequestId, (chasm_model::OpenRequest, dock::Outcome)>,
     /// The approval card that has just closed and is on its way out.
     leaving: Option<dock::Leaving>,
+    /// The request a follow-up would answer, and since when it was in view.
+    request_shown: follow_up::Shown,
     /// What answering an approval from the keyboard goes by.
     approval_keys: approval_keys::ApprovalKeys,
     interactions: HashMap<RequestId, interaction::Card>,
@@ -241,6 +244,9 @@ pub struct ChatView {
     confirm_speed: Option<String>,
     /// The composer's walk through earlier prompts.
     recall: recall::Recall,
+    /// The request a prompt recalled now answers: the one the draft the
+    /// walk started from would.
+    recalled_for: Option<RequestId>,
     /// The composer's menu of commands or files.
     completing: composer::Completing,
     /// The drawer of stashed drafts is open.
@@ -683,7 +689,10 @@ impl ChatView {
             this.release_markup(cx);
             if this.mode == Mode::Active {
                 let session = this.session;
-                this.actions.update(cx, |a, cx| a.flush(session, cx));
+                this.actions.update(cx, |a, cx| {
+                    a.set_answerable(session, None);
+                    a.flush(session, cx);
+                });
             }
         })
         .detach();
@@ -804,6 +813,7 @@ impl ChatView {
             answered: HashMap::new(),
             leaving: None,
             approval_keys: Default::default(),
+            request_shown: Default::default(),
             interactions: HashMap::new(),
             secret: None,
             async_answers: HashMap::new(),
@@ -829,6 +839,7 @@ impl ChatView {
             setting_menu: None,
             confirm_speed: None,
             recall: recall::Recall::default(),
+            recalled_for: None,
             completing: composer::Completing::default(),
             stash_open: false,
             stash_tab_hovered: false,
@@ -1166,6 +1177,8 @@ impl ChatView {
             self.leave_transcript(cx);
             self.dismiss_new();
             self.end_rewind(false, cx);
+            let session = self.session;
+            (self.actions).update(cx, |a, _| a.set_answerable(session, None));
         }
         if self.mode == Mode::ReadOnly {
             self.sync_editor(cx);
@@ -2500,6 +2513,7 @@ impl Render for ChatView {
         }
         self.reconcile(window, cx);
         self.note_approval(cx);
+        self.note_request(cx);
         let settled = attachments::texts_settled(cx);
         if self
             .find

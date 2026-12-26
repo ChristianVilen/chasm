@@ -49,7 +49,7 @@ pub(super) struct ApprovalKeys {
     /// The keys, while they go to this chat.
     keys: Option<ReplyKeys>,
     /// The host doesn't draw the chat, though it keeps it.
-    off_screen: bool,
+    pub off_screen: bool,
     /// The request the keys answer, and when its card was first drawn.
     drawn: Option<(RequestId, Instant)>,
     /// The dock's scroll, and the place in it of the request's card.
@@ -195,8 +195,12 @@ impl ChatView {
             state.off_screen = !on_screen;
             // Back on screen, its request is new to the user again.
             state.drawn = None;
+            self.request_shown = Default::default();
+            let session = self.session;
+            (self.actions).update(cx, |a, _| a.set_answerable(session, None));
             cx.notify();
         }
+        let state = &mut self.approval_keys;
         if state.keys != keys {
             state.keys = keys;
             cx.notify();

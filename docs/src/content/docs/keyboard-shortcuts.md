@@ -170,7 +170,7 @@ These work while the Changes panel has focus.
 
 | Action | Key |
 | --- | --- |
-| Send prompt (or steer a running turn) | `Enter` (or `⌘↩` on macOS, `Ctrl+Enter` on Linux/Windows) |
+| Send prompt (steer a running turn, or [answer an open request](/agents/#approvals)) | `Enter` (or `⌘↩` on macOS, `Ctrl+Enter` on Linux/Windows) |
 | Queue follow-up while agent is running | `⌥Enter` (`Alt+Enter`) |
 | Stop running turn (when composer is empty) | `Esc` |
 | Rewind conversation & files (when idle) | `Esc Esc` |

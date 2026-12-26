@@ -874,7 +874,8 @@ fn asking_form(draft: &str) -> chasm_protocol::LiveSnapshot {
 }
 
 /// A Codex session with `draft` as its follow-up, the caret after its
-/// fourth byte, then asking a form.
+/// fourth byte, then asking a form, whose first question the user has the
+/// composer answer.
 fn form_over<'a>(
     cx: &'a mut TestAppContext,
     draft: &str,
@@ -885,6 +886,10 @@ fn form_over<'a>(
         chat.editor.update(cx, |e, cx| e.select_range(4..4, cx));
     });
     serve_live(cx, vec![(1, asking_form(draft))], 1);
+    chat.update_in(cx, |chat, window, cx| {
+        chat.write_own(&ask_id(), 0, window, cx)
+    });
+    cx.run_until_parked();
     (chat, cx)
 }
 
@@ -897,21 +902,36 @@ fn own(chat: &Entity<ChatView>, qi: usize, cx: &mut VisualTestContext) -> String
     })
 }
 
-/// `session(1)` showing `live` with its draft `draft`, run by `harness`.
+/// Time enough to read a request on screen.
+fn read_request(cx: &mut VisualTestContext) {
+    find::tests::frames(cx);
+    cx.executor().advance_clock(SETTLE);
+    find::tests::frames(cx);
+}
+
+/// `session(1)` showing `live`, run by `harness`, and once the user had
+/// time to read what it asks, `draft` written.
 fn asked_of<'a>(
     cx: &'a mut TestAppContext,
     harness: chasm_model::Harness,
     mut live: chasm_protocol::LiveSnapshot,
     draft: &str,
 ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
-    live.draft.text = draft.into();
+    live.draft.text.clear();
     let (chat, cx) = asked(cx, live);
     chat.update(cx, |chat, cx| {
         chat.facts = Some(facts(harness, String::new()));
         cx.notify();
     });
-    cx.run_until_parked();
+    read_request(cx);
+    write_draft(draft, cx);
     (chat, cx)
+}
+
+/// Writes `draft` as `session(1)`'s follow-up, in one go as a paste does.
+fn write_draft(draft: &str, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| Actions::global(cx).update(cx, |a, cx| a.edited(session(1), draft, cx)));
+    cx.run_until_parked();
 }
 
 fn acted(cx: &mut VisualTestContext) -> Vec<chasm_protocol::Action> {
@@ -984,6 +1004,7 @@ mod history;
 mod lifecycle;
 mod media;
 mod mentioning;
+mod on_send;
 mod projection;
 mod redraws;
 mod referring;

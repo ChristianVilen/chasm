@@ -129,7 +129,7 @@ impl Form {
     }
 
     /// Puts question `qi`'s own answer aside.
-    fn put_aside(&mut self, qi: usize) {
+    pub(super) fn put_aside(&mut self, qi: usize) {
         if let Some(own) = self.own.get_mut(qi) {
             let own = std::mem::take(own);
             self.aside_mut(qi).add(own);
@@ -1434,6 +1434,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_read(request);
         let form = self.forms.entry(request.clone()).or_default();
         form.open = Some(qi);
         if let Some(own) = form.take_aside(qi) {
@@ -1460,6 +1461,7 @@ impl ChatView {
     ) {
         // A newer pick replaces the one a key left to answer.
         self.pick_timer = None;
+        self.request_read(request);
         let single = questions.len() == 1 && !questions[0].multi_select;
         if single && !from_key {
             if let Some(form) = self.forms.get_mut(request) {
@@ -1768,7 +1770,9 @@ impl ChatView {
         let queued = (!waiting.is_empty()).then(|| {
             let running = matches!(live.state.turn, TurnState::Running { .. });
             let held = self.setup_row().is_some();
-            let (why, tone) = queue_waits(self.setup_row(), running);
+            // An agent that takes no prompt while it asks gets it after.
+            let asking = self.gate().asking_holds && !live.state.open_requests.is_empty();
+            let (why, tone) = queue_waits(self.setup_row(), running, asking);
             // The follow-up a queued prompt is edited in is set aside.
             let answering = self.answering.is_some();
             let n = waiting.len();
@@ -2111,8 +2115,10 @@ impl ChatView {
 
     /// The question the composer answers: that of the first open
     /// question request, whether or not it can be answered this moment.
-    /// A form's open question always; on a card, the one the user chose
-    /// to answer in their own words.
+    /// On a card, the one the user chose to answer in their own words. A
+    /// form's open question, unless the form came while a follow-up was
+    /// being written: that stays in the composer until it is sent or
+    /// cleared, or the user takes the form up.
     pub(super) fn answer_target(&self, cx: &App) -> Option<(RequestId, usize)> {
         let open = key_target(&self.live_ref(cx)?.state.open_requests)?;
         let Request::Question { questions } = &open.req else {
@@ -2121,6 +2127,12 @@ impl ChatView {
         if !self.is_form(questions) {
             let qi = self.forms.get(&open.id)?.open?;
             return (qi < questions.len()).then(|| (open.id.clone(), qi));
+        }
+        let taken_up = (self.forms.get(&open.id))
+            .is_some_and(|f| f.open.is_some() || f.own.iter().any(|o| !o.is_blank()))
+            || (self.picks.get(&open.id)).is_some_and(|p| p.iter().any(|p| !p.is_empty()));
+        if !taken_up && self.writing_beside(&open.id, cx) {
+            return None;
         }
         let qi = pick_target(
             questions,
@@ -2178,7 +2190,7 @@ impl ChatView {
 
     /// Clears the pick of single-choice question `qi` once it has an own
     /// answer.
-    fn own_replaces_pick(&mut self, request: &RequestId, qi: usize, cx: &App) {
+    pub(super) fn own_replaces_pick(&mut self, request: &RequestId, qi: usize, cx: &App) {
         let single = self
             .open_question(request, qi, cx)
             .is_some_and(|(q, _)| !q.multi_select);
@@ -2270,79 +2282,8 @@ impl ChatView {
         }
     }
 
-    /// A follow-up sent while the agent waits on a request goes to that
-    /// request first. It answers a question asked alone in the user's own
-    /// words, or declines one that takes only its options. Beside several
-    /// questions it is none's answer and goes as a prompt. It denies an
-    /// open approval; for Claude its text is the denial's feedback.
-    /// Whether that took the follow-up; if not, it still goes as a prompt.
-    pub(super) fn follow_up_to_request(&mut self, cx: &mut Context<Self>) -> bool {
-        // It stays in the composer while nothing can be sent.
-        if !self.hub.read(cx).state().can_act() {
-            return false;
-        }
-        let Some(live) = self.live_ref(cx) else {
-            return false;
-        };
-        let state = &live.state;
-        let Some(open) = key_target(&state.open_requests)
-            .or_else(|| {
-                (state.open_requests.iter()).find(|r| {
-                    matches!(r.req, Request::Approval { .. }) && state.blocks_agent(&r.req)
-                })
-            })
-            .cloned()
-        else {
-            return false;
-        };
-        if self.answer_taken(&open.id, cx) {
-            return false;
-        }
-        let text = self.draft_text(cx);
-        let attachments = self.draft_attachments(cx);
-        if text.trim().is_empty() && attachments.is_empty() {
-            return false;
-        }
-        match &open.req {
-            Request::Question { questions } if questions.len() > 1 => false,
-            Request::Question { questions } => {
-                let picks = self.picks.get(&open.id);
-                let qi = pick_target(questions, picks, self.forms.get(&open.id));
-                let own = (questions.get(qi)).is_some_and(|q| self.harness().takes_own_answer(q));
-                if !own {
-                    self.deny(&open.id, None, cx);
-                    return false;
-                }
-                // One chasmd refused is still there.
-                if let Some(form) = self.forms.get_mut(&open.id) {
-                    form.put_aside(qi);
-                }
-                *self.own_mut(&open.id, qi) = OwnAnswer {
-                    text,
-                    attachments,
-                    importing: 0,
-                };
-                self.own_replaces_pick(&open.id, qi, cx);
-                self.clear_follow_up(cx);
-                let questions = questions.clone();
-                self.advance(&open.id, &questions, cx);
-                true
-            }
-            Request::Approval { .. } if self.is_claude() && attachments.is_empty() => {
-                if self.deny(&open.id, Some(text.trim().to_owned()), cx) {
-                    self.clear_follow_up(cx);
-                }
-                true
-            }
-            _ => {
-                self.deny(&open.id, None, cx);
-                false
-            }
-        }
-    }
-
     /// Empties the follow-up draft, its text and attachments.
-    fn clear_follow_up(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_follow_up(&mut self, cx: &mut Context<Self>) {
         let session = self.session;
         self.editor.update(cx, |e, cx| e.set_text("", cx));
         self.actions.update(cx, |a, cx| {
@@ -2806,14 +2747,18 @@ fn key_caps(selector: &'static str, key: Option<SharedString>, cap: Cap) -> Opti
 const KEY_PICK_SHOWN: Duration = Duration::from_millis(200);
 
 /// The request digit keys answer: the first open question.
-fn key_target(open: &[OpenRequest]) -> Option<&OpenRequest> {
+pub(super) fn key_target(open: &[OpenRequest]) -> Option<&OpenRequest> {
     open.iter()
         .find(|r| matches!(r.req, Request::Question { .. }))
 }
 
 /// The question digit keys pick for: the one the user opened, else the
 /// first without an answer, or once each has one, the last.
-fn pick_target(questions: &[Question], picks: Option<&Picks>, form: Option<&Form>) -> usize {
+pub(super) fn pick_target(
+    questions: &[Question],
+    picks: Option<&Picks>,
+    form: Option<&Form>,
+) -> usize {
     form.and_then(|f| f.open)
         .filter(|&qi| qi < questions.len())
         .or_else(|| (0..questions.len()).find(|&qi| !answered(picks, form, qi)))
@@ -3737,6 +3682,38 @@ mod asked_tests {
         crate::chat::tests::scope_delta(cx, 1, ScopeId::Main {}, 201, seq, op);
     }
 
+    /// A question that comes below what the user reads isn't one they have
+    /// read: a follow-up leaves it open until its card has shown.
+    #[gpui::test]
+    fn a_follow_up_leaves_a_question_out_of_view_open(cx: &mut TestAppContext) {
+        let mut asks = asking(&[(2, false)]);
+        asks.state.turn = crate::chat::tests::running_live().state.turn;
+        let rows = transcript(&asks);
+        let mut working = asks.clone();
+        working.state.open_requests.clear();
+        let (chat, cx) = shown(cx, working, rows);
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        frames(cx);
+        scroll(&chat, cx, 4000.);
+        serve_live(cx, vec![(1, asks)], 1);
+        let read = |cx: &mut VisualTestContext| {
+            // Out of view it is looked for as often, so twice as long.
+            for _ in 0..2 {
+                frames(cx);
+                cx.executor().advance_clock(super::super::SETTLE);
+                frames(cx);
+            }
+            chat.read_with(cx, |chat, cx| chat.request_on_send(cx).is_some())
+        };
+        assert!(!read(cx));
+        chat.update(cx, |chat, cx| chat.jump_to_bottom(cx));
+        frames(cx);
+        assert!(read(cx));
+        // Once read, it stays so however far up the reader goes.
+        scroll(&chat, cx, 4000.);
+        assert!(read(cx));
+    }
+
     /// Answered, by its option's key or in the user's own words, a
     /// question's card waits in its row, taken, while chasmd's ack, the
     /// transcript's answer, `Live` and the call's result come in, in
@@ -3887,10 +3864,15 @@ mod asked_tests {
 }
 
 /// What the queued prompts wait for: what `setup`, the worktree operation
-/// that holds them, is at, else the running turn.
-fn queue_waits(setup: Option<&WorktreeOpRow>, running: bool) -> (String, gpui::Rgba) {
+/// that holds them, is at, else the user's answer (`asking`) or the
+/// running turn.
+fn queue_waits(setup: Option<&WorktreeOpRow>, running: bool, asking: bool) -> (String, gpui::Rgba) {
     let Some(row) = setup else {
-        let why = if running { "runs after this turn" } else { "" };
+        let why = match (asking, running) {
+            (true, _) => "waits for your answer",
+            (false, true) => "runs after this turn",
+            (false, false) => "",
+        };
         return (why.into(), style::muted());
     };
     let to_move = still_to_move(row);
@@ -3941,7 +3923,7 @@ mod tests {
                 }),
                 ..crate::sidebar::model::tests::setup_row(id, "/new", state)
             };
-            queue_waits(Some(&row), true).0
+            queue_waits(Some(&row), true, false).0
         };
         let failed = || WorktreeOpState::Failed {
             failure: WorktreeFailure {
@@ -3971,7 +3953,8 @@ mod tests {
             "held: the session didn't move"
         );
         assert_eq!(says(failed(), Create, Some(true)), "held: setup failed");
-        assert_eq!(queue_waits(None, true).0, "runs after this turn");
-        assert_eq!(queue_waits(None, false).0, "");
+        assert_eq!(queue_waits(None, true, false).0, "runs after this turn");
+        assert_eq!(queue_waits(None, true, true).0, "waits for your answer");
+        assert_eq!(queue_waits(None, false, false).0, "");
     }
 }

@@ -41,6 +41,7 @@ use gpui::{
 
 use super::completion::{self, Choice, Entry, Kind, Trigger};
 use super::file_mention;
+use super::follow_up::{Does, OnSend};
 use super::foot;
 use super::mentions;
 use super::recall;
@@ -415,17 +416,27 @@ impl ChatView {
             }
             if *event == EditorEvent::Edited {
                 let text = editor.read(cx).text().to_owned();
+                if !text.is_empty() {
+                    this.leave_unread_form();
+                }
                 if let Some((request, qi)) = this.answering.clone() {
                     this.own_edited(&request, qi, &text, cx);
                 } else if this.recall.showing(&text) {
                     // A recalled prompt previews over the draft, which
                     // stays as typed until the prompt is edited or sent.
                 } else {
+                    // An edited recalled prompt was begun when it showed.
+                    let recalled = this.recall.walking();
+                    let answers = this.recalled_for.take();
                     this.recall.end();
                     if this.draft_text(cx) != text {
                         let session = this.session;
-                        this.actions
-                            .update(cx, |a, cx| a.edited(session, &text, cx));
+                        this.actions.update(cx, |a, cx| {
+                            if recalled {
+                                a.begin_draft(session, answers);
+                            }
+                            a.edited(session, &text, cx);
+                        });
                     }
                 }
             }
@@ -476,6 +487,7 @@ impl ChatView {
         if self.mode != Mode::Active {
             return;
         }
+        self.leave_unread_form();
         let answering = self.answering.clone();
         // Text first: the draft takes the edit before an import changes
         // it, which would otherwise put the draft's older text back.
@@ -1648,7 +1660,7 @@ impl ChatView {
             self.recall.asked = Some((req, text, selection));
             return true;
         }
-        match self.recall.step(back, &text) {
+        match self.step_recall(back, &text, cx) {
             Some(shown) => {
                 self.show_recalled(&shown, back, cx);
                 true
@@ -1683,9 +1695,20 @@ impl ChatView {
             && editor.selected_range() == selection
             // A menu with choices takes ↑; an empty one lets it through.
             && (!self.completing.showing() || self.completing.entries.is_empty());
-        if unmoved && let Some(shown) = self.recall.step(true, &asked_on) {
+        if unmoved && let Some(shown) = self.step_recall(true, &asked_on, cx) {
             self.show_recalled(&shown, true, cx);
         }
+    }
+
+    /// A step of the walk, noting as it starts what the draft it starts
+    /// from answers: a prompt sent from the walk answers no more.
+    fn step_recall(&mut self, back: bool, text: &str, cx: &App) -> Option<String> {
+        let answers = (!self.recall.walking()).then(|| self.follow_up_answers(cx).cloned());
+        let shown = self.recall.step(back, text);
+        if let Some(answers) = answers {
+            self.recalled_for = answers;
+        }
+        shown
     }
 
     /// Shows a recalled prompt with the caret where the walk goes on from:
@@ -1865,8 +1888,11 @@ impl ChatView {
         }
         self.recall.end();
         let session = self.session;
-        self.actions
-            .update(cx, |a, cx| a.edited(session, &text, cx));
+        let answers = self.recalled_for.take();
+        self.actions.update(cx, |a, cx| {
+            a.begin_draft(session, answers);
+            a.edited(session, &text, cx);
+        });
     }
 
     /// Whether the follow-up has nothing to send: no draft, and no
@@ -1916,7 +1942,9 @@ impl ChatView {
     }
 
     fn placeholder(&self, follow_up: bool, cx: &App) -> SharedString {
-        if follow_up {
+        if let Some(on_send) = self.request_on_send(cx) {
+            on_send.placeholder().into()
+        } else if follow_up {
             "Write a follow-up".into()
         } else {
             self.idle_placeholder(cx).into()
@@ -1960,6 +1988,9 @@ impl ChatView {
             .manual_compact(text)
             .then(|| self.compact_hint(cx))
             .flatten();
+        // What a send does to the request the agent waits on.
+        let on_send =
+            (self.request_on_send(cx)).filter(|_| own.is_none() && !self.login_typed(text, cx));
         let foot_action = if let Some((request, qi, ..)) = &answering {
             let enabled = self.can_pick(request, cx).is_some() && self.answered(request, *qi);
             send_button(
@@ -2021,6 +2052,7 @@ impl ChatView {
             let label = (login.then_some("Sign in"))
                 .or(opens.then_some("Open"))
                 .or(own)
+                .or(on_send.as_ref().map(OnSend::label))
                 .unwrap_or(match (turn.running, mode) {
                     (None, _) if self.setup_row().is_some() => "Send when ready",
                     (None, _) if follow_up => "Queue",
@@ -2040,7 +2072,13 @@ impl ChatView {
             let stop = (self.stoppable(&turn) && !self.asking(cx))
                 .then(|| keymap::composer_shortcut("stop", cx))
                 .flatten();
-            send_button("send", label, primary, enabled.then(style::accent), press)
+            let fill = match on_send.as_ref().map(|o| &o.does) {
+                Some(Does::Answer { .. }) => style::ask(),
+                Some(Does::Deny { .. }) => style::wait(),
+                None => style::accent(),
+            };
+            let tip = self.send_tip(on_send.as_ref(), stop);
+            send_button("send", label, primary, enabled.then_some(fill), press)
                 .debug_selector(move || label.to_owned())
                 .relative()
                 .children(
@@ -2051,8 +2089,7 @@ impl ChatView {
                 .when(enabled, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| this.send(mode, cx)))
                 })
-                .when_some(stop, |b, stop| {
-                    let tip = SharedString::from(format!("Stop the turn with {stop}."));
+                .when_some(tip, |b, tip| {
                     b.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 })
                 .into_any_element()
@@ -2090,6 +2127,8 @@ impl ChatView {
         } else if turn.running.is_some()
             && !empty
             && own.is_none()
+            // Both keys do the same to a request.
+            && on_send.is_none()
             && let Some(key) = &alternate
         {
             Some(

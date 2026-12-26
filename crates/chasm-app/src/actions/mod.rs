@@ -131,6 +131,12 @@ pub struct Actions {
     /// Ends the undo offer when its time is up.
     undo_timer: Option<Task<()>>,
     imports: HashMap<SessionId, Imports>,
+    /// By session, the request its user has had time to read, which a
+    /// draft begun now answers.
+    answerable: HashMap<SessionId, RequestId>,
+    /// The sessions with a draft, or one on its way in, and the request
+    /// each was begun to answer.
+    begun: HashMap<SessionId, Option<RequestId>>,
     launches: HashMap<ActionId, worktree::Launch>,
     /// Sessions to archive once their emptied draft is saved.
     archive_when_saved: HashSet<SessionId>,
@@ -180,6 +186,8 @@ impl Actions {
                 focus: FocusActions::default(),
                 undo_timer: None,
                 imports: HashMap::new(),
+                answerable: HashMap::new(),
+                begun: HashMap::new(),
                 launches: HashMap::new(),
                 archive_when_saved: HashSet::new(),
                 stopping_prompts: HashMap::new(),
@@ -299,6 +307,7 @@ impl Actions {
         }
         let blank = self.draft(session).is_none_or(DraftMachine::is_blank);
         if compose && blank && !self.importing(session) {
+            self.begin_draft(session, None);
             self.edited(session, &text, cx);
             self.set_attachments(session, attachments, cx);
             self.flush(session, cx);
@@ -320,8 +329,58 @@ impl Actions {
             .retain(|(s, id)| *s != session || open.iter().any(|r| r.id == *id));
     }
 
+    /// Has a draft of `session` begun from now on answer `request`.
+    pub fn set_answerable(&mut self, session: SessionId, request: Option<RequestId>) {
+        match request {
+            Some(request) => self.answerable.insert(session, request),
+            None => self.answerable.remove(&session),
+        };
+    }
+
+    /// The request the session's draft was begun to answer; without a
+    /// draft, the one a draft begun now would answer. One that comes while
+    /// a draft is being written isn't that draft's to answer, nor is any
+    /// for a draft the user didn't begin here.
+    pub fn draft_answers(&self, session: SessionId) -> Option<&RequestId> {
+        match self.begun.get(&session) {
+            Some(request) => request.as_ref(),
+            None => self.answerable.get(&session),
+        }
+    }
+
+    /// Has the draft about to be put in the empty composer answer
+    /// `request`, whatever is answerable now. A draft there keeps its own.
+    pub fn begin_draft(&mut self, session: SessionId, request: Option<RequestId>) {
+        self.begun.entry(session).or_insert(request);
+    }
+
+    fn has_draft(&self, session: SessionId) -> bool {
+        self.importing(session) || self.draft(session).is_some_and(|d| !d.is_blank())
+    }
+
+    /// Notes that the user changed the session's draft.
+    fn draft_typed(&mut self, session: SessionId) {
+        if self.has_draft(session) {
+            let request = self.answerable.get(&session).cloned();
+            self.begin_draft(session, request);
+        }
+    }
+
+    /// Forgets the drafts that are gone. One that came from elsewhere, such
+    /// as chasmd or a refused send, answers nothing.
+    fn sweep_begun(&mut self) {
+        let mut begun = std::mem::take(&mut self.begun);
+        begun.retain(|session, _| self.has_draft(*session));
+        let drafts = (self.drafts.iter()).filter(|(_, d)| !d.is_blank());
+        for session in drafts.map(|(s, _)| s).chain(self.imports.keys()) {
+            begun.entry(*session).or_insert(None);
+        }
+        self.begun = begun;
+    }
+
     pub fn edited(&mut self, session: SessionId, text: &str, cx: &mut Context<Self>) {
         self.machine(session).edited(text, Instant::now());
+        self.draft_typed(session);
         // A changed draft wasn't the one closing was confirmed for.
         self.close_held = None;
         self.poll(cx);
@@ -337,6 +396,7 @@ impl Actions {
     ) {
         self.machine(session)
             .set_attachments(attachments, Instant::now());
+        self.draft_typed(session);
         self.close_held = None;
         self.poll(cx);
         cx.notify();
@@ -404,6 +464,7 @@ impl Actions {
         let seq = imports.next;
         imports.next += 1;
         imports.slots.insert(seq, None);
+        self.draft_typed(session);
         cx.spawn(async move |this, cx| {
             let made = task.await;
             this.update(cx, |this, cx| this.imported(session, seq, made, cx))
@@ -435,6 +496,7 @@ impl Actions {
             self.imports.remove(&session);
         }
         if ready.is_empty() {
+            self.sweep_begun();
             cx.notify();
             return;
         }
@@ -616,6 +678,7 @@ impl Actions {
         else {
             return false;
         };
+        self.sweep_begun();
         self.notices.remove(&session);
         if let Goes::Prompt(mode) = captured.goes {
             self.prompts.add(
@@ -973,6 +1036,7 @@ impl Actions {
 
     /// Saves the drafts that are due, and arms the timer for the next.
     fn poll(&mut self, cx: &mut Context<Self>) {
+        self.sweep_begun();
         let ready = self.connected(cx);
         let now = Instant::now();
         // A snooze or archive doesn't wait out the save delay.
@@ -1094,6 +1158,8 @@ impl Actions {
     /// Drops the draft of a session that is gone.
     pub fn forget(&mut self, session: SessionId) {
         self.drafts.remove(&session);
+        self.begun.remove(&session);
+        self.answerable.remove(&session);
     }
 
     /// Whether pastes or drops into any composer are still being read.
