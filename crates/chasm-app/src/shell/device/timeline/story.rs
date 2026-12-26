@@ -154,6 +154,10 @@ pub(in crate::shell::device) enum Why {
     Unknown,
 }
 
+/// How long after an action a crash is taken to come of it.
+#[cfg(any(target_os = "macos", test))]
+const SOON: u64 = 30 * SECOND;
+
 /// The longest that a crash report is taken to be under way.
 pub(super) const LATE: u64 = 120 * SECOND;
 
@@ -331,6 +335,19 @@ impl Story {
     pub fn cause(&self, t: u64) -> Option<&Moment> {
         let upto = self.moments.partition_point(|m| m.t <= t);
         self.moments[..upto].iter().rfind(|m| m.actor().is_some())
+    }
+
+    /// The crash that the action done last by `t` led to: one soon after,
+    /// with nothing done in between.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn crash_after(&self, t: u64) -> Option<SharedString> {
+        let action = (self.cause(t)).filter(|m| matches!(m.what, What::Action { .. }))?;
+        let after = self.moments.partition_point(|m| m.t < action.t);
+        let crash = (self.moments[after..].iter())
+            .take_while(|m| m.t <= action.t + SOON)
+            .find(|m| matches!(m.what, What::Crash { .. }))?;
+        let same = self.cause(crash.t).is_some_and(|c| c.seq == action.seq);
+        same.then(|| crash.crash()).flatten()
     }
 
     /// The last thing an agent did by `t`, and its session.
@@ -1461,6 +1478,12 @@ pub(super) mod tests {
         assert_eq!(story.wall_ms(4 * SECOND), 1_700_000_004_000);
         assert_eq!(story.at_wall(1_700_000_004_000), 4 * SECOND);
         assert_eq!(story.step_moment(crash.t, false).unwrap().seq, 5);
+        assert_eq!(
+            story.crash_after(3 * SECOND).as_deref(),
+            Some("App crashed: SIGABRT")
+        );
+        // By then the user's touch was the last thing done.
+        assert_eq!(story.crash_after(3 * SECOND / 2), None);
     }
 
     /// What a story says that the user did, of touches that go down and up at

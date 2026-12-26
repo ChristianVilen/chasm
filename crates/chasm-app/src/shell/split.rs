@@ -331,6 +331,14 @@ impl Shell {
             this.fork(session, Some(fork.at.clone()), &chat, cx);
         })
         .detach();
+        cx.subscribe_in(
+            &chat,
+            window,
+            |this, _, shown: &chat::ShowOnDevice, window, cx| {
+                this.show_device_moment(shown.0, window, cx);
+            },
+        )
+        .detach();
         cx.subscribe(
             &chat,
             move |this, chat, asked: &chat::SideChatRequested, cx| {

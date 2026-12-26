@@ -1103,6 +1103,21 @@ fn without_xcode_or_a_system_the_way_on_is_told(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn looking_back_opens_a_pane_that_is_hidden(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, Start::Placed);
+    let blocked = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.device_past_blocked(cx).is_some())
+    };
+    // Without a device there never was anything.
+    serve(all(Vec::new()), cx);
+    assert!(blocked(cx));
+    serve(all(vec![unavailable()]), cx);
+    assert!(!is_shown(&shell, cx) && !blocked(cx));
+    run(&shell, Cmd::LookBackDevice, cx);
+    assert!(is_shown(&shell, cx));
+}
+
 #[test]
 fn what_cannot_be_shown_says_what_helps_and_keeps_the_cause_for_a_tooltip() {
     let unseen = card(&all(vec![unavailable()]));

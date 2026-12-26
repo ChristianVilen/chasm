@@ -135,19 +135,18 @@ impl ChatView {
             let latest = self.latest_reply.as_ref() == Some(&item.id);
             // Without turns to tell which reply ends one, the latest does.
             let ends_turn = ends_turn || (latest && item.turn.is_none());
-            if ends_turn
-                && status == ItemStatus::Complete
-                && let Some(actions) = self.reply_actions(item, total, None, !latest, me)
-            {
+            if ends_turn && status == ItemStatus::Complete && has_actions(item) {
                 // Every turn's reply keeps its actions' room, shown or
                 // not, and in a chat that doesn't take input, so no reply
                 // changes height once its turn is over. The latest shows
                 // them; an earlier one, under the pointer.
                 let active = self.mode == crate::chat::Mode::Active;
-                let actions = match active && (latest || self.actions_shown(&item.id)) {
-                    true => actions,
-                    false => div().h(style::r(REPLY_ACTIONS_H)),
-                };
+                let shown = active && (latest || self.actions_shown(&item.id));
+                // Finding when it used the device goes through its turn.
+                let actions = shown
+                    .then(|| self.device_moment(item, cx))
+                    .and_then(|at| self.reply_actions(item, total, None, at, !latest, me))
+                    .unwrap_or_else(|| div().h(style::r(REPLY_ACTIONS_H)));
                 body = body.child(actions.mt(style::space::S4).ml(style::r(-4.)));
                 if active {
                     return div()
@@ -191,7 +190,15 @@ impl ChatView {
             .filter(|_| active)
             .and_then(|id| self.view(hub, &ScopeId::Main {})?.get(id))
             .and_then(|reply| {
-                self.reply_actions(&reply.item, reply.text_total, ended.clone(), true, me)
+                let moment = self.device_moment(&reply.item, cx);
+                self.reply_actions(
+                    &reply.item,
+                    reply.text_total,
+                    ended.clone(),
+                    moment,
+                    true,
+                    me,
+                )
             });
         match actions {
             Some(actions) => status_row()
@@ -275,19 +282,21 @@ impl ChatView {
     /// [`REPLY_ACTIONS_H`] high, scaled with the text: copy its Markdown
     /// source, fork the session from it in the main conversation where the
     /// agent can continue from there, and quote it in the draft; then when
-    /// it came, and `after` it, if given.
+    /// it came, and `after` it, if given. A turn that used the worktree's
+    /// device last at `on_device` can be seen there.
     pub(in crate::chat::rows) fn reply_actions(
         &self,
         item: &Item,
         total: Option<u64>,
         after: Option<String>,
+        on_device: Option<u64>,
         fade: bool,
         me: &WeakEntity<ChatView>,
     ) -> Option<Div> {
         let ItemBody::AssistantText { text, resume_at } = &item.body else {
             return None;
         };
-        if item.status != ItemStatus::Complete || text.trim().is_empty() {
+        if !has_actions(item) {
             return None;
         }
         // Where the row has only the start of the reply, copying reads the
@@ -324,6 +333,18 @@ impl ChatView {
                     })
                     .ok();
             });
+        let device = on_device.map(|at| {
+            let me = me.clone();
+            action_button("reply-on-device", Icon::Device, false)
+                .debug_selector(|| "reply-on-device".to_owned())
+                .tooltip_beside(|_, cx| {
+                    crate::tooltip::text("Show the device as this turn left it", cx)
+                })
+                .on_click(move |_, _, cx| {
+                    me.update(cx, |_, cx| cx.emit(crate::chat::ShowOnDevice(at)))
+                        .ok();
+                })
+        });
         let row = div()
             .flex()
             .items_center()
@@ -331,6 +352,7 @@ impl ChatView {
             .child(copy)
             .children(fork)
             .child(quote)
+            .children(device)
             .child(action_time(item.at_ms))
             .children(after.map(|after| {
                 // The row's gap and this make the dot's space before it.
@@ -346,6 +368,14 @@ impl ChatView {
             Hover::appearing(row.child(Hover::appearance(shown.clone())), &shown)
         }))
     }
+}
+
+/// Whether a reply has actions: it is whole and says something.
+fn has_actions(item: &Item) -> bool {
+    let ItemBody::AssistantText { text, .. } = &item.body else {
+        return false;
+    };
+    item.status == ItemStatus::Complete && !text.trim().is_empty()
 }
 
 /// An icon button among a reply's or a prompt's actions, its tooltip

@@ -37,7 +37,8 @@ mod link_diff;
 #[cfg(target_os = "linux")]
 pub(crate) use desktop::open_url;
 pub(crate) use device::{
-    DeviceMark, Kind as DeviceKind, has_devices, init_replace as init_replace_device,
+    DeviceMark, Kind as DeviceKind, MomentPicture, has_devices,
+    init_replace as init_replace_device, then,
 };
 use device::{ReplaceDevice, ReplaceEvent};
 pub(crate) use relaunch::{leave_answers, typed_in};

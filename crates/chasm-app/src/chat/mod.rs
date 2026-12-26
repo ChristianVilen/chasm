@@ -31,6 +31,7 @@ mod commands;
 pub(crate) mod commit_links;
 pub(crate) mod completion;
 pub mod composer;
+mod device_call;
 pub(crate) mod diff;
 mod dock;
 pub(crate) mod error_label;
@@ -429,6 +430,7 @@ pub struct ChatView {
     mono: gpui::SharedString,
     /// The theme colour revision the markup styles and decorations are for.
     color_revision: style::ColorRevision,
+    devices: device_call::Devices,
     /// Where each open tool card's wells are scrolled to.
     wells: HashMap<(RowKey, rows::Well), ScrollHandle>,
     /// The pasted texts of sent prompts shown under their chips, by the
@@ -515,6 +517,7 @@ pub struct FocusRequested;
 impl EventEmitter<FocusRequested> for ChatView {}
 
 pub use commit_links::{CommitMenuRequested, OpenCommit};
+pub use device_call::ShowOnDevice;
 pub(crate) use file_links::local_document_links;
 pub use file_links::{EditFile, OpenFile, OpenServerPage, ViewFile};
 pub(crate) use file_links::{open_externally, opens_externally};
@@ -912,6 +915,7 @@ impl ChatView {
             cx.emit(ShowSession(show.0));
         })
         .detach();
+        let devices = device_call::Devices::follow(&hub, cx);
         let mut view = Self {
             session,
             mode,
@@ -1046,6 +1050,7 @@ impl ChatView {
             zoom,
             mono: style::code_mono(),
             color_revision: style::ColorRevision::current(cx),
+            devices,
             wells: HashMap::new(),
             pasted: HashMap::new(),
             disclosed: HashSet::new(),
@@ -2092,6 +2097,7 @@ impl ChatView {
 
     /// Brings the rows and the list up to date with the topics.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.devices.items_changed();
         let mut rows = self.project_rows(cx);
         // The pane syncs before the live tails, which serve its rows too.
         self.sync_subagent_pane(cx);

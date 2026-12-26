@@ -654,6 +654,17 @@ impl DevicePane {
         self.toggle_looking_back(cx);
     }
 
+    /// Looks at the time of day `wall_ms`, once the run it was in is found
+    /// and read. A pane just opened knows neither its device nor its
+    /// recordings yet.
+    pub(in crate::shell::device) fn look_at_wall(&mut self, wall_ms: u64, cx: &mut Context<Self>) {
+        self.seek(wall_ms, cx);
+        if !self.look_at_sought(cx) && !self.open_sought(cx) {
+            // It says so if it is nowhere.
+            self.look_for_runs(cx);
+        }
+    }
+
     fn seek(&mut self, wall_ms: u64, cx: &mut Context<Self>) {
         let here = false;
         self.timeline.sought = Some(Sought { wall_ms, here });

@@ -820,3 +820,203 @@ fn images_a_call_read_show_under_it(cx: &mut TestAppContext) {
     find::tests::frames(cx);
     assert!(cx.debug_bounds("image-picture").is_some());
 }
+
+/// Has chasmd say whether devices are turned on.
+fn serve_devices(enabled: bool, sub: u32, cx: &mut VisualTestContext) {
+    use chasm_client::Event;
+    use chasm_protocol::{DevicesSnapshot, ServerMsg, SubId, Topic, TopicSnapshot};
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let handle = hub.handle(&Topic::Devices {}).unwrap();
+        let sub = SubId(sub);
+        let snapshot = Box::new(DevicesSnapshot {
+            enabled,
+            ..DevicesSnapshot::default()
+        });
+        let msg = ServerMsg::Snapshot {
+            sub,
+            seq: 0,
+            body: TopicSnapshot::Devices { snapshot },
+        };
+        let events = vec![
+            Event::Resubscribed { handle, sub },
+            Event::Topic { handle, msg },
+        ];
+        hub.apply_events(events, cx);
+    });
+    find::tests::frames(cx);
+}
+
+/// A command that used the device, and the reply that ends its turn.
+fn tapped_and_told() -> (chasm_protocol::TimelineRow, chasm_protocol::TimelineRow) {
+    use chasm_model::{ToolKind, ToolOutcome, ToolResult};
+    let mut call = reply(1, "", chasm_model::ItemStatus::Complete);
+    call.item.body = ItemBody::ToolCall {
+        tool: ToolKind::Bash,
+        name: "Bash".into(),
+        input: serde_json::json!({ "command": "chasm device tap e12" }),
+        result: Some(ToolResult {
+            outcome: ToolOutcome::Success,
+            preview: "[device] Tapped \"Save\".\n".into(),
+            full: None,
+            patch: Vec::new(),
+            exit_code: None,
+            images: Vec::new(),
+        }),
+        ended_ms: Some(1000),
+        live_tail: None,
+    };
+    let mut last = reply(2, "Saved it.", chasm_model::ItemStatus::Complete);
+    let turn = Some(chasm_model::TurnId {
+        run: chasm_model::RunSeq(1),
+        n: 1,
+    });
+    (call.item.turn, last.item.turn) = (turn, turn);
+    (call, last)
+}
+
+#[gpui::test]
+fn a_device_command_is_a_card_only_while_devices_are_on(cx: &mut TestAppContext) {
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+    let chat = chats[0].clone();
+    let (call, last) = tapped_and_told();
+    let (run, said) = (call.item.id.clone(), last.item.clone());
+    serve_timeline(cx, 1, vec![call.clone(), last.clone()]);
+    chat.update(cx, |chat, cx| {
+        chat.toggle(RowKey::Run(ScopeId::Main {}, run), cx)
+    });
+    find::tests::frames(cx);
+    let leads = |cx: &mut VisualTestContext| {
+        let moment = chat.read_with(cx, |chat, cx| chat.device_moment(&said, cx));
+        (cx.debug_bounds("device-result").is_some(), moment)
+    };
+    // Until chasmd says, they count as off.
+    assert_eq!(leads(cx), (false, None));
+    serve_devices(true, 9100, cx);
+    assert_eq!(leads(cx), (true, Some(1000)));
+    let searched = |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.devices.searched());
+    // Drawing it again searches nothing.
+    let before = searched(cx);
+    chat.update(cx, |_, cx| cx.notify());
+    find::tests::frames(cx);
+    assert_eq!(leads(cx), (true, Some(1000)));
+    assert_eq!(searched(cx), before);
+    // What was done since is found.
+    let mut later = call.clone();
+    let ItemBody::ToolCall { ended_ms, .. } = &mut later.item.body else {
+        panic!()
+    };
+    *ended_ms = Some(2000);
+    serve_scope(cx, 1, ScopeId::Main {}, 9102, vec![later, last]);
+    find::tests::frames(cx);
+    assert_eq!(leads(cx).1, Some(2000));
+    serve_devices(false, 9101, cx);
+    assert_eq!(leads(cx), (false, None));
+}
+
+/// The devices of this machine are none of a server's: a chat there shows
+/// what its commands printed, and leads nowhere.
+#[gpui::test]
+fn a_chat_on_a_server_leads_to_no_device_here(cx: &mut TestAppContext) {
+    let (call, last) = tapped_and_told();
+    let (run, said) = (call.item.id.clone(), last.item.clone());
+    let (there, cx) = super::remote_files::fixture_with(live(1, ""), vec![call, last], cx);
+    // Something else here follows them, and they are on.
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let _here = hub.update(cx, |hub, cx| {
+        hub.acquire(chasm_protocol::Topic::Devices {}, cx)
+    });
+    serve_devices(true, 9100, cx);
+    there.chat.update(cx, |chat, cx| {
+        chat.toggle(RowKey::Run(ScopeId::Main {}, run), cx)
+    });
+    find::tests::frames(cx);
+    let moment = (there.chat).read_with(cx, |chat, cx| chat.device_moment(&said, cx));
+    assert_eq!(moment, None);
+    assert!(cx.debug_bounds("device-result").is_none());
+}
+
+/// While its turn runs, a device command that ends keeps the line it ran
+/// with, and folds, as any other command does. Its card shows where the user
+/// opened something: the group it is in, or the call, with its output.
+#[gpui::test]
+fn a_device_card_never_opens_by_itself(cx: &mut TestAppContext) {
+    use chasm_model::{ToolKind, ToolOutcome, ToolResult};
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, vec![(1, running_live())], 0);
+    let chat = chats[0].clone();
+    let main = || ScopeId::Main {};
+    let call = |pos, command: &str, printed: Option<&str>| {
+        let mut call = reply(pos, "", chasm_model::ItemStatus::Complete);
+        call.rev.n = 1 + u64::from(printed.is_some());
+        call.item.turn = Some(chasm_model::TurnId {
+            run: chasm_model::RunSeq(1),
+            n: 1,
+        });
+        call.item.body = ItemBody::ToolCall {
+            tool: ToolKind::Bash,
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": command }),
+            result: printed.map(|printed| ToolResult {
+                outcome: ToolOutcome::Success,
+                preview: printed.into(),
+                full: None,
+                patch: Vec::new(),
+                exit_code: None,
+                images: Vec::new(),
+            }),
+            ended_ms: printed.map(|_| 1000),
+            live_tail: None,
+        };
+        call
+    };
+    let filler = "A line.\n\n".repeat(120);
+    let mut sub = 9200;
+    let mut show = |calls: Vec<chasm_protocol::TimelineRow>, cx: &mut VisualTestContext| {
+        let earlier = reply(0, &filler, chasm_model::ItemStatus::Complete);
+        sub += 1;
+        let rows = std::iter::once(earlier).chain(calls).collect();
+        serve_scope(cx, 1, main(), sub, rows);
+        find::tests::frames(cx);
+        let height = chat.read_with(cx, |chat, _| chat.list.max_offset_for_scrollbar().y);
+        (height, cx.debug_bounds("device-result").is_some())
+    };
+    let (plain, device) = ("ls", "chasm device tap e12");
+    let (listed, tapped) = ("Cargo.toml\n", "[device] Tapped \"Save\".\n");
+    show(Vec::new(), cx);
+    serve_devices(true, 9100, cx);
+    let mut steps = |command, printed, cx: &mut VisualTestContext| {
+        [
+            vec![call(1, command, None)],
+            vec![call(1, command, Some(printed))],
+            vec![call(1, command, Some(printed)), call(2, command, None)],
+            vec![
+                call(1, command, Some(printed)),
+                call(2, command, Some(printed)),
+            ],
+        ]
+        .map(|calls| show(calls, cx))
+    };
+    let expected = steps(plain, listed, cx);
+    let seen = steps(device, tapped, cx);
+    assert!(expected[0].0 > px(0.), "the transcript fits its viewport");
+    assert_eq!(seen, expected);
+    assert_eq!((seen[0], seen[2]), (seen[1], seen[3]));
+
+    // The user opens the latest call, then closes it and opens the group.
+    let ids = [1, 2].map(|n| call(n, device, None).item.id);
+    let toggle = |key: RowKey, cx: &mut VisualTestContext| {
+        chat.update(cx, |chat, cx| chat.toggle(key, cx));
+        find::tests::frames(cx);
+        ["device-result", "tool-output"].map(|part| cx.debug_bounds(part))
+    };
+    let latest = RowKey::Item(main(), ids[1].clone());
+    let [Some(card), Some(output)] = toggle(latest.clone(), cx) else {
+        panic!("not both the card and the output")
+    };
+    assert!(card.bottom() <= output.top(), "{card:?} {output:?}");
+    assert_eq!(toggle(latest, cx), [None, None]);
+    let group = RowKey::Run(main(), ids[0].clone());
+    assert!(matches!(toggle(group, cx), [Some(_), None]));
+}

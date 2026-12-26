@@ -64,6 +64,7 @@ use phase::{Connection, Phase};
 pub(crate) use replace::{ReplaceDevice, ReplaceEvent, Replaced, init as init_replace};
 use text::Preedit;
 use timeline::{MomentNote, Timeline};
+pub(crate) use timeline::{MomentPicture, then};
 use way::Way;
 
 actions!(device, [Leave]);
@@ -864,6 +865,16 @@ impl DevicePane {
             self.fail(crate::fmt::capitalised(&why), cx);
         }
     }
+}
+
+/// `picture` for GPUI, which draws blue first whatever the buffer's type says.
+#[cfg(target_os = "macos")]
+fn drawable(picture: &image::RgbImage) -> std::sync::Arc<gpui::RenderImage> {
+    let bgra = image::RgbaImage::from_fn(picture.width(), picture.height(), |x, y| {
+        let [r, g, b] = picture.get_pixel(x, y).0;
+        image::Rgba([b, g, r, 255])
+    });
+    std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(bgra)]))
 }
 
 /// Whether `file` names a file in a directory, and not one elsewhere.

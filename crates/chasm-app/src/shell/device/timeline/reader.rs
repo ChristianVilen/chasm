@@ -120,6 +120,48 @@ impl Reader {
     }
 }
 
+/// A run read when it is asked about, and not on its own.
+#[cfg(target_os = "macos")]
+pub(super) struct Glance {
+    work: Work,
+    found: Receiver<Found>,
+    story: Option<Arc<Story>>,
+}
+
+#[cfg(target_os = "macos")]
+impl Glance {
+    pub fn new(dir: PathBuf) -> Self {
+        let (sender, found) = async_channel::unbounded();
+        Self {
+            work: Work::new(Arc::default(), sender, dir),
+            found,
+            story: None,
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.work.dir
+    }
+
+    /// The run up to the time of day `wall_ms` and beyond, unless that isn't
+    /// known yet.
+    pub fn story_until(&mut self, wall_ms: u64) -> Option<Arc<Story>> {
+        let reaches = |story: &Arc<Story>| story.at_wall(wall_ms) + BEHIND <= story.end;
+        if !self.story.as_ref().is_some_and(reaches) {
+            let live = !self.work.scribe.over;
+            self.work.look(live).ok()?;
+            while let Ok(found) = self.found.try_recv() {
+                if let Found::Story(story) = found {
+                    self.story = Some(story);
+                }
+            }
+        }
+        let known =
+            |story: &Arc<Story>| self.work.scribe.over || story.at_wall(wall_ms) <= story.end;
+        self.story.clone().filter(known)
+    }
+}
+
 impl Drop for Reader {
     fn drop(&mut self) {
         self.0.set(|desk| desk.closed = true);

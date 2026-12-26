@@ -293,14 +293,14 @@ impl ChatView {
                     (RowKey::Run(..), [one])
                         if row.inline_card() && Patch::of(&one.item.body).is_some() =>
                     {
-                        self.tool(&row.key, one, ix, false, cx)
+                        self.tool(&row.key, one, ix, Place::Row, cx)
                     }
                     // A lone call reads as a run of one; open, its card
                     // follows, open.
                     (RowKey::Run(..), [one]) if row.inline_card() => {
                         let header = self.run(&row.key, &[one], row.worked, cx);
                         if self.model.is_open(&row.key) {
-                            let card = self.tool(&row.key, one, ix, true, cx);
+                            let card = self.tool(&row.key, one, ix, Place::UnderRun, cx);
                             div()
                                 .flex()
                                 .flex_col()
@@ -428,7 +428,7 @@ impl ChatView {
                     .and_then(|id| self.wake_up_row(id, cx))
                 {
                     Some(row) => row,
-                    None => self.tool(key, row, ix, false, cx),
+                    None => self.tool(key, row, ix, Place::Row, cx),
                 }
             }
             ItemBody::Subagent { .. } => self.subagent_handoff(key, row, open, ix, cx),

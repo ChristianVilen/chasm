@@ -14,9 +14,11 @@ mod pane;
 mod playback;
 mod reader;
 mod runs;
+mod stills;
 mod story;
 #[cfg(all(test, unix))]
 pub(super) mod tests;
 
 pub(super) use band::Room;
 pub(super) use pane::{MomentNote, Timeline};
+pub(crate) use stills::{MomentPicture, then};

@@ -5,7 +5,9 @@ use chasm_device_protocol::{Point, TouchPhase};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
 use super::super::link::Target;
-use super::super::tests::{Shim, asked, go_live, mount, past_run, past_run_of, target, wait};
+use super::super::tests::{
+    Shim, asked, go_live, mount, past_run, past_run_of, target, wait, worktree,
+};
 use super::super::*;
 use super::reader::Found;
 use super::story::tests::{agent, ended, header, started, story_of, told};
@@ -340,6 +342,95 @@ fn the_moment_leads_to_the_turn_of_the_agent_before_it(cx: &mut TestAppContext) 
 
 /// When the story begins that the tests tell.
 const BEGAN: u64 = 1_700_000_000_000;
+
+#[gpui::test]
+fn a_moment_from_the_chat_is_found_in_the_run_it_was_in(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    past_run(&shim.paths, "first", "/w", BEGAN - 60_000, 30_000);
+    past_run(&shim.paths, "second", "/w", BEGAN, 30_000);
+    cx.executor().allow_parking();
+    let (pane, cx) =
+        cx.add_window_view(|w, cx| DevicePane::new(shim.paths.clone(), worktree(), w, cx));
+    let failed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let heard = failed.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&pane, move |_, event: &DeviceEvent, _| {
+            heard.set(heard.get() || matches!(event, DeviceEvent::Failed(_)))
+        })
+        .detach()
+    });
+    let on_show = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |p, _| p.timeline.run.as_ref().map(|r| r.run_id.clone()))
+    };
+    let shows = |run: &str, cx: &mut VisualTestContext| {
+        wait(run, cx, |cx| on_show(cx).as_deref() == Some(run));
+    };
+
+    // The click opens the pane, which hears of its device only after it.
+    pane.update(cx, |p, cx| {
+        p.look_at_wall(BEGAN + 3000, cx);
+        p.set_lease(Lease::Running(target()), cx);
+        p.set_shown(true, cx);
+    });
+    shows("second", cx);
+    assert!(!failed.get());
+    tell(&pane, cx);
+    assert_eq!(at(&pane, cx), Some(3.));
+
+    // One from before the run on show, whose recording isn't known yet, is
+    // not at the start of that run.
+    pane.update(cx, |p, cx| p.go_live(cx));
+    tell(&pane, cx);
+    pane.update(cx, |p, cx| {
+        p.timeline.kept.clear();
+        p.look_at_wall(BEGAN - 50_000, cx);
+        assert!(!p.looking_back());
+    });
+    shows("first", cx);
+    assert!(!failed.get());
+
+    // One that is nowhere is said to be, once all are known.
+    pane.update(cx, |p, cx| {
+        p.go_live(cx);
+        p.look_at_wall(1000, cx);
+    });
+    wait("word of it", cx, |_| failed.get());
+    pane.read_with(cx, |p, _| assert!(!p.looking_back()));
+}
+
+/// The pane of a device that is hidden is opened for it, and knows nothing
+/// yet.
+#[gpui::test]
+fn a_pane_just_opened_looks_back_once_it_knows_on_what(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    past_run(&shim.paths, "older", "/w", BEGAN - 60_000, 5_000);
+    past_run(&shim.paths, "last", "/w", BEGAN - 30_000, 5_000);
+    cx.executor().allow_parking();
+    let (pane, cx) =
+        cx.add_window_view(|w, cx| DevicePane::new(shim.paths.clone(), worktree(), w, cx));
+    let look = |cx: &mut VisualTestContext| {
+        pane.update(cx, |p, cx| {
+            p.look_back_once_known(cx);
+            assert!(!p.looking_back());
+        })
+    };
+    // Its device is closed: what it was last.
+    look(cx);
+    let run = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |p, _| p.timeline.run.as_ref().map(|r| r.run_id.clone()))
+    };
+    wait("the last run", cx, |cx| run(cx).as_deref() == Some("last"));
+
+    // It runs: from its end, as the button does.
+    pane.update(cx, |p, cx| {
+        p.go_live(cx);
+        p.set_lease(Lease::Running(target()), cx);
+        p.set_shown(true, cx);
+    });
+    look(cx);
+    tell(&pane, cx);
+    assert_eq!(at(&pane, cx), Some(24.));
+}
 
 /// Input for a device that is shown live.
 fn use_screen(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) {

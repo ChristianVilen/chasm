@@ -1,4 +1,5 @@
-//! From a moment on a device to the chat turn and the files behind it.
+//! From a moment on a device to the chat turn and the files behind it, and
+//! from the chat to the moment.
 
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{ChangeScope, FetchBody, FetchReq, TurnSummary, WorktreeRef};
@@ -87,18 +88,51 @@ impl Shell {
         self.add_to_message(chat, files.collect(), cx);
     }
 
+    /// Shows what was on the device of the selected worktree at `wall_ms`.
+    pub(in crate::shell) fn show_device_moment(
+        &mut self,
+        wall_ms: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(why) = self.device_blocked(cx) {
+            return self.hint(why, cx);
+        }
+        let Some(worktree) = self.selected_worktree() else {
+            return;
+        };
+        if !self.device_shown(cx) {
+            self.show_device(&worktree, cx);
+        }
+        let pane = self.device_pane(worktree, window, cx);
+        pane.update(cx, |pane, cx| pane.look_at_wall(wall_ms, cx));
+        // The next keys step from there, and escape goes back to live.
+        // Once the click is over, which gives the focus to the chat.
+        cx.defer_in(window, |this, window, cx| {
+            if this.focus_device(window, cx) {
+                this.focus_selected = false;
+            }
+        });
+        cx.notify();
+    }
+
     /// Why the device's past can't be looked at.
     pub(in crate::shell) fn device_past_blocked(&self, cx: &App) -> Option<&'static str> {
         self.device_blocked(cx).or_else(|| {
-            let pane = self.shown_device_pane(cx);
-            match pane.is_some_and(|pane| pane.read(cx).has_past()) {
-                true => None,
-                false => Some("Nothing is recorded of a device here yet."),
-            }
+            let has = match self.shown_device_pane(cx) {
+                Some(pane) => pane.read(cx).has_past(),
+                // One that isn't shown may not have looked yet.
+                None => self.selected_worktree().is_some_and(|worktree| {
+                    let all = self.devices_known(cx);
+                    all.is_some_and(|all| super::lease::row_of(all, &worktree).is_some())
+                }),
+            };
+            (!has).then_some("Nothing is recorded of a device here yet.")
         })
     }
 
-    /// Looks back on the device beside the chat, or goes back to live.
+    /// Looks back on the device beside the chat, whose pane is shown for it,
+    /// or goes back to live.
     pub(in crate::shell) fn look_back_on_device(
         &mut self,
         window: &mut Window,
@@ -110,6 +144,13 @@ impl Shell {
         if let Some(pane) = self.shown_device_pane(cx).cloned() {
             pane.update(cx, |pane, cx| pane.toggle_looking_back(cx));
             self.focus_device(window, cx);
+        } else if let Some(worktree) = self.selected_worktree() {
+            self.show_device(&worktree, cx);
+            let pane = self.device_pane(worktree, window, cx);
+            pane.update(cx, |pane, cx| pane.look_back_once_known(cx));
+            cx.defer_in(window, |this, window, cx| {
+                this.focus_device(window, cx);
+            });
         }
     }
 }

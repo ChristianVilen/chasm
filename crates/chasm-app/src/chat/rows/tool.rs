@@ -70,9 +70,10 @@ impl ChatView {
         key: &RowKey,
         row: &TimelineRow,
         ix: usize,
-        under_run: bool,
+        place: Place,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let under_run = place == Place::UnderRun;
         let item = &row.item;
         let ItemBody::ToolCall {
             tool,
@@ -259,6 +260,13 @@ impl ChatView {
             .rounded(style::radius::R8)
             .overflow_hidden()
             .child(header);
+        // It never opens by itself: a call that shows because it is the
+        // latest keeps the height it ran with.
+        if (open || place != Place::Latest)
+            && let Some(result) = self.device_result(item, cx)
+        {
+            card = card.child(result);
+        }
         if open {
             let live = live_tail.as_deref().filter(|_| state == ToolState::Running);
             card = card.children(self.tool_details(
@@ -306,7 +314,7 @@ impl ChatView {
     ) -> AnyElement {
         // The card opens as the call does wherever else it shows.
         let key = RowKey::Item(scope.clone(), call.item.id.clone());
-        let card = self.tool(&key, call, ix, false, cx);
+        let card = self.tool(&key, call, ix, Place::Latest, cx);
         let Some(Item {
             id: thought_id,
             body: ItemBody::Reasoning { text },
@@ -429,6 +437,17 @@ fn shown_images(row: &TimelineRow) -> Option<usize> {
             .iter()
             .all(|line| line == "[image]");
     (!images.is_empty() && only).then_some(images.len())
+}
+
+/// Where a tool call's card is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::chat::rows) enum Place {
+    /// On a row of its own, in a group that the user opened.
+    Row,
+    /// Below the header of a run that it is the only call of.
+    UnderRun,
+    /// At the end of a running turn, as its latest call.
+    Latest,
 }
 
 /// The lines of `output` that print something, as a terminal shows them:
