@@ -348,7 +348,7 @@ pub(crate) struct Pools {
     pub(crate) file_watches: Arc<Pool>,
     /// Short and medium `chasm ctl` requests, independent of fetch traffic.
     pub(crate) ctl: Arc<Pool>,
-    /// `Request::RunScript` executions; isolated from both `ctl` and
+    /// `Request::RunScript` and `FetchReq::RunScript` executions; isolated from both `ctl` and
     /// `ctl_browser` because scripts can call back into `chasm ctl` or
     /// `chasm browser`, with zero queue depth so scripts never start after a
     /// client has timed out.

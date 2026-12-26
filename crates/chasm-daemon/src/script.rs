@@ -147,16 +147,24 @@ fn drain(pipe: &mut std::io::PipeReader, kept: &mut Vec<u8>) -> bool {
     true
 }
 
+/// Whose config defines a script that is to run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Definition {
+    /// This chasmd's, which must still say what the call expects.
+    Own,
+    /// The asking app's, as the call gives it.
+    Given,
+}
+
 fn context(
     shared: &Shared,
     call: &Launch,
+    definition: Definition,
 ) -> Result<(chasm_config::Script, profile::Profile, String), String> {
     let config = shared.settings.config();
-    let script = config
-        .scripts
-        .get(&call.name)
-        .filter(|s| **s == call.expected)
-        .ok_or("script definition changed")?;
+    if definition == Definition::Own && config.scripts.get(&call.name) != Some(&call.expected) {
+        return Err("script definition changed".into());
+    }
     let db = shared.db();
     let profile = profile::of_project_in(&db, &config, &call.worktree.project)?;
     if profile.id != call.profile
@@ -182,14 +190,14 @@ fn context(
         ),
     }
     .map_err(|e| e.to_string())?;
-    Ok((script.clone(), profile, dir))
+    Ok((call.expected.clone(), profile, dir))
 }
 
-pub(crate) fn run(shared: &Shared, call: &Launch) -> Result<(), String> {
+pub(crate) fn run(shared: &Shared, call: &Launch, definition: Definition) -> Result<(), String> {
     if !shared.state().global_blockers().is_empty() {
         return Err("chasmd unavailable".into());
     }
-    let (script, profile, dir) = context(shared, call)?;
+    let (script, profile, dir) = context(shared, call, definition)?;
     let root = &call.worktree.path;
     let cwd = Path::new(root);
     let shell = terminal::shell(shared.settings.config().terminal.shell.as_deref())?;
@@ -224,7 +232,7 @@ pub(crate) fn run(shared: &Shared, call: &Launch) -> Result<(), String> {
     };
     env.insert(key.into(), value);
     // Directory setup can run user code and take time. Recheck before spawning.
-    context(shared, call)?;
+    context(shared, call, definition)?;
     let mut cmd = Command::new(shell);
     let cmd_shell = cfg!(windows)
         && Path::new(cmd.get_program())

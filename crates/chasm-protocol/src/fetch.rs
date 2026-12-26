@@ -407,6 +407,9 @@ pub enum FetchReq {
     /// What the command of a [`RunPopup`](crate::Action::RunPopup) wrote to
     /// its result file so far; empty if nothing.
     PopupOutput { terminal: TerminalId },
+    /// Runs a script of the asking app's own config, which chasmd's needn't
+    /// have, and answers once it ended.
+    RunScript { call: Box<crate::pane::Launch> },
     /// Durable status of a remote launch request by its logical ID,
     /// independent of ordinary action receipt expiry.
     LaunchStatus { request_id: crate::LaunchRequestId },
@@ -690,6 +693,7 @@ pub enum FetchBody {
     PopupOutput {
         text: String,
     },
+    RunScript {},
     LaunchStatus {
         request_id: crate::LaunchRequestId,
         status: crate::LaunchStatus,

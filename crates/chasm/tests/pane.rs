@@ -377,6 +377,27 @@ find_or_start dev-logs "$server" down"#;
     stale.expected.command = "touch untrusted".into();
     assert!(matches!(run(&stale), Response::Error(_)));
     assert!(!g.repo.join("untrusted").exists());
+    // The app of another machine brings its own definition, run in the
+    // worktree with the pane's variables.
+    let mut given = call.clone();
+    given.name = "elsewhere".into();
+    given.expected.command = r#"echo "$PWD $CHASM_PANE" > given"#.into();
+    let fetch = |call: &Launch| {
+        let request = serde_json::json!({ "RunScript": { "call": call } }).to_string();
+        let out = g.run(&["ctl", "fetch", &request]);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let answer: Value = serde_json::from_str(&fetch(&given)).unwrap();
+    assert_eq!(answer, serde_json::json!({ "RunScript": {} }));
+    let wrote = std::fs::read_to_string(g.repo.join("given")).unwrap();
+    assert_eq!(wrote.trim(), format!("{} {chat}", given.worktree.path));
+    std::fs::remove_file(g.repo.join("given")).unwrap();
+    given.expected.command = "echo no such thing >&2; exit 9".into();
+    let failed = fetch(&given);
+    assert!(
+        failed.contains("exited with status 9 — no such thing"),
+        "{failed}"
+    );
     assert_eq!(run(&call), Response::Done);
     let before = rows(&g);
     assert_eq!(before.len(), 3);

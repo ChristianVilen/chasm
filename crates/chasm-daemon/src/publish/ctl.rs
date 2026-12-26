@@ -237,10 +237,12 @@ pub fn spawn(
 
 fn answer(shared: &Arc<Shared>, request: Request) -> Response {
     match request {
-        Request::RunScript(call) => match crate::script::run(shared, &call) {
-            Ok(()) => Response::Done,
-            Err(e) => Response::Error(e),
-        },
+        Request::RunScript(call) => {
+            match crate::script::run(shared, &call, crate::script::Definition::Own) {
+                Ok(()) => Response::Done,
+                Err(e) => Response::Error(e),
+            }
+        }
         Request::CallingShell { token, sid } => {
             crate::layout::panes::caller(shared, token, sid).unwrap_or_else(Response::Error)
         }

@@ -8723,6 +8723,37 @@ pub(crate) mod tests {
             assert!(items.iter().any(|i| i.name == "popup git"));
         });
 
+        // A script goes to the server's chasmd, which says how it went.
+        let call = chasm_protocol::pane::Launch {
+            name: "dev".into(),
+            expected: own.scripts["dev"].clone(),
+            worktree: chasm_protocol::WorktreeRef {
+                project: chasm_protocol::ProjectId("p".into()),
+                path: "/repo".into(),
+            },
+            window: id(21),
+            pane: id(22),
+            binding: chasm_protocol::layout::Binding::Agent { session: id(1) },
+            profile: "work".into(),
+        };
+        remote_shell.update(cx, |s, cx| s.run_script(Box::new(call.clone()), cx));
+        let req = remote_hub.read_with(cx, |hub, _| {
+            use chasm_protocol::FetchReq;
+            let of = |r: &FetchReq| matches!(r, FetchReq::RunScript { call: c } if **c == call);
+            hub.asked().iter().find(|(_, r)| of(r)).unwrap().0
+        });
+        let message = "exited with status 9".to_owned();
+        let failed = Err(chasm_protocol::FetchError::Internal { message });
+        remote_hub.update(cx, |hub, cx| hub.answer(req, failed, cx));
+        cx.run_until_parked();
+        remote_shell.update(cx, |s, _| {
+            let said = match s.notice.take() {
+                Some(super::Notice::Failed(said)) => said,
+                _ => panic!("nothing said"),
+            };
+            assert_eq!(said, "Script dev: exited with status 9");
+        });
+
         // Its memory is the server's, and follows it without a frame.
         remote_shell.update(cx, |s, cx| {
             let mut jobs = crate::resources::tests::snapshot(Vec::new(), None);

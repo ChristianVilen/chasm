@@ -773,10 +773,17 @@ impl Shell {
         use chasm_client::ctl::{self, Request, Response};
         let name = call.name.clone();
         if !self.host.id().is_local() {
-            self.notice = Some(super::Notice::Failed(format!(
-                "Script {name} isn't available on a remote host yet."
-            )));
-            cx.notify();
+            // The server's chasmd runs it as this machine's config says.
+            let this = cx.weak_entity();
+            let run = chasm_protocol::FetchReq::RunScript { call };
+            self.hub.update(cx, |hub, _| {
+                hub.fetch_then(run, this, move |this, _, body, cx| {
+                    if let Err(e) = body {
+                        let why = crate::sheet::fetch_error(&e);
+                        this.script_failed(&name, &why, cx);
+                    }
+                })
+            });
             return;
         }
         let paths = self.paths.clone();
@@ -788,12 +795,14 @@ impl Shell {
                 Ok(Response::Error(message)) => message,
                 _ => "Lost the reply from chasmd. Check the layout before retrying.".into(),
             };
-            let _ = this.update(cx, |this, cx| {
-                this.notice = Some(super::Notice::Failed(format!("Script {name}: {why}")));
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.script_failed(&name, &why, cx));
         })
         .detach();
+    }
+
+    fn script_failed(&mut self, name: &str, why: &str, cx: &mut Context<Self>) {
+        self.notice = Some(super::Notice::Failed(format!("Script {name}: {why}")));
+        cx.notify();
     }
 
     /// Runs what the palette chose, and remembers it.
