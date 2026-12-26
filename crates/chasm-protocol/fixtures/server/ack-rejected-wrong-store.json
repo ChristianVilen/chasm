@@ -1,0 +1,12 @@
+{
+  "Ack": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+    "result": {
+      "Rejected": {
+        "reason": {
+          "WrongStore": {}
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "Fetch": {
+    "req": 33,
+    "what": {
+      "BrowseDirectory": {
+        "path": "/srv",
+        "after": "alpha",
+        "limit": 100
+      }
+    }
+  }
+}

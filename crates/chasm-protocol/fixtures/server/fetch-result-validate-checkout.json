@@ -1,0 +1,22 @@
+{
+  "FetchResult": {
+    "req": 34,
+    "body": {
+      "Ok": {
+        "ValidateCheckout": {
+          "result": {
+            "Valid": {
+              "path": "/srv/repo",
+              "kind": "git",
+              "project": "p1",
+              "profile": "default",
+              "main": "/srv/repo",
+              "branch": "main",
+              "head": "abcdef"
+            }
+          }
+        }
+      }
+    }
+  }
+}

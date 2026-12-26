@@ -1,0 +1,25 @@
+{
+  "Act": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+    "action": {
+      "LaunchRemote": {
+        "launch": {
+          "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+          "store_id": "0123456789abcdef0123456789abcdef",
+          "channel": "stable",
+          "project": "p1",
+          "target": {
+            "Existing": {
+              "path": "/srv/repo"
+            }
+          },
+          "agent": {
+            "harness": "Claude",
+            "confirm_tier": false
+          },
+          "prompt": "fix csv imports"
+        }
+      }
+    }
+  }
+}

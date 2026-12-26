@@ -75,6 +75,7 @@ mod live;
 mod msg;
 pub mod pane;
 pub mod queue;
+mod remote;
 mod schedule;
 pub mod secret;
 mod session_info;
@@ -95,6 +96,7 @@ pub use index::*;
 pub use jobs::*;
 pub use live::*;
 pub use msg::*;
+pub use remote::*;
 pub use schedule::*;
 pub use session_info::*;
 pub use status_bar::*;
@@ -108,4 +110,4 @@ pub use watch::*;
 /// and refuses a `Hello` whose range lacks it, so a client built for
 /// another version is stopped at the handshake instead of failing on rows
 /// it can't decode.
-pub const PROTOCOL: u16 = 156;
+pub const PROTOCOL: u16 = 157;

@@ -1,0 +1,19 @@
+{
+  "FetchResult": {
+    "req": 33,
+    "body": {
+      "Ok": {
+        "BrowseDirectory": {
+          "path": "/srv",
+          "parent": "/",
+          "entries": [
+            {
+              "name": "repo",
+              "path": "/srv/repo"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

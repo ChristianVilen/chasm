@@ -1,0 +1,27 @@
+{
+  "FetchResult": {
+    "req": 30,
+    "body": {
+      "Ok": {
+        "HostInfo": {
+          "info": {
+            "store_id": "0123456789abcdef0123456789abcdef",
+            "channel": "stable",
+            "instance": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "protocol": 126,
+            "build_id": "b1",
+            "build_seq": 42,
+            "hostname": "build",
+            "platform": "linux-x86_64",
+            "phase": {
+              "Ready": {}
+            },
+            "scheduler_enabled": true,
+            "remote_launch": false,
+            "remote_browse": false
+          }
+        }
+      }
+    }
+  }
+}

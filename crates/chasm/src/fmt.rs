@@ -38,6 +38,7 @@ pub fn rejection(reason: &Rejection) -> String {
             "the agent waits on a request chasm can't answer: deny it or interrupt".to_owned()
         }
         Rejection::Unsupported {} => "the agent's harness doesn't support that".to_owned(),
+        Rejection::WrongStore {} => "the request targeted a different daemon store".to_owned(),
         Rejection::BadAttachment { reason }
         | Rejection::BadProjectIcon { reason }
         | Rejection::BadHeartbeat { reason }

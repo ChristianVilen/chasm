@@ -139,6 +139,7 @@ pub enum Event {
         build_seq: u64,
         projection_epoch: u64,
         phase: DaemonPhase,
+        store_id: String,
     },
     /// The handle's topic is subscribed again under `sub`; its next
     /// message is a snapshot.
@@ -378,6 +379,7 @@ impl ClientCore {
                 build_seq,
                 projection_epoch,
                 phase,
+                store_id,
             } => {
                 if !negotiating {
                     fx.disconnect = true;
@@ -398,6 +400,7 @@ impl ClientCore {
                     build_seq,
                     projection_epoch,
                     phase,
+                    store_id,
                 });
                 self.set_state(ConnState::Synchronizing, &mut fx);
                 let handles: Vec<_> = self.topics.keys().copied().collect();
@@ -899,6 +902,7 @@ mod tests {
             build_seq: 1,
             projection_epoch: epoch,
             phase,
+            store_id: "0123456789abcdef0123456789abcdef".into(),
         }
     }
 
@@ -1210,6 +1214,7 @@ mod tests {
             build_seq,
             projection_epoch,
             phase,
+            store_id,
             ..
         } = welcome(1, DaemonPhase::Ready {})
         else {
@@ -1222,6 +1227,7 @@ mod tests {
             build_seq,
             projection_epoch,
             phase,
+            store_id,
         });
         assert!(fx.disconnect);
         assert_eq!(

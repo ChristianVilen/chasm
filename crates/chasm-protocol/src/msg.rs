@@ -227,6 +227,9 @@ pub enum ServerMsg {
         /// every item-derived cache.
         projection_epoch: u64,
         phase: DaemonPhase,
+        /// Persistent random identity of the daemon's database.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        store_id: String,
     },
     /// Refuses a `Hello` or a `ShutdownForUpgrade`. After refusing a
     /// `Hello` for a protocol mismatch, chasmd accepts only

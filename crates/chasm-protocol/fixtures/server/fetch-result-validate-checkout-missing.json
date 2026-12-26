@@ -1,0 +1,14 @@
+{
+  "FetchResult": {
+    "req": 34,
+    "body": {
+      "Ok": {
+        "ValidateCheckout": {
+          "result": {
+            "Missing": {}
+          }
+        }
+      }
+    }
+  }
+}

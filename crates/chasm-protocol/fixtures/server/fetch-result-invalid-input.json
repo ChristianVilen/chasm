@@ -1,0 +1,12 @@
+{
+  "FetchResult": {
+    "req": 36,
+    "body": {
+      "Err": {
+        "InvalidInput": {
+          "message": "bad cursor"
+        }
+      }
+    }
+  }
+}

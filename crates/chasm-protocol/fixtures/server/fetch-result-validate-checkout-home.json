@@ -1,0 +1,17 @@
+{
+  "FetchResult": {
+    "req": 34,
+    "body": {
+      "Ok": {
+        "ValidateCheckout": {
+          "result": {
+            "Valid": {
+              "path": "/home/dev",
+              "kind": "home"
+            }
+          }
+        }
+      }
+    }
+  }
+}

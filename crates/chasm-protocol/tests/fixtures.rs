@@ -485,6 +485,17 @@ fn fixtures_cover_every_variant() {
         ("ShimKind", variants::<chasm_shim_protocol::ShimKind>()),
         ("GithubLevel", variants::<model::config::GithubLevel>()),
         ("Involves", variants::<chasm_protocol::Involves>()),
+        ("LaunchTarget", variants::<chasm_protocol::LaunchTarget>()),
+        ("LaunchStatus", variants::<chasm_protocol::LaunchStatus>()),
+        (
+            "RemoteActivityKind",
+            variants::<chasm_protocol::RemoteActivityKind>(),
+        ),
+        (
+            "CheckoutValidation",
+            variants::<chasm_protocol::CheckoutValidation>(),
+        ),
+        ("ProjectKind", variants::<chasm_protocol::ProjectKind>()),
         ("AnsweredBy", variants::<chasm_protocol::AnsweredBy>()),
         ("Result", &["Ok", "Err"][..]),
     ]);

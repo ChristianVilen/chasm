@@ -3004,6 +3004,7 @@ mod tests {
                         build_seq: 1,
                         projection_epoch: 1,
                         phase: DaemonPhase::Ready {},
+                        store_id: String::new(),
                     },
                     Event::State(ConnState::Synchronizing),
                 ]);
@@ -3291,6 +3292,7 @@ mod tests {
                             build_seq: 1,
                             projection_epoch: 1,
                             phase: DaemonPhase::Ready {},
+                            store_id: String::new(),
                         },
                         Event::State(ConnState::Synchronizing),
                     ]);
@@ -3470,6 +3472,7 @@ mod tests {
                             build_seq: 1,
                             projection_epoch: 1,
                             phase: DaemonPhase::Ready {},
+                            store_id: String::new(),
                         },
                         Event::State(ConnState::Synchronizing),
                     ]);

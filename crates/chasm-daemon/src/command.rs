@@ -1544,7 +1544,9 @@ fn decide(
         | Action::ArrangeStatusBar { .. }
         | Action::RecheckHarnesses {}
         | Action::MoveProjectProfile { .. }
-        | Action::AssignPlaceProfile { .. } => {
+        | Action::AssignPlaceProfile { .. }
+        | Action::LaunchRemote { .. }
+        | Action::CancelLaunch { .. } => {
             unreachable!("{action:?} is not transactional")
         }
         Action::Layout(layout) => {

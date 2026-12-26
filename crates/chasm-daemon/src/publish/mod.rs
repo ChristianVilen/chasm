@@ -47,8 +47,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_model::{
-    Handshake, InstanceId, InterruptReason, LiveState, PlanUsage, RunOutcome, RunState, SessionId,
-    TaskKind, TurnOutcome, TurnState, WorkClock,
+    Handshake, InterruptReason, LiveState, PlanUsage, RunOutcome, RunState, SessionId, TaskKind,
+    TurnOutcome, TurnState, WorkClock,
 };
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
@@ -941,7 +941,8 @@ impl Inboxes {
             shared: Arc::downgrade(shared),
             db,
             cache_path: shared.paths.data_dir.join(crate::cache::CACHE_FILE),
-            instance: InstanceId(ulid::Ulid::generate()),
+            instance: shared.instance,
+            store_id: shared.store_id.clone(),
             projection_epoch: shared.engine().projection_epoch(),
             catalog: publisher.catalog.clone(),
             meta: publisher.meta.clone(),
@@ -1768,6 +1769,43 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
             conn.push_global(ServerMsg::FetchResult {
                 req,
                 body: Ok(FetchBody::FilesMovedEnded {}),
+            });
+        }
+        FetchReq::HostInfo {} => {
+            conn.push_global(ServerMsg::FetchResult {
+                req,
+                body: Ok(FetchBody::HostInfo {
+                    info: shared.host_info(),
+                }),
+            });
+        }
+        FetchReq::LaunchStatus { request_id } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    crate::remote::launch_status(&job_shared.db(), request_id)
+                        .map(|status| FetchBody::LaunchStatus { request_id, status })
+                },
+            );
+        }
+        FetchReq::ActivitySince { after_seq, limit } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || crate::remote::activity_since(&mut job_shared.db(), after_seq, limit),
+            );
+        }
+        FetchReq::BrowseDirectory { .. } | FetchReq::ValidateCheckout { .. } => {
+            conn.push_global(ServerMsg::FetchResult {
+                req,
+                body: Err(FetchError::Unsupported {}),
             });
         }
         FetchReq::Repos {} => {

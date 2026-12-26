@@ -64,6 +64,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0046_env_hint_hidden.sql"),
     include_str!("../migrations/0047_chat_usage.sql"),
     include_str!("../migrations/0048_open_usage.sql"),
+    include_str!("../migrations/0049_remote_servers.sql"),
 ];
 
 #[derive(Debug)]
@@ -120,6 +121,7 @@ pub fn open(path: &Path) -> Result<Connection, DbError> {
     // A committed epoch must never go backwards after a power loss.
     conn.pragma_update(None, "synchronous", "FULL")?;
     migrate(&mut conn)?;
+    ensure_store_id(&conn)?;
     Ok(conn)
 }
 
@@ -185,6 +187,22 @@ pub fn epoch(conn: &Connection) -> rusqlite::Result<u64> {
         r.get::<_, i64>(0)
     })
     .map(|e| e as u64)
+}
+
+/// Ensures the singleton `daemon` row has a non-empty random store identity,
+/// generating one if missing.
+fn ensure_store_id(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE daemon SET store_id = lower(hex(randomblob(16))) \
+         WHERE id = 1 AND store_id = ''",
+        [],
+    )?;
+    Ok(())
+}
+
+/// The persistent random identity of this store.
+pub fn store_id(conn: &Connection) -> rusqlite::Result<String> {
+    conn.query_row("SELECT store_id FROM daemon WHERE id = 1", [], |r| r.get(0))
 }
 
 /// Commits a write to the database at `path` from a connection of its own,
@@ -267,6 +285,7 @@ mod tests {
                 "github_seen",
                 "held_terminals",
                 "last_picks",
+                "launch_requests",
                 "merge_removals",
                 "merged_worktrees",
                 "outbox",
@@ -279,7 +298,10 @@ mod tests {
                 "pull_requests",
                 "queue_edits",
                 "receipts",
+                "remote_activity",
                 "removed_prompts",
+                "repo_pairings",
+                "report_obligations",
                 "reported_finishes",
                 "reports",
                 "resume_attempts",
@@ -299,6 +321,7 @@ mod tests {
                 "stopped_jobs",
                 "terminal_runs",
                 "terminals",
+                "transfers",
                 "turn_checkpoints",
                 "ui_state",
                 "watch_findings",
@@ -317,7 +340,16 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert_eq!(daemon_columns, ["id", "epoch", "receipts_pruned_before"]);
+        assert_eq!(
+            daemon_columns,
+            [
+                "id",
+                "epoch",
+                "receipts_pruned_before",
+                "store_id",
+                "activity_pruned_through",
+            ]
+        );
     }
 
     fn version(path: &Path) -> u32 {
@@ -1075,5 +1107,201 @@ mod tests {
         // Only the one that was paused is due.
         let due = crate::watches::store::claim(&mut conn, 1, &[], &|_, _| {}).unwrap();
         assert_eq!(due.claim.expect("due").watch, "changed");
+    }
+
+    fn is_store_id_hex(id: &str) -> bool {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    #[test]
+    fn upgrading_to_v36_persists_stable_store_id_and_empty_remote_tables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let mut conn = Connection::open(&path).unwrap();
+        for (version, migration) in MIGRATIONS.iter().enumerate().take(35) {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(migration).unwrap();
+            tx.pragma_update(None, "user_version", version + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, parent_session, created_at) \
+             VALUES ('s-parent', 'default', '/repo', NULL, 100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, parent_session, created_at) \
+             VALUES ('s-worker', 'default', '/wt', 's-parent', 101)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        assert_eq!(version(&path), MIGRATIONS.len() as u32);
+        let id1 = store_id(&conn).unwrap();
+        assert!(is_store_id_hex(&id1), "unexpected store_id: {id1:?}");
+        let sessions: Vec<(String, String, String, Option<String>, i64)> = conn
+            .prepare(
+                "SELECT session_id, profile_id, cwd, parent_session, created_at \
+                 FROM sessions ORDER BY session_id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            sessions,
+            vec![
+                (
+                    "s-parent".into(),
+                    "default".into(),
+                    "/repo".into(),
+                    None,
+                    100
+                ),
+                (
+                    "s-worker".into(),
+                    "default".into(),
+                    "/wt".into(),
+                    Some("s-parent".into()),
+                    101
+                ),
+            ]
+        );
+        for table in [
+            "launch_requests",
+            "remote_activity",
+            "repo_pairings",
+            "report_obligations",
+            "transfers",
+        ] {
+            let count: usize = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 0, "{table} should start empty after migration");
+        }
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let id2 = store_id(&conn).unwrap();
+        drop(conn);
+        let conn = open(&path).unwrap();
+        let id3 = store_id(&conn).unwrap();
+        assert_eq!(id1, id2);
+        assert_eq!(id2, id3);
+
+        let fresh_conn = open(&tmp.path().join("fresh.sqlite")).unwrap();
+        let fresh_id = store_id(&fresh_conn).unwrap();
+        assert!(is_store_id_hex(&fresh_id));
+        assert_ne!(id1, fresh_id);
+    }
+
+    #[test]
+    fn empty_store_id_on_v36_is_initialized_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let conn = open(&path).unwrap();
+        conn.execute("UPDATE daemon SET store_id = '' WHERE id = 1", [])
+            .unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let id1 = store_id(&conn).unwrap();
+        assert!(is_store_id_hex(&id1));
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        assert_eq!(store_id(&conn).unwrap(), id1);
+    }
+
+    #[test]
+    fn launch_requests_and_remote_activity_enforce_constraints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = open(&tmp.path().join(DB_FILE)).unwrap();
+
+        // Pre-submission cancellation tombstone may have NULL digest.
+        conn.execute(
+            "INSERT INTO launch_requests (request_id, digest, state, created_at, updated_at) \
+             VALUES ('r-cancel', NULL, 'canceled', 1, 1)",
+            [],
+        )
+        .unwrap();
+        // Non-canceled row requires digest.
+        assert!(
+            conn.execute(
+                "INSERT INTO launch_requests \
+                 (request_id, digest, state, request_json, created_at, updated_at) \
+                 VALUES ('r-nodigest', NULL, 'preparing', '{}', 1, 1)",
+                [],
+            )
+            .is_err()
+        );
+        // Active reservation enforces branch and path uniqueness.
+        conn.execute(
+            "INSERT INTO launch_requests \
+             (request_id, digest, state, project_id, branch, worktree_path, \
+              request_json, created_at, updated_at) \
+             VALUES ('r-1', 'abc', 'preparing', 'p1', 'feat', '/wt/1', '{}', 1, 1)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO launch_requests \
+                 (request_id, digest, state, project_id, branch, worktree_path, \
+                  request_json, created_at, updated_at) \
+                 VALUES ('r-dup-branch', 'abc', 'preparing', 'p1', 'feat', '/wt/2', '{}', 1, 1)",
+                [],
+            )
+            .is_err()
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO launch_requests \
+                 (request_id, digest, state, project_id, branch, worktree_path, \
+                  request_json, created_at, updated_at) \
+                 VALUES ('r-dup-path', 'abc', 'setting_up', 'p2', 'other', '/wt/1', '{}', 1, 1)",
+                [],
+            )
+            .is_err()
+        );
+        // Settling releases the partial unique indexes.
+        conn.execute(
+            "UPDATE launch_requests SET state = 'refused', error = 'failed' \
+             WHERE request_id = 'r-1'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO launch_requests \
+             (request_id, digest, state, project_id, branch, worktree_path, \
+              request_json, created_at, updated_at) \
+             VALUES ('r-2', 'abc', 'preparing', 'p1', 'feat', '/wt/1', '{}', 2, 2)",
+            [],
+        )
+        .unwrap();
+        // Duplicate activity cause is rejected.
+        conn.execute(
+            "INSERT INTO remote_activity (cause, kind, session_id, created_at) \
+             VALUES ('start:s1', 'worker_started', 's1', 1)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute(
+                "INSERT INTO remote_activity (cause, kind, session_id, created_at) \
+                 VALUES ('start:s1', 'worker_started', 's1', 2)",
+                [],
+            )
+            .is_err()
+        );
     }
 }

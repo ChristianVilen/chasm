@@ -1,0 +1,43 @@
+{
+  "FetchResult": {
+    "req": 32,
+    "body": {
+      "Ok": {
+        "ActivitySince": {
+          "rows": [
+            {
+              "seq": 9,
+              "kind": {
+                "WorkerStarted": {}
+              },
+              "session": "01ARZ3NDEKTSV4RRFFQ69G5FB2",
+              "at_ms": 123454
+            },
+            {
+              "seq": 10,
+              "kind": {
+                "WorkerCompleted": {}
+              },
+              "session": "01ARZ3NDEKTSV4RRFFQ69G5FB2",
+              "at_ms": 123455
+            },
+            {
+              "seq": 11,
+              "kind": {
+                "WorkerMerged": {}
+              },
+              "session": "01ARZ3NDEKTSV4RRFFQ69G5FB2",
+              "parent": "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+              "worktree": "/srv/wt",
+              "project": "p1",
+              "summary": "merged quoted-fields",
+              "at_ms": 123456
+            }
+          ],
+          "seq": 11,
+          "truncated": false
+        }
+      }
+    }
+  }
+}

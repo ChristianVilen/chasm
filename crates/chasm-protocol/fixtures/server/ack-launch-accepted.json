@@ -1,0 +1,25 @@
+{
+  "Ack": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+    "result": {
+      "Done": {
+        "created": {
+          "Launch": {
+            "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+            "status": {
+              "Accepted": {
+                "session": "01ARZ3NDEKTSV4RRFFQ69G5FB1",
+                "prompt": "01ARZ3NDEKTSV4RRFFQ69G5FA4",
+                "worktree": {
+                  "project": "p1",
+                  "path": "/srv/repo"
+                },
+                "branch": "csv-fix"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

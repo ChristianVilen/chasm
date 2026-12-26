@@ -794,7 +794,12 @@ impl HistoryBrowser {
             Err(FetchError::Superseded {}) => return,
             Ok(other) => self.error = Some(format!("unexpected answer {other:?}")),
             Err(FetchError::NotFound {}) => self.error = Some("chasmd can't list them".into()),
-            Err(FetchError::Internal { message }) => self.error = Some(message.clone()),
+            Err(FetchError::Unsupported {}) => {
+                self.error = Some("chasmd doesn't support listing them".into())
+            }
+            Err(FetchError::InvalidInput { message }) | Err(FetchError::Internal { message }) => {
+                self.error = Some(message.clone())
+            }
         }
         if self.error.is_some() {
             self.hits.clear();

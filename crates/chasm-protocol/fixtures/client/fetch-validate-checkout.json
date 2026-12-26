@@ -1,0 +1,10 @@
+{
+  "Fetch": {
+    "req": 34,
+    "what": {
+      "ValidateCheckout": {
+        "path": "/srv/repo"
+      }
+    }
+  }
+}

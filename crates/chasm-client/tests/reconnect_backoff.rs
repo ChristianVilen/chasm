@@ -49,6 +49,7 @@ fn daemon(stay: Duration, stamps: &Stamps) -> impl FnMut() -> std::io::Result<Un
                 build_seq: 1,
                 projection_epoch: 1,
                 phase: DaemonPhase::Ready {},
+                store_id: String::new(),
             };
             if wire::write(&mut writer, &welcome).is_ok() {
                 thread::sleep(stay);

@@ -312,6 +312,7 @@ pub struct Setup {
     pub db: Connection,
     pub cache_path: PathBuf,
     pub instance: InstanceId,
+    pub store_id: String,
     pub projection_epoch: u64,
     pub catalog: Sender<super::catalog::Load>,
     pub meta: Arc<MetaInbox>,
@@ -957,6 +958,7 @@ impl Actor {
                     build_seq: chasm_build::BUILD_SEQ,
                     projection_epoch: self.setup.projection_epoch,
                     phase,
+                    store_id: self.setup.store_id.clone(),
                 });
                 self.welcomed.insert(conn.id, conn);
                 let _ = done.send(());

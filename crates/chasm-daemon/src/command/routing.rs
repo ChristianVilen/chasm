@@ -125,6 +125,8 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::StatusItem { .. }
         | Action::ArrangeStatusBar { .. }
         | Action::RecheckHarnesses {}
+        | Action::LaunchRemote { .. }
+        | Action::CancelLaunch { .. }
         | Action::Layout(_) => ActionTarget::Global,
     }
 }
@@ -215,6 +217,9 @@ pub(super) fn route(action: &Action) -> Route<'_> {
             shared.publish(GlobalMsg::Harnesses);
             Ok(None)
         }),
+        Action::LaunchRemote { .. } | Action::CancelLaunch { .. } => {
+            Route::Detached(|_, _, _| Err(Rejection::Unsupported {}))
+        }
         Action::Send { .. }
         | Action::AddHeartbeat { .. }
         | Action::RemoveHeartbeat { .. }

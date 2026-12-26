@@ -144,6 +144,7 @@ fn welcome_event(msg: &ServerMsg) -> Event {
         build_seq,
         projection_epoch,
         phase,
+        store_id,
         ..
     } = msg.clone()
     else {
@@ -155,6 +156,7 @@ fn welcome_event(msg: &ServerMsg) -> Event {
         build_seq,
         projection_epoch,
         phase,
+        store_id,
     }
 }
 

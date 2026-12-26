@@ -88,6 +88,7 @@ pub mod prune;
 pub mod publish;
 pub(crate) mod queue_edit;
 pub mod recovery;
+mod remote;
 mod removal;
 mod repos;
 pub mod resume;
@@ -228,6 +229,8 @@ pub struct Shared {
     scripts: script::Running,
     pub paths: ChannelPaths,
     pub epoch: u64,
+    pub store_id: String,
+    pub instance: chasm_protocol::InstanceId,
     db: Mutex<Connection>,
     state: Mutex<State>,
     /// Where every agent run's lines go.
@@ -418,6 +421,8 @@ impl Daemon {
             .map_err(|e| other("cannot record the runtime directory", &e))?;
         let mut conn = db::open(&paths.data_dir.join(db::DB_FILE))
             .map_err(|e| other("cannot open the database", &e))?;
+        let store_id = db::store_id(&conn).map_err(|e| other("cannot read store_id", &e))?;
+        let instance = chasm_protocol::InstanceId(ulid::Ulid::generate());
         let epoch = db::bump_epoch(&conn).map_err(|e| other("cannot raise the epoch", &e))?;
         // Read first: the engine and History resolve profiles from it.
         let settings = Arc::new(config::Settings::load(paths.channel.as_str()));
@@ -455,6 +460,8 @@ impl Daemon {
             scripts: Default::default(),
             paths,
             epoch,
+            store_id,
+            instance,
             db: Mutex::new(conn),
             state: Mutex::new(State::default()),
             engine,
@@ -829,7 +836,10 @@ impl Shared {
 
     /// The phase clients see.
     pub fn daemon_phase(&self) -> DaemonPhase {
-        let st = self.state();
+        Self::phase_of(&self.state())
+    }
+
+    fn phase_of(st: &State) -> DaemonPhase {
         if st.stopping {
             DaemonPhase::ShuttingDown {}
         } else if st.global_blockers().is_empty() {
@@ -841,6 +851,29 @@ impl Shared {
         } else {
             let (done, total) = st.recovering;
             DaemonPhase::Recovering { done, total }
+        }
+    }
+
+    /// Read-only host and daemon identity metadata.
+    ///
+    /// Reflects in-memory daemon lifecycle state (same phase calculation as
+    /// [`Self::daemon_phase`]) without touching SQLite on the caller's thread.
+    pub fn host_info(&self) -> chasm_protocol::HostInfo {
+        let phase = Self::phase_of(&self.state());
+        let scheduler_enabled = matches!(phase, DaemonPhase::Ready {});
+        chasm_protocol::HostInfo {
+            store_id: self.store_id.clone(),
+            channel: self.paths.channel.to_string(),
+            instance: self.instance,
+            protocol: chasm_protocol::PROTOCOL,
+            build_id: chasm_build::BUILD_ID.to_owned(),
+            build_seq: chasm_build::BUILD_SEQ,
+            hostname: remote::hostname(),
+            platform: Some(remote::platform()),
+            phase,
+            scheduler_enabled,
+            remote_launch: false,
+            remote_browse: false,
         }
     }
 
@@ -877,6 +910,10 @@ impl Shared {
             pid: std::process::id(),
             channel: self.paths.channel.to_string(),
             epoch: self.epoch,
+            store_id: self.store_id.clone(),
+            instance: Some(self.instance),
+            protocol: chasm_protocol::PROTOCOL,
+            build_seq: chasm_build::BUILD_SEQ,
             phase,
             scheduler_enabled: st.global_blockers().is_empty() && counts.is_ok(),
             build_id: Some(chasm_build::BUILD_ID.to_owned()),

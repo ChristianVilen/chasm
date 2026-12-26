@@ -1,0 +1,16 @@
+{
+  "FetchResult": {
+    "req": 34,
+    "body": {
+      "Ok": {
+        "ValidateCheckout": {
+          "result": {
+            "Invalid": {
+              "message": "bare repository"
+            }
+          }
+        }
+      }
+    }
+  }
+}

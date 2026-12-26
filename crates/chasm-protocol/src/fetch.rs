@@ -402,6 +402,25 @@ pub enum FetchReq {
     /// Ends the [`FetchReq::FilesMoved`] this connection asked as `req`,
     /// if it still waits. Answered [`FetchBody::FilesMovedEnded`] at once.
     FilesMovedEnd { req: FetchId },
+    /// Read-only host and daemon identity metadata.
+    HostInfo {},
+    /// Durable status of a remote launch request by its logical ID,
+    /// independent of ordinary action receipt expiry.
+    LaunchStatus { request_id: crate::LaunchRequestId },
+    /// Durable remote activity events strictly after `after_seq`, ordered
+    /// ascending, clamped to [`MAX_REMOTE_ACTIVITY`](crate::MAX_REMOTE_ACTIVITY).
+    /// Passing `limit: 0` initializes a baseline cursor without returning rows.
+    ActivitySince { after_seq: u64, limit: u32 },
+    /// Lists subdirectories of an absolute path on the destination host.
+    BrowseDirectory {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        limit: u32,
+    },
+    /// Validates a path on the destination host as a Git checkout or folder
+    /// project without creating or modifying anything.
+    ValidateCheckout { path: String },
 }
 
 /// What a request asked and what became of it.
@@ -645,6 +664,33 @@ pub enum FetchBody {
         /// None when the worktree can't be watched.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         moved: Option<u64>,
+    },
+    HostInfo {
+        info: crate::HostInfo,
+    },
+    LaunchStatus {
+        request_id: crate::LaunchRequestId,
+        status: crate::LaunchStatus,
+    },
+    ActivitySince {
+        rows: Vec<crate::RemoteActivity>,
+        /// High-water cursor at the read snapshot, including any retention
+        /// watermark. Consumers advance to the last processed row, not this
+        /// value, unless `rows` is empty and `truncated` is true.
+        seq: u64,
+        /// True when retention pruned part of the interval after `after_seq`.
+        truncated: bool,
+    },
+    BrowseDirectory {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+        entries: Vec<crate::DirectoryEntry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+    },
+    ValidateCheckout {
+        result: crate::CheckoutValidation,
     },
 }
 
@@ -2155,6 +2201,12 @@ pub enum FetchError {
     NotFound {},
     /// A later request of the same kind on the connection replaced it.
     Superseded {},
+    /// This daemon does not implement the requested fetch.
+    Unsupported {},
+    /// A request parameter was invalid or out of range.
+    InvalidInput {
+        message: String,
+    },
     Internal {
         message: String,
     },

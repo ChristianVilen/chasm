@@ -248,6 +248,7 @@ impl Publisher {
                 } else {
                     DaemonPhase::Ready {}
                 },
+                store_id: String::new(),
             }),
             ClientMsg::Subscribe { sub, topic } => {
                 let (body, state) = self.current(sub, topic);

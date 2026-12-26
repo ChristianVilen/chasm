@@ -1041,6 +1041,8 @@ fn fetch(chasmd: &mut Chasmd<'_>, what: FetchReq) -> Result<Option<FetchBody>> {
             Ok(None)
         }
         Err(FetchError::Superseded {}) => bail!("the fetch was superseded"),
+        Err(FetchError::Unsupported {}) => bail!("chasmd doesn't support that request"),
+        Err(FetchError::InvalidInput { message }) => bail!("{message}"),
     }
 }
 

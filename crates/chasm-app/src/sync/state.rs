@@ -701,6 +701,7 @@ pub(crate) mod tests {
             build_seq: 1,
             projection_epoch: 1,
             phase,
+            store_id: String::new(),
         }
     }
 
@@ -802,6 +803,7 @@ pub(crate) mod tests {
                 build_seq,
                 projection_epoch: 1,
                 phase: DaemonPhase::Ready {},
+                store_id: String::new(),
             });
             state
         };

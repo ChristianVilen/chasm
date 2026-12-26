@@ -407,6 +407,7 @@ fn upgrade_replaces_only_a_chasmd_of_an_older_build() {
         build_seq: 0,
         projection_epoch: 1,
         phase: DaemonPhase::Ready {},
+        store_id: String::new(),
     };
     for welcome in [Some(welcome), None] {
         let old = match welcome {
@@ -430,6 +431,7 @@ fn upgrade_replaces_only_a_chasmd_of_an_older_build() {
         build_seq: u64::MAX,
         projection_epoch: 1,
         phase: DaemonPhase::Ready {},
+        store_id: String::new(),
     };
     let newer = older_chasmd(paths.clone(), &data_dir, move |_| newer.clone());
     let kept = ctl(&["upgrade"]);
@@ -539,6 +541,7 @@ fn upgrade_fails_for_a_chasmd_of_this_build_that_isnt_ready() {
         phase: DaemonPhase::Failed {
             errors: vec!["the database is damaged".into()],
         },
+        store_id: String::new(),
     });
     assert_eq!(asked, None, "{text}");
     assert!(!ok, "{text}");

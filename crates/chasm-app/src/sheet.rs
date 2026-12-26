@@ -520,6 +520,8 @@ pub(crate) fn fetch_error(e: &FetchError) -> String {
     match e {
         FetchError::NotFound {} => "it isn't there any more".into(),
         FetchError::Superseded {} => "another request replaced it".into(),
+        FetchError::Unsupported {} => "this server doesn't support that request".into(),
+        FetchError::InvalidInput { message } => message.clone(),
         FetchError::Internal { message } => message.clone(),
     }
 }

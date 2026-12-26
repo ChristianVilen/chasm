@@ -1,0 +1,8 @@
+{
+  "Fetch": {
+    "req": 30,
+    "what": {
+      "HostInfo": {}
+    }
+  }
+}

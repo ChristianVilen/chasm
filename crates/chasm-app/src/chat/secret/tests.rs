@@ -70,6 +70,7 @@ fn recovery_does_not_need_a_further_live_update(cx: &mut gpui::TestAppContext) {
                 build_seq: 1,
                 projection_epoch: 1,
                 phase: chasm_protocol::DaemonPhase::Recovering { done: 0, total: 1 },
+                store_id: String::new(),
             }],
             cx,
         )

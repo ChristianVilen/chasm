@@ -746,6 +746,7 @@ pub fn describe(reason: &Rejection) -> String {
                 .into()
         }
         Rejection::Unsupported {} => "chasmd doesn't support this".into(),
+        Rejection::WrongStore {} => "that request belongs to a different server".into(),
         Rejection::BadAttachment { reason }
         | Rejection::BadProjectIcon { reason }
         | Rejection::BadHeartbeat { reason }

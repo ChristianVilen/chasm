@@ -243,6 +243,7 @@ impl Peer {
             build_seq: 1,
             projection_epoch: self.epoch,
             phase,
+            store_id: String::new(),
         })
     }
 

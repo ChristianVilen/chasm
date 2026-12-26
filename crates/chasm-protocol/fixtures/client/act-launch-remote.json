@@ -1,0 +1,31 @@
+{
+  "Act": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+    "action": {
+      "LaunchRemote": {
+        "launch": {
+          "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+          "store_id": "0123456789abcdef0123456789abcdef",
+          "channel": "stable",
+          "digest": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+          "project": "p1",
+          "target": {
+            "NewWorktree": {
+              "start": "main",
+              "base": "main",
+              "name": "csv-fix"
+            }
+          },
+          "agent": {
+            "harness": "Claude",
+            "profile": "work",
+            "model": "opus",
+            "effort": "high",
+            "confirm_tier": false
+          },
+          "prompt": "fix csv imports"
+        }
+      }
+    }
+  }
+}

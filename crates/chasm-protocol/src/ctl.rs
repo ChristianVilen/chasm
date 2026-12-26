@@ -12,7 +12,7 @@
 use std::fmt::{self, Write as _};
 use std::path::PathBuf;
 
-use chasm_model::{Item, ItemBody, LiveState, PromptSource, ScopeId};
+use chasm_model::{InstanceId, Item, ItemBody, LiveState, PromptSource, ScopeId};
 use chasm_shim_protocol::ShimKind;
 use serde::{Deserialize, Serialize};
 
@@ -445,6 +445,19 @@ pub struct Status {
     pub pid: u32,
     pub channel: String,
     pub epoch: u64,
+    /// Persistent random identity of the daemon's database. Empty only when
+    /// reported by an older daemon that predates store identities.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub store_id: String,
+    /// Daemon process instance ID; rotates on every restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<InstanceId>,
+    /// The daemon's spoken [`PROTOCOL`](crate::PROTOCOL).
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub protocol: u16,
+    /// Build sequence number used for upgrade ordering.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub build_seq: u64,
     pub phase: Phase,
     /// Recovery has finished without a scan or database error, so sessions
     /// without a blocked run take new work. A blocked run holds up only its
@@ -592,6 +605,18 @@ impl Status {
         if let Some(build_id) = &self.build_id {
             let _ = writeln!(out, "build_id={build_id}");
         }
+        if !self.store_id.is_empty() {
+            let _ = writeln!(out, "store_id={}", self.store_id);
+        }
+        if let Some(instance) = &self.instance {
+            let _ = writeln!(out, "instance={instance}");
+        }
+        if self.protocol != 0 {
+            let _ = writeln!(out, "protocol={}", self.protocol);
+        }
+        if self.build_seq != 0 {
+            let _ = writeln!(out, "build_seq={}", self.build_seq);
+        }
         if self.stopping {
             let _ = writeln!(out, "stopping=true");
         }
@@ -680,6 +705,14 @@ impl OutboxEntry {
 
 fn opt(v: Option<i32>) -> String {
     v.map_or_else(|| "-".into(), |v| v.to_string())
+}
+
+fn is_zero_u16(n: &u16) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What the retention pass deleted.
@@ -923,6 +956,10 @@ mod tests {
             pid: 1,
             channel: "test".into(),
             epoch: 1,
+            store_id: String::new(),
+            instance: None,
+            protocol: 0,
+            build_seq: 0,
             phase: Phase::Ready,
             scheduler_enabled: true,
             build_id: None,

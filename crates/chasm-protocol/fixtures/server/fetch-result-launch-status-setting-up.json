@@ -1,0 +1,17 @@
+{
+  "FetchResult": {
+    "req": 31,
+    "body": {
+      "Ok": {
+        "LaunchStatus": {
+          "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+          "status": {
+            "SettingUp": {
+              "step": "post_create"
+            }
+          }
+        }
+      }
+    }
+  }
+}

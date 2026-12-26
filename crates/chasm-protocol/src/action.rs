@@ -1247,6 +1247,17 @@ pub enum Action {
         #[serde(default)]
         archived: u32,
     },
+    /// Starts an idempotent remote launch bound to `launch.request_id` and
+    /// the destination `(store_id, channel)`. Its durable outcome is queried
+    /// via [`FetchReq::LaunchStatus`](crate::FetchReq::LaunchStatus).
+    LaunchRemote { launch: Box<crate::RemoteLaunch> },
+    /// Records a terminal cancellation tombstone for `request_id` on
+    /// `(store_id, channel)`, preventing any delayed acceptance.
+    CancelLaunch {
+        store_id: String,
+        channel: String,
+        request_id: crate::LaunchRequestId,
+    },
 }
 
 /// When a snooze ends by itself.
@@ -1454,6 +1465,14 @@ pub enum Created {
     /// An `Archive`'s session went instead: a blank tab's, never sent
     /// anything and with no draft. There is nothing to undo.
     Discarded {},
+    /// The durable state of a [`Action::LaunchRemote`] or
+    /// [`Action::CancelLaunch`] request. Treat as a snapshot;
+    /// [`FetchReq::LaunchStatus`](crate::FetchReq::LaunchStatus) is
+    /// authoritative after receipt replay or reconnect.
+    Launch {
+        request_id: crate::LaunchRequestId,
+        status: Box<crate::LaunchStatus>,
+    },
 }
 
 /// A process by its pid and when it started, which together name it even
@@ -1508,6 +1527,8 @@ pub enum Rejection {
     UnsupportedRequest {},
     /// chasmd doesn't implement this action.
     Unsupported {},
+    /// The request targets a different daemon store or channel.
+    WrongStore {},
     /// A prompt's attachment can't be sent, for `reason`: its file is
     /// missing from the store, say.
     BadAttachment {

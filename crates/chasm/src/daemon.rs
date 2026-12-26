@@ -116,7 +116,7 @@ pub(crate) fn tail(
 /// The running chasmd's status, or `None` if none answers.
 pub(crate) fn status(paths: &ChannelPaths) -> Result<Option<ctl::Status>> {
     match probe(paths)? {
-        Probe::Running(status) => Ok(Some(status)),
+        Probe::Running(status) => Ok(Some(*status)),
         Probe::NotRunning => Ok(None),
         Probe::OtherProtocol(e) => Err(e).context("cannot reach chasmd"),
     }
@@ -147,7 +147,7 @@ pub(crate) fn print_outbox(paths: &ChannelPaths) -> Result<()> {
 
 /// What answers on the channel's socket.
 enum Probe {
-    Running(ctl::Status),
+    Running(Box<ctl::Status>),
     NotRunning,
     /// A chasmd that refuses this build's protocol.
     OtherProtocol(io::Error),
@@ -159,7 +159,7 @@ fn probe(paths: &ChannelPaths) -> Result<Probe> {
 
 fn probe_result(result: io::Result<Response>) -> Result<Probe> {
     match result {
-        Ok(Response::Status(status)) => Ok(Probe::Running(status)),
+        Ok(Response::Status(status)) => Ok(Probe::Running(Box::new(status))),
         // The socket can still accept a status request after the worker
         // pool has closed. Start and stop still wait for the channel lock.
         Ok(Response::Error(message)) if message == "chasmd is shutting down" => {
@@ -509,7 +509,7 @@ fn start_with(paths: &ChannelPaths, report: bool) -> Result<()> {
         }
         // A stopping chasmd is about to let go of the channel.
         let current = match probe(paths)? {
-            Probe::Running(status) => Some(status).filter(|s| !s.stopping),
+            Probe::Running(status) => Some(*status).filter(|s| !s.stopping),
             Probe::NotRunning => None,
             Probe::OtherProtocol(e) => {
                 // A chasmd this start spawned that refuses is no older build.
@@ -620,6 +620,10 @@ mod tests {
             pid: 1,
             channel: "test".into(),
             epoch: 1,
+            store_id: String::new(),
+            instance: None,
+            protocol: 0,
+            build_seq: 0,
             phase: Phase::Recovering,
             scheduler_enabled: false,
             build_id: None,

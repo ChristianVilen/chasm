@@ -932,6 +932,7 @@ mod tests {
             build_seq: 0,
             projection_epoch: 1,
             phase: chasm_protocol::DaemonPhase::Ready {},
+            store_id: String::new(),
         };
         store.apply(welcome).unwrap();
         store

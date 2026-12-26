@@ -28,6 +28,7 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 build_seq,
                 projection_epoch,
                 phase,
+                store_id,
             } => Some(
                 serde_json::json!({ "Welcome": {
                     "instance": instance,
@@ -35,6 +36,7 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                     "build_seq": build_seq,
                     "projection_epoch": projection_epoch,
                     "phase": phase,
+                    "store_id": store_id,
                 }})
                 .to_string(),
             ),

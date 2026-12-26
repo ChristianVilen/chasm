@@ -1,0 +1,12 @@
+{
+  "Act": {
+    "action_id": "01ARZ3NDEKTSV4RRFFQ69G5FA3",
+    "action": {
+      "CancelLaunch": {
+        "store_id": "0123456789abcdef0123456789abcdef",
+        "channel": "stable",
+        "request_id": "01ARZ3NDEKTSV4RRFFQ69G5FA2"
+      }
+    }
+  }
+}
