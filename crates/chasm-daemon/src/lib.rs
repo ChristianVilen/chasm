@@ -534,6 +534,7 @@ impl Daemon {
             Err(e) => eprintln!("chasmd: cannot bring back half-deleted side chats: {e}"),
         }
         let steps = rewind::left(&self.shared);
+        delay_recovered();
         let mut st = self.shared.state();
         st.errors.extend(errors);
         st.recovered = true;
@@ -914,6 +915,18 @@ impl Shared {
             })
             .collect();
         Ok(OutboxPage { entries, next })
+    }
+}
+
+/// Waits before recovery ends, for a test to have the runs' output read
+/// while the scheduler is still off. Debug builds only.
+fn delay_recovered() {
+    if cfg!(debug_assertions)
+        && let Some(ms) = std::env::var("CHASM_TEST_RECOVERED_DELAY_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 }
 

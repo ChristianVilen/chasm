@@ -120,9 +120,9 @@ pub enum Poke {
     Session(String),
     /// A session, dropping the sender once it was looked at.
     Settle(String, Sender<()>),
-    /// Every session with queued prompts, every session whose current
-    /// run's harness may have a handshake, a request to refuse or a mode
-    /// to restart for, and every session owed a restart.
+    /// Every session with queued prompts, every session whose current run
+    /// hasn't ended, which may wait for a write ([`prepare_run`]) or a
+    /// restart, and every session owed a restart.
     All,
 }
 
@@ -328,6 +328,10 @@ fn offload(
         .map_err(|e| format!("cannot start {name}: {e}"))
 }
 
+/// The sessions [`Poke::All`] visits. A run's output may be read, and its
+/// session poked, while recovery still keeps the scheduler off, with nothing
+/// more to poke it later: so each run that hasn't ended is visited, whatever
+/// its harness.
 fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
     // Sessions whose current run hasn't been given the chosen `setting`.
     let ungiven = |setting: &str| {
@@ -347,7 +351,7 @@ fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
     let mut stmt = db.prepare(&format!(
         "SELECT session_id FROM prompts WHERE status = 'queued' \
          UNION SELECT s.session_id FROM sessions s WHERE s.current_run IS NOT NULL \
-         AND s.harness != 'claude' AND NOT EXISTS (SELECT 1 FROM runs r \
+         AND NOT EXISTS (SELECT 1 FROM runs r \
          WHERE r.session_id = s.session_id AND r.run_id = s.current_run) \
          UNION SELECT session_id FROM worktree_ops WHERE state = 'waiting' \
          {choices}\
@@ -2544,16 +2548,16 @@ mod tests {
     }
 
     /// After recovery the scheduler visits each session with queued
-    /// prompts, each whose run may have a handshake step or a request to
-    /// refuse with none queued (an ACP run that hasn't ended), and each
-    /// owed a restart.
+    /// prompts, each whose run hasn't ended, as it may have a request to
+    /// answer or a handshake step with none queued, and each owed a restart.
     #[test]
-    fn the_sweep_visits_swept_sessions_and_unended_acp_runs() {
+    fn the_sweep_visits_queued_prompts_unended_runs_and_restarts() {
         let tmp = tempfile::tempdir().unwrap();
         let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
         let mut sessions = HashMap::new();
         for (name, harness) in [
-            ("claude", Harness::Claude),
+            ("claude-running", Harness::Claude),
+            ("claude-ended", Harness::Claude),
             ("agy-running", Harness::Agy),
             ("agy-ended", Harness::Agy),
             ("agy-unstarted", Harness::Agy),
@@ -2562,19 +2566,21 @@ mod tests {
             crate::command::insert_session(&db, id, "default", "/", harness, false, 0).unwrap();
             sessions.insert(name, id.to_string());
         }
-        for name in ["claude", "agy-running", "agy-ended"] {
+        for name in ["claude-running", "claude-ended", "agy-running", "agy-ended"] {
             db.execute(
                 "UPDATE sessions SET current_run = '1' WHERE session_id = ?1",
                 [&sessions[name]],
             )
             .unwrap();
         }
-        db.execute(
-            "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
-             VALUES (?1, '1', 'exited', 0)",
-            [&sessions["agy-ended"]],
-        )
-        .unwrap();
+        for name in ["claude-ended", "agy-ended"] {
+            db.execute(
+                "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+                 VALUES (?1, '1', 'exited', 0)",
+                [&sessions[name]],
+            )
+            .unwrap();
+        }
         let swept = |db: &Connection| {
             let mut swept: Vec<&str> = swept_sessions(db)
                 .unwrap()
@@ -2584,14 +2590,17 @@ mod tests {
             swept.sort();
             swept
         };
-        assert_eq!(swept(&db), ["agy-running"]);
+        assert_eq!(swept(&db), ["agy-running", "claude-running"]);
         db.execute(
             "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
              VALUES ('a', ?1, 'hi', 'queue', 'queued', 0)",
-            [&sessions["claude"]],
+            [&sessions["claude-ended"]],
         )
         .unwrap();
-        assert_eq!(swept(&db), ["agy-running", "claude"]);
+        assert_eq!(
+            swept(&db),
+            ["agy-running", "claude-ended", "claude-running"]
+        );
         // Owed a restart, an ended run is looked at too.
         db.execute(
             "INSERT INTO stop_intents (session_id, run_id, requested_ms, completed_ms, restart) \
@@ -2599,7 +2608,10 @@ mod tests {
             [&sessions["agy-ended"]],
         )
         .unwrap();
-        assert_eq!(swept(&db), ["agy-ended", "agy-running", "claude"]);
+        assert_eq!(
+            swept(&db),
+            ["agy-ended", "agy-running", "claude-ended", "claude-running"]
+        );
     }
 
     /// Only the user's own messages and chasm's prompt about findings carry

@@ -10458,6 +10458,18 @@ fn a_subagents_flagged_command_goes_back_to_it() {
 /// answer up, nor with the projection built again.
 #[test]
 fn a_flagged_command_goes_back_once_across_restarts() {
+    flagged_command_across_restarts(&[]);
+}
+
+/// Also when all the run's output is read before recovery ends, so that
+/// nothing more of the run has the scheduler look at it afterwards.
+#[test]
+fn a_flagged_command_read_before_recovery_ends_goes_back() {
+    flagged_command_across_restarts(&[("CHASM_TEST_RECOVERED_DELAY_MS", "1000")]);
+}
+
+/// `vars` are set for the chasmd that sends the command back.
+fn flagged_command_across_restarts(vars: &[(&'static str, &'static str)]) {
     let u = "00000000-0000-4000-8000-000000000001";
     let request = serde_json::json!({
         "type": "control_request", "request_id": "perm-1", "request": {
@@ -10515,9 +10527,12 @@ fn a_flagged_command_goes_back_once_across_restarts() {
             .count()
     };
     live.kill9();
+    let set = live.vars.len();
+    live.vars.extend_from_slice(vars);
     fs::write(live.fake.path().join("ask"), "").unwrap();
     live.start();
     wait_until("the command to go back", || answers(&live) == 1);
+    live.vars.truncate(set);
     for rebuild in [false, true] {
         live.kill9();
         if rebuild {
