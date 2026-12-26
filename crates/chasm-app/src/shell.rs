@@ -6998,8 +6998,7 @@ impl Render for Root {
                 None => {
                     let ms = cx.new(|cx| multi_sidebar::MultiSidebar::new(&root_entity, cx));
                     let scope = ms.read(cx).scope();
-                    let active_id = self.active_shell().entity_id();
-                    let spinners = cx.new(|_| Spinners::new(vec![scope, active_id]));
+                    let spinners = cx.new(|_| Spinners::new(vec![scope]));
                     self.multi_sidebar = Some((ms.clone(), spinners.clone()));
                     (ms, spinners)
                 }
@@ -7009,15 +7008,13 @@ impl Render for Root {
             }
             let stamp = multi_sidebar::build_stamp(self, cx);
             let width = stamp.width;
-            let active_id = self.active_shell().entity_id();
             let scope = ms.read(cx).scope();
-            spinners.update(cx, |s, _| s.set_scopes(vec![scope, active_id]));
             let el = if ms.update(cx, |ms, cx| ms.changed(stamp, cx)) {
                 ms.into_any_element()
             } else {
                 ms.cached(SidebarView::style(width)).into_any_element()
             };
-            Some((el, spinners.into_any_element()))
+            Some((el, spinners, scope))
         } else {
             self.multi_sidebar = None;
             None
@@ -7116,7 +7113,7 @@ impl Shell {
     fn frame(
         &mut self,
         window: &mut Window,
-        sidebar_override: Option<(AnyElement, AnyElement)>,
+        sidebar_override: Option<(AnyElement, Entity<Spinners>, EntityId)>,
         local_status_override: Option<LocalStatusOverride>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -7236,14 +7233,14 @@ impl Shell {
         let menu = (self.menu.as_ref())
             .zip(items.filter(|_| still))
             .map(|(open, items)| self.menu_overlay(open, items, cx));
-        let (sidebar, spinners) = match sidebar_override {
-            Some(pair) => pair,
+        let (sidebar, spinners, sidebar_scope) = match sidebar_override {
+            Some(sidebar) => sidebar,
             None => self.sidebar_child(window, cx),
         };
         let resources = self.resource_overlays(window, cx);
         let github = self.github_popover(window, cx);
         let chats = self.visible_chats();
-        self.show_chat_ink(&chats, cx);
+        self.show_chat_ink(&spinners, sidebar_scope, &chats, cx);
         self.aim_changes(cx);
         self.tell_changes_width(window, cx);
         let stamp = self.pane_stamp(window, cx);
@@ -7506,11 +7503,18 @@ impl Shell {
 }
 
 impl Shell {
-    /// Has the spinners' layer draw the ink of `shown`, the chats on
-    /// screen, each painted in its own scope, and of the changes panel and
-    /// the sidebar while they show, and forgets what hidden ones last
-    /// painted: the layer would go on turning it where they were.
-    fn show_chat_ink(&mut self, shown: &[EntityId], cx: &mut Context<Self>) {
+    /// Has the frame's layer, `spinners`, draw the ink of `shown`, the chats
+    /// on screen, each painted in its own scope, and of the changes panel
+    /// and the sidebar, whose scope is `sidebar`, while they show, and
+    /// forgets what hidden ones last painted: the layer would go on turning
+    /// it where they were.
+    fn show_chat_ink(
+        &mut self,
+        spinners: &Entity<Spinners>,
+        sidebar: EntityId,
+        shown: &[EntityId],
+        cx: &mut Context<Self>,
+    ) {
         let mounted = (self.slots.values().filter_map(|slot| slot.chat.as_ref()))
             .chain(self.loose_chat.as_ref())
             .map(Entity::entity_id);
@@ -7523,20 +7527,17 @@ impl Shell {
         {
             forget_spin_scope(panel, cx);
         }
-        if let Some((sidebar, spinners)) = &self.sidebar {
-            let sidebar = sidebar.entity_id();
-            if self.sidebar_hidden {
-                forget_spin_scope(sidebar, cx);
-            }
-            let scopes = (!self.sidebar_hidden)
-                .then_some(sidebar)
-                .into_iter()
-                .chain([cx.entity_id()])
-                .chain(shown.iter().copied())
-                .chain(changes)
-                .collect();
-            spinners.update(cx, |spinners, _| spinners.set_scopes(scopes));
+        if self.sidebar_hidden {
+            forget_spin_scope(sidebar, cx);
         }
+        let scopes = (!self.sidebar_hidden)
+            .then_some(sidebar)
+            .into_iter()
+            .chain([cx.entity_id()])
+            .chain(shown.iter().copied())
+            .chain(changes)
+            .collect();
+        spinners.update(cx, |spinners, _| spinners.set_scopes(scopes));
     }
 }
 

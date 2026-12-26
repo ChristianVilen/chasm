@@ -850,6 +850,11 @@ impl Spinners {
         Self { scopes }
     }
 
+    /// The scopes whose ink this draws.
+    pub fn scopes(&self) -> &[EntityId] {
+        &self.scopes
+    }
+
     /// Draws these scopes' ink from the next frame on, in this order.
     pub fn set_scopes(&mut self, scopes: Vec<EntityId>) {
         self.scopes = scopes;

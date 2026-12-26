@@ -912,12 +912,13 @@ impl Shell {
 
     /// The sidebar as a child of the window, drawn again only when it was
     /// notified or this render changed what it shows; and the layer that
-    /// turns its spinners, to paint over it.
+    /// turns its spinners, to paint over it, with the scope it paints them
+    /// in.
     pub(super) fn sidebar_child(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (AnyElement, AnyElement) {
+    ) -> (AnyElement, Entity<Spinners>, gpui::EntityId) {
         let (sidebar, spinners) = match &self.sidebar {
             Some(both) => both.clone(),
             None => {
@@ -931,7 +932,7 @@ impl Shell {
                 (sidebar, spinners)
             }
         };
-        let layer = spinners.into_any_element();
+        let scope = sidebar.entity_id();
         // A drag let go anywhere takes its indicator with it.
         if !cx.has_active_drag() {
             self.project_drop = None;
@@ -949,7 +950,7 @@ impl Shell {
         } else {
             chasm_ui::float::cached(sidebar, SidebarView::style(width), window, cx)
         };
-        (element, layer)
+        (element, spinners, scope)
     }
 }
 

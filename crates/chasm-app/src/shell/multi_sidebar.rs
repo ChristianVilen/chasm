@@ -1116,6 +1116,46 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_chat_s_spinners_turn_beside_the_sidebar_of_several_hosts(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = cx.update(|cx| {
+            chasm_editor::init(cx);
+            crate::chat::composer::init(cx);
+            let registry = HostRegistry::init_offline(cx);
+            crate::actions::Actions::init(cx);
+            registry
+        });
+        registry.update(cx, |r, cx| {
+            let id = ServerId::parse("srv").unwrap();
+            let record =
+                crate::hosts::ServerRecord::new(id, "build-box", "dev@build", "store", "stable");
+            r.attach_remote_offline(record, cx).unwrap();
+        });
+        let paths = chasm_core::channel::ChannelPaths::new(
+            chasm_core::channel::Channel::parse("test").unwrap(),
+            dir.path(),
+            u32::MAX,
+        );
+        let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+        let shell = root.read_with(cx, |r, _| r.active_shell().clone());
+        shell.update(cx, |shell, cx| {
+            shell.loose = Some(Selection::Agent(sid(1)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        root.read_with(cx, |root, cx| {
+            let (sidebar, spinners) = root.multi_sidebar.as_ref().unwrap();
+            let drawn = spinners.read(cx).scopes();
+            let shell = root.active_shell();
+            let chats = shell.read(cx).visible_chats();
+            assert_eq!(chats.len(), 1);
+            for scope in [sidebar.read(cx).scope(), shell.entity_id(), chats[0]] {
+                assert!(drawn.contains(&scope));
+            }
+        });
+    }
+
     #[test]
     fn collapsing_a_host_omits_its_body_and_launch_rows() {
         let srv = remote("srv-build");
