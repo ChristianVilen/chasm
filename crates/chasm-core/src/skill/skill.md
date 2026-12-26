@@ -44,9 +44,8 @@ chasm agent send feature-x --file notes.md
 - Other agents report nothing back. Add `--report` when you
   will act on the answer. Leave it out to hand over work or information.
 - Answer another agent briefly in your final reply. Don't `chasm agent send`
-  a reply or progress report. If merging removes your worktree, Chasm stops
-  you and reports the merge to your parent automatically, with the report
-  you wrote in the same message as the merge command.
+  a reply or progress report. If you merge your worktree without `--keep`,
+  Chasm removes it once your turn ends.
 
 When you do need a blocking call, use `send --wait`, `new --wait` or
 `chasm agent wait`; their `--help` has the exit codes.
@@ -114,8 +113,8 @@ chasm worktree remove feature-x           # as `agent remove`, by the worktree's
 ```
 
 Without a name, `rebase`, `set-base` and `remove` act on the worktree you are
-in. Before merging, run `chasm skill merge` and follow it: a merge removes
-the worktree, and you with it, unless told to keep it. To rebase with
+in. Before merging, run `chasm skill merge` and follow it: a merged worktree is
+removed when your turn ends, and you with it, unless told to keep it. To rebase with
 uncommitted changes, follow `chasm skill rebase`.
 
 ### Continue in another worktree

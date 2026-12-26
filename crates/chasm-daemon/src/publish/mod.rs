@@ -1136,7 +1136,6 @@ fn serve_conn(shared: &Arc<Shared>, stream: IpcStream, slot: Arc<ConnSlot>, shut
     // What was queued, such as a refusal, still goes out.
     conn.close_when_drained();
     shared.worktree_ops.connection_closed();
-    crate::report::connection_closed(shared, conn.id);
     shared.publish(GlobalMsg::Closed(conn.id));
     shared.jobs(JobsMsg::Closed(conn.id));
     if routes.values().any(|r| matches!(r, Route::StatusBar)) {
@@ -1229,10 +1228,6 @@ fn handle(
             handle_fetch(&shared, conn, req, what);
         }
         ClientMsg::Act { action_id, action } => {
-            // Here rather than as it runs: the connection may close first.
-            if matches!(action, chasm_protocol::Action::RemoveWorktree { .. }) {
-                crate::report::removal_asked(&shared, conn.id);
-            }
             worker
                 .get_or_insert_with(|| Worker::spawn(Arc::downgrade(&shared), conn.clone()))
                 .send(action_id, action);

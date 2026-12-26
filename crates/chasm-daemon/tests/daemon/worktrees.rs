@@ -3928,7 +3928,7 @@ fn a_merge_canceled_during_its_rebase_leaves_a_clean_worktree() {
 
 /// A command that goes away as main moves, or once it has, doesn't undo
 /// the merge. Its agent hears of it with its next prompt, which nothing but
-/// the user sends; not if the removal was asked for.
+/// the user sends.
 #[test]
 fn a_merge_that_landed_without_its_command_is_told_with_the_next_prompt() {
     let fx = Fixture::with(60_000, "", &["### respond"]);
@@ -3958,36 +3958,6 @@ fn a_merge_that_landed_without_its_command_is_told_with_the_next_prompt() {
     assert!(note.contains("the worktree wasn't removed"), "{note}");
     assert!(fx.path("one").exists());
 
-    // Acknowledged, then gone before it asks for the removal.
-    let commit = |subject: &str| {
-        let wt = fx.path("one");
-        git(&wt, &["commit", "-q", "--allow-empty", "-m", subject]);
-    };
-    commit("again");
-    let (mut one, id) = cli_merge(&fx, "one", Some(agent), true);
-    done(&one.ack(id));
-    assert_eq!(told(&fx, agent).len(), 1, "it may yet ask");
-    drop(one);
-    wait_until("the second note", || told(&fx, agent).len() == 2);
-
-    // The removal it asks for tells how it went itself.
-    commit("removed");
-    let (mut one, id) = cli_merge(&fx, "one", Some(agent), true);
-    done(&one.ack(id));
-    let token = inspect(&mut one, fx.worktree("one")).token.unwrap();
-    fs::write(fx.path("one").join("late"), "").unwrap();
-    changed(one.act(Action::RemoveWorktree {
-        worktree: fx.worktree("one"),
-        token,
-        delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: true,
-        },
-    }));
-    drop(one);
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(told(&fx, agent).len(), 2);
-
     assert!(!received().contains("chasm-note"), "no turn starts for it");
     let sent = observer.act(Action::Send {
         attachments: Vec::new(),
@@ -4004,7 +3974,7 @@ fn a_merge_that_landed_without_its_command_is_told_with_the_next_prompt() {
     assert_eq!(received.matches("<chasm-note>").count(), 1, "{received}");
     assert_eq!(
         received.matches("was merged into main").count(),
-        2,
+        1,
         "{received}"
     );
 }

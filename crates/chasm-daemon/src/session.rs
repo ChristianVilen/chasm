@@ -142,10 +142,8 @@ pub(crate) struct Snapshot {
     pub shell_activity: Option<crate::idle_stop::ShellActivity>,
     pub missed_steers: Vec<ActionId>,
     pub control: Option<(String, Vec<u8>)>,
-    /// The last reply of its latest turn an agent's prompt could start,
-    /// as its report would carry it.
-    pub reply: Option<String>,
-    /// The first turn ID of that turn, which a steer doesn't change.
+    /// The first turn ID of its latest turn an agent's prompt could start,
+    /// which a steer doesn't change.
     pub turn: Option<chasm_model::TurnId>,
     /// The prompts of other agents that turn reports on: each one's action
     /// and sender.
@@ -1020,11 +1018,13 @@ struct Actor {
     reported: Option<ReportedBy>,
 }
 
-/// What a session's reports are worked out by: its latest ended turn, open
+/// What a session's reports are worked out by: whether a turn runs, its
+/// latest ended turn, open
 /// requests, number of agent prompts and number of background tasks that
 /// wake the agent, and whether it goes on in another worktree
 /// ([`crate::worktree::going_on`]).
 type ReportedBy = (
+    bool,
     Option<chasm_model::TurnId>,
     Vec<chasm_model::RequestId>,
     usize,
@@ -1301,6 +1301,8 @@ impl Actor {
             _ => false,
         };
         let reported = (
+            // A turn its run's end cut off has no end of its own.
+            matches!(live.turn, TurnState::Running { .. }),
             live.last_turn_end.as_ref().map(|e| e.turn),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
             turn.prompt_count(),
@@ -1432,7 +1434,6 @@ impl Actor {
                         shell_activity: self.projector().shell_activity(),
                         missed_steers: self.projector().missed_steers().to_vec(),
                         control: self.projector().pending_control(),
-                        reply: self.projector().report().reply().map(str::to_owned),
                         turn: self.projector().report().first(),
                         owes: match self.session.parse() {
                             Ok(me) => self.projector().report().owes(me),

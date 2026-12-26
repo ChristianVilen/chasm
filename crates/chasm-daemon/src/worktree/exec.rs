@@ -53,11 +53,10 @@ pub(super) fn run(
     refresh(shared, op.root());
     let concluded = conclude(shared, op, outcome, progress);
     progress.finish();
-    if let (Plan::Remove(plan), Ok(concluded)) = (&op.plan, &concluded) {
-        if matches!(concluded.result, ActResult::Done { .. }) {
-            board::gone(shared, &plan.path);
-        }
-        crate::report::removed(shared, &plan.path, &concluded.result);
+    if let (Plan::Remove(plan), Ok(concluded)) = (&op.plan, &concluded)
+        && matches!(concluded.result, ActResult::Done { .. })
+    {
+        board::gone(shared, &plan.path);
     }
     let Concluded {
         result,
@@ -69,11 +68,6 @@ pub(super) fn run(
         Err(e) => {
             // The row stays running, so a restart concludes it.
             eprintln!("chasmd: cannot store worktree operation {}: {e}", op.id);
-            if let Plan::Remove(plan) = &op.plan {
-                // Its row stays running, which would keep a merge's report
-                // waiting for an end that no longer comes.
-                crate::report::removed(shared, &plan.path, &internal(e.clone()));
-            }
             Concluded {
                 result: internal(e),
                 released: None,

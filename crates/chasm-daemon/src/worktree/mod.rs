@@ -113,6 +113,7 @@ mod exec;
 mod fetch;
 pub(crate) mod git;
 mod land;
+mod merged;
 mod moving;
 mod naming;
 mod plan;
@@ -128,6 +129,7 @@ pub(crate) use fetch::removed_snapshots;
 pub(crate) use git::files_set_aside;
 use land::CheckoutRole;
 pub(crate) use land::{land, set_base};
+pub(crate) use merged::{agent_done, resume as resume_merged};
 pub(crate) use moving::{going_on, options as move_options, start_waiting, waits_to_move};
 use naming::*;
 use plan::*;
@@ -136,8 +138,8 @@ pub(crate) use reconcile::sweep_trash;
 use reconcile::{expire, hook_token, running_removals, taken_by};
 use store::*;
 pub(crate) use store::{
-    LoadError, catalog_of, holds, load_catalog, op_holds, pending, project_of, removing, rows,
-    running_in, sets_up, withdraw,
+    LoadError, catalog_of, holds, load_catalog, op_holds, pending, project_of, rows, running_in,
+    sets_up, withdraw,
 };
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -673,6 +675,9 @@ fn held_changed(shared: &Shared, session: Option<SessionId>) {
 /// is planned on a thread of its own.
 pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
     let conn = &Reply::Conn(conn.clone());
+    if let Action::RemoveMergedWorktree { .. } = action {
+        return merged::act(shared, conn, action_id, action);
+    }
     let asks_remote = match action {
         // `<remote>/<branch>` perhaps.
         Action::CreateWorktree { pr, name, .. } => pr.is_some() || name.contains('/'),

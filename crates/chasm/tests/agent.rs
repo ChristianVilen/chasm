@@ -1347,11 +1347,10 @@ fn read_until(chasm: &Chasm, address: &str, wanted: &str) -> String {
     }
 }
 
-/// A worker's merge is reported to the agent that started it once the
-/// removal after it ends, naming the worker's session and the commits
-/// merged, as the worker's interrupted turn reports nothing. A refused merge isn't: the worker's turn-end report covers it.
+/// A merge asked for on behalf of an agent that is done removes its
+/// worktree at once. A refused one leaves it.
 #[test]
-fn a_worker_s_merge_is_reported_to_its_parent() {
+fn a_merge_for_an_agent_that_is_done_removes_its_worktree_at_once() {
     let chasm = Chasm::start("merge-report", 2);
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
     let boss = ids(&chasm)[0].clone();
@@ -1399,44 +1398,30 @@ fn a_worker_s_merge_is_reported_to_its_parent() {
     git(&["commit", "-q", "-m", "kid"]);
     let out = merge();
     assert!(out.status.success(), "{}", text(&out));
-    let head = Command::new("git")
-        .current_dir(&chasm.repo)
-        .args(["rev-parse", "--short=7", "main"])
-        .output()
-        .unwrap();
-    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
     assert!(
         text(&out).contains("merged kid into main: 1 commit"),
         "{}",
         text(&out)
     );
-    let read = read_until(&chasm, "proj", "merged its worktree");
     assert!(
-        read.contains("[Agent kid (")
-            && read.contains(") merged its worktree, sent through chasm.]")
-            && read.contains(&format!(
-                "kid merged into main at {head} (1 commit); worktree removed \
-                 (restore it with: chasm worktree restore refs/chasm/removed/"
-            ))
-            && read.contains("Commits:\n  - kid\n")
-            && !read.contains("merge failed")
-            && !read.contains("wasn't merged"),
-        "{read}"
+        text(&out).contains("removed the worktree"),
+        "{}",
+        text(&out)
     );
+    assert!(!path.exists());
 }
 
-/// A worker's own merge, run in the foreground, is listed as a task of its
-/// just before the removal it asks for, which still goes ahead.
-#[test]
-fn a_foreground_merge_that_becomes_a_task_removes_its_worktree() {
-    let chasm = Chasm::start("merge-task", 2);
+/// A chasmd whose agent `proj` started the worker `kid` in a worktree,
+/// which merges it in the foreground, then runs `after` in the same turn.
+fn merging(name: &str, after: &str) -> Chasm {
+    let chasm = Chasm::start(name, 2);
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
+    let fake = chasm.fake.path().display().to_string();
     let merge = format!(
         "run touch fix; git add fix; git -c user.name=t -c user.email=t@t commit -q -m fix; \
-         '{}' worktree merge | while read -r line; do \
-         case $line in removing*) touch '{}/task';; esac; done",
+         '{}' worktree merge || exit 1; {}",
         support::chasm_bin().display(),
-        chasm.fake.path().display(),
+        after.replace("FAKE", &fake),
     );
     let out = chasm
         .command(&["agent", "new", "--branch", "kid", &merge])
@@ -1444,8 +1429,67 @@ fn a_foreground_merge_that_becomes_a_task_removes_its_worktree() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
-    let read = read_until(&chasm, "proj", "merged its worktree");
-    assert!(read.contains("worktree removed"), "{read}");
+    chasm
+}
+
+/// Whether the worktree of `kid` is there.
+fn kid_stays(chasm: &Chasm) -> bool {
+    chasm.ok(&["worktree", "list"]).contains("kid")
+}
+
+fn wait_until_gone(chasm: &Chasm) {
+    let began = std::time::Instant::now();
+    while kid_stays(chasm) {
+        assert!(began.elapsed().as_secs() < 30, "the worktree stays");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// A worker's merge in the foreground ends like any command: its turn goes
+/// on and is reported, and then the worktree goes.
+#[test]
+fn a_worker_that_merged_reports_before_its_worktree_goes() {
+    let chasm = merging("merge-fg", "sleep 1");
+    let read = read_until(&chasm, "proj", FINISHED);
+    assert!(read.contains("Done."), "{read}");
+    assert!(!read.contains(MERGED), "{read}");
+    wait_until_gone(&chasm);
+    let kid = chasm.ok(&["agent", "read", &ids(&chasm)[1]]);
+    assert!(kid.contains("Done."), "{kid}");
+}
+
+/// The removal outlives a restart of chasmd before the turn's end.
+#[test]
+fn a_merged_worktree_goes_after_a_restart() {
+    let chasm = merging(
+        "merge-restart",
+        "touch FAKE/merged; while [ ! -e FAKE/go ]; do sleep 0.05; done",
+    );
+    let began = std::time::Instant::now();
+    while !chasm.fake.path().join("merged").exists() {
+        assert!(began.elapsed().as_secs() < 30, "it didn't merge");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    chasm.ok(&["ctl", "restart"]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(kid_stays(&chasm), "removed under the turn");
+    std::fs::write(chasm.fake.path().join("go"), "").unwrap();
+    let read = read_until(&chasm, "proj", FINISHED);
+    assert!(read.contains("Done."), "{read}");
+    wait_until_gone(&chasm);
+}
+
+/// What the worker changes after the merge keeps the worktree.
+#[test]
+fn a_merged_worktree_changed_since_stays() {
+    let commit = "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m more";
+    for (name, change) in [("merge-file", "echo > late"), ("merge-commit", commit)] {
+        let chasm = merging(name, change);
+        let read = read_until(&chasm, "proj", FINISHED);
+        assert!(read.contains("Done."), "{read}");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(kid_stays(&chasm), "{change}");
+    }
 }
 
 /// Waits in `pre_merge` for the test's `verdict`, having told the fake
@@ -1465,11 +1509,11 @@ const PAST_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
 /// worktree, prompted by `from` (`proj/1` or `proj/2`) to write a report
 /// and merge the worktree in the background, with `flags`. Returns once
 /// that turn ended, the merge still waiting for its verdict.
-fn landing(name: &str, from: usize, hooks: &str, flags: &str) -> Chasm {
+fn landing(name: &str, from: usize, flags: &str) -> Chasm {
     let mut chasm = Chasm::prepare(name, 3);
     chasm.vars.push(("CHASM_TEST_WAKE_GRACE_MS", "1500".into()));
     let fake = chasm.fake.path().display().to_string();
-    let hooks = format!("{JUDGED_MERGE}{hooks}").replace("FAKE", &fake);
+    let hooks = JUDGED_MERGE.replace("FAKE", &fake);
     let config = chasm_worktree::workmux::convert(&hooks, None).unwrap();
     std::fs::write(chasm.repo.join(".chasm.yaml"), config.project).unwrap();
     let git = "git -c user.name=t -c user.email=t@t";
@@ -1537,67 +1581,41 @@ fn read_all_until(chasm: &Chasm, address: &str, wanted: &[&str]) -> String {
 const MERGED: &str = ") merged its worktree, sent through chasm.]";
 const FINISHED: &str = "[Agent kid finished its turn, sent through chasm.]";
 
-/// A merge run in the background lands once the turn that ran it ended:
-/// its report carries the report written in the message that ran it and
-/// what followed, and that turn's own held report never comes.
+/// The end of a merge run in the background wakes the worker: the
+/// worktree waits for that turn, whose reply is the one report.
 #[test]
-fn a_background_merge_is_reported_once_with_the_workers_words() {
-    let chasm = landing("land", 1, "", "");
+fn a_background_merge_is_reported_by_the_turn_it_wakes() {
+    let chasm = landing("land", 1, "");
     judge(&chasm, "pass");
-    read_all_until(&chasm, "proj/1", &[MERGED]);
+    let read = read_all_until(&chasm, "proj/1", &[FINISHED]);
+    assert!(read.contains("The background command ended."), "{read}");
+    wait_until_gone(&chasm);
     std::thread::sleep(PAST_GRACE);
     let read = read_all(&chasm, "proj/1");
-    assert_eq!(read.matches(FINISHED).count(), 0, "{read}");
-    assert_eq!(read.matches(MERGED).count(), 1, "{read}");
-    for part in [
-        "worktree removed",
-        "Its last message before its first merge attempt:",
-        "Fixed it; its test passes.",
-        "It runs in the background",
-    ] {
-        assert!(read.contains(part), "{part}: {read}");
-    }
+    assert_eq!(read.matches(FINISHED).count(), 1, "{read}");
+    assert_eq!(read.matches(MERGED).count(), 0, "{read}");
 }
 
-/// A chasmd that restarts once the merge was reported, the turn's report
-/// still held, doesn't send that one either.
+/// A merge that fails wakes the worker, whose next turn tries again.
 #[test]
-fn a_background_merge_is_reported_once_across_a_restart() {
-    let chasm = landing("land-restart", 1, "", "");
-    judge(&chasm, "pass");
-    read_all_until(&chasm, "proj/1", &[MERGED]);
-    chasm.ok(&["ctl", "restart"]);
-    // Reading the archived worker has chasmd work out again what it owes.
-    let read = chasm.ok(&["agent", "read", &ids(&chasm)[2]]);
-    assert!(read.contains("It runs in the background"), "{read}");
-    std::thread::sleep(PAST_GRACE);
-    let read = read_all(&chasm, "proj/1");
-    assert_eq!(read.matches(FINISHED).count(), 0, "{read}");
-    assert_eq!(read.matches(MERGED).count(), 1, "{read}");
-}
-
-/// A merge that fails wakes the worker, whose next turn tries again: the
-/// one report carries what it wrote before the first attempt.
-#[test]
-fn a_background_merge_retried_in_a_later_turn_carries_the_first_report() {
-    let chasm = landing("land-retry", 1, "", "");
+fn a_background_merge_retried_in_a_later_turn_is_reported_once() {
+    let chasm = landing("land-retry", 1, "");
     judge(&chasm, "fail");
     let read = read_until(&chasm, "kid", "It runs again");
     assert!(read.contains("It runs again"), "{read}");
+    assert!(kid_stays(&chasm));
     judge(&chasm, "pass");
-    read_all_until(&chasm, "proj/1", &[MERGED]);
-    std::thread::sleep(PAST_GRACE);
+    let read = read_all_until(&chasm, "proj/1", &[FINISHED]);
+    assert!(read.contains("The background command ended."), "{read}");
+    wait_until_gone(&chasm);
     let read = read_all(&chasm, "proj/1");
-    assert_eq!(read.matches(FINISHED).count(), 0, "{read}");
-    assert_eq!(read.matches(MERGED).count(), 1, "{read}");
-    assert!(read.contains("Fixed it; its test passes."), "{read}");
-    assert!(read.contains("It runs again"), "{read}");
+    assert_eq!(read.matches(FINISHED).count(), 1, "{read}");
 }
 
 /// A merge that keeps the worktree leaves the worker to report itself.
 #[test]
 fn a_background_merge_that_keeps_the_worktree_leaves_the_turns_report() {
-    let chasm = landing("land-keep", 1, "", "--keep");
+    let chasm = landing("land-keep", 1, "--keep");
     judge(&chasm, "pass");
     let wanted = [FINISHED, "The background command ended.", MERGED];
     let read = read_all_until(&chasm, "proj/1", &wanted);
@@ -1605,26 +1623,15 @@ fn a_background_merge_that_keeps_the_worktree_leaves_the_turns_report() {
     assert_eq!(read.matches(FINISHED).count(), 1, "{read}");
 }
 
-/// The merge is reported to the worker's parent, so another agent that
-/// asked for the work still gets the turn's report.
+/// Another agent than the worker's parent that asked for the work gets the
+/// report.
 #[test]
-fn a_background_merge_leaves_the_report_owed_to_another_agent() {
-    let chasm = landing("land-other", 2, "", "");
+fn a_background_merge_is_reported_to_the_agent_that_asked() {
+    let chasm = landing("land-other", 2, "");
     judge(&chasm, "pass");
-    read_all_until(&chasm, "proj/2", &[FINISHED]);
-    let read = read_all_until(&chasm, "proj/1", &[MERGED]);
-    assert!(read.contains("Fixed it; its test passes."), "{read}");
-}
-
-/// A removal that fails after it stopped the worker leaves the turn's
-/// report, and the merge's still carries what that one doesn't.
-#[test]
-fn a_background_merge_whose_removal_fails_leaves_the_turns_report() {
-    let chasm = landing("land-stuck", 1, "pre_remove:\n  - exit 3\n", "");
-    judge(&chasm, "pass");
-    let read = read_all_until(&chasm, "proj/1", &[FINISHED, MERGED]);
-    assert!(read.contains("its worktree wasn't removed"), "{read}");
-    assert!(read.contains("Fixed it; its test passes."), "{read}");
+    let read = read_all_until(&chasm, "proj/2", &[FINISHED]);
+    assert!(read.contains("The background command ended."), "{read}");
+    wait_until_gone(&chasm);
 }
 
 /// Records the command's first connection, stopping chasmd if requested.

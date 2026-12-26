@@ -1470,6 +1470,7 @@ fn decide(
         | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
+        | Action::RemoveMergedWorktree { .. }
         | Action::RemoveAnyway { .. }
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }

@@ -16,12 +16,6 @@ pub(crate) fn land(
     else {
         unreachable!("routed by its kind")
     };
-    if let Action::MergeWorktree {
-        from: Some(worker), ..
-    } = action
-    {
-        crate::report::attempted(shared, *worker);
-    }
     let asker = match action {
         Action::MergeWorktree { from, .. } => *from,
         _ => None,
@@ -72,18 +66,19 @@ pub(crate) fn land(
                 &mut subjects,
             );
             hold.ended = (!hold.canceled).then(|| board::Ended::of(&result, head.as_deref()));
-            crate::report::merged(
-                shared,
-                crate::report::Merge {
-                    action: action_id,
-                    path: Path::new(&worktree.path),
-                    from: *from,
-                    remove: *remove,
-                    head: head.as_deref(),
-                    subjects,
-                },
-                &result,
-            );
+            if !remove {
+                crate::report::merged(
+                    shared,
+                    crate::report::Merge {
+                        action: action_id,
+                        path: Path::new(&worktree.path),
+                        from: *from,
+                        head: head.as_deref(),
+                        subjects,
+                    },
+                    &result,
+                );
+            }
             if let (Some(conn), Some(worker)) = (hold.wait, from) {
                 crate::report::landed(
                     shared,

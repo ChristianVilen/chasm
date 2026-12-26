@@ -277,8 +277,6 @@ pub struct Shared {
     pub(crate) merge_removals: merge_removal::State,
     /// The worktrees clients wait on for their files to change.
     pub(crate) watches: Arc<watch::Watches>,
-    /// The merges whose reports wait for their worktrees' removals.
-    pub(crate) merges: report::Merges,
     /// Whether each profile's harnesses are signed in.
     pub(crate) logins: Arc<signin::Logins>,
 }
@@ -472,7 +470,6 @@ impl Daemon {
             unlisted: Mutex::default(),
             merge_removals: merge_removal::State::default(),
             watches: Arc::default(),
-            merges: Default::default(),
             logins: Arc::default(),
         });
         shared.engine.secrets.start(Arc::downgrade(&shared));
@@ -550,6 +547,7 @@ impl Daemon {
         idle_stop::spawn(Arc::downgrade(&self.shared));
         auto_continue::spawn(Arc::downgrade(&self.shared));
         merge_removal::spawn(Arc::downgrade(&self.shared));
+        worktree::resume_merged(&self.shared);
         // Wakes sent before this wait in the queue; the thread's first pass
         // runs at once anyway.
         if let Some(inbox) = self

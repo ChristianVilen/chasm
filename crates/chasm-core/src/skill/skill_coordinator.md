@@ -47,15 +47,12 @@ PROMPT
 ## Act on reports
 
 Do independent work, then end your turn. Chasm delivers the worker's last
-reply, requests for user input, failures and successful merges into your
-current turn or starts a new one. Skip routine waits, polling, transcript
+reply, requests for user input and failures into your current turn or starts a new one. Skip routine waits, polling, transcript
 reads and status checks after messages.
 
 - Track each worker's outcome, blockers and dependencies. A finished turn
-  alone doesn't confirm a merge. Look for confirmation such as `fix-login
-  merged into main at a05b2a0 (2 commits); worktree removed`. Removal stops
-  the worker, so this automatic report is its last word, with the commits
-  and the worker's own summary. A refused merge has no separate report.
+  alone doesn't confirm a merge: look for it in the worker's report. A
+  merged worktree is removed after that turn.
 - Leave source edits to the owner. No routine coordinator diff review,
   approval turn or repeat checks. Use `chasm agent send <agent> "<text>"`
   for follow-ups. It steers a running turn. Add `--report` when the agent

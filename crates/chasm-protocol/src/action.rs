@@ -560,6 +560,18 @@ pub enum Action {
         delete_branch: bool,
         policy: RemovalPolicy,
     },
+    /// `RemoveWorktree` of a worktree that `from`'s agent merged. If that
+    /// agent works in it, it is done at once with nothing created, and the
+    /// worktree goes once the agent is: no turn runs and nothing it left
+    /// running is about to wake it.
+    RemoveMergedWorktree {
+        worktree: WorktreeRef,
+        token: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        delete_branch: bool,
+        policy: RemovalPolicy,
+        from: SessionId,
+    },
     /// Checks out an existing local branch at its recorded former path.
     RecreateWorktree {
         worktree: WorktreeRef,
@@ -633,10 +645,9 @@ pub enum Action {
     /// branches as they were: [`Rejection::MergeConflict`]. Done with
     /// [`Created::Merged`], also when the target has the branch already.
     ///
-    /// When `from`'s agent has a parent, chasmd reports how the merge went to
-    /// the parent, as it reports turns' ends. With `remove`, the caller
-    /// removes the worktree next, and a merge's report waits for that
-    /// removal to end (for a while), to say how it went too.
+    /// When `from`'s agent has a parent, chasmd reports a merge to the
+    /// parent, as it reports turns' ends. With `remove`, the caller removes
+    /// the worktree next, and the agent's own report tells of the merge.
     MergeWorktree {
         worktree: WorktreeRef,
         /// Queue behind merges into the same branch, and cancel the merge

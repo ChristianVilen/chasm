@@ -629,15 +629,17 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
     };
     // This process would otherwise be found working in the worktree.
     std::env::set_current_dir(&catalog.project.root)?;
-    remove_merged(&mut chasmd, worktree, delete_branch, allow_processes)
+    remove_merged(&mut chasmd, worktree, from, delete_branch, allow_processes)
 }
 
-/// Removes the merged `worktree` as `chasm worktree remove -f` does; the
+/// Removes the merged `worktree` as `chasm worktree remove -f` does, or has
+/// chasmd do it once the agent `from`, if it works there, is done; the
 /// merge it follows has happened, so a failure here is reported as one of
 /// the removal.
 fn remove_merged(
     chasmd: &mut Chasmd<'_>,
     worktree: WorktreeRef,
+    from: Option<SessionId>,
     delete_branch: bool,
     allow_processes: bool,
 ) -> Result<bool> {
@@ -661,15 +663,22 @@ fn remove_merged(
         eprintln!("chasm: merged, but not removed; resolve its merge conflicts first");
         return Ok(false);
     };
-    let action = Action::RemoveWorktree {
-        worktree,
-        token,
-        delete_branch,
-        policy: chasm_protocol::RemovalPolicy::Manual { allow_processes },
+    let policy = chasm_protocol::RemovalPolicy::Manual { allow_processes };
+    let action = match from {
+        Some(from) => Action::RemoveMergedWorktree {
+            worktree,
+            token,
+            delete_branch,
+            policy,
+            from,
+        },
+        None => Action::RemoveWorktree {
+            worktree,
+            token,
+            delete_branch,
+            policy,
+        },
     };
-    // From inside the worktree, the removal stops this process's agent
-    // before it can print how it went; chasmd finishes it regardless.
-    println!("removing the worktree, which stops its agents and closes its terminals");
     match chasmd.act(action)? {
         ActResult::Done {
             created: Some(Created::Removed {
@@ -684,7 +693,7 @@ fn remove_merged(
             Ok(true)
         }
         ActResult::Done { .. } => {
-            println!("removed the worktree");
+            println!("the worktree is removed when your turn ends");
             Ok(true)
         }
         ActResult::Rejected { reason } => {

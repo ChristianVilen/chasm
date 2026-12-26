@@ -72,6 +72,7 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
+        | Action::RemoveMergedWorktree { .. }
         | Action::RemoveAnyway { .. }
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }
@@ -155,6 +156,7 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
+        | Action::RemoveMergedWorktree { .. }
         | Action::RemoveAnyway { .. }
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }

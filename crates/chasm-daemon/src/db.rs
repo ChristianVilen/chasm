@@ -54,6 +54,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0036_session_moves.sql"),
     include_str!("../migrations/0037_stop_handshake.sql"),
     include_str!("../migrations/0038_rewind_blocked_detail.sql"),
+    include_str!("../migrations/0039_merged_worktrees.sql"),
 ];
 
 #[derive(Debug)]
@@ -253,6 +254,7 @@ mod tests {
                 "github_seen",
                 "held_terminals",
                 "merge_removals",
+                "merged_worktrees",
                 "outbox",
                 "place_profiles",
                 "plan_usage",
