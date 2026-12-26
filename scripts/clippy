@@ -25,5 +25,6 @@ export CARGO_TARGET_DIR
 # shellcheck source=scripts/lib/shared-features.sh
 source "$here/lib/shared-features.sh"
 shared_features "$@"
-# Clippy never runs SQLite, so skip optimizing the bundled C code.
-exec cargo clippy --config profile.dev.package.libsqlite3-sys.opt-level=0 "${shared[@]}" "$@"
+# Clippy never runs SQLite, so skip optimizing the bundled C code. macOS's
+# bash 3.2 takes an empty array for an unset variable, hence the `+`.
+exec cargo clippy --config profile.dev.package.libsqlite3-sys.opt-level=0 ${shared[@]+"${shared[@]}"} "$@"

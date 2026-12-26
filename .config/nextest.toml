@@ -93,5 +93,12 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 [profile.ci]
 retries = 2
 
+# This test types into a real web view, which takes about ten seconds on a
+# Mac but up to eight minutes on a hosted macOS runner.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = "package(chasm-app) & test(=shell::browser::host::tests::keys_do_in_the_page_what_they_do_in_a_page_alone)"
+slow-timeout = { period = "60s", terminate-after = 15 }
+
 [profile.ci.junit]
 path = "junit.xml"
