@@ -197,6 +197,12 @@ pub enum Event {
     /// A connection attempt failed; told once per distinct error in a row,
     /// and again after a welcome, a refusal or a retry.
     ConnectFailed(String),
+    /// chasmd isn't up yet and is starting; told once until an attempt
+    /// comes to something else.
+    DaemonStarting,
+    /// Whether the client is replacing an older chasmd that refused it: it
+    /// waits for that one to exit.
+    Replacing(bool),
 }
 
 /// What a step of the core asks of its driver.

@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_client::terminal::{Failure, Status, Target, Viewer};
-use chasm_client::{Client, Config, Event};
+use chasm_client::{Client, Config, ConnState, Event};
 use chasm_protocol::{ClientMsg, DaemonPhase, PROTOCOL, ServerMsg, wire};
 use chasm_shim_protocol as shim;
 
@@ -212,4 +212,73 @@ fn full_frame() -> shim::Frame {
         shift: None,
         packed: None,
     }
+}
+
+/// A connector for a chasmd that is starting until `ready` attempts were
+/// made, and then answers with `after`.
+fn starting(
+    ready: usize,
+    after: std::io::ErrorKind,
+    stamps: &Stamps,
+) -> impl FnMut() -> std::io::Result<UnixStream> + use<> {
+    let stamps = stamps.clone();
+    move || {
+        let mut stamps = stamps.lock().unwrap();
+        stamps.push(Instant::now());
+        let kind = if stamps.len() <= ready {
+            std::io::ErrorKind::WouldBlock
+        } else {
+            after
+        };
+        Err(std::io::Error::new(kind, "not up"))
+    }
+}
+
+#[test]
+fn a_starting_daemon_is_retried_steadily_and_told_once() {
+    let stamps = Stamps::default();
+    let (client, events) = Client::with_timing(
+        config(),
+        starting(usize::MAX, std::io::ErrorKind::WouldBlock, &stamps),
+        Duration::from_millis(50),
+        Duration::from_secs(60),
+        Duration::from_secs(30),
+    );
+    // Backing off, the twentieth attempt would take minutes.
+    wait_for("twenty attempts", || stamps.lock().unwrap().len() >= 20);
+    let gaps = gaps(&stamps);
+    assert!(
+        gaps.iter().all(|gap| *gap >= chasm_client::STARTING_RETRY),
+        "{gaps:?}"
+    );
+    let told: Vec<_> = std::iter::from_fn(|| events.try_recv()).collect();
+    assert_eq!(
+        told,
+        [Event::State(ConnState::Connecting), Event::DaemonStarting]
+    );
+    drop(client);
+}
+
+#[test]
+fn a_failure_after_starting_backs_off_from_the_minimum() {
+    let stamps = Stamps::default();
+    let (client, events) = Client::with_timing(
+        config(),
+        starting(8, std::io::ErrorKind::ConnectionRefused, &stamps),
+        Duration::from_millis(20),
+        Duration::from_secs(60),
+        Duration::from_secs(30),
+    );
+    wait_for("the fifth failure's wait", || {
+        stamps.lock().unwrap().len() >= 14
+    });
+    let gaps = gaps(&stamps);
+    // Attempts 9 to 13 fail; waits double from 20 ms.
+    assert!(gaps[12] >= Duration::from_millis(320), "{gaps:?}");
+    assert!(gaps[8] < Duration::from_millis(320), "{gaps:?}");
+    let failures = std::iter::from_fn(|| events.try_recv())
+        .filter(|e| matches!(e, Event::ConnectFailed(_)))
+        .count();
+    assert_eq!(failures, 1);
+    drop(client);
 }

@@ -1,4 +1,5 @@
 use super::*;
+use chasm_client::ConnState;
 use chasm_client::Event;
 use chasm_core::channel::Channel;
 use gpui::{Modifiers, TestAppContext, point, size};

@@ -438,7 +438,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use chasm_protocol::layout::{LayoutRev, WorkspaceSelection};
-    use chasm_protocol::{DaemonRow, TerminalRow};
+    use chasm_protocol::{DaemonPhase, DaemonRow, TerminalRow};
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{index_events, mount};

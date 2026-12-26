@@ -1365,15 +1365,8 @@ pub fn item(
         Item::Snoozed { n, edge } => {
             row.child(body_part(edge).child(snoozed_row(focus, focus.snoozed[n], cx)))
         }
-        Item::Empty if !props.loaded => row.child(
-            div()
-                .px(style::r(14.))
-                .py(style::r(26.))
-                .text_center()
-                .ty(style::ty::UI)
-                .text_color(style::faint())
-                .child("Loading…"),
-        ),
+        // The main area says what the window waits for.
+        Item::Empty if !props.loaded => row,
         Item::Empty => row.child(empty_state(props.can_act, props.open_key, &cx.on_event)),
     };
     // A card answers drags of its own.

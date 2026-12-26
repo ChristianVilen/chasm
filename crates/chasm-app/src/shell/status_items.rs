@@ -280,6 +280,10 @@ mod tests {
                 cx,
             );
         });
+        shell.update(cx, |shell, cx| {
+            shell.workspace_loaded = true;
+            shell.refresh_status(cx);
+        });
         cx.run_until_parked();
         (shell, cx)
     }

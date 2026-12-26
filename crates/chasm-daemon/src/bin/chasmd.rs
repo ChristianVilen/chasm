@@ -31,6 +31,13 @@ fn main() -> ExitCode {
         // SAFETY: startup is single-threaded.
         unsafe { std::env::set_var("HOME", home) };
     }
+    let started = std::time::Instant::now();
+    let stage = |what: &str| {
+        eprintln!(
+            "chasmd: startup: {what} +{} ms",
+            started.elapsed().as_millis()
+        );
+    };
     chasm_core::startup("chasmd", chasm_build::BUILD_ID);
     // A desktop session's or launchd's PATH often lacks what the user's
     // shell adds.
@@ -51,6 +58,7 @@ fn main() -> ExitCode {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         set
     };
+    stage("environment");
     chasm_core::fds::raise_limit_logged("chasmd");
     let paths = match ChannelPaths::current() {
         Ok(paths) => paths,
@@ -135,7 +143,10 @@ fn main() -> ExitCode {
         eprintln!("chasmd: cannot serve chasmd.sock: {e}");
         return ExitCode::FAILURE;
     }
-    if daemon.recover().is_empty() {
+    stage("serving");
+    let blockers = daemon.recover();
+    stage("recovered");
+    if blockers.is_empty() {
         eprintln!("chasmd: recovered; the scheduler is enabled");
     } else {
         eprintln!("chasmd: recovered; the scheduler stays off until chasmd restarts");

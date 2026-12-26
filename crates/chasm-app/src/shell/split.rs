@@ -1302,7 +1302,6 @@ impl Shell {
             }
             (None, None) => {
                 let text = match row.map(|r| &r.lifecycle) {
-                    _ if !self.loaded => "Loading…".into(),
                     None => "Waiting for this shell…".into(),
                     Some(TerminalLifecycle::Blocked { message }) => {
                         format!("chasmd can't reach this shell: {message}")

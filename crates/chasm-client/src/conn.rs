@@ -42,6 +42,12 @@ use crate::core::{
 pub const EVENT_CAPACITY: usize = 256;
 pub const BACKOFF_MIN: Duration = Duration::from_millis(50);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(2);
+/// The steady wait between attempts while chasmd starts, so its socket is
+/// found soon after it opens. Never longer than the first backoff.
+pub const STARTING_RETRY: Duration = Duration::from_millis(25);
+/// How long after asking launchd for chasmd [`ChannelConnector`] waits
+/// before it asks again.
+const KICKSTART_AGAIN: Duration = Duration::from_secs(1);
 /// chasmd exiting this often within [`CRASH_WINDOW`] stops
 /// [`ChannelConnector`] from starting it again.
 pub const CRASH_LIMIT: usize = 3;
@@ -56,7 +62,8 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Opens the socket to chasmd.
 pub trait Connector: Send + 'static {
     /// A [`io::ErrorKind::WouldBlock`] error means the daemon is starting:
-    /// the attempt is retried without reporting [`Event::ConnectFailed`].
+    /// the attempt is retried every [`STARTING_RETRY`], without reporting
+    /// [`Event::ConnectFailed`].
     fn connect(&mut self) -> io::Result<IpcStream>;
 
     /// The user asked to try again ([`Client::retry`]): forget past
@@ -275,6 +282,9 @@ pub struct ChannelConnector {
 #[derive(Default)]
 struct Started {
     running: bool,
+    /// When launchd was last asked for chasmd, which until then holds no
+    /// lock that tells it is starting.
+    kicked: Option<Instant>,
     /// When they exited, other than for losing the lock, within
     /// [`CRASH_WINDOW`].
     exits: VecDeque<Instant>,
@@ -309,6 +319,7 @@ impl Started {
 
     fn reset(&mut self) {
         self.exits.clear();
+        self.kicked = None;
         self.tripped = false;
         self.upgraded = false;
     }
@@ -370,11 +381,15 @@ impl ChannelConnector {
             }
             return Err(io::Error::other(message));
         }
-        if started.running || !daemon::lock_free(&self.paths)? {
+        if started.running
+            || (started.kicked).is_some_and(|at| at.elapsed() < KICKSTART_AGAIN)
+            || !daemon::lock_free(&self.paths)?
+        {
             return Ok(());
         }
         // launchd supervises the chasmd it starts, and restarts it itself.
         if daemon::kickstart_launch_agent(&self.paths)? {
+            started.kicked = Some(Instant::now());
             return Ok(());
         }
         let child = daemon::spawn_chasmd(&self.paths)?;
@@ -885,6 +900,7 @@ fn run(
 ) {
     let mut delay = min;
     let mut last_error: Option<String> = None;
+    let mut starting = false;
     loop {
         let mut shared = inner.lock();
         while !shared.stopped && (shared.paused || (!shared.retry && shared.core.is_incompatible()))
@@ -912,6 +928,7 @@ fn run(
 
         // A welcome that does not last is a failure: backing off must not
         // restart from the minimum each time.
+        let was_starting = std::mem::take(&mut starting);
         let (welcomed, healthy, failure, crash_loop) = match connector.connect() {
             Ok(stream) => match serve(inner, stream) {
                 Some(Served::Welcomed { uptime, error }) => {
@@ -923,7 +940,10 @@ fn run(
                 Some(Served::Unreadable(error)) => (false, false, Some(error), false),
                 None => return,
             },
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (false, false, None, false),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                starting = true;
+                (false, false, None, false)
+            }
             Err(e) => (false, false, Some(e.to_string()), connector.is_crash_loop()),
         };
         if let Some(error) = &failure
@@ -933,12 +953,18 @@ fn run(
             last_error = Some(error.clone());
         }
         let mut shared = inner.lock();
-        let fx = if crash_loop {
-            shared.core.crash_loop(failure.unwrap_or_default())
-        } else {
-            shared.core.disconnected()
-        };
-        inner.apply(&mut shared, fx);
+        // While chasmd starts the client stays `Connecting`: a consumer
+        // isn't woken for each attempt.
+        if starting && !was_starting {
+            inner.push(&mut shared, Event::DaemonStarting);
+        } else if !starting {
+            let fx = if crash_loop {
+                shared.core.crash_loop(failure.unwrap_or_default())
+            } else {
+                shared.core.disconnected()
+            };
+            inner.apply(&mut shared, fx);
+        }
         if healthy {
             delay = min;
         }
@@ -954,6 +980,7 @@ fn run(
             shared.core.state()
         {
             let (refusal, hello) = (refusal.clone(), shared.core.config().hello());
+            inner.push(&mut shared, Event::Replacing(true));
             drop(shared);
             let upgraded = connector.upgrade(&hello, &refusal);
             shared = inner.lock();
@@ -962,8 +989,15 @@ fn run(
                 inner.apply(&mut shared, fx);
                 delay = min;
             }
+            // After the refusal it answers is over, if it is.
+            inner.push(&mut shared, Event::Replacing(false));
         }
-        let deadline = Instant::now() + delay;
+        let wait = if starting {
+            STARTING_RETRY.min(min)
+        } else {
+            delay
+        };
+        let deadline = Instant::now() + wait;
         while !shared.stopped && !shared.retry && !shared.paused {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -978,7 +1012,9 @@ fn run(
         if shared.stopped {
             return;
         }
-        delay = (delay * 2).min(max);
+        if !starting {
+            delay = (delay * 2).min(max);
+        }
     }
 }
 

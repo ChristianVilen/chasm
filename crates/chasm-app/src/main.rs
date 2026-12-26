@@ -99,6 +99,7 @@ fn agent_window_refused(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> boo
 }
 
 fn main() -> Result<()> {
+    sync::stages::begin();
     // SAFETY: no other thread has started yet.
     unsafe { launch_env::settle() };
     chasm_core::startup("chasm-app", chasm_build::BUILD_ID);

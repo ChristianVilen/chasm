@@ -40,6 +40,7 @@ mod heading_tag_tests;
 mod keys;
 #[cfg(test)]
 mod last_command_tests;
+mod launch;
 mod leaving;
 mod marks;
 #[cfg(test)]
@@ -102,16 +103,16 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use chasm_client::View;
 use chasm_client::terminal::Status;
-use chasm_client::{ConnState, Incompatible, View};
 use chasm_config::Ui;
 use chasm_core::channel::ChannelPaths;
 use chasm_editor::Editor;
 use chasm_model::{ActionId, Harness, ItemId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{Binding, LayoutAction, LayoutRev, PlaceResource, Placement};
 use chasm_protocol::{
-    ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, ProjectKind,
-    Refusal, Rejection, Row, TerminalLifecycle, Topic, WorktreeRef,
+    ActResult, Action, Created, HistoryHit, Interaction, Key, ProjectId, ProjectKind, Rejection,
+    Row, TerminalLifecycle, Topic, WorktreeRef,
 };
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent};
 use chasm_ui::tip::Beside as _;
@@ -150,7 +151,6 @@ use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::status_bar::{self, StatusBar};
 use crate::style;
 use crate::style::Typed as _;
-use crate::sync::state::refusal_text;
 use crate::sync::{Acked, AttentionEdge, AttentionEdges, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::text_size::{self, TerminalSize, TextSize};
@@ -1405,6 +1405,7 @@ impl Shell {
         let jobs = crate::resources::Latest::get(cx);
         let state = status_bar::derive(&status_bar::Inputs {
             sync: hub.state(),
+            launching: self.unloaded(),
             channel: self.paths.channel.as_str(),
             model: self.loaded.then_some(&*self.model),
             worktree: worktree.as_ref(),
@@ -4255,105 +4256,40 @@ impl Shell {
         if self.restart_phase(cx).is_some() {
             return Some(self.restart_banner(cx));
         }
-        let state = self.hub.read(cx).state();
-        let failed = match &self.model.daemon {
-            Some(DaemonPhase::Failed { errors }) => Some(errors.join("; ")),
-            _ => None,
+        let Some(note) = self.connection_note(cx) else {
+            return match held {
+                Some(held) => Some(strip(style::wait(), held, None, cx).into_any_element()),
+                // The settings page lists the file's problems itself.
+                None if self.settings.is_some() || self.diagnostics.is_some() => None,
+                None if self.hub.read(cx).state().connected() => self.config_banner(cx),
+                None => None,
+            };
         };
-        let (tone, message, retry) = match state.conn() {
-            ConnState::Ready if failed.is_some() => (
-                style::fail(),
-                format!(
-                    "chasmd hit errors and takes no actions until it is restarted (`chasm ctl \
-                     restart`): {}",
-                    failed.unwrap_or_default()
-                ),
-                false,
-            ),
-            ConnState::Ready if state.daemon_ready() => {
-                return match held {
-                    Some(held) => Some(strip(style::wait(), held, None, cx).into_any_element()),
-                    // The settings page lists the file's problems itself.
-                    None if self.settings.is_some() || self.diagnostics.is_some() => None,
-                    None => self.config_banner(cx),
-                };
-            }
-            ConnState::Ready => {
-                let progress = match &self.model.daemon {
-                    Some(DaemonPhase::Recovering { done, total }) if *total > 0 => {
-                        format!(" ({done}/{total})")
-                    }
-                    _ => String::new(),
-                };
-                (
-                    style::wait(),
-                    format!("chasmd is recovering sessions{progress}. Read-only until it is done."),
-                    false,
-                )
-            }
-            ConnState::Incompatible(reason @ Incompatible::Refused(Refusal::UiLocked {})) => {
-                (style::wait(), refusal_text(reason), true)
-            }
-            ConnState::Incompatible(reason) => (style::fail(), refusal_text(reason), true),
-            ConnState::Synchronizing => (style::muted(), "Syncing with chasmd…".to_owned(), false),
-            ConnState::CrashLoop { .. } => (
-                style::fail(),
-                "chasmd keeps exiting, so Chasm stopped starting it. Fix the cause, then Retry."
-                    .to_owned(),
-                true,
-            ),
-            _ if !state.welcomed() && state.error().is_none() => {
-                (style::muted(), "Connecting to chasmd…".to_owned(), false)
-            }
-            _ if state.welcomed() => (
-                style::wait(),
-                "Lost connection to chasmd. Reconnecting; open shells keep working, but agents, \
-                 and creating or closing shells, wait until it is back."
-                    .to_owned(),
-                state.error().is_some(),
-            ),
-            _ => (
-                style::fail(),
-                "Cannot connect to chasmd. Retrying.".to_owned(),
-                true,
-            ),
-        };
-        let detail = match state.conn() {
-            ConnState::CrashLoop { detail } if !detail.is_empty() => {
-                Some(SharedString::from(detail.clone()))
-            }
-            _ => state.error().map(|e| SharedString::from(e.to_owned())),
-        };
+        if held.is_none() && self.launch_shown() {
+            return None;
+        }
         // The held close's notice keeps the connection's Retry, which a
         // save may need first.
         let (tone, message) = match held {
             Some(held) => (style::wait(), held),
-            None => (tone, message),
+            None => (note.tone, note.message),
         };
         Some(
             strip(
                 tone,
                 message,
-                detail.map(|d| {
+                note.detail.map(|d| {
                     chasm_ui::selectable::SelectableText::new("banner-detail-text", d)
                         .into_any_element()
                 }),
                 cx,
             )
-            .when(
-                retry
-                    || matches!(state.conn(), ConnState::Disconnected)
-                    || matches!(state.conn(), ConnState::Ready)
-                        && matches!(self.model.daemon, Some(DaemonPhase::Failed { .. }))
-                    || state.welcomed()
-                        && !matches!(state.conn(), ConnState::Ready | ConnState::Synchronizing),
-                |d| d.children(self.diagnose_button("diagnose", cx)),
+            .children(
+                note.diagnose
+                    .then(|| self.diagnose_button("diagnose", cx))
+                    .flatten(),
             )
-            .children(retry.then(|| {
-                button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.hub.update(cx, |hub, cx| hub.retry(cx))
-                }))
-            }))
+            .children(note.retry.then(|| self.retry_button(cx)))
             .into_any_element(),
         )
     }
@@ -4422,10 +4358,11 @@ impl Shell {
                 .child(edge(self.main_edge.clone()))
                 .child(div().flex_1().min_h_0().child(open.view.clone()));
         }
+        let launching = self.launch_shown();
         let worktree = self
             .worktree
             .clone()
-            .filter(|_| self.loose.is_none())
+            .filter(|_| self.loose.is_none() && !launching)
             .filter(|w| self.tab.is_some() || self.listed_in_sidebar(w, cx));
         let area = match &worktree {
             Some(w) => area.child(titlebar::fit_corners(self.tab_strip(w, window, cx))),
@@ -4435,40 +4372,16 @@ impl Shell {
             .children(self.crash_banner(cx))
             .children(self.banner(cx))
             .child(edge(self.main_edge.clone()));
+        if launching {
+            return area.child(self.launch_page(cx));
+        }
         if let Some(loose) = self.loose {
             return area
                 .child(self.loose_leaf(loose, cx))
                 .children(self.checkout_notice(cx));
         }
         let Some(worktree) = worktree else {
-            if self.workspace_loaded && self.loose.is_none() {
-                return area.child(self.nothing_open(cx));
-            }
-            let text = if self.workspace_loaded {
-                "Select a worktree, an agent or a shell"
-            } else {
-                "Loading…"
-            };
-            return area.child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(placeholder(text))
-                    // With no tab strip, the top row is the title bar.
-                    .child(
-                        self.drag
-                            .area("empty-title-space")
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(titlebar::ROW_HEIGHT)),
-                    ),
-            );
+            return area.child(self.nothing_open(cx));
         };
         match &self.tab {
             Some(tab) => area.child(self.render_tab(tab, cx)),

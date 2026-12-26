@@ -22,6 +22,13 @@ pub struct SyncState {
     welcomed: bool,
     /// Why connecting fails, until a connection is welcomed.
     error: Option<String>,
+    /// chasmd isn't up yet and is starting.
+    starting: bool,
+    /// An older chasmd is being replaced.
+    replacing: bool,
+    /// Where chasmd stood when it last welcomed the app: see
+    /// [`Self::phase`].
+    welcome_phase: Option<DaemonPhase>,
     dirty: BTreeMap<TopicHandle, Option<ItemId>>,
     /// How many snapshots each topic's view took.
     snapshots: HashMap<TopicHandle, u64>,
@@ -124,6 +131,9 @@ impl Default for SyncState {
             daemon_ready: false,
             welcomed: false,
             error: None,
+            starting: false,
+            replacing: false,
+            welcome_phase: None,
             dirty: BTreeMap::new(),
             snapshots: HashMap::new(),
             archive_revision: 0,
@@ -154,6 +164,60 @@ impl SyncState {
 
     pub fn daemon_ready(&self) -> bool {
         self.daemon_ready
+    }
+
+    /// Where chasmd stands: as its `Index` row says while that is current,
+    /// else as it said when it welcomed the app.
+    pub fn phase(&self) -> Option<&DaemonPhase> {
+        let row = (self.store.handles())
+            .filter_map(|h| self.store.get(h))
+            .filter(|t| t.is_current())
+            .find_map(|t| match &t.view {
+                View::Index(rows) => match rows.get(&Key::Daemon {}) {
+                    Some(Row::Daemon(daemon)) => Some(&daemon.phase),
+                    _ => None,
+                },
+                _ => None,
+            });
+        row.or(self.welcome_phase.as_ref())
+    }
+
+    /// Whether the views the whole window is drawn from, the `Index` and
+    /// the `Workspace`, are current. A chat may still load.
+    pub fn settled(&self) -> bool {
+        let current = |topic: fn(&Topic) -> bool| {
+            (self.store.handles())
+                .filter_map(|h| self.store.get(h))
+                .any(|t| topic(&t.topic) && t.is_current())
+        };
+        current(|t| matches!(t, Topic::Index {})) && current(|t| matches!(t, Topic::Workspace {}))
+    }
+
+    /// What a window with nothing to show yet waits for. `None` if what it
+    /// waits for failed.
+    pub fn launch_line(&self) -> Option<String> {
+        if self.replacing {
+            return Some("Updating chasmd…".to_owned());
+        }
+        let line = match &self.conn {
+            ConnState::Incompatible(_) | ConnState::CrashLoop { .. } => return None,
+            ConnState::Synchronizing | ConnState::Ready => self.loading_line()?,
+            // Welcomed, before the state that says so.
+            ConnState::Negotiating if self.welcomed => self.loading_line()?,
+            _ if self.error.is_some() => return None,
+            _ if self.starting => "Starting chasmd…".to_owned(),
+            _ if self.welcomed => "Reconnecting to chasmd…".to_owned(),
+            _ => "Connecting to chasmd…".to_owned(),
+        };
+        Some(line)
+    }
+
+    fn loading_line(&self) -> Option<String> {
+        match self.phase() {
+            Some(DaemonPhase::Failed { .. }) => None,
+            Some(&DaemonPhase::Recovering { done, total }) => Some(recovering_line(done, total)),
+            _ => Some("Loading workspace…".to_owned()),
+        }
     }
 
     /// Whether actions may be sent: connected, every view but jobs current, and
@@ -334,6 +398,9 @@ impl SyncState {
         match &event {
             Event::State(state) if *state != self.conn => {
                 self.conn = state.clone();
+                if matches!(state, ConnState::Disconnected | ConnState::CrashLoop { .. }) {
+                    self.starting = false;
+                }
                 // A refusal replaces the failure; a welcome or a retry ends
                 // it. Reaching the socket alone doesn't: the handshake may
                 // fail again.
@@ -361,11 +428,22 @@ impl SyncState {
                 self.welcomed = true;
                 self.connection += 1;
                 self.error = None;
+                self.starting = false;
+                self.welcome_phase = Some(phase.clone());
                 self.daemon_ready = matches!(phase, DaemonPhase::Ready {});
                 self.status_changed = true;
             }
             Event::DaemonReady => {
                 self.daemon_ready = true;
+                self.welcome_phase = Some(DaemonPhase::Ready {});
+                self.status_changed = true;
+            }
+            Event::DaemonStarting => {
+                self.starting = true;
+                self.status_changed = true;
+            }
+            Event::Replacing(replacing) => {
+                self.replacing = *replacing;
                 self.status_changed = true;
             }
             Event::ConnectFailed(error) => {
@@ -523,6 +601,16 @@ impl SyncState {
             browsers: std::mem::take(&mut self.browsers),
             browser_calls: std::mem::take(&mut self.browser_calls),
         }
+    }
+}
+
+/// How far chasmd is recovering its sessions; `total` is 0 until it has
+/// found them.
+pub fn recovering_line(done: u64, total: u64) -> String {
+    if total > 0 {
+        format!("Recovering sessions {done}/{total}")
+    } else {
+        "Recovering sessions…".to_owned()
     }
 }
 
@@ -783,6 +871,72 @@ pub(crate) mod tests {
         assert!(!state.can_act());
         state.apply(Event::DaemonReady);
         assert!(state.can_act());
+    }
+
+    #[test]
+    fn the_launch_line_says_what_is_waited_for() {
+        let line = |state: &SyncState| state.launch_line();
+        let mut state = SyncState::default();
+        assert_eq!(line(&state).unwrap(), "Connecting to chasmd…");
+        state.apply(Event::State(ConnState::Connecting));
+        state.apply(Event::DaemonStarting);
+        assert!(state.take_changes().status);
+        assert_eq!(line(&state).unwrap(), "Starting chasmd…");
+        state.apply(Event::State(ConnState::Negotiating));
+        state.apply(welcome(DaemonPhase::Recovering { done: 0, total: 0 }));
+        assert_eq!(line(&state).unwrap(), "Recovering sessions…");
+        state.apply(Event::State(ConnState::Synchronizing));
+        state.store_mut().track(TopicHandle(1), Topic::Index {});
+        let phase = DaemonPhase::Recovering {
+            done: 12,
+            total: 40,
+        };
+        let (handle, sub) = (TopicHandle(1), SubId(1));
+        state.apply(Event::Resubscribed { handle, sub });
+        state.apply(Event::Topic {
+            handle,
+            msg: ServerMsg::Snapshot {
+                sub,
+                seq: 0,
+                body: TopicSnapshot::Index {
+                    rows: vec![daemon_row(phase)],
+                },
+            },
+        });
+        // The Index row moves on, the welcome doesn't.
+        assert_eq!(line(&state).unwrap(), "Recovering sessions 12/40");
+        state.apply(Event::State(ConnState::Disconnected));
+        assert_eq!(line(&state).unwrap(), "Reconnecting to chasmd…");
+        state.apply(welcome(DaemonPhase::Ready {}));
+        state.apply(Event::State(ConnState::Synchronizing));
+        assert_eq!(line(&state).unwrap(), "Loading workspace…");
+    }
+
+    #[test]
+    fn a_failed_launch_has_no_line() {
+        let mut state = SyncState::default();
+        state.apply(Event::DaemonStarting);
+        state.apply(Event::State(ConnState::Disconnected));
+        state.apply(Event::ConnectFailed("refused".into()));
+        assert_eq!(state.launch_line(), None);
+        state.apply(Event::State(ConnState::Connecting));
+        assert_eq!(state.launch_line(), None, "still failing");
+        state.clear_error();
+        assert!(state.launch_line().is_some(), "a retry waits again");
+        state.apply(Event::State(ConnState::CrashLoop {
+            detail: "exit 1".into(),
+        }));
+        assert_eq!(state.launch_line(), None);
+
+        let mut state = SyncState::default();
+        let refused = Incompatible::Refused(Refusal::UiLocked {});
+        state.apply(Event::State(ConnState::Incompatible(refused)));
+        assert_eq!(state.launch_line(), None);
+        // An older chasmd's refusal, while it is being replaced.
+        state.apply(Event::Replacing(true));
+        assert_eq!(state.launch_line().unwrap(), "Updating chasmd…");
+        state.apply(Event::Replacing(false));
+        assert_eq!(state.launch_line(), None);
     }
 
     #[test]

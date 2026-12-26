@@ -6,6 +6,7 @@ use super::sidebar_view::tests::{index_events, mount};
 use super::tests::{ack, id, last_acted, serve_chats, workspace_events_for_profile};
 use super::*;
 use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
+use chasm_protocol::DaemonPhase;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Start {

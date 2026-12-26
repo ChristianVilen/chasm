@@ -3,7 +3,7 @@
 
 use chasm_model::TaskId;
 use chasm_protocol::layout::WorkspaceSelection;
-use chasm_protocol::{DaemonRow, SessionStatus};
+use chasm_protocol::{DaemonPhase, DaemonRow, SessionStatus};
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::sidebar_view::tests::{index_events, mount};

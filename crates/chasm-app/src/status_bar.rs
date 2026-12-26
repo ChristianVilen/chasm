@@ -30,6 +30,9 @@ use crate::sync::state::SyncState;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BarState {
     pub conn: Conn,
+    /// The window has nothing to show yet, and says itself how the
+    /// connection is.
+    pub launching: bool,
     /// The channel, unless it is `stable` or a demo's (`scripts/demo-app`),
     /// which stays out of its screenshots.
     pub channel: Option<String>,
@@ -143,7 +146,7 @@ impl BarState {
     fn shown(&self, own: Own) -> Option<Shown> {
         match own {
             Own::Part(BarPart::Connection) => {
-                Some(Shown::Connection(self.conn, self.channel.clone()))
+                (!self.launching).then(|| Shown::Connection(self.conn, self.channel.clone()))
             }
             Own::Part(BarPart::Agents) => self.live.map(Shown::Agents),
             Own::Part(BarPart::Memory) => {
@@ -194,8 +197,9 @@ pub enum Conn {
     Connected,
     /// Welcomed, waiting for chasmd's state.
     Syncing,
-    /// Connected while chasmd recovers its sessions.
-    Recovering,
+    /// Connected while chasmd recovers its sessions: `done` of `total`,
+    /// which is 0 until it has found them.
+    Recovering { done: u64, total: u64 },
     /// Connected, but chasmd failed and takes no actions until restarted.
     Failed,
     /// Lost after it was up; the app tries again on its own.
@@ -207,13 +211,21 @@ pub enum Conn {
 }
 
 impl Conn {
-    /// The connection as the banner tells it. A view still waiting for
-    /// its snapshot, as a chat just opened has, doesn't count: that is
-    /// the view's to say.
+    /// The connection as a whole. A view still waiting for its snapshot,
+    /// as a chat has that was just opened or that a new connection
+    /// subscribed again, doesn't count: that is the view's to say.
     pub fn of(state: &SyncState) -> Self {
+        let up = match state.conn() {
+            ConnState::Ready => true,
+            ConnState::Synchronizing => state.settled(),
+            _ => false,
+        };
         match state.conn() {
-            ConnState::Ready if state.daemon_ready() => Self::Connected,
-            ConnState::Ready => Self::Recovering,
+            _ if up && state.daemon_ready() => Self::Connected,
+            _ if up => match state.phase() {
+                Some(&DaemonPhase::Recovering { done, total }) => Self::Recovering { done, total },
+                _ => Self::Recovering { done: 0, total: 0 },
+            },
             ConnState::Synchronizing => Self::Syncing,
             ConnState::Incompatible(_) if state.superseded() => Self::Superseded,
             ConnState::Incompatible(_) | ConnState::CrashLoop { .. } => Self::Unavailable,
@@ -227,17 +239,21 @@ impl Conn {
 
     /// The state in plain words, then what it means for the user, if
     /// anything: shown quieter.
-    fn label(self) -> (&'static str, Option<&'static str>) {
-        match self {
+    fn label(self) -> (SharedString, Option<&'static str>) {
+        let (state, note) = match self {
             Self::Connecting => ("Connecting to chasmd…", None),
             Self::Connected => ("chasmd connected", None),
             Self::Syncing => ("Syncing with chasmd…", Some("Read-only")),
-            Self::Recovering => ("Recovering sessions…", Some("Read-only")),
+            Self::Recovering { done, total } => {
+                let line = crate::sync::state::recovering_line(done, total);
+                return (line.into(), Some("Read-only"));
+            }
             Self::Failed => ("chasmd failed", Some("Restart chasmd")),
             Self::Reconnecting => ("Reconnecting to chasmd…", Some("Read-only")),
             Self::Unavailable => ("chasmd unavailable", Some("Read-only")),
             Self::Superseded => ("Update installed", Some("Restart Chasm")),
-        }
+        };
+        (state.into(), note)
     }
 
     /// Whether something is wrong, which the bar says even if it isn't to
@@ -250,7 +266,7 @@ impl Conn {
     fn pending(self) -> bool {
         matches!(
             self,
-            Self::Connecting | Self::Syncing | Self::Recovering | Self::Reconnecting
+            Self::Connecting | Self::Syncing | Self::Recovering { .. } | Self::Reconnecting
         )
     }
 
@@ -259,7 +275,7 @@ impl Conn {
             Self::Connected => style::run(),
             Self::Superseded => style::accent(),
             Self::Connecting => style::faint(),
-            Self::Syncing | Self::Recovering | Self::Reconnecting => style::wait(),
+            Self::Syncing | Self::Recovering { .. } | Self::Reconnecting => style::wait(),
             Self::Failed | Self::Unavailable => style::fail(),
         }
     }
@@ -338,6 +354,8 @@ impl Pace {
 /// What the bar is derived from.
 pub struct Inputs<'a> {
     pub sync: &'a SyncState,
+    /// See [`BarState::launching`].
+    pub launching: bool,
     pub channel: &'a str,
     /// The index as the sidebar has it; `None` until it is loaded.
     pub model: Option<&'a SidebarModel>,
@@ -358,13 +376,16 @@ pub struct Inputs<'a> {
 pub fn derive(i: &Inputs) -> BarState {
     let pr = (i.model.zip(i.worktree)).and_then(|(model, w)| model.worktree_pr(w).cloned());
     let conn = match (Conn::of(i.sync), i.model.and_then(|m| m.daemon.as_ref())) {
-        (Conn::Connected | Conn::Recovering, Some(DaemonPhase::Failed { .. })) => Conn::Failed,
+        (Conn::Connected | Conn::Recovering { .. }, Some(DaemonPhase::Failed { .. })) => {
+            Conn::Failed
+        }
         (conn, _) => conn,
     };
     BarState {
         // A newer chasmd that refused the app says the update is installed.
         update: i.update.clone().filter(|_| conn != Conn::Superseded),
         conn,
+        launching: i.launching,
         channel: (i.channel != "stable" && !i.channel.starts_with("demo-"))
             .then(|| i.channel.to_owned()),
         live: i.model.map(|m| m.agents().count()),
@@ -1139,11 +1160,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_chat_still_syncing_leaves_the_connection_connected() {
+        use chasm_client::TopicHandle;
+        use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
+        let mut sync = SyncState::default();
+        let topics = [
+            (1, Topic::Index {}),
+            (2, Topic::Workspace {}),
+            (3, Topic::Jobs {}),
+        ];
+        for (n, topic) in topics {
+            sync.store_mut().track(TopicHandle(n), topic);
+        }
+        sync.apply(welcome(DaemonPhase::Ready {}));
+        sync.apply(Event::State(ConnState::Synchronizing));
+        let bodies = [
+            TopicSnapshot::Index { rows: Vec::new() },
+            TopicSnapshot::Workspace {
+                sidebar_projects: Vec::new(),
+                profile: None,
+                ui_state: None,
+                display: None,
+                config: None,
+                rows: Vec::new(),
+            },
+        ];
+        for (n, body) in (1..).zip(bodies) {
+            assert_eq!(Conn::of(&sync), Conn::Syncing);
+            let (handle, sub) = (TopicHandle(n), SubId(n));
+            sync.apply(Event::Resubscribed { handle, sub });
+            let msg = ServerMsg::Snapshot { sub, seq: 0, body };
+            sync.apply(Event::Topic { handle, msg });
+        }
+        assert_eq!(Conn::of(&sync), Conn::Connected);
+        assert!(!sync.connected() && !sync.can_act(), "no action goes early");
+    }
+
+    #[test]
     fn a_recovering_chasmd_reads_recovering() {
         let mut sync = SyncState::default();
         sync.apply(welcome(DaemonPhase::Recovering { done: 1, total: 3 }));
         sync.apply(Event::State(ConnState::Ready));
-        assert_eq!(Conn::of(&sync), Conn::Recovering);
+        assert_eq!(Conn::of(&sync), Conn::Recovering { done: 1, total: 3 });
+        assert_eq!(Conn::of(&sync).label().0, "Recovering sessions 1/3");
         sync.apply(Event::DaemonReady);
         assert_eq!(Conn::of(&sync), Conn::Connected);
     }
@@ -1154,6 +1213,7 @@ pub(crate) mod tests {
         let state = |channel| {
             derive(&Inputs {
                 sync: &sync,
+                launching: false,
                 channel,
                 model: None,
                 worktree: None,
@@ -1212,6 +1272,7 @@ pub(crate) mod tests {
             });
             derive(&Inputs {
                 sync: &sync,
+                launching: false,
                 channel: "stable",
                 model: Some(&model),
                 worktree: worktree.as_ref(),

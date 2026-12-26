@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use super::leases::Leases;
+use super::stages::Stages;
 use super::state::{AttentionEdge, Budget, SyncState};
 
 /// Events in flight between the event thread and the foreground pump.
@@ -143,8 +144,9 @@ impl SyncHub {
             build_seq: chasm_build::BUILD_SEQ,
         };
         let channel = config.channel.clone();
+        let stages = Stages::new(&paths.data_dir);
         let (client, events) = Client::start(config, ChannelConnector::new(paths, true));
-        let hub = cx.new(|cx| Self::new(client, Some(events), channel, cx));
+        let hub = cx.new(|cx| Self::new(client, Some((events, stages)), channel, cx));
         cx.set_global(GlobalHub(hub.clone()));
         hub
     }
@@ -180,17 +182,18 @@ impl SyncHub {
     /// A hub applying `events`; without them, it never hears from `client`.
     fn new(
         client: Client,
-        events: Option<Events>,
+        events: Option<(Events, Stages)>,
         channel: String,
         cx: &mut Context<Self>,
     ) -> Self {
         let (tx, rx) = async_channel::bounded::<Event>(PUMP_CAPACITY);
         // Ends once the client stops or the pump is gone.
-        if let Some(events) = events {
+        if let Some((events, mut stages)) = events {
             std::thread::Builder::new()
                 .name("chasm-sync-events".into())
                 .spawn(move || {
                     while let Some(event) = events.recv() {
+                        stages.note(&event);
                         if tx.send_blocking(event).is_err() {
                             break;
                         }

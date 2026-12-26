@@ -194,7 +194,9 @@ Say that a routine action went as asked (removed, merged, rebased, copied) with 
 
 ## Running the app
 
-`just demo-app` runs chasm-app against a demo fixture. A window launched from a background shell opens behind other windows, and GPUI doesn't draw a covered window, so captures show its first frame ("Connecting to chasmd…") however far it got. Check the app's stderr instead: it prints `chasm-app: welcomed by chasmd on channel <channel>` and then `chasm-app: ready on channel <channel>`.
+`just demo-app` runs chasm-app against a demo fixture. A window launched from a background shell opens behind other windows, and GPUI doesn't draw a covered window, so captures show its first frame (an empty window) however far it got. Check the app's stderr instead: it prints `chasm-app: welcomed by chasmd on channel <channel>` and then `chasm-app: ready on channel <channel>`.
+
+Each launch also logs when it reached a stage, on stderr as `chasm-app: launch: <stage> +<ms since the app started> ms` and in the channel's data directory in `launch.log`, whose lines start with the Unix time in milliseconds. The stages are `spawn` (only if no chasmd listened), `socket`, `welcome`, `index`, `workspace` and `timeline` (the first chat's, if one is open). chasmd says in `chasmd.log` when it had its environment, was serving and had recovered: `chasmd: startup: <stage> +<ms since it started> ms`.
 
 `scripts/demo-app` needs [Bun](https://bun.sh) 1.5 or later, on PATH or in `~/.bun/bin`. Its code is `scripts/demo/`, which runs without installing anything. `scripts/check-demo-types` type-checks it and `scripts/test-demo-code` runs its unit tests. `scripts/ui_test.py` tests its commands and `just ui` without a demo. `just check` runs all three.
 
