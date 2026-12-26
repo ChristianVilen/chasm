@@ -42,6 +42,7 @@ mod findings;
 mod follow;
 mod follow_up;
 mod foot;
+mod found_message;
 mod git_mention;
 mod glide;
 mod goal;
@@ -123,7 +124,7 @@ use crate::style;
 use crate::sync::{Lease, SyncHub};
 use facts::Facts;
 use markdown::MarkdownCache;
-pub(crate) use markdown::PromptDocs;
+pub(crate) use markdown::{PromptDocs, reword};
 use model::{ChatModel, Row, RowKey, Tail, diff};
 pub(crate) use watches::palette_state as watch_palette_state;
 
@@ -436,6 +437,8 @@ pub struct ChatView {
     glide: Rc<RefCell<glide::Glide<RowKey>>>,
     /// Its parts are still to come in for the first time.
     arriving: bool,
+    /// A search's message on its way into view.
+    sought: Option<found_message::Sought>,
     /// The transcript's selected text. Its paragraphs are keyed by row,
     /// so rows moving forget it.
     selection: Entity<TextSelection>,
@@ -482,6 +485,7 @@ pub(crate) use file_links::local_document_links;
 pub use file_links::{EditFile, OpenFile, ViewFile};
 pub(crate) use file_links::{open_externally, opens_externally};
 pub use file_mention::{MentionMenu, OpenMentioned};
+pub use found_message::FoundMessage;
 pub use git_mention::{NoComposer, ReferInChat, Referred, ShowGitReference};
 pub use kept::KeptAnswers;
 pub use launch::{WorktreeChosen, WorktreeStarted};
@@ -941,6 +945,7 @@ impl ChatView {
             bounce: Rc::default(),
             glide: Rc::default(),
             arriving: true,
+            sought: None,
             selection,
             find: None,
             seek: None,
@@ -1170,6 +1175,9 @@ impl ChatView {
     /// How opaque the conversation is drawn: in a pane other than the
     /// selected one it recedes, as other panes' terminals do.
     fn opacity(&self, cx: &App) -> f32 {
+        if self.message_hidden() {
+            return 0.;
+        }
         crate::style::InactivePaneOpacity::of(self.mode == Mode::ReadOnly, cx)
     }
 
@@ -1981,6 +1989,7 @@ impl ChatView {
         self.resume_jump(window, cx);
         self.resume_turn(cx);
         self.refresh_find(cx);
+        self.resume_message(window, cx);
         // A first match in a new page or live edit can open a run
         // during render. Its calls need another projection to appear.
         if self.dirty {
@@ -2218,8 +2227,19 @@ impl ChatView {
 
     /// Asks for the page above a scope's shown rows.
     fn load_older(&mut self, scope: &ScopeId, cx: &mut Context<Self>) {
+        self.load_older_to(scope, None, cx);
+    }
+
+    /// [`Self::load_older`], of a page that reaches back to `until`.
+    fn load_older_to(
+        &mut self,
+        scope: &ScopeId,
+        until: Option<chasm_protocol::TimelinePos>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(held) = self.held(scope) {
-            self.hub.update(cx, |hub, _| hub.load_older(&held.lease));
+            self.hub
+                .update(cx, |hub, _| hub.load_older(&held.lease, until));
         }
     }
 
@@ -2393,10 +2413,15 @@ impl ChatView {
         let shown = self.shown.clone();
         let view = cx.entity_id();
         let new = self.away.row;
+        let hidden = self.message_hidden();
         gpui::canvas(
             move |_, window, cx| {
+                // Nothing undrawn was seen.
+                if hidden {
+                    shown.painted.borrow_mut().clear();
+                }
                 // The minimap lights the turns in view.
-                if shown.settle(
+                else if shown.settle(
                     list.viewport_bounds(),
                     new,
                     style::height::H24.to_pixels(window.rem_size()),
@@ -2579,6 +2604,7 @@ impl Render for ChatView {
             self.sync_subagent_pane(cx);
             self.sync_live_tails(cx);
         }
+        self.settle_message(window, cx);
         self.update_new(window, changed, cx);
         // Sync can wake a stalled reply or remove the last animation.
         if self.reveals.needs_frame(now) {

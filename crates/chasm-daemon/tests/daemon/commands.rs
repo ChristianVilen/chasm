@@ -1319,6 +1319,90 @@ fn past_claude_session(live: &Live, sid: &str, cwd: &std::path::Path, minute: u3
     fs::write(&path, lines.join("\n") + "\n").unwrap();
 }
 
+/// Where `session` shows the message `hit` was found by.
+fn find_message(
+    app: &mut App,
+    session: SessionId,
+    hit: &HistoryHit,
+) -> Result<FetchBody, chasm_protocol::FetchError> {
+    let snippet = hit.snippet.as_ref().expect("found by a message");
+    app.fetch(FetchReq::FindMessage {
+        session,
+        harness: hit.harness,
+        native_id: hit.native_id.clone(),
+        message: snippet.message.expect("its message"),
+        find: snippet.find.clone(),
+    })
+}
+
+/// A past session chasm resumes shows the message a search found it by,
+/// found by words that stand apart; one of another past session isn't
+/// there.
+#[test]
+fn a_found_message_leads_to_its_item_in_the_session_resumed() {
+    const A: &str = "00000000-0000-4000-8000-00000000000a";
+    const B: &str = "00000000-0000-4000-8000-00000000000b";
+    let live = Live::with_vars(&[], &[HISTORY_TICK]);
+    let cwd = project(&live);
+    past_claude_session(&live, A, &cwd, 1, "untangle the yak parser");
+    past_claude_session(&live, B, &cwd, 2, "groom the ox");
+    // The branch the session is on, as Claude links its entries.
+    let path = live.fake.path().join(format!("projects/-p/{A}.jsonl"));
+    let linked = fs::read_to_string(&path).unwrap();
+    let linked = (linked.replace(
+        &format!(r#""uuid":"{A}-u""#),
+        &format!(r#""parentUuid":null,"uuid":"{A}-u""#),
+    ))
+    .replace(
+        &format!(r#""uuid":"{A}-a""#),
+        &format!(r#""parentUuid":"{A}-u","uuid":"{A}-a""#),
+    )
+    .replace(
+        &format!(r#""uuid":"{A}-call""#),
+        &format!(r#""parentUuid":"{A}-a","uuid":"{A}-call""#),
+    );
+    fs::write(&path, linked).unwrap();
+    let mut app = App::new(&live);
+    let hit = search_history(&mut app, "parser done", 1).remove(0);
+    let snippet = hit.snippet.clone().unwrap();
+    assert_eq!((snippet.user, hit.native_id.as_str()), (false, A));
+    assert_eq!(snippet.find, ["parser", "done"]);
+    let other = search_history(&mut app, "ox", 1).remove(0);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        resume: Some(A.to_owned()),
+        fork: false,
+        ask_approvals: false,
+        last_picked: false,
+    })
+    else {
+        panic!("no session");
+    };
+    // Asked at once, as the app does.
+    let Ok(FetchBody::FindMessage { item, pos }) = find_message(&mut app, session, &hit) else {
+        panic!("not found");
+    };
+    let timeline = live.timeline(&session.to_string());
+    let (seq, shown) = timeline.iter().find(|(_, i)| i.id == item).unwrap();
+    assert_eq!(*seq, pos.0);
+    assert!(
+        matches!(&shown.body, ItemBody::AssistantText { text, .. }
+            if text == "**done** with untangle the yak parser"),
+        "{shown:?}"
+    );
+    let gone = Err(chasm_protocol::FetchError::NotFound {});
+    assert_eq!(find_message(&mut app, session, &other), gone);
+    // One the index doesn't hold.
+    let mut stale = hit.clone();
+    stale.snippet.as_mut().unwrap().message = Some(1);
+    assert_eq!(find_message(&mut app, session, &stale), gone);
+}
+
 /// Deleting a past session moves its transcript, and Claude's directory
 /// of the same name, to the Trash and drops it from search, for good:
 /// chasmd restarted doesn't find it again. One written to just now, or
@@ -1416,6 +1500,7 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
             native_id: A.into(),
             before: None,
             limit: 10,
+            until: None
         }),
         Err(chasm_protocol::FetchError::NotFound {})
     ));
@@ -1528,6 +1613,7 @@ fn past_sessions_browse_in_pages_and_preview_their_messages() {
         native_id: A.into(),
         before,
         limit,
+        until: None,
     };
     // The tool call it ended on, then its reply and prompt.
     let Ok(FetchBody::HistoryMessages {
@@ -1564,6 +1650,7 @@ fn past_sessions_browse_in_pages_and_preview_their_messages() {
         native_id: A.into(),
         before: None,
         limit: 10,
+        until: None,
     });
     assert_eq!(missing, Err(chasm_protocol::FetchError::NotFound {}));
 
@@ -9954,6 +10041,7 @@ fn history_leaves_out_what_side_chats_ran() {
             native_id: OWN.into(),
             before: None,
             limit: 10,
+            until: None
         }),
         Ok(FetchBody::HistoryMessages { .. })
     ) {

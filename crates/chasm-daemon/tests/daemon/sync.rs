@@ -200,7 +200,7 @@ fn fresh(live: &Live, session: SessionId) -> (Rows, LiveSnapshot) {
             return (rows, live);
         }
         if let Some((sub, cursor)) = store.begin_load_older(handle) {
-            client.load_older(handle, sub, cursor);
+            client.load_older(handle, sub, cursor, None);
         }
     }
 }
@@ -324,7 +324,7 @@ fn a_store_under_random_resubscribes_matches_a_fresh_snapshot() {
             }
             1 | 2 => {
                 if let Some((sub, cursor)) = store.begin_load_older(handle) {
-                    client.load_older(handle, sub, cursor);
+                    client.load_older(handle, sub, cursor, None);
                     actions += 1;
                 }
             }
@@ -371,7 +371,7 @@ fn a_store_under_random_resubscribes_matches_a_fresh_snapshot() {
             on(&mut store, &event);
         }
         if let Some((sub, cursor)) = store.begin_load_older(handle) {
-            client.load_older(handle, sub, cursor);
+            client.load_older(handle, sub, cursor, None);
             continue;
         }
         let got = (

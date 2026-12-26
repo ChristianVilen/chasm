@@ -21,6 +21,7 @@
 
 pub mod catalog;
 pub mod ctl;
+mod find_message;
 pub mod global;
 mod images;
 pub mod inbox;
@@ -1239,11 +1240,11 @@ fn handle(
                 routes.remove(&sub);
             }
         },
-        ClientMsg::LoadOlder { sub, cursor } => {
+        ClientMsg::LoadOlder { sub, cursor, until } => {
             if let Some(Route::Session(session)) = routes.get(&sub) {
                 shared
                     .engine()
-                    .load_older(session, conn.clone(), sub, cursor);
+                    .load_older(session, conn.clone(), sub, cursor, until);
             }
         }
         ClientMsg::Fetch { req, what } => {
@@ -1433,6 +1434,48 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 what,
                 Box::new(move |body| {
                     conn.push_global(ServerMsg::FetchResult { req, body });
+                }),
+            );
+        }
+        FetchReq::FindMessage {
+            session, ref find, ..
+        } => {
+            // The index says what the message is, then the session's actor
+            // where its timeline shows it.
+            let (find, shared_then, conn) = (find.clone(), shared.clone(), conn.clone());
+            let id = conn.id;
+            shared.history.search(
+                id,
+                what,
+                Box::new(move |body| {
+                    let message = match body {
+                        Ok(FetchBody::HistoryMessages { messages, .. }) => {
+                            messages.into_iter().next()
+                        }
+                        Ok(_) => None,
+                        Err(e) => {
+                            conn.push_global(ServerMsg::FetchResult { req, body: Err(e) });
+                            return;
+                        }
+                    };
+                    let asked = message.is_some_and(|m| {
+                        let wanted = find_message::Wanted {
+                            user: m.user,
+                            at_ms: m.at_ms,
+                            text: m.text,
+                            find,
+                        };
+                        shared_then.engine().fetch(
+                            &session.to_string(),
+                            conn.clone(),
+                            req,
+                            SessionFetch::Read(SessionRead::FindMessage(wanted)),
+                        )
+                    });
+                    if !asked {
+                        let body = Err(FetchError::NotFound {});
+                        conn.push_global(ServerMsg::FetchResult { req, body });
+                    }
                 }),
             );
         }

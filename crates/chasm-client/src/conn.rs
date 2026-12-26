@@ -700,8 +700,14 @@ impl Client {
 
     /// Sends what [`Store::begin_load_older`](crate::Store::begin_load_older)
     /// returned.
-    pub fn load_older(&self, handle: TopicHandle, sub: SubId, cursor: PageCursor) {
-        self.call(|core| core.load_older(handle, sub, cursor));
+    pub fn load_older(
+        &self,
+        handle: TopicHandle,
+        sub: SubId,
+        cursor: PageCursor,
+        until: Option<chasm_protocol::TimelinePos>,
+    ) {
+        self.call(|core| core.load_older(handle, sub, cursor, until));
     }
 
     /// Submits an action under a new ID; its `Ack` carries the ID.

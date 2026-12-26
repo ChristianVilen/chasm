@@ -224,6 +224,51 @@ pub fn matches(text: &str, words: &[Word]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Characters between two matches that read as one: `browser mcp`,
+/// `browser-mcp`.
+const JOINTS: [&str; 6] = [" ", "-", "_", ".", "/", ", "];
+/// The most [`exact`] returns.
+const MAX_EXACT: usize = 4;
+
+/// What the words match in `text`, as written there, for a search of exact
+/// text: the runs of matches next to each other that hold the most words,
+/// the longest first, then the matches alone, as formatting may part a
+/// run. Emphasis markers are left out ([`strip_emphasis`]).
+pub fn exact(text: &str, words: &[Word]) -> Vec<String> {
+    let text = &*strip_emphasis(text);
+    let found = matches(text, words);
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for &(s, e) in &found {
+        match runs.last_mut() {
+            Some(run) if JOINTS.contains(&&text[run.1..s]) => run.1 = e,
+            _ => runs.push((s, e)),
+        }
+    }
+    let ranked = |mut ranges: Vec<(usize, usize)>| {
+        ranges.sort_by_cached_key(|&(s, e)| {
+            let part = &text[s..e];
+            let held = held(part, words).count_ones();
+            std::cmp::Reverse((held, part.chars().count()))
+        });
+        ranges
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |ranges: Vec<(usize, usize)>, most: usize| {
+        for (s, e) in ranges {
+            if out.len() == most {
+                break;
+            }
+            let part = &text[s..e];
+            if !out.iter().any(|o| o.to_lowercase() == part.to_lowercase()) {
+                out.push(part.to_owned());
+            }
+        }
+    };
+    add(ranked(runs), MAX_EXACT / 2);
+    add(ranked(found), MAX_EXACT);
+    out
+}
+
 /// The words `text` holds, a bit for each by its place in `words`.
 pub fn held(text: &str, words: &[Word]) -> u32 {
     let at = tokens(text);
@@ -440,6 +485,31 @@ mod tests {
         let words = terms("browser mcp audit ");
         assert_eq!(held("a browsermcp", &words), 0b011);
         assert_eq!(held("audits, Audit", &words), 0b100);
+    }
+
+    #[test]
+    fn exact_text_is_what_matched_as_written() {
+        let exact = |text, q| exact(text, &terms(q));
+        // The query as it stands in the text, in the text's case.
+        assert_eq!(
+            exact("a retry. Then the Retry Budget ran out", "retry budget "),
+            ["Retry Budget", "retry", "Budget"]
+        );
+        // Words apart from each other: the longest alone.
+        assert_eq!(
+            exact("the budget of each retry", "retry budget "),
+            ["budget", "retry"]
+        );
+        // Another spacing, a prefix being typed and emphasis.
+        assert_eq!(exact("use BrowserMCP", "browser mcp"), ["BrowserMCP"]);
+        assert_eq!(exact("all audits pass", "audi"), ["audi"]);
+        assert_eq!(
+            exact("a **retry** budget", "retry budget "),
+            ["retry budget", "budget", "retry"]
+        );
+        // Not across lines, nor without a match.
+        assert_eq!(exact("retry\nbudget", "retry budget "), ["budget", "retry"]);
+        assert_eq!(exact("nothing", "retry"), [""; 0]);
     }
 
     #[test]

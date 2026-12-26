@@ -716,6 +716,7 @@ fn the_history_shows_a_move_where_it_happened() {
         native_id: native.clone(),
         before,
         limit,
+        until: None,
     }) {
         Ok(FetchBody::HistoryMessages { messages, .. }) => messages,
         _ => Vec::new(),

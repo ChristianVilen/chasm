@@ -1,0 +1,13 @@
+{
+  "FetchResult": {
+    "req": 13,
+    "body": {
+      "Ok": {
+        "FindMessage": {
+          "item": "msg:0199a213:4",
+          "pos": 57
+        }
+      }
+    }
+  }
+}

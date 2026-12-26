@@ -75,7 +75,7 @@ fn opencode_tracks_the_root_projection_through_wal_updates_and_deletes() {
     let search = Searcher::open(&f.path(INDEX_FILE)).unwrap();
     let messages = || {
         search
-            .messages_page(Harness::OpenCode, "ses_main", None, 20)
+            .messages_page(Harness::OpenCode, "ses_main", None, 20, None)
             .unwrap()
             .unwrap()
             .messages
@@ -1305,7 +1305,7 @@ fn a_sessions_messages_page_back_from_the_newest() {
     let texts =
         |m: &Messages| -> Vec<String> { m.messages.iter().map(|m| m.text.clone()).collect() };
     let last = searcher
-        .messages_page(Harness::Claude, "m", None, 4)
+        .messages_page(Harness::Claude, "m", None, 4, None)
         .unwrap()
         .unwrap();
     assert_eq!(texts(&last), ["q3", "a3", "q4", "a4"]);
@@ -1313,13 +1313,38 @@ fn a_sessions_messages_page_back_from_the_newest() {
     assert_eq!(last.messages[0].role, Role::User);
     let before = last.messages[0].id;
     let rest = searcher
-        .messages_page(Harness::Claude, "m", Some(before), 10)
+        .messages_page(Harness::Claude, "m", Some(before), 10, None)
         .unwrap()
         .unwrap();
     assert_eq!(texts(&rest), ["q0", "a0", "q1", "a1", "q2", "a2"]);
     assert!(!rest.earlier);
+    // A page asked to reach back to a message goes past its limit there.
+    let reach = |before, until| {
+        (searcher.messages_page(Harness::Claude, "m", before, 1, Some(until)))
+            .unwrap()
+            .unwrap()
+    };
+    let (q1, a4) = (rest.messages[2].id, last.messages[3].id);
+    assert_eq!(texts(&reach(Some(before), q1)), ["q1", "a1", "q2", "a2"]);
+    assert!(reach(None, q1).earlier);
+    assert_eq!(texts(&reach(None, a4)), ["a4"]);
+    assert_eq!(reach(None, 0).messages.len(), 10);
+    // A search's snippet names its message, which is read by that name.
+    let hits = searcher.search("a1", 5).unwrap();
+    let snippet = hits[0].snippet.as_ref().unwrap();
+    assert_eq!(snippet.message, rest.messages[3].id);
+    assert_eq!(snippet.find, ["a1"]);
+    let message = |harness, id| searcher.message(harness, "m", id).unwrap();
     assert_eq!(
-        searcher.messages_page(Harness::Pi, "m", None, 4).unwrap(),
+        message(Harness::Claude, snippet.message).as_ref(),
+        Some(&rest.messages[3])
+    );
+    assert_eq!(message(Harness::Pi, snippet.message), None);
+    assert_eq!(message(Harness::Claude, 1), None);
+    assert_eq!(
+        searcher
+            .messages_page(Harness::Pi, "m", None, 4, None)
+            .unwrap(),
         None
     );
 }
@@ -1349,7 +1374,7 @@ fn agy_tool_rows_keep_native_names_and_bounded_display_inputs() {
     f.sync();
     let page = Searcher::open(&f.tmp.path().join(INDEX_FILE))
         .unwrap()
-        .messages_page(Harness::Agy, "c1", None, 10)
+        .messages_page(Harness::Agy, "c1", None, 10, None)
         .unwrap()
         .unwrap();
     let calls: Vec<crate::ToolCall> = page
@@ -1389,7 +1414,7 @@ fn tool_calls_page_with_the_messages_but_are_never_searched() {
     f.sync();
     let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
     let page = searcher
-        .messages_page(Harness::Claude, "t", None, 10)
+        .messages_page(Harness::Claude, "t", None, 10, None)
         .unwrap()
         .unwrap();
     let roles: Vec<Role> = page.messages.iter().map(|m| m.role).collect();

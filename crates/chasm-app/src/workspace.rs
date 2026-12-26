@@ -436,6 +436,11 @@ pub enum AgentIntent {
     NewWorktree,
     /// Filled in with a prompt and where it starts.
     Prefill(Rc<Prefill>),
+    /// It continues a session a search found, and goes to the message it
+    /// was found by, if one.
+    Found(Option<Rc<crate::chat::FoundMessage>>),
+    /// As [`Self::Found`], but a later result was opened: it isn't shown.
+    Behind,
 }
 
 impl AgentIntent {
@@ -444,6 +449,8 @@ impl AgentIntent {
         match self {
             Self::Chat | Self::NewWorktree => true,
             Self::Prefill(prefill) => prefill.last_picked,
+            // It goes on with the session's own.
+            Self::Found(_) | Self::Behind => false,
         }
     }
 }
@@ -744,7 +751,8 @@ impl LayoutOps {
                 ..
             } if sent.intent != AgentIntent::Chat => Some(match sent.intent {
                 AgentIntent::Prefill(prefill) => Outcome::Prefill(*session, prefill),
-                _ => Outcome::OpenWorktreeForm(*session),
+                AgentIntent::NewWorktree => Outcome::OpenWorktreeForm(*session),
+                _ => Outcome::Done,
             }),
             ActResult::Done { .. } => Some(Outcome::Done),
             ActResult::Rejected {

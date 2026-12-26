@@ -12,10 +12,12 @@
 //! preview's actions, copying its ID or resume command, revealing its
 //! transcript and deleting it; ⌘⌫ deletes the selected row while the query
 //! is empty. The shell acts on what's chosen ([`HistoryEvent`]); deleting
-//! asks first ([`delete`]).
+//! asks first ([`delete`]). The preview of a session found by a message
+//! shows at that message, and has a find bar ([`find`]).
 
 pub mod delete;
 pub mod filter;
+pub mod find;
 
 use crate::style::Pressable;
 use chasm_ui::tip::Beside as _;
@@ -202,6 +204,7 @@ struct Preview {
     /// leave it where it was.
     selection: Entity<TextSelection>,
     _selection: Subscription,
+    finding: find::Finding,
 }
 
 /// One line of a preview's messages.
@@ -333,6 +336,8 @@ pub struct HistoryBrowser {
     /// Escape is down since it last dismissed something: its repeats
     /// dismiss nothing more, so holding it never goes on to close History.
     escape_down: bool,
+    /// The query takes the keys in the next frame.
+    refocus: bool,
     focus: FocusHandle,
     _edits: Subscription,
     _activation: Subscription,
@@ -360,6 +365,7 @@ pub fn init(cx: &mut App) {
             KeyBinding::new(DELETE_KEY, DeleteSelected, ctx),
         ]);
     }
+    find::init(cx);
 }
 
 impl Focusable for HistoryBrowser {
@@ -458,6 +464,7 @@ impl HistoryBrowser {
             confirm_pending: false,
             refresh: None,
             escape_down: false,
+            refocus: false,
             focus: cx.focus_handle(),
             _edits: edits,
             _activation: activation,
@@ -747,6 +754,8 @@ impl HistoryBrowser {
                                 .splice(0..replaced, preview.rows.len() - kept + 1);
                         }
                     }
+                    self.refresh_find(cx);
+                    self.seek_aim(cx);
                 }
                 Err(FetchError::Superseded {}) => {}
                 // The messages shown stay, and the line above them offers
@@ -754,6 +763,7 @@ impl HistoryBrowser {
                 Err(_) | Ok(_) if preview.answered => {
                     preview.earlier_failed = true;
                     preview.list.splice(0..1, 1);
+                    self.seek_aim(cx);
                 }
                 Err(FetchError::NotFound {}) => {
                     preview.error = Some("This session is no longer in the history.".into());
@@ -819,6 +829,7 @@ impl HistoryBrowser {
             Some(_) => {}
             None => self.select(self.hits.first().map(key), cx),
         }
+        self.aim_again(cx);
         if std::mem::take(&mut self.confirm_pending) {
             self.continue_selected(cx);
         }
@@ -928,6 +939,9 @@ impl HistoryBrowser {
         }
         self.missing = false;
         self.selected = k.clone();
+        // The bar goes with its preview, and the keys to the query.
+        self.refocus |= (self.preview.as_ref()).is_some_and(|p| p.finding.bar_open());
+        let aim = self.selected_hit().and_then(find::Aim::of);
         self.preview = k.map(|k| {
             let req = (self.fetch)(
                 FetchReq::HistoryMessages {
@@ -935,6 +949,7 @@ impl HistoryBrowser {
                     native_id: k.1.clone(),
                     before: None,
                     limit: MESSAGES,
+                    until: aim.as_ref().map(find::Aim::until),
                 },
                 cx,
             );
@@ -963,6 +978,7 @@ impl HistoryBrowser {
                 open: Vec::new(),
                 selection,
                 _selection,
+                finding: find::Finding::new(aim),
             }
         });
         if let Some(k) = &self.selected {
@@ -1031,12 +1047,16 @@ impl HistoryBrowser {
             return;
         }
         preview.earlier_failed = false;
+        let until = (preview.finding.aim.as_ref())
+            .filter(|_| preview.finding.seeking)
+            .map(find::Aim::until);
         preview.req = Some((self.fetch)(
             FetchReq::HistoryMessages {
                 harness: preview.key.0,
                 native_id: preview.key.1.clone(),
                 before: Some(oldest.id),
                 limit: MESSAGES,
+                until,
             },
             cx,
         ));
@@ -1813,7 +1833,8 @@ impl HistoryBrowser {
         }
     }
 
-    fn preview_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn preview_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let drawn = self.preview_drawn(window, cx);
         let Some(hit) = self.selected_hit().cloned() else {
             return div()
                 .flex_1()
@@ -2011,14 +2032,16 @@ impl HistoryBrowser {
             });
         let body = match &self.preview {
             Some(p) if p.error.is_some() => note(p.error.clone().unwrap_or_default()),
-            Some(p) if !p.answered => note("Loading…".into()),
+            Some(p) if !p.answered || (!drawn && p.finding.seeking) => note("Loading…".into()),
             Some(p) if p.messages.is_empty() => note("Nothing indexed in this session.".into()),
             Some(p) => selectable::area(&p.selection, cx)
                 .children(crate::dev_control::maybe_target(|| "history-preview"))
                 .flex_1()
                 .min_h_0()
+                .relative()
                 .flex()
                 .flex_col()
+                .when(!drawn, |d| d.opacity(0.))
                 .child(
                     div().flex_1().min_h_0().child(ListBounce::new(
                         "preview-bounce",
@@ -2035,6 +2058,8 @@ impl HistoryBrowser {
                     chasm_ui::scroll_edges::scroll_edges("history-list-edges", &p.list)
                         .bounced(&p.bounce),
                 )
+                .children(self.reveal_match(cx))
+                .children(self.find_bar(window, cx))
                 .into_any_element(),
             None => note("".into()),
         };
@@ -2329,7 +2354,10 @@ impl Render for HistoryBrowser {
                 chasm_ui::scroll_edges::scroll_edges("history-preview-edges", &self.list)
                     .bounced(&self.bounce),
             );
-        let preview = self.preview_pane(cx);
+        if std::mem::take(&mut self.refocus) {
+            window.focus(&self.query_focus(cx), cx);
+        }
+        let preview = self.preview_pane(window, cx);
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
@@ -2337,6 +2365,11 @@ impl Render for HistoryBrowser {
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.escape(cx)))
+            .on_action(cx.listener(|this, _: &find::Find, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &find::FindNext, _, cx| this.step_find(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &find::FindPrevious, _, cx| this.step_find(false, cx)),
+            )
             .on_action(cx.listener(|this, _: &DeleteSelected, window, cx| {
                 this.delete_selected(window, cx)
             }))
@@ -2463,6 +2496,8 @@ mod tests {
                 user: true,
                 text: "x".into(),
                 matches: Vec::new(),
+                message: None,
+                find: Vec::new(),
             }),
             session: None,
             path: String::new(),
@@ -3425,5 +3460,229 @@ mod tests {
                 gpui::Hsla::from(scheme::LATTE.panel2)
             );
         });
+    }
+
+    /// `hit(n)`, found by its message `id` for `find`.
+    fn found_by(n: usize, id: i64, find: &[&str]) -> HistoryHit {
+        let mut hit = hit(n);
+        hit.snippet = Some(HistorySnippet {
+            user: false,
+            text: "x".into(),
+            matches: vec![(0, 1)],
+            message: Some(id),
+            find: find.iter().map(|f| f.to_string()).collect(),
+        });
+        hit
+    }
+
+    fn results(hits: Vec<HistoryHit>) -> FetchBody {
+        FetchBody::BrowseHistory {
+            hits,
+            next: None,
+            indexing: false,
+        }
+    }
+
+    /// Messages of these IDs, each a prompt and as long as a reply of a few
+    /// paragraphs, the word "zebra" in those of `zebras`.
+    fn talk(ids: std::ops::Range<i64>, zebras: &[i64], earlier: bool) -> FetchBody {
+        let messages = ids
+            .map(|id| {
+                let animal = if zebras.contains(&id) {
+                    "zebra"
+                } else {
+                    "horse"
+                };
+                let text = format!("Message {id}.\n\nMore of it.\n\nThe {animal} ran.");
+                message(id, id % 2 == 0, &text)
+            })
+            .collect();
+        FetchBody::HistoryMessages { messages, earlier }
+    }
+
+    fn frames(cx: &mut VisualTestContext) {
+        for _ in 0..8 {
+            cx.run_until_parked();
+            if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                break;
+            }
+        }
+        cx.run_until_parked();
+    }
+
+    /// The message whose match the preview is at, whether that is in view,
+    /// and whether the messages are drawn.
+    fn at_match(
+        view: &Entity<HistoryBrowser>,
+        cx: &mut VisualTestContext,
+    ) -> (Option<i64>, bool, bool) {
+        view.update_in(cx, |view, window, cx| {
+            let drawn = view.preview_drawn(window, cx);
+            let p = view.preview.as_ref().unwrap();
+            let reveal = p.selection.read(cx).found_reveal();
+            let viewport = p.list.viewport_bounds();
+            let in_view = reveal
+                .and_then(|r| r.2)
+                .is_some_and(|r| viewport.contains(&r.center()));
+            (reveal.map(|r| r.1.key.0 as i64), in_view, drawn)
+        })
+    }
+
+    fn until(req: &FetchReq) -> (Option<i64>, bool) {
+        match req {
+            FetchReq::HistoryMessages { before, until, .. } => (*before, until.is_some()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn mount_keys(
+        cx: &mut TestAppContext,
+    ) -> (Entity<HistoryBrowser>, Sent, &mut VisualTestContext) {
+        cx.update(|cx| {
+            chasm_editor::init(cx);
+            init(cx);
+        });
+        mount(cx)
+    }
+
+    #[gpui::test]
+    fn the_preview_shows_at_the_message_the_session_was_found_by(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        let hits = vec![found_by(0, 20, &["zebra ran", "zebra"]), hit(1)];
+        answer(&view, last(&sent).0, results(hits), cx);
+        let (req, asked) = last(&sent);
+        assert_eq!(until(&asked), (None, true));
+        // The page doesn't reach it yet: nothing is drawn, and the one
+        // before is asked for.
+        answer(&view, req, talk(60..160, &[], true), cx);
+        frames(cx);
+        assert!(!at_match(&view, cx).2);
+        let (req, asked) = last(&sent);
+        assert_eq!(until(&asked), (Some(60), true));
+        answer(&view, req, talk(0..60, &[10, 20], false), cx);
+        frames(cx);
+        assert_eq!(at_match(&view, cx), (Some(20), true, true));
+        // The query keeps the keys, and there is no bar.
+        view.update_in(cx, |view, window, cx| {
+            assert!(!view.preview.as_ref().unwrap().finding.bar_open());
+            assert!(view.query_focus(cx).is_focused(window));
+        });
+        // Found by its title only, a session shows its end.
+        view.update(cx, |view, cx| view.step(1, cx));
+        let (req, asked) = last(&sent);
+        assert_eq!(until(&asked), (None, false));
+        answer(&view, req, talk(0..100, &[50], false), cx);
+        frames(cx);
+        assert_eq!(at_match(&view, cx), (None, false, true));
+    }
+
+    /// Another query's match in the same session is gone to in the preview
+    /// there is, which stays drawn.
+    #[gpui::test]
+    fn another_query_goes_to_its_own_match_in_the_same_preview(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        answer(
+            &view,
+            last(&sent).0,
+            results(vec![found_by(0, 20, &["zebra"])]),
+            cx,
+        );
+        answer(&view, last(&sent).0, talk(0..100, &[20], false), cx);
+        frames(cx);
+        assert_eq!(at_match(&view, cx), (Some(20), true, true));
+        let asked = sent.borrow().len();
+        view.update(cx, |view, cx| view.ask(cx));
+        answer(
+            &view,
+            last(&sent).0,
+            results(vec![found_by(0, 70, &["horse"])]),
+            cx,
+        );
+        assert!(at_match(&view, cx).2);
+        frames(cx);
+        assert_eq!(at_match(&view, cx), (Some(70), true, true));
+        assert_eq!(sent.borrow().len(), asked + 1, "its messages are there");
+        // Without a query nothing is tinted.
+        view.update(cx, |view, cx| view.ask(cx));
+        answer(&view, last(&sent).0, results(vec![hit(0)]), cx);
+        frames(cx);
+        assert_eq!(at_match(&view, cx).0, None);
+    }
+
+    #[gpui::test]
+    fn a_message_the_index_lost_leaves_the_preview_at_its_end(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        answer(
+            &view,
+            last(&sent).0,
+            results(vec![found_by(0, 50, &["zebra"])]),
+            cx,
+        );
+        answer(&view, last(&sent).0, talk(60..100, &[], false), cx);
+        frames(cx);
+        assert_eq!(at_match(&view, cx), (None, false, true));
+    }
+
+    /// The find key opens the bar on what was found; ↵ and ⇧↵ step, into a
+    /// closed run of calls and a folded prompt too, and Esc gives the keys
+    /// back to the query, held on too.
+    #[gpui::test]
+    fn find_in_the_preview_steps_through_its_matches(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount_keys(cx);
+        let mut one = found_by(0, 3, &["zebra"]);
+        one.cwd = None;
+        answer(&view, last(&sent).0, results(vec![one]), cx);
+        let long: Vec<String> = (0..40).map(|n| format!("line {n}")).collect();
+        let body = FetchBody::HistoryMessages {
+            messages: vec![
+                message(3, false, "A zebra."),
+                call(4, "ls"),
+                call(5, "grep zebra"),
+                message(6, true, &format!("{}\nthe zebra", long.join("\n"))),
+                message(7, false, "Done."),
+            ],
+            earlier: true,
+        };
+        answer(&view, last(&sent).0, body, cx);
+        frames(cx);
+        assert_eq!(at_match(&view, cx), (Some(3), true, true));
+        let query = view.read_with(cx, |view, cx| view.query_focus(cx));
+        cx.update(|window, cx| window.focus(&query, cx));
+        cx.simulate_input("z");
+        cx.dispatch_action(find::Find);
+        frames(cx);
+        let open = |view: &Entity<HistoryBrowser>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.preview.as_ref().unwrap().open.clone())
+        };
+        assert!(open(&view, cx).is_empty());
+        // The messages before are asked for while the bar is open.
+        let (req, asked) = last(&sent);
+        assert_eq!(until(&asked), (Some(3), false));
+        cx.simulate_keystrokes("enter");
+        frames(cx);
+        assert_eq!(at_match(&view, cx), (Some(5), true, true));
+        assert_eq!(open(&view, cx), [4]);
+        cx.simulate_keystrokes("enter");
+        frames(cx);
+        assert_eq!(at_match(&view, cx), (Some(6), true, true));
+        assert_eq!(open(&view, cx), [4, 6]);
+        cx.simulate_keystrokes("shift-enter");
+        frames(cx);
+        assert_eq!(at_match(&view, cx), (Some(5), true, true));
+        // They come in above without moving the match.
+        answer(&view, req, talk(0..3, &[1], false), cx);
+        frames(cx);
+        assert_eq!(at_match(&view, cx).0, Some(5));
+        cx.simulate_keystrokes("shift-enter shift-enter");
+        frames(cx);
+        assert_eq!(at_match(&view, cx), (Some(1), true, true));
+        cx.simulate_keystrokes("escape escape");
+        frames(cx);
+        assert_eq!(at_match(&view, cx).0, None);
+        assert!(cx.update(|window, _| query.is_focused(window)));
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.query.read(cx).text().to_owned()),
+            "z"
+        );
     }
 }

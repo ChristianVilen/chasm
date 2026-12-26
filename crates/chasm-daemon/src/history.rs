@@ -657,8 +657,10 @@ fn with_moves(
 enum Answer {
     /// Hits, and for a browse where the next page starts.
     Search(Vec<index::Hit>, Option<Option<HistoryCursor>>),
-    Session(Option<index::Hit>),
+    Session(Option<Box<index::Hit>>),
     Messages(Option<index::Messages>),
+    /// A message for the session's timeline to find.
+    Message(Option<index::Message>),
 }
 
 /// The index's filter for a browse's, `archived` the sessions an archived
@@ -880,7 +882,9 @@ impl SearchWorker {
         };
         let titles = if matches!(
             req,
-            FetchReq::HistoryMessages { .. } | FetchReq::HistoryDeletion { .. }
+            FetchReq::HistoryMessages { .. }
+                | FetchReq::FindMessage { .. }
+                | FetchReq::HistoryDeletion { .. }
         ) {
             Vec::new()
         } else {
@@ -907,6 +911,7 @@ impl SearchWorker {
             return match req {
                 FetchReq::HistorySession { .. }
                 | FetchReq::HistoryMessages { .. }
+                | FetchReq::FindMessage { .. }
                 | FetchReq::HistoryDeletion { .. } => Err(FetchError::NotFound {}),
                 FetchReq::BrowseHistory { .. } => Ok(FetchBody::BrowseHistory {
                     hits: Vec::new(),
@@ -1064,22 +1069,32 @@ impl SearchWorker {
                     });
                     Answer::Search(page.hits, Some(next))
                 }),
-            FetchReq::HistorySession { harness, native_id } => {
-                searcher.session(harness, &native_id).map(Answer::Session)
-            }
+            FetchReq::HistorySession { harness, native_id } => (searcher
+                .session(harness, &native_id))
+            .map(|hit| Answer::Session(hit.map(Box::new))),
             FetchReq::HistoryMessages {
                 harness,
                 native_id,
                 before,
                 limit,
+                until,
             } => searcher
                 .messages_page(
                     harness,
                     &native_id,
                     before,
                     limit.clamp(1, MAX_MESSAGES) as usize,
+                    until,
                 )
                 .map(Answer::Messages),
+            FetchReq::FindMessage {
+                harness,
+                native_id,
+                message,
+                ..
+            } => searcher
+                .message(harness, &native_id, message)
+                .map(Answer::Message),
             other => {
                 return Err(FetchError::Internal {
                     message: format!("not a history request: {other:?}"),
@@ -1122,13 +1137,26 @@ impl SearchWorker {
                     },
                 }
             }
-            Answer::Session(None) | Answer::Messages(None) => return Err(FetchError::NotFound {}),
+            Answer::Session(None) | Answer::Messages(None) | Answer::Message(None) => {
+                return Err(FetchError::NotFound {});
+            }
+            Answer::Message(Some(m)) => FetchBody::HistoryMessages {
+                messages: vec![HistoryMessage {
+                    id: m.id,
+                    user: m.role == Role::User,
+                    at_ms: m.at_ms,
+                    text: m.text,
+                    tool: None,
+                    notice: None,
+                }],
+                earlier: false,
+            },
             Answer::Session(Some(hit)) => {
                 let no_fork = no_fork(&config, hit.harness, hit.profile.as_deref());
                 FetchBody::HistorySession {
                     hit: Box::new(HistoryHit {
                         no_fork,
-                        ..self.hit(hit, &query, None)
+                        ..self.hit(*hit, &query, None)
                     }),
                 }
             }
@@ -1224,6 +1252,8 @@ impl SearchWorker {
                 user: s.role == Role::User,
                 text: s.text,
                 matches: ranges(s.matches),
+                message: Some(s.message),
+                find: s.find,
             }),
             missing: hit.missing,
             session,

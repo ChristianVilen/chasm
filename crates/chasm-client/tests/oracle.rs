@@ -328,7 +328,7 @@ impl Client {
     fn load_older(&mut self, publisher: &mut Publisher) {
         let handle = self.handles[2];
         if let Some((sub, cursor)) = self.store.begin_load_older(handle) {
-            let fx = self.core.load_older(handle, sub, cursor);
+            let fx = self.core.load_older(handle, sub, cursor, None);
             self.effects(fx, publisher);
         }
     }

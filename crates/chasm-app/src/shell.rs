@@ -37,6 +37,7 @@ mod link_diff;
 pub(crate) use desktop::open_url;
 pub(crate) use relaunch::{leave_answers, typed_in};
 mod former;
+mod found;
 mod github;
 #[cfg(test)]
 mod heading_tag_tests;
@@ -499,6 +500,12 @@ pub struct Shell {
     /// A mentioned session's turn its chat scrolls to
     /// once it is the selected one.
     pending_turn: Option<(SessionId, chat::TurnAt)>,
+    /// A search result's message its session's chat goes to once it is
+    /// the selected one; showing anything else drops it.
+    pending_message: Option<found::PendingMessage>,
+    /// A search result to start a session for once the one starting is
+    /// ready.
+    next_hit: Option<chasm_protocol::HistoryHit>,
     /// A session menu's command waiting for that session's chat to be the
     /// selected one; showing anything else drops it.
     pending_cmd: Option<menu_commands::PendingCmd>,
@@ -1076,6 +1083,8 @@ impl Shell {
             pending_prefills: HashMap::new(),
             pending_subagent: None,
             pending_turn: None,
+            pending_message: None,
+            next_hit: None,
             pending_cmd: None,
             pending_cmds: 0,
             base_branches: None,
@@ -2045,6 +2054,10 @@ impl Shell {
         {
             self.pending_turn = None;
         }
+        if (self.pending_message.as_ref()).is_some_and(|m| selection != Selection::Agent(m.session))
+        {
+            self.pending_message = None;
+        }
         if (self.pending_cmd.as_ref()).is_some_and(|p| selection != Selection::Agent(p.session())) {
             self.pending_cmd = None;
         }
@@ -2905,7 +2918,7 @@ impl Shell {
         let listed =
             |p: &sidebar::model::ProjectGroup| focus.projects.iter().any(|f| f.group.id == p.id);
         let anywhere = match intent {
-            AgentIntent::Chat => true,
+            AgentIntent::Chat | AgentIntent::Found(_) | AgentIntent::Behind => true,
             AgentIntent::Prefill(prefill) => !prefill.worktree,
             AgentIntent::NewWorktree => false,
         };
@@ -3709,7 +3722,11 @@ impl Shell {
                 {
                     self.pending_worktree_forms.insert(*session);
                 }
-                self.show(Selection::Agent(*session), cx);
+                match intent {
+                    AgentIntent::Behind => {}
+                    AgentIntent::Found(found) => self.show_found(*session, found, cx),
+                    _ => self.show(Selection::Agent(*session), cx),
+                }
             }
             ActResult::Done { .. } => {}
             ActResult::Rejected {
@@ -3727,6 +3744,9 @@ impl Shell {
         }
         if let Some(retry) = self.worktree_retry.take() {
             self.start_agent(*retry, AgentIntent::NewWorktree, cx);
+        }
+        if let Some(hit) = self.next_hit.take() {
+            self.open_hit(&hit, cx);
         }
         cx.notify();
     }
@@ -4956,6 +4976,7 @@ impl Shell {
         self.fill_pending_prefill(cx);
         self.open_pending_subagent(cx);
         self.open_pending_turn(cx);
+        self.open_pending_message(cx);
         self.open_queued(window, cx);
         self.open_wanted_archive(window, cx);
         self.run_pending_cmd(cx);

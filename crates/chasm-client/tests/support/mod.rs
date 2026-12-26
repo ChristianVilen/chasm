@@ -258,7 +258,7 @@ impl Publisher {
                 conn.queue.unsubscribe(sub);
                 Ok(())
             }
-            ClientMsg::LoadOlder { sub, cursor } => {
+            ClientMsg::LoadOlder { sub, cursor, .. } => {
                 let Some(state) = conn.subs.get(&sub.0).cloned() else {
                     return Ok(());
                 };

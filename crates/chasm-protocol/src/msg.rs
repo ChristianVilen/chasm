@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::action::{ActResult, Action};
 use crate::fetch::{FetchBody, FetchError, FetchReq};
 use crate::index::{AttentionReason, DaemonPhase, WorktreeRef};
-use crate::topic::{Op, PageCursor, SubId, TimelineRow, Topic, TopicSnapshot};
+use crate::topic::{Op, PageCursor, SubId, TimelinePos, TimelineRow, Topic, TopicSnapshot};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMsg {
@@ -41,6 +41,10 @@ pub enum ClientMsg {
     LoadOlder {
         sub: SubId,
         cursor: PageCursor,
+        /// The page reaches back to this position if it can: past a page's
+        /// usual rows, but not past the bytes of a few.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<TimelinePos>,
     },
     Fetch {
         req: FetchId,

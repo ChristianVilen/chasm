@@ -421,6 +421,7 @@ impl ChatView {
                 cx.notify();
             }
             if *event == EditorEvent::Edited {
+                this.typed_meanwhile();
                 let text = editor.read(cx).text().to_owned();
                 if !text.is_empty() {
                     this.leave_unread_form();

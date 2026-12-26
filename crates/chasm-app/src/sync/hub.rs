@@ -60,6 +60,9 @@ pub struct SyncHub {
     /// Every fetch asked, for tests to read.
     #[cfg(test)]
     asked: Vec<(FetchId, FetchReq)>,
+    /// Where each earlier page asked for reaches back to.
+    #[cfg(test)]
+    pub older_asked: Vec<Option<chasm_protocol::TimelinePos>>,
     #[cfg(test)]
     status_focus: Vec<chasm_model::status_bar::Focus>,
     /// Every action sent, for tests to read.
@@ -244,6 +247,8 @@ impl SyncHub {
             watches: HashMap::new(),
             #[cfg(test)]
             asked: Vec::new(),
+            #[cfg(test)]
+            older_asked: Vec::new(),
             #[cfg(test)]
             status_focus: Vec::new(),
             #[cfg(test)]
@@ -526,10 +531,13 @@ impl SyncHub {
     }
 
     /// Asks for the page of a held timeline before its shown rows, unless
-    /// its start is shown, it isn't current, or a page is on its way.
-    pub fn load_older(&mut self, lease: &Lease) {
+    /// its start is shown, it isn't current, or a page is on its way. With
+    /// `until` the page reaches back to there.
+    pub fn load_older(&mut self, lease: &Lease, until: Option<chasm_protocol::TimelinePos>) {
         if let Some((sub, cursor)) = self.state.store_mut().begin_load_older(lease.handle) {
-            self.client.load_older(lease.handle, sub, cursor);
+            #[cfg(test)]
+            self.older_asked.push(until);
+            self.client.load_older(lease.handle, sub, cursor, until);
         }
     }
 

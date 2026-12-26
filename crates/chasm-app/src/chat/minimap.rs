@@ -418,7 +418,7 @@ impl ChatView {
     /// have loaded.
     pub(super) fn go_to_prompt(&mut self, k: usize, cx: &mut Context<Self>) {
         let earlier = self.minimap.earlier.len();
-        self.minimap.jump = None;
+        self.cancel_jump();
         if let Some(p) = self.minimap.earlier.get(k) {
             let id = p.id.clone();
             self.jump_to_earlier(&id, cx);
@@ -444,8 +444,10 @@ impl ChatView {
         self.minimap.jump.is_some()
     }
 
-    /// Gives up a jump to an earlier prompt still waiting for its page.
+    /// Gives up a jump still on its way: to an earlier prompt or to a
+    /// message a search found.
     pub(super) fn cancel_jump(&mut self) {
+        self.sought = None;
         self.minimap.jump = None;
     }
 

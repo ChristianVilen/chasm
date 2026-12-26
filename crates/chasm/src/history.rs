@@ -346,6 +346,7 @@ fn messages(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<Vec<
             native_id: native_id.to_owned(),
             before,
             limit: PAGE,
+            until: None,
         };
         let (page, earlier) = match ctx.chasmd.fetch(what)? {
             Ok(FetchBody::HistoryMessages { messages, earlier }) => (messages, earlier),

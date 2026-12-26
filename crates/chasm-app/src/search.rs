@@ -773,6 +773,8 @@ mod tests {
                 user: true,
                 text: "x".into(),
                 matches: Vec::new(),
+                message: None,
+                find: Vec::new(),
             }),
             session: None,
             path: String::new(),

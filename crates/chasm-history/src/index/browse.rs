@@ -183,6 +183,10 @@ pub struct Messages {
 /// Messages of a session read at most for its snippet, newest first.
 const SNIPPET_SCAN: i64 = 400;
 
+/// Bytes of messages past which a page reaches back no further
+/// ([`Searcher::messages_page`]).
+const REACH_BYTES: usize = 4 << 20;
+
 /// The columns [`row_hit`] reads, before [`COUNTS_SQL`]'s.
 const COLUMNS: &str = "s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, s.profile_id";
 
@@ -460,6 +464,8 @@ impl Searcher {
                     text,
                     matches,
                     at_ms: id >> TIME_SHIFT,
+                    message: id,
+                    find: snippet::exact(&body, words),
                 }));
             }
         }
@@ -511,13 +517,16 @@ impl Searcher {
 
     /// Up to `limit` messages of `harness`'s session `native_id` before
     /// the message `before` (from the newest when `None`), oldest first;
-    /// `None` when the index doesn't hold the session.
+    /// `None` when the index doesn't hold the session. With `until`, the
+    /// page goes on past `limit` back to that message, while its texts
+    /// take at most [`REACH_BYTES`].
     pub fn messages_page(
         &self,
         harness: Harness,
         native_id: &str,
         before: Option<i64>,
         limit: usize,
+        until: Option<i64>,
     ) -> Result<Option<Messages>> {
         let _snapshot = self.conn.unchecked_transaction()?;
         let session: Option<i64> = self
@@ -533,25 +542,47 @@ impl Searcher {
         };
         let mut stmt = self.conn.prepare_cached(
             "SELECT id, role, text FROM items WHERE session_id = ?1 AND id < ?2 \
-             ORDER BY id DESC LIMIT ?3",
+             ORDER BY id DESC",
         )?;
-        let mut messages: Vec<Message> = stmt
-            .query_map(
-                rusqlite::params![session, before.unwrap_or(i64::MAX), limit as i64 + 1],
-                |r| {
-                    let id: i64 = r.get(0)?;
-                    Ok(Message {
-                        id,
-                        role: Role::from_i64(r.get(1)?),
-                        at_ms: id >> TIME_SHIFT,
-                        text: r.get(2)?,
-                    })
-                },
-            )?
-            .collect::<Result<_>>()?;
-        let earlier = messages.len() > limit;
-        messages.truncate(limit);
+        let mut rows = stmt.query(rusqlite::params![session, before.unwrap_or(i64::MAX)])?;
+        let mut messages: Vec<Message> = Vec::new();
+        let mut bytes = 0;
+        let mut earlier = false;
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            if messages.len() >= limit && (until.is_none_or(|u| id < u) || bytes > REACH_BYTES) {
+                earlier = true;
+                break;
+            }
+            let text: String = r.get(2)?;
+            bytes += text.len();
+            messages.push(Message {
+                id,
+                role: Role::from_i64(r.get(1)?),
+                at_ms: id >> TIME_SHIFT,
+                text,
+            });
+        }
         messages.reverse();
         Ok(Some(Messages { messages, earlier }))
+    }
+
+    /// Message `id` of `harness`'s session `native_id`, if the index still
+    /// holds it.
+    pub fn message(&self, harness: Harness, native_id: &str, id: i64) -> Result<Option<Message>> {
+        (self.conn)
+            .prepare_cached(
+                "SELECT i.role, i.text FROM items i JOIN sessions s ON s.id = i.session_id \
+                 WHERE i.id = ?1 AND s.harness = ?2 AND s.native_id = ?3",
+            )?
+            .query_row(rusqlite::params![id, harness.as_str(), native_id], |r| {
+                Ok(Message {
+                    id,
+                    role: Role::from_i64(r.get(0)?),
+                    at_ms: id >> TIME_SHIFT,
+                    text: r.get(1)?,
+                })
+            })
+            .optional()
     }
 }

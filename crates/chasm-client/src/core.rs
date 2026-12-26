@@ -663,14 +663,20 @@ impl ClientCore {
     /// Asks for the page before `cursor` on the handle's subscription
     /// `sub`, if that is still current; the answer arrives as its
     /// `PageAdded`.
-    pub fn load_older(&mut self, handle: TopicHandle, sub: SubId, cursor: PageCursor) -> Effects {
+    pub fn load_older(
+        &mut self,
+        handle: TopicHandle,
+        sub: SubId,
+        cursor: PageCursor,
+        until: Option<chasm_protocol::TimelinePos>,
+    ) -> Effects {
         let mut fx = Effects::default();
         if self
             .topics
             .get(&handle)
             .is_some_and(|m| m.sub == Some(sub) && m.resync_at.is_none())
         {
-            fx.send.push(ClientMsg::LoadOlder { sub, cursor });
+            fx.send.push(ClientMsg::LoadOlder { sub, cursor, until });
         }
         fx
     }
@@ -1298,7 +1304,8 @@ mod tests {
                     PageCursor {
                         epoch: 1,
                         before: TimelinePos(1)
-                    }
+                    },
+                    None,
                 )
                 .send
                 .is_empty()

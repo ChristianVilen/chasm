@@ -298,8 +298,9 @@ impl Find {
         self.editor.read(cx).text()
     }
 
-    fn new(cx: &mut Context<ChatView>) -> Self {
-        let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| query_style(), cx));
+    /// The bar with `query` in its field.
+    fn new(query: &str, cx: &mut Context<ChatView>) -> Self {
+        let editor = cx.new(|cx| chasm_ui::theme::editor(query, |_| query_style(), cx));
         let edits = cx.subscribe(&editor, |this: &mut ChatView, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
                 this.find_edited(cx);
@@ -307,7 +308,7 @@ impl Find {
         });
         Self {
             editor,
-            query: String::new(),
+            query: query.to_owned(),
             hits: Hits::default(),
             current: None,
             partial: false,
@@ -404,7 +405,7 @@ impl ChatView {
         self.dismiss_output(window, cx);
         self.dismiss_pasted(window, cx);
         if self.find.is_none() {
-            let mut find = Find::new(cx);
+            let mut find = Find::new("", cx);
             find.restore = window.focused(cx);
             self.find = Some(find);
         }
@@ -415,6 +416,41 @@ impl ChatView {
             window.focus(&editor.focus_handle(cx), cx);
         }
         cx.notify();
+    }
+
+    /// The open bar's query field.
+    pub(super) fn find_editor(&self) -> Option<Entity<Editor>> {
+        self.find.as_ref().map(|f| f.editor.clone())
+    }
+
+    /// Opens the find bar on the first of `phrases` that rows `rows` draw,
+    /// at its first match there. Whether they draw one.
+    pub(super) fn find_in(
+        &mut self,
+        rows: Range<usize>,
+        phrases: &[String],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let all = std::mem::take(&mut self.rows);
+        let texts: Vec<_> = (all[rows.clone()].iter())
+            .map(|row| self.row_text(row, cx))
+            .collect();
+        self.rows = all;
+        let drawn = |phrase: &&String| {
+            (texts.iter().flat_map(|t| &t.paras)).any(|p| !matches(&p.text, phrase).is_empty())
+        };
+        let Some(phrase) = phrases.iter().find(drawn) else {
+            return false;
+        };
+        let mut find = Find::new(phrase, cx);
+        find.restore = self.find.take().and_then(|f| f.restore);
+        self.find = Some(find);
+        self.search(0, cx);
+        if let Some(find) = &mut self.find {
+            find.current = Some(find.hits.before(rows.start));
+        }
+        self.show_found(None, cx);
+        true
     }
 
     /// Closes the find bar, its matches no longer tinted, and gives focus
@@ -1304,7 +1340,11 @@ pub(super) mod tests {
 
     /// The page of `rows` before the loaded ones, as the main scope's
     /// update `seq`.
-    fn add_page_at(cx: &mut VisualTestContext, seq: u64, rows: Vec<TimelineRow>) {
+    pub(in crate::chat) fn add_page_at(
+        cx: &mut VisualTestContext,
+        seq: u64,
+        rows: Vec<TimelineRow>,
+    ) {
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId};
         let hub = cx.update(|_, cx| SyncHub::global(cx));

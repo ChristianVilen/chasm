@@ -49,6 +49,8 @@ pub(crate) const ACTIVITY_INTERVAL: Duration = Duration::from_secs(1);
 const SNAPSHOT_BYTES: usize = 1 << 20;
 /// Bytes of items one page carries at most.
 const PAGE_BYTES: usize = 1 << 20;
+/// Bytes of items a page asked to reach back to a position carries at most.
+const REACH_BYTES: usize = 4 << 20;
 /// Rows of one page, unless `CHASM_PAGE_ROWS` sets another.
 const PAGE_ROWS: usize = 200;
 /// Rows of a snapshot or peek at most, whatever the tail asked.
@@ -138,6 +140,19 @@ impl Items<'_> {
         limit: usize,
         max_bytes: usize,
     ) -> Result<(Vec<Clipped>, bool), String> {
+        self.window_to(scope, before, limit, None, max_bytes)
+    }
+
+    /// [`Self::window`], which goes on past `limit` back to `until`, within
+    /// `max_bytes`.
+    fn window_to(
+        &self,
+        scope: &ScopeId,
+        before: Option<ItemSeq>,
+        limit: usize,
+        until: Option<ItemSeq>,
+        max_bytes: usize,
+    ) -> Result<(Vec<Clipped>, bool), String> {
         if let Some(observed) = self.observed(scope) {
             return Ok(observed_window(observed, before, limit, max_bytes));
         }
@@ -163,7 +178,8 @@ impl Items<'_> {
                         return Ok(false);
                     };
                     // At either limit the position alone proves there's another page.
-                    if rows.len() == limit || (!rows.is_empty() && remaining < ROW_ENVELOPE) {
+                    let full = rows.len() >= limit && until.is_none_or(|u| seq < u);
+                    if full || (!rows.is_empty() && remaining < ROW_ENVELOPE) {
                         return Ok(true);
                     }
                     // On a tie take the newer item and advance both sources.
@@ -408,6 +424,7 @@ pub(crate) enum SessionRead {
     SessionPrompts {
         before: TimelinePos,
     },
+    FindMessage(super::find_message::Wanted),
 }
 
 pub struct SessionPub {
@@ -769,8 +786,15 @@ impl SessionPub {
 
     /// Answers a `LoadOlder`: the page before `cursor` if it is the
     /// subscription's window start, a reset if it is of another epoch, and
-    /// nothing otherwise.
-    pub fn load_older(&mut self, conn: ConnId, sub: SubId, cursor: PageCursor, items: &Items) {
+    /// nothing otherwise. With `until` the page reaches back to there.
+    pub fn load_older(
+        &mut self,
+        conn: ConnId,
+        sub: SubId,
+        cursor: PageCursor,
+        until: Option<TimelinePos>,
+        items: &Items,
+    ) {
         let Some(ix) = self
             .subs
             .iter()
@@ -790,7 +814,10 @@ impl SessionPub {
             return;
         }
         let before = ItemSeq(cursor.before.0);
-        let (rows, more) = match items.window(&scope, Some(before), page_rows(), PAGE_BYTES) {
+        let until = until.map(|pos| ItemSeq(pos.0));
+        let bytes = until.map_or(PAGE_BYTES, |_| REACH_BYTES);
+        let page = items.window_to(&scope, Some(before), page_rows(), until, bytes);
+        let (rows, more) = match page {
             Ok(page) => page,
             Err(e) => {
                 eprintln!("chasmd: session {}: {e}", self.session);
@@ -1293,6 +1320,11 @@ impl SessionPub {
             SessionRead::SessionPrompts { before } => super::prompts::before(items, before)
                 .map(|prompts| FetchBody::SessionPrompts { prompts })
                 .map_err(|message| FetchError::Internal { message }),
+            SessionRead::FindMessage(wanted) => match super::find_message::find(items, &wanted) {
+                Ok(Some((item, pos))) => Ok(FetchBody::FindMessage { item, pos }),
+                Ok(None) => Err(FetchError::NotFound {}),
+                Err(message) => Err(FetchError::Internal { message }),
+            },
         };
         conn.push_global(ServerMsg::FetchResult { req, body });
     }
@@ -1540,6 +1572,32 @@ mod tests {
             items.window(&MAIN, None, 0, PAGE_BYTES).unwrap(),
             (vec![], true)
         );
+    }
+
+    /// A page asked to reach back to a position goes past its rows there,
+    /// and no further than its bytes.
+    #[test]
+    fn a_window_reaches_back_to_a_position() {
+        let (_tmp, cache) = cached((0..100).map(|n| said(n, MAIN, "x")).collect());
+        let items = Items {
+            cache: &cache,
+            session: SESSION,
+            newer: vec![],
+            observed: None,
+        };
+        let page = |until: Option<u64>, bytes| {
+            let before = Some(ItemSeq(90));
+            let (rows, more) =
+                (items.window_to(&MAIN, before, 5, until.map(ItemSeq), bytes)).unwrap();
+            (rows[0].0.0, rows.len(), more)
+        };
+        assert_eq!(page(None, REACH_BYTES), (85, 5, true));
+        assert_eq!(page(Some(30), REACH_BYTES), (30, 60, true));
+        // Within the page already, and past the start.
+        assert_eq!(page(Some(88), REACH_BYTES), (85, 5, true));
+        assert_eq!(page(Some(0), REACH_BYTES), (0, 90, false));
+        let ten = 10 * row_cost(&said(50, MAIN, "x"));
+        assert_eq!(page(Some(30), ten), (80, 10, true));
     }
 
     #[test]

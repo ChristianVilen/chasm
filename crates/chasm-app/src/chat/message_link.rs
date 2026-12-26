@@ -220,6 +220,7 @@ impl ChatView {
     /// Scrolls to `turn`, once the transcript has loaded and its prompts
     /// are counted.
     pub(crate) fn go_to_turn(&mut self, turn: impl Into<TurnAt>, cx: &mut Context<Self>) {
+        self.sought = None;
         self.minimap.turn = Some(turn.into());
         self.invalidate(cx);
     }

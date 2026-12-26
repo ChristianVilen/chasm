@@ -176,6 +176,25 @@ pub enum FetchReq {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<i64>,
         limit: u32,
+        /// A message the answer reaches back to if it can, past `limit`
+        /// but not past what a frame holds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<i64>,
+    },
+    /// Where the timeline of `session` shows the message a search found
+    /// ([`HistorySnippet::message`]) in the past session it runs;
+    /// `NotFound` when it doesn't, as after a rewind. chasmd answers only
+    /// a connection's latest; one it skips fails as
+    /// [`FetchError::Superseded`].
+    FindMessage {
+        session: SessionId,
+        harness: Harness,
+        native_id: String,
+        message: i64,
+        /// [`HistorySnippet::find`], which tells apart the timeline's items
+        /// when the harness wrote several as one message.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        find: Vec<String>,
     },
     /// What deleting a past session ([`Action::DeleteHistory`]) would move
     /// to the Trash and remove from chasm, or why it would be refused.
@@ -388,6 +407,10 @@ pub enum FetchBody {
         /// Messages before the first are indexed.
         #[serde(default, skip_serializing_if = "is_false")]
         earlier: bool,
+    },
+    FindMessage {
+        item: ItemId,
+        pos: TimelinePos,
     },
     HistoryDeletion {
         deletion: HistoryDeletion,
@@ -1946,6 +1969,13 @@ pub struct HistorySnippet {
     /// Byte ranges of `text` the query matches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matches: Vec<(u32, u32)>,
+    /// The message it is of, as [`HistoryMessage::id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<i64>,
+    /// What the query matches in the whole message, as written there, for
+    /// a find of exact text: the most telling first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub find: Vec<String>,
 }
 
 /// A bounded, read-only glance at a session, for a hover: the latest user

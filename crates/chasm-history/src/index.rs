@@ -1269,6 +1269,10 @@ pub struct Snippet {
     /// Byte ranges of `text` the query matches.
     pub matches: Vec<(usize, usize)>,
     pub at_ms: i64,
+    /// The message it is of ([`Message::id`]).
+    pub message: i64,
+    /// What the query matches in the whole message, as written there.
+    pub find: Vec<String>,
 }
 
 /// Bound work for common terms, including matches outside the requested profile.
@@ -1569,6 +1573,8 @@ impl Searcher {
                     text,
                     matches,
                     at_ms: item >> TIME_SHIFT,
+                    message: item,
+                    find: snippet::exact(&body, &words),
                 });
             }
             out.push(hit);

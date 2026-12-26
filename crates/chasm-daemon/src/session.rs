@@ -73,8 +73,8 @@ use chasm_model::{
     TurnState,
 };
 use chasm_protocol::{
-    CommandCatalog, FetchId, LiveSnapshot, PageCursor, ProjectCloseActivity, SubId, Topic,
-    TopicSnapshot,
+    CommandCatalog, FetchId, LiveSnapshot, PageCursor, ProjectCloseActivity, SubId, TimelinePos,
+    Topic, TopicSnapshot,
 };
 use chasm_run::lines::{LineSplitter, Record, RecordBuf};
 use chasm_run::session_dir::InRecord;
@@ -195,6 +195,7 @@ enum Msg {
         conn: ConnId,
         sub: SubId,
         cursor: PageCursor,
+        until: Option<TimelinePos>,
     },
     Fetch {
         conn: Arc<Conn>,
@@ -527,11 +528,19 @@ impl Engine {
         self.tell(session, Msg::Closed(conn));
     }
 
-    pub fn load_older(&self, session: &str, conn: Arc<Conn>, sub: SubId, cursor: PageCursor) {
+    pub fn load_older(
+        &self,
+        session: &str,
+        conn: Arc<Conn>,
+        sub: SubId,
+        cursor: PageCursor,
+        until: Option<TimelinePos>,
+    ) {
         let msg = Msg::LoadOlder {
             conn: conn.id,
             sub,
             cursor,
+            until,
         };
         self.tell(session, msg);
     }
@@ -1592,11 +1601,16 @@ impl Actor {
             }
             Msg::Unsubscribe { conn, sub } => self.publish.unsubscribe(conn, sub),
             Msg::Closed(conn) => self.publish.closed(conn),
-            Msg::LoadOlder { conn, sub, cursor } => {
+            Msg::LoadOlder {
+                conn,
+                sub,
+                cursor,
+                until,
+            } => {
                 if self.projector.is_some()
                     && let Some((publish, items)) = self.split()
                 {
-                    publish.load_older(conn, sub, cursor, &items);
+                    publish.load_older(conn, sub, cursor, until, &items);
                 }
             }
             Msg::SecretWritten(done) => {

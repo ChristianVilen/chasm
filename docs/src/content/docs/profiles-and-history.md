@@ -95,6 +95,8 @@ Each result shows the session title, harness, project and branch (or directory p
 - **Restore it** if it was archived in Chasm
 - **Continue it in Chasm** if it came from an external CLI, resuming the conversation in its original directory (or opening it read-only if that directory no longer exists)
 
+A session found by one of its messages opens at that message, with find open and the match highlighted. `Enter` goes to the next match and `Esc` closes find. A session found only by its title, project or branch opens as usual, as does one whose message is no longer in the chat, for example after a rewind.
+
 ![Quick search overlay filtering past sessions with matching snippets](../../assets/screenshots/quick-search.png)
 
 <p class="media-caption">Search past sessions across harnesses with matching snippets as you type.</p>
@@ -131,6 +133,8 @@ Type to search titles, folders and messages. The best matches come first: rare w
 
 - **A wrong word doesn't hide a session.** One that matches the rest well is still listed, marked with what it lacks, such as `no audit`.
 - **Spacing doesn't matter.** `browser mcp` finds `browsermcp`, and the other way round.
+
+The preview shows the message that matched, highlighted. Press `⌘F` (macOS) or `Ctrl+Shift+F` (Linux and Windows) to search the rest of the conversation in the preview, and `Enter` in the search field to open the session at that message.
 
 Choose **Day** to see the same matches by when they were last active, or **Project** to group them. Without a search, History lists every session, newest first.
 

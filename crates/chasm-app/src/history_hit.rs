@@ -302,6 +302,8 @@ mod tests {
                 user,
                 text: "héllo".into(),
                 matches: vec![(3, 6)],
+                message: None,
+                find: Vec::new(),
             };
             let (text, highlights) = snippet_content(Harness::Agy, &snippet);
             assert_eq!(text, format!("{prefix}héllo"));
@@ -317,6 +319,8 @@ mod tests {
             user: true,
             text: "…héllo wor…".into(),
             matches: vec![(6, 9)],
+            message: None,
+            find: Vec::new(),
         };
         let (text, highlights) = snippet_content(Harness::Claude, &snippet);
         assert_eq!(text, "You: …héllo wor");

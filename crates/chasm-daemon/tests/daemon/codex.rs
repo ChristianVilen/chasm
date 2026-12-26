@@ -2818,7 +2818,32 @@ fn a_thread_kept_outside_chasm_resumes_with_its_conversation() {
             serde_json::json!({"thread_id": THREAD, "turn_id": TURN, "item": item}),
         )
     };
+    // What the model saw, which the search reads.
+    let seen = |text: &str| {
+        serde_json::json!({"timestamp": "2026-12-07T02:40:00.000Z", "type": "response_item",
+            "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": text}]}})
+        .to_string()
+            + "\n"
+    };
+    let rolled_back = [
+        seen("untangle the giraffe parser"),
+        line(
+            "item_completed",
+            serde_json::json!({"thread_id": THREAD, "turn_id": "t0", "item":
+                {"type": "UserMessage", "id": "u0",
+                    "content": [{"type": "text", "text": "untangle the giraffe parser"}]}}),
+        ),
+        line("thread_rolled_back", serde_json::json!({"num_turns": 1})),
+    ]
+    .concat();
     let earlier = [
+        serde_json::json!({"timestamp": "2026-12-07T02:40:00.000Z", "type": "session_meta",
+            "payload": {"id": THREAD, "cwd": "/w"}})
+        .to_string()
+            + "\n",
+        rolled_back,
+        seen("untangle the zebra parser"),
         item(serde_json::json!({"type": "UserMessage", "id": "u1",
             "content": [{"type": "text", "text": "untangle the zebra parser"}]})),
         item(
@@ -2875,6 +2900,40 @@ fn a_thread_kept_outside_chasm_resumes_with_its_conversation() {
                 "note: Codex",
             ]
     });
+    // A search leads to the message in it, and nowhere for one that was
+    // rolled back.
+    let mut find = |query: &str| {
+        let mut hits = Vec::new();
+        wait_until("the thread to be found", || {
+            let found = app.fetch(chasm_protocol::FetchReq::SearchHistory {
+                query: query.into(),
+                limit: 10,
+                profile: None,
+            });
+            if let Ok(chasm_protocol::FetchBody::SearchHistory { hits: found, .. }) = found {
+                hits = found;
+            }
+            hits.first().is_some_and(|h| h.snippet.is_some())
+        });
+        let snippet = hits[0].snippet.clone().unwrap();
+        app.fetch(chasm_protocol::FetchReq::FindMessage {
+            session,
+            harness: hits[0].harness,
+            native_id: hits[0].native_id.clone(),
+            message: snippet.message.unwrap(),
+            find: snippet.find,
+        })
+    };
+    let first = live.timeline(&session_id)[0].1.id.clone();
+    let found = find("zebra");
+    assert!(
+        matches!(&found, Ok(chasm_protocol::FetchBody::FindMessage { item, .. }) if *item == first),
+        "{found:?}"
+    );
+    assert_eq!(
+        find("giraffe"),
+        Err(chasm_protocol::FetchError::NotFound {})
+    );
     send(
         &mut app,
         session,

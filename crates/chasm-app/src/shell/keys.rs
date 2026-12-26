@@ -18,13 +18,12 @@ use super::rebase::BranchBusy;
 use super::toasts::ToastAction;
 use super::{Notice, PendingSheet, Shell};
 use crate::actions::Actions;
-use crate::actions::focus::FocusOp;
 use crate::changes::{ChangesEvent, ChangesView, Recipient};
 use crate::chooser::{self, Chooser, ChooserEvent, Opens, Target};
 use crate::history::{HistoryBrowser, HistoryEvent};
 use crate::palette::List;
 use crate::prefix::{Cmd, Held};
-use crate::search::{self, Continue, SearchEvent, SearchPalette};
+use crate::search::{self, SearchEvent, SearchPalette};
 use crate::settings::{SettingsEvent, SettingsPage};
 use crate::sidebar::SidebarEvent;
 use crate::sidebar::menu::OpenIn;
@@ -199,34 +198,40 @@ enum Find {
 }
 
 impl Shell {
-    /// Asks the chat or the terminal that has focus to find, as its own
-    /// find bar's keys do: the action goes to whichever handles it.
+    /// Asks the chat, terminal, changes panel or History that has focus to
+    /// find, as its own find bar's keys do: the action goes to whichever
+    /// handles it.
     fn dispatch_find(&mut self, find: Find, window: &mut Window, cx: &mut Context<Self>) {
         use crate::changes as panel;
         use crate::chat::find as chat;
+        use crate::history::find as history;
         use chasm_terminal_view as terminal;
         type Act = Box<dyn gpui::Action>;
-        let (in_chat, in_terminal, in_panel): (Act, Act, Act) = match find {
+        let (in_chat, in_terminal, in_panel, in_history): (Act, Act, Act, Act) = match find {
             Find::Open => (
                 Box::new(chat::FindInChat),
                 Box::new(terminal::Find),
                 Box::new(panel::Find),
+                Box::new(history::Find),
             ),
             Find::Next => (
                 Box::new(chat::FindNext),
                 Box::new(terminal::FindOlder),
                 Box::new(panel::FindNext),
+                Box::new(history::FindNext),
             ),
             Find::Previous => (
                 Box::new(chat::FindPrevious),
                 Box::new(terminal::FindNewer),
                 Box::new(panel::FindPrevious),
+                Box::new(history::FindPrevious),
             ),
         };
         // An action no focused element handles does nothing.
         window.dispatch_action(in_chat, cx);
         window.dispatch_action(in_terminal, cx);
         window.dispatch_action(in_panel, cx);
+        window.dispatch_action(in_history, cx);
     }
 
     /// Gives `action` to the terminal that has the keys.
@@ -300,8 +305,8 @@ impl Shell {
             Cmd::Resize(direction) if self.resizes_changes(cmd, window, cx) => {
                 return self.step_changes_line(direction, window, cx);
             }
-            // Find acts on what has focus: the chat, the terminal or the
-            // changes panel.
+            // Find acts on what has focus: the chat, the terminal, the
+            // changes panel or History.
             Cmd::Find => return self.dispatch_find(Find::Open, window, cx),
             Cmd::FindNext => return self.dispatch_find(Find::Next, window, cx),
             Cmd::FindPrev => return self.dispatch_find(Find::Previous, window, cx),
@@ -1579,9 +1584,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Continues a past session the search found: shows the Chasm session
-    /// that runs it, restores the archived one that ran it, or starts one
-    /// resuming it, which shows the conversation so far.
+    /// Continues a past session the search found ([`Self::open_hit`]), or
+    /// shows it in History while its directory is missing.
     pub(super) fn continue_hit(
         &mut self,
         hit: &HistoryHit,
@@ -1612,32 +1616,7 @@ impl Shell {
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; nothing can start now.", cx);
         }
-        match search::continuation(hit) {
-            Err(why) => self.hint(why, cx),
-            Ok(Continue::Show(session)) => self.show(Selection::Agent(session), cx),
-            Ok(Continue::Restore(session)) => self.focus_act(session, FocusOp::Restore, cx),
-            Ok(Continue::Session {
-                harness,
-                native_id,
-                cwd,
-            }) => {
-                if self.new_agent.is_some() {
-                    return;
-                }
-                let action = Action::NewSession {
-                    parent: None,
-                    cwd,
-                    harness,
-                    resume: Some(native_id),
-                    fork: false,
-                    ask_approvals: false,
-                    last_picked: false,
-                };
-                self.notice = None;
-                self.start_agent(action, AgentIntent::Chat, cx);
-                cx.notify();
-            }
-        }
+        self.open_hit(hit, cx);
     }
 
     fn chose(&mut self, target: Target, opens: Opens, cx: &mut Context<Self>) {
