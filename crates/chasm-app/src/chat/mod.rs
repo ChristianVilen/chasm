@@ -327,6 +327,8 @@ pub struct ChatView {
     /// What each harness the never-run session can be set to starts with,
     /// as the `Index` last said, for a choice of it to show at once.
     start_defaults: HashMap<chasm_model::Harness, chasm_protocol::StartDefaults>,
+    /// What a draft that goes to another machine starts with there.
+    there: settings::There,
     /// The effort and mode the `Index` stopped naming once chasmd gave
     /// them to the agent, shown until the agent reports another.
     handed: settings::Handed,
@@ -781,6 +783,7 @@ impl ChatView {
                     .update(cx, |editor, cx| editor.set_read_only(locked, cx));
                 this.revalidate_destination(cx);
                 this.restore_worktree_form(cx);
+                this.follow_destination(cx);
                 cx.notify();
             })
             .detach();
@@ -974,6 +977,7 @@ impl ChatView {
             default_asked: None,
             unanswered: Vec::new(),
             start_defaults: HashMap::new(),
+            there: settings::There::default(),
             handed: settings::Handed::default(),
             rechecking: false,
             awaits_agent: false,
@@ -1088,6 +1092,7 @@ impl ChatView {
                 self.start_defaults.insert(f.harness, f.defaults.clone());
             }
             self.unanswered_over(&mut f);
+            self.there.over(&mut f);
             f
         });
         if facts != self.facts {
@@ -1109,6 +1114,7 @@ impl ChatView {
         }
         self.tell_model(cx);
         self.restore_worktree_form(cx);
+        self.follow_destination(cx);
         self.recheck_missing_env(cx);
     }
 

@@ -587,9 +587,12 @@ impl ChatView {
         self.app_config(cx)?.agent_order.clone()
     }
 
-    /// `agents.default_mode` for the session's harness, if the file names
-    /// one.
+    /// `agents.default_mode` for the session's harness, if the file of the
+    /// machine it starts on names one.
     fn configured_mode(&self, cx: &gpui::App) -> Option<AgentMode> {
+        if self.there.asked.is_some() {
+            return self.there.starts.as_ref()?.mode;
+        }
         let harness = self.facts.as_ref()?.harness;
         self.app_config(cx)?.default_modes.get(&harness).copied()
     }
@@ -620,6 +623,101 @@ impl ChatView {
             Some(p) => AgentMode::parse(p.value()),
             None => Some(baseline),
         }
+    }
+
+    /// Asks the machine the draft goes to, if that is another, what the
+    /// draft starts with there, once for each place, agent and model.
+    pub(super) fn follow_destination(&mut self, cx: &mut Context<Self>) {
+        let asks = (self.destination(cx))
+            .filter(|d| d.host != self.host_id(cx))
+            .zip(self.facts.as_ref().filter(|f| f.blank))
+            .map(|(dest, facts)| AskedThere {
+                ready: hub_of(&dest.host, cx).is_some_and(|h| h.read(cx).state().can_act()),
+                host: dest.host,
+                project: dest.project,
+                cwd: match dest.target {
+                    crate::remote_launch::LaunchPlace::Existing { path, .. } => Some(path),
+                    _ => None,
+                },
+                harness: facts.harness,
+                model: facts.model.clone(),
+            });
+        if asks == self.there.asked {
+            return;
+        }
+        let same_agent = match (&asks, &self.there.asked) {
+            (Some(now), Some(before)) => {
+                now.host == before.host
+                    && now.project == before.project
+                    && now.cwd == before.cwd
+                    && now.harness == before.harness
+            }
+            _ => false,
+        };
+        if !same_agent {
+            self.there.starts = None;
+        }
+        self.there.asked = asks;
+        self.there.req = None;
+        self.ask_there(false, cx);
+        self.there_changed(cx);
+    }
+
+    /// Lays what [`Self::there`] says now over what the `Index` says of the
+    /// session, if it lists it.
+    fn there_changed(&mut self, cx: &mut Context<Self>) {
+        let listed = match self.hub.read(cx).view(&self.index.lease) {
+            Some((chasm_client::View::Index(rows), _)) => {
+                rows.contains_key(&chasm_protocol::Key::Session { id: self.session })
+            }
+            _ => false,
+        };
+        if listed {
+            self.index_changed(cx);
+        }
+    }
+
+    fn ask_there(&mut self, wait: bool, cx: &mut Context<Self>) {
+        let Some(asked) = self.there.asked.as_ref().filter(|a| a.ready) else {
+            return;
+        };
+        let Some(hub) = hub_of(&asked.host, cx) else {
+            return;
+        };
+        let what = asked.what(wait);
+        let me = cx.weak_entity();
+        let req = hub.update(cx, |hub, _| {
+            hub.fetch_then(what, me, move |this, req, body, cx| {
+                this.told_there(req, body, wait, cx);
+            })
+        });
+        self.there.req = Some(req);
+    }
+
+    fn told_there(
+        &mut self,
+        req: chasm_protocol::FetchId,
+        body: Result<chasm_protocol::FetchBody, chasm_protocol::FetchError>,
+        waited: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.there.req != Some(req) {
+            return;
+        }
+        self.there.req = None;
+        let Ok(chasm_protocol::FetchBody::StartDefaults { defaults, mode }) = body else {
+            return;
+        };
+        let lists = (self.there.asked.as_ref()).is_some_and(|a| a.harness.caps().reported_models);
+        let unlisted = lists && defaults.listed_model.is_none();
+        self.there.starts = Some(StartsThere {
+            defaults: *defaults,
+            mode,
+        });
+        if unlisted && !waited {
+            self.ask_there(true, cx);
+        }
+        self.there_changed(cx);
     }
 
     /// Asks chasmd to make `mode` the one new sessions of the harness start
@@ -753,7 +851,9 @@ impl ChatView {
             shown.checked,
             self.configured_mode(cx),
             self.baseline_mode(),
-        );
+        )
+        // It would be set for this machine, where the draft doesn't start.
+        .filter(|_| self.there.asked.is_none());
         let unavailable = self.auto_unavailable(cx);
         let make_default = offered
             .filter(|m| modes.contains(m) && !(*m == AgentMode::Auto && unavailable.is_some()))
@@ -1372,8 +1472,9 @@ impl ChatView {
     /// them in `Live` only once it has taken them.
     pub(super) fn hand_over(&mut self, next: Option<&super::facts::Facts>, cx: &gpui::App) {
         let before = self.facts.as_ref();
-        // Another harness's choices mean nothing to it.
-        if before.map(|f| f.harness) != next.map(|f| f.harness) {
+        // Another harness's choices mean nothing to it, and a session that
+        // never ran was given none.
+        if before.map(|f| f.harness) != next.map(|f| f.harness) || next.is_some_and(|f| f.blank) {
             self.handed = Handed::default();
             return;
         }
@@ -1422,6 +1523,86 @@ impl ChatView {
         }
         self.index_changed(cx);
         self.send_held(self.unanswered.is_empty(), cx);
+    }
+}
+
+fn hub_of(
+    host: &crate::hosts::HostId,
+    cx: &gpui::App,
+) -> Option<gpui::Entity<crate::sync::SyncHub>> {
+    let reg = crate::hosts::HostRegistry::try_global(cx)?.read(cx);
+    Some(reg.entry(host)?.hub().clone())
+}
+
+/// What a draft that goes to another machine starts with where nothing is
+/// chosen: that machine's settings, not this one's.
+#[derive(Default)]
+pub(super) struct There {
+    /// What was last asked of the machine it goes to; `None` for a draft
+    /// that stays.
+    asked: Option<AskedThere>,
+    req: Option<chasm_protocol::FetchId>,
+    /// `None` until the machine answers.
+    starts: Option<StartsThere>,
+}
+
+#[derive(Clone, PartialEq)]
+struct AskedThere {
+    host: crate::hosts::HostId,
+    project: chasm_protocol::ProjectId,
+    /// The worktree it goes to, if it is there already.
+    cwd: Option<String>,
+    harness: chasm_model::Harness,
+    model: Option<String>,
+    /// Whether the machine could be asked.
+    ready: bool,
+}
+
+impl AskedThere {
+    fn what(&self, wait: bool) -> chasm_protocol::FetchReq {
+        chasm_protocol::FetchReq::StartDefaults {
+            project: self.project.clone(),
+            cwd: self.cwd.clone(),
+            harness: self.harness,
+            model: self.model.clone(),
+            wait,
+        }
+    }
+}
+
+struct StartsThere {
+    defaults: StartDefaults,
+    /// Its `agents.default_mode`.
+    mode: Option<AgentMode>,
+}
+
+impl There {
+    /// Makes `facts` say what the draft starts with there.
+    pub(super) fn over(&self, facts: &mut super::facts::Facts) {
+        let Some(asked) = self.asked.as_ref().filter(|a| a.harness == facts.harness) else {
+            return;
+        };
+        let Some(starts) = &self.starts else {
+            facts.defaults = StartDefaults::default();
+            return;
+        };
+        facts.defaults = starts.defaults.clone();
+        // One chosen for another model says nothing of this one's.
+        if asked.model != facts.model {
+            facts.defaults.listed_model = None;
+            facts.defaults.effort = None;
+        }
+        // As chasmd there takes its default mode.
+        let asks = facts.approvals == ApprovalMode::Ask;
+        if let (None, Some(mode)) = (facts.mode, starts.mode)
+            && !(asks && matches!(mode, AgentMode::Auto | AgentMode::Bypass))
+        {
+            Choice::Mode {
+                mode,
+                running: false,
+            }
+            .apply(facts);
+        }
     }
 }
 
@@ -1566,7 +1747,7 @@ fn item<A>(label: String, subtitle: Option<&'static str>, checked: bool, action:
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{asked, facts, live, session};
     use super::*;
     use crate::keymap::{self, Keymap};
@@ -1729,7 +1910,7 @@ mod tests {
     }
 
     /// Session 1's `Index` row, a Claude agent in `/` on `effort`.
-    fn indexed(effort: &str, title: &str) -> chasm_protocol::SessionSummary {
+    pub(in crate::chat) fn indexed(effort: &str, title: &str) -> chasm_protocol::SessionSummary {
         chasm_protocol::SessionSummary {
             parent: None,
             side_chat_of: None,

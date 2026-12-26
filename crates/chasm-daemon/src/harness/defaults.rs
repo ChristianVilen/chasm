@@ -36,6 +36,52 @@ impl Sources<'_> {
     }
 }
 
+/// What a session of `harness` in `cwd` in `profile` would start with, on
+/// `chosen` or its default model: its settings as read now, with the model
+/// and effort its agent said it starts on while listing its commands.
+pub(crate) fn of_new(
+    shared: Option<&crate::Shared>,
+    db: &rusqlite::Connection,
+    profile: &crate::profile::Profile,
+    harness: Harness,
+    cwd: &Path,
+    chosen: Option<&str>,
+) -> StartDefaults {
+    // Where Claude run there last said it keeps its settings, without
+    // profiles; a profile's Claude keeps them in its own.
+    let claude_config = (harness == Harness::Claude && !profile.is_configured())
+        .then(|| crate::claude_jsonl::reported_for(db, cwd))
+        .and_then(|found| {
+            found
+                .inspect_err(|e| eprintln!("chasmd: cannot read Claude's config dirs: {e}"))
+                .ok()
+                .flatten()
+        });
+    let mut defaults = of_session(profile, harness, cwd, chosen, claude_config);
+    let model = chosen.or(defaults.model.as_ref().map(Preset::value));
+    let (listed, asked) = shared.map_or_else(Default::default, |shared| {
+        (shared.engine().slash()).start_model(harness, cwd, profile, model)
+    });
+    defaults.listed_model = listed;
+    defaults.effort = start_effort(harness, defaults.effort, asked);
+    defaults
+}
+
+/// The effort a session starts on: what the harness's settings name,
+/// `read`, and what the agent answered of its own, `asked`, while it
+/// listed its commands. Claude's answer counts everything its settings
+/// say and more, its organization's limits and its model's default, so
+/// it leads; another agent's only gives the model's default.
+fn start_effort(harness: Harness, read: Option<Preset>, asked: Option<String>) -> Option<Preset> {
+    match (read, asked) {
+        (Some(Preset::Set { .. }), Some(value)) if harness == Harness::Claude => {
+            Some(Preset::Set { value })
+        }
+        (read @ Some(Preset::Set { .. }), _) | (read, None) => read,
+        (_, Some(value)) => Some(Preset::Fallback { value }),
+    }
+}
+
 /// The defaults of a session of `harness` in `cwd` in `profile`, from the
 /// environment its agent would start with, or for Claude from
 /// `claude_config` where given: the configuration directory a Claude run

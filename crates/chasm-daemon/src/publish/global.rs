@@ -1672,33 +1672,14 @@ impl Actor {
         chosen: Option<&str>,
         profile: &crate::profile::Profile,
     ) -> StartDefaults {
-        let cwd = Path::new(&entry.cwd);
-        // Where Claude run there last said it keeps its settings, without
-        // profiles; a profile's Claude keeps them in its own.
-        let claude_config = (harness == Harness::Claude && !profile.is_configured())
-            .then(|| crate::claude_jsonl::reported_for(&self.setup.db, cwd))
-            .and_then(|found| {
-                found
-                    .inspect_err(|e| eprintln!("chasmd: cannot read Claude's config dirs: {e}"))
-                    .ok()
-                    .flatten()
-            });
-        let mut defaults =
-            crate::harness::defaults::of_session(profile, harness, cwd, chosen, claude_config);
-        let model = chosen.or(defaults.model.as_ref().map(Preset::value));
-        let (listed, asked) = self
-            .setup
-            .shared
-            .upgrade()
-            .map_or_else(Default::default, |shared| {
-                shared
-                    .engine()
-                    .slash()
-                    .start_model(harness, cwd, profile, model)
-            });
-        defaults.listed_model = listed;
-        defaults.effort = start_effort(harness, defaults.effort, asked);
-        defaults
+        crate::harness::defaults::of_new(
+            self.setup.shared.upgrade().as_deref(),
+            &self.setup.db,
+            profile,
+            harness,
+            Path::new(&entry.cwd),
+            chosen,
+        )
     }
 
     /// Updates the session's summary row; the op to publish if it changed.

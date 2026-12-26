@@ -331,6 +331,22 @@ pub enum FetchReq {
     /// once, with none, for a harness whose models chasm knows without its
     /// agent; `Internal` with why when the harness can't start there.
     StartModels { harness: Harness, cwd: String },
+    /// What a new session of `harness` in `project` starts with here where
+    /// nothing chooses, on `model` if one is chosen, for a chat on another
+    /// machine that will start it.
+    StartDefaults {
+        project: ProjectId,
+        /// The worktree it runs in; the project's root if none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        harness: Harness,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Lists the agent's models first if that wasn't done yet, which
+        /// takes as long as the agent does.
+        #[serde(default, skip_serializing_if = "is_false")]
+        wait: bool,
+    },
     /// What rewinding `session` to its prompt `to` would do, for the
     /// dialog that asks; see [`Action::Rewind`](crate::Action::Rewind).
     RewindPreview { session: SessionId, to: ItemId },
@@ -655,6 +671,12 @@ pub enum FetchBody {
         /// name one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default: Option<String>,
+    },
+    StartDefaults {
+        defaults: Box<crate::StartDefaults>,
+        /// The mode `agents.default_mode` starts it in, if it names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<chasm_model::AgentMode>,
     },
     RewindPreview {
         preview: RewindPreview,

@@ -1630,6 +1630,23 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 crate::harness::start_models(&job_shared, harness, std::path::Path::new(&cwd))
             });
         }
+        FetchReq::StartDefaults {
+            project,
+            cwd,
+            harness,
+            model,
+            wait,
+        } => {
+            let job_shared = shared.clone();
+            let pool = match wait {
+                true => &shared.pools.mcp,
+                false => &shared.pools.fetches,
+            };
+            submit_fetch(pool, conn, req, Disconnect::Skip, move || {
+                let (cwd, model) = (cwd.as_deref(), model.as_deref());
+                crate::harness::start_defaults(&job_shared, &project, cwd, harness, model, wait)
+            });
+        }
         FetchReq::Interaction {
             session,
             request,

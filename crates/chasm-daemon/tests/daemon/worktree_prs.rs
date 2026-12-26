@@ -323,6 +323,52 @@ fn local_branches_are_listed_with_those_worktrees_have() {
     assert_eq!(branches(&mut app), ["feature", "main", "stale"]);
 }
 
+/// What a chat on another machine asks before it starts a session here: the
+/// project's own settings and the default mode of this machine's file.
+#[test]
+fn a_projects_start_defaults_are_told_before_a_session_starts() {
+    use chasm_model::{AgentMode, Harness};
+    use chasm_protocol::Preset;
+    let fx = Fixture::new();
+    fs::create_dir_all(fx.root.join(".claude")).unwrap();
+    fs::write(
+        fx.root.join(".claude/settings.json"),
+        r#"{"model": "sonnet"}"#,
+    )
+    .unwrap();
+    let mut app = App::new(&fx.live);
+    let mut starts = |project: &str| {
+        app.fetch(FetchReq::StartDefaults {
+            project: ProjectId(project.into()),
+            cwd: None,
+            harness: Harness::Claude,
+            model: None,
+            wait: false,
+        })
+    };
+    let Ok(FetchBody::StartDefaults { defaults, mode }) = starts(&fx.project.0) else {
+        panic!("no defaults\n{}", fx.live.log());
+    };
+    assert_eq!(
+        defaults.model,
+        Some(Preset::Set {
+            value: "sonnet".into()
+        })
+    );
+    assert_eq!(mode, None);
+    (fx.live.env).write_config("agents:\n  default_mode:\n    claude: plan\n");
+    wait_until("the default mode", || {
+        matches!(
+            starts(&fx.project.0),
+            Ok(FetchBody::StartDefaults {
+                mode: Some(AgentMode::Plan),
+                ..
+            })
+        )
+    });
+    assert!(starts("none").is_err());
+}
+
 #[test]
 fn pull_requests_are_listed_checked_out_and_reopened() {
     let fx = Fixture::new();

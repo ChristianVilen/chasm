@@ -1533,6 +1533,7 @@ impl ChatView {
         match plan {
             SubmissionPlan::SameWorktree => {
                 self.launch.destination = None;
+                self.follow_destination(cx);
                 let session = self.session;
                 self.actions.update(cx, |a, cx| {
                     a.send(session, chasm_protocol::SendMode::Queue, cx)
@@ -1936,6 +1937,7 @@ impl ChatView {
                 self.close_picker(window, cx);
             }
         }
+        self.follow_destination(cx);
         cx.notify();
     }
 
@@ -4761,6 +4763,118 @@ mod tests {
             !(h.acted().iter())
                 .any(|(_, a)| matches!(a, Action::Send { .. } | Action::CreateWorktree { .. }))
         }));
+    }
+
+    /// A draft that goes to a server shows what it starts with there, the
+    /// user can change it, and one that stays shows this machine's again.
+    #[gpui::test]
+    fn a_draft_for_a_server_shows_what_it_starts_with_there(cx: &mut gpui::TestAppContext) {
+        use crate::sync::SyncHub;
+        use chasm_model::AgentMode;
+        use chasm_protocol::{FetchBody, Op, Preset, Row, ServerMsg, StartDefaults, SubId, Topic};
+        use gpui::VisualTestContext;
+        let (chat, local, build, cx) = beside_a_server(cx);
+        let set = |v: &str| Some(Preset::Set { value: v.into() });
+        let mut row = crate::chat::settings::tests::indexed("", "");
+        row.id = chat.read_with(cx, |c, _| c.session);
+        row.effort = None;
+        row.status = chasm_protocol::SessionStatus::New {};
+        row.defaults = Some(StartDefaults {
+            effort: set("low"),
+            ..StartDefaults::default()
+        });
+        let serve = |seq: u64, row: chasm_protocol::SessionSummary, cx: &mut VisualTestContext| {
+            local.update(cx, |hub, cx| {
+                let handle = hub.handle(&Topic::Index {}).unwrap();
+                let msg = ServerMsg::Delta {
+                    sub: SubId(1),
+                    seq,
+                    ops: vec![Op::Upsert(Box::new(Row::Session(row)))],
+                };
+                hub.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx);
+            });
+            cx.run_until_parked();
+        };
+        serve(1, row.clone(), cx);
+        let shown = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |c, cx| {
+                (
+                    c.mode_text(cx).unwrap().label,
+                    c.effort_text(cx).unwrap().label,
+                )
+            })
+        };
+        let here = ("Default mode".to_owned(), "Low effort".to_owned());
+        assert_eq!(shown(cx), here);
+
+        let asked = |hub: &Entity<SyncHub>, cx: &mut VisualTestContext| {
+            hub.read_with(cx, |h, _| {
+                (h.asked().iter())
+                    .filter(|(_, what)| matches!(what, FetchReq::StartDefaults { .. }))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        };
+        let place = CrossHostTarget::Existing {
+            path: "/srv/ledger-docs".into(),
+            branch: Some("docs".into()),
+        };
+        chat.update(cx, |c, cx| {
+            c.launch.destination = Some(on_build(place));
+            c.follow_destination(cx);
+        });
+        cx.run_until_parked();
+        // Not this machine's, while the server hasn't said.
+        assert_eq!(shown(cx).1, "Default effort");
+        let sent = asked(&build, cx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].1,
+            FetchReq::StartDefaults {
+                project: ProjectId("p-remote".into()),
+                cwd: Some("/srv/ledger-docs".into()),
+                harness: Harness::Claude,
+                model: None,
+                wait: false,
+            }
+        );
+        let starts = || FetchBody::StartDefaults {
+            defaults: Box::new(StartDefaults {
+                effort: set("high"),
+                ..StartDefaults::default()
+            }),
+            mode: Some(AgentMode::Plan),
+        };
+        build.update(cx, |h, cx| h.answer(sent[0].0, Ok(starts()), cx));
+        cx.run_until_parked();
+        let there = ("Plan mode".to_owned(), "High effort".to_owned());
+        assert_eq!(shown(cx), there);
+        // The server lists the agent's models meanwhile.
+        let sent = asked(&build, cx);
+        assert_eq!(sent.len(), 2);
+        assert!(matches!(
+            sent[1].1,
+            FetchReq::StartDefaults { wait: true, .. }
+        ));
+        build.update(cx, |h, cx| h.answer(sent[1].0, Ok(starts()), cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), there);
+        assert_eq!(asked(&build, cx).len(), 2);
+
+        // One the user chose leads, as it does there.
+        let mut chosen = row.clone();
+        chosen.mode = Some(AgentMode::Default);
+        serve(2, chosen, cx);
+        assert_eq!(shown(cx).0, "Default mode");
+        serve(3, row, cx);
+        assert_eq!(shown(cx), there);
+
+        chat.update(cx, |c, cx| {
+            c.launch.destination = None;
+            c.follow_destination(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), here);
     }
 
     /// A draft on the server itself, whose own form is for its own project,

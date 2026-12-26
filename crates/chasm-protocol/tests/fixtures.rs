@@ -316,6 +316,7 @@ fn fixtures_cover_every_variant() {
         ("ActResult", variants::<ActResult>()),
         ("Rejection", variants::<Rejection>()),
         ("Availability", variants::<chasm_protocol::Availability>()),
+        ("Preset", variants::<chasm_protocol::Preset>()),
         ("FetchReq", variants::<FetchReq>()),
         ("CiCommand", variants::<chasm_protocol::CiCommand>()),
         ("CiTarget", variants::<chasm_protocol::CiTarget>()),

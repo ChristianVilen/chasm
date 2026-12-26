@@ -659,6 +659,40 @@ pub(crate) fn start_models(
     Ok(chasm_protocol::FetchBody::StartModels { models, default })
 }
 
+/// Answers `StartDefaults`: what a new session of `harness` in `cwd`, a
+/// worktree of `project` or its root, starts with here on `model` if one is
+/// chosen. With `wait` it lists the agent's models first if need be.
+pub(crate) fn start_defaults(
+    shared: &Shared,
+    project: &chasm_protocol::ProjectId,
+    cwd: Option<&str>,
+    harness: Harness,
+    model: Option<&str>,
+    wait: bool,
+) -> Result<chasm_protocol::FetchBody, chasm_protocol::FetchError> {
+    let internal = |message: String| chasm_protocol::FetchError::Internal { message };
+    let profile = crate::profile::of_project(shared, project).map_err(internal)?;
+    let cwd = match cwd {
+        Some(cwd) => cwd.to_owned(),
+        None => (shared.db())
+            .query_row(
+                "SELECT root FROM projects WHERE project_id = ?1",
+                [&project.0],
+                |r| r.get(0),
+            )
+            .map_err(|e| internal(e.to_string()))?,
+    };
+    let cwd = Path::new(&cwd);
+    if wait && harness.caps().reported_models && startable(harness, &profile).is_ok() {
+        (shared.engine()).start_models(harness, cwd, profile.clone());
+    }
+    let defaults = defaults::of_new(Some(shared), &shared.db(), &profile, harness, cwd, model);
+    Ok(chasm_protocol::FetchBody::StartDefaults {
+        defaults: Box::new(defaults),
+        mode: crate::command::default_mode(shared, harness),
+    })
+}
+
 /// Whether chasmd can start `harness`'s agents in `profile`, and how to
 /// sign in to it there.
 pub(crate) fn row(

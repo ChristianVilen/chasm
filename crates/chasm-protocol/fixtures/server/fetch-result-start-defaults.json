@@ -1,0 +1,24 @@
+{
+  "FetchResult": {
+    "req": 15,
+    "body": {
+      "Ok": {
+        "StartDefaults": {
+          "defaults": {
+            "model": {
+              "Set": {
+                "value": "opus"
+              }
+            },
+            "effort": {
+              "Fallback": {
+                "value": "high"
+              }
+            }
+          },
+          "mode": "Plan"
+        }
+      }
+    }
+  }
+}

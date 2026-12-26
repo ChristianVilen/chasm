@@ -1,0 +1,14 @@
+{
+  "Fetch": {
+    "req": 15,
+    "what": {
+      "StartDefaults": {
+        "project": "p1",
+        "cwd": "/code/chasm",
+        "harness": "Claude",
+        "model": "opus",
+        "wait": true
+      }
+    }
+  }
+}

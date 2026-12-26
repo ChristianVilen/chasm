@@ -25,25 +25,6 @@ pub(super) fn pending_choices_sql() -> String {
 pub(crate) const PROJECT_COLUMNS: &str = "project_id, name, root, common_git_dir, last_harness, profile_id, kind, renamed, icon, \
      muted, env_hint_hidden";
 
-/// The effort a session starts on: what the harness's settings name,
-/// `read`, and what the agent answered of its own, `asked`, while it
-/// listed its commands. Claude's answer counts everything its settings
-/// say and more, its organization's limits and its model's default, so
-/// it leads; another agent's only gives the model's default.
-pub(crate) fn start_effort(
-    harness: Harness,
-    read: Option<Preset>,
-    asked: Option<String>,
-) -> Option<Preset> {
-    match (read, asked) {
-        (Some(Preset::Set { .. }), Some(value)) if harness == Harness::Claude => {
-            Some(Preset::Set { value })
-        }
-        (read @ Some(Preset::Set { .. }), _) | (read, None) => read,
-        (_, Some(value)) => Some(Preset::Fallback { value }),
-    }
-}
-
 /// A project's row, from a query of [`PROJECT_COLUMNS`].
 pub(crate) fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
     Ok(ProjectRow {
