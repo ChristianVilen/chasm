@@ -1690,7 +1690,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "flaky"]
     fn a_frame_that_stops_partway_times_out_from_its_last_byte() {
         use std::os::unix::io::AsRawFd;
         let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -1699,6 +1698,7 @@ mod tests {
             data: vec![7; 64],
         })
         .unwrap();
+        let started = Instant::now();
         let sender = std::thread::spawn(move || {
             for piece in frame.chunks(16).take(3) {
                 theirs.write_all(piece).unwrap();
@@ -1708,7 +1708,6 @@ mod tests {
         });
         let silence = Duration::from_millis(500);
         let stop = AtomicBool::new(false);
-        let started = Instant::now();
         let err = polled::read_bulk_frame(ours.as_raw_fd(), silence, || false, &stop).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() >= Duration::from_millis(400) + silence);
