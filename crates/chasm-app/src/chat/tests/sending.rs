@@ -382,6 +382,48 @@ fn rejecting_a_prompt_restores_it_before_new_typing(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("stop-live").is_none());
 }
 
+/// A click on the composer's button counts when the fade between Stop and
+/// Send ends while it is held, or was drawn last before it.
+#[gpui::test]
+fn a_click_across_the_end_of_the_button_s_fade_counts(cx: &mut TestAppContext) {
+    for held in [true, false] {
+        let (chat, cx) = asked(cx, running_live());
+        cx.executor().advance_clock(composer::SETTLING);
+        let click = |label: &'static str, stops: bool, cx: &mut VisualTestContext| {
+            let fades = |cx: &mut VisualTestContext| {
+                cx.update(|_, cx| chat.read_with(cx, |c, cx| c.action_swap(stops, cx).is_some()))
+            };
+            assert!(fades(cx), "{label} doesn't fade in");
+            let position = cx.debug_bounds(label).expect(label).center();
+            if !held {
+                cx.executor().advance_clock(style::motion::SWAP);
+            }
+            cx.simulate_event(gpui::MouseDownEvent {
+                position,
+                click_count: 1,
+                ..Default::default()
+            });
+            if held {
+                cx.executor().advance_clock(style::motion::SWAP);
+                find::tests::frames(cx);
+            }
+            assert!(!fades(cx), "{label} still fades");
+            cx.simulate_event(gpui::MouseUpEvent {
+                position,
+                click_count: 1,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        cx.simulate_input("go on");
+        click("Steer", false, cx);
+        assert_eq!(sent(cx), 1, "Steer, held: {held}");
+        assert_eq!(follow_up(cx), "");
+        click("stop-live", true, cx);
+        assert!(interrupting(cx), "Stop, held: {held}");
+    }
+}
+
 /// Enter on an idle session shows the prompt in the transcript at once,
 /// as the user message it becomes, and keeps that row at that place
 /// through chasmd's queue, the write, the turn's start and the echo,
@@ -391,9 +433,7 @@ fn a_prompt_sent_in_this_view_lands_and_the_button_swaps(cx: &mut TestAppContext
     let (chat, cx) = asked(cx, live(1, ""));
     cx.update(|_, cx| cx.set_reduce_motion(false));
     // The view has been open a while.
-    chat.update(cx, |c, _| {
-        c.opened = std::time::Instant::now() - std::time::Duration::from_secs(5)
-    });
+    cx.executor().advance_clock(composer::SETTLING);
     // Nothing was sent: nothing lands, and the button has settled.
     chat.read_with(cx, |c, _| assert!(c.landing.is_empty()));
     cx.simulate_input("hello");

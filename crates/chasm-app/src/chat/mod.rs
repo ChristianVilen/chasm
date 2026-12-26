@@ -905,7 +905,7 @@ impl ChatView {
             diffs: diff::DiffCache::default(),
             glyphs: HashMap::new(),
             landing: HashMap::new(),
-            opened: std::time::Instant::now(),
+            opened: cx.background_executor().now(),
             swapped: std::cell::Cell::new(None),
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),

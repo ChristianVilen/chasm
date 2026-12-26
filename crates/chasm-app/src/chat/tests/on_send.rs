@@ -87,8 +87,13 @@ fn an_approval_arriving_mid_draft_stays_open(cx: &mut TestAppContext) {
                     "click" => click_send("Steer", cx),
                     key => cx.simulate_keystrokes(key),
                 }
-                assert_eq!(went(cx), [format!("{mode} also fix the docs{bang}")]);
-                assert_eq!(follow_up(cx), "");
+                let case = format!("{harness:?}, {by_key}, long ago: {long_ago}");
+                assert_eq!(
+                    went(cx),
+                    [format!("{mode} also fix the docs{bang}")],
+                    "{case}"
+                );
+                assert_eq!(follow_up(cx), "", "{case}");
             }
         }
     }

@@ -3140,7 +3140,9 @@ impl ChatView {
 /// Size one grid cell to the wider of Send and Stop, including the
 /// configured shortcuts. Only the visible button receives clicks. While
 /// `swap` (how far along the change between them is, from 0 to 1) runs, the
-/// one that went fades out under the one that came.
+/// one that went fades out under the one that came. The one that came has
+/// the same ids during the fade and after it: a click needs its press and
+/// its release on the same id, and the fade can end between them.
 fn action_slot(action: AnyElement, showing_stop: bool, swap: Option<f32>, cx: &App) -> Div {
     let other = if showing_stop {
         send_button(
@@ -3160,9 +3162,19 @@ fn action_slot(action: AnyElement, showing_stop: bool, swap: Option<f32>, cx: &A
         )
         .child(stop_square())
     };
+    let other = other.col_start(1).row_start(1);
     let other = match swap {
-        Some(t) => other.col_start(1).row_start(1).opacity(1. - t),
-        None => other.col_start(1).row_start(1).invisible(),
+        // The animation only asks for frames; each draws the fade as
+        // far along as the clock is.
+        Some(t) => other
+            .opacity(1. - t)
+            .with_animation(
+                ("action-swap-frames", usize::from(showing_stop)),
+                gpui::Animation::new(style::motion::SWAP),
+                |el, _| el,
+            )
+            .into_any_element(),
+        None => other.invisible().into_any_element(),
     };
     let current = div()
         .col_start(1)
@@ -3176,36 +3188,24 @@ fn action_slot(action: AnyElement, showing_stop: bool, swap: Option<f32>, cx: &A
         .grid()
         .grid_cols_max_content(1)
         .child(other)
-        .child(match swap {
-            // The animation only asks for frames; each draws the fade as
-            // far along as the clock is.
-            Some(_) => current
-                .id(("action-swap", usize::from(showing_stop)))
-                .with_animation(
-                    ("action-swap-frames", usize::from(showing_stop)),
-                    gpui::Animation::new(style::motion::SWAP),
-                    |el, _| el,
-                )
-                .into_any_element(),
-            None => current.into_any_element(),
-        })
+        .child(current)
 }
 
 /// How long after a chat opens its button slot follows the session's state
 /// without animating.
-const SETTLING: std::time::Duration = std::time::Duration::from_millis(600);
+pub(super) const SETTLING: std::time::Duration = std::time::Duration::from_millis(600);
 
 impl ChatView {
     /// How far along the change between Send and Stop in the composer's
     /// button slot is, from 0 to 1 eased out, while it runs. The first draw
     /// and reduced motion show the button at once.
     pub(super) fn action_swap(&self, showing_stop: bool, cx: &App) -> Option<f32> {
-        let now = std::time::Instant::now();
+        let now = cx.background_executor().now();
         let at = match self.swapped.get() {
             Some((was, at)) if was == showing_stop => at,
             // Settling into what the session already was doing, as it
             // loads, is not a change the user made.
-            Some(_) if self.opened.elapsed() < SETTLING => {
+            Some(_) if now.duration_since(self.opened) < SETTLING => {
                 self.swapped
                     .set(Some((showing_stop, now - style::motion::SWAP)));
                 return None;
@@ -3220,7 +3220,7 @@ impl ChatView {
                 return None;
             }
         };
-        let t = at.elapsed().as_secs_f32() / style::motion::SWAP.as_secs_f32();
+        let t = now.duration_since(at).as_secs_f32() / style::motion::SWAP.as_secs_f32();
         (!cx.reduce_motion() && t < 1.).then(|| super::ui::ease_out(t))
     }
 }
