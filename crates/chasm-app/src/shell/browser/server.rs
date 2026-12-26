@@ -264,6 +264,7 @@ impl Browser {
                 "{} is disconnected. Reconnect it to go on with the page.",
                 server.name()
             ),
+            Some(HostStatus::InUse) => crate::hosts::in_use_text(server.name()),
             _ => format!("Reconnecting to {}…", server.name()),
         })
     }

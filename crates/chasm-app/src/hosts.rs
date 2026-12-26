@@ -26,7 +26,7 @@ use chasm_client::tunnel::PortForwarder;
 use chasm_client::{ConnState, Connector, IdentityMismatch, Incompatible};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
-use chasm_protocol::LaunchRequestId;
+use chasm_protocol::{LaunchRequestId, Refusal};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task, Window,
 };
@@ -564,13 +564,27 @@ impl HostHandle {
     }
 }
 
+/// Why the server `name` can't be used while its status is
+/// [`HostStatus::InUse`], and what to do about it.
+pub fn in_use_text(name: &str) -> String {
+    format!(
+        "Chasm on another computer or in another window is connected to {name}. Disconnect it \
+         there, then reconnect."
+    )
+}
+
 /// Effective connection and identity status for one host entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostStatus {
     ExplicitlyDisconnected,
     IdentityMismatch(IdentityMismatch),
+    /// Another app, on this computer or another one, is connected to the
+    /// host's chasmd, which takes one at a time.
+    InUse,
     Incompatible(Incompatible),
-    CrashLoop { detail: String },
+    CrashLoop {
+        detail: String,
+    },
     Ready,
     Synchronizing,
     Connecting,
@@ -583,7 +597,10 @@ impl HostStatus {
     }
 
     pub fn from_hub(hub: &SyncHub) -> Self {
-        let state = hub.state();
+        Self::from_state(hub.state())
+    }
+
+    pub fn from_state(state: &crate::sync::state::SyncState) -> Self {
         if state.explicitly_disconnected() {
             return Self::ExplicitlyDisconnected;
         }
@@ -591,6 +608,7 @@ impl HostStatus {
             return Self::IdentityMismatch(mismatch.clone());
         }
         match state.conn() {
+            ConnState::Incompatible(Incompatible::Refused(Refusal::UiLocked {})) => Self::InUse,
             ConnState::Incompatible(reason) => Self::Incompatible(reason.clone()),
             ConnState::CrashLoop { detail } => Self::CrashLoop {
                 detail: detail.clone(),

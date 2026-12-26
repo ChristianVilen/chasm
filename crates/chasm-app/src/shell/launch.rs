@@ -7,6 +7,7 @@ use chasm_protocol::{DaemonPhase, Refusal};
 use gpui::{ClickEvent, Context, Div, Rgba, SharedString, Stateful, div, prelude::*, px};
 
 use super::{Shell, button};
+use crate::hosts::HostStatus;
 use crate::icons::{Icon, icon};
 use crate::style::{self, Typed as _};
 use crate::sync::state::refusal_text;
@@ -79,13 +80,14 @@ impl Shell {
     pub(super) fn server_unreachable(&self, cx: &Context<Self>) -> bool {
         let state = self.hub.read(cx).state();
         !self.host.id().is_local()
-            && !matches!(
-                state.conn(),
-                ConnState::Ready
-                    | ConnState::Synchronizing
-                    | ConnState::Incompatible(_)
-                    | ConnState::CrashLoop { .. }
-            )
+            && (HostStatus::from_state(state) == HostStatus::InUse
+                || !matches!(
+                    state.conn(),
+                    ConnState::Ready
+                        | ConnState::Synchronizing
+                        | ConnState::Incompatible(_)
+                        | ConnState::CrashLoop { .. }
+                ))
     }
 
     /// What the window says of the connection, if anything. With something

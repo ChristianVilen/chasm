@@ -32,6 +32,8 @@ pub enum HostHealth {
     },
     Connecting,
     IdentityMismatch(String),
+    /// Another app is connected to the server.
+    InUse,
     Incompatible(String),
     /// An update is installing this app's version on the server.
     Updating(String),
@@ -61,6 +63,7 @@ impl HostHealth {
             },
             HostStatus::Connecting | HostStatus::Synchronizing => Self::Connecting,
             HostStatus::IdentityMismatch(m) => Self::IdentityMismatch(m.to_string()),
+            HostStatus::InUse => Self::InUse,
             HostStatus::Incompatible(reason) => Self::Incompatible(format!("{reason:?}")),
             HostStatus::CrashLoop { detail } => Self::CrashLoop(detail.clone()),
         }
@@ -109,6 +112,7 @@ impl HostHealth {
             Self::Offline { .. } => &["Offline"],
             Self::Connecting => &["Connecting…"],
             Self::IdentityMismatch(_) => &["Identity changed", "Changed"],
+            Self::InUse => &["In use elsewhere", "In use"],
             Self::Incompatible(_) | Self::UpdateBlocked(_) => &["Update needed", "Outdated"],
             Self::Updating(_) => &["Updating…"],
             Self::UpdateFailed(_) => &["Update failed", "Failed"],
@@ -147,6 +151,7 @@ impl HostHealth {
             Self::IdentityMismatch(detail) => Some(format!(
                 "Server identity mismatch ({detail}). Re-pairing required; pending actions are paused."
             )),
+            Self::InUse => Some(crate::hosts::in_use_text("this server")),
             Self::Incompatible(detail) => Some(format!(
                 "Protocol incompatible ({detail}). Update required."
             )),
@@ -182,6 +187,7 @@ impl HostHealth {
             Self::IdentityMismatch(_) => {
                 format!("{name}'s identity changed. Re-pair before continuing.")
             }
+            Self::InUse => format!("{name} is in use elsewhere. Reconnect to view sessions."),
             Self::Incompatible(_) | Self::UpdateFailed(_) | Self::UpdateBlocked(_) => {
                 format!("{name} requires an update before connecting.")
             }
@@ -476,6 +482,7 @@ impl Recovery {
         };
         Some(match health {
             HostHealth::Offline { .. }
+            | HostHealth::InUse
             | HostHealth::UpdateElsewhere { .. }
             | HostHealth::CrashLoop(_) => Self {
                 label: "Reconnect",
@@ -503,7 +510,9 @@ fn health_dot(health: &HostHealth) -> (gpui::Rgba, bool) {
         HostHealth::Offline { .. } | HostHealth::Connecting | HostHealth::Updating(_) => {
             (style::wait(), false)
         }
-        HostHealth::UpdateElsewhere { .. } | HostHealth::UpdateBlocked(_) => (style::wait(), true),
+        HostHealth::InUse | HostHealth::UpdateElsewhere { .. } | HostHealth::UpdateBlocked(_) => {
+            (style::wait(), true)
+        }
         HostHealth::IdentityMismatch(_)
         | HostHealth::Incompatible(_)
         | HostHealth::UpdateFailed(_)
@@ -1131,6 +1140,31 @@ mod tests {
     }
 
     #[test]
+    fn a_server_in_use_elsewhere_never_asks_for_an_update() {
+        use crate::hosts::RemoteUpdate;
+        use chasm_client::{ConnState, Event, Incompatible};
+
+        let mut state = crate::sync::state::SyncState::default();
+        state.apply(Event::State(ConnState::Incompatible(
+            Incompatible::Refused(chasm_protocol::Refusal::UiLocked {}),
+        )));
+        let status = HostStatus::from_state(&state);
+        assert_eq!(status, HostStatus::InUse);
+        let update = RemoteUpdate::default();
+        let health = HostHealth::of(&status, None).with_update(&update);
+        assert_eq!(health.status_words(), ["In use elsewhere", "In use"]);
+        let settings = crate::servers::server_status_label(&status, &update, 0).0;
+        assert_eq!(settings, "In use elsewhere");
+        for text in [
+            health.status_tip().unwrap(),
+            health.cold_empty_message("build"),
+        ] {
+            assert!(text.contains("econnect"), "{text}");
+            assert!(!text.to_lowercase().contains("update"), "{text}");
+        }
+    }
+
+    #[test]
     fn headline_orders_requests_before_worker_activity() {
         assert_eq!(
             build_while_away_headline(2, 1, 3, 1, 0, 0),
@@ -1236,6 +1270,7 @@ mod tests {
             (remote.clone(), offline(true)),
             (remote.clone(), HostHealth::Connecting),
             (remote.clone(), HostHealth::Updating("Copying.".into())),
+            (remote.clone(), HostHealth::InUse),
             (remote.clone(), HostHealth::Incompatible("old".into())),
             (remote.clone(), HostHealth::UpdateFailed("why".into())),
             (remote.clone(), HostHealth::UpdateBlocked("why".into())),
@@ -1341,6 +1376,7 @@ mod tests {
                 HostAction::Settings(server()),
             ),
             (offline(true), HostAction::Reconnect(server())),
+            (HostHealth::InUse, HostAction::Reconnect(server())),
             (
                 HostHealth::IdentityMismatch("changed".into()),
                 HostAction::Settings(server()),

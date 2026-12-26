@@ -155,7 +155,7 @@ use crate::chooser::Opens;
 use crate::cleanup::{Cleanup, CleanupEvent};
 use crate::close_project::{CloseEvent, CloseProject};
 use crate::history::delete::{DeleteEvent, DeleteHistory};
-use crate::hosts::{HostChange, HostHandle, HostId, HostRegistry, Hosted};
+use crate::hosts::{HostChange, HostHandle, HostId, HostRegistry, HostStatus, Hosted};
 use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::keymap::Keymap;
 use crate::menu_bar::{Command, SessionCommand};
@@ -1640,7 +1640,7 @@ pub(super) struct ConnBannerSpec {
 }
 
 /// Builds the connection banner copy and actions for a remote host when not
-/// `Ready` / `Synchronizing` / `Incompatible` / `CrashLoop`.
+/// `Ready` / `Synchronizing` / `CrashLoop` or refused for its version.
 pub(super) fn remote_connection_banner(
     host_name: &str,
     explicit: bool,
@@ -1652,6 +1652,15 @@ pub(super) fn remote_connection_banner(
                 "Disconnected from {host_name}. Remote agents keep working on the server; cached \
                  chats and terminals are read-only until you reconnect."
             ),
+            show_diagnose: false,
+            reconnect: true,
+            detail: None,
+            connecting: false,
+        };
+    }
+    if HostStatus::from_state(state) == HostStatus::InUse {
+        return ConnBannerSpec {
+            message: crate::hosts::in_use_text(host_name),
             show_diagnose: false,
             reconnect: true,
             detail: None,
@@ -8546,7 +8555,8 @@ pub(crate) mod tests {
     #[test]
     fn remote_connection_banner_copy_and_actions() {
         use crate::sync::state::SyncState;
-        use chasm_client::ConnState;
+        use chasm_client::{ConnState, Incompatible};
+        use chasm_protocol::Refusal;
 
         let mut state = SyncState::default();
         state.apply(Event::State(ConnState::Connecting));
@@ -8582,6 +8592,18 @@ pub(crate) mod tests {
         assert!(!offline.show_diagnose);
         assert!(offline.reconnect);
         assert_eq!(offline.detail.as_deref(), Some("connection reset"));
+
+        state.apply(Event::State(ConnState::Incompatible(
+            Incompatible::Refused(Refusal::UiLocked {}),
+        )));
+        let in_use = super::remote_connection_banner("chasm-remote-test", false, &state);
+        assert_eq!(
+            in_use.message,
+            "Chasm on another computer or in another window is connected to chasm-remote-test. \
+             Disconnect it there, then reconnect."
+        );
+        assert!(in_use.reconnect && !in_use.connecting);
+        assert_eq!(in_use.detail, None);
     }
 
     #[gpui::test]

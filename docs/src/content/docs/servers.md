@@ -110,7 +110,7 @@ To remove a server, click **Forget…** in **Settings → Servers**. This remove
 ## Connection problems
 
 - **Offline:** the server can't be reached. Chasm reconnects by itself once it can. Until then you can read what was already loaded. If it stays offline, check that `ssh build-box` works without asking for anything.
-- **Another Chasm window is connected to this channel:** a server takes one computer at a time. Disconnect it in Chasm on the other computer, then choose **Reconnect** in the server's menu. The sidebar may say **Update needed** in this case, but updating doesn't help.
+- **In use elsewhere:** a server takes one Chasm window at a time, and one on another computer, or another one on yours, is connected to it. Disconnect the server there, then click **Reconnect**.
 - **Identity changed:** the server isn't the one you added. If you rebuilt or replaced it, click **Re-pair…**. If not, check the address first.
 - **Chasm on the server is too old:** a feature needs a newer Chasm there. Update Chasm on your computer, which then updates the server.
 - **A port doesn't open:** check that the program is still listening on the server.

@@ -1942,6 +1942,7 @@ pub fn remote_host_menu(
             HostStatus::ExplicitlyDisconnected => "Disconnected".to_owned(),
             HostStatus::Connecting | HostStatus::Synchronizing => "Connecting…".to_owned(),
             HostStatus::IdentityMismatch(_) => "Identity changed".to_owned(),
+            HostStatus::InUse => "In use elsewhere".to_owned(),
             HostStatus::Incompatible(_) => "Update needed".to_owned(),
             HostStatus::CrashLoop { .. } => "Daemon error".to_owned(),
             HostStatus::Unavailable | HostStatus::Ready => "Offline".to_owned(),

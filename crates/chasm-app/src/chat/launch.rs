@@ -3053,6 +3053,7 @@ fn cross_host_location_rows(
             let reason = match status {
                 crate::hosts::HostStatus::ExplicitlyDisconnected => "Disconnected",
                 crate::hosts::HostStatus::IdentityMismatch(_) => "Identity mismatch",
+                crate::hosts::HostStatus::InUse => "In use elsewhere",
                 crate::hosts::HostStatus::Incompatible(_) => "Incompatible version",
                 crate::hosts::HostStatus::Connecting | crate::hosts::HostStatus::Synchronizing => {
                     "Connecting…"
@@ -3242,6 +3243,10 @@ pub(super) fn validate_destination_for_host(
                 "{} identity changed. Re-pair in Settings → Servers.",
                 dest.host_name
             ));
+            return issues;
+        }
+        crate::hosts::HostStatus::InUse => {
+            issues.push(crate::hosts::in_use_text(&dest.host_name));
             return issues;
         }
         _ => {

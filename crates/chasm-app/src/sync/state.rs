@@ -928,7 +928,12 @@ pub(crate) mod tests {
         let older = protocol(ours - 1, seq.saturating_sub(1));
         assert!(!superseded(&older));
         assert!(refusal_text(&older).contains("older than this app"));
-        assert!(!superseded(&Incompatible::Refused(Refusal::UiLocked {})));
+        let locked = Incompatible::Refused(Refusal::UiLocked {});
+        assert!(!superseded(&locked));
+        assert_eq!(
+            refusal_text(&locked),
+            "Another Chasm window is connected to this channel."
+        );
 
         let mut state = connected();
         assert!(!state.superseded());

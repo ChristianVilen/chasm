@@ -661,6 +661,7 @@ pub fn server_status_label(
         HostStatus::IdentityMismatch(_) => ("Identity mismatch", style::fail()),
         _ if update.is_updating() => ("Updating…", style::wait()),
         HostStatus::Ready => ("Connected", style::run()),
+        HostStatus::InUse => ("In use elsewhere", style::wait()),
         HostStatus::Incompatible(_) => match update.hint() {
             UpdateHint::Failed(_) => ("Update failed", style::fail()),
             UpdateHint::ThisApp => ("Update this app", style::wait()),
