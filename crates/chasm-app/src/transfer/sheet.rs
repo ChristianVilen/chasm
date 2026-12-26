@@ -349,6 +349,19 @@ impl TransferSheet {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_bring_back(
+        &mut self,
+        change: impl FnOnce(&mut BringBackMachine),
+        cx: &mut Context<Self>,
+    ) {
+        if let ActiveFlow::BringBack(m) = &mut self.flow {
+            change(m);
+        }
+        self.sync_inputs(cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
     pub(crate) fn primary_text(&self, cx: &gpui::App) -> String {
         self.primary_input.read(cx).text().to_owned()
     }

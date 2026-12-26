@@ -170,6 +170,48 @@ fn launch_ctx(origin_url: Option<&str>, prompt: &str) -> UseCurrentFilesContext 
     }
 }
 
+fn return_ctx() -> BringBackContext {
+    BringBackContext {
+        server_id: sid(),
+        host_name: "build".into(),
+        dest_store_id: "store-remote".into(),
+        dest_channel: "stable".into(),
+        remote_project: ProjectId("r-proj".into()),
+        remote_worktree: WorktreeRef {
+            project: ProjectId("r-proj".into()),
+            path: "/srv/ledger-csv".into(),
+        },
+        remote_branch: Some("feat/csv".into()),
+        remote_agent_working: false,
+        local_project: Some(ProjectId("l-proj".into())),
+        local_project_name: "ledger".into(),
+        local_projects: Vec::new(),
+        origin: Some(TransferOrigin {
+            transfer_id: TransferId("tr-dep".into()),
+            departure_transfer_id: None,
+            departure_tip: Some("dep-oid".into()),
+            local_project: Some(ProjectId("l-proj".into())),
+            local_branch: Some("main".into()),
+            local_head_at_departure: Some("local-head-0".into()),
+            return_transport_tip: None,
+        }),
+        base: Some("main".into()),
+    }
+}
+
+/// Takes `m` to where changes can be brought back.
+fn return_ready(m: &mut BringBackMachine) {
+    let op_gen = m.op_gen;
+    m.apply(BringBackEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview("h1", TransferMode::WorkingTree {}, 100)),
+    });
+    m.apply(BringBackEvent::LocalBranchesReady {
+        op_gen,
+        result: Ok(vec!["main".into()]),
+    });
+}
+
 /// Answers a seed's question where the server's new projects go.
 fn suggest_root(m: &mut SeedMachine, root: Option<&str>) -> Vec<Effect> {
     m.handle_reply(RunnerReply::RemoteRoot {
@@ -1077,30 +1119,8 @@ fn use_current_files_sends_trust_setup_only_after_explicit_opt_in() {
 #[test]
 fn bring_back_defaults_safely_when_working_and_uses_returns_ref() {
     let ctx = BringBackContext {
-        server_id: sid(),
-        host_name: "build".into(),
-        dest_store_id: "store-remote".into(),
-        dest_channel: "stable".into(),
-        remote_project: ProjectId("r-proj".into()),
-        remote_worktree: WorktreeRef {
-            project: ProjectId("r-proj".into()),
-            path: "/srv/ledger-csv".into(),
-        },
-        remote_branch: Some("feat/csv".into()),
         remote_agent_working: true,
-        local_project: Some(ProjectId("l-proj".into())),
-        local_project_name: "ledger".into(),
-        local_projects: Vec::new(),
-        origin: Some(TransferOrigin {
-            transfer_id: TransferId("tr-dep".into()),
-            departure_transfer_id: None,
-            departure_tip: Some("dep-oid".into()),
-            local_project: Some(ProjectId("l-proj".into())),
-            local_branch: Some("main".into()),
-            local_head_at_departure: Some("local-head-0".into()),
-            return_transport_tip: None,
-        }),
-        base: Some("main".into()),
+        ..return_ctx()
     };
     let (mut m, _) = BringBackMachine::new(ctx);
     assert!(matches!(
@@ -1697,6 +1717,136 @@ fn seed_sheet_fills_its_field_with_the_suggestion_until_edited(cx: &mut gpui::Te
     assert_eq!(suggest(cx, "/home/dev"), edited);
 }
 
+fn paired() -> RepoPairing {
+    RepoPairing {
+        pairing_id: "pair-1".into(),
+        source_store_id: "store-local".into(),
+        source_project_id: ProjectId("p-local".into()),
+        dest_store_id: "store-remote".into(),
+        dest_channel: "stable".into(),
+        dest_project_id: ProjectId("r1".into()),
+        dest_main_root: "/srv/r1".into(),
+        dest_common_git_dir: None,
+        origin_url: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    }
+}
+
+/// Takes `m` to where files can be sent.
+fn preview_ready(m: &mut UseCurrentFilesMachine) {
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::PairingsLoaded {
+        op_gen,
+        result: Ok(vec![paired()]),
+    });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview("h1", TransferMode::WorkingTree {}, 100)),
+    });
+    m.apply(UseCurrentFilesEvent::RemoteBranchesReady {
+        op_gen,
+        result: Ok(vec!["main".into()]),
+    });
+}
+
+/// Why a try to send or bring back failed stays until something is typed:
+/// the branch field being filled again as the sheet comes back is no edit.
+#[gpui::test]
+fn why_a_transfer_failed_stays_until_something_is_typed(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        chasm_editor::init(cx);
+        super::sheet::init(cx);
+    });
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let ctx = launch_ctx(None, "Fix it");
+        super::TransferSheet::new_use_current_files(ctx, dir.path().to_path_buf(), window, cx)
+    });
+    let sheet = |vcx: &mut gpui::VisualTestContext,
+                 change: &dyn Fn(&mut UseCurrentFilesMachine)| {
+        view.update(vcx, |sheet, cx| sheet.with_use_current_files(change, cx));
+        vcx.run_until_parked();
+    };
+    sheet(vcx, &preview_ready);
+    sheet(vcx, &|m| {
+        m.apply(UseCurrentFilesEvent::Send {
+            transfer_id: TransferId("tr-1".into()),
+            request_id: LaunchRequestId(chasm_client::new_action_id()),
+        });
+        let op_gen = m.op_gen;
+        m.apply(UseCurrentFilesEvent::CandidateCommitsReady {
+            op_gen,
+            candidates: Vec::new(),
+        });
+    });
+    sheet(vcx, &|m| {
+        let op_gen = m.op_gen;
+        m.apply(UseCurrentFilesEvent::BundlePrepared {
+            op_gen,
+            result: Err(TransferFailure::Transport("the disk is full".into())),
+        });
+    });
+    let why = |vcx: &mut gpui::VisualTestContext| {
+        view.update(vcx, |sheet, cx| {
+            let mut why = false;
+            sheet.with_use_current_files(
+                |m| match &m.state {
+                    UseCurrentFilesState::Previewing { error, .. } => why = error.is_some(),
+                    other => panic!("not back at the preview: {other:?}"),
+                },
+                cx,
+            );
+            why
+        })
+    };
+    assert!(why(vcx));
+    vcx.simulate_input("!");
+    vcx.run_until_parked();
+    assert!(!why(vcx));
+
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let dir = dir.path().to_path_buf();
+        super::TransferSheet::new_bring_back(return_ctx(), dir, window, cx)
+    });
+    let sheet = |vcx: &mut gpui::VisualTestContext, change: &dyn Fn(&mut BringBackMachine)| {
+        view.update(vcx, |sheet, cx| sheet.with_bring_back(change, cx));
+        vcx.run_until_parked();
+    };
+    sheet(vcx, &return_ready);
+    sheet(vcx, &|m| {
+        m.apply(BringBackEvent::Confirm {
+            transfer_id: TransferId("tr-2".into()),
+        });
+    });
+    sheet(vcx, &|m| {
+        let op_gen = m.op_gen;
+        m.apply(BringBackEvent::Prepared {
+            op_gen,
+            result: Err(TransferFailure::PreviewChanged("HEAD changed".into())),
+        });
+    });
+    let why = |vcx: &mut gpui::VisualTestContext| {
+        view.update(vcx, |sheet, cx| {
+            let mut why = false;
+            sheet.with_bring_back(
+                |m| match &m.state {
+                    BringBackState::Inspecting { error, .. } => why = error.is_some(),
+                    other => panic!("not back at the preview: {other:?}"),
+                },
+                cx,
+            );
+            why
+        })
+    };
+    assert!(why(vcx));
+    vcx.simulate_input("x");
+    vcx.run_until_parked();
+    assert!(!why(vcx));
+}
+
 /// The sheet before sending files from a chat with nothing typed: a click
 /// in the prompt's box types there, and Tab goes between the fields.
 #[gpui::test]
@@ -1713,37 +1863,7 @@ fn use_current_files_sheet_takes_a_prompt(cx: &mut gpui::TestAppContext) {
     });
     cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(1400.)));
     view.update(cx, |sheet, cx| {
-        sheet.with_use_current_files(
-            |m| {
-                let op_gen = m.op_gen;
-                m.apply(UseCurrentFilesEvent::PairingsLoaded {
-                    op_gen,
-                    result: Ok(vec![RepoPairing {
-                        pairing_id: "pair-1".into(),
-                        source_store_id: "store-local".into(),
-                        source_project_id: ProjectId("p-local".into()),
-                        dest_store_id: "store-remote".into(),
-                        dest_channel: "stable".into(),
-                        dest_project_id: ProjectId("r1".into()),
-                        dest_main_root: "/srv/r1".into(),
-                        dest_common_git_dir: None,
-                        origin_url: None,
-                        created_at_ms: 1,
-                        updated_at_ms: 1,
-                    }]),
-                });
-                let op_gen = m.op_gen;
-                m.apply(UseCurrentFilesEvent::PreviewReady {
-                    op_gen,
-                    result: Ok(sample_preview("h1", TransferMode::WorkingTree {}, 100)),
-                });
-                m.apply(UseCurrentFilesEvent::RemoteBranchesReady {
-                    op_gen,
-                    result: Ok(vec!["main".into()]),
-                });
-            },
-            cx,
-        );
+        sheet.with_use_current_files(preview_ready, cx);
     });
     cx.run_until_parked();
     let fields = |cx: &mut gpui::VisualTestContext| {

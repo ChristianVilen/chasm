@@ -2589,7 +2589,10 @@ impl UseCurrentFilesMachine {
                 Vec::new()
             }
             UseCurrentFilesEvent::SetBranch(next) => {
-                if let UseCurrentFilesState::Previewing { branch, error, .. } = &mut self.state {
+                // The field reports text set by the sheet as an edit too.
+                if let UseCurrentFilesState::Previewing { branch, error, .. } = &mut self.state
+                    && branch.name != next
+                {
                     branch.set_name(next);
                     *error = None;
                 }
@@ -2597,7 +2600,9 @@ impl UseCurrentFilesMachine {
             }
             UseCurrentFilesEvent::SetPrompt(next) => {
                 self.ctx.prompt = next.clone();
-                if let UseCurrentFilesState::Previewing { prompt, error, .. } = &mut self.state {
+                if let UseCurrentFilesState::Previewing { prompt, error, .. } = &mut self.state
+                    && *prompt != next
+                {
                     *prompt = next;
                     *error = None;
                 }
@@ -3469,7 +3474,10 @@ impl BringBackMachine {
                 Vec::new()
             }
             BringBackEvent::SetBranch(next) => {
-                if let BringBackState::Inspecting { branch, error, .. } = &mut self.state {
+                // The field reports text set by the sheet as an edit too.
+                if let BringBackState::Inspecting { branch, error, .. } = &mut self.state
+                    && branch.name != next
+                {
                     branch.set_name(next);
                     *error = None;
                 }
