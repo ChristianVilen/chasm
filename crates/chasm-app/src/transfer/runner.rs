@@ -47,6 +47,7 @@ pub(crate) enum UiEffect {
         worktree: chasm_protocol::WorktreeRef,
     },
     SeedFinishedForLaunch {
+        worktree: chasm_protocol::WorktreeRef,
         context: Box<crate::transfer::machine::UseCurrentFilesContext>,
     },
     OpenLocalWorktree(chasm_protocol::WorktreeRef),
@@ -514,8 +515,8 @@ pub(crate) fn run_effects<V: 'static>(
                     worktree,
                 });
             }
-            Effect::SeedFinishedForLaunch { context } => {
-                immediate.push(UiEffect::SeedFinishedForLaunch { context });
+            Effect::SeedFinishedForLaunch { worktree, context } => {
+                immediate.push(UiEffect::SeedFinishedForLaunch { worktree, context });
             }
             Effect::OpenLocalWorktree(wt) => immediate.push(UiEffect::OpenLocalWorktree(wt)),
             Effect::Close => immediate.push(UiEffect::Close),

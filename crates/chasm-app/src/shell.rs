@@ -5129,7 +5129,11 @@ impl Shell {
                 let _ = window;
                 cx.notify();
             }
-            TransferSheetEvent::SeedFinishedForLaunch { context } => {
+            TransferSheetEvent::SeedFinishedForLaunch { worktree, context } => {
+                cx.emit(WindowEvent::ListRemoteWorktree(
+                    context.server_id.clone(),
+                    worktree.clone(),
+                ));
                 self.sheet = None;
                 self.pending_sheet = Some(PendingSheet::UseCurrentFilesDirect {
                     context: context.clone(),
@@ -5895,6 +5899,9 @@ pub(crate) enum WindowEvent {
     },
     /// Switches to the server and opens a worktree of one of its projects.
     OpenRemoteWorktree(crate::hosts::ServerId, WorktreeRef),
+    /// Opens a worktree of a server's project there, so that the sidebar
+    /// lists the project, and stays where the user is.
+    ListRemoteWorktree(crate::hosts::ServerId, WorktreeRef),
     CopyFromLocal(crate::hosts::ServerId),
     DisconnectServer(crate::hosts::ServerId),
     ReconnectServer(crate::hosts::ServerId),
@@ -6305,6 +6312,13 @@ impl Root {
                     shell.update(cx, |s, cx| s.open_in(worktree, Opens::Project, cx));
                 }
                 cx.notify();
+            }
+            WindowEvent::ListRemoteWorktree(server_id, worktree) => {
+                let host = HostId::Remote(server_id.clone());
+                if let Some(shell) = self.shell_for(&host).cloned() {
+                    let worktree = worktree.clone();
+                    shell.update(cx, |s, cx| s.open_in(worktree, Opens::Project, cx));
+                }
             }
             WindowEvent::CopyFromLocal(server_id) => {
                 if let Some(shell) = self.shell_for(&self.active_host).cloned() {

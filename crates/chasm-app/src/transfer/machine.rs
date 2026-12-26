@@ -724,6 +724,8 @@ pub(crate) enum Effect {
         worktree: WorktreeRef,
     },
     SeedFinishedForLaunch {
+        /// The copy's main checkout on the server.
+        worktree: WorktreeRef,
         context: Box<UseCurrentFilesContext>,
     },
     OpenLocalWorktree(WorktreeRef),
@@ -1865,15 +1867,16 @@ impl SeedMachine {
                     "Copied {} to {}.",
                     repo.name, self.ctx.host_name
                 ))];
-                if let Some(cont) = self.ctx.continuation.clone() {
-                    effects.push(Effect::SeedFinishedForLaunch { context: cont });
+                let worktree = WorktreeRef {
+                    project: remote_project,
+                    path: dest_path,
+                };
+                if let Some(context) = self.ctx.continuation.clone() {
+                    effects.push(Effect::SeedFinishedForLaunch { worktree, context });
                 } else {
                     effects.push(Effect::OpenRemoteProject {
                         server_id: self.ctx.server_id.clone(),
-                        worktree: WorktreeRef {
-                            project: remote_project,
-                            path: dest_path,
-                        },
+                        worktree,
                     });
                     effects.push(Effect::Close);
                 }

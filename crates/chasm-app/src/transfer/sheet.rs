@@ -78,6 +78,7 @@ pub(crate) enum TransferSheetEvent {
     },
     /// Seed copy initiated from `Use current files` finished; resume launch.
     SeedFinishedForLaunch {
+        worktree: WorktreeRef,
         context: Box<UseCurrentFilesContext>,
     },
 }
@@ -679,8 +680,8 @@ impl TransferSheet {
                 server_id,
                 worktree,
             }),
-            UiEffect::SeedFinishedForLaunch { context } => {
-                cx.emit(TransferSheetEvent::SeedFinishedForLaunch { context })
+            UiEffect::SeedFinishedForLaunch { worktree, context } => {
+                cx.emit(TransferSheetEvent::SeedFinishedForLaunch { worktree, context })
             }
             UiEffect::OpenLocalWorktree(wt) => cx.emit(TransferSheetEvent::OpenLocalWorktree(wt)),
             UiEffect::Close => cx.emit(TransferSheetEvent::Close),

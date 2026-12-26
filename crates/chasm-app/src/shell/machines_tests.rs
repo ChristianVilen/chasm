@@ -419,6 +419,45 @@ fn back_leads_to_the_chat_a_servers_heading_was_opened_from(cx: &mut TestAppCont
     assert_eq!(m.shown(cx), at(&build, 3));
 }
 
+/// A project copied to a server opens there, so that the sidebar has it,
+/// while the user goes on here.
+#[gpui::test]
+fn a_project_copied_for_a_send_opens_on_its_server(cx: &mut TestAppContext) {
+    use chasm_protocol::layout::{LayoutAction, PlaceResource};
+    let (m, cx) = mount(&["build"], cx);
+    let (here, build) = (HostId::Local, server("build"));
+    m.connect(&here, chats(&[1]), 1, cx);
+    let mut rows = chats(&[2]);
+    rows.push(project("copied", "Copied", "/home/dev/copied"));
+    rows.push(worktree("copied", "/home/dev/copied", Some("main"), true));
+    m.connect(&build, rows, 2, cx);
+    let shown = m.shown(cx);
+    let worktree = WorktreeRef {
+        project: ProjectId("copied".into()),
+        path: "/home/dev/copied".into(),
+    };
+    let shell = m.shell(&here, cx);
+    let id = build.remote_id().unwrap().clone();
+    shell.update(cx, |_, cx| {
+        cx.emit(WindowEvent::ListRemoteWorktree(id, worktree.clone()))
+    });
+    cx.run_until_parked();
+    let placed: Vec<_> = m.hub(&build, cx).read_with(cx, |hub, _| {
+        (hub.acted().iter())
+            .filter_map(|(_, action)| match action {
+                Action::Layout(LayoutAction::Place {
+                    target,
+                    resource: PlaceResource::Agent { .. },
+                    ..
+                }) => Some(target.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(placed, [workspace::target(&worktree)]);
+    assert_eq!(m.shown(cx), shown);
+}
+
 #[gpui::test]
 fn a_window_opens_on_the_server_the_last_one_showed(cx: &mut TestAppContext) {
     let build = server("build");
