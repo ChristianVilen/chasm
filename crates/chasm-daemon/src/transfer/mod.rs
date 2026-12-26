@@ -1659,7 +1659,7 @@ fn reserve_and_setup_locked(
             } else {
                 ("Internal", format!("{step_tag}:failed"))
             };
-            let msg = format!("setup step {} failed: {}", step.label(), err.message);
+            let msg = crate::remote_launch::setup_failure(step, &err.message);
             // Preserve the failed checkout for diagnosis/retry.
             let _ = shared.with_db(|db| {
                 db.execute(

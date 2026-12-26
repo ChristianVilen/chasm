@@ -24,12 +24,54 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, LaunchRequestId,
-    LaunchStatus, Rejection, RemoteLaunch, SessionStatus, WorktreeRef,
+    LaunchStatus, ProjectId, Rejection, RemoteLaunch, SessionStatus, TransferPreviewToken,
+    WorktreeRef,
 };
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription};
 
-use crate::hosts::{HostChange, HostHandle, HostId, HostRegistry, PendingLaunch, ServerId};
+use serde::{Deserialize, Serialize};
+
+use crate::hosts::{
+    FailedLaunch, HostChange, HostHandle, HostId, HostRegistry, PendingLaunch, ServerId,
+};
 use crate::sidebar::now_ms;
+
+/// Where the user chose to run a draft on a server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchChoice {
+    /// The server's project.
+    pub project: ProjectId,
+    /// The project's name, as the composer shows it.
+    pub project_name: String,
+    pub place: LaunchPlace,
+}
+
+/// The checkout a launch starts its agent in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LaunchPlace {
+    /// Open an existing checkout/worktree on the destination host.
+    Existing {
+        path: String,
+        branch: Option<String>,
+    },
+    /// Create a fresh linked worktree on the destination host.
+    NewWorktree {
+        start: Option<String>,
+        base: Option<String>,
+        name: Option<String>,
+    },
+    /// A new worktree there with the files of the draft's own.
+    CurrentFiles(CurrentFiles),
+}
+
+/// What the user chose when sending a worktree's files to a server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentFiles {
+    /// The files as the user last saw them listed.
+    pub token: TransferPreviewToken,
+    pub branch: String,
+    pub trust_setup: bool,
+}
 
 /// User-facing lifecycle state of one remote launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +113,11 @@ impl RemoteLaunchPhase {
         )
     }
 
+    /// Whether it ended without an agent, so that it can be tried again.
+    pub fn failed(&self) -> bool {
+        matches!(self, Self::NeedsSetup { .. } | Self::Canceled)
+    }
+
     pub fn is_in_flight(&self) -> bool {
         matches!(
             self,
@@ -93,7 +140,8 @@ impl RemoteLaunchPhase {
             Self::Uncertain { .. } => "Checking launch…".to_owned(),
             Self::Accepted { .. } => format!("Accepted by {host_name}"),
             Self::Running { .. } => format!("Running on {host_name}"),
-            Self::SetupUncertain { .. } | Self::NeedsSetup { .. } => "Needs setup".to_owned(),
+            Self::SetupUncertain { .. } => format!("Stopped on {host_name}"),
+            Self::NeedsSetup { .. } => format!("Didn't start on {host_name}"),
             Self::Canceled => "Canceled".to_owned(),
         }
     }
@@ -135,6 +183,9 @@ pub struct TrackedLaunch {
     pub phase: RemoteLaunchPhase,
     pub pinned_store_id: String,
     pub channel: String,
+    pub choice: Option<LaunchChoice>,
+    /// The user dismissed its card in the sidebar.
+    dismissed: bool,
     action_id: Option<ActionId>,
     in_flight_check: Option<FetchId>,
     /// True after disconnect, cold restore, or readiness transition until a
@@ -243,11 +294,12 @@ impl RemoteLaunchCoordinator {
         self.launches.get(&id)
     }
 
-    /// Returns all active, uncertain, or recently settled launches for `server`.
+    /// The active, uncertain and recently settled launches of `server`,
+    /// without those the user dismissed.
     pub fn launches_for(&self, server: &ServerId) -> Vec<&TrackedLaunch> {
         self.launches
             .values()
-            .filter(|l| &l.server_id == server)
+            .filter(|l| &l.server_id == server && !l.dismissed)
             .collect()
     }
 
@@ -266,15 +318,42 @@ impl RemoteLaunchCoordinator {
             .max_by_key(|l| l.generation)
     }
 
-    /// Dismisses a terminal launch entry (`NeedsSetup`, `Canceled`, `Accepted`,
-    /// or `Running`) from the in-memory view once acknowledged by the user.
+    /// Takes a terminal launch off the sidebar once the user acknowledged
+    /// it. A failed one stays with its draft, whose Send tries it again.
     pub fn dismiss(&mut self, request_id: LaunchRequestId, cx: &mut Context<Self>) {
-        if self
-            .launches
-            .get(&request_id)
-            .is_some_and(|l| l.phase.is_terminal())
-        {
+        let Some(launch) = self.launches.get_mut(&request_id) else {
+            return;
+        };
+        if !launch.phase.is_terminal() {
+            return;
+        }
+        if launch.phase.failed() && launch.origin_session.is_some() {
+            launch.dismissed = true;
+        } else {
             self.launches.remove(&request_id);
+        }
+        self.bump_rev();
+        cx.emit(LaunchEvent::Updated(request_id));
+        cx.notify();
+    }
+
+    /// Drops the failed launches of a draft, which goes elsewhere now.
+    pub fn forget_failed(&mut self, host: &HostId, session: SessionId, cx: &mut Context<Self>) {
+        let failed: Vec<_> = (self.launches.values())
+            .filter(|l| {
+                l.phase.failed()
+                    && l.origin_host.as_ref() == Some(host)
+                    && l.origin_session == Some(session)
+            })
+            .map(|l| (l.server_id.clone(), l.request_id))
+            .collect();
+        for (server_id, request_id) in failed {
+            self.launches.remove(&request_id);
+            if let Err(err) = self.registry.update(cx, |reg, cx| {
+                reg.forget_failed_launch(&server_id, request_id, cx)
+            }) {
+                eprintln!("chasm-app: forget a failed launch: {err}");
+            }
             self.bump_rev();
             cx.emit(LaunchEvent::Updated(request_id));
             cx.notify();
@@ -376,6 +455,7 @@ impl RemoteLaunchCoordinator {
             handle: HostHandle,
             ready: bool,
             pending: Vec<PendingLaunch>,
+            failed: Vec<FailedLaunch>,
         }
         let snapshots: Vec<RestoreSnapshot> = {
             let reg = self.registry.read(cx);
@@ -391,6 +471,7 @@ impl RemoteLaunchCoordinator {
                         handle: entry.handle(),
                         ready,
                         pending: rec.pending_launches.clone(),
+                        failed: rec.failed_launches.clone(),
                     })
                 })
                 .collect()
@@ -404,8 +485,41 @@ impl RemoteLaunchCoordinator {
                 handle,
                 ready,
                 pending,
+                failed,
             } = snap;
             self.ensure_hub_sub(&server_id, &handle, cx);
+            for FailedLaunch { launch, reason } in failed {
+                if self.launches.contains_key(&launch.request_id) {
+                    continue;
+                }
+                self.launches.insert(
+                    launch.request_id,
+                    TrackedLaunch {
+                        server_id: server_id.clone(),
+                        host_name: host_name.clone(),
+                        request_id: launch.request_id,
+                        branch: launch.branch,
+                        label: launch.label,
+                        origin_host: launch.origin_host,
+                        origin_session: launch.origin_session,
+                        cancel_requested: launch.cancel_requested,
+                        phase: match reason {
+                            Some(reason) => RemoteLaunchPhase::NeedsSetup { reason },
+                            None => RemoteLaunchPhase::Canceled,
+                        },
+                        pinned_store_id: store_id.clone(),
+                        channel: channel.clone(),
+                        choice: launch.choice,
+                        dismissed: true,
+                        action_id: None,
+                        in_flight_check: None,
+                        needs_reconcile: false,
+                        // A launch still on its way counts before it.
+                        generation: 0,
+                    },
+                );
+                self.bump_rev();
+            }
             for item in pending {
                 if self.launches.contains_key(&item.request_id) {
                     continue;
@@ -428,6 +542,8 @@ impl RemoteLaunchCoordinator {
                         phase,
                         pinned_store_id: store_id.clone(),
                         channel: channel.clone(),
+                        choice: item.choice,
+                        dismissed: false,
                         action_id: None,
                         in_flight_check: None,
                         needs_reconcile: true,
@@ -450,6 +566,7 @@ impl RemoteLaunchCoordinator {
         launch: RemoteLaunch,
         origin: Option<(HostId, SessionId)>,
         label: Option<String>,
+        choice: Option<LaunchChoice>,
         cx: &mut Context<Self>,
     ) -> Result<LaunchRequestId, String> {
         let (handle, host_name, store_id, channel, can_act) = {
@@ -516,12 +633,16 @@ impl RemoteLaunchCoordinator {
             origin_host: origin_host.clone(),
             origin_session,
             cancel_requested: false,
+            choice: choice.clone(),
         };
         // Persist BEFORE dispatch so a crash or drop right after sending always
         // has the logical request_id on disk for recovery.
         self.registry.update(cx, |reg, cx| {
             reg.record_pending_launch(&server_id, pending, cx)
         })?;
+        if let (Some(host), Some(session)) = (&origin_host, origin_session) {
+            self.forget_failed(host, session, cx);
+        }
 
         self.ensure_hub_sub(&server_id, &handle, cx);
         let generation = self.bump_gen();
@@ -539,6 +660,8 @@ impl RemoteLaunchCoordinator {
                 phase: RemoteLaunchPhase::Starting,
                 pinned_store_id: store_id,
                 channel,
+                choice,
+                dismissed: false,
                 action_id: None,
                 in_flight_check: None,
                 needs_reconcile: false,
@@ -917,7 +1040,19 @@ impl RemoteLaunchCoordinator {
         let origin_host = existing.origin_host.clone();
         let origin_session = existing.origin_session;
 
-        let persist_err = self.resolve_persisted(&server_id, request_id, cx).err();
+        let persist_err = match &outcome {
+            LaunchOutcome::Accepted { .. } => self.resolve_persisted(&server_id, request_id, cx),
+            LaunchOutcome::Refused { reason } => {
+                let reason = Some(reason.clone());
+                self.registry.update(cx, |reg, cx| {
+                    reg.fail_pending_launch(&server_id, request_id, reason, cx)
+                })
+            }
+            LaunchOutcome::Canceled => self.registry.update(cx, |reg, cx| {
+                reg.fail_pending_launch(&server_id, request_id, None, cx)
+            }),
+        }
+        .err();
         self.polls.remove(&request_id);
         let settled_event = match outcome {
             LaunchOutcome::Accepted {
@@ -947,6 +1082,9 @@ impl RemoteLaunchCoordinator {
                     };
                 }
                 self.refresh_running_state(&server_id, request_id, cx);
+                if let (Some(host), Some(session)) = (&origin_host, origin_session) {
+                    self.forget_failed(host, session, cx);
+                }
                 Some(LaunchEvent::Settled {
                     server_id,
                     request_id,
@@ -1045,8 +1183,7 @@ impl RemoteLaunchCoordinator {
                         // or durably cancel without hiding recovery controls.
                         entry.phase = RemoteLaunchPhase::SetupUncertain {
                             reason: format!(
-                                "Setup step on {host_name} ({}) did not finish cleanly. Inspect the worktree or cancel before retrying.",
-                                step.unwrap_or_default()
+                                "Setup on {host_name} didn't finish. Cancel, then send again."
                             ),
                         };
                     } else {
@@ -1388,7 +1525,7 @@ pub(crate) mod tests {
     use crate::hosts::ServerRecord;
     use chasm_client::{ConnState, Event};
     use chasm_model::InstanceId;
-    use chasm_protocol::{DaemonPhase, FetchBody, ProjectId};
+    use chasm_protocol::{DaemonPhase, FetchBody};
 
     fn daemon_ready_events(store_id: &str) -> Vec<Event> {
         vec![
@@ -1478,6 +1615,7 @@ pub(crate) mod tests {
                     make_payload(request_id, "store-build", "stable"),
                     Some((HostId::Local, format!("{:026}", 1).parse().unwrap())),
                     Some("build › From main".into()),
+                    None,
                     cx,
                 )
             })
@@ -1590,6 +1728,7 @@ pub(crate) mod tests {
                     make_payload(missing_req, "store-build", "stable"),
                     None,
                     None,
+                    None,
                     cx,
                 )
             })
@@ -1628,6 +1767,7 @@ pub(crate) mod tests {
             c.submit(
                 sid.clone(),
                 make_payload(race_req, "store-build", "stable"),
+                None,
                 None,
                 None,
                 cx,
@@ -1700,6 +1840,7 @@ pub(crate) mod tests {
                     make_payload(refused_req, "store-build", "stable"),
                     None,
                     None,
+                    None,
                     cx,
                 )
             })
@@ -1737,6 +1878,7 @@ pub(crate) mod tests {
                     make_payload(hook_req, "store-build", "stable"),
                     None,
                     None,
+                    None,
                     cx,
                 )
             })
@@ -1764,12 +1906,116 @@ pub(crate) mod tests {
         cx.run_until_parked();
         assert!(matches!(
             coord.read_with(cx, |c, _| c.get(hook_req).map(|l| l.phase.clone())),
-            Some(RemoteLaunchPhase::SetupUncertain { reason }) if reason.contains("hook:0:uncertain")
+            Some(RemoteLaunchPhase::SetupUncertain { reason }) if reason.contains("Cancel, then send again")
         ));
         assert!(
             !reg.read_with(cx, |r, _| r.pending_launches_for(&sid).is_empty()),
             "uncertain setup hook must keep persisted record until canceled or resolved"
         );
+    }
+
+    /// How a launch ends is kept with where it was to run, across restarts,
+    /// until its draft goes elsewhere or is launched again.
+    #[gpui::test]
+    fn a_failed_launch_keeps_its_place_until_its_draft_goes_elsewhere(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = ServerId::parse("srv-build").unwrap();
+        let host = HostId::Remote(sid.clone());
+        let draft: SessionId = format!("{:026}", 5).parse().unwrap();
+        let choice = LaunchChoice {
+            project: ProjectId("proj-1".into()),
+            project_name: "ledger".into(),
+            place: LaunchPlace::CurrentFiles(CurrentFiles {
+                token: TransferPreviewToken {
+                    worktree_top: "/w".into(),
+                    head: "h".into(),
+                    index_tree: "i".into(),
+                    work_tree: "t".into(),
+                    mode: chasm_protocol::TransferMode::WorkingTree {},
+                    object_format: "sha1".into(),
+                },
+                branch: "csv".into(),
+                trust_setup: true,
+            }),
+        };
+        let reg = cx.update(|cx| HostRegistry::init_offline_in_dir(dir.path(), cx));
+        let rec = ServerRecord::new(sid.clone(), "build", "build.local", "store-build", "stable");
+        reg.update(cx, |r, cx| r.attach_remote_offline(rec, cx).unwrap());
+        bring_ready(&reg, &host, "store-build", cx);
+        let coord = cx.update(|cx| RemoteLaunchCoordinator::init(reg.clone(), cx));
+
+        let run = |status: LaunchStatus, cx: &mut gpui::TestAppContext| {
+            let request_id = LaunchRequestId(chasm_client::new_action_id());
+            coord.update(cx, |c, cx| {
+                let launch = make_payload(request_id, "store-build", "stable");
+                let origin = Some((HostId::Local, draft));
+                c.submit(sid.clone(), launch, origin, None, Some(choice.clone()), cx)
+                    .unwrap();
+                c.apply_status(request_id, status, cx);
+            });
+            cx.run_until_parked();
+            request_id
+        };
+        // Another start of the app.
+        let reopened = |cx: &mut gpui::TestAppContext| {
+            let reg = cx.update(|cx| HostRegistry::init_offline_in_dir(dir.path(), cx));
+            assert!(reg.read_with(cx, |r, _| r.pending_launches_for(&sid).is_empty()));
+            cx.update(|cx| RemoteLaunchCoordinator::init(reg, cx))
+        };
+        let refused = || LaunchStatus::Refused {
+            reason: "setup failed".into(),
+        };
+        let first = run(refused(), cx);
+        coord.update(cx, |c, cx| c.dismiss(first, cx));
+        for coord in [coord.clone(), reopened(cx)] {
+            coord.read_with(cx, |c, _| {
+                let kept = c.for_origin(&HostId::Local, draft).unwrap();
+                assert_eq!(kept.request_id, first);
+                assert_eq!(kept.choice.as_ref(), Some(&choice));
+                assert!(matches!(
+                    &kept.phase,
+                    RemoteLaunchPhase::NeedsSetup { reason } if reason == "setup failed"
+                ));
+                assert!(c.launches_for(&sid).is_empty());
+            });
+        }
+        // The next one takes its place.
+        let second = run(LaunchStatus::Canceled {}, cx);
+        let again = reopened(cx);
+        again.read_with(cx, |c, _| {
+            assert!(c.get(first).is_none());
+            let kept = c.for_origin(&HostId::Local, draft).unwrap();
+            assert_eq!(
+                (kept.request_id, &kept.phase),
+                (second, &RemoteLaunchPhase::Canceled)
+            );
+            assert_eq!(kept.choice.as_ref(), Some(&choice));
+        });
+        coord.update(cx, |c, cx| c.forget_failed(&HostId::Local, draft, cx));
+        for coord in [coord.clone(), reopened(cx)] {
+            coord.read_with(cx, |c, _| {
+                assert!(c.for_origin(&HostId::Local, draft).is_none())
+            });
+        }
+        // Nor does one stay once a launch got through.
+        run(refused(), cx);
+        run(
+            LaunchStatus::Accepted {
+                session: format!("{:026}", 6).parse().unwrap(),
+                prompt: chasm_client::new_action_id(),
+                worktree: WorktreeRef {
+                    project: ProjectId("proj-1".into()),
+                    path: "/srv/w".into(),
+                },
+                branch: None,
+            },
+            cx,
+        );
+        reopened(cx).read_with(cx, |c, _| {
+            assert!(c.for_origin(&HostId::Local, draft).is_none());
+        });
     }
 
     #[test]
@@ -1819,7 +2065,7 @@ pub(crate) mod tests {
                 reason: "auth".into()
             }
             .label("build"),
-            "Needs setup"
+            "Didn't start on build"
         );
     }
 
@@ -1847,6 +2093,7 @@ pub(crate) mod tests {
                 origin_host: Some(HostId::Local),
                 origin_session: Some(origin_session),
                 cancel_requested: false,
+                choice: None,
             });
             reg.update(cx, |r, cx| {
                 r.attach_remote_offline(rec, cx).unwrap();
@@ -1895,6 +2142,7 @@ pub(crate) mod tests {
                     make_payload(req_id, "store-old", "stable"),
                     None,
                     Some("accepted-old".into()),
+                    None,
                     cx,
                 )
             })

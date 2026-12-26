@@ -400,6 +400,7 @@ enum PendingSheet {
         prompt: String,
         agent: chasm_protocol::LaunchAgent,
         origin_session: SessionId,
+        again: Option<Box<(ProjectId, crate::remote_launch::CurrentFiles)>>,
     },
     /// Resume `Use current files` with a pre-built context (after seed copy).
     UseCurrentFilesDirect {
@@ -3850,8 +3851,9 @@ impl Shell {
                 prompt,
                 agent,
                 origin_session,
+                again,
             } => {
-                let Some(ctx) = self.build_use_current_files_context(
+                let Some(mut ctx) = self.build_use_current_files_context(
                     &server_id,
                     prompt,
                     agent,
@@ -3864,6 +3866,7 @@ impl Shell {
                     );
                     return;
                 };
+                ctx.again = again.map(|again| *again);
                 let data_dir = self.paths.data_dir.clone();
                 let view = cx.new(|cx| {
                     crate::transfer::TransferSheet::new_use_current_files(ctx, data_dir, window, cx)
@@ -4915,6 +4918,7 @@ impl Shell {
         prompt: String,
         agent: chasm_protocol::LaunchAgent,
         origin_session: SessionId,
+        again: Option<(ProjectId, crate::remote_launch::CurrentFiles)>,
         cx: &mut Context<Self>,
     ) {
         self.pending_sheet = Some(PendingSheet::UseCurrentFiles {
@@ -4922,6 +4926,7 @@ impl Shell {
             prompt,
             agent,
             origin_session,
+            again: again.map(Box::new),
         });
         cx.notify();
     }
@@ -5030,6 +5035,7 @@ impl Shell {
             origin_session: Some(origin_session),
             prompt,
             agent,
+            again: None,
         })
     }
 
@@ -9125,8 +9131,15 @@ pub(crate) mod tests {
         let request_id = LaunchRequestId(chasm_client::new_action_id());
         coord.update(cx, |c, cx| {
             let launch = launch_tests::make_payload(request_id, "store-b", "stable");
-            c.submit(sid.clone(), launch, Some((host.clone(), source)), None, cx)
-                .unwrap();
+            c.submit(
+                sid.clone(),
+                launch,
+                Some((host.clone(), source)),
+                None,
+                None,
+                cx,
+            )
+            .unwrap();
             assert_eq!(c.launches_for(&sid).len(), 1);
         });
         let _win = cx.add_window(|window, cx| super::Root::new(paths, window, cx));

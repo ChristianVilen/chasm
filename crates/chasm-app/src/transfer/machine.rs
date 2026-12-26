@@ -19,6 +19,7 @@ use chasm_protocol::{
 };
 
 use crate::hosts::{HostId, ServerId};
+use crate::remote_launch::{CurrentFiles, LaunchChoice, LaunchPlace};
 use crate::transfer::origin::TransferOrigin;
 
 /// Threshold above which initial transfers show an explicit large-size notice.
@@ -665,6 +666,7 @@ pub(crate) enum Effect {
         origin_host: HostId,
         origin_session: Option<chasm_model::SessionId>,
         label: String,
+        choice: Option<LaunchChoice>,
         origin: TransferOrigin,
     },
     RecordOrigin {
@@ -1916,6 +1918,9 @@ pub(crate) struct UseCurrentFilesContext {
     pub origin_session: Option<chasm_model::SessionId>,
     pub prompt: String,
     pub agent: LaunchAgent,
+    /// The server's project and what was sent there by the launch this one
+    /// tries again. It goes by itself if the files are still the same.
+    pub again: Option<(ProjectId, CurrentFiles)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2092,6 +2097,8 @@ pub(crate) struct UseCurrentFilesMachine {
     pub state: UseCurrentFilesState,
     pub op_gen: u64,
     cached_remote_branches: Option<Vec<String>>,
+    /// What the user sent.
+    sent: Option<CurrentFiles>,
 }
 
 impl UseCurrentFilesMachine {
@@ -2109,6 +2116,7 @@ impl UseCurrentFilesMachine {
             },
             op_gen: 1,
             cached_remote_branches: None,
+            sent: None,
         };
         (this, vec![Effect::FetchLocal { op_gen: 1, query }])
     }
@@ -2187,6 +2195,74 @@ impl UseCurrentFilesMachine {
         branch.is_ready_valid()
             && !prompt.trim().is_empty()
             && p.total_bytes <= MAX_TRANSFER_BUNDLE_BYTES
+    }
+
+    /// Whether the files of a launch tried again are being checked, so that
+    /// there is nothing for the user to fill in yet.
+    pub(crate) fn checking_again(&self) -> bool {
+        self.ctx.again.is_some() && matches!(self.state, UseCurrentFilesState::Previewing { .. })
+    }
+
+    /// Whether a launch tried again can go: its files are as they were.
+    pub(crate) fn sends_again(&self) -> bool {
+        let UseCurrentFilesState::Previewing { branch, .. } = &self.state else {
+            return false;
+        };
+        self.checking_again() && !matches!(branch.existing, Load::Loading) && self.can_send()
+    }
+
+    /// Leaves a launch tried again to the user once it can't go by itself.
+    fn settle_again(&mut self) {
+        let Some((_, files)) = &self.ctx.again else {
+            return;
+        };
+        let UseCurrentFilesState::Previewing {
+            preview,
+            branch,
+            stale_error,
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        if matches!(preview, Load::Loading) || matches!(branch.existing, Load::Loading) {
+            return;
+        }
+        let changed = matches!(preview, Load::Ready(p) if p.token != files.token);
+        if changed {
+            *stale_error =
+                Some("The files changed since the last try. Check them, then send.".to_owned());
+        }
+        if changed || !self.can_send() {
+            self.ctx.again = None;
+        }
+    }
+
+    /// Shows the files to send to `dest_project`, as they were chosen for
+    /// the launch this one tries again, if it does.
+    fn first_preview(
+        &mut self,
+        pairing_id: String,
+        dest_project: ProjectId,
+        dest_root: String,
+    ) -> Vec<Effect> {
+        // What was chosen for one project says nothing about another.
+        self.ctx
+            .again
+            .take_if(|(project, _)| *project != dest_project);
+        let (mode, trust_setup, branch) = match &self.ctx.again {
+            Some((_, f)) => (f.token.mode, f.trust_setup, Some(f.branch.clone())),
+            None => (TransferMode::WorkingTree {}, false, None),
+        };
+        self.enter_preview(
+            Some(pairing_id),
+            dest_project,
+            dest_root,
+            mode,
+            trust_setup,
+            None,
+            branch,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2308,6 +2384,13 @@ impl UseCurrentFilesMachine {
                 if op_gen != self.op_gen {
                     return Vec::new();
                 }
+                let again = self.ctx.again.as_ref().map(|(project, _)| project);
+                let result = result.map(|mut pairings| {
+                    match (pairings.iter()).position(|p| Some(&p.dest_project_id) == again) {
+                        Some(at) => vec![pairings.swap_remove(at)],
+                        None => pairings,
+                    }
+                });
                 match result {
                     Ok(pairings) if pairings.len() > 1 => {
                         let items = pairings
@@ -2329,15 +2412,7 @@ impl UseCurrentFilesMachine {
                     }
                     Ok(mut pairings) if pairings.len() == 1 => {
                         let p = pairings.remove(0);
-                        self.enter_preview(
-                            Some(p.pairing_id),
-                            p.dest_project_id,
-                            p.dest_main_root,
-                            TransferMode::WorkingTree {},
-                            false,
-                            None,
-                            None,
-                        )
+                        self.first_preview(p.pairing_id, p.dest_project_id, p.dest_main_root)
                     }
                     Ok(_) => {
                         if let Some(origin_url) = self.ctx.origin_url.clone() {
@@ -2409,15 +2484,7 @@ impl UseCurrentFilesMachine {
                     return Vec::new();
                 }
                 match result {
-                    Ok(p) => self.enter_preview(
-                        Some(p.pairing_id),
-                        p.dest_project_id,
-                        p.dest_main_root,
-                        TransferMode::WorkingTree {},
-                        false,
-                        None,
-                        None,
-                    ),
+                    Ok(p) => self.first_preview(p.pairing_id, p.dest_project_id, p.dest_main_root),
                     Err(e) => {
                         if let UseCurrentFilesState::ResolvingPairing { error, .. } =
                             &mut self.state
@@ -2498,6 +2565,7 @@ impl UseCurrentFilesMachine {
                         Err(e) => Load::Failed(e),
                     };
                 }
+                self.settle_again();
                 Vec::new()
             }
             UseCurrentFilesEvent::RemoteBranchesReady { op_gen, result } => {
@@ -2506,10 +2574,18 @@ impl UseCurrentFilesMachine {
                 }
                 if let UseCurrentFilesState::Previewing { branch, .. } = &mut self.state {
                     let base = self.ctx.local_branch.as_deref().unwrap_or("task");
-                    if let Some(cached) = branch.apply_existing(result, base, "remote") {
+                    let named = branch.name.clone();
+                    let own = !named.starts_with(&unique_branch_name(base, "remote", &[]));
+                    // A failed launch can leave its branch on the server.
+                    let (base, suffix) = match &self.ctx.again {
+                        Some(_) if own => (named.as_str(), "2"),
+                        _ => (base, "remote"),
+                    };
+                    if let Some(cached) = branch.apply_existing(result, base, suffix) {
                         self.cached_remote_branches = Some(cached);
                     }
                 }
+                self.settle_again();
                 Vec::new()
             }
             UseCurrentFilesEvent::SetBranch(next) => {
@@ -2565,6 +2641,12 @@ impl UseCurrentFilesMachine {
                     return Vec::new();
                 }
                 self.op_gen += 1;
+                self.ctx.again = None;
+                self.sent = Some(CurrentFiles {
+                    token: preview.token.clone(),
+                    branch: branch.name.trim().to_owned(),
+                    trust_setup,
+                });
                 let local_head = preview.token.head.clone();
                 // Negotiate shared history via CommonCommits before preparing
                 // the bundle so paired checkouts produce incremental bundles
@@ -2863,6 +2945,7 @@ impl UseCurrentFilesMachine {
                     return Vec::new();
                 };
                 self.op_gen += 1;
+                let project = dest_project.clone();
                 let launch = RemoteLaunch {
                     request_id,
                     store_id: self.ctx.dest_store_id.clone(),
@@ -2901,6 +2984,11 @@ impl UseCurrentFilesMachine {
                         origin_host: HostId::Local,
                         origin_session: self.ctx.origin_session,
                         label: format!("{} › {branch}", self.ctx.host_name),
+                        choice: self.sent.take().map(|files| LaunchChoice {
+                            project,
+                            project_name: self.ctx.local_project_name.clone(),
+                            place: LaunchPlace::CurrentFiles(files),
+                        }),
                         origin,
                     },
                     Effect::Close,

@@ -524,7 +524,7 @@ impl TransferSheet {
                 _ => (PrimaryInputKind::None, String::new()),
             },
             ActiveFlow::UseCurrentFiles(m) => match &m.state {
-                UseCurrentFilesState::Previewing { branch, .. } => {
+                UseCurrentFilesState::Previewing { branch, .. } if !m.checking_again() => {
                     (PrimaryInputKind::LaunchBranch, branch.name.clone())
                 }
                 _ => (PrimaryInputKind::None, String::new()),
@@ -582,6 +582,9 @@ impl TransferSheet {
         };
         self.sync_inputs(cx);
         self.dispatch(effects, cx);
+        if matches!(&self.flow, ActiveFlow::UseCurrentFiles(m) if m.sends_again()) {
+            self.confirm(cx);
+        }
         cx.notify();
     }
 
@@ -1130,6 +1133,11 @@ impl TransferSheet {
                         None,
                         vec![self.cancel_action("Cancel", cx)],
                     )
+            }
+            UseCurrentFilesState::Previewing { .. } if m.checking_again() => {
+                Parts::new(&format!("Sending files to {host}"), cx)
+                    .body(sheet::checking("Looking at the files…", cx))
+                    .foot(None, None, vec![self.cancel_action("Cancel", cx)])
             }
             UseCurrentFilesState::Previewing {
                 dest_root,

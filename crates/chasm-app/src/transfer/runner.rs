@@ -394,6 +394,7 @@ pub(crate) fn run_effects<V: 'static>(
                 origin_host,
                 origin_session,
                 label,
+                choice,
                 origin,
             } => {
                 let request_id = launch.request_id;
@@ -407,12 +408,21 @@ pub(crate) fn run_effects<V: 'static>(
                     ));
                     continue;
                 };
+                // The draft is what is sent if this launch is tried again.
+                if let Some(session) = origin_session
+                    && let Some(handle) = HostRegistry::try_global(cx)
+                        .and_then(|r| r.read(cx).entry(&origin_host).map(|e| e.handle()))
+                {
+                    let prompt = launch.prompt.clone();
+                    (handle.actions()).update(cx, |a, cx| a.edited(session, &prompt, cx));
+                }
                 let submit_res = coord.update(cx, |c, cx| {
                     c.submit(
                         server_id,
                         *launch,
                         origin_session.map(|s| (origin_host, s)),
                         Some(label),
+                        choice,
                         cx,
                     )
                 });

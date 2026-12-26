@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::remote_launch::LaunchChoice;
 use chasm_client::ssh::{
     AliasOutcome, AliasRegistry, HostIdentity, SshConfig, SshConnector, SshHandle, SshOptions,
     SshTransport,
@@ -159,6 +160,141 @@ pub struct PendingLaunch {
     /// Durable intent flag when the user requested cancellation before the
     /// destination confirmed a terminal decision.
     pub cancel_requested: bool,
+    /// Where the user chose to run it, so that it can be tried again.
+    pub choice: Option<LaunchChoice>,
+}
+
+impl PendingLaunch {
+    fn to_json(&self) -> Value {
+        let mut obj = json!({
+            "request_id": self.request_id.0.to_string(),
+            "project": self.project,
+            "created_at_ms": self.created_at_ms,
+        });
+        if let Some(branch) = &self.branch {
+            obj["branch"] = json!(branch);
+        }
+        if let Some(label) = &self.label {
+            obj["label"] = json!(label);
+        }
+        if let Some(origin_host) = &self.origin_host {
+            obj["origin_host"] = json!(origin_host.to_string());
+        }
+        if let Some(origin_session) = self.origin_session {
+            obj["origin_session"] = json!(origin_session.to_string());
+        }
+        if self.cancel_requested {
+            obj["cancel_requested"] = json!(true);
+        }
+        if let Some(choice) = &self.choice {
+            obj["choice"] = json!(choice);
+        }
+        obj
+    }
+
+    fn from_json(item: &Value) -> Result<Self, String> {
+        let raw_id = item
+            .get("request_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "pending launch missing request_id".to_owned())?;
+        let action_id: ActionId = raw_id
+            .parse()
+            .map_err(|e| format!("invalid pending launch request_id {raw_id:?}: {e}"))?;
+        let request_id = LaunchRequestId(action_id);
+        let project = item
+            .get("project")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "pending launch missing project".to_owned())?
+            .to_owned();
+        let created_at_ms = match item.get("created_at_ms") {
+            None | Some(Value::Null) => 0,
+            Some(Value::Number(n)) => n
+                .as_i64()
+                .ok_or_else(|| "pending launch created_at_ms must be an integer".to_owned())?,
+            Some(_) => {
+                return Err("pending launch created_at_ms must be an integer".to_owned());
+            }
+        };
+        let branch = match item.get("branch") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => return Err("pending launch branch must be a string".to_owned()),
+        };
+        let label = match item.get("label") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => return Err("pending launch label must be a string".to_owned()),
+        };
+        let origin_host = match item.get("origin_host") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s == "local" => Some(HostId::Local),
+            Some(Value::String(s)) => {
+                let raw = s
+                    .strip_prefix("remote:")
+                    .ok_or_else(|| format!("invalid pending launch origin_host {s:?}"))?;
+                Some(HostId::Remote(ServerId::parse(raw)?))
+            }
+            Some(_) => {
+                return Err("pending launch origin_host must be a string".to_owned());
+            }
+        };
+        let origin_session = match item.get("origin_session") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(
+                s.parse::<chasm_model::SessionId>()
+                    .map_err(|e| format!("invalid pending launch origin_session {s:?}: {e}"))?,
+            ),
+            Some(_) => {
+                return Err("pending launch origin_session must be a string".to_owned());
+            }
+        };
+        let cancel_requested = match item.get("cancel_requested") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                return Err("pending launch cancel_requested must be a boolean".to_owned());
+            }
+        };
+        Ok(Self {
+            request_id,
+            project,
+            branch,
+            created_at_ms,
+            label,
+            origin_host,
+            origin_session,
+            cancel_requested,
+            // Another build's choice may not be known here.
+            choice: (item.get("choice"))
+                .and_then(|choice| serde_json::from_value(choice.clone()).ok()),
+        })
+    }
+}
+
+/// A launch that ended without an agent, kept until its draft goes
+/// somewhere: the draft's next Send tries it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedLaunch {
+    pub launch: PendingLaunch,
+    /// Why it failed; `None` when the user canceled it.
+    pub reason: Option<String>,
+}
+
+impl FailedLaunch {
+    fn to_json(&self) -> Value {
+        let mut obj = self.launch.to_json();
+        if let Some(reason) = &self.reason {
+            obj["reason"] = json!(reason);
+        }
+        obj
+    }
+
+    fn from_json(item: &Value) -> Result<Self, String> {
+        Ok(Self {
+            launch: PendingLaunch::from_json(item)?,
+            reason: (item.get("reason").and_then(Value::as_str)).map(str::to_owned),
+        })
+    }
 }
 
 /// Persistent desktop registration record for a remote server.
@@ -183,6 +319,8 @@ pub struct ServerRecord {
     pub last_activity_seq: u64,
     /// Pending remote launches whose terminal outcomes are not yet confirmed.
     pub pending_launches: Vec<PendingLaunch>,
+    /// The last launch of each draft that ended without an agent.
+    pub failed_launches: Vec<FailedLaunch>,
 }
 
 #[allow(dead_code)]
@@ -205,6 +343,7 @@ impl ServerRecord {
             last_synced_ms: None,
             last_activity_seq: 0,
             pending_launches: Vec::new(),
+            failed_launches: Vec::new(),
         }
     }
 
@@ -232,32 +371,8 @@ impl ServerRecord {
     }
 
     fn to_json(&self) -> Value {
-        let launches: Vec<Value> = self
-            .pending_launches
-            .iter()
-            .map(|l| {
-                let mut obj = json!({
-                    "request_id": l.request_id.0.to_string(),
-                    "project": l.project,
-                    "created_at_ms": l.created_at_ms,
-                });
-                if let Some(branch) = &l.branch {
-                    obj["branch"] = json!(branch);
-                }
-                if let Some(label) = &l.label {
-                    obj["label"] = json!(label);
-                }
-                if let Some(origin_host) = &l.origin_host {
-                    obj["origin_host"] = json!(origin_host.to_string());
-                }
-                if let Some(origin_session) = l.origin_session {
-                    obj["origin_session"] = json!(origin_session.to_string());
-                }
-                if l.cancel_requested {
-                    obj["cancel_requested"] = json!(true);
-                }
-                obj
-            })
+        let launches: Vec<Value> = (self.pending_launches.iter())
+            .map(PendingLaunch::to_json)
             .collect();
         let mut v = json!({
             "id": self.id.as_str(),
@@ -276,6 +391,12 @@ impl ServerRecord {
         }
         if !launches.is_empty() {
             v["pending_launches"] = json!(launches);
+        }
+        if !self.failed_launches.is_empty() {
+            let failed: Vec<Value> = (self.failed_launches.iter())
+                .map(FailedLaunch::to_json)
+                .collect();
+            v["failed_launches"] = json!(failed);
         }
         v
     }
@@ -333,84 +454,21 @@ impl ServerRecord {
                 .as_array()
                 .ok_or_else(|| "pending_launches must be an array".to_owned())?;
             for item in arr {
-                let raw_id = item
-                    .get("request_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "pending launch missing request_id".to_owned())?;
-                let action_id: ActionId = raw_id
-                    .parse()
-                    .map_err(|e| format!("invalid pending launch request_id {raw_id:?}: {e}"))?;
-                let request_id = LaunchRequestId(action_id);
-                if !seen_launches.insert(request_id) {
-                    return Err(format!("duplicate pending launch request_id {raw_id}"));
+                let launch = PendingLaunch::from_json(item)?;
+                if !seen_launches.insert(launch.request_id) {
+                    return Err(format!(
+                        "duplicate pending launch request_id {}",
+                        launch.request_id.0
+                    ));
                 }
-                let project = item
-                    .get("project")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "pending launch missing project".to_owned())?
-                    .to_owned();
-                let created_at_ms = match item.get("created_at_ms") {
-                    None | Some(Value::Null) => 0,
-                    Some(Value::Number(n)) => n.as_i64().ok_or_else(|| {
-                        "pending launch created_at_ms must be an integer".to_owned()
-                    })?,
-                    Some(_) => {
-                        return Err("pending launch created_at_ms must be an integer".to_owned());
-                    }
-                };
-                let branch = match item.get("branch") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(s)) => Some(s.clone()),
-                    Some(_) => return Err("pending launch branch must be a string".to_owned()),
-                };
-                let label = match item.get("label") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(s)) => Some(s.clone()),
-                    Some(_) => return Err("pending launch label must be a string".to_owned()),
-                };
-                let origin_host = match item.get("origin_host") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(s)) if s == "local" => Some(HostId::Local),
-                    Some(Value::String(s)) => {
-                        let raw = s
-                            .strip_prefix("remote:")
-                            .ok_or_else(|| format!("invalid pending launch origin_host {s:?}"))?;
-                        Some(HostId::Remote(ServerId::parse(raw)?))
-                    }
-                    Some(_) => {
-                        return Err("pending launch origin_host must be a string".to_owned());
-                    }
-                };
-                let origin_session = match item.get("origin_session") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(s)) => {
-                        Some(s.parse::<chasm_model::SessionId>().map_err(|e| {
-                            format!("invalid pending launch origin_session {s:?}: {e}")
-                        })?)
-                    }
-                    Some(_) => {
-                        return Err("pending launch origin_session must be a string".to_owned());
-                    }
-                };
-                let cancel_requested = match item.get("cancel_requested") {
-                    None | Some(Value::Null) => false,
-                    Some(Value::Bool(b)) => *b,
-                    Some(_) => {
-                        return Err("pending launch cancel_requested must be a boolean".to_owned());
-                    }
-                };
-                pending_launches.push(PendingLaunch {
-                    request_id,
-                    project,
-                    branch,
-                    created_at_ms,
-                    label,
-                    origin_host,
-                    origin_session,
-                    cancel_requested,
-                });
+                pending_launches.push(launch);
             }
         }
+        let failed_launches = (v.get("failed_launches").and_then(Value::as_array))
+            .into_iter()
+            .flatten()
+            .filter_map(|item| FailedLaunch::from_json(item).ok())
+            .collect();
         Ok(Self {
             id,
             display_name,
@@ -422,6 +480,7 @@ impl ServerRecord {
             last_synced_ms,
             last_activity_seq,
             pending_launches,
+            failed_launches,
         })
     }
 }
@@ -1379,6 +1438,9 @@ impl HostRegistry {
             ));
         }
         let mut updated = existing;
+        if updated.store_id != new_store_id {
+            updated.failed_launches.clear();
+        }
         updated.store_id = new_store_id;
         if abandon_pending_launches {
             updated.pending_launches.clear();
@@ -1550,6 +1612,54 @@ impl HostRegistry {
             let before = rec.pending_launches.len();
             rec.pending_launches.retain(|l| l.request_id != request_id);
             Ok(rec.pending_launches.len() != before)
+        })? {
+            cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
+            cx.notify();
+        }
+        Ok(())
+    }
+
+    /// Keeps a pending launch that ended without an agent, `reason` saying
+    /// why unless the user canceled it, in place of its draft's last one.
+    pub fn fail_pending_launch(
+        &mut self,
+        id: &ServerId,
+        request_id: LaunchRequestId,
+        reason: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.update_record(id, |rec| {
+            let pending = &mut rec.pending_launches;
+            let Some(at) = pending.iter().position(|l| l.request_id == request_id) else {
+                return Ok(false);
+            };
+            let launch = pending.remove(at);
+            if launch.origin_session.is_some() {
+                rec.failed_launches.retain(|f| {
+                    f.launch.origin_session != launch.origin_session
+                        || f.launch.origin_host != launch.origin_host
+                });
+                rec.failed_launches.push(FailedLaunch { launch, reason });
+            }
+            Ok(true)
+        })? {
+            cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
+            cx.notify();
+        }
+        Ok(())
+    }
+
+    /// Drops a failed launch that is no longer to be tried again.
+    pub fn forget_failed_launch(
+        &mut self,
+        id: &ServerId,
+        request_id: LaunchRequestId,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.update_record(id, |rec| {
+            let before = rec.failed_launches.len();
+            (rec.failed_launches).retain(|f| f.launch.request_id != request_id);
+            Ok(rec.failed_launches.len() != before)
         })? {
             cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
             cx.notify();
@@ -2055,6 +2165,7 @@ mod tests {
             origin_host: Some(HostId::Local),
             origin_session: Some(format!("{:026}", 7).parse().unwrap()),
             cancel_requested: true,
+            choice: None,
         });
         store.save(std::slice::from_ref(&rec)).unwrap();
 
@@ -2263,6 +2374,7 @@ mod tests {
                     origin_host: None,
                     origin_session: None,
                     cancel_requested: false,
+                    choice: None,
                 },
                 cx,
             )
@@ -3134,6 +3246,7 @@ mod tests {
             origin_host: None,
             origin_session: None,
             cancel_requested: false,
+            choice: None,
         });
         reg.update(cx, |r, cx| {
             r.attach_remote_offline(rec, cx).unwrap();
@@ -3172,6 +3285,7 @@ mod tests {
             origin_host: None,
             origin_session: None,
             cancel_requested: false,
+            choice: None,
         });
         let mut rec_b = make_record("srv-force-b", "Wiped B", "b.local", "store-b", "stable");
         rec_b.pending_launches.push(PendingLaunch {
@@ -3183,6 +3297,7 @@ mod tests {
             origin_host: None,
             origin_session: None,
             cancel_requested: false,
+            choice: None,
         });
         reg.update(cx, |r, cx| {
             r.attach_remote_offline(rec_a, cx).unwrap();

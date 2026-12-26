@@ -39,6 +39,10 @@ use super::{ChatView, Mode};
 use crate::actions::worktree::{self, Outcome};
 use crate::branch_picker::{Picked, invalid_name};
 use crate::icons::{Icon, icon};
+use crate::remote_launch::{
+    CurrentFiles, LaunchChoice, LaunchPlace as CrossHostTarget, RemoteLaunchCoordinator,
+    RemoteLaunchPhase, TrackedLaunch,
+};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::Fetched;
@@ -172,6 +176,9 @@ pub struct UseCurrentFilesRequested {
     pub server_id: crate::hosts::ServerId,
     pub prompt: String,
     pub agent: chasm_protocol::LaunchAgent,
+    /// The server's project and what was sent there, when a launch that
+    /// failed is tried again.
+    pub again: Option<(ProjectId, CurrentFiles)>,
 }
 
 impl EventEmitter<UseCurrentFilesRequested> for ChatView {}
@@ -201,21 +208,6 @@ pub(super) struct CrossHostDestination {
     pub validation: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum CrossHostTarget {
-    /// Open an existing checkout/worktree on the destination host.
-    Existing {
-        path: String,
-        branch: Option<String>,
-    },
-    /// Create a fresh linked worktree on the destination host.
-    NewWorktree {
-        start: Option<String>,
-        base: Option<String>,
-        name: Option<String>,
-    },
-}
-
 impl CrossHostDestination {
     /// Where on the host the agent starts, without the host's name.
     pub(super) fn place(&self) -> String {
@@ -231,6 +223,7 @@ impl CrossHostDestination {
             }
             CrossHostTarget::NewWorktree { base: Some(b), .. } => format!("From {b}"),
             CrossHostTarget::NewWorktree { .. } => "From main".to_owned(),
+            CrossHostTarget::CurrentFiles(_) => format!("{} › current files", self.project_name),
         }
     }
 
@@ -252,6 +245,9 @@ impl CrossHostDestination {
             }
             CrossHostTarget::NewWorktree { .. } => {
                 format!("{} › From main", self.host_name)
+            }
+            CrossHostTarget::CurrentFiles(files) => {
+                format!("{} › {}", self.host_name, files.branch)
             }
         }
     }
@@ -394,6 +390,9 @@ struct NewWorktree {
     /// The menu's filter.
     filter: Entity<Editor>,
     picker: Option<Picker>,
+    /// It only holds the location list, opened while the prompt was to run
+    /// elsewhere, and goes with the list unless a new worktree is chosen.
+    listed: bool,
     /// The pull request to start on, instead of a branch.
     pull: Option<Chosen>,
     /// The existing branch to check out, instead of making one.
@@ -513,7 +512,7 @@ impl ChatView {
             || !facts.blank
             || facts.project.is_none()
             || matches!(facts.place, Some(Place::Home | Place::Folder))
-            || self.toggle_new_worktree(cx)
+            || self.turn_on_form(cx)
     }
 
     /// Fills in the composer of a blank session with `prefill`, and sends
@@ -535,7 +534,7 @@ impl ChatView {
         {
             return false;
         }
-        if prefill.worktree && !self.starts_worktree() && !self.toggle_new_worktree(cx) {
+        if prefill.worktree && !self.starts_worktree() && !self.turn_on_form(cx) {
             return false;
         }
         self.launch.issue = prefill.issue.clone();
@@ -609,66 +608,83 @@ impl ChatView {
     /// session isn't a blank one in a git project, where the host opens a
     /// blank session first.
     pub fn toggle_new_worktree(&mut self, cx: &mut Context<Self>) -> bool {
-        let git = self.blank_facts(cx).is_some_and(|f| {
-            f.project.is_some() && matches!(f.place, Some(Place::Main | Place::Worktree))
-        });
-        if !git || self.mode != Mode::Active {
+        if !self.can_start_worktree(cx) {
             return false;
         }
-        match &self.launch.new {
-            // It is on its way.
-            Some(new) if new.op.is_some() => {}
-            Some(_) => self.dismiss_worktree_form(cx),
-            None => {
-                let field = |style: fn() -> EditorStyle, cx: &mut Context<Self>| {
-                    cx.new(|cx| chasm_ui::theme::editor("", move |_| style(), cx))
-                };
-                let (branch, base, filter) = (
-                    field(field_style, cx),
-                    field(field_style, cx),
-                    field(filter_style, cx),
-                );
-                for editor in [&branch, &base] {
-                    // Each one's placeholder shows while it is empty.
-                    cx.observe(editor, |_, _, cx| cx.notify()).detach();
-                    // Only a change of the text makes what was said about it stale.
-                    cx.subscribe(editor, |this, _, event, _| {
-                        if matches!(event, EditorEvent::Edited)
-                            && let Some(new) = &mut this.launch.new
-                        {
-                            new.error = None;
-                        }
-                    })
-                    .detach();
+        // It is on its way.
+        if self.launching() || self.remote_launch_in_flight(cx) {
+            return true;
+        }
+        let elsewhere = self.destination(cx).is_some();
+        self.place_chosen(cx);
+        if self.starts_worktree() && !elsewhere {
+            self.dismiss_worktree_form(cx);
+            cx.notify();
+            return true;
+        }
+        self.turn_on_form(cx)
+    }
+
+    fn can_start_worktree(&self, cx: &App) -> bool {
+        self.mode == Mode::Active
+            && self.blank_facts(cx).is_some_and(|f| {
+                f.project.is_some() && matches!(f.place, Some(Place::Main | Place::Worktree))
+            })
+    }
+
+    /// Starts in a new worktree from now on. `false` where it can't.
+    fn turn_on_form(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.starts_worktree() {
+            return true;
+        }
+        if !self.build_form(cx) {
+            return false;
+        }
+        if let Some(new) = &mut self.launch.new {
+            new.listed = false;
+        }
+        cx.emit(WorktreeFormChanged(true));
+        cx.notify();
+        true
+    }
+
+    /// Makes the form if there is none. `false` where there can't be one.
+    fn build_form(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.launch.new.is_some() {
+            return true;
+        }
+        if !self.can_start_worktree(cx) {
+            return false;
+        }
+        let field = |style: fn() -> EditorStyle, cx: &mut Context<Self>| {
+            cx.new(|cx| chasm_ui::theme::editor("", move |_| style(), cx))
+        };
+        let (branch, base, filter) = (
+            field(field_style, cx),
+            field(field_style, cx),
+            field(filter_style, cx),
+        );
+        for editor in [&branch, &base] {
+            // Each one's placeholder shows while it is empty.
+            cx.observe(editor, |_, _, cx| cx.notify()).detach();
+            // Only a change of the text makes what was said about it stale.
+            cx.subscribe(editor, |this, _, event, _| {
+                if matches!(event, EditorEvent::Edited)
+                    && let Some(new) = &mut this.launch.new
+                {
+                    new.error = None;
                 }
-                cx.observe(&filter, |_, _, cx| cx.notify()).detach();
-                cx.subscribe(&filter, |this, _, event, cx| {
-                    if matches!(event, EditorEvent::Edited)
-                        && let Some(picker) =
-                            this.launch.new.as_mut().and_then(|n| n.picker.as_mut())
-                    {
-                        picker.selected = 0;
-                        picker.scroll.scroll_to_item(0);
-                        cx.notify();
-                    }
-                })
-                .detach();
-                self.launch.new = Some(NewWorktree {
-                    branch,
-                    base,
-                    filter,
-                    picker: None,
-                    pull: None,
-                    existing: None,
-                    op: None,
-                    naming: false,
-                    stopping: false,
-                    error: None,
-                    branches: Remote::default(),
-                    default: None,
-                });
-                cx.emit(WorktreeFormChanged(true));
-                self.ask_branches(cx);
+            })
+            .detach();
+        }
+        cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&filter, |this, _, event, cx| {
+            if matches!(event, EditorEvent::Edited)
+                && let Some(picker) = this.launch.new.as_mut().and_then(|n| n.picker.as_mut())
+            {
+                picker.selected = 0;
+                picker.scroll.scroll_to_item(0);
+                cx.notify();
             }
         })
         .detach();
@@ -702,8 +718,6 @@ impl ChatView {
         if let Some(coord) = RemoteLaunchCoordinator::try_global(cx) {
             coord.update(cx, |c, cx| c.forget_failed(&host, session, cx));
         }
-        cx.notify();
-        true
     }
 
     /// Whether the branch or base field, or the menu's filter, has focus:
@@ -718,11 +732,23 @@ impl ChatView {
 
     /// Whether the composer's send starts a new worktree.
     pub(crate) fn starts_worktree(&self) -> bool {
-        self.launch.new.is_some()
+        self.launch.new.as_ref().is_some_and(|new| !new.listed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lists_locations(&self) -> bool {
+        (self.launch.new.as_ref())
+            .and_then(|new| new.picker.as_ref())
+            .is_some_and(|picker| picker.kind == Kind::Location)
+    }
+
+    /// Whether the composer's send starts another session than this one.
+    pub(super) fn starts_elsewhere(&self, cx: &App) -> bool {
+        self.starts_worktree() || self.destination(cx).is_some()
     }
 
     pub(super) fn kept_worktree_form(&self, cx: &App) -> Option<KeptForm> {
-        let Some(new) = &self.launch.new else {
+        let Some(new) = self.launch.new.as_ref().filter(|new| !new.listed) else {
             return self.kept_form.clone();
         };
         Some(KeptForm {
@@ -735,6 +761,9 @@ impl ChatView {
 
     /// Opens the form an earlier process kept, once it can open.
     pub(super) fn restore_worktree_form(&mut self, cx: &mut Context<Self>) {
+        if self.kept_form.is_none() {
+            self.kept_form = self.failed_form(cx);
+        }
         if self.kept_form.is_none() || !self.open_worktree_form(cx) {
             return;
         }
@@ -745,6 +774,38 @@ impl ChatView {
                 editor.update(cx, |e, cx| e.set_text(text, cx));
             }
         }
+    }
+
+    /// The form a launch on the draft's own server was sent from, once it
+    /// failed and the form is gone: its name may be what has to change.
+    fn failed_form(&self, cx: &App) -> Option<KeptForm> {
+        if self.starts_worktree() || self.launch.destination.is_some() {
+            return None;
+        }
+        self.blank_facts(cx)?;
+        let failed = self.tried_launch(cx).filter(|l| l.phase.failed())?;
+        if !self.form_says(&failed, cx) {
+            return None;
+        }
+        match failed.choice?.place {
+            CrossHostTarget::NewWorktree { base, name, .. } => Some(KeptForm {
+                branch: name.unwrap_or_default(),
+                base: base.unwrap_or_default(),
+                pull: None,
+                existing: None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether the draft's own form can say where `launch` went: to a new
+    /// worktree of the draft's project, on its machine.
+    fn form_says(&self, launch: &TrackedLaunch, cx: &App) -> bool {
+        self.host_id(cx).remote_id() == Some(&launch.server_id)
+            && launch.choice.as_ref().is_some_and(|choice| {
+                matches!(choice.place, CrossHostTarget::NewWorktree { .. })
+                    && self.project_id().as_ref() == Some(&choice.project)
+            })
     }
 
     fn dismiss_worktree_form(&mut self, cx: &mut Context<Self>) {
@@ -830,7 +891,7 @@ impl ChatView {
     /// Opens the menu of `kind`, or closes it if it shows that one.
     /// The key shared by the controls that open the picker, which a press
     /// on one of them closes it by.
-    fn picker_owner(&self, cx: &Context<Self>) -> (gpui::EntityId, &'static str) {
+    pub(super) fn picker_owner(&self, cx: &Context<Self>) -> (gpui::EntityId, &'static str) {
         (cx.entity_id(), "launch-picker")
     }
 
@@ -839,6 +900,7 @@ impl ChatView {
         if let Some(new) = &mut self.launch.new {
             new.picker = None;
         }
+        self.launch.new.take_if(|new| new.listed);
     }
 
     fn open_picker(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
@@ -875,9 +937,7 @@ impl ChatView {
     }
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(new) = &mut self.launch.new {
-            new.picker = None;
-        }
+        self.close_launch_picker();
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -920,10 +980,56 @@ impl ChatView {
         coord.read(cx).origin_settled(&host, self.session)
     }
 
+    /// The draft's last launch on a server, unless it got through.
+    fn tried_launch(&self, cx: &App) -> Option<TrackedLaunch> {
+        if self.facts.is_some() && self.blank_facts(cx).is_none() {
+            return None;
+        }
+        self.last_launch(cx).filter(|l| l.phase.session().is_none())
+    }
+
+    fn last_launch(&self, cx: &App) -> Option<TrackedLaunch> {
+        let coord = RemoteLaunchCoordinator::try_global(cx)?;
+        let coord = coord.read(cx);
+        (self.launch.active_remote_launch)
+            .and_then(|id| coord.get(id))
+            .or_else(|| coord.for_origin(&self.host_id(cx), self.session))
+            .cloned()
+    }
+
+    /// Where the send goes, if the user chose a place in the location list:
+    /// that of the last launch until it gets through or another is chosen.
+    pub(super) fn destination(&self, cx: &App) -> Option<CrossHostDestination> {
+        let tried = self.tried_launch(cx).and_then(|launch| {
+            // The form can be changed.
+            if self.starts_worktree() && self.form_says(&launch, cx) {
+                return None;
+            }
+            let host = crate::hosts::HostId::Remote(launch.server_id);
+            let choice = launch.choice?;
+            Some(CrossHostDestination {
+                host,
+                host_name: launch.host_name,
+                project: choice.project,
+                project_name: choice.project_name,
+                target: choice.place,
+                validation: Vec::new(),
+            })
+        });
+        tried.or_else(|| self.launch.destination.clone())
+    }
+
+    /// Whether a launch failed that doesn't say where it was to run, as those
+    /// of versions that didn't keep it.
+    fn place_unknown(&self, cx: &App) -> bool {
+        !self.starts_elsewhere(cx)
+            && (self.tried_launch(cx)).is_some_and(|l| l.phase.failed() && l.choice.is_none())
+    }
+
     /// Re-validates the currently selected cross-host destination against that
     /// host's reported capabilities without mutating draft text.
     pub(super) fn revalidate_destination(&mut self, cx: &App) {
-        let (Some(facts), Some(dest)) = (&self.facts, self.launch.destination.clone()) else {
+        let (Some(facts), Some(dest)) = (&self.facts, self.destination(cx)) else {
             return;
         };
         let issues = validate_destination_for_host(&dest, facts, cx);
@@ -938,17 +1044,15 @@ impl ChatView {
 
     /// The effective destination host of this unsent draft.
     pub(super) fn effective_destination_host(&self, cx: &App) -> crate::hosts::HostId {
-        self.launch
-            .destination
-            .as_ref()
-            .map(|d| d.host.clone())
+        self.destination(cx)
+            .map(|d| d.host)
             .unwrap_or_else(|| self.host_id(cx))
     }
 
     /// Whether sending must go through [`Self::submit_destination`] instead of
     /// falling through to the source chat's own hub/worktree.
     pub(super) fn should_submit_destination(&self, cx: &App) -> bool {
-        if self.launch.destination.is_some() {
+        if self.destination(cx).is_some() || self.place_unknown(cx) {
             return true;
         }
         if !self.can_choose_destination(cx) {
@@ -956,7 +1060,7 @@ impl ChatView {
         }
         // A draft that stays in its own checkout is sent like any prompt; a
         // launch would start a second session beside it.
-        self.launch.new.is_some()
+        self.starts_worktree()
             && matches!(
                 self.effective_destination_host(cx),
                 crate::hosts::HostId::Remote(_)
@@ -1056,6 +1160,26 @@ pub(super) enum SubmissionPlan {
         prompt: String,
         attachments: Vec<chasm_model::Attachment>,
     },
+    /// Check the worktree's files and send them again.
+    SendFilesAgain {
+        server_id: crate::hosts::ServerId,
+        project: ProjectId,
+        files: CurrentFiles,
+        prompt: String,
+    },
+}
+
+fn launch_agent(facts: &super::facts::Facts) -> chasm_protocol::LaunchAgent {
+    chasm_protocol::LaunchAgent {
+        harness: facts.harness,
+        profile: None,
+        model: facts.model.clone(),
+        effort: facts.effort.clone(),
+        mode: facts.mode,
+        approvals: Some(facts.approvals),
+        tier: None,
+        confirm_tier: false,
+    }
 }
 
 /// Validates prompt presence, host capabilities, and attachment ownership
@@ -1119,6 +1243,9 @@ pub(super) fn plan_submission(
                 prompt,
                 attachments: forwarded_attachments,
             }),
+            CrossHostTarget::CurrentFiles(_) => {
+                Err(vec![LaunchProblem::new("The files are on this machine.")])
+            }
         },
         crate::hosts::HostId::Remote(server_id) => {
             let target = match &input.dest.target {
@@ -1131,6 +1258,14 @@ pub(super) fn plan_submission(
                         base: base.clone(),
                         name: name.clone(),
                     }
+                }
+                CrossHostTarget::CurrentFiles(files) => {
+                    return Ok(SubmissionPlan::SendFilesAgain {
+                        server_id: server_id.clone(),
+                        project: input.dest.project.clone(),
+                        files: files.clone(),
+                        prompt,
+                    });
                 }
             };
             Ok(SubmissionPlan::RemoteLaunch {
@@ -1150,12 +1285,14 @@ impl ChatView {
         facts: &super::facts::Facts,
         cx: &App,
     ) -> Result<CrossHostDestination, String> {
-        if let Some(dest) = self.launch.destination.clone() {
+        if let Some(dest) = self.destination(cx) {
             return Ok(dest);
         }
-        let crate::hosts::HostId::Remote(server_id) = self.host_id(cx) else {
-            return Err("No remote destination selected.".to_owned());
+        let host = self.host_id(cx);
+        let Some(server_id) = host.remote_id().filter(|_| !self.place_unknown(cx)) else {
+            return Err("Choose where to run this first.".to_owned());
         };
+        let server_id = server_id.clone();
         let Some(project) = facts.project.clone() else {
             return Err("Choose a remote project and starting point first.".to_owned());
         };
@@ -1166,7 +1303,7 @@ impl ChatView {
                     .to_owned()
             })
             .unwrap_or_else(|| server_id.to_string());
-        let target = if let Some(new) = &self.launch.new {
+        let target = if let Some(new) = self.launch.new.as_ref().filter(|n| !n.listed) {
             let typed = new.branch.read(cx).text().trim().to_owned();
             let base = new.base.read(cx).text().trim().to_owned();
             CrossHostTarget::NewWorktree {
@@ -1425,9 +1562,11 @@ impl ChatView {
                 let id = local_handle
                     .actions()
                     .update(cx, |a, cx| a.launch_worktree(self.session, action, cx));
+                self.close_launch_picker();
+                // The form follows the create.
+                self.turn_on_form(cx);
                 self.set_launch_op(Some(id), cx);
                 self.launch.remote_error = None;
-                self.close_launch_picker();
             }
             SubmissionPlan::LocalNewWorktreeSwitch {
                 project,
@@ -1482,6 +1621,20 @@ impl ChatView {
                     cx,
                 );
             }
+            SubmissionPlan::SendFilesAgain {
+                server_id,
+                project,
+                files,
+                prompt,
+            } => {
+                self.launch.remote_error = None;
+                cx.emit(UseCurrentFilesRequested {
+                    server_id,
+                    prompt,
+                    agent: launch_agent(&facts),
+                    again: Some((project, files)),
+                });
+            }
             SubmissionPlan::RemoteLaunch {
                 server_id,
                 project,
@@ -1514,6 +1667,11 @@ impl ChatView {
                     };
                     (rec.store_id.clone(), rec.channel.clone())
                 };
+                let choice = LaunchChoice {
+                    project: project.clone(),
+                    project_name: dest.project_name.clone(),
+                    place: dest.target.clone(),
+                };
                 let request_id = chasm_protocol::LaunchRequestId(chasm_client::new_action_id());
                 let launch = chasm_protocol::RemoteLaunch {
                     request_id,
@@ -1522,16 +1680,7 @@ impl ChatView {
                     digest: None,
                     project,
                     target,
-                    agent: chasm_protocol::LaunchAgent {
-                        harness: facts.harness,
-                        profile: None,
-                        model: facts.model.clone(),
-                        effort: facts.effort.clone(),
-                        mode: facts.mode,
-                        approvals: Some(facts.approvals),
-                        tier: None,
-                        confirm_tier: false,
-                    },
+                    agent: launch_agent(&facts),
                     prompt,
                     attachments,
                     snapshot: None,
@@ -1544,6 +1693,7 @@ impl ChatView {
                         launch,
                         Some((source_host, self.session)),
                         label,
+                        Some(choice),
                         cx,
                     )
                 }) {
@@ -1602,8 +1752,7 @@ impl ChatView {
         if !self.can_choose_destination(cx) {
             return;
         }
-        // Without the fields on, the menu turns them on to have a place.
-        if self.launch.new.is_none() && !self.toggle_new_worktree(cx) {
+        if !self.build_form(cx) {
             return;
         }
         self.open_picker(Kind::Location, window, cx);
@@ -1619,7 +1768,7 @@ impl ChatView {
             .launch
             .new
             .as_ref()
-            .is_some_and(|n| n.pull.is_none() && n.existing.is_none())
+            .is_some_and(|n| !n.listed && n.pull.is_none() && n.existing.is_none())
         {
             self.open_picker(Kind::Base, window, cx);
         }
@@ -1662,13 +1811,20 @@ impl ChatView {
 
     fn launch_pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         let default = self.default_branch();
+        match &pick {
+            // What is chosen next says where.
+            Pick::UseCurrentFiles(_) | Pick::FromPicker(_) | Pick::Branch(_) => {}
+            Pick::Worktree(_) | Pick::CrossHost(_) => self.place_chosen(cx),
+            Pick::NewWorktree | Pick::Existing(_) | Pick::Pull(_) | Pick::Named(_) => {
+                self.place_chosen(cx);
+                self.turn_on_form(cx);
+            }
+        }
         let Some(new) = &mut self.launch.new else {
             return;
         };
         match pick {
             Pick::Worktree(at) => {
-                self.launch.destination = None;
-                self.launch.remote_error = None;
                 self.dismiss_worktree_form(cx);
                 cx.emit(WorktreeChosen(at));
                 self.focus_composer(window, cx);
@@ -1686,6 +1842,10 @@ impl ChatView {
                 dest.validation = issues.clone();
                 self.launch.remote_error = (!issues.is_empty()).then(|| issues.join(" "));
                 self.launch.destination = Some(dest);
+                // The form is for the draft's own project.
+                if self.starts_worktree() {
+                    self.dismiss_worktree_form(cx);
+                }
                 self.close_picker(window, cx);
             }
             Pick::UseCurrentFiles(server_id) => {
@@ -1715,22 +1875,14 @@ impl ChatView {
                         tier: None,
                         confirm_tier: false,
                     },
-                    |facts| chasm_protocol::LaunchAgent {
-                        harness: facts.harness,
-                        profile: None,
-                        model: facts.model.clone(),
-                        effort: facts.effort.clone(),
-                        mode: facts.mode,
-                        approvals: Some(facts.approvals),
-                        tier: None,
-                        confirm_tier: false,
-                    },
+                    launch_agent,
                 );
                 self.close_picker(window, cx);
                 cx.emit(UseCurrentFilesRequested {
                     server_id,
                     prompt,
                     agent,
+                    again: None,
                 });
             }
             Pick::NewWorktree => {
@@ -2184,7 +2336,12 @@ impl ChatView {
     /// Fills the form in with what was picked. What has a worktree starts
     /// an agent there instead.
     pub fn branch_picked(&mut self, what: &Picked, cx: &mut Context<Self>) {
-        let Some(new) = self.launch.new.as_mut().filter(|n| n.op.is_none()) else {
+        if self.launching() || !self.can_start_worktree(cx) {
+            return;
+        }
+        self.place_chosen(cx);
+        self.turn_on_form(cx);
+        let Some(new) = &mut self.launch.new else {
             return;
         };
         let mut named = String::new();
@@ -2423,7 +2580,7 @@ impl ChatView {
     /// branch and what it starts from, a pull request, or the step the
     /// create is at.
     pub(super) fn new_worktree_location(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let new = self.launch.new.as_ref()?;
+        let new = self.launch.new.as_ref().filter(|new| !new.listed)?;
         let facts = self.facts.as_ref()?;
         let project = facts.project_name.clone().unwrap_or_default();
         let multi_host =
@@ -2733,10 +2890,7 @@ impl ChatView {
             }
             .into_any_element()
         };
-        let menu = new
-            .picker
-            .as_ref()
-            .map(|picker| self.picker_panel(new, picker, cx));
+        let menu = self.location_menu(cx);
         Some(
             div()
                 .relative()
@@ -2756,22 +2910,32 @@ impl ChatView {
         )
     }
 
+    /// The menu that is open over the composer's location.
+    pub(super) fn location_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let new = self.launch.new.as_ref()?;
+        Some(self.picker_panel(new, new.picker.as_ref()?, cx))
+    }
+
     /// Compact status band for an active, uncertain, accepted, running, or
     /// failed remote launch initiated from this draft.
     pub(super) fn remote_launch_status_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let coord = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx);
-        let host = self.host_id(cx);
-        let tracked = coord.and_then(|c| {
-            let c = c.read(cx);
-            self.launch
-                .active_remote_launch
-                .and_then(|id| c.get(id))
-                .or_else(|| c.for_origin(&host, self.session))
-                .cloned()
-        });
+        // Why the next try can't go says more than why the last one failed.
+        let tracked = (self.last_launch(cx))
+            .filter(|l| !(l.phase.failed() && self.launch.remote_error.is_some()));
         if let Some(launch) = tracked {
             let status = launch.phase.label(&launch.host_name);
-            let detail = launch.phase.detail().map(str::to_owned);
+            let next = if self.place_unknown(cx) {
+                "Choose where to run it."
+            } else {
+                "Send tries again."
+            };
+            let detail = match &launch.phase {
+                RemoteLaunchPhase::NeedsSetup { reason } => {
+                    Some(format!("{} {next}", sentence(reason)))
+                }
+                RemoteLaunchPhase::Canceled => Some(next.to_owned()),
+                phase => phase.detail().map(str::to_owned),
+            };
             let tone = launch.phase.tone();
             let mut actions = Vec::new();
             if matches!(
@@ -2873,13 +3037,8 @@ impl ChatView {
     /// Shows the chosen cross-host destination (`build › From main`) above the
     /// prompt until Send.
     pub(super) fn cross_host_location_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let dest = self.launch.destination.as_ref()?;
-        let menu = self
-            .launch
-            .new
-            .as_ref()
-            .and_then(|n| n.picker.as_ref().map(|p| (n, p)))
-            .map(|(n, p)| self.picker_panel(n, p, cx));
+        let dest = self.destination(cx)?;
+        let menu = self.location_menu(cx);
         let busy = self.remote_launch_in_flight(cx);
         let is_remote = !dest.host.is_local();
         Some(
@@ -2915,10 +3074,7 @@ impl ChatView {
                                 .on_menu_click(
                                     self.picker_owner(cx),
                                     cx.listener(|this, _, window, cx| {
-                                        if this.launch.new.is_none() {
-                                            this.toggle_new_worktree(cx);
-                                        }
-                                        this.open_picker(Kind::Location, window, cx);
+                                        this.open_location_menu(&OpenLocationMenu, window, cx);
                                     }),
                                 )
                         })
@@ -2946,7 +3102,7 @@ impl ChatView {
     /// Why the new worktree can't start, under the composer's head, and
     /// what to do about it.
     pub(super) fn new_worktree_error(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let new = self.launch.new.as_ref()?;
+        let new = self.launch.new.as_ref().filter(|new| !new.listed)?;
         let link = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -3014,6 +3170,19 @@ impl ChatView {
                 .into_any_element(),
         )
     }
+}
+
+/// `text` with a capital and a full stop.
+fn sentence(text: &str) -> String {
+    let text = text.trim();
+    let mut chars = text.chars();
+    let mut said: String = chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect());
+    if !said.ends_with(['.', '!', '?']) {
+        said.push('.');
+    }
+    said
 }
 
 /// Builds the cross-host location picker rows, always keeping `current_host`
@@ -3577,6 +3746,25 @@ mod tests {
                 .count()
         });
         assert_eq!(created, 1);
+    }
+
+    /// Picking a place in the list ends the draft's own form, which is for
+    /// its own project.
+    #[gpui::test]
+    fn a_place_picked_in_the_list_replaces_the_form(cx: &mut gpui::TestAppContext) {
+        let (chat, _, _, cx) = beside_a_server(cx);
+        chat.update_in(cx, |chat, window, cx| {
+            blank(chat, cx);
+            assert!(chat.starts_worktree());
+            let dest = on_build(CrossHostTarget::Existing {
+                path: "/srv/ledger".into(),
+                branch: Some("main".into()),
+            });
+            chat.launch_pick(Pick::CrossHost(dest), window, cx);
+            assert!(!chat.starts_worktree());
+            let dest = chat.destination(cx).unwrap();
+            assert_eq!(dest.project, ProjectId("p-remote".into()));
+        });
     }
 
     #[gpui::test]

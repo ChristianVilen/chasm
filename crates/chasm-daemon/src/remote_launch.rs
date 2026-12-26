@@ -331,11 +331,7 @@ pub(crate) fn reconcile(shared: &Shared) -> Vec<String> {
                 continue;
             }
         }
-        let reason = if state == "preparing" {
-            "daemon restarted before launch finished preparing; retry launch"
-        } else {
-            "daemon restarted during setup before launch completed; retry launch"
-        };
+        let reason = "Chasm restarted on the server before the agent started";
         let res = (|| -> rusqlite::Result<()> {
             let mut db = shared.db();
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -413,6 +409,15 @@ fn load_existing(
         }
     })?;
     Ok(Some((status, reservation_json)))
+}
+
+/// Why a setup step failed, naming the step once: a hook's own message
+/// starts with its command.
+pub(crate) fn setup_failure(step: &Step, message: &str) -> String {
+    match step {
+        Step::Hook { .. } if message.starts_with('`') => format!("setup step {message}"),
+        _ => format!("setup step {} failed: {message}", step.label()),
+    }
 }
 
 fn store_refused(
@@ -829,7 +834,7 @@ fn run_launch(
                     request_id,
                     digest,
                     Some(&launch.project),
-                    format!("setup step {} failed: {}", step.label(), err.message),
+                    setup_failure(step, &err.message),
                 );
             }
             *in_flight_hook = None;
@@ -1217,7 +1222,7 @@ fn accept(
             message: e.to_string(),
         }
     })? {
-        let msg = "the project moved to another profile; retry launch";
+        let msg = "the project moved to another profile";
         let changed = tx
             .execute(
                 "UPDATE launch_requests SET state = 'refused', error = ?2, updated_at = ?3 \
@@ -1405,6 +1410,24 @@ mod tests {
             snapshot: None,
             trust_setup: false,
         }
+    }
+
+    #[test]
+    fn a_setup_failure_names_its_step_once() {
+        let hook = Step::Hook {
+            index: 0,
+            command: "just setup".into(),
+        };
+        let failed = "`just setup` failed (exit status: 1)";
+        assert_eq!(setup_failure(&hook, failed), format!("setup step {failed}"));
+        assert_eq!(
+            setup_failure(&hook, "cannot start sh: gone"),
+            "setup step just setup failed: cannot start sh: gone"
+        );
+        assert_eq!(
+            setup_failure(&Step::Files, "no space"),
+            "setup step Copy and link files failed: no space"
+        );
     }
 
     #[test]
@@ -1974,11 +1997,11 @@ mod tests {
         let db = shared.db();
         assert!(matches!(
             crate::remote::launch_status(&db, prep_id).unwrap(),
-            LaunchStatus::Refused { reason } if reason.contains("retry")
+            LaunchStatus::Refused { reason } if reason.contains("restarted")
         ));
         assert!(matches!(
             crate::remote::launch_status(&db, setup_id).unwrap(),
-            LaunchStatus::Refused { reason } if reason.contains("retry")
+            LaunchStatus::Refused { reason } if reason.contains("restarted")
         ));
         assert!(matches!(
             crate::remote::launch_status(&db, hook_id).unwrap(),

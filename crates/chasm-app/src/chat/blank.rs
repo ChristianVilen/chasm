@@ -105,7 +105,7 @@ impl ChatView {
             Some(Place::Home) => "The agent works in your home folder.".to_owned(),
             None => format!("The agent works in {}.", fmt_path(&facts.cwd)),
         };
-        let choosing = self.starts_worktree();
+        let choosing = self.starts_elsewhere(cx);
         let new_worktree = (facts.place == Some(Place::Main) && !choosing)
             .then(|| crate::keymap::shortcut(Cmd::NewWorktree, cx))
             .flatten();
@@ -344,9 +344,13 @@ impl ChatView {
                         .rounded(style::radius::R5)
                         .px(style::space::S6)
                         .hover(|s| s.bg(style::hover()))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_location_menu(&super::launch::OpenLocationMenu, window, cx);
-                        }))
+                        .on_menu_click(
+                            self.picker_owner(cx),
+                            cx.listener(|this, _, window, cx| {
+                                let open = super::launch::OpenLocationMenu;
+                                this.open_location_menu(&open, window, cx);
+                            }),
+                        )
                 })
                 .children(host_prefix.map(|host| super::launch::host_segment(host_is_remote, host)))
                 .child(
@@ -378,12 +382,15 @@ impl ChatView {
                     )
                 })
                 .when(openable, |d| d.child(location_chevron()));
+            let menu = self.location_menu(cx);
             div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .justify_end()
                 .child(chip)
+                .children(menu.map(|m| div().absolute().top_0().right_0().child(m)))
                 .into_any_element()
         });
         Some(

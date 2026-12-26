@@ -776,6 +776,7 @@ impl ChatView {
                 this.editor
                     .update(cx, |editor, cx| editor.set_read_only(locked, cx));
                 this.revalidate_destination(cx);
+                this.restore_worktree_form(cx);
                 cx.notify();
             })
             .detach();

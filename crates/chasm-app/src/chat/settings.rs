@@ -957,7 +957,7 @@ impl ChatView {
         let facts = self.facts.as_ref()?;
         // Creating a worktree starts a different session. Consent from
         // this draft must never authorize the new agent.
-        if self.starts_worktree() {
+        if self.starts_elsewhere(cx) {
             return None;
         }
         // Another harness's, while a change of harness is on its way.

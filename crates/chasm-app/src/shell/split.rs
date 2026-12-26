@@ -454,6 +454,7 @@ impl Shell {
                         req.prompt.clone(),
                         req.agent.clone(),
                         session,
+                        req.again.clone(),
                         cx,
                     );
                 }

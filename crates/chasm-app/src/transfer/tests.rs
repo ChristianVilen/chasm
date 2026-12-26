@@ -166,6 +166,7 @@ fn launch_ctx(origin_url: Option<&str>, prompt: &str) -> UseCurrentFilesContext 
             tier: None,
             confirm_tier: false,
         },
+        again: None,
     }
 }
 
@@ -1913,4 +1914,147 @@ fn ordinary_send_cancel_preserves_existing_pairings() {
             ..
         }
     )));
+}
+
+/// A launch tried again goes by itself with the files the user already saw,
+/// and asks once they differ.
+#[test]
+fn files_sent_again_go_unless_they_changed() {
+    use crate::remote_launch::{CurrentFiles, LaunchPlace};
+    let mode = TransferMode::CommittedOnly {};
+    let files = |branch: &str| CurrentFiles {
+        token: sample_token("head-1", mode),
+        branch: branch.into(),
+        trust_setup: true,
+    };
+    let pairing = |project: &str| RepoPairing {
+        pairing_id: format!("pair-{project}"),
+        source_store_id: "store-local".into(),
+        source_project_id: ProjectId("p-local".into()),
+        dest_store_id: "store-remote".into(),
+        dest_channel: "stable".into(),
+        dest_project_id: ProjectId(project.into()),
+        dest_main_root: format!("/srv/{project}"),
+        dest_common_git_dir: None,
+        origin_url: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    let checked = |branch: &str, head: &str, existing: &[&str]| {
+        let mut ctx = launch_ctx(None, "Fix parser");
+        ctx.again = Some((ProjectId("r2".into()), files(branch)));
+        let (mut m, _) = UseCurrentFilesMachine::new(ctx);
+        let op_gen = m.op_gen;
+        m.apply(UseCurrentFilesEvent::PairingsLoaded {
+            op_gen,
+            result: Ok(vec![pairing("r1"), pairing("r2")]),
+        });
+        let op_gen = m.op_gen;
+        m.apply(UseCurrentFilesEvent::PreviewReady {
+            op_gen,
+            result: Ok(sample_preview(head, mode, 200)),
+        });
+        assert!(!m.sends_again());
+        m.apply(UseCurrentFilesEvent::RemoteBranchesReady {
+            op_gen,
+            result: Ok(existing.iter().map(|b| (*b).to_owned()).collect()),
+        });
+        m
+    };
+
+    let mut m = checked("csv", "head-1", &["main"]);
+    assert!(m.checking_again() && m.sends_again());
+    assert!(matches!(
+        &m.state,
+        UseCurrentFilesState::Previewing { dest_project, trust_setup: true, branch, .. }
+            if dest_project.0 == "r2" && branch.name == "csv"
+    ));
+    m.apply(UseCurrentFilesEvent::Send {
+        transfer_id: TransferId("tr-1".into()),
+        request_id: LaunchRequestId(chasm_client::new_action_id()),
+    });
+    // What fails on the way is the user's to send, not tried forever.
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::CandidateCommitsReady {
+        op_gen,
+        candidates: Vec::new(),
+    });
+    let op_gen = m.op_gen;
+    let prepared = |m: &mut UseCurrentFilesMachine, op_gen| {
+        let manifest = sample_manifest("tr-1", "tip", "head-1", 200);
+        m.apply(UseCurrentFilesEvent::BundlePrepared {
+            op_gen,
+            result: Ok((Box::new(sample_record("tr-1", "p-local", None)), manifest)),
+        })
+    };
+    let mut failed = m.clone();
+    failed.apply(UseCurrentFilesEvent::BundlePrepared {
+        op_gen,
+        result: Err(TransferFailure::Rejected("disk full".into())),
+    });
+    assert!(!failed.checking_again() && !failed.sends_again());
+    // The launch says what was chosen, for the next try.
+    prepared(&mut m, op_gen);
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::StageBegan {
+        op_gen,
+        result: Ok(()),
+    });
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::UploadFinished {
+        op_gen,
+        result: Ok(()),
+    });
+    let op_gen = m.op_gen;
+    let effects = m.apply(UseCurrentFilesEvent::Imported {
+        op_gen,
+        result: Ok(()),
+    });
+    let [Effect::SubmitRemoteLaunch { choice, .. }, Effect::Close] = effects.as_slice() else {
+        panic!("{effects:?}");
+    };
+    let choice = choice.as_ref().unwrap();
+    assert_eq!(choice.project.0, "r2");
+    assert_eq!(choice.place, LaunchPlace::CurrentFiles(files("csv")));
+
+    // Changed files are shown first.
+    let m = checked("csv", "head-2", &["main"]);
+    assert!(!m.checking_again() && !m.sends_again() && m.can_send());
+    assert!(matches!(
+        &m.state,
+        UseCurrentFilesState::Previewing { stale_error: Some(why), .. }
+            if why.contains("changed since the last try")
+    ));
+    // So is anything to be sent to another project than before.
+    let mut ctx = launch_ctx(None, "Fix parser");
+    ctx.again = Some((ProjectId("gone".into()), files("csv")));
+    let (mut m, _) = UseCurrentFilesMachine::new(ctx);
+    let op_gen = m.op_gen;
+    m.apply(UseCurrentFilesEvent::PairingsLoaded {
+        op_gen,
+        result: Ok(vec![pairing("r1")]),
+    });
+    assert!(!m.checking_again());
+    assert!(matches!(
+        &m.state,
+        UseCurrentFilesState::Previewing {
+            trust_setup: false,
+            ..
+        }
+    ));
+    // The branch the failed launch left there isn't in the way.
+    let m = checked("csv", "head-2", &["main", "csv"]);
+    assert!(!m.checking_again());
+    assert!(matches!(
+        &m.state,
+        UseCurrentFilesState::Previewing { branch, .. } if branch.name == "csv-2"
+    ));
+    for (branch, next) in [("csv", "csv-2"), ("feat/csv-remote", "feat/csv-remote-2")] {
+        let m = checked(branch, "head-1", &["main", branch]);
+        assert!(m.sends_again());
+        assert!(matches!(
+            &m.state,
+            UseCurrentFilesState::Previewing { branch, .. } if branch.name == next
+        ));
+    }
 }

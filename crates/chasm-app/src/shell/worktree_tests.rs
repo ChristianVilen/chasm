@@ -606,7 +606,7 @@ fn choosing_an_existing_worktree_dismisses_the_form_before_placement(cx: &mut Te
     cx.update(|_, cx| crate::chat::launch::init(cx));
     cx.simulate_keystrokes("alt-l");
     cx.run_until_parked();
-    check_form(&shell, cx, 2, true);
+    check_form(&shell, cx, 2, false);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     check_form(&shell, cx, 2, false);
@@ -626,7 +626,7 @@ fn reopening_the_location_menu_overrides_an_earlier_dismissal(cx: &mut TestAppCo
     navigate(&shell, cx, 1);
     return_to(&shell, cx, Start::Placed, 2);
     cx.update(|_, cx| crate::chat::launch::init(cx));
-    cx.simulate_keystrokes("alt-l escape");
+    cx.simulate_keystrokes("alt-l down enter");
     cx.run_until_parked();
     check_form(&shell, cx, 2, true);
     // The result can arrive before the next frame drops the reopened chat.
@@ -645,6 +645,45 @@ fn reopening_the_location_menu_overrides_an_earlier_dismissal(cx: &mut TestAppCo
     cx.run_until_parked();
     check_form(&shell, cx, 1, false);
     return_to(&shell, cx, Start::Placed, 2);
+    check_form(&shell, cx, 2, true);
+}
+
+/// The location list only shows where else the prompt can run.
+#[gpui::test]
+fn closing_the_location_list_leaves_the_place_as_it_was(cx: &mut TestAppContext) {
+    let (shell, cx, launch) = begin(cx, Start::Placed);
+    created(cx, Start::Placed, launch);
+    facts(cx);
+    cx.update(|_, cx| crate::chat::launch::init(cx));
+    let listed = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            shell.selected_chat().unwrap().read(cx).lists_locations()
+        })
+    };
+    for open in [true, false] {
+        check_form(&shell, cx, 2, open);
+        for beside in [false, true] {
+            cx.simulate_keystrokes("alt-l");
+            cx.run_until_parked();
+            assert!(listed(&shell, cx));
+            // Nor is an open list a choice.
+            check_form(&shell, cx, 2, open);
+            if beside {
+                let at = gpui::point(gpui::px(600.), gpui::px(200.));
+                cx.simulate_click(at, Default::default());
+            } else {
+                cx.simulate_keystrokes("escape");
+            }
+            cx.run_until_parked();
+            assert!(!listed(&shell, cx));
+            check_form(&shell, cx, 2, open);
+        }
+        if open {
+            request(&shell, cx);
+        }
+    }
+    cx.simulate_keystrokes("alt-l down enter");
+    cx.run_until_parked();
     check_form(&shell, cx, 2, true);
 }
 
