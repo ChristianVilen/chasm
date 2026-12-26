@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- New: Links to local pages in a chat open in Chasm's browser beside it. Shift-click or right-click to use your system browser.
+- New: Send `/side` or `/btw` on its own to open an empty side chat and write a longer first prompt there, with images. Attachments in your draft move along.
+- New: [Copy the last command an agent gave you](https://chasm.build/keyboard-shortcuts/) with the prefix, then Ctrl-Y, from the chat or a terminal beside it.
+- New: Markdown files opened in Chasm draw the HTML that READMEs often use, such as centered images, tables and collapsible sections.
+- New: [Status bar items](https://chasm.build/status-bar/) can follow the project, worktree and branch you're in, for example to show its CI.
+- New: Click a commit on the page of a worktree without tabs to see its changes in the Changes panel.
+- UX: An agent waiting out a usage limit no longer counts as needing you while the reset time is known. The sidebar and chat show when it resets.
+- UX: Agents explain in a normal reply when a question needs background or you answer it with a question of your own. Question cards are for questions that are clear by themselves.
+- UX: An agent that merges its own worktree finishes its turn and reports before the worktree is removed.
+- UX: Workers with background work still running report back when it's done, or after an hour, instead of after 5 minutes.
+- UX: Settings → Status bar links to its documentation.
+- Perf: Rewinding is much faster in long chats, and you can send the next prompt without waiting for the old agent to exit.
+- Fix: Rewinding a Claude chat to before a compaction no longer leaves it unable to continue. For a chat that is already stuck, choose Send now.
+- Fix: Closing a terminal or ending an agent on macOS no longer quits apps opened from it with `open`. Terminals and agents already running when you update keep the old behavior until they end.
+- Fix: An agent waiting out a usage limit keeps waiting, and continues after the reset, when its process ends or the computer restarts.
+- Fix: An agent's `pkill -f` can no longer kill other Claude and Pi agents by matching Chasm's built-in instructions on their command lines.
+- Fix: Files linked into a new worktree by `worktree.files.symlink` always point to the main checkout, so they keep working after the worktree it was created from is removed.
+- Fix: Removing a single worktree no longer asks about ignored files named in `worktree.cleanup.disposable`, and the dialog says when ignored files are all you'd lose.
+- Fix: `chasm worktree merge` run by an agent no longer keeps the worktree because of its own command.
+- Fix: The browser beside a chat no longer goes blank while a sidebar hover card, a menu or the processes popover is open.
+- Fix: On Linux, a page in the browser is no longer blurred or wrongly sized for a moment when the window's scale changes.
+- Fix: Text typed into a terminal just before its view closes is no longer lost.
+- Fix: `chasm agent send --wait` no longer waits forever when `chasmd` restarts during the turn, and `chasm agent` commands find agents by address right after a restart.
+- Fix: A worker whose background command hits Claude's time limit still reports back to the agent that prompted it.
+- Fix: Restarting `chasmd` no longer briefly shows tabs as missing, turns project icons into letters or repeats a History search.
+- Fix: Links to new commits in a chat open in the Changes panel instead of only copying the hash.
+- Fix: An installed app opened from a Chasm terminal opens on its own channel instead of quitting.
+- Fix: Moving between status bar items no longer makes their cards blink.
+- Fix: Text of different sizes on one line sits level.
+
 ## v0.1.10 (2026-12-25)
 
 - New: [Put your own items in the status bar](https://chasm.build/status-bar/), such as a server's state with a CPU graph. Ask an agent for one or write a small program in `~/.config/chasm/statusbar/`.
