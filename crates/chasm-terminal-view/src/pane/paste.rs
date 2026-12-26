@@ -1,24 +1,28 @@
-//! File drops and clipboard images reach the PTY as one ordinary paste.
+//! File drops and clipboard images reach the PTY as one ordinary paste: of
+//! their paths here, or for a server's terminal of their copies' there.
 
 use std::fs;
 use std::io::{BufWriter, Cursor, Write};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use chasm_client::terminal::{MAX_INPUT_BYTES, MAX_INPUT_EVENTS, Status, input_bytes};
+use chasm_client::terminal::{MAX_INPUT_BYTES, MAX_INPUT_EVENTS, Status, Viewer, input_bytes};
 use chasm_run::session_dir::{EXIT, PASTES, SessionLock};
 use chasm_shim_protocol::InputEvent;
 use gpui::{
-    App, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, ExternalPaths, PlatformInput,
-    Window,
+    App, AsyncApp, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, ExternalPaths,
+    PlatformInput, Task, WeakEntity, Window,
 };
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use tempfile::TempPath;
 
-use super::TerminalPane;
+use super::{Sending, TerminalPane};
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// How often the pane looks how far the files on their way are.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -53,9 +57,21 @@ pub(super) fn restore_drag_hover(window: &Window, cx: &mut App) {
 pub(super) struct Pending {
     events: Vec<InputEvent>,
     bytes: usize,
+    /// Whether it is of files that go to a server first.
+    to_server: bool,
+    /// Those files once they are on their way, and what repaints meanwhile.
+    sending: Option<(Sending, Task<()>)>,
+    /// Finishes the paste. Dropped with this, it never does.
+    _task: Option<Task<()>>,
 }
 
 impl Pending {
+    /// How far the files for a server are, if it is of any.
+    pub(super) fn sending(&self) -> Option<String> {
+        let shown = |(files, _): &(Sending, _)| (files.shown)();
+        (self.to_server).then(|| (self.sending.as_ref()).map_or("Sending…".into(), shown))
+    }
+
     pub(super) fn push(&mut self, event: InputEvent) -> bool {
         let bytes = self.bytes + input_bytes(&event);
         if bytes > MAX_INPUT_BYTES || self.events.len() >= MAX_INPUT_EVENTS {
@@ -97,14 +113,12 @@ impl TerminalPane {
     }
 
     fn paste_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        if self.endpoint.is_remote() {
-            self.show_notice(
-                "Cannot paste local file paths into a remote terminal".into(),
-                cx,
-            );
+        if !self.takes_input() || paths.paths().is_empty() {
             return;
         }
-        if !self.takes_input() {
+        if self.endpoint.is_remote() {
+            let paths = paths.paths().to_vec();
+            self.paste_sent(cx, async move |pane, cx| send(&pane, paths, cx).await);
             return;
         }
         let words = paths
@@ -123,30 +137,32 @@ impl TerminalPane {
         read: impl FnOnce() -> Result<Vec<u8>, &'static str> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(paths) = self.endpoint.local_paths().cloned() else {
-            self.show_notice(
-                "Cannot paste local images into a remote terminal".into(),
-                cx,
-            );
-            return;
-        };
-        if !self
-            .viewer
-            .as_ref()
-            .is_some_and(|v| matches!(v.status(), Status::Ready(_)))
-        {
+        let ready = |v: &Viewer| matches!(v.status(), Status::Ready(_));
+        if !self.takes_input() || !self.viewer.as_ref().is_some_and(ready) {
             self.show_notice("Cannot paste image: terminal not ready".into(), cx);
             return;
         }
-        if self.pending_image.is_some() {
-            self.show_notice("Still saving the previous image".into(), cx);
+        let Some(paths) = self.endpoint.local_paths().cloned() else {
+            self.paste_sent(cx, async move |pane, cx| {
+                let saved = cx.background_executor().spawn(async move {
+                    let bytes = read()?;
+                    temporary_png(bytes)
+                });
+                let file = saved
+                    .await
+                    .map_err(|e| format!("Cannot paste image: {e}"))?;
+                // Here until it has been sent.
+                send(&pane, vec![file.to_path_buf()], cx).await
+            });
+            return;
+        };
+        if self.busy_pasting(cx) {
             return;
         }
-        self.pending_image = Some(Pending::default());
         let dir = chasm_run::run_dir(&paths, &self.terminal.to_string(), &self.run.to_string());
         // The weak pane belongs to exactly one run. Never look up focus or
         // the terminal's current run when the background work finishes.
-        cx.spawn(async move |pane, cx| {
+        let task = cx.spawn(async move |pane, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -154,31 +170,136 @@ impl TerminalPane {
                     save_image(&dir, bytes).map_err(|e| format!("Cannot paste image: {e}"))
                 })
                 .await;
-            pane.update(cx, |pane, cx| {
-                let pending = pane.pending_image.take().unwrap();
-                match result {
-                    Ok((mut file, word)) => {
-                        if pane.takes_input() && pane.deliver(InputEvent::Paste(word), cx) {
-                            file.disable_cleanup(true);
-                            for event in pending.events {
-                                if !pane.deliver(event, cx) {
-                                    break;
-                                }
-                            }
-                        }
+            pane.update(cx, |pane, cx| match result {
+                Ok((mut file, word)) => {
+                    if pane.finish_paste(word, cx) {
+                        file.disable_cleanup(true);
                     }
-                    Err(mut error) => {
-                        if !pending.events.is_empty() {
-                            error.push_str(". Subsequent input was not sent.");
-                            pane.keyboard.reset();
-                        }
-                        pane.show_notice(error, cx);
-                    }
+                }
+                Err(error) => {
+                    let error = pane.drop_paste(error);
+                    pane.show_notice(error, cx);
                 }
             })
             .ok();
-        })
-        .detach();
+        });
+        self.pending_paste = Some(Pending {
+            _task: Some(task),
+            ..Default::default()
+        });
+    }
+
+    /// Whether an earlier paste is still on its way, which it says.
+    fn busy_pasting(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.pending_paste.is_some() {
+            self.show_notice("Wait for the previous paste".into(), cx);
+        }
+        self.pending_paste.is_some()
+    }
+
+    /// Pastes the paths on the server that `sent` gives once the files are
+    /// there, holding later input back until then.
+    fn paste_sent(
+        &mut self,
+        cx: &mut Context<Self>,
+        sent: impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncApp) -> Result<Vec<PathBuf>, String>
+        + 'static,
+    ) {
+        if self.busy_pasting(cx) {
+            return;
+        }
+        self.notice = None;
+        self.paste_failed = None;
+        let task = cx.spawn(async move |pane, cx| {
+            let words = sent(pane.clone(), cx).await.and_then(|paths| {
+                let words = paths.iter().map(|p| shell_path(p));
+                Ok(words.collect::<Result<Vec<_>, _>>()?.join(" "))
+            });
+            pane.update(cx, |pane, cx| {
+                let failed = match words {
+                    Ok(_) if !pane.takes_input() => "The terminal lost its connection".to_owned(),
+                    Ok(words) => {
+                        pane.finish_paste(words, cx);
+                        cx.notify();
+                        return;
+                    }
+                    Err(error) => error,
+                };
+                pane.paste_failed = Some(pane.drop_paste(failed).into());
+                cx.notify();
+            })
+            .ok();
+        });
+        self.pending_paste = Some(Pending {
+            to_server: true,
+            _task: Some(task),
+            ..Default::default()
+        });
+        cx.notify();
+    }
+
+    /// Ends the paste under way with `word`, then sends what waited behind
+    /// it. Returns whether `word` was sent.
+    fn finish_paste(&mut self, word: String, cx: &mut Context<Self>) -> bool {
+        let Some(pending) = self.pending_paste.take() else {
+            return false;
+        };
+        if !self.takes_input() || !self.deliver(InputEvent::Paste(word), cx) {
+            self.keyboard.reset();
+            return false;
+        }
+        for event in pending.events {
+            if !self.deliver(event, cx) {
+                break;
+            }
+        }
+        true
+    }
+
+    /// Ends the paste under way without one, for the reason `why`, which it
+    /// returns with what became of the input behind it.
+    fn drop_paste(&mut self, mut why: String) -> String {
+        let pending = self.pending_paste.take();
+        if pending.is_some_and(|p| !p.events.is_empty()) {
+            why.push_str(". Subsequent input was not sent.");
+            self.keyboard.reset();
+        }
+        why
+    }
+
+    /// Stops the files on their way to the server.
+    pub(super) fn cancel_paste(&mut self, cx: &mut Context<Self>) {
+        let canceled = self.drop_paste("Canceled".into());
+        self.show_notice(canceled, cx);
+    }
+}
+
+/// Sends the files at `paths` to the server of `pane`, which shows how far
+/// they are. Returns their paths there.
+async fn send(
+    pane: &WeakEntity<TerminalPane>,
+    paths: Vec<PathBuf>,
+    cx: &mut AsyncApp,
+) -> Result<Vec<PathBuf>, String> {
+    let done = pane.update(cx, |pane, cx| {
+        let send = pane.send_files.clone()?;
+        let mut files = send(paths, cx);
+        let done = std::mem::replace(&mut files.done, Task::ready(Ok(Vec::new())));
+        let look = cx.spawn(async move |pane, cx| {
+            loop {
+                cx.background_executor().timer(PROGRESS_EVERY).await;
+                if pane.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        });
+        pane.pending_paste.as_mut()?.sending = Some((files, look));
+        cx.notify();
+        Some(done)
+    });
+    match done {
+        Ok(Some(done)) => done.await,
+        _ => Err("Cannot send files to this terminal".into()),
     }
 }
 
@@ -199,10 +320,8 @@ fn shell_path(path: &Path) -> Result<String, &'static str> {
     Ok(word)
 }
 
-fn save_image(
-    dir: &Path,
-    bytes: Vec<u8>,
-) -> Result<(TempPath, String), Box<dyn std::error::Error>> {
+/// The image in `bytes`, turned the way it is meant to be seen.
+fn decode(bytes: Vec<u8>) -> Result<DynamicImage, Box<dyn std::error::Error + Send + Sync>> {
     if bytes.len() > MAX_BYTES {
         return Err("image exceeds 64 MiB".into());
     }
@@ -218,7 +337,35 @@ fn save_image(
     let orientation = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
+    Ok(image)
+}
 
+/// The image in `bytes` as a PNG that goes once the path is dropped.
+fn temporary_png(bytes: Vec<u8>) -> Result<TempPath, Box<dyn std::error::Error + Send + Sync>> {
+    let image = decode(bytes)?;
+    let mut file = tempfile::Builder::new()
+        .prefix("image-")
+        .suffix(".png")
+        .tempfile()?;
+    write_png(&image, file.as_file_mut())?;
+    Ok(file.into_temp_path())
+}
+
+fn write_png(
+    image: &DynamicImage,
+    file: &mut fs::File,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut writer = BufWriter::new(file);
+    image.write_to(&mut writer, ImageFormat::Png)?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn save_image(
+    dir: &Path,
+    bytes: Vec<u8>,
+) -> Result<(TempPath, String), Box<dyn std::error::Error + Send + Sync>> {
+    let image = decode(bytes)?;
     if dir.join(EXIT).try_exists()? {
         return Err("terminal ended".into());
     }
@@ -248,10 +395,7 @@ fn save_image(
         let _ = fs::remove_dir(pastes);
         return Err("terminal ended".into());
     }
-    let mut writer = BufWriter::new(file.as_file_mut());
-    image.write_to(&mut writer, ImageFormat::Png)?;
-    writer.flush()?;
-    drop(writer);
+    write_png(&image, file.as_file_mut())?;
     Ok((file.into_temp_path(), word))
 }
 

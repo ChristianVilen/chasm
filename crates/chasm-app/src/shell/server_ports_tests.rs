@@ -237,3 +237,42 @@ fn the_editor_connects_to_the_server_itself(cx: &mut TestAppContext) {
         assert_eq!(s.hint.as_ref().unwrap().0.to_string(), why);
     });
 }
+
+#[gpui::test]
+fn files_for_a_terminal_go_to_its_server(cx: &mut TestAppContext) {
+    let (w, cx) = window(0, cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    for name in ["a b.mov", "c.png"] {
+        std::fs::write(file(name), b"x").unwrap();
+    }
+    std::fs::create_dir(file("folder")).unwrap();
+    let paths = w.shell.read_with(cx, |s, _| s.paths.clone());
+    let send = |files: &[&str], cx: &mut VisualTestContext| {
+        let files = files.iter().map(|f| file(f)).collect();
+        cx.update(|_, cx| crate::remote_files::send_to_terminal(&w.host, paths.clone(), files, cx))
+    };
+    let end = |mut sending: chasm_terminal_view::Sending, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let done = std::mem::replace(&mut sending.done, gpui::Task::ready(Ok(Vec::new())));
+        futures_lite::future::block_on(done)
+    };
+
+    let sending = send(&["a b.mov", "c.png"], cx);
+    assert_eq!((sending.shown)(), "Sending…");
+    let there = ["/srv/pastes/1/a b.mov", "/srv/pastes/2/c.png"];
+    assert_eq!(end(sending, cx), Ok(there.map(Into::into).to_vec()));
+
+    // A folder can't go, and nothing goes without it.
+    let sending = send(&["c.png", "folder"], cx);
+    assert_eq!(end(sending, cx), Err("folder is a folder".into()));
+    let sending = send(&["c.png"], cx);
+    (sending.cancel)();
+    assert!(end(sending, cx).is_err());
+    assert_eq!(*w.forwards.files.lock().unwrap(), ["a b.mov", "c.png"]);
+
+    *w.forwards.refuses.lock().unwrap() = Some(|| std::io::Error::other("disk full").into());
+    let sending = send(&["c.png"], cx);
+    let why = "c.png didn't reach build-box: disk full";
+    assert_eq!(end(sending, cx), Err(why.into()));
+}

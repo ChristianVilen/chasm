@@ -4368,6 +4368,7 @@ impl Shell {
                     && !self.remote_explicitly_disconnected(cx)
                     && !self.host.is_revoked()
                     && self.hub.read(cx).state().identity_mismatch().is_none();
+                let paths = self.paths.clone();
                 let router = Self::link_router(id, cx);
                 cx.new(|cx| {
                     // Mount directly in suspended state when the host isn't
@@ -4384,6 +4385,10 @@ impl Shell {
                     if !popup {
                         pane.hide_exit_notice();
                     }
+                    let host = HostId::Remote(server_id.clone());
+                    pane.set_send_files(move |files, cx| {
+                        crate::remote_files::send_to_terminal(&host, paths.clone(), files, cx)
+                    });
                     let server_id = server_id.clone();
                     // Returns the fresh endpoint instead of re-entering this
                     // pane entity mutably.

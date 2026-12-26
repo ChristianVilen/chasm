@@ -37,7 +37,7 @@ pub use keyboard::PastePrimary;
 pub use keyboard::{Clear, KEY_CONTEXT, PASTE_KEY, Paste, SelectAll, bind_keys, key_events};
 pub use links::{Target as LinkTarget, openable, split_citation};
 pub use pane::{
-    ReconnectOutcome, START_GRACE, TerminalEndpoint, TerminalPane, TerminalPaneEvent,
+    ReconnectOutcome, START_GRACE, Sending, TerminalEndpoint, TerminalPane, TerminalPaneEvent,
     TerminalSettings,
 };
 pub use pointer::Copy;

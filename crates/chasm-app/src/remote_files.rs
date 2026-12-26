@@ -5,8 +5,9 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use chasm_client::bridge::MAX_ATTACHMENT_BYTES;
@@ -14,8 +15,10 @@ use chasm_client::send_file::Transfer;
 use chasm_client::ssh::SshError;
 use chasm_core::channel::ChannelPaths;
 use chasm_model::Attachment;
+use chasm_terminal_view::Sending;
 use gpui::{App, AppContext as _, AsyncApp, Task};
 
+use crate::chat::attachments::video::import_file;
 use crate::hosts::{HostId, HostRegistry, HostStatus};
 use crate::remote_ports::Forwards;
 
@@ -92,6 +95,93 @@ fn copied(file: &Attachment, there: String) -> Attachment {
         *origin = Some(std::mem::replace(path, there));
     }
     file
+}
+
+/// Files of this machine on their way to a server, whose paths there a
+/// terminal types.
+#[derive(Default)]
+struct Batch {
+    canceled: AtomicBool,
+    /// Those on their way so far; the last is the one under way.
+    uploads: Mutex<Vec<Upload>>,
+}
+
+impl Batch {
+    fn uploads(&self) -> MutexGuard<'_, Vec<Upload>> {
+        self.uploads.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sends the files at `files` one by one. Blocks until all are there or
+    /// one isn't.
+    fn send(
+        &self,
+        files: &[PathBuf],
+        store: &ServerStore,
+        paths: &ChannelPaths,
+    ) -> Result<Vec<PathBuf>, String> {
+        let canceled = || "The files were canceled".to_owned();
+        if self.canceled.load(Ordering::Acquire) {
+            return Err(canceled());
+        }
+        // What can't be sent says so before the others take their time.
+        let files = (files.iter().map(|f| import_file(f))).collect::<Result<Vec<_>, _>>()?;
+        let sent = files.into_iter().map(|file| {
+            let upload = Upload::new(file);
+            {
+                let mut uploads = self.uploads();
+                if self.canceled.load(Ordering::Acquire) {
+                    return Err(canceled());
+                }
+                uploads.push(upload.clone());
+            }
+            let there = store.put(paths, &upload, &upload.file.label())?;
+            Ok(PathBuf::from(there.path().unwrap_or_default()))
+        });
+        sent.collect()
+    }
+
+    fn cancel(&self) {
+        let uploads = self.uploads();
+        self.canceled.store(true, Ordering::Release);
+        uploads.iter().for_each(Upload::cancel);
+    }
+
+    fn shown(&self) -> String {
+        match self.uploads().last().map(Upload::shown) {
+            Some(Arriving { file, percent }) => {
+                let percent = percent.map(|p| format!(" {p}%")).unwrap_or_default();
+                format!("Sending {}…{percent}", file.label())
+            }
+            None => "Sending…".into(),
+        }
+    }
+}
+
+/// Sends `files` to `host`, for a terminal there.
+pub fn send_to_terminal(
+    host: &HostId,
+    paths: ChannelPaths,
+    files: Vec<PathBuf>,
+    cx: &App,
+) -> Sending {
+    let batch = Arc::new(Batch::default());
+    let sent = ServerStore::of(host, cx).map(|store| {
+        let batch = batch.clone();
+        run_blocking(move || batch.send(&files, &store, &paths), cx)
+    });
+    let done = cx.background_spawn(async move {
+        let sent = match sent {
+            Some(sent) => sent.await,
+            None => None,
+        };
+        sent.unwrap_or_else(|| Err("The files couldn't be sent".into()))
+    });
+    let shown = batch.clone();
+    Sending {
+        done,
+        shown: Box::new(move || shown.shown()),
+        cancel: Box::new(move || batch.cancel()),
+    }
 }
 
 /// What the files on their way to `server` take turns by.
@@ -188,6 +278,9 @@ impl ServerStore {
                 // together would crowd out the chat's.
                 let turn = turn(server);
                 let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+                if upload.is_canceled() {
+                    return Err(format!("{what} was canceled"));
+                }
                 let _ = upload.since.set(Instant::now());
                 forwards
                     .send_file(Path::new(path), &file.label(), &upload.transfer)

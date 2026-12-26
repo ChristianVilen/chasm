@@ -22,6 +22,7 @@
 //! with the run's last frame, still arrive. Shown again, it gets what
 //! changed meanwhile.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chasm_client::ssh::{RemoteTerminalConnector, SshConfig};
@@ -231,6 +232,27 @@ pub enum ReconnectOutcome {
 /// reconnection has been initiated and the pane should wait for `Ready`.
 type ReconnectFn = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> Result<ReconnectOutcome, String>>;
 
+/// Files on their way to the server of a remote terminal. Dropping it
+/// cancels them.
+pub struct Sending {
+    /// Their paths on the server in the order given, or why they aren't
+    /// all there.
+    pub done: Task<Result<Vec<PathBuf>, String>>,
+    /// What is on its way now, and how far it is.
+    pub shown: Box<dyn Fn() -> String>,
+    pub cancel: Box<dyn Fn()>,
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        (self.cancel)();
+    }
+}
+
+/// Host callback that sends this machine's files to the pane's server. Must
+/// NOT re-enter the pane's entity.
+type SendFilesFn = std::rc::Rc<dyn Fn(Vec<PathBuf>, &mut App) -> Sending>;
+
 /// A live view of one terminal run.
 pub struct TerminalPane {
     endpoint: TerminalEndpoint,
@@ -256,6 +278,8 @@ pub struct TerminalPane {
     waiting_for_host: bool,
     /// Optional reconnect action handler owned by the host shell.
     on_reconnect: Option<ReconnectFn>,
+    /// How a remote terminal's host takes files, once the shell set it.
+    send_files: Option<SendFilesFn>,
     size: Option<Size>,
     /// Whether the pane has focus in an active window, as last told to
     /// the viewer.
@@ -265,7 +289,9 @@ pub struct TerminalPane {
     blink_off: bool,
     _blink: Option<Task<()>>,
     keyboard: Keyboard,
-    pending_image: Option<paste::Pending>,
+    pending_paste: Option<paste::Pending>,
+    /// Why files didn't get to the server, until dismissed.
+    paste_failed: Option<SharedString>,
     /// Text an input method is composing, drawn at the cursor.
     pub(crate) preedit: Option<Preedit>,
     notice: Option<SharedString>,
@@ -467,12 +493,14 @@ impl TerminalPane {
             needs_reattach: false,
             waiting_for_host: false,
             on_reconnect: None,
+            send_files: None,
             size: None,
             focused: false,
             blink_off: false,
             _blink: None,
             keyboard,
-            pending_image: None,
+            pending_paste: None,
+            paste_failed: None,
             preedit: None,
             notice: None,
             exit_notice: true,
@@ -537,6 +565,7 @@ impl TerminalPane {
             if ended {
                 self.needs_reattach = false;
                 self.waiting_for_host = false;
+                self.pending_paste = None;
             }
             let accepts = self.takes_input();
             self.view
@@ -578,7 +607,10 @@ impl TerminalPane {
                 self.needs_reattach = true;
                 self.keyboard.reset();
                 self.preedit = None;
-                self.pending_image = None;
+                let pending = self.pending_paste.take();
+                if pending.is_some_and(|p| p.sending().is_some()) {
+                    self.paste_failed = Some("Files not sent: the server disconnected".into());
+                }
                 self._blink = None;
                 self.blink_off = false;
             }
@@ -597,6 +629,12 @@ impl TerminalPane {
         cb: impl Fn(&mut Window, &mut App) -> Result<ReconnectOutcome, String> + 'static,
     ) {
         self.on_reconnect = Some(std::rc::Rc::new(cb));
+    }
+
+    /// Has `send` take the files pasted or dropped here to the terminal's
+    /// server, whose paths are then pasted.
+    pub fn set_send_files(&mut self, send: impl Fn(Vec<PathBuf>, &mut App) -> Sending + 'static) {
+        self.send_files = Some(std::rc::Rc::new(send));
     }
 
     /// Reattaches using a freshly resolved `endpoint` (for example after host
@@ -662,7 +700,7 @@ impl TerminalPane {
         self.waiting_for_host = false;
         self.keyboard.reset();
         self.preedit = None;
-        self.pending_image = None;
+        self.pending_paste = None;
         self.send_theme(cx);
         if let Some((cols, rows, w, h)) = self.size
             && let Some(viewer) = &self.viewer
@@ -887,6 +925,9 @@ impl TerminalPane {
         if updates.status != self.status {
             reattached = matches!(updates.status, Status::Ready(_));
             self.status = updates.status;
+            if matches!(self.status, Status::Exited { .. } | Status::Failed(_)) {
+                self.pending_paste = None;
+            }
             cx.notify();
         }
         // Pane is the single source of truth for effective input eligibility.
@@ -975,11 +1016,11 @@ impl TerminalPane {
     /// Sends `event`, showing the live screen again if it was scrolled
     /// back; false if it wasn't sent.
     fn deliver(&mut self, event: InputEvent, cx: &mut Context<Self>) -> bool {
-        if let Some(pending) = &mut self.pending_image {
+        if let Some(pending) = &mut self.pending_paste {
             if pending.push(event) {
                 return true;
             }
-            self.show_notice("Not sent: input queue full while saving image".into(), cx);
+            self.show_notice("Not sent: too much input during a paste".into(), cx);
             return false;
         }
         let Some(viewer) = &self.viewer else {
@@ -1286,7 +1327,10 @@ impl TerminalPane {
                     "Disconnected · reconnecting… (input blocked)".into()
                 }
                 Status::Connecting => "Reconnecting…".into(),
-                Status::Ready(_) => self.notice.clone()?,
+                Status::Ready(_) => {
+                    let sending = || Some(self.pending_paste.as_ref()?.sending()?.into());
+                    (self.notice.clone().or_else(sending)).or_else(|| self.paste_failed.clone())?
+                }
                 Status::Exited { .. } if !self.exit_notice => return None,
                 Status::Exited { status, signal } => match (status, signal) {
                     (_, Some(signal)) => format!("Exited: killed by signal {signal}").into(),
@@ -1314,9 +1358,10 @@ impl TerminalPane {
                 _ => color::text(),
             }
         };
-        let reconnect_btn = show_reconnect.then(|| {
+        let button = |id: &'static str, label: &'static str| {
             div()
-                .id("terminal-reconnect")
+                .id(id)
+                .debug_selector(|| id.into())
                 .flex_none()
                 .px(space::S8)
                 .py(space::S2)
@@ -1331,11 +1376,41 @@ impl TerminalPane {
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .child(label)
+        };
+        let reconnect_btn = show_reconnect.then(|| {
+            button("terminal-reconnect", "Reconnect").on_click(cx.listener(
+                |this, _, window, cx| {
                     cx.stop_propagation();
                     this.trigger_reconnect(window, cx);
-                }))
-                .child("Reconnect")
+                },
+            ))
+        });
+        let sending = matches!(self.status, Status::Ready(_))
+            && (self.pending_paste.as_ref()).is_some_and(|p| p.sending().is_some());
+        let failed = matches!(self.status, Status::Ready(_))
+            && !show_reconnect
+            && !sending
+            && self.notice.is_none()
+            && self.paste_failed.is_some();
+        let dismiss_btn = failed.then(|| {
+            button("terminal-dismiss-paste", "Dismiss").on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.paste_failed = None;
+                cx.notify();
+            }))
+        });
+        // The whole reason, on as many lines as it takes.
+        let text = div().flex_1().min_w_0().child(text);
+        let text = match failed {
+            true => text.text_color(color::fail()),
+            false => text.truncate(),
+        };
+        let cancel_btn = (sending && !show_reconnect).then(|| {
+            button("terminal-cancel-paste", "Cancel").on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.cancel_paste(cx);
+            }))
         });
         Some(
             div()
@@ -1353,8 +1428,10 @@ impl TerminalPane {
                 .border_color(color::edge())
                 .ty(ty::LABEL)
                 .text_color(fg)
-                .child(div().flex_1().min_w_0().truncate().child(text))
-                .children(reconnect_btn),
+                .child(text)
+                .children(reconnect_btn)
+                .children(cancel_btn)
+                .children(dismiss_btn),
         )
     }
 }

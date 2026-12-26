@@ -1,3 +1,6 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use chasm_core::ipc::IpcStream;
 
 use chasm_client::terminal::Target;
@@ -292,4 +295,143 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
     assert!(!path.exists());
     assert_eq!(fs::read(original).unwrap(), b"original");
     assert!(folder.is_dir());
+}
+
+type Asked = (Vec<PathBuf>, Done);
+type Done = async_channel::Sender<Result<Vec<PathBuf>, String>>;
+
+/// What the pane's host was asked to send.
+#[derive(Clone, Default)]
+struct Sent {
+    asked: Rc<RefCell<Vec<Asked>>>,
+    canceled: Rc<Cell<usize>>,
+}
+
+impl Sent {
+    fn send(&self, files: Vec<PathBuf>, cx: &mut App) -> Sending {
+        let (done, result) = async_channel::bounded(1);
+        self.asked.borrow_mut().push((files, done));
+        let canceled = self.canceled.clone();
+        Sending {
+            done: cx.foreground_executor().spawn(async move {
+                let ended = Err("the host went away".to_owned());
+                result.recv().await.unwrap_or(ended)
+            }),
+            shown: Box::new(|| "Sending a.mov… 42%".into()),
+            cancel: Box::new(move || canceled.set(canceled.get() + 1)),
+        }
+    }
+}
+
+#[gpui::test]
+fn files_pasted_into_a_servers_terminal_go_there_first(cx: &mut gpui::TestAppContext) {
+    cx.update(chasm_ui::theme::init);
+    cx.update(crate::bind_keys);
+    let id = format!("{:026}", 7).parse().unwrap();
+    let config = chasm_client::ssh::SshConfig::new(
+        chasm_client::ssh::SshTransport::Command {
+            program: "/bin/false".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+        },
+        "stable",
+    )
+    .with_pinned_store_id("store");
+    let endpoint = TerminalEndpoint::remote(config).unwrap();
+    let (viewer, mut socket) = attach(Target::for_channel("stable", id, RunSeq(1)));
+    let sent = Sent::default();
+    let host = sent.clone();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        let ready = gpui::Task::ready(());
+        let viewer = Some(viewer);
+        let mut pane =
+            TerminalPane::with_viewer(endpoint, id, RunSeq(1), viewer, ready, window, cx);
+        pane.set_send_files(move |files, cx| host.send(files, cx));
+        pane
+    });
+    pane.update(cx, TerminalPane::pump);
+    let failed = |cx: &gpui::VisualTestContext| {
+        pane.read_with(cx, |p, _| p.paste_failed.as_ref().map(|s| s.to_string()))
+    };
+    let click = |button: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let button = cx.debug_bounds(button).unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+    };
+    let paste = |files: &[&str], cx: &mut gpui::VisualTestContext| {
+        let files = ExternalPaths(files.iter().map(PathBuf::from).collect());
+        pane.update(cx, |p, cx| p.paste_paths(&files, cx));
+        cx.run_until_parked();
+    };
+    let type_later = |cx: &mut gpui::VisualTestContext| {
+        pane.update(cx, |p, cx| p.paste_text("later".into(), cx));
+    };
+    let shown = |cx: &gpui::VisualTestContext| {
+        pane.read_with(cx, |p, _| p.pending_paste.as_ref()?.sending())
+    };
+
+    // What is typed meanwhile comes after the paths.
+    paste(&["/mac/a b.mov", "/mac/c.png"], cx);
+    type_later(cx);
+    assert_eq!(shown(cx).as_deref(), Some("Sending a.mov… 42%"));
+    let (files, done) = sent.asked.borrow_mut().pop().unwrap();
+    assert_eq!(files, ["/mac/a b.mov", "/mac/c.png"].map(PathBuf::from));
+    // Another paste waits for its own turn.
+    paste(&["/mac/d"], cx);
+    assert!(sent.asked.borrow().is_empty());
+    done.try_send(Ok(vec!["/srv/1/a b.mov".into(), "/srv/2/c.png".into()]))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(next_paste(&mut socket), "/srv/1/a\\ b.mov /srv/2/c.png");
+    assert_eq!(next_paste(&mut socket), "later");
+    assert_eq!(shown(cx), None);
+
+    // Cancel stops the files, and what waited behind them isn't sent.
+    sent.canceled.set(0);
+    paste(&["/mac/a"], cx);
+    type_later(cx);
+    click("terminal-cancel-paste", cx);
+    assert_eq!(sent.canceled.get(), 1);
+    assert_eq!(shown(cx), None);
+    let (_, done) = sent.asked.borrow_mut().pop().unwrap();
+    let _ = done.try_send(Ok(vec!["/srv/a".into()]));
+    cx.run_until_parked();
+
+    // A failure stays on screen until dismissed.
+    paste(&["/mac/a"], cx);
+    type_later(cx);
+    let (_, done) = sent.asked.borrow_mut().pop().unwrap();
+    done.try_send(Err("a didn't reach build-box".into()))
+        .unwrap();
+    cx.run_until_parked();
+    let why = "a didn't reach build-box. Subsequent input was not sent.";
+    assert_eq!(failed(cx).as_deref(), Some(why));
+    pane.update(cx, |p, _| p.notice = None);
+    click("terminal-dismiss-paste", cx);
+    assert_eq!(failed(cx), None);
+
+    // An image goes as a file that is there until it has been sent.
+    pane.update(cx, |p, cx| p.paste_image(|| Ok(bitmap()), cx));
+    cx.run_until_parked();
+    let (files, done) = sent.asked.borrow_mut().pop().unwrap();
+    assert_eq!(image::image_dimensions(&files[0]).unwrap(), (2, 3));
+    done.try_send(Ok(vec!["/srv/3/image.png".into()])).unwrap();
+    cx.run_until_parked();
+    assert_eq!(next_paste(&mut socket), "/srv/3/image.png");
+    assert!(!files[0].exists());
+
+    // A path that would press keys isn't pasted.
+    paste(&["/mac/a"], cx);
+    let (_, done) = sent.asked.borrow_mut().pop().unwrap();
+    done.try_send(Ok(vec!["/srv/a\nb".into()])).unwrap();
+    cx.run_until_parked();
+    assert!(failed(cx).unwrap().contains("control characters"));
+
+    // Losing the server ends it.
+    sent.canceled.set(0);
+    paste(&["/mac/a"], cx);
+    pane.update(cx, |p, cx| p.set_suspended(true, cx));
+    assert_eq!(sent.canceled.get(), 1);
+    assert!(failed(cx).unwrap().contains("disconnected"));
 }
