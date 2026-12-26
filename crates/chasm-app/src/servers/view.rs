@@ -3,7 +3,7 @@
 use gpui::{ClickEvent, Context, Render, SharedString, Window, div, prelude::*};
 
 use super::KEY_CONTEXT;
-use super::modal::ServerSetupModal;
+use super::modal::{Copied, ServerSetupModal};
 use super::progress::step_list;
 use super::types::{InstallMode, SetupEvent, SetupPhase, SkewKind, StepState, may_push_headless};
 use crate::dev_control::maybe_target;
@@ -15,7 +15,7 @@ impl Render for ServerSetupModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_focus(window, cx);
         let heading = self.machine.phase.heading();
-        let copied = self.manual_copied;
+        let copied = self.copied;
         let body: Vec<gpui::AnyElement> = match &self.machine.phase {
             SetupPhase::Destination { error, .. } => {
                 let has_error = error.is_some();
@@ -51,8 +51,10 @@ impl Render for ServerSetupModal {
                         .children(maybe_target(|| "server-setup-connect".to_owned()))
                         .child(kbd("↵", Look::Plain))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            let destination = this.input.read(cx).text().to_owned();
-                            this.dispatch(SetupEvent::Connect { destination }, cx);
+                            {
+                                let destination = this.input.read(cx).text().to_owned();
+                                this.dispatch(SetupEvent::Connect { destination }, cx);
+                            };
                         }))
                         .into_any_element(),
                 ])
@@ -66,38 +68,52 @@ impl Render for ServerSetupModal {
             ],
             SetupPhase::PreflightBlocked {
                 target,
-                issue,
-                retryable,
+                error,
                 manual_open,
             } => {
                 let host_label = target.host_label().to_owned();
                 let channel = target.channel.clone();
-                vec![
-                    inline_error(issue).into_any_element(),
-                    Self::manual_disclosure(
-                        *manual_open,
-                        &host_label,
-                        &channel,
+                let command = error.command.clone().map(|command| {
+                    Self::command_box(
+                        "server-setup-copy-command",
+                        command,
+                        Copied::Command,
                         copied,
-                        |this, cx| this.dispatch(SetupEvent::ToggleManual, cx),
                         cx,
                     )
-                    .into_any_element(),
-                    Self::buttons(
-                        [Self::cancel_button("Cancel", cx).into_any_element()]
-                            .into_iter()
-                            .chain(retryable.then(|| {
-                                Self::primary_button(
-                                    "server-setup-retry",
-                                    "Retry",
-                                    SetupEvent::Retry,
-                                    cx,
-                                )
-                                .into_any_element()
-                            })),
-                    )
-                    .into_any_element(),
-                ]
+                    .into_any_element()
+                });
+                let output = error.output.clone().map(ssh_output);
+                [inline_error(&error.message).into_any_element()]
+                    .into_iter()
+                    .chain(command)
+                    .chain(output)
+                    .chain([
+                        Self::manual_disclosure(
+                            *manual_open,
+                            &host_label,
+                            &channel,
+                            copied,
+                            |this, cx| this.dispatch(SetupEvent::ToggleManual, cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                        Self::buttons(
+                            [Self::cancel_button("Cancel", cx).into_any_element()]
+                                .into_iter()
+                                .chain(error.retryable.then(|| {
+                                    Self::primary_button(
+                                        "server-setup-retry",
+                                        "Retry",
+                                        SetupEvent::Retry,
+                                        cx,
+                                    )
+                                    .into_any_element()
+                                })),
+                        )
+                        .into_any_element(),
+                    ])
+                    .collect()
             }
             SetupPhase::ProtocolSkew {
                 target,
@@ -347,6 +363,24 @@ impl Render for ServerSetupModal {
         .on_action(cx.listener(Self::on_dismiss))
         .on_action(cx.listener(Self::on_confirm))
     }
+}
+
+/// What SSH printed, as it printed it.
+fn ssh_output(output: String) -> gpui::AnyElement {
+    div()
+        .id("server-setup-ssh-output")
+        .children(maybe_target(|| "server-setup-ssh-output".to_owned()))
+        .max_h(style::r(240.))
+        .overflow_y_scroll()
+        .p(style::r(8.))
+        .rounded(style::radius::R6)
+        .border_1()
+        .border_color(style::border())
+        .bg(style::bg())
+        .ty(style::ty::CAPTION.mono())
+        .text_color(style::muted())
+        .child(SharedString::from(output))
+        .into_any_element()
 }
 
 /// A store identity, labelled, for the identity-changed sheet.

@@ -13,6 +13,8 @@
 //! while `store_id` stays pinned) reconnects cleanly. Automatic
 //! `ShutdownForUpgrade` and local daemon startup are never attempted.
 
+mod failure;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
@@ -44,6 +46,8 @@ use crate::bridge::{
 use crate::conn::Connector;
 use crate::core::IdentityMismatch;
 use crate::terminal::{ShimConnector, Target as TerminalTarget};
+
+pub use failure::SshFailure;
 
 /// Maximum bytes retained from remote stderr for diagnostics.
 const MAX_STDERR_TAIL: usize = 16 << 10;
@@ -1382,11 +1386,14 @@ pub fn build_ssh_command(opts: &SshOptions, remote_args: &[String]) -> Result<Co
     Ok(cmd)
 }
 
-fn shell_quote(arg: &str) -> String {
+/// `arg` as one word of a POSIX shell's command line.
+pub fn shell_quote(arg: &str) -> String {
+    // zsh looks up a word that starts with `=` as a command.
     if !arg.is_empty()
-        && arg
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b'='))
+        && !arg.starts_with('=')
+        && arg.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b'=' | b'@' | b':')
+        })
     {
         return arg.to_owned();
     }
@@ -1403,24 +1410,19 @@ fn shell_quote(arg: &str) -> String {
     out
 }
 
+/// What `ssh` said of the server's host key, if it isn't the known one. A
+/// key that was never known is no mismatch.
 fn detect_host_key_mismatch(stderr: &str) -> Option<String> {
-    let lower = stderr.to_ascii_lowercase();
-    if lower.contains("remote host identification has changed")
-        || lower.contains("host key verification failed")
-    {
-        let line = stderr
-            .lines()
-            .map(str::trim)
-            .find(|l| {
-                let ll = l.to_ascii_lowercase();
-                ll.contains("host identification has changed")
-                    || ll.contains("host key verification failed")
-            })
-            .unwrap_or("host key verification failed");
-        Some(line.to_owned())
-    } else {
-        None
-    }
+    let Some(SshFailure::HostKeyChanged { host }) = SshFailure::of(stderr) else {
+        return None;
+    };
+    let says = match &host {
+        Some(host) => format!("{host} has changed"),
+        None => "HAS CHANGED".to_owned(),
+    };
+    (stderr.lines().map(str::trim))
+        .find(|l| l.contains(&says))
+        .map(str::to_owned)
 }
 
 fn format_stderr_suffix(stderr: &str) -> String {
@@ -2438,16 +2440,6 @@ mod tests {
             validate_handshake(&cfg, BridgeMode::Daemon, None, wrong_channel),
             Err(SshError::Identity(IdentityMismatch::ChannelChanged { .. }))
         ));
-    }
-
-    #[test]
-    fn detect_host_key_mismatch_recognizes_openssh_errors() {
-        assert!(
-            detect_host_key_mismatch("@@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@@")
-                .is_some()
-        );
-        assert!(detect_host_key_mismatch("Host key verification failed.\n").is_some());
-        assert!(detect_host_key_mismatch("Connection refused\n").is_none());
     }
 
     #[cfg(unix)]

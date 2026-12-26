@@ -25,6 +25,15 @@ use crate::icons::{Icon, icon};
 use crate::sheet::{Look, button, kbd, note};
 use crate::style::{self, Typed as _};
 
+/// Which of the sheet's commands was copied last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Copied {
+    /// The one that installs Chasm by hand.
+    Manual,
+    /// The one that puts an SSH failure right.
+    Command,
+}
+
 /// GPUI modal sheet driving [`SetupMachine`] with an injectable [`ServerRunner`].
 pub struct ServerSetupModal {
     pub(super) machine: SetupMachine,
@@ -33,7 +42,7 @@ pub struct ServerSetupModal {
     pub(super) input: Entity<Editor>,
     pub(super) focus: FocusHandle,
     pub(super) generation: u64,
-    pub(super) manual_copied: bool,
+    pub(super) copied: Option<Copied>,
     /// Whether the manual instructions are open under a failed install.
     pub(super) failed_manual_open: bool,
     /// Whether focus was last put in the destination field.
@@ -119,7 +128,7 @@ impl ServerSetupModal {
             input,
             focus,
             generation: 0,
-            manual_copied: false,
+            copied: None,
             failed_manual_open: false,
             field_focused,
             motion: StepMotion::default(),
@@ -142,6 +151,9 @@ impl ServerSetupModal {
                 (self.motion).note(steps, error.is_some(), Instant::now());
             }
             _ => self.motion.clear(),
+        }
+        if matches!(self.machine.phase, SetupPhase::Checking { .. }) {
+            self.copied = None;
         }
         for effect in effects {
             self.run_effect(effect, cx);
@@ -359,9 +371,7 @@ impl ServerSetupModal {
             SetupPhase::Destination { .. } => SetupEvent::Connect {
                 destination: self.input.read(cx).text().to_owned(),
             },
-            SetupPhase::PreflightBlocked {
-                retryable: true, ..
-            } => SetupEvent::Retry,
+            SetupPhase::PreflightBlocked { error, .. } if error.retryable => SetupEvent::Retry,
             SetupPhase::ProtocolSkew {
                 kind: SkewKind::ServerOlder,
                 status,
@@ -498,11 +508,9 @@ impl ServerSetupModal {
     fn manual_body(
         host_label: &str,
         channel: &str,
-        copied: bool,
+        copied: Option<Copied>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let cmd = InstallationDetails::manual_command(channel);
-        let cmd_for_copy = cmd.clone();
         div()
             .flex()
             .flex_col()
@@ -511,64 +519,86 @@ impl ServerSetupModal {
                 &format!("Run this on {host_label} as the account Chasm should use, then come back and connect again."),
                 style::muted(),
             ))
+            .child(Self::command_box(
+                "server-setup-copy-manual",
+                InstallationDetails::manual_command(channel),
+                Copied::Manual,
+                copied,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// A command to run in a terminal, with a button that copies it and
+    /// says so while it is the one `copied` last.
+    pub(super) fn command_box(
+        id: &'static str,
+        command: String,
+        which: Copied,
+        copied: Option<Copied>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let copied = copied == Some(which);
+        div()
+            .flex()
+            .items_start()
+            .gap(style::r(8.))
+            .pl(style::r(10.))
+            .pr(style::r(4.))
+            .py(style::r(4.))
+            .rounded(style::radius::R6)
+            .border_1()
+            .border_color(style::edge())
+            .bg(style::bg())
             .child(
                 div()
-                    .flex()
-                    .items_start()
-                    .gap(style::r(8.))
-                    .pl(style::r(10.))
-                    .pr(style::r(4.))
-                    .py(style::r(4.))
-                    .rounded(style::radius::R6)
-                    .border_1()
-                    .border_color(style::edge())
-                    .bg(style::bg())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .py(style::r(3.))
-                            .ty(style::ty::CAPTION.mono())
-                            .text_color(style::text())
-                            .child(cmd),
-                    )
-                    .child(
-                        div()
-                            .id("server-setup-copy-manual")
-                            .children(maybe_target(|| "server-setup-copy-manual".to_owned()))
-                            .flex_none()
-                            .h(style::r(22.))
-                            .px(style::r(6.))
-                            .flex()
-                            .items_center()
-                            .gap(style::r(5.))
-                            .rounded(style::radius::R5)
-                            .cursor_pointer()
-                            .ty(style::ty::CAPTION)
-                            .text_color(if copied { style::run() } else { style::muted() })
-                            .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                            .child(
-                                icon(if copied { Icon::Check } else { Icon::Copy }, style::icon::I12)
-                                    .text_color(if copied { style::run() } else { style::faint() }),
-                            )
-                            .child(if copied { "Copied" } else { "Copy" })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    cmd_for_copy.clone(),
-                                ));
-                                this.manual_copied = true;
-                                cx.notify();
-                            })),
-                    ),
+                    .flex_1()
+                    .min_w_0()
+                    .py(style::r(3.))
+                    .ty(style::ty::CAPTION.mono())
+                    .text_color(style::text())
+                    .child(command.clone()),
             )
-            .into_any_element()
+            .child(
+                div()
+                    .id(id)
+                    .children(maybe_target(|| id.to_owned()))
+                    .flex_none()
+                    .h(style::r(22.))
+                    .px(style::r(6.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(5.))
+                    .rounded(style::radius::R5)
+                    .cursor_pointer()
+                    .ty(style::ty::CAPTION)
+                    .text_color(if copied { style::run() } else { style::muted() })
+                    .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                    .child(
+                        icon(
+                            if copied { Icon::Check } else { Icon::Copy },
+                            style::icon::I12,
+                        )
+                        .text_color(if copied {
+                            style::run()
+                        } else {
+                            style::faint()
+                        }),
+                    )
+                    .child(if copied { "Copied" } else { "Copy" })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
+                        this.copied = Some(which);
+                        cx.notify();
+                    })),
+            )
     }
 
     pub(super) fn manual_disclosure(
         open: bool,
         host_label: &str,
         channel: &str,
-        copied: bool,
+        copied: Option<Copied>,
         on_toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -578,7 +608,7 @@ impl ServerSetupModal {
             "Install it yourself",
             open,
             move |this, cx| {
-                this.manual_copied = false;
+                this.copied = None;
                 on_toggle(this, cx);
             },
             body,

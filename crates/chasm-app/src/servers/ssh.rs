@@ -109,8 +109,8 @@ fn run_bounded(
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = out_t.join();
-                let _ = err_t.join();
-                return Err(SetupError::new("SSH command timed out."));
+                let err = err_t.join().unwrap_or_default();
+                return Err(SetupError::new("SSH command timed out.").with_output(&err));
             }
             Err(e) => {
                 let _ = child.kill();
@@ -137,12 +137,7 @@ impl ServerRunner for SshServerRunner {
         let (code, stdout, stderr) =
             Self::run_ssh(&target.destination, "sh", &args, PREFLIGHT_TIMEOUT)?;
         if code != 0 {
-            let msg = if stderr.trim().is_empty() {
-                format!("SSH exited with status {code}.")
-            } else {
-                stderr.trim().to_owned()
-            };
-            return Err(SetupError::new(msg));
+            return Err(SetupError::ssh(target, code, &stderr));
         }
 
         let mut account = target.account_hint().to_owned();

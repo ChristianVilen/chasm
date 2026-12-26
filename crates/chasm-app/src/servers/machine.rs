@@ -87,8 +87,7 @@ impl SetupMachine {
             Err(err) => {
                 self.phase = SetupPhase::PreflightBlocked {
                     target,
-                    issue: err.message,
-                    retryable: err.retryable,
+                    error: err,
                     manual_open: false,
                 };
                 Vec::new()
@@ -454,8 +453,7 @@ impl SetupMachine {
         if let Some(issue) = pf.blocking_issue() {
             self.phase = SetupPhase::PreflightBlocked {
                 target,
-                issue,
-                retryable: true,
+                error: SetupError::new(issue),
                 manual_open: false,
             };
             return Vec::new();
@@ -490,10 +488,9 @@ impl SetupMachine {
                 };
                 self.phase = SetupPhase::PreflightBlocked {
                     target,
-                    issue: format!(
+                    error: SetupError::new(format!(
                         "Chasm is installed on {host}, but its background service isn't running. Start it with `systemctl --user start {unit}` on {host}, then retry."
-                    ),
-                    retryable: true,
+                    )),
                     manual_open: false,
                 };
                 Vec::new()
@@ -501,8 +498,7 @@ impl SetupMachine {
             InstallationStatus::Broken { detail } => {
                 self.phase = SetupPhase::PreflightBlocked {
                     target,
-                    issue: detail,
-                    retryable: true,
+                    error: SetupError::new(detail),
                     manual_open: false,
                 };
                 Vec::new()
@@ -524,8 +520,7 @@ impl SetupMachine {
                 else {
                     self.phase = SetupPhase::PreflightBlocked {
                         target,
-                        issue: "The remote daemon didn't report a valid store ID.".to_owned(),
-                        retryable: true,
+                        error: SetupError::new("The remote daemon didn't report a valid store ID."),
                         manual_open: false,
                     };
                     return Vec::new();

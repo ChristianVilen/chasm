@@ -1,7 +1,7 @@
 //! Data types, trait contracts, and pure helpers for server setup.
 
 use chasm_client::bridge::{BridgeStatus, DaemonState};
-use chasm_client::ssh::{SshConfig, SshOptions, SshTransport};
+use chasm_client::ssh::{SshConfig, SshFailure, SshOptions, SshTransport, shell_quote};
 
 use crate::hosts::ServerId;
 use crate::style;
@@ -259,6 +259,10 @@ pub struct InstallReceipt {
 pub struct SetupError {
     pub message: String,
     pub retryable: bool,
+    /// What the user can run in a terminal to put it right.
+    pub command: Option<String>,
+    /// What SSH printed, to show as it is.
+    pub output: Option<String>,
 }
 
 impl SetupError {
@@ -266,13 +270,82 @@ impl SetupError {
         Self {
             message: message.into(),
             retryable: true,
+            command: None,
+            output: None,
         }
     }
 
     pub fn non_retryable(message: impl Into<String>) -> Self {
         Self {
-            message: message.into(),
             retryable: false,
+            ..Self::new(message)
+        }
+    }
+
+    /// Why the `ssh` that exited with `code` and printed `stderr` couldn't
+    /// run a check on `target`.
+    pub fn ssh(target: &SetupTarget, code: i32, stderr: &str) -> Self {
+        let host = target.host_label();
+        let connect = || format!("ssh {}", shell_quote(&target.destination));
+        // `ssh` exits with 255 for its own failures, and with the remote
+        // command's status otherwise.
+        let failure = (code == 255).then(|| SshFailure::of(stderr)).flatten();
+        let (message, command) = match failure {
+            Some(SshFailure::UnknownHostKey) => (
+                format!(
+                    "This computer doesn't know {host}'s key yet. Connect once in a terminal and accept it."
+                ),
+                Some(connect()),
+            ),
+            Some(SshFailure::HostKeyChanged { host: known }) => (
+                format!(
+                    "{host} has a different host key than before. If you know why, for example because you reinstalled it, replace the old key."
+                ),
+                known
+                    .map(|known| format!("ssh-keygen -R {} && {}", shell_quote(&known), connect())),
+            ),
+            Some(SshFailure::KeyRefused) => (
+                format!(
+                    "{host} didn't accept your SSH key. If the key has a passphrase, unlock it first. Password login isn't supported."
+                ),
+                Some("ssh-add".to_owned()),
+            ),
+            Some(SshFailure::PasswordOnly) => (
+                format!(
+                    "{host} only accepts a password, which Chasm doesn't support. Turn on key login on {host}."
+                ),
+                None,
+            ),
+            Some(SshFailure::Unreachable) => (
+                format!("Couldn't reach {host}. Check the address and that the server is on."),
+                None,
+            ),
+            None if code == 255 => (format!("Couldn't connect to {host} over SSH."), None),
+            None => (
+                format!("Couldn't check {host}: SSH exited with status {code}."),
+                None,
+            ),
+        };
+        Self {
+            command,
+            ..Self::new(message)
+        }
+        .with_output(stderr)
+    }
+
+    /// The error with what SSH printed, if it printed anything.
+    pub fn with_output(mut self, stderr: &str) -> Self {
+        let output = stderr.replace('\r', "");
+        let output = output.trim();
+        self.output = (!output.is_empty()).then(|| output.to_owned());
+        self
+    }
+
+    /// The message with SSH's own output, for a place that shows one text.
+    pub fn detail(&self) -> String {
+        match &self.output {
+            Some(output) => format!("{}\n{output}", self.message),
+            None => self.message.clone(),
         }
     }
 }
@@ -345,8 +418,7 @@ pub enum SetupPhase {
     },
     PreflightBlocked {
         target: SetupTarget,
-        issue: String,
-        retryable: bool,
+        error: SetupError,
         manual_open: bool,
     },
     ProtocolSkew {

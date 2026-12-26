@@ -273,6 +273,60 @@ fn failed_install_step_rolls_back_before_registration() {
 }
 
 #[test]
+fn an_ssh_failure_is_explained_with_a_command_and_ssh_s_own_output() {
+    let failed =
+        |stderr: &str| SetupError::ssh(&SetupTarget::new("dev@build", "stable"), 255, stderr);
+    let unknown = failed(
+        "No ED25519 host key is known for build and you have requested strict checking.\r\nHost key verification failed.\r\n",
+    );
+    assert!(unknown.message.contains("doesn't know build's key yet"));
+    assert_eq!(unknown.command.as_deref(), Some("ssh dev@build"));
+    assert_eq!(
+        unknown.output.as_deref(),
+        Some(
+            "No ED25519 host key is known for build and you have requested strict checking.\nHost key verification failed."
+        )
+    );
+
+    let changed = failed(
+        "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\nHost key for [build]:2222 has changed and you have requested strict checking.\r\nHost key verification failed.\r\n",
+    );
+    assert!(changed.message.contains("different host key"));
+    assert_eq!(
+        changed.command.as_deref(),
+        Some("ssh-keygen -R '[build]:2222' && ssh dev@build")
+    );
+
+    let refused = failed("dev@build: Permission denied (publickey,password).\r\n");
+    assert!(refused.message.contains("didn't accept your SSH key"));
+    assert_eq!(refused.command.as_deref(), Some("ssh-add"));
+
+    let password = failed("dev@build: Permission denied (password).\r\n");
+    assert!(password.message.contains("only accepts a password"));
+    assert_eq!(password.command, None);
+
+    let unreachable = failed("ssh: connect to host build port 22: Connection refused\r\n");
+    assert!(unreachable.message.contains("Couldn't reach build"));
+
+    // What isn't recognised is still shown, and a remote command's failure
+    // isn't taken for SSH's.
+    let other = failed(
+        "Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures\r\n",
+    );
+    assert_eq!(other.message, "Couldn't connect to build over SSH.");
+    assert!(other.output.unwrap().contains("Too many authentication"));
+    let remote = SetupError::ssh(&SetupTarget::new("build", "stable"), 127, "sh: not found\n");
+    assert_eq!(
+        remote.message,
+        "Couldn't check build: SSH exited with status 127."
+    );
+    assert_eq!(
+        remote.detail(),
+        format!("{}\nsh: not found", remote.message)
+    );
+}
+
+#[test]
 fn preflight_blocks_when_linger_disabled_or_git_missing() {
     let mut linger_pf = base_preflight("dev@build", InstallationStatus::Missing);
     linger_pf.linger = CheckResult::Failed {
@@ -284,9 +338,13 @@ fn preflight_blocks_when_linger_disabled_or_git_missing() {
     });
     machine.transition(SetupEvent::PreflightDone(Ok(linger_pf)));
     match &machine.phase {
-        SetupPhase::PreflightBlocked { issue, .. } => {
-            assert!(issue.contains("Agents would stop when you disconnect"));
-            assert!(issue.contains("loginctl enable-linger dev"));
+        SetupPhase::PreflightBlocked { error, .. } => {
+            assert!(
+                error
+                    .message
+                    .contains("Agents would stop when you disconnect")
+            );
+            assert!(error.message.contains("loginctl enable-linger dev"));
         }
         other => panic!("expected PreflightBlocked, got {other:?}"),
     }
@@ -301,8 +359,8 @@ fn preflight_blocks_when_linger_disabled_or_git_missing() {
     });
     machine.transition(SetupEvent::PreflightDone(Ok(git_pf)));
     match &machine.phase {
-        SetupPhase::PreflightBlocked { issue, .. } => {
-            assert!(issue.contains("Git isn't installed on build"));
+        SetupPhase::PreflightBlocked { error, .. } => {
+            assert!(error.message.contains("Git isn't installed on build"));
         }
         other => panic!("expected PreflightBlocked, got {other:?}"),
     }

@@ -398,7 +398,7 @@ impl HostRegistry {
         let preflight = match result {
             Ok(preflight) => preflight,
             Err(err) => {
-                fail(state, format!("Couldn't check {name}: {}", err.message));
+                fail(state, format!("Couldn't check {name}: {}", err.detail()));
                 return self.notify_update(id, cx);
             }
         };
