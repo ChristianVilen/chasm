@@ -633,6 +633,9 @@ pub struct HostEntry {
     config_error: Option<String>,
     last_connection: u64,
     last_status: HostStatus,
+    /// When the app had last heard from the server as its connection ended,
+    /// in this run or the one before; Unix milliseconds.
+    away_since: Option<i64>,
     remote_update: RemoteUpdate,
     uninstall: Uninstall,
     /// Opens the server's ports on this machine; `None` for this one.
@@ -641,6 +644,10 @@ pub struct HostEntry {
 }
 
 impl HostEntry {
+    pub fn away_since(&self) -> Option<i64> {
+        self.away_since
+    }
+
     pub fn handle(&self) -> HostHandle {
         self.handle.clone()
     }
@@ -797,6 +804,12 @@ impl HostRegistry {
             for record in saved {
                 this.attach_saved_remote(record, cx);
             }
+            // When each server was last heard from is kept in memory only.
+            cx.on_app_quit(|this: &mut Self, _| {
+                let _ = this.persist();
+                async {}
+            })
+            .detach();
             this
         });
         cx.set_global(GlobalHosts(registry.clone()));
@@ -1001,7 +1014,7 @@ impl HostRegistry {
     }
 
     /// Records the latest fresh sync timestamp in memory without rewriting
-    /// `servers.json` on every delta; persisted on disconnect/reconnect.
+    /// `servers.json` on every delta; persisted on reconnect and on quit.
     pub fn note_synced_in_memory(&mut self, id: &ServerId, timestamp_ms: i64) {
         if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut()) {
             record.last_synced_ms = Some(timestamp_ms);
@@ -1930,6 +1943,9 @@ impl HostRegistry {
             !explicit && connection != entry.last_connection && connection > 0 && status.is_ready();
         let status_changed = status != entry.last_status;
         let previous = std::mem::replace(&mut entry.last_status, status.clone());
+        if previous.is_ready() && !status.is_ready() {
+            entry.away_since = entry.record.as_ref().and_then(|r| r.last_synced_ms);
+        }
         if reconnected {
             entry.last_connection = connection;
             // The server is back: its ports needn't wait their turn.
@@ -1971,6 +1987,7 @@ fn build_entry(
 ) -> HostEntry {
     let last_status = HostStatus::from_hub(hub.read(cx));
     let last_connection = hub.read(cx).state().connection();
+    let away_since = record.as_ref().and_then(|r| r.last_synced_ms);
     let forwards = record.as_ref().map(|record| {
         let forwards = PortForwarder::new(record.ssh_config());
         if record.explicitly_disconnected {
@@ -1995,6 +2012,7 @@ fn build_entry(
         config_error,
         last_connection,
         last_status,
+        away_since,
         remote_update: RemoteUpdate::default(),
         uninstall: Uninstall::default(),
         forwards,

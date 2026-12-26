@@ -161,14 +161,53 @@ impl RecoveryTracker {
     }
 }
 
+/// The causes for attention of a server's agents.
+pub type Causes = BTreeSet<(SessionId, String)>;
+
+pub fn causes(model: &SidebarModel) -> Causes {
+    (model.agents())
+        .filter_map(|a| Some((a.id, a.effective.as_ref()?.cause_id.clone())))
+        .collect()
+}
+
+/// What tells whether an agent finished while the app was away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Away {
+    /// The causes the app knew when the connection dropped.
+    Knew(Causes),
+    /// The app wasn't running: when it last heard from the server, in Unix
+    /// milliseconds; `None` if it never did.
+    Since(Option<i64>),
+}
+
+impl Away {
+    fn is_new(&self, session: SessionId, cause: &chasm_protocol::EffectiveAttention) -> bool {
+        match self {
+            Self::Knew(causes) => !causes.contains(&(session, cause.cause_id.clone())),
+            Self::Since(at) => at.is_some_and(|at| cause.cause_ms > at),
+        }
+    }
+}
+
+/// Why `agent` waits when that is a finished turn nobody has read.
+fn finished(agent: &AgentRow) -> Option<&chasm_protocol::EffectiveAttention> {
+    agent.effective.as_ref().filter(|e| {
+        agent.needs_attention()
+            && matches!(e.reason, AttentionReason::TurnCompleted {})
+            && e.rank == AttentionRank::FinishedUnread
+    })
+}
+
 /// Builds a compact, deduplicated [`WhileAwaySummary`] combining current
-/// attention requests (always ordered first) and newly fetched durable
-/// activity rows. Returns `None` when nothing warrants a summary banner.
+/// attention requests (always ordered first), newly fetched durable
+/// activity rows, and the agents `while_away` says finished a turn since.
+/// Returns `None` when nothing warrants a summary banner.
 pub fn build_while_away_summary(
     server_id: ServerId,
     model: &SidebarModel,
     existing: Option<&WhileAwaySummary>,
     new_activity: &[RemoteActivity],
+    while_away: &Away,
     truncated: bool,
     request_deadlines: &BTreeMap<SessionId, i64>,
     now_ms: i64,
@@ -258,17 +297,49 @@ pub fn build_while_away_summary(
         });
     }
 
+    // 3. Turns that ended with nobody having read them, each agent once: one
+    // whose work is listed already isn't listed again, and one read since
+    // the last summary goes.
+    let earlier: BTreeSet<SessionId> = (links.iter())
+        .filter(|l| l.kind == WhileAwayKind::Finished)
+        .filter_map(|l| l.target.agent())
+        .collect();
+    links.retain(|l| l.kind != WhileAwayKind::Finished);
+    let listed: BTreeSet<SessionId> = (links.iter())
+        .filter(|l| l.kind != WhileAwayKind::Started)
+        .filter_map(|l| l.target.agent())
+        .collect();
+    for agent in model.agents() {
+        let Some(cause) = finished(agent) else {
+            continue;
+        };
+        if listed.contains(&agent.id)
+            || !(earlier.contains(&agent.id) || while_away.is_new(agent.id, cause))
+        {
+            continue;
+        }
+        links.push(WhileAwayLink {
+            label: format!("Finished: {}", agent.title),
+            target: Selection::Agent(agent.id),
+            kind: WhileAwayKind::Finished,
+            at_ms: Some(cause.cause_ms),
+            expired: false,
+        });
+    }
+
     // Current requests first, then coordinator, merged, completed, started.
     links.sort_by_key(|l| (l.kind.sort_rank(), std::cmp::Reverse(l.at_ms.unwrap_or(0))));
 
     // Recompute headline counts strictly from deduplicated links + live requests.
     let (mut merged, mut completed, mut started) = (0usize, 0usize, 0usize);
+    let mut agents_finished = 0usize;
     let (mut approvals, mut questions, mut other_requests) = (0usize, 0usize, 0usize);
     for link in &links {
         match link.kind {
             WhileAwayKind::Merged => merged += 1,
             WhileAwayKind::Completed => completed += 1,
             WhileAwayKind::Started => started += 1,
+            WhileAwayKind::Finished => agents_finished += 1,
             WhileAwayKind::Coordinator => {}
             WhileAwayKind::Request => {
                 if let Some(id) = link.target.agent()
@@ -293,6 +364,7 @@ pub fn build_while_away_summary(
     let headline = build_while_away_headline(
         merged,
         completed,
+        agents_finished,
         started,
         questions,
         approvals,
@@ -447,6 +519,7 @@ mod tests {
             &model,
             None,
             &rows,
+            &Away::Since(None),
             false,
             &BTreeMap::new(),
             1_700_000_010_000,
@@ -462,6 +535,7 @@ mod tests {
             &model,
             Some(&first),
             &rows,
+            &Away::Since(None),
             false,
             &BTreeMap::new(),
             1_700_000_020_000,
@@ -472,6 +546,76 @@ mod tests {
     }
 
     #[test]
+    fn agents_that_finished_while_away_are_summed_up_once() {
+        let finished = |n: u16, cause: &str, at: i64| {
+            let mut a = agent_with_request(n, cause, AttentionReason::TurnCompleted {});
+            let e = a.effective.as_mut().unwrap();
+            (e.rank, e.cause_ms) = (AttentionRank::FinishedUnread, at);
+            (a.status, a.needs_you) = (SessionStatus::Idle {}, false);
+            a
+        };
+        let failed = AttentionReason::TurnFailed {
+            message: "overloaded".into(),
+        };
+        let mut read = finished(4, "read", 900);
+        read.effective = None;
+        let model = model_with(vec![
+            finished(1, "before", 100),
+            finished(2, "since", 800),
+            agent_with_request(3, "failed", failed),
+            read,
+            finished(5, "worker", 900),
+        ]);
+        let rows = [activity(
+            1,
+            RemoteActivityKind::WorkerCompleted {},
+            5,
+            Some(6),
+        )];
+        let sum = |model: &SidebarModel, before: Option<&WhileAwaySummary>, away: &Away| {
+            build_while_away_summary(
+                srv(),
+                model,
+                before,
+                &rows,
+                away,
+                false,
+                &BTreeMap::new(),
+                1_000,
+            )
+            .unwrap()
+        };
+        let labels = |s: &WhileAwaySummary| -> Vec<String> {
+            s.links.iter().map(|l| l.label.clone()).collect()
+        };
+        let knew = Away::Knew([(sid(1), "before".to_owned())].into());
+        let first = sum(&model, None, &knew);
+        assert_eq!(
+            labels(&first),
+            [
+                "Failed: agent-3",
+                "Coordinator",
+                "Finished: agent-2",
+                "Finished agent-5",
+            ]
+        );
+        assert_eq!(
+            first.headline,
+            "1 request · 1 agent finished · 1 worker finished"
+        );
+        // After a restart the time tells the same.
+        assert_eq!(sum(&model, None, &Away::Since(Some(500))), first);
+        assert!(!labels(&sum(&model, None, &Away::Since(None))).contains(&labels(&first)[2]));
+
+        // The next drop leaves it there once, until it is read.
+        let known = Away::Knew(causes(&model));
+        assert_eq!(labels(&sum(&model, Some(&first), &known)), labels(&first));
+        let model = model_with(vec![finished(1, "before", 100)]);
+        let later = sum(&model, Some(&first), &known);
+        assert!(!labels(&later).iter().any(|l| l.starts_with("Finished: ")));
+    }
+
+    #[test]
     fn truncated_activity_sets_partial_history_notice_even_without_rows() {
         let model = SidebarModel::default();
         let summary = build_while_away_summary(
@@ -479,6 +623,7 @@ mod tests {
             &model,
             None,
             &[],
+            &Away::Since(None),
             true,
             &BTreeMap::new(),
             1_700_000_010_000,
@@ -501,6 +646,7 @@ mod tests {
             &approval,
             None,
             &[],
+            &Away::Since(None),
             false,
             &BTreeMap::new(),
             1_700_000_010_000,
@@ -520,6 +666,7 @@ mod tests {
             &question,
             Some(&first),
             &[],
+            &Away::Since(None),
             false,
             &BTreeMap::new(),
             1_700_000_020_000,
@@ -540,8 +687,17 @@ mod tests {
         )]);
         let mut deadlines = BTreeMap::new();
         deadlines.insert(sid(7), 1_000);
-        let summary =
-            build_while_away_summary(srv(), &model, None, &[], false, &deadlines, 2_000).unwrap();
+        let summary = build_while_away_summary(
+            srv(),
+            &model,
+            None,
+            &[],
+            &Away::Since(None),
+            false,
+            &deadlines,
+            2_000,
+        )
+        .unwrap();
         assert!(summary.links[0].expired);
         assert!(is_request_expired(Some(1_000), 2_000));
         assert!(!is_request_expired(Some(3_000), 2_000));

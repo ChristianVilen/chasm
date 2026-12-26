@@ -50,6 +50,8 @@ mod launch;
 mod launch_logo;
 mod leaving;
 pub(crate) mod link_policy;
+#[cfg(test)]
+mod machines_tests;
 mod marks;
 #[cfg(test)]
 mod menu_bar_tests;
@@ -831,6 +833,8 @@ pub struct Shell {
     /// Whether the `Index` view last taken in was current, and its
     /// snapshot count.
     index_seen: (bool, u64),
+    /// A server's connection, and the causes for attention known from it.
+    known_causes: Option<(u64, crate::reconnect::Causes)>,
     /// The archive revision used to build `all`.
     archive_revision: u64,
     /// What it showed of `Actions` when last notified by them.
@@ -1303,6 +1307,7 @@ impl Shell {
             status_topic,
             status_reset: None,
             index_seen: (false, 0),
+            known_causes: None,
             archive_revision: 0,
             actions_shown,
             _intercept: intercept,
@@ -1450,6 +1455,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// What to compare this server's agents with after a reconnect. Those
+    /// it has now are known from here on.
+    fn sum_up_away(&mut self, cx: &mut Context<Self>) -> crate::reconnect::Away {
+        let connection = self.hub.read(cx).state().connection();
+        let now = (connection, crate::reconnect::causes(&self.all));
+        match self.known_causes.replace(now) {
+            Some((of, causes)) if of != connection => crate::reconnect::Away::Knew(causes),
+            _ => crate::reconnect::Away::Since(
+                HostRegistry::try_global(cx)
+                    .and_then(|reg| reg.read(cx).entry(self.host.id())?.away_since()),
+            ),
+        }
+    }
+
     fn index_changed(&mut self, cx: &mut Context<Self>) {
         self.update_leaving(cx);
         let hub = self.hub.read(cx);
@@ -1464,6 +1483,7 @@ impl Shell {
             .then(|| self.host.id().remote_id().cloned())
             .flatten();
         let revision = hub.state().archive_revision();
+        let connection = hub.state().connection();
         let reuse = self.loaded && self.archive_revision == revision;
         let read_along = self.read_along(rows.values(), cx);
         let unmarked: HashMap<&Key, Row> = (rows.iter())
@@ -1529,6 +1549,13 @@ impl Shell {
         // first load, nor a fresh snapshot after a reconnect.
         if self.loaded && !fresh_snapshot && !cx.reduce_motion() {
             crate::status_fade::note_changes_for(self.host.id(), &self.all, &model);
+        }
+        if current && !self.host.id().is_local() {
+            let known = (self.known_causes).get_or_insert_with(|| (connection, Default::default()));
+            // Another connection's are news until While away summed them up.
+            if known.0 == connection {
+                known.1 = crate::reconnect::causes(&model);
+            }
         }
         self.all = Rc::new(model);
         let before = self.model.setups.clone();
@@ -6516,6 +6543,7 @@ impl Root {
             return;
         };
         let model = shell_entity.read(cx).model.clone();
+        let away = shell_entity.update(cx, |shell, cx| shell.sum_up_away(cx));
         let existing = self.while_away.get(&server_id);
         // Per-cause deadlines aren't carried on the wire yet; omit them rather
         // than attributing one request's expiry to another on the same session.
@@ -6524,6 +6552,7 @@ impl Root {
             &model,
             existing,
             &pending.rows,
+            &away,
             pending.truncated,
             &std::collections::BTreeMap::new(),
             sidebar::now_ms(),

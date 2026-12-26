@@ -305,6 +305,8 @@ pub enum WhileAwayKind {
     Coordinator,
     /// Worker completed while away.
     Completed,
+    /// An agent of the user's own finished a turn while away, not read yet.
+    Finished,
     /// Worker merged while away.
     Merged,
     /// Worker started while away.
@@ -325,8 +327,9 @@ impl WhileAwayKind {
             Self::Request => 0,
             Self::Coordinator => 1,
             Self::Merged => 2,
-            Self::Completed => 3,
-            Self::Started => 4,
+            Self::Finished => 3,
+            Self::Completed => 4,
+            Self::Started => 5,
         }
     }
 }
@@ -920,7 +923,7 @@ pub fn while_away_banner(
                 match link.kind {
                     WhileAwayKind::Request => style::wait(),
                     WhileAwayKind::Merged => style::merged(),
-                    WhileAwayKind::Completed => style::done(),
+                    WhileAwayKind::Completed | WhileAwayKind::Finished => style::done(),
                     WhileAwayKind::Coordinator => style::accent(),
                     WhileAwayKind::Started => style::muted(),
                 }
@@ -1066,6 +1069,7 @@ pub fn while_away_banner(
 pub fn build_while_away_headline(
     merged: usize,
     completed: usize,
+    agents_finished: usize,
     started: usize,
     questions: usize,
     approvals: usize,
@@ -1097,13 +1101,19 @@ pub fn build_while_away_headline(
             noun(merged, "worker", "workers")
         ));
     }
+    if agents_finished > 0 {
+        parts.push(format!(
+            "{agents_finished} {} finished",
+            noun(agents_finished, "agent", "agents")
+        ));
+    }
     if completed > 0 {
         parts.push(format!(
             "{completed} {} finished",
             noun(completed, "worker", "workers")
         ));
     }
-    if started > 0 && merged == 0 && completed == 0 {
+    if started > 0 && merged == 0 && completed == 0 && agents_finished == 0 {
         parts.push(format!(
             "{started} {} started",
             noun(started, "worker", "workers")
@@ -1167,14 +1177,14 @@ mod tests {
     #[test]
     fn headline_orders_requests_before_worker_activity() {
         assert_eq!(
-            build_while_away_headline(2, 1, 3, 1, 0, 0),
+            build_while_away_headline(2, 1, 0, 3, 1, 0, 0),
             "1 question · 2 workers merged · 1 worker finished"
         );
         assert_eq!(
-            build_while_away_headline(0, 0, 2, 0, 0, 0),
+            build_while_away_headline(0, 0, 0, 2, 0, 0, 0),
             "2 workers started"
         );
-        assert_eq!(build_while_away_headline(0, 0, 0, 0, 0, 0), "caught up");
+        assert_eq!(build_while_away_headline(0, 0, 0, 0, 0, 0, 0), "caught up");
     }
 
     struct Harness {
