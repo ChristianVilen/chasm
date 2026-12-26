@@ -22,17 +22,9 @@ use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGMutablePath};
 use objc2_quartz_core::{CALayer, CAShapeLayer, CATransaction, kCAFillRuleEvenOdd};
 
+use super::marks::Mark;
 use super::over::{Over, SEEN, Step};
 use super::rim::Rim;
-
-/// A ring over the picture, as [`super::view`] paints one.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Ring {
-    pub bounds: Bounds<Pixels>,
-    pub line: Pixels,
-    pub fill: Rgba,
-    pub color: Rgba,
-}
 
 /// Where the window has the picture, and all else of it that the layer has
 /// to be like.
@@ -49,8 +41,8 @@ pub(super) struct Place {
 /// The layer in the window, which goes with this.
 struct Hung {
     glass: Arc<Glass>,
-    rings: Vec<Ring>,
-    ring_layers: Vec<Retained<CALayer>>,
+    marks: Vec<Mark>,
+    mark_layers: Vec<Retained<CALayer>>,
 }
 
 impl Drop for Hung {
@@ -81,16 +73,16 @@ pub(super) enum Shows {
 }
 
 impl Hanger {
-    /// The window is being painted with the picture at `place`, and `rings`
+    /// The window is being painted with the picture at `place`, and `marks`
     /// over it, or with what no layer can show.
     pub fn painted(
         &self,
-        place: Option<(Place, Vec<Ring>)>,
+        place: Option<(Place, Vec<Mark>)>,
         window: &Window,
         cx: &mut App,
     ) -> Shows {
         let mut hanging = self.0.borrow_mut();
-        let (place, rings) = place.unzip();
+        let (place, marks) = place.unzip();
         match (hanging.over.drawn(place.clone(), Instant::now()), place) {
             (Step::Leave, _) => {
                 hanging.take_away(cx);
@@ -104,13 +96,13 @@ impl Hanger {
                     hanging.over.failed();
                     return Shows::Window;
                 };
-                hung.ring(rings.unwrap_or_default(), &place, window);
+                hung.mark(marks.unwrap_or_default(), &place, window);
                 Shows::Glass(hung.glass.clone())
             }
             (_, Some(place)) => {
                 if let Some(hung) = &mut hanging.hung {
                     hung.fit(&place, window);
-                    hung.ring(rings.unwrap_or_default(), &place, window);
+                    hung.mark(marks.unwrap_or_default(), &place, window);
                 }
                 Shows::AsBefore
             }
@@ -153,8 +145,8 @@ impl Hung {
         };
         let hung = Self {
             glass,
-            rings: Vec::new(),
-            ring_layers: Vec::new(),
+            marks: Vec::new(),
+            mark_layers: Vec::new(),
         };
         hung.fit(place, window);
         let size = place.screen.size;
@@ -169,7 +161,8 @@ impl Hung {
                 let mask = CAShapeLayer::new();
                 mask.setFrame(rect(Bounds::new(point(px(0.), px(0.)), size), None));
                 mask.setContentsScale(place.scale.into());
-                mask.setPath(Some(&path(&place.rim, from_below)));
+                let shape: Vec<_> = place.rim.on_screen().collect();
+                mask.setPath(Some(&path(shape.iter().map(|p| p.as_slice()), from_below)));
                 // SAFETY: a constant of Core Animation's.
                 mask.setFillRule(unsafe { kCAFillRuleEvenOdd });
                 // SAFETY: the mask is new, and in no other layer.
@@ -192,33 +185,58 @@ impl Hung {
         (self.glass).resize((pixels(size.width), pixels(size.height)), every);
     }
 
-    /// Has `rings` over the picture, and no others.
-    fn ring(&mut self, rings: Vec<Ring>, place: &Place, window: &Window) {
-        if self.rings == rings {
+    /// Has `marks` over the picture, and no others.
+    fn mark(&mut self, marks: Vec<Mark>, place: &Place, window: &Window) {
+        if self.marks == marks {
             return;
         }
         let Ok(view) = crate::macos::ns_view(window) else {
             return;
         };
-        let from_below = (!view.isFlipped()).then_some(f64::from(place.screen.size.height));
+        let size = place.screen.size;
+        let from_below = (!view.isFlipped()).then_some(f64::from(size.height));
         at_once(|| {
-            for ring in self.ring_layers.drain(..) {
-                ring.removeFromSuperlayer();
+            for layer in self.mark_layers.drain(..) {
+                layer.removeFromSuperlayer();
             }
-            for ring in &rings {
-                let mut bounds = ring.bounds;
-                bounds.origin -= place.screen.origin;
-                let over = CALayer::new();
-                over.setFrame(rect(bounds, from_below));
-                over.setCornerRadius(f64::from(bounds.size.width) / 2.);
-                over.setBorderWidth(ring.line.into());
-                over.setBorderColor(Some(&color(ring.color)));
-                over.setBackgroundColor(Some(&color(ring.fill)));
+            for mark in &marks {
+                let over = match mark {
+                    Mark::Ring {
+                        bounds,
+                        corner,
+                        line,
+                        fill,
+                        color: of_line,
+                    } => {
+                        let mut bounds = *bounds;
+                        bounds.origin -= place.screen.origin;
+                        let over = CALayer::new();
+                        over.setFrame(rect(bounds, from_below));
+                        over.setCornerRadius((*corner).into());
+                        over.setBorderWidth((*line).into());
+                        over.setBorderColor(Some(&color(*of_line)));
+                        over.setBackgroundColor(Some(&color(*fill)));
+                        over
+                    }
+                    Mark::Filled {
+                        points,
+                        color: of_area,
+                    } => {
+                        let points: Vec<_> =
+                            points.iter().map(|at| *at - place.screen.origin).collect();
+                        let over = CAShapeLayer::new();
+                        over.setFrame(rect(Bounds::new(point(px(0.), px(0.)), size), None));
+                        over.setContentsScale(place.scale.into());
+                        over.setPath(Some(&path([points.as_slice()], from_below)));
+                        over.setFillColor(Some(&color(*of_area)));
+                        Retained::into_super(over)
+                    }
+                };
                 self.glass.layer().addSublayer(&over);
-                self.ring_layers.push(over);
+                self.mark_layers.push(over);
             }
         });
-        self.rings = rings;
+        self.marks = marks;
     }
 }
 
@@ -231,11 +249,14 @@ fn rect(bounds: Bounds<Pixels>, height: Option<f64>) -> CGRect {
     CGRect::new(CGPoint::new(x, y), size)
 }
 
-/// The shape of the screen in its layer, which counts from its lower end if
-/// it is given its `height`.
-fn path(rim: &Rim, height: Option<f64>) -> CFRetained<CGMutablePath> {
+/// The shape of `polygons` in a layer, which counts from its lower end if it
+/// is given its `height`.
+fn path<'a>(
+    polygons: impl IntoIterator<Item = &'a [gpui::Point<Pixels>]>,
+    height: Option<f64>,
+) -> CFRetained<CGMutablePath> {
     let path = CGMutablePath::new();
-    for polygon in rim.on_screen() {
+    for polygon in polygons {
         let points: Vec<CGPoint> = (polygon.iter())
             .map(|at| {
                 let (x, y) = (f64::from(at.x), f64::from(at.y));
@@ -274,23 +295,6 @@ fn at_once(change: impl FnOnce()) {
     CATransaction::setDisableActions(true);
     change();
     CATransaction::commit();
-}
-
-/// The rings around where an agent touches, inside `across` points.
-pub(super) fn ring(
-    at: gpui::Point<Pixels>,
-    across: Pixels,
-    line: Pixels,
-    fill: Rgba,
-    color: Rgba,
-) -> Ring {
-    let half = px(f32::from(across) / 2.);
-    Ring {
-        bounds: Bounds::new(at - point(half, half), gpui::size(across, across)),
-        line,
-        fill,
-        color,
-    }
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use gpui::{
     UniformListScrollHandle, px,
 };
 
+use super::super::follow;
 use super::super::geometry::{Shape, is_landscape};
 use super::super::link::Target;
 use super::super::rim::Seen;
@@ -238,7 +239,8 @@ impl Timeline {
         // Trouble is what most look for.
         let of = |trouble: bool| {
             (self.story.moments.iter())
-                .filter(|m| m.what != What::Screen && m.is_trouble() == trouble)
+                .filter(|m| m.what != What::Screen)
+                .filter(|m| (m.is_trouble() || m.failed()) == trouble)
                 .map(|m| (place(m), m.t))
                 .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
                 .filter(|(away, _)| *away <= SNAP)
@@ -310,6 +312,19 @@ impl Timeline {
             } => {
                 let who = self.name(actor);
                 match done.as_ref().and_then(|d| d.says.as_ref()) {
+                    // What didn't come goes first, for it to be read where
+                    // the line is cut short.
+                    Some(how) if done.as_ref().is_some_and(|d| d.unmet) => {
+                        let who = match actor {
+                            Actor::User => "you".into(),
+                            Actor::Agent { .. } => match &*who {
+                                "The agent" => "the agent".into(),
+                                "An agent" => "an agent".into(),
+                                _ => who,
+                            },
+                        };
+                        format!("{how} after {who} {says}").into()
+                    }
                     Some(how) => format!("{who} {says}, but {how}").into(),
                     None => format!("{who} {says}").into(),
                 }
@@ -872,6 +887,25 @@ impl DevicePane {
                 Orientation::LandscapeRight => Turned::LandscapeRight,
             }),
         }
+    }
+
+    /// What was done at the time looked at, over its picture.
+    pub(in crate::shell::device) fn past_shapes(&self, cx: &gpui::App) -> Vec<follow::Shape> {
+        let timeline = &self.timeline;
+        let story = &timeline.story;
+        let Some(t) = timeline.at else {
+            return Vec::new();
+        };
+        if !matches!(story.place(t), Place::Picture { .. }) {
+            return Vec::new();
+        }
+        let look = follow::Look {
+            t,
+            goes_on: false,
+            back: true,
+            still: !timeline.is_playing() || cx.reduce_motion(),
+        };
+        story.deeds.shapes(look).0
     }
 
     /// Paints the picture looked at.

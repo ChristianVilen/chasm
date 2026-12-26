@@ -13,6 +13,8 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use chasm_device_protocol::folded;
+
 use crate::backend::TextFocus;
 use crate::clock::lock;
 
@@ -103,6 +105,19 @@ impl Known {
     /// must be whole: of a secret that was cut the rest isn't found.
     pub fn hide(&self, text: &mut String) {
         replace(text, self.all());
+    }
+
+    /// Whether `text` gives a secret away in part or in other letters: words
+    /// that an agent looks for on the screen are compared without regard to
+    /// case, and may be only the beginning of what it typed.
+    pub fn is_told_by(&self, text: &str) -> bool {
+        let text = folded(text);
+        let tells = |secret: &str| {
+            let secret = folded(secret);
+            let part = text.chars().count() >= MIN_PART && secret.contains(&text);
+            part || secret == text || secret.len() >= MIN_PART && text.contains(&secret)
+        };
+        !text.is_empty() && self.all().any(tells)
     }
 
     /// As [`hide`](Self::hide), in a text that is JSON or has JSON in it.

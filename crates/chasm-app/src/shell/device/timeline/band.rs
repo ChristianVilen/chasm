@@ -41,6 +41,13 @@ pub(in crate::shell::device) enum Room {
     #[default]
     Narrow,
     Wide,
+    /// While an agent has control, the recording's word fits beside a long
+    /// action, of some 220 design pixels.
+    Wider,
+    /// And how to take over.
+    Ample,
+    /// And who the agent is.
+    Whole,
     /// Looking back, a usual sentence fits beside the time and the buttons,
     /// such as `"Medium" didn't appear after the agent waited for it` with its
     /// 300 design pixels.
@@ -54,7 +61,10 @@ impl Room {
         match () {
             () if under(324.) => Room::Tight,
             () if under(406.) => Room::Narrow,
-            () if under(660.) => Room::Wide,
+            () if under(420.) => Room::Wide,
+            () if under(520.) => Room::Wider,
+            () if under(590.) => Room::Ample,
+            () if under(660.) => Room::Whole,
             () => Room::Full,
         }
     }
@@ -76,6 +86,8 @@ enum Tick {
     Note,
     User,
     Agent,
+    /// What an agent did that failed.
+    Failed,
     Error,
     Crash,
 }
@@ -83,6 +95,7 @@ enum Tick {
 impl Tick {
     fn of(moment: &Moment) -> Self {
         match (&moment.what, moment.actor()) {
+            _ if moment.failed() => Tick::Failed,
             (_, Some(Actor::User)) => Tick::User,
             (_, Some(Actor::Agent { .. })) => Tick::Agent,
             (What::Error { .. }, _) => Tick::Error,
@@ -100,6 +113,7 @@ impl Tick {
             Tick::Note => (style::muted(), 0.45),
             Tick::User => (style::run(), 0.7),
             Tick::Agent => (style::accent(), 0.7),
+            Tick::Failed => (style::fail(), 0.7),
             Tick::Error => (style::fail(), 0.85),
             Tick::Crash => (style::fail(), 1.),
         }
@@ -327,7 +341,7 @@ impl Timeline {
                 Some(before) => format!("{says} · {before}").into(),
                 None => says,
             },
-            color: match moment.is_trouble() {
+            color: match moment.is_trouble() || moment.failed() {
                 true => style::fail(),
                 false => style::text2(),
             },
@@ -358,7 +372,7 @@ impl Timeline {
             Some(moment) => Said {
                 time: None,
                 says: self.tell(moment),
-                color: match moment.is_trouble() {
+                color: match moment.is_trouble() || moment.failed() {
                     true => style::fail(),
                     false => style::muted(),
                 },
@@ -593,6 +607,14 @@ impl DevicePane {
             .items_end()
             .children(self.recording_mark(brief, cx))
             .child(widest)
+    }
+
+    /// Whether it says that nothing is recorded, by the user's wish or not.
+    /// The dot alone wouldn't tell.
+    pub(in crate::shell::device) fn tells_of_a_halt(&self) -> bool {
+        (self.state.as_ref()).is_some_and(|state| {
+            state.paused || !state.recording && self.way.tells_of_no_recording()
+        })
     }
 
     /// Whether the device is being recorded, which a click changes. A `brief`
@@ -887,7 +909,10 @@ impl DevicePane {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(style::text())
+                    .text_color(match cause.is_some_and(Moment::failed) {
+                        true => style::fail(),
+                        false => style::text(),
+                    })
                     .child(says)
                     .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                     .children(maybe_target(|| "device-cause"))

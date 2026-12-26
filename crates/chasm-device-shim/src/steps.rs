@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chasm_device_protocol::{Actor, InputEvent, Stop};
+use chasm_device_protocol::{Actor, Aim, InputEvent, Stop};
 
 use crate::backend::{BackendError, TextFocus};
 use crate::clock::Halt;
@@ -61,6 +61,11 @@ impl Steps<'_> {
     /// Sends one event to the device through [`crate::Backend::input`].
     pub fn input(&self, event: InputEvent) -> Result<(), StepError> {
         self.shim.step_input(self, event)
+    }
+
+    /// Tells whoever follows the device where the action's first touch goes.
+    pub fn aim(&self, aim: Aim) -> Result<(), StepError> {
+        self.shim.step_aim(self, aim)
     }
 
     /// Enters `text`, or a part of it, by calling `enter`, which must be

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::journal::{Chunk, Cursor, EndReason, Kinds};
 use crate::{
     Action, ActionResult, Actor, DeviceState, Expectation, Features, FrameService, InputEvent,
-    TypedText, UiTree, is_default,
+    Step, TypedText, UiTree, is_default,
 };
 
 /// A message from a client to a shim.
@@ -60,6 +60,10 @@ pub enum Request {
     /// takes nothing, and refused as [`Refusal::NotAllowed`] where it may be
     /// a secret.
     Copy { req: u64 },
+    /// Daemon: record this of a step, for people to follow it by. One that
+    /// begins takes control for its actor as an [`Act`] does if it acts on
+    /// the device by another way than input.
+    Step(Box<Step>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +110,9 @@ pub struct Act {
     /// [`Act::MAX_LIMIT_MS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_ms: Option<u32>,
+    /// The [`Step`] it is part of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u128>,
 }
 
 impl Act {

@@ -268,6 +268,7 @@ fn an_act_settles_and_says_what_changed() {
                     ..
                 },
                 Entry::ActionStarted { id: 1, .. },
+                Entry::Aimed { action: 1, .. },
                 Entry::Input {
                     action: Some(1),
                     error: None,
@@ -284,6 +285,105 @@ fn an_act_settles_and_says_what_changed() {
         ),
         "{entries:#?}"
     );
+}
+
+#[test]
+fn a_step_is_recorded_without_the_secrets_it_names() {
+    const SECRET: &str = "correct horse";
+    let run = Run::start(script());
+    let (mut daemon, _) = run.connect(Role::Daemon, 1);
+    let step = |part| {
+        Request::Step(Box::new(Step {
+            id: 9,
+            actor: agent(),
+            part,
+        }))
+    };
+    let awaits = |text: &str| {
+        step(StepPart::Awaits {
+            expected: Expected {
+                text: text.into(),
+                gone: false,
+            },
+        })
+    };
+    let into = Some("Password".to_owned());
+    daemon.send(&step(StepPart::Began {
+        doing: Doing::Type { into },
+    }));
+    daemon.act(Act {
+        action: Action::Type {
+            target: Some(Target::Match(Selector::identifier("password"))),
+            text: SECRET.into(),
+            replace: false,
+            secret: false,
+        },
+        step: Some(9),
+        ..tap(1, "go")
+    });
+    daemon.send(&awaits("Welcome"));
+    // As the screen is searched: in any case, and for a part of it.
+    daemon.send(&awaits(&SECRET.to_uppercase()));
+    daemon.send(&awaits(&SECRET[..5]));
+    let not_done = Some(format!("Nothing on the screen says {:?}.", &SECRET[1..6]));
+    daemon.send(&step(StepPart::Ended {
+        met: None,
+        not_done,
+    }));
+    run.wait_entries(|entries| {
+        let ended =
+            |e: &Entry| matches!(e, Entry::Step(s) if matches!(s.part, StepPart::Ended { .. }));
+        entries.iter().any(ended)
+    });
+    let mut said: Vec<String> = Vec::new();
+    for entry in run.entries(Kinds::ACTION) {
+        match entry {
+            Entry::Step(mut step) => said.extend(step.part.texts().map(|t| t.clone())),
+            Entry::ActionStarted { step, .. } => assert_eq!(step, Some(9)),
+            _ => {}
+        }
+    }
+    let hidden = "[redacted]";
+    assert_eq!(
+        said,
+        [
+            "Password",
+            "Welcome",
+            hidden,
+            hidden,
+            "Nothing on the screen says \"[redacted]\"."
+        ]
+    );
+}
+
+#[test]
+fn only_a_step_that_acts_by_itself_takes_control() {
+    let run = Run::start(script());
+    let (mut daemon, _) = run.connect(Role::Daemon, 1);
+    let (mut viewer, _) = run.connect(Role::Viewer, 0);
+    let began = |doing| {
+        Request::Step(Box::new(Step {
+            id: 9,
+            actor: agent(),
+            part: StepPart::Began { doing },
+        }))
+    };
+    viewer.send(&began(Doing::Wait {}));
+    assert_eq!(viewer.refusal().0, Refusal::NotAllowed);
+    let tap = Doing::Tap {
+        on: Some("Go".into()),
+        hold: false,
+    };
+    daemon.send(&began(tap.clone()));
+    run.wait_entries(|entries| entries.iter().any(|e| matches!(e, Entry::Step(_))));
+    let controls = || run.entries(Kinds::CONTROL).len();
+    assert_eq!(controls(), 0);
+    daemon.send(&began(Doing::Launch { app: "Todo".into() }));
+    viewer.state(|s| s.control == Some(agent()));
+    viewer.touch();
+    viewer.state(|s| s.control == Some(Actor::User));
+    daemon.send(&began(tap));
+    assert_eq!(daemon.refusal().0, Refusal::NotInControl);
 }
 
 /// A user's touch, in the middle of an action whose driver may or may not

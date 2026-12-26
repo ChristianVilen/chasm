@@ -21,8 +21,9 @@ use std::time::{Duration, Instant};
 use chasm_device_probe::EXACT_LINES;
 use chasm_device_protocol::journal::{Crash, Cursor, Entry, Kinds};
 use chasm_device_protocol::{
-    Act, Action, ActionResult, Actor, Button, Delivered, Edge, ElementRef, Expectation, Mods,
-    Orientation, Outside, Point, Refusal, Selector, Stop, Target, Typed, UiTree,
+    Act, Action, ActionResult, Actor, Button, Delivered, Doing, Edge, ElementRef, Expectation,
+    Expected, Mods, Orientation, Outside, Point, Refusal, Selector, Side, Step, StepPart, Stop,
+    Target, Typed, UiTree, key_without_text,
 };
 use chasm_protocol::{
     DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine, DeviceLogs,
@@ -44,7 +45,8 @@ const TURN: Duration = Duration::from_secs(10);
 const TRY: Duration = Duration::from_millis(50);
 /// How far `scroll --until` goes.
 const SCROLLS: u32 = 25;
-/// Between looks at a screen that is about to change.
+/// Between looks for what is expected, and before the one that shows whether
+/// it stays.
 const LOOKS: Duration = Duration::from_millis(80);
 /// How long a menu may take to fold back.
 const CLOSING: Duration = Duration::from_secs(2);
@@ -58,6 +60,10 @@ const ERRORS: usize = 5;
 const ERROR_TEXT: usize = 240;
 const LOG_TEXT: usize = 400;
 const SOURCE_TEXT: usize = 200;
+/// The most that a step says of what it is about.
+const STEP_TEXT: usize = 80;
+/// From when on a tap is one that holds.
+const HOLD_MS: u32 = 300;
 /// Places told of one element.
 const SOURCES: usize = 8;
 /// Uses told of one view.
@@ -180,42 +186,43 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
             .ask_control(asked.worktree, &asked.actor, &plain(why, 200))
             .unwrap_or_else(unusable);
     }
-    let session = match &asked.actor {
-        Actor::User => None,
-        Actor::Agent { session, .. } => Some(session.as_str()),
-    };
-    core.driving(&asked.worktree.path, session, |run, udid| {
-        let driver = Driver {
-            core,
-            run,
-            udid,
-            actor: &asked.actor,
-            worktree: Path::new(&asked.worktree.path),
-            probe: asked.probe,
-            gone: asked.gone,
-        };
-        let mut report = match asked.verb {
-            DeviceVerb::Look { of, all, source } => {
-                let mut report = driver.look(of.as_deref(), *all, *source);
-                driver.tell_crash(&mut report, driver.crash());
-                report
-            }
-            DeviceVerb::Source { of } => driver.source(of),
-            DeviceVerb::Inspect {} => driver.inspect(),
-            DeviceVerb::Screenshot {} => driver.screenshot(),
-            DeviceVerb::Logs { since, find, lines } => {
-                driver.logs(*since, find.as_deref(), (*lines).min(MAX_LOG_LINES))
-            }
-            DeviceVerb::Act {
-                input,
-                expect,
-                limit_ms,
-            } => driver.act(input, expect.as_ref(), *limit_ms),
-            DeviceVerb::Ask { .. } => unreachable!("answered above"),
-        };
-        hide(&run.shown.scrub(), &mut report);
-        report
-    })
+    core.driving(
+        &asked.worktree.path,
+        session_of(&asked.actor),
+        |run, udid| {
+            let driver = Driver {
+                core,
+                run,
+                udid,
+                actor: &asked.actor,
+                worktree: Path::new(&asked.worktree.path),
+                probe: asked.probe,
+                gone: asked.gone,
+                step: ulid::Ulid::generate().0,
+            };
+            let mut report = match asked.verb {
+                DeviceVerb::Look { of, all, source } => {
+                    let mut report = driver.look(of.as_deref(), *all, *source);
+                    driver.tell_crash(&mut report, driver.crash());
+                    report
+                }
+                DeviceVerb::Source { of } => driver.source(of),
+                DeviceVerb::Inspect {} => driver.inspect(),
+                DeviceVerb::Screenshot {} => driver.screenshot(),
+                DeviceVerb::Logs { since, find, lines } => {
+                    driver.logs(*since, find.as_deref(), (*lines).min(MAX_LOG_LINES))
+                }
+                DeviceVerb::Act {
+                    input,
+                    expect,
+                    limit_ms,
+                } => driver.act(input, expect.as_ref(), *limit_ms),
+                DeviceVerb::Ask { .. } => unreachable!("answered above"),
+            };
+            hide(&run.shown.scrub(), &mut report);
+            report
+        },
+    )
     .unwrap_or_else(unusable)
 }
 
@@ -227,6 +234,8 @@ struct Driver<'a> {
     worktree: &'a Path,
     probe: bool,
     gone: &'a AtomicBool,
+    /// What people follow the command by.
+    step: u128,
 }
 
 /// An answer that ends the request early.
@@ -702,6 +711,85 @@ impl Driver<'_> {
         self.perform_while(action, None, limit_ms, self.gone)
     }
 
+    fn tell_step(&self, part: StepPart) {
+        self.run.note_step(Step {
+            id: self.step,
+            actor: self.actor.clone(),
+            part,
+        });
+    }
+
+    fn tell_awaited(&self, expect: &DeviceExpect) {
+        let (text, gone) = match expect {
+            DeviceExpect::Appears(text) => (text, false),
+            DeviceExpect::Disappears(text) => (text, true),
+        };
+        let text = self.plain(text, STEP_TEXT);
+        self.tell_step(StepPart::Awaits {
+            expected: Expected { text, gone },
+        });
+    }
+
+    /// What `input` does, in the words for people.
+    fn doing(&self, input: &DeviceInput) -> Doing {
+        let name = |asked: &str| {
+            if screen::point(asked).is_some() {
+                return None;
+            }
+            let name = match screen::reference(asked) {
+                Some(id) => self.seen(|seen| {
+                    let element = seen.refs.get(&id)?;
+                    element.label.clone().or(element.identifier.clone())
+                }),
+                None => Some(asked.to_owned()),
+            };
+            name.map(|name| self.plain(&name, STEP_TEXT))
+        };
+        let on_name = |on: &Option<String>| on.as_deref().and_then(name);
+        match input {
+            DeviceInput::Tap { on, hold_ms } => Doing::Tap {
+                on: name(on),
+                hold: hold_ms.is_some_and(|ms| ms >= HOLD_MS),
+            },
+            DeviceInput::Type { into, .. } => Doing::Type { into: name(into) },
+            DeviceInput::Press { key } => {
+                let told = match press(key) {
+                    Ok(Action::Key { usage, .. }) => key_without_text(usage).is_some(),
+                    Ok(_) => true,
+                    Err(_) => false,
+                };
+                Doing::Press {
+                    key: told.then(|| plain(key.trim(), STEP_TEXT)),
+                }
+            }
+            DeviceInput::Scroll { to, until, .. } => Doing::Scroll {
+                to: side(*to),
+                until: until.as_deref().map(|text| self.plain(text, STEP_TEXT)),
+            },
+            DeviceInput::Swipe { to, on } => Doing::Swipe {
+                to: side(*to),
+                on: on_name(on),
+            },
+            DeviceInput::Back {} => Doing::Back {},
+            DeviceInput::Rotate { .. } => Doing::Rotate {},
+            DeviceInput::OpenUrl { url } => Doing::OpenUrl {
+                url: self.plain(url, STEP_TEXT),
+            },
+            DeviceInput::Launch { bundle, .. } => {
+                let app = self.core.sims.app(self.udid, bundle);
+                let name = app.and_then(|app| Some(app.file_stem()?.to_string_lossy().into()));
+                let name: String = name.unwrap_or_else(|| {
+                    // The end of it is what the app is called by its makers.
+                    bundle.rsplit('.').next().unwrap_or(bundle).to_owned()
+                });
+                Doing::Launch {
+                    app: plain(&name, STEP_TEXT),
+                }
+            }
+            DeviceInput::Wait {} => Doing::Wait {},
+        }
+    }
+
     /// As [`Self::perform`], but calls the action off once `gone` is set.
     fn perform_while(
         &self,
@@ -718,6 +806,7 @@ impl Driver<'_> {
                 action: action.clone(),
                 expect: expect.clone(),
                 limit_ms: Some(limit_ms),
+                step: Some(self.step),
             };
             let answer = self.run.act(act, gone);
             // Nothing was done where it was refused, and these two pass.
@@ -788,7 +877,7 @@ impl Driver<'_> {
                     if is_ready || self.gone.load(Ordering::SeqCst) {
                         return stop.store(true, Ordering::SeqCst);
                     }
-                    thread::sleep(NEWS);
+                    thread::sleep(LOOKS);
                 }
             });
             let wait = Action::Wait { after: None };
@@ -833,9 +922,13 @@ impl Driver<'_> {
             _ => self.run.tree(false).ok().and_then(|tree| tree.app),
         };
         let earlier = self.crash();
+        self.tell_step(StepPart::Began {
+            doing: self.doing(input),
+        });
         let mut done = self
             .act_now(input, expect, Self::limit(limit_ms))
             .unwrap_or_else(|early| *early);
+        self.tell_step(ended(&done));
         let launched = matches!(input, DeviceInput::Launch { .. });
         if !self.app_after(&mut done, app.as_deref(), launched) {
             self.tell_crash(&mut done, earlier);
@@ -1104,9 +1197,15 @@ impl Driver<'_> {
         {
             self.seen(|seen| seen.since = Some(since));
         }
+        if let (Some(expect), DeviceInput::Wait {}) = (expect, input) {
+            self.tell_awaited(expect);
+        }
         let until = Instant::now() + Duration::from_millis(limit_ms.into());
         let mut result = self.perform(action, limit_ms)?;
         if let Some(expect) = expect {
+            if *input != (DeviceInput::Wait {}) && result.stop.ran_its_course() {
+                self.tell_awaited(expect);
+            }
             let asked = matches!(input, DeviceInput::OpenUrl { .. });
             result = self.await_expected(expect, &before, asked, result, until)?;
         }
@@ -1223,7 +1322,8 @@ impl Driver<'_> {
     }
 
     /// Waits after an action until the screen shows what is expected, by
-    /// something that isn't in `before`, and is still. Puts whether it came
+    /// something that isn't in `before`, and can be used: at once if it came
+    /// in its place ([`screen::in_place`]), else once the screen is still. Puts whether it came
     /// into the result. No longer once iOS asks something, if `asked`:
     /// nothing comes before that is answered.
     ///
@@ -1254,6 +1354,8 @@ impl Driver<'_> {
             if first.is_some() && tree != first {
                 result.unanswered = false;
             }
+            // What it shows has arrived, if the screen was still.
+            let arrived = tree.clone().filter(|_| result.stop == Stop::Settled);
             first = first.or(tree);
             let left = || until.saturating_duration_since(Instant::now()).as_millis() as u32;
             if met || over || left() == 0 {
@@ -1263,6 +1365,12 @@ impl Driver<'_> {
             let (waited, came) = self.wait_until(&|tree| holds(tree) || asks(tree), left())?;
             result.errors.extend(waited.errors);
             result.stop = waited.stop;
+            if came && arrived.is_some_and(|tree| self.stays(&tree, expect, before)) {
+                result.stop = Stop::Settled;
+                result.unanswered = false;
+                result.met = Some(true);
+                break;
+            }
             if came {
                 let still = self.perform(Action::Wait { after: None }, left().max(1))?;
                 result.errors.extend(still.errors);
@@ -1271,6 +1379,27 @@ impl Driver<'_> {
             over = !came;
         }
         Ok(result)
+    }
+
+    /// Whether what is expected has come in its place on the still screen
+    /// that `from` was, and is the same a moment later.
+    fn stays(&self, from: &UiTree, expect: &DeviceExpect, before: &[Said]) -> bool {
+        let Ok(now) = self.run.tree(false) else {
+            return false;
+        };
+        let in_place = match expect {
+            DeviceExpect::Appears(text) => (self.saying(&now, text).iter())
+                .any(|said| !before.contains(said) && screen::in_place(from, &now, said)),
+            DeviceExpect::Disappears(text) => {
+                self.saying(&now, text).is_empty()
+                    && (self.saying(from, text).iter())
+                        .all(|said| screen::in_place(&now, from, said))
+            }
+        };
+        in_place && !now.closing && {
+            thread::sleep(LOOKS);
+            self.run.tree(false).is_ok_and(|then| then == now)
+        }
     }
 
     fn failed(&self, p: &DeviceProblem) -> Box<DeviceReport> {
@@ -1444,6 +1573,28 @@ fn hide(scrub: &Scrub, report: &mut DeviceReport) {
     }
     if let Some(l) = &mut report.logs {
         l.lines.iter_mut().for_each(|l| hide(&mut l.message));
+    }
+}
+
+/// How the step that `done` answers for came out.
+fn ended(done: &DeviceReport) -> StepPart {
+    use DeviceOutcome::*;
+    let not_done = matches!(done.outcome, NotDone | NotInControl | NoDevice).then(|| {
+        let first = done.message.split(". ").next().unwrap_or_default();
+        first.trim_end_matches('.').to_owned()
+    });
+    StepPart::Ended {
+        met: done.expected.as_ref().and_then(|e| e.held),
+        not_done,
+    }
+}
+
+fn side(side: DeviceSide) -> Side {
+    match side {
+        DeviceSide::Up => Side::Up,
+        DeviceSide::Down => Side::Down,
+        DeviceSide::Left => Side::Left,
+        DeviceSide::Right => Side::Right,
     }
 }
 

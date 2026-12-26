@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chasm_client::{TopicHandle, View};
-use chasm_device_protocol::journal::{Cursor, Item, JournalReader};
+use chasm_device_protocol::journal::{Cursor, Entry, Item, JournalReader};
 use chasm_device_protocol::{
-    Actor, Event, Features, Hello, InputEvent, Point, Refusal, Request, Role, TouchPhase, read_msg,
-    run, write_gated,
+    Actor, Doing, Event, Features, Hello, InputEvent, Point, Refusal, Request, Role, Side,
+    StepPart, TouchPhase, read_msg, run, write_gated,
 };
 use chasm_model::{SessionId, TurnState};
 use chasm_protocol::{
@@ -756,4 +756,89 @@ fn what_an_agent_does_is_recorded_with_its_turn() {
     assert!(!acted.is_empty());
     let turn = r#"turn: Some("1.1")"#;
     assert!(acted.iter().all(|a| a.contains(turn)), "{acted:?}");
+}
+
+/// What the run's journal has of steps, each with how many actions it took.
+fn steps(w: &World) -> Vec<(Vec<StepPart>, usize)> {
+    let journal = w.run_dir().join(run::JOURNAL_DIR);
+    let mut reader = JournalReader::open(&journal, Cursor::Start).unwrap();
+    let mut steps: Vec<(u128, Vec<StepPart>, usize)> = Vec::new();
+    while let Some(Item::Record(record)) = reader.read_next().unwrap() {
+        match record.entry {
+            Entry::Step(step) => match steps.iter_mut().find(|(id, ..)| *id == step.id) {
+                Some((_, parts, _)) => parts.push(step.part),
+                None => steps.push((step.id, vec![step.part], 0)),
+            },
+            Entry::ActionStarted { step, .. } => {
+                let of = steps.iter_mut().find(|(id, ..)| Some(*id) == step);
+                of.expect("an action of a step that began").2 += 1;
+            }
+            _ => {}
+        }
+    }
+    steps.into_iter().map(|(_, p, n)| (p, n)).collect()
+}
+
+#[test]
+fn each_command_is_a_step_that_people_can_follow() {
+    let w = World::with(&["### respond"]);
+    let awaits = |text: &str| {
+        let text = text.to_owned();
+        let gone = false;
+        StepPart::Awaits {
+            expected: chasm_device_protocol::Expected { text, gone },
+        }
+    };
+    let began = |doing| StepPart::Began { doing };
+    let ended = |met, why: Option<&str>| StepPart::Ended {
+        met,
+        not_done: why.map(Into::into),
+    };
+    let on = |on: &str| {
+        began(Doing::Tap {
+            on: Some(on.into()),
+            hold: false,
+        })
+    };
+    // Whoever watches takes nothing from an action's time or its answer.
+    let _user = w.user();
+    let nope = w.tap("Nope", None);
+    assert_eq!(nope.outcome, DeviceOutcome::NotDone);
+    // By its reference it is called what the screen calls it.
+    let done = w.tap("e3", Some("Inbox"));
+    assert_eq!(done.outcome, DeviceOutcome::Done, "{done:?}");
+    let input = DeviceInput::Scroll {
+        to: DeviceSide::Down,
+        on: None,
+        until: Some("Zoë".into()),
+    };
+    assert_eq!(w.act(input, None).outcome, DeviceOutcome::Done);
+    let unmet = w.act(DeviceInput::Wait {}, Some("Dan"));
+    assert_eq!(unmet.outcome, DeviceOutcome::Unmet);
+    let steps = steps(&w);
+    let parts: Vec<_> = steps.iter().map(|(parts, _)| parts.clone()).collect();
+    assert_eq!(
+        parts,
+        [
+            vec![
+                on("Nope"),
+                ended(None, Some("Nothing on the screen says \"Nope\"")),
+            ],
+            vec![on("Sign in"), awaits("Inbox"), ended(Some(true), None)],
+            vec![
+                began(Doing::Scroll {
+                    to: Side::Down,
+                    until: Some("Zoë".into()),
+                }),
+                ended(Some(true), None),
+            ],
+            vec![
+                began(Doing::Wait {}),
+                awaits("Dan"),
+                ended(Some(false), None),
+            ],
+        ]
+    );
+    assert_eq!(steps[0].1, 0);
+    assert!(steps[1..].iter().all(|(_, actions)| *actions > 0));
 }

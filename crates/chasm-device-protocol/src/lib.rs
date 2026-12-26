@@ -79,6 +79,7 @@ pub mod journal;
 mod messages;
 pub mod run;
 mod state;
+mod step;
 mod tree;
 
 pub use act::*;
@@ -88,6 +89,7 @@ pub use input::*;
 pub use io::{Error, read_msg, write_gated};
 pub use messages::*;
 pub use state::*;
+pub use step::*;
 pub use tree::*;
 
 /// Version of this protocol, exchanged in `Hello` and `Welcome`.

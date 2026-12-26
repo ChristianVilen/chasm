@@ -583,6 +583,33 @@ fn shows(e: &DeviceElement, text: &str) -> bool {
     !text.is_empty() && shown.any(|t| folded(t).contains(text))
 }
 
+/// Whether `said`, which is in `there`, only came or changed within what the
+/// same app shows in both trees: an element at its place, or a list. A new
+/// screen, a sheet or an alert is in the tree while it still slides in, and
+/// takes no touches until it is there.
+pub(super) fn in_place(other: &UiTree, there: &UiTree, said: &Said) -> bool {
+    let stays = |n: &Node| {
+        let same = |o: &&Node| o.element.id == n.element.id && o.element.class == n.element.class;
+        let covered = |n: &Node| n.traits.has(Traits::COVERED);
+        !covered(n)
+            && (other.nodes.iter().find(same)).is_some_and(|o| o.frame == n.frame && !covered(o))
+    };
+    let is_list = |n: &Node| {
+        let kinds = ["Table", "Collection", "CollectionView"];
+        kinds.contains(&n.kind.as_str()) || n.traits.has(Traits::SCROLLS)
+    };
+    let mut at = (there.nodes.iter()).position(|n| n.element.id == said.element.id);
+    let within = std::iter::from_fn(|| {
+        let node = there.nodes.get(at?)?;
+        at = node.parent.map(|p| p as usize);
+        Some(node)
+    });
+    let mut within = within.enumerate();
+    other.app == there.app
+        && !said.covered
+        && within.any(|(n, node)| (n == 0 || is_list(node)) && stays(node))
+}
+
 /// All that says `text` or has it as a part, in any case: the elements of
 /// `tree` by themselves, and the lines of `screen` for what only they show,
 /// such as the texts of several elements together or an empty field's hint.
@@ -896,6 +923,41 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn what_comes_in_a_list_is_in_place_and_on_a_new_screen_is_not() {
+        let says = |tree: &UiTree, text: &str| saying(tree, &brief(tree), text).remove(0);
+        let before = notes();
+        let mut row = notes();
+        row.nodes.push(node(20, Some(1), "Cell", "Milk is out"));
+        assert!(in_place(&before, &row, &says(&row, "Milk is out")));
+
+        // The same element says something else.
+        let mut changed = notes();
+        changed.nodes[6].element.label = Some("Plans, Home".into());
+        assert!(in_place(&before, &changed, &says(&changed, "Home")));
+
+        let page = tree(vec![
+            node(1, None, "Window", "Notes"),
+            node(30, Some(0), "Table", ""),
+            node(31, Some(1), "Cell", "Milk is out"),
+        ]);
+        assert!(!in_place(&before, &page, &says(&page, "Milk is out")));
+        let mut alert = notes();
+        let at = alert.nodes.len() as u32;
+        alert.nodes.push(node(40, Some(0), "Alert", ""));
+        alert.nodes.push(node(41, Some(at), "Text", "Milk is out"));
+        assert!(!in_place(&before, &alert, &says(&alert, "Milk is out")));
+
+        // Under something that came over the list.
+        let mut under = row.clone();
+        under.nodes[1].traits = Traits(Traits::COVERED);
+        assert!(!in_place(&before, &under, &says(&under, "Milk is out")));
+        // A list that itself moves.
+        let mut moved = row;
+        moved.nodes[1].frame.x = 30.0;
+        assert!(!in_place(&before, &moved, &says(&moved, "Milk is out")));
     }
 
     fn notes() -> UiTree {

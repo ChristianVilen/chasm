@@ -9,7 +9,9 @@ use gpui::{App, Bounds, Pixels, Window};
 
 use super::fitting::Fitting;
 #[cfg(target_os = "macos")]
-use super::glass::{Hanger, Place, Ring, Shows};
+use super::glass::{Hanger, Place, Shows};
+#[cfg(target_os = "macos")]
+use super::marks::Mark;
 use super::phase::Picture;
 use super::relay::{Relay, Shape};
 use super::still::Still;
@@ -225,7 +227,7 @@ impl Frames {
     #[cfg(target_os = "macos")]
     pub fn hanger(
         &self,
-    ) -> impl FnOnce(Option<(Place, Vec<Ring>)>, &Window, &mut App) -> bool + 'static {
+    ) -> impl FnOnce(Option<(Place, Vec<Mark>)>, &Window, &mut App) -> bool + 'static {
         let (live, hanger) = (self.live.clone(), self.hanger.clone());
         move |place, window, cx| {
             let picture = place.as_ref().and_then(|(place, _)| place.picture);

@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use chasm_device_protocol::journal::DeviceEntry;
 use chasm_device_protocol::{
-    Action, Availability, Capabilities, Change, Edge, Expectation, InputEvent, Mods, Node, Point,
-    Power, Press, Stop, Target, TouchPhase, Traits, TreeDiff, Typed, UiTree,
+    Action, Aim, Availability, Capabilities, Change, Edge, Expectation, InputEvent, Mods, Node,
+    Point, Power, Press, Stop, Target, TouchPhase, Traits, TreeDiff, Typed, UiTree,
 };
 
 pub use script::{Effect, Rule, Script, What, When};
@@ -144,10 +144,34 @@ impl FakeDevice {
         }
     }
 
+    /// Where `target` is, which whoever watches is told.
+    fn aimed(
+        &self,
+        target: &Target,
+        hold_ms: Option<u32>,
+        steps: &Steps,
+    ) -> Result<Point, Failure> {
+        let at = self.resolve(target)?;
+        let nodes = self.nodes();
+        let node = nodes.iter().find(|n| match target {
+            Target::Point(_) => false,
+            Target::Element(wanted) => n.element == *wanted,
+            Target::Match(selector) => selector.matches(n),
+        });
+        let aim = Aim {
+            element: node.map(|n| n.element.clone()),
+            frame: node.map(|n| n.frame),
+            at,
+            hold_ms,
+        };
+        steps.aim(aim)?;
+        Ok(at)
+    }
+
     fn perform(&self, action: &Action, steps: &Steps) -> Result<(), Failure> {
         match action {
             Action::Tap { target, hold_ms } => {
-                let at = self.resolve(target)?;
+                let at = self.aimed(target, *hold_ms, steps)?;
                 let hold = hold_ms.map_or(TAP_MS, u64::from);
                 self.stroke(steps, (at, at), None, 1, hold)
             }
@@ -157,7 +181,7 @@ impl FakeDevice {
                 duration_ms,
                 edge,
             } => {
-                let (from, to) = (self.resolve(from)?, self.resolve(to)?);
+                let (from, to) = (self.aimed(from, None, steps)?, self.resolve(to)?);
                 let duration = duration_ms.map_or(DRAG_MS, u64::from);
                 self.stroke(steps, (from, to), *edge, DRAG_STEPS, duration)
             }
@@ -168,7 +192,7 @@ impl FakeDevice {
                 secret: _,
             } => {
                 if let Some(target) = target {
-                    let at = self.resolve(target)?;
+                    let at = self.aimed(target, None, steps)?;
                     self.stroke(steps, (at, at), None, 1, TAP_MS)?;
                 }
                 if *replace {

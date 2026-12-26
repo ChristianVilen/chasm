@@ -217,6 +217,11 @@ impl Server {
                 check_act(&act)?;
                 self.shim.act(id, *act)
             }
+            Request::Step(step) => {
+                only(daemon, "chasmd")?;
+                check_actor(&step.actor)?;
+                self.shim.step(id, *step)
+            }
             Request::CancelAct { id: act } => {
                 only(daemon, "chasmd")?;
                 self.shim.cancel(id, act)

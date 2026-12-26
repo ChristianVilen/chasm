@@ -133,13 +133,22 @@ fn fields_from_a_newer_build_are_passed_over() {
         },
         expect: Some(Expectation::Appears(Selector::identifier("i"))),
         limit_ms: Some(1),
+        step: Some(2),
+    }));
+    let step = Request::Step(Box::new(Step {
+        id: 2,
+        actor: actor(),
+        part: StepPart::Ended {
+            met: Some(true),
+            not_done: None,
+        },
     }));
     let mut state = DeviceState {
         control: Some(actor()),
         ..DeviceState::default()
     };
     state.capabilities.touch = Availability::Available;
-    for request in [hello(), act] {
+    for request in [hello(), act, step] {
         let mut value = Value::serialized(&request).unwrap();
         extend(&mut value);
         assert_ne!(value, Value::serialized(&request).unwrap());

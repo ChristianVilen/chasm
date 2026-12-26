@@ -72,7 +72,8 @@ impl Gated for Request {
             | Request::Shutdown {}
             | Request::Pause { .. }
             | Request::Lock { .. }
-            | Request::Copy { .. } => Features::EMPTY,
+            | Request::Copy { .. }
+            | Request::Step(_) => Features::EMPTY,
         }
     }
 }

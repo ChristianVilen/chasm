@@ -25,7 +25,7 @@ use chasm_device_protocol::journal::{Cursor, Entry, JournalReader, Kinds, Record
 use chasm_device_protocol::run::{self, About, BackendIntent, Intent, Limits, Retention, Status};
 use chasm_device_protocol::{
     Act, ActionResult, Actor, DeviceState, Event, Features, Hello, PROTOCOL, Refusal, Request,
-    RequestId, Role, UiTree, read_msg, write_gated,
+    RequestId, Role, Step, UiTree, read_msg, write_gated,
 };
 use chasm_protocol::{DeviceControl, DeviceLink, DeviceRun};
 use chasm_run::session_dir::{self, INTENT, SHIM_LOG};
@@ -508,6 +508,11 @@ impl Run {
         self.tell(&Request::Release {
             actor: actor.clone(),
         });
+    }
+
+    /// Has the shim record this of a step, for people to follow it by.
+    pub fn note_step(&self, step: Step) {
+        self.tell(&Request::Step(Box::new(step)));
     }
 
     fn tell(&self, request: &Request) {

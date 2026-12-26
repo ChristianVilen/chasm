@@ -10,6 +10,7 @@
 
 mod beside;
 mod fitting;
+mod follow;
 mod frames;
 mod geometry;
 mod gesture;
@@ -19,9 +20,11 @@ mod inspect;
 mod kept;
 mod keys;
 mod lease;
+mod line;
 mod link;
 mod links;
 mod make;
+mod marks;
 mod opened;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod over;
@@ -54,7 +57,7 @@ use std::time::{Duration, Instant};
 use chasm_core::channel::ChannelPaths;
 use chasm_device_protocol::{
     Actor, Availability, Button, Capabilities, DeviceState, InputEvent, MAX_TEXT, Orientation,
-    Point as DevicePoint, Press, Refusal, Request, TouchPhase, TypedText, run,
+    Press, Refusal, Request, TypedText, run,
 };
 use chasm_model::SessionId;
 use chasm_protocol::WorktreeRef;
@@ -73,7 +76,8 @@ use kept::Kept;
 use keys::Keys;
 use lease::{Card, Lease, Offer, Told, Tone};
 pub(crate) use lease::{Kind, Mark as DeviceMark};
-use link::{AgentTouch, Link, News};
+use line::Following;
+use link::{Link, News};
 pub(super) use opened::Opened;
 pub(crate) use own::has_devices;
 use phase::{Connection, Phase};
@@ -93,8 +97,6 @@ pub(super) const KEY_CONTEXT: &str = "Device";
 const LEAVE_KEY: &str = "shift-escape";
 /// How long a button of the pane holds the device's.
 const PRESS: Duration = Duration::from_millis(60);
-/// How long the mark of an agent's touch stays once the finger is lifted.
-const MARK: Duration = Duration::from_millis(700);
 /// How long a complaint about input isn't repeated.
 const COMPLAINT: Duration = Duration::from_secs(4);
 
@@ -153,13 +155,6 @@ enum Menu {
     More,
     /// The features that are off, a level into it.
     Off,
-}
-
-/// Where an agent's finger is, or was.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Mark {
-    at: DevicePoint,
-    lifted: Option<Instant>,
 }
 
 /// A device that the side button put to sleep.
@@ -236,8 +231,8 @@ struct DevicePane {
     gestures: Gestures,
     keys: Keys,
     preedit: Option<Preedit>,
-    /// Agents' fingers, by number.
-    marks: HashMap<u8, Mark>,
+    /// What agents do on it.
+    following: Following,
     /// Whether the pane is laid out in a window that can be seen.
     shown: bool,
     menu: Option<Menu>,
@@ -330,7 +325,7 @@ impl DevicePane {
             gestures: Gestures::default(),
             keys: Keys::default(),
             preedit: None,
-            marks: HashMap::new(),
+            following: Following::default(),
             shown: false,
             menu: None,
             shots: HashMap::new(),
@@ -441,7 +436,7 @@ impl DevicePane {
         self.gestures.forget();
         self.keys.forget();
         self.preedit = None;
-        self.marks.clear();
+        self.following.forget();
         self.wheel = None;
         self.locked = None;
     }
@@ -466,12 +461,11 @@ impl DevicePane {
                     self.locked = sleeps.then(|| Locked::new(self.frames.pictures()));
                 }
             }
-            News::AgentTouches(touches) => {
-                if !self.shown {
-                    return;
-                }
-                for touch in touches {
-                    self.mark(touch);
+            // Also while it isn't shown, to know then what goes on.
+            News::Done(entries) => {
+                // One after another, for what came first to be told.
+                for (t, entry) in (self.following.now()..).zip(entries) {
+                    self.following.deeds.note(t, &entry);
                 }
             }
             News::Screenshot { req, file } => return self.shot(req, &file, cx),
@@ -545,12 +539,6 @@ impl DevicePane {
         self.state = Some(state);
     }
 
-    fn mark(&mut self, AgentTouch { finger, phase, at }: AgentTouch) {
-        let lifted = matches!(phase, TouchPhase::Up | TouchPhase::Cancel);
-        let lifted = lifted.then(Instant::now);
-        self.marks.insert(finger, Mark { at, lifted });
-    }
-
     fn phase(&self) -> Phase {
         Phase::of(
             &self.lease,
@@ -610,9 +598,7 @@ impl DevicePane {
         }
         if !shown {
             self.leave_live(cx);
-            // Nothing is heard of agents' fingers meanwhile, nor seen of a
-            // screen that wakes.
-            self.marks.clear();
+            // Nothing is seen meanwhile of a screen that wakes.
             self.locked = None;
         }
         self.shown = shown;

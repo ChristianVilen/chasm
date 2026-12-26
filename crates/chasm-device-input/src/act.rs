@@ -39,6 +39,19 @@ pub trait Device {
     fn is_at_rest(&mut self) -> bool {
         true
     }
+    /// Hears where the action is about to touch the screen, for people to
+    /// see. The touch doesn't wait for them.
+    fn aim(&mut self, _aim: &Aim) {}
+}
+
+/// Where an action is about to touch the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aim {
+    /// The element it is aimed at, and the part of it that shows.
+    pub element: Option<(Node, Rect)>,
+    pub at: Point,
+    /// How long the finger is to rest there, in a long press.
+    pub hold: Option<Duration>,
 }
 
 /// What to act on.
@@ -308,6 +321,10 @@ impl<'a, D: Device> Actor<'a, D> {
         if touches(action, &before) && self.wait_for_picture()? {
             // What came to rest may have brought something else.
             before = self.read_ready(action)?;
+        }
+        // What is wrong with the target is found when it is acted on.
+        if let Some(aim) = aim(action, &before) {
+            self.device.aim(&aim);
         }
         let mut typed = None;
         let (target, steps) = match action {
@@ -675,6 +692,40 @@ fn targets(action: &Action) -> impl Iterator<Item = &Target> {
         | Action::Wait => [None, None],
     };
     targets.into_iter().flatten()
+}
+
+/// Where `action` first touches the screen, if it can and does.
+fn aim(action: &Action, tree: &UiTree) -> Option<Aim> {
+    let target = match action {
+        Action::Type { field, .. } => {
+            let field = field.as_ref()?;
+            // It has the keyboard already, and isn't touched.
+            if field.candidates(tree).any(|n| n.editing) {
+                return None;
+            }
+            Some(field)
+        }
+        _ => targets(action).next(),
+    };
+    let (_, steps) = match action {
+        Action::Type { .. } => (None, Vec::new()),
+        _ => plan::<()>(action, tree).ok()?,
+    };
+    let touch = steps.iter().find_map(|step| match step.event {
+        InputEvent::TouchDown { contacts, .. } => Some(match contacts {
+            input::Contacts::One(at) | input::Contacts::Two(at, _) => at,
+        }),
+        _ => None,
+    });
+    let place = target.and_then(|t| locate::<()>(t, tree).ok());
+    Some(Aim {
+        at: touch.or(place.as_ref().map(|p| p.point))?,
+        element: place.and_then(|p| Some((p.node?, p.area))),
+        hold: match action {
+            Action::LongPress(_, hold) => Some(*hold),
+            _ => None,
+        },
+    })
 }
 
 /// Whether `action` touches the screen, if its target is there.

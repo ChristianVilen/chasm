@@ -24,8 +24,8 @@ use chasm_device_protocol::journal::{
     ActionNote, ControlCause, EndReason, Entry, LogLevel, MediaEntry,
 };
 use chasm_device_protocol::{
-    Act, Action, ActionResult, Actor, Delivered, Event, InputEvent, MAX_COPIED, Power, Refusal,
-    RequestId, Stop, UiTree, clip,
+    Act, Action, ActionResult, Actor, Aim, Delivered, Doing, Event, InputEvent, MAX_COPIED, Power,
+    Refusal, RequestId, Step, StepPart, Stop, UiTree, clip,
 };
 use chasm_run::fence::{Fence, StaleEpoch};
 
@@ -539,6 +539,19 @@ impl Shim {
         Ok(self.deliver(&mut gate, steps.source, &steps.actor, event)?)
     }
 
+    /// Records where an action is about to touch, unless that may tell a
+    /// secret.
+    pub fn step_aim(&self, steps: &Steps, aim: Aim) -> Result<(), StepError> {
+        let _gate = self.enter_step(steps)?;
+        let Source::Action(action) = steps.source else {
+            return Ok(());
+        };
+        if !self.backend.text_focus(false).hides_targets() && !self.journal.is_paused() {
+            self.note(Entry::Aimed { action, aim });
+        }
+        Ok(())
+    }
+
     pub fn step_text(
         &self,
         steps: &Steps,
@@ -616,6 +629,7 @@ impl Shim {
             id: act.id,
             actor: act.actor.clone(),
             action: ActionNote::new(&act.action, private),
+            step: act.step,
         };
         self.record(started).map_err(|e| {
             Refused::new(Refusal::Unavailable, format!("it can't be recorded: {e}"))
@@ -633,6 +647,29 @@ impl Shim {
         self.clients.update(|state| state.acting = true);
         let shim = self.clone();
         thread::spawn(move || shim.perform(act, halt));
+        Ok(())
+    }
+
+    /// Records what chasmd tells of a step.
+    pub fn step(&self, client: u64, mut step: Step) -> Result<(), Refused> {
+        let mut gate = self.enter(client, true)?;
+        gate.check_unlocked()?;
+        check_control(gate.control.as_ref(), &step.actor)?;
+        if let StepPart::Began { doing } = &step.part
+            && matches!(doing, Doing::Launch { .. } | Doing::OpenUrl { .. })
+        {
+            self.take(&mut gate, &step.actor)?;
+        }
+        if self.backend.text_focus(false).hides_targets() {
+            // It may be a key that enters a secret.
+            if let StepPart::Began {
+                doing: Doing::Tap { on, .. },
+            } = &mut step.part
+            {
+                *on = None;
+            }
+        }
+        self.note(Entry::Step(step));
         Ok(())
     }
 

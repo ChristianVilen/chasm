@@ -96,7 +96,16 @@ fn entries(t: &[String; 4]) -> Vec<Entry> {
         id: 1,
         actor: agent.clone(),
         action,
+        step: Some(2),
     };
+    let step = |part| {
+        Entry::Step(Step {
+            id: 2,
+            actor: agent.clone(),
+            part,
+        })
+    };
+    let began = |doing| step(StepPart::Began { doing });
     let finished = |stop| {
         let result = ActionResult {
             diff: TreeDiff {
@@ -166,6 +175,41 @@ fn entries(t: &[String; 4]) -> Vec<Entry> {
         started(ActionNote::Wait {
             after: Some(Outside::OpenedUrl { url: t[0].clone() }),
         }),
+        Entry::Aimed {
+            action: 1,
+            aim: Aim {
+                element: Some(element.clone()),
+                frame: Some(Rect::default()),
+                at: Point::new(1., 2.),
+                hold_ms: Some(500),
+            },
+        },
+        began(Doing::Tap {
+            on: some(0),
+            hold: true,
+        }),
+        began(Doing::Type { into: some(1) }),
+        began(Doing::Press { key: some(2) }),
+        began(Doing::Scroll {
+            to: Side::Down,
+            until: some(3),
+        }),
+        began(Doing::Swipe {
+            to: Side::Left,
+            on: some(0),
+        }),
+        began(Doing::OpenUrl { url: t[1].clone() }),
+        began(Doing::Launch { app: t[2].clone() }),
+        step(StepPart::Awaits {
+            expected: Expected {
+                text: t[3].clone(),
+                gone: true,
+            },
+        }),
+        step(StepPart::Ended {
+            met: Some(false),
+            not_done: Some(format!("Nothing says {:?}. {}", t[0], t[1])),
+        }),
         finished(Stop::Settled),
         finished(Stop::TakenOver { by: Actor::User }),
         finished(Stop::Failed {
@@ -232,6 +276,8 @@ fn shape(entry: &Entry) -> String {
             } => url.clear(),
             _ => {}
         },
+        Entry::Aimed { aim, .. } => aim.element.iter_mut().for_each(bare),
+        Entry::Step(step) => step.part.texts().for_each(String::clear),
         Entry::ActionFinished { result, .. } => {
             match &mut result.stop {
                 Stop::Stale { detail: text }

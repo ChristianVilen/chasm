@@ -8,22 +8,23 @@ use chasm_protocol::DeviceFeature;
 use chasm_ui::menu::{Leads, MenuItem, MenuPanel, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    Anchor, BorderStyle, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Render, Rgba, ScrollDelta,
-    ScrollEvent, SharedString, Stateful, Window, canvas, div, fill, point, prelude::*, px, quad,
-    size,
+    Anchor, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Render, Rgba, ScrollDelta, ScrollEvent,
+    SharedString, Stateful, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
 use super::fitting::Fitting;
+use super::follow::{self, Say};
 use super::geometry::Placed;
 use super::gesture;
 use super::lease::{Card, Clock, Offer, Tone};
+use super::marks;
 use super::phase::Phase;
 use super::rim::{self, Rim};
 use super::text::{DeviceInput, byte_offset};
 use super::timeline::Room;
 use super::way::Says;
-use super::{DeviceEvent, DevicePane, KEY_CONTEXT, Leave, MARK, Menu, Shot};
+use super::{DeviceEvent, DevicePane, KEY_CONTEXT, Leave, Menu, Shot};
 use crate::chat::ui;
 use crate::dev_control::maybe_target;
 use crate::icons::{Icon, icon};
@@ -56,8 +57,6 @@ fn tight_row(row: Div) -> Div {
 
 /// The ring around the frame that says who has control.
 const RING: Pixels = px(2.);
-/// The mark of an agent's touch across.
-const TOUCH: Pixels = px(26.);
 /// The narrowest and the widest that a card over the device is held to.
 const CARD: (Pixels, Pixels) = (px(150.), px(260.));
 /// The least room the device's name keeps in the toolbar.
@@ -522,18 +521,21 @@ impl DevicePane {
             _ if !live => (SharedString::default(), "", ""),
             Control::Nobody => (SharedString::default(), "Click the screen to use it", ""),
             Control::User => ("You have control".into(), "", "Agents wait"),
-            // The same between its actions, which come and go in moments.
             Control::Agent { name } => (name.clone(), "has control", "Click to take over"),
         };
         let color = who.color().unwrap_or_else(style::faint);
         let (user, nobody) = (who == Control::User, who == Control::Nobody);
         let agent = live && matches!(who, Control::Agent { .. });
         let line = style::ty::LABEL.line;
+        let said = self.following.says().filter(|_| agent);
         // In a narrow pane it is cut short.
         let full = match who {
             Control::Nobody => "Nobody is using the device. Click the screen to use it".to_owned(),
             Control::User => format!("{name}. {aside}"),
-            Control::Agent { .. } => format!("{name} {does}. {aside}"),
+            Control::Agent { .. } => match said {
+                Some(said) => format!("{name}: {}. {aside}", said.whole()),
+                None => format!("{name} {does}. {aside}"),
+            },
         };
         let room = self.timeline.room.get();
         let tight = room == Room::Tight;
@@ -573,8 +575,13 @@ impl DevicePane {
             .gap_x(style::space::S8)
             .overflow_hidden()
             .whitespace_nowrap();
-        // Its word gives way too: the dot is plain by itself.
-        let brief = tight || crashed || !nobody && room == Room::Narrow;
+        // Its word gives way too: the dot is plain by itself. What an agent
+        // does needs more room than who has control.
+        let brief = crashed
+            || match agent {
+                true => room < Room::Wider && !self.tells_of_a_halt(),
+                false => tight || user && room == Room::Narrow,
+            };
         strip_row()
             .debug_selector(|| "device-strip".into())
             .when(tight, tight_row)
@@ -612,25 +619,49 @@ impl DevicePane {
                                 words.child(first_that_fits(says, style::fail(), String::new()))
                             })
                     } else if agent {
-                        // The name gives way. The narrowest pane has room only
-                        // for what one can do; the ring tells of the agent.
+                        // What it does counts for more than who it is, which
+                        // the ring tells too, and than how to take over. The
+                        // pane's width decides, not what is said just now, so
+                        // that nothing moves from one action to the next.
+                        let named = said.is_none() || room >= Room::Whole;
+                        let aside = (said.is_none() || room >= Room::Ample).then_some(aside);
                         control
-                            .children((!tight).then(|| {
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .gap(style::space::S4)
-                                    .text_color(style::text())
-                                    .child(div().min_w_0().truncate().child(name))
-                                    .child(div().flex_none().child(does))
-                            }))
+                            // With nothing to say of the agent, how to take
+                            // over wraps out of sight where it doesn't fit.
+                            .when(said.is_none(), |control| control.flex_wrap())
                             .child(
+                                div()
+                                    .debug_selector(|| "device-says".into())
+                                    .map(|says| match said {
+                                        Some(_) => says.flex_1().min_w_0(),
+                                        None => says.flex_grow(1.).max_w_full(),
+                                    })
+                                    .flex()
+                                    .gap(style::space::S8)
+                                    .children(named.then(|| {
+                                        div()
+                                            .min_w_0()
+                                            .flex()
+                                            .gap(style::space::S4)
+                                            .text_color(style::text())
+                                            .when(said.is_some(), |name| {
+                                                name.flex_none().max_w(gpui::relative(0.25))
+                                            })
+                                            .child(div().min_w_0().truncate().child(name))
+                                            .children(
+                                                (said.is_none())
+                                                    .then(|| div().flex_none().child(does)),
+                                            )
+                                    }))
+                                    .children(said.map(say)),
+                            )
+                            .children(aside.map(|aside| {
                                 div()
                                     .debug_selector(|| "device-take-over".into())
                                     .flex_none()
                                     .text_color(style::muted())
-                                    .child(aside),
-                            )
+                                    .child(aside)
+                            }))
                     } else {
                         // One line of a wrapping row: where the pane is narrow,
                         // all but who has control wraps out of sight.
@@ -1142,7 +1173,7 @@ impl DevicePane {
             && !cx.has_active_drag()
     }
 
-    /// The device: its frame, the picture, and the marks of agents' touches.
+    /// The device: its frame, the picture, and the marks of what agents do.
     fn screen(&self, phase: &Phase, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let back = self.looking_back();
         let shape = self.shown_shape();
@@ -1173,16 +1204,14 @@ impl DevicePane {
             false => self.faded_in(cx),
         };
         let ring = self.who().color().filter(|_| live);
-        let now_at = Instant::now();
-        let marks: Vec<(DevicePoint, f32)> = (self.marks.values())
-            .filter(|_| live)
-            .filter_map(|mark| {
-                let age = mark.lifted.map_or(0., |at| {
-                    now_at.duration_since(at).as_secs_f32() / MARK.as_secs_f32()
-                });
-                (age < 1.).then_some((mark.at, 1. - age))
-            })
-            .collect();
+        let (shapes, moves) = match live {
+            true => self.following.shapes(cx.reduce_motion()),
+            false if back => (self.past_shapes(cx), false),
+            false => Default::default(),
+        };
+        if moves {
+            window.request_animation_frame();
+        }
         // The pictures go to a layer of their own while they are all there is
         // to see on the screen.
         #[cfg(target_os = "macos")]
@@ -1232,18 +1261,13 @@ impl DevicePane {
                         && window.content_mask().bounds.intersect(&screen) == screen
                         && chasm_ui::float::holes(screen, window).is_empty();
                     let place = bare.then(|| {
-                        let rings = (marks.iter())
-                            .flat_map(|&(at, strength)| mark_rings(placed.to_window(at), strength))
-                            .map(|(at, across, line, fill, color)| {
-                                super::glass::ring(at, across, line, fill, color)
-                            });
                         let place = super::glass::Place {
                             screen,
                             rim: rim.clone(),
                             picture,
                             scale: backing,
                         };
-                        (place, rings.collect())
+                        (place, marks::drawn(&shapes, placed))
                     });
                     // Under a layer nobody sees what the window draws.
                     fitting.idle = hang(place, window, cx);
@@ -1260,9 +1284,7 @@ impl DevicePane {
                 if let Some(outlined) = outlined {
                     outlined.paint(placed, window);
                 }
-                for &(at, strength) in &marks {
-                    paint_mark(placed.to_window(at), strength, window);
-                }
+                marks::paint(&marks::drawn(&shapes, placed), window);
                 rim.paint(
                     rim::Colors {
                         behind: style::bg(),
@@ -1308,32 +1330,31 @@ fn follow_press(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
     });
 }
 
-type MarkRing = (gpui::Point<Pixels>, Pixels, Pixels, Rgba, Rgba);
-
-/// A quiet ring where an agent touches, readable on light and dark screens:
-/// two, each with its middle, how far across it is, its line, and the colours
-/// inside it and of the line.
-fn mark_rings(at: gpui::Point<Pixels>, strength: f32) -> [MarkRing; 2] {
-    let accent = |alpha: f32| style::alpha(style::accent(), alpha * strength);
-    let light = style::alpha(style::on_accent(), 0.7 * strength);
-    let clear = style::alpha(style::accent(), 0.);
-    [
-        (at, TOUCH + px(2.), px(1.), clear, light),
-        (at, TOUCH, px(2.), accent(0.3), accent(0.95)),
-    ]
-}
-
-fn paint_mark(at: gpui::Point<Pixels>, strength: f32, window: &mut Window) {
-    for (at, across, line, fill, color) in mark_rings(at, strength) {
-        window.paint_quad(quad(
-            Bounds::new(at - point(across / 2., across / 2.), size(across, across)),
-            across / 2.,
-            fill,
-            line,
-            color,
-            BorderStyle::Solid,
-        ));
-    }
+/// What the agent does, in one line of which the name is cut short first.
+fn say(say: &Say) -> Div {
+    let (color, name) = match say.tone {
+        follow::Tone::Plain => (style::text2(), style::text()),
+        follow::Tone::Good => (style::done(), style::done()),
+        follow::Tone::Bad => (style::fail(), style::fail()),
+    };
+    let part = |text: &SharedString| {
+        let text = SharedString::from(text.trim().to_owned());
+        (!text.is_empty()).then(|| div().child(text))
+    };
+    let alone = say.name.is_empty();
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .gap(style::space::S4)
+        .overflow_hidden()
+        .text_color(color)
+        .children(part(&say.before).map(|before| match alone {
+            true => before.min_w_0().truncate(),
+            false => before.flex_none(),
+        }))
+        .children(part(&say.name).map(|part| part.min_w_0().truncate().text_color(name)))
+        .children(part(&say.after).map(|after| after.flex_none()))
 }
 
 /// The colour of what is on the device's screen while that is black, which
@@ -1449,11 +1470,7 @@ impl Render for DevicePane {
             window.request_animation_frame();
         }
         let live = (phase.is_live() || self.is_calm(&phase)) && !self.held_still();
-        self.marks
-            .retain(|_, mark| mark.lifted.is_none_or(|at| at.elapsed() < MARK));
-        if self.marks.values().any(|mark| mark.lifted.is_some()) {
-            window.request_animation_frame();
-        }
+        self.follow_line(&phase, cx);
         let focused = self.focus.is_focused(window);
         let news = match back || inspecting {
             true => None,

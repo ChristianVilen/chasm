@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chasm_device_capture::Capture;
-use chasm_device_input::act::Device;
+use chasm_device_input::act::{self, Device};
 use chasm_device_input::geometry;
 use chasm_device_input::input::{self, Contacts};
 use chasm_device_input::keys::Key;
 use chasm_device_input::tree;
 use chasm_device_input::typing::KeyLayout;
-use chasm_device_protocol::{InputEvent, Press, TouchPhase};
+use chasm_device_protocol::{Aim, InputEvent, Press, TouchPhase};
 
 use super::convert;
 use super::device::{Inner, now};
@@ -217,5 +217,16 @@ impl Device for Acting<'_> {
 
     fn is_at_rest(&mut self) -> bool {
         (self.device.capture.get()).is_none_or(Capture::is_at_rest)
+    }
+
+    fn aim(&mut self, aim: &act::Aim) {
+        let aim = Aim {
+            element: aim.element.as_ref().map(|(node, _)| convert::element(node)),
+            frame: aim.element.as_ref().map(|(_, area)| convert::rect(area)),
+            at: convert::point_back(aim.at),
+            hold_ms: aim.hold.map(|hold| hold.as_millis() as u32),
+        };
+        // One that was stopped hears so when it touches.
+        let _ = self.steps.aim(aim);
     }
 }

@@ -52,6 +52,7 @@ pub fn tap(id: u128, identifier: &str) -> Act {
         },
         expect: None,
         limit_ms: None,
+        step: None,
     }
 }
 

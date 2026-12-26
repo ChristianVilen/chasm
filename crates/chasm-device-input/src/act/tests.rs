@@ -19,6 +19,8 @@ struct Script {
     refuses_input: bool,
     /// Until when a sheet slides in.
     moving_until: Duration,
+    /// Where it was told that an action goes.
+    aimed: Vec<Aim>,
 }
 
 impl Script {
@@ -34,6 +36,7 @@ impl Script {
             failing_until: Duration::ZERO,
             refuses_input: false,
             moving_until: Duration::ZERO,
+            aimed: Vec::new(),
         }
     }
 
@@ -88,6 +91,10 @@ impl Device for Script {
     fn wait(&mut self, time: Duration) -> bool {
         self.now += time;
         self.interrupt_at.is_none_or(|at| self.now < at)
+    }
+
+    fn aim(&mut self, aim: &Aim) {
+        self.aimed.push(aim.clone());
     }
 }
 
@@ -818,6 +825,25 @@ fn what_is_disabled_is_only_touched_by_its_place() {
     assert!(app.sent.is_empty());
     app.act(Action::Tap(Target::Point(at))).unwrap();
     assert_eq!(tapped_at(&app.sent), at);
+}
+
+#[test]
+fn where_a_touch_goes_is_told_before_it_and_only_if_it_goes_there() {
+    let go = node(1, Kind::Button, "Go");
+    let mut app = Script::new(tree([go.clone()]), nothing);
+    let long = Duration::from_millis(800);
+    app.act(Action::LongPress(labelled("Go"), long)).unwrap();
+    let frame = go.frame.unwrap();
+    let aim = Aim {
+        element: Some((go, frame)),
+        at: frame.center(),
+        hold: Some(long),
+    };
+    assert_eq!(app.aimed, [aim]);
+    app.aimed.clear();
+    assert!(app.act(Action::Tap(labelled("Nope"))).is_err());
+    app.act(Action::Wait).unwrap();
+    assert_eq!(app.aimed, []);
 }
 
 #[test]

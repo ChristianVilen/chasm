@@ -1,9 +1,10 @@
 //! Looking back in the pane, over a story made up for it.
 
-use chasm_device_protocol::journal::{ControlCause, Entry, GapCause, MediaEntry};
-use chasm_device_protocol::{Point, Screen, TouchPhase};
+use chasm_device_protocol::journal::{ActionNote, ControlCause, Entry, GapCause, MediaEntry};
+use chasm_device_protocol::{Aim, Doing, Expected, Point, Screen, Step, StepPart, TouchPhase};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
+use super::super::follow::Shape;
 use super::super::link::Target;
 use super::super::tests::{
     Shim, asked, go_live, mount, past_run, past_run_of, target, wait, worktree,
@@ -161,20 +162,184 @@ fn an_agent_s_finger_is_marked_again_after_looking_back(cx: &mut TestAppContext)
     let (pane, cx) = mount(&shim.paths, cx);
     go_live(&pane, cx);
     tell(&pane, cx);
-    let touch = |phase| AgentTouch {
-        finger: 0,
-        phase,
-        at: Point::new(30., 40.),
+    let step = |part| {
+        Entry::Step(Step {
+            id: 1,
+            actor: agent(),
+            part,
+        })
     };
+    let doing = Doing::Tap {
+        on: None,
+        hold: false,
+    };
+    let done = [
+        step(StepPart::Began { doing }),
+        Entry::ActionStarted {
+            id: 2,
+            actor: agent(),
+            action: ActionNote::Tap { target: None },
+            step: Some(1),
+        },
+        Entry::Input {
+            actor: agent(),
+            event: InputEvent::Touch {
+                finger: 0,
+                phase: TouchPhase::Down,
+                at: Point::new(30., 40.),
+                edge: None,
+            },
+            action: Some(2),
+            error: None,
+        },
+    ];
+    let marked = |p: &DevicePane| !p.following.shapes(false).0.is_empty();
     pane.update(cx, |p, cx| {
-        p.mark(touch(TouchPhase::Down));
+        p.hear(News::Done(done.to_vec()), cx);
+        assert!(marked(p));
         p.look_at(SECOND, cx);
         p.go_live(cx);
-        assert!(p.marks.contains_key(&0));
-        // Once hidden the pane doesn't hear of it being lifted.
+        assert!(marked(p));
+        // What is done while it is hidden is known once it shows again.
         p.set_shown(false, cx);
-        assert!(p.marks.is_empty());
+        let ended = StepPart::Ended {
+            met: None,
+            not_done: None,
+        };
+        p.hear(News::Done(vec![step(ended)]), cx);
+        p.set_shown(true, cx);
+        assert!(p.following.deeds.last_of(&agent()).unwrap().ended.is_some());
     });
+}
+
+#[gpui::test]
+fn what_was_done_shows_again_at_its_time(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let step = |id, part| {
+        Entry::Step(Step {
+            id,
+            actor: agent(),
+            part,
+        })
+    };
+    let ended = |met| StepPart::Ended {
+        met,
+        not_done: None,
+    };
+    let on = Some("Add".to_owned());
+    let element = |label: &str| chasm_device_protocol::ElementRef {
+        label: Some(label.into()),
+        ..Default::default()
+    };
+    let touch = |phase| Entry::Input {
+        actor: agent(),
+        event: InputEvent::Touch {
+            finger: 0,
+            phase,
+            at: Point::new(30., 40.),
+            edge: None,
+        },
+        action: Some(2),
+        error: None,
+    };
+    let frame = chasm_device_protocol::Rect {
+        x: 20.,
+        y: 30.,
+        width: 20.,
+        height: 20.,
+    };
+    let expected = Expected {
+        text: "Oat milk".into(),
+        gone: false,
+    };
+    let mut scribe = told(
+        vec![
+            (0., header()),
+            (0., started("a", 0.)),
+            (
+                2.,
+                step(
+                    1,
+                    StepPart::Began {
+                        doing: Doing::Tap { on, hold: false },
+                    },
+                ),
+            ),
+            (
+                2.1,
+                Entry::ActionStarted {
+                    id: 2,
+                    actor: agent(),
+                    action: ActionNote::Tap { target: None },
+                    step: Some(1),
+                },
+            ),
+            (
+                2.2,
+                Entry::Aimed {
+                    action: 2,
+                    aim: Aim {
+                        element: Some(element("Add")),
+                        frame: Some(frame),
+                        at: Point::new(30., 40.),
+                        hold_ms: None,
+                    },
+                },
+            ),
+            (2.5, touch(TouchPhase::Down)),
+            (2.6, touch(TouchPhase::Up)),
+            (3., step(1, ended(None))),
+            (
+                6.,
+                step(
+                    3,
+                    StepPart::Began {
+                        doing: Doing::Wait {},
+                    },
+                ),
+            ),
+            (6., step(3, StepPart::Awaits { expected })),
+            (8., step(3, ended(Some(false)))),
+            (10., super::story::tests::ended("a")),
+        ],
+        10.,
+    );
+    tell_of(&pane, std::mem::take(&mut scribe.story), cx);
+    let shapes = |cx: &mut VisualTestContext, tenths: u64| {
+        pane.update(cx, |p, cx| {
+            p.look_at(tenths * SECOND / 10, cx);
+            p.past_shapes(cx)
+        })
+    };
+    let outline = |shapes: &[Shape]| (shapes.iter()).any(|s| matches!(s, Shape::Outline { .. }));
+    let finger = |shapes: &[Shape]| (shapes.iter()).any(|s| matches!(s, Shape::Finger { .. }));
+    let rest = |shapes: &[Shape]| (shapes.iter()).any(|s| matches!(s, Shape::Rest { .. }));
+    assert_eq!(shapes(cx, 19), []);
+    // Stepping stops where it begins, and sees what it is about to touch.
+    let first = shapes(cx, 20);
+    assert!(outline(&first) && !finger(&first), "{first:?}");
+    assert!(finger(&shapes(cx, 25)));
+    // Then it is where it was, until its last deed.
+    let between = shapes(cx, 50);
+    assert!(rest(&between) && !finger(&between), "{between:?}");
+    assert!(!rest(&shapes(cx, 90)));
+
+    let said = pane.read_with(cx, |p, _| p.timeline.said_at(6 * SECOND).1);
+    assert_eq!(
+        said,
+        "“Oat milk” didn't appear after an agent waited for it"
+    );
+    let failed = pane.read_with(cx, |p, _| {
+        let moments = &p.timeline.story.moments;
+        moments
+            .iter()
+            .filter(|m| m.failed())
+            .map(|m| m.t)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(failed, [6 * SECOND]);
 }
 
 #[gpui::test]

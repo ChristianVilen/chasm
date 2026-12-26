@@ -460,7 +460,8 @@ fn while_paused(entry: Entry) -> Option<Entry> {
         | Entry::Log(_)
         | Entry::LogsDropped { .. }
         | Entry::Input { .. }
-        | Entry::SecureInput { .. } => None,
+        | Entry::SecureInput { .. }
+        | Entry::Aimed { .. } => None,
         Entry::ActionFinished { id, mut result } => {
             result.diff = Default::default();
             result.unseen.clear();

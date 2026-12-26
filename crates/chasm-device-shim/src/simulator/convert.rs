@@ -214,7 +214,7 @@ pub fn is_met(expect: &Expectation, tree: &tree::UiTree) -> bool {
     }
 }
 
-fn element(node: &tree::Node) -> protocol::ElementRef {
+pub fn element(node: &tree::Node) -> protocol::ElementRef {
     protocol::ElementRef {
         id: node.element.number.into(),
         class: node.class.clone(),

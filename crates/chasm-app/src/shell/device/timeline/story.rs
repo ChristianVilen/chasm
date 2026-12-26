@@ -7,16 +7,16 @@ use std::sync::Arc;
 
 use chasm_device_capture::Index;
 use chasm_device_protocol::journal::{
-    ActionNote, ControlCause, DeviceEntry, Entry, GapCause, Header, Kinds, LogLevel, MediaEntry,
-    Record,
+    ControlCause, DeviceEntry, Entry, GapCause, Header, Kinds, LogLevel, MediaEntry, Record,
 };
 use chasm_device_protocol::{
-    ActionResult, Actor, Availability, Button, Edge, InputEvent, Orientation, Outside, Point,
-    Power, Press, Screen, Stop, Target, TouchPhase, clip, key_without_text,
+    Actor, Availability, Edge, InputEvent, Orientation, Point, Power, Press, Screen, TouchPhase,
+    key_without_text,
 };
 use gpui::SharedString;
 
-pub(in crate::shell::device) const MS: u64 = 1_000_000;
+use super::super::follow::{Deed, Deeds, MS, STILL, name_of};
+
 pub(in crate::shell::device) const SECOND: u64 = 1000 * MS;
 /// Moments kept. Of more, the least telling go.
 const MAX_MOMENTS: usize = 20_000;
@@ -33,8 +33,6 @@ const NEAR: u64 = 5 * SECOND;
 const READY: u64 = 60 * SECOND;
 /// The longest between two lines of a log that go together.
 const SPELL: u64 = 4 * SECOND;
-/// How far a finger moves in a tap, in the device's points.
-const STILL: f32 = 12.;
 /// How long a finger rests on the screen in more than a tap.
 const HELD: u64 = SECOND / 2;
 /// The longest between two scrolls that are one.
@@ -86,6 +84,10 @@ pub(in crate::shell::device) enum What {
 pub(in crate::shell::device) struct Done {
     /// What there is to say of it, if it didn't go as asked.
     pub says: Option<SharedString>,
+    /// It couldn't be done, or what was expected of it didn't come.
+    pub failed: bool,
+    /// What it says tells of what was expected.
+    pub unmet: bool,
 }
 
 impl Moment {
@@ -118,6 +120,11 @@ impl Moment {
 
     pub fn is_trouble(&self) -> bool {
         matches!(self.what, What::Error { .. } | What::Crash { .. })
+    }
+
+    /// Whether it is something that was tried and failed.
+    pub fn failed(&self) -> bool {
+        matches!(&self.what, What::Action { done: Some(done), .. } if done.failed)
     }
 
     /// Whether stepping from moment to moment stops at it.
@@ -224,6 +231,8 @@ pub(in crate::shell::device) struct Story {
     pub end: u64,
     /// In order of time.
     pub moments: Vec<Moment>,
+    /// What was done by commands, in more detail than the moments have.
+    pub deeds: Deeds,
     pub films: Vec<Film>,
     pub gaps: Vec<Gap>,
     /// The device's model, if it is known.
@@ -490,6 +499,9 @@ impl Scribe {
             self.typing = typing;
             return None;
         }
+        if let Some(deed) = self.story.deeds.note(t, &entry) {
+            self.deed(t, seq, &deed);
+        }
         match entry {
             Entry::Header(header) => {
                 self.typing = typing;
@@ -539,33 +551,6 @@ impl Scribe {
                     self.add(t, seq, What::Input { actor, says });
                 }
             }
-            Entry::ActionStarted { id, actor, action } => {
-                let says = describe(&action);
-                let done = None;
-                self.add(
-                    t,
-                    seq,
-                    What::Action {
-                        id,
-                        actor,
-                        says,
-                        done,
-                    },
-                );
-            }
-            Entry::ActionFinished { id, result } => {
-                let is = |m: &&mut Moment| matches!(m.what, What::Action { id: a, .. } if a == id);
-                if let Some(moment) = self.story.moments.iter_mut().rev().find(is) {
-                    moment.until = t;
-                    if let What::Action { done, says, .. } = &mut moment.what {
-                        *done = Some(match (&result.stop, &**says) {
-                            // What it was for had come.
-                            (Stop::Cancelled, WAITED) => Done { says: None },
-                            _ => outcome(&result),
-                        });
-                    }
-                }
-            }
             Entry::Log(line) => {
                 self.typing = typing;
                 match self.story.logged.last_mut() {
@@ -600,6 +585,10 @@ impl Scribe {
                     false => self.end_silences(t, |why| *why == Why::Paused),
                 }
             }
+            Entry::ActionStarted { .. }
+            | Entry::Aimed { .. }
+            | Entry::ActionFinished { .. }
+            | Entry::Step(_) => {}
             Entry::LogsDropped { .. } | Entry::Tree(_) | Entry::Unknown => self.typing = typing,
         }
         None
@@ -825,6 +814,27 @@ impl Scribe {
         }
     }
 
+    /// Tells of `deed`, which changed at `t`.
+    fn deed(&mut self, t: u64, seq: u64, deed: &Deed) {
+        let (how, failed) = (deed.how(), deed.failed());
+        let over = deed.ended.is_some() || how.is_some() || failed;
+        let what = What::Action {
+            id: deed.id,
+            actor: deed.actor.clone(),
+            says: deed.did(),
+            done: over.then_some(Done {
+                says: how,
+                failed,
+                unmet: deed.unmet(),
+            }),
+        };
+        let is = |m: &&mut Moment| matches!(m.what, What::Action { id, .. } if id == deed.id);
+        match self.story.moments.iter_mut().rev().find(is) {
+            Some(moment) => (moment.until, moment.what) = (t, what),
+            None => self.add(t, seq, what),
+        }
+    }
+
     fn change(&mut self, seq: u64, until: u64, f: impl FnOnce(&mut What)) {
         if let Some(moment) = self.story.moments.iter_mut().rev().find(|m| m.seq == seq) {
             moment.until = until;
@@ -852,7 +862,6 @@ impl Scribe {
         }
         self.errors.insert(kind, seq);
         if message.len() > 400 {
-            clip(&mut message);
             message.truncate(message.floor_char_boundary(400));
         }
         self.add(
@@ -1063,96 +1072,12 @@ fn tidy(gaps: Vec<Gap>) -> Vec<Gap> {
     tidy
 }
 
-fn name_of(button: Button) -> &'static str {
-    match button {
-        Button::Home => "Home",
-        Button::Lock => "the side button",
-        Button::VolumeUp => "volume up",
-        Button::VolumeDown => "volume down",
-        Button::Action => "the action button",
-        Button::Keyboard => "the on-screen keyboard's key",
-    }
-}
-
-/// What an action does, to follow on who does it.
-fn describe(action: &ActionNote) -> SharedString {
-    let on = |target: &Option<Target>| -> Option<String> {
-        let (name, class) = match target.as_ref()? {
-            Target::Element(e) => (
-                (e.label.clone().filter(|l| !l.is_empty())).or_else(|| e.identifier.clone()),
-                Some(&e.class),
-            ),
-            Target::Match(s) => (
-                (s.text.clone())
-                    .or_else(|| s.label.clone())
-                    .or_else(|| s.identifier.clone()),
-                s.class.as_ref(),
-            ),
-            Target::Point(_) => return None,
-        };
-        let Some(name) = name else {
-            // The class is a name for programmers only.
-            return class.filter(|c| c.contains("Cell")).map(|_| "a row".into());
-        };
-        let mut line = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if line.chars().count() > 60 {
-            line = line.chars().take(59).chain(['…']).collect();
-        }
-        Some(format!("“{line}”"))
-    };
-    match action {
-        ActionNote::Tap { target } => match on(target) {
-            Some(name) => format!("tapped {name}").into(),
-            None => "tapped the screen".into(),
-        },
-        ActionNote::Drag { from, .. } => match on(from) {
-            Some(name) => format!("swiped on {name}").into(),
-            None => "swiped".into(),
-        },
-        ActionNote::Type { target } => match on(target) {
-            Some(name) => format!("typed into {name}").into(),
-            None => "typed".into(),
-        },
-        ActionNote::Key {} => "pressed a key".into(),
-        ActionNote::Button { button } => format!("pressed {}", name_of(*button)).into(),
-        ActionNote::Rotate { .. } => "turned the device".into(),
-        ActionNote::Wait { after } => match after {
-            Some(Outside::Launched { bundle }) => format!("launched {bundle}").into(),
-            Some(Outside::OpenedUrl { url }) => {
-                let url: String = url.chars().take(80).collect();
-                format!("opened {url}").into()
-            }
-            None => WAITED.into(),
-        },
-    }
-}
-
-/// What is said of an action that only waited.
-const WAITED: &str = "waited";
-
-fn outcome(result: &ActionResult) -> Done {
-    let ran = result.stop.ran_its_course();
-    let says = match &result.stop {
-        Stop::TakenOver { .. } => Some("it was taken over".into()),
-        Stop::Cancelled => Some("it was called off".into()),
-        Stop::Failed { error } => Some(error.clone().into()),
-        Stop::Unavailable { why } => Some(why.clone().into()),
-        Stop::DeviceLost => Some("the device stopped".into()),
-        Stop::Interrupted => Some("it was cut off".into()),
-        _ if !ran => Some("its target wasn't there".into()),
-        _ if result.met == Some(false) => Some("what was expected didn't come".into()),
-        _ if result.unanswered => Some("nothing answered it".into()),
-        _ => None,
-    };
-    Done { says }
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use std::path::Path;
 
-    use chasm_device_protocol::journal::{Crash, DeviceEntry, LogLine};
-    use chasm_device_protocol::{Capabilities, Delivered, Selector};
+    use chasm_device_protocol::journal::{ActionNote, Crash, DeviceEntry, LogLine};
+    use chasm_device_protocol::{ActionResult, Capabilities, Delivered, Selector, Stop, Target};
 
     use super::*;
 
@@ -1461,6 +1386,7 @@ pub(super) mod tests {
             action: ActionNote::Tap {
                 target: Some(Target::Match(Selector::text("Sign in"))),
             },
+            step: None,
         };
         let touch = |phase| Entry::Input {
             actor: Actor::User,
@@ -1637,13 +1563,19 @@ pub(super) mod tests {
     #[test]
     fn a_class_is_no_name_for_people() {
         let tap = |class: &str, label: Option<&str>| {
-            describe(&ActionNote::Tap {
-                target: Some(Target::Element(chasm_device_protocol::ElementRef {
-                    class: class.into(),
-                    label: label.map(Into::into),
-                    ..Default::default()
-                })),
-            })
+            let tap = Entry::ActionStarted {
+                id: 1,
+                actor: agent(),
+                action: ActionNote::Tap {
+                    target: Some(Target::Element(chasm_device_protocol::ElementRef {
+                        class: class.into(),
+                        label: label.map(Into::into),
+                        ..Default::default()
+                    })),
+                },
+                step: None,
+            };
+            Deeds::default().note(0, &tap).unwrap().did()
         };
         assert_eq!(tap("UITableViewCell", None), "tapped a row");
         assert_eq!(tap("_UIHostingView", None), "tapped the screen");

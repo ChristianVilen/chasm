@@ -13,12 +13,12 @@
 
 use chasm_device_protocol::journal::{ActionNote, Crash, Entry, LogLine};
 use chasm_device_protocol::{
-    ActionResult, Change, ElementRef, InputEvent, Node, Outside, Selector, Stop, Target, TreeDiff,
-    UiTree, clip,
+    ActionResult, Aim, Change, ElementRef, InputEvent, Node, Outside, Selector, Step, StepPart,
+    Stop, Target, TreeDiff, UiTree, clip,
 };
 
 use super::Privacy;
-use crate::secrets::Known;
+use crate::secrets::{Known, REDACTED};
 
 /// Enough of a crash report for the threads that matter.
 const MAX_REPORT: usize = 256 << 10;
@@ -54,7 +54,35 @@ pub(super) fn entry(known: &Known, entry: Entry, privacy: Privacy) -> Entry {
             id: _,
             actor: _,
             action,
+            step: _,
         } => hide_in_note(known, action),
+        Entry::Aimed { action: _, aim } => {
+            let Aim {
+                element,
+                frame: _,
+                at: _,
+                hold_ms: _,
+            } = aim;
+            if let Some(element) = element {
+                hide_in_element(known, element);
+                let ElementRef {
+                    id: _,
+                    class,
+                    identifier,
+                    label,
+                } = element;
+                clip(class);
+                [identifier, label].into_iter().flatten().for_each(clip);
+            }
+        }
+        Entry::Step(Step {
+            id: _,
+            actor: _,
+            part,
+        }) => {
+            hide_in_step(known, part);
+            part.clip();
+        }
         Entry::ActionFinished { id: _, result } => {
             strip_diff(&mut result.diff);
             hide_in_result(known, result);
@@ -141,6 +169,25 @@ fn hide_in_note(known: &Known, note: &mut ActionNote) {
             Target::Match(selector) => hide_in_selector(known, selector),
             Target::Point(_) => {}
         }
+    }
+}
+
+/// The words of a step are an agent's own: what it looks for may be a secret
+/// only in part, or in other letters.
+fn hide_in_step(known: &Known, part: &mut StepPart) {
+    let quotes = matches!(part, StepPart::Ended { .. });
+    for text in part.texts() {
+        if quotes {
+            let pieces = text.split('"').enumerate();
+            let shown = pieces.map(|(n, piece)| match n % 2 == 1 && known.is_told_by(piece) {
+                true => REDACTED,
+                false => piece,
+            });
+            *text = shown.collect::<Vec<_>>().join("\"");
+        } else if known.is_told_by(text) {
+            *text = REDACTED.to_owned();
+        }
+        known.hide(text);
     }
 }
 

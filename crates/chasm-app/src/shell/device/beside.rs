@@ -7,12 +7,13 @@ use std::collections::{HashMap, HashSet};
 use chasm_device_protocol::Orientation;
 use chasm_model::SessionId;
 use chasm_protocol::layout::Direction;
-use chasm_protocol::{DeviceCommand, DevicesSnapshot, WorktreeRef};
+use chasm_protocol::{DeviceCommand, DevicesSnapshot, SessionStatus, WorktreeRef};
 use gpui::{AnyElement, AppContext as _, Context, Div, Entity, IntoElement as _, Window, div};
 
 use super::super::Shell;
 use super::super::browser::Beside;
 use super::lease::{self, Card, Lease, Told};
+use super::line::Work;
 use super::link::Target;
 use super::{DeviceEvent, DevicePane, Opened};
 use crate::chat::attachments::Pending;
@@ -270,6 +271,12 @@ impl Shell {
             return (pane, toasts);
         };
         let session = device.read(cx).controlling_session().map(str::to_owned);
+        let row = (session.as_deref()).and_then(|s| self.all.agent(s.parse().ok()?));
+        let work = match row.map(|row| &row.status) {
+            Some(SessionStatus::Working {}) => Work::Turn,
+            Some(SessionStatus::Blocked {}) => Work::Asks,
+            _ => Work::None,
+        };
         let name = session.and_then(|session| self.device_user(&session));
         let asks = (device.read(cx).told.ask.as_ref()).map(|ask| ask.session.to_string());
         let asks = asks.and_then(|session| self.device_user(&session));
@@ -284,6 +291,7 @@ impl Shell {
             device.timeline.set_names(names);
             device.chat = chat;
             device.agent = name.map(Into::into);
+            device.following.work = work;
             device.asks = asks.map(Into::into);
             device.maximised = maximised;
             device.covered = covered;

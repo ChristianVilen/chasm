@@ -14,9 +14,8 @@ use chasm_core::channel::ChannelPaths;
 use chasm_core::ipc::IpcStream;
 use chasm_device_protocol::journal::{Cursor, EndReason, Entry, Kinds};
 use chasm_device_protocol::{
-    Actor, Button, DeviceState, Event, Features, FrameService, Hello, InputEvent, PROTOCOL, Point,
-    Press, Refusal, Request, RequestId, Role, TouchPhase, TypedText, Welcome, read_msg, run,
-    write_gated,
+    Button, DeviceState, Event, Features, FrameService, Hello, InputEvent, PROTOCOL, Press,
+    Refusal, Request, RequestId, Role, TouchPhase, TypedText, Welcome, read_msg, run, write_gated,
 };
 
 /// How often to look for a shim that isn't there: soon at first, since a
@@ -36,21 +35,14 @@ pub(super) struct Target {
     pub run_id: String,
 }
 
-/// An agent's finger on the device.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct AgentTouch {
-    pub finger: u8,
-    pub phase: TouchPhase,
-    pub at: Point,
-}
-
 #[derive(Debug)]
 pub(super) enum News {
     /// Connected, to this shim or the one after it.
     Up(Box<Welcome>),
     State(Box<DeviceState>),
     Frames(Option<FrameService>),
-    AgentTouches(Vec<AgentTouch>),
+    /// What the journal has of what was done, in order.
+    Done(Vec<Entry>),
     /// Buttons of the device went down, whoever pressed them.
     Pressed(Vec<Button>),
     Screenshot {
@@ -328,7 +320,7 @@ impl Reader {
         // Sent by the writer, which starts with nothing else waiting.
         let tail = Request::Tail {
             from: Cursor::Seq(welcome.next_seq),
-            kinds: Kinds::INPUT,
+            kinds: Kinds::INPUT.or(Kinds::ACTION).or(Kinds::CONTROL),
         };
         let mut out = self.shared.lock();
         if out.closed {
@@ -377,11 +369,14 @@ impl Reader {
                 if !pressed.is_empty() && !self.tell(News::Pressed(pressed)) {
                     return Some(End::Over);
                 }
-                let touches = agent_touches(records);
-                if touches.is_empty() {
+                let done: Vec<_> = (records.into_iter())
+                    .map(|record| record.entry)
+                    .filter(is_followed)
+                    .collect();
+                if done.is_empty() {
                     return None;
                 }
-                News::AgentTouches(touches)
+                News::Done(done)
             }
             Event::Refused {
                 reason,
@@ -423,26 +418,20 @@ fn pressed(record: &chasm_device_protocol::journal::Record) -> Option<Button> {
     }
 }
 
-fn agent_touches(records: Vec<chasm_device_protocol::journal::Record>) -> Vec<AgentTouch> {
-    records
-        .into_iter()
-        .filter_map(|record| match record.entry {
-            Entry::Input {
-                actor: Actor::Agent { .. },
-                event:
-                    InputEvent::Touch {
-                        finger, phase, at, ..
-                    },
-                error: None,
-                ..
-            } => Some(AgentTouch { finger, phase, at }),
-            _ => None,
-        })
-        .collect()
+/// Whether `entry` is of what is followed: not the user's own touches, nor
+/// what a header repeats.
+fn is_followed(entry: &Entry) -> bool {
+    match entry {
+        Entry::Input { action, .. } | Entry::SecureInput { action, .. } => action.is_some(),
+        Entry::Header(_) => false,
+        _ => true,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use chasm_device_protocol::{Actor, Point};
+
     use super::*;
 
     fn touch(finger: u8, phase: TouchPhase, x: f32) -> Request {

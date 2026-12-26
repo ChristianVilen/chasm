@@ -5,8 +5,8 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, ActionResult, Actor, Availability, Button, Capabilities, InputEvent, Orientation,
-    Outside, Power, Screen, Target, UiTree, is_default,
+    Action, ActionResult, Actor, Aim, Availability, Button, Capabilities, InputEvent, Orientation,
+    Outside, Power, Screen, Step, Target, UiTree, is_default,
 };
 
 /// One record.
@@ -149,11 +149,21 @@ pub enum Entry {
         id: u128,
         actor: Actor,
         action: ActionNote,
+        /// The step it is part of.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<u128>,
+    },
+    /// Where the action is about to touch the screen. There is none if that
+    /// may be on a key that enters a secret.
+    Aimed {
+        action: u128,
+        aim: Aim,
     },
     ActionFinished {
         id: u128,
         result: Box<ActionResult>,
     },
+    Step(Step),
     /// The whole interface, when it was read and had changed.
     Tree(Box<UiTree>),
     Log(LogLine),
@@ -164,8 +174,9 @@ pub enum Entry {
     Crash(Crash),
     Media(MediaEntry),
     /// The user paused the recording, or let it go on. Meanwhile there is no
-    /// video, interface, log or input, and actions are without what they
-    /// changed. Crashes, control and the device's state are there.
+    /// video, interface, log or input, nor where it goes, and actions are
+    /// without what they changed. Crashes, control and the device's state are
+    /// there.
     Paused {
         paused: bool,
     },
@@ -183,7 +194,10 @@ impl Entry {
             Entry::Device(_) => Kinds::DEVICE,
             Entry::Control { .. } => Kinds::CONTROL,
             Entry::Input { .. } | Entry::SecureInput { .. } => Kinds::INPUT,
-            Entry::ActionStarted { .. } | Entry::ActionFinished { .. } => Kinds::ACTION,
+            Entry::ActionStarted { .. }
+            | Entry::Aimed { .. }
+            | Entry::ActionFinished { .. }
+            | Entry::Step(_) => Kinds::ACTION,
             Entry::Tree(_) => Kinds::TREE,
             Entry::Log(_) | Entry::LogsDropped { .. } => Kinds::LOG,
             Entry::Crash(_) => Kinds::CRASH,

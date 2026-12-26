@@ -8,11 +8,11 @@ use std::thread;
 
 use chasm_core::channel::Channel;
 use chasm_core::ipc::{IpcListener, IpcStream};
-use chasm_device_protocol::journal::{Cursor, Entry, Item, JournalReader};
+use chasm_device_protocol::journal::{ControlCause, Cursor, Entry, Item, JournalReader};
 use chasm_device_protocol::run::{BackendIntent, Intent, JOURNAL_DIR, Limits};
 use chasm_device_protocol::{
-    Edge, Event, Features, FrameService, Hello, PROTOCOL, Power, Role, Screen, Welcome, read_msg,
-    write_gated,
+    Act, Action, Doing, Edge, Event, Features, FrameService, Hello, PROTOCOL, Point as DevicePoint,
+    Power, Role, Screen, Step, StepPart, TouchPhase, Welcome, read_msg, write_gated,
 };
 use chasm_device_shim::fake::{Effect, Rule, Script, What, When};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
@@ -477,28 +477,43 @@ fn an_agent_s_touches_are_marked_until_the_user_takes_over(cx: &mut TestAppConte
         turn: None,
     };
     let mut daemon = shim.daemon();
-    let touch = Request::Input {
+    let press = Request::Act(Box::new(Act {
+        id: 1,
         actor: agent.clone(),
-        event: InputEvent::Touch {
-            finger: 0,
-            phase: TouchPhase::Down,
-            at: DevicePoint::new(30., 40.),
-            edge: None,
+        action: Action::Tap {
+            target: chasm_device_protocol::Target::Point(DevicePoint::new(30., 40.)),
+            hold_ms: None,
         },
+        expect: None,
+        limit_ms: None,
+        step: None,
+    }));
+    write_gated(&mut daemon, Features::EMPTY, &press).unwrap();
+    // Its turn goes on, so the mark stays once the finger is lifted.
+    pane.update(cx, |p, _| p.following.work = line::Work::Turn);
+    let marked = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |p, _| {
+            (p.following.shapes(false).0.into_iter()).find_map(|shape| match shape {
+                follow::Shape::Finger { at, .. } | follow::Shape::Rest { at, .. } => Some(at),
+                _ => None,
+            })
+        })
     };
-    write_gated(&mut daemon, Features::EMPTY, &touch).unwrap();
-    wait("mark", cx, |cx| {
-        pane.read_with(cx, |p, _| p.marks.contains_key(&0))
-    });
-    pane.read_with(cx, |p, _| {
-        assert_eq!(p.marks[&0].at, DevicePoint::new(30., 40.));
-        assert_eq!(p.marks[&0].lifted, None);
-    });
+    let there = Some(DevicePoint::new(30., 40.));
+    wait("mark", cx, |cx| marked(cx) == there);
+    // Its command is told of before it has control, and the line needs both.
     wait("control", cx, |cx| {
         control(&pane, cx).as_ref() == Some(&agent)
     });
+    cx.run_until_parked();
+    let says = pane.read_with(cx, |p, _| p.following.says().map(|says| says.whole()));
+    assert_eq!(says.as_deref(), Some("Tapping the screen"));
     pane.read_with(cx, |p, _| assert_eq!(p.controlling_session(), Some("s1")));
-    // How to take over is there whole, however long the agent's name is.
+    // Where the pane is wide, how to take over is there whole, however long
+    // the agent's name is.
+    cx.simulate_resize(size(px(700.), px(900.)));
+    pane.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
     let room = |cx: &mut VisualTestContext, of| cx.debug_bounds(of).expect(of);
     let whole = room(cx, "device-take-over").size.width;
     pane.update(cx, |p, cx| {
@@ -515,11 +530,7 @@ fn an_agent_s_touches_are_marked_until_the_user_takes_over(cx: &mut TestAppConte
     wait("takeover", cx, |cx| control(&pane, cx) == Some(Actor::User));
     cx.simulate_mouse_up(placed.screen.center(), MouseButton::Left, Modifiers::none());
     // The shim lifted the agent's finger.
-    wait("lift", cx, |cx| {
-        pane.read_with(cx, |p, _| {
-            p.marks.get(&0).is_none_or(|m| m.lifted.is_some())
-        })
-    });
+    wait("no mark", cx, |cx| marked(cx).is_none());
 }
 
 #[gpui::test]
@@ -881,25 +892,148 @@ fn handing_back_keeps_its_place_whatever_is_recorded(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_action_that_is_over_as_it_is_heard_of_is_said(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let agent = Actor::Agent {
+        session: "s1".into(),
+        turn: None,
+    };
+    let step = |part| {
+        Entry::Step(Step {
+            id: 1,
+            actor: agent.clone(),
+            part,
+        })
+    };
+    let doing = Doing::Tap {
+        on: Some("Add".into()),
+        hold: false,
+    };
+    let all = vec![
+        step(StepPart::Began { doing }),
+        Entry::Control {
+            from: None,
+            to: Some(agent.clone()),
+            cause: ControlCause::Input,
+        },
+        step(StepPart::Ended {
+            met: None,
+            not_done: None,
+        }),
+    ];
+    pane.update(cx, |p, cx| {
+        p.state.as_mut().unwrap().control = Some(agent.clone());
+        p.hear(News::Done(all), cx);
+    });
+    cx.run_until_parked();
+    let says = pane.read_with(cx, |p, _| p.following.says().map(|says| says.whole()));
+    assert_eq!(says.as_deref(), Some("Tapping Add"));
+}
+
+#[gpui::test]
 fn what_is_said_of_an_agent_stays_between_its_actions(cx: &mut TestAppContext) {
     let shim = Shim::start();
     let (pane, cx) = mount(&shim.paths, cx);
     go_live(&pane, cx);
-    let places = [false, true].map(|acts| {
+    let actor = Actor::Agent {
+        session: "s1".into(),
+        turn: None,
+    };
+    pane.update(cx, |p, _| {
+        p.state.as_mut().unwrap().control = Some(actor.clone());
+        p.agent = Some("“Fix the list of things to buy”".into());
+    });
+    let step = |id, on: &str| {
+        Entry::Step(Step {
+            id,
+            actor: actor.clone(),
+            part: StepPart::Began {
+                doing: Doing::Tap {
+                    on: Some(on.into()),
+                    hold: false,
+                },
+            },
+        })
+    };
+    let long = "A button with a name that goes on and on, and then on";
+    let resize = |to: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(to), px(900.)));
+        cx.run_until_parked();
+        // What there is room for is known a frame later.
+        pane.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    };
+    let tell = |on: Option<&str>, cx: &mut VisualTestContext| {
         pane.update(cx, |p, cx| {
-            let state = p.state.as_mut().unwrap();
-            let actor = Actor::Agent {
-                session: "s1".into(),
-                turn: None,
-            };
-            state.control = Some(actor);
-            state.acting = acts;
+            p.following = Following::default();
+            if let Some(on) = on {
+                p.hear(News::Done(vec![step(1, on)]), cx);
+            }
             cx.notify();
         });
         cx.run_until_parked();
-        cx.debug_bounds("device-take-over").unwrap()
-    });
-    assert_eq!(places[0], places[1]);
+        pane.read_with(cx, |p, _| {
+            assert_eq!(p.following.says().is_some(), on.is_some());
+        });
+    };
+    let recorded = |recording, paused, cx: &mut VisualTestContext| {
+        pane.update(cx, |p, cx| {
+            let state = p.state.as_mut().unwrap();
+            (state.recording, state.paused) = (recording, paused);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.debug_bounds("device-recording").unwrap().size.width
+    };
+    // By its width in design pixels: whether the recording has its word, and
+    // whether how to take over is there.
+    for (wide, word, over) in [
+        (240., false, false),
+        (340., false, false),
+        (400., false, false),
+        (430., true, false),
+        (510., true, false),
+        (530., true, true),
+        (600., true, true),
+    ] {
+        for zoom in [1., 0.85] {
+            cx.update(|window, _| window.set_rem_size(px(16. * zoom)));
+            resize(wide * zoom, cx);
+            let told = [Some("Add"), Some(long)].map(|on| {
+                tell(on, cx);
+                let mut at = |of| cx.debug_bounds(of);
+                assert_eq!(at("device-take-over").is_some(), over, "{wide}");
+                (
+                    at("device-take-over"),
+                    at("device-recording"),
+                    at("device-says").unwrap(),
+                    at("device-strip"),
+                )
+            });
+            assert_eq!(told[0], told[1], "{wide}");
+            let (over, dot, says, _) = told[0];
+            let end = over.or(dot).unwrap().left();
+            assert!(says.size.width > px(30.) && says.right() <= end, "{wide}");
+            let dot = dot.unwrap().size.width;
+            assert_eq!(dot > px(30.), word, "{wide}: {dot}");
+            // A recording that is halted says so.
+            assert!(recorded(false, true, cx) > px(30.), "{wide}");
+            assert!(recorded(false, false, cx) > px(30.), "{wide}");
+            recorded(true, false, cx);
+        }
+    }
+    cx.update(|window, _| window.set_rem_size(px(16.)));
+    // With nothing to say of it, how to take over is there where it fits.
+    pane.update(cx, |p, _| p.agent = None);
+    for (wide, fits) in [(240., false), (400., true), (600., true)] {
+        resize(wide, cx);
+        tell(None, cx);
+        let strip = cx.debug_bounds("device-strip").unwrap();
+        let over = cx.debug_bounds("device-take-over").unwrap();
+        assert_eq!(strip.intersect(&over) == over, fits, "{wide}");
+    }
 }
 
 #[gpui::test]

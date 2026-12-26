@@ -282,6 +282,7 @@ fn a_reader_at_the_end_finds_what_comes_later_across_segments() {
             id: round,
             actor: agent(),
             action: ActionNote::Wait { after: None },
+            step: None,
         };
         for _ in 0..100 {
             journal.append(note.clone()).unwrap();
@@ -579,6 +580,7 @@ fn the_next_shim_knows_who_had_control_and_what_was_cut_off() {
         id,
         actor: agent(),
         action: ActionNote::Wait { after: None },
+        step: None,
     };
     let settled = ActionResult::stopped(Stop::Settled, Delivered::All);
     journal.append(started(1)).unwrap();
