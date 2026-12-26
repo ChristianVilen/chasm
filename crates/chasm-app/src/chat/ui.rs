@@ -190,21 +190,6 @@ pub fn change_counts<T: std::fmt::Display>(
         .child(figure(format!("−{removed}"), style::fail()))
 }
 
-/// A status dot with a soft halo, as an open request's (`.st.approval`).
-pub fn halo_dot(color: Rgba) -> Div {
-    div()
-        .flex_none()
-        .size(style::space::S8)
-        .rounded_full()
-        .bg(color)
-        .shadow(vec![chasm_ui::shadow(
-            style::alpha(color, 0.22).into(),
-            0.,
-            0.,
-            3.,
-        )])
-}
-
 /// A turning ring (`.st.running`), `size` square.
 pub fn spinner(size: gpui::Rems, color: Rgba) -> AnyElement {
     status_icon(Icon::StatusRunning, size, color)

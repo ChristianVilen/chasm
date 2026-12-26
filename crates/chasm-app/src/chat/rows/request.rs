@@ -162,13 +162,7 @@ pub(in crate::chat::rows) fn plan_status(
     };
     match answer {
         None => (
-            div()
-                .flex_none()
-                .w(style::icon::I13)
-                .flex()
-                .justify_center()
-                .child(ui::halo_dot(style::wait()))
-                .into_any_element(),
+            glyph(Icon::StatusApproval, style::wait()),
             style::wait(),
             "Waiting for approval",
         ),
@@ -284,20 +278,26 @@ pub(in crate::chat::rows) fn request_line(
     let glyph = |declined: bool| -> (AnyElement, _) {
         match resolution {
             None => {
-                let (tone, label) = match (question, &asker) {
-                    (true, _) => (style::ask(), "Waiting for an answer".into()),
-                    (false, Some(asker)) => {
-                        (style::wait(), format!("{asker} waiting for approval"))
-                    }
-                    (false, None) => (style::wait(), "Waiting for approval".into()),
+                let (glyph, tone, label) = match (question, &asker) {
+                    (true, _) => (
+                        Icon::StatusAsk,
+                        style::ask(),
+                        "Waiting for an answer".into(),
+                    ),
+                    (false, Some(asker)) => (
+                        Icon::StatusApproval,
+                        style::wait(),
+                        format!("{asker} waiting for approval"),
+                    ),
+                    (false, None) => (
+                        Icon::StatusApproval,
+                        style::wait(),
+                        "Waiting for approval".into(),
+                    ),
                 };
                 (
-                    div()
-                        .flex_none()
-                        .w(style::icon::I13)
-                        .flex()
-                        .justify_center()
-                        .child(ui::halo_dot(tone))
+                    icon(glyph, style::icon::I13)
+                        .text_color(tone)
                         .into_any_element(),
                     SharedString::from(label),
                 )
