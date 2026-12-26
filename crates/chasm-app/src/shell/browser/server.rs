@@ -5,13 +5,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chasm_client::ssh::SshError;
 use chasm_client::tunnel::{ForwardError, Forwarded};
 use futures_lite::future;
 use gpui::Task;
 
 use super::*;
 use crate::hosts::{HostRegistry, HostStatus};
+use crate::remote_files::ServerStore;
 use crate::remote_ports::{self, Forwards, ServerPorts};
 
 /// The status of a page that didn't load, from either host.
@@ -151,55 +151,6 @@ impl Server {
     }
 }
 
-/// Where a server takes the files that a prompt to it names.
-pub(super) struct Store {
-    server: String,
-    forwards: Arc<dyn Forwards>,
-}
-
-impl Store {
-    /// Puts the file of `attachment`, which this machine's store has, in
-    /// the server's.
-    pub fn put(
-        &self,
-        paths: &chasm_core::channel::ChannelPaths,
-        attachment: &chasm_model::Attachment,
-    ) -> Result<(), String> {
-        let Some(blob) = attachment.blob() else {
-            return Ok(());
-        };
-        let server = &self.server;
-        let bytes = std::fs::read(chasm_core::attachments::path(paths, blob.as_str()))
-            .map_err(|e| format!("cannot read the note's picture: {e}"))?;
-        (self.forwards.put_attachment(&bytes)).map_err(|e| match e {
-            SshError::Outdated => format!(
-                "Chasm on {server} is too old to take the note's picture. Update it there and \
-                 try again."
-            ),
-            e => format!("The note's picture didn't reach {server}: {e}."),
-        })
-    }
-}
-
-impl Store {
-    /// Puts the picture `bytes`, which an agent on the server asked for,
-    /// where its `chasm browser` takes it. Returns its name there, or what
-    /// to tell the agent.
-    pub fn put_picture(&self, bytes: &[u8]) -> Result<String, String> {
-        if bytes.len() > chasm_client::bridge::MAX_ATTACHMENT_BYTES {
-            return Err("The screenshot is too large to send to this server.".into());
-        }
-        (self.forwards.put_picture(bytes)).map_err(|e| match e {
-            SshError::Outdated => "Chasm on this server is too old to take a screenshot. Ask the \
-                                   user to update it there, or read the page with `chasm browser \
-                                   snapshot`."
-                .to_owned(),
-            e => format!("The screenshot didn't reach this server: {e}."),
-        })?;
-        Ok(chasm_core::attachments::id_of(bytes))
-    }
-}
-
 impl Shell {
     /// Lets the browsers of chats on a server know of its new ports.
     pub(in crate::shell) fn browsers_follow(&self, cx: &mut Context<Self>) {
@@ -219,11 +170,9 @@ impl Browser {
     }
 
     /// Where the pictures of the notes go first, for a chat on a server.
-    pub(super) fn takes_files(&self, cx: &App) -> Option<Store> {
-        Some(Store {
-            server: self.server.as_ref()?.name().to_owned(),
-            forwards: self.forwards(cx)?,
-        })
+    pub(super) fn takes_files(&self, cx: &App) -> Option<ServerStore> {
+        self.server.as_ref()?;
+        ServerStore::of(self.owner_host.id(), cx)
     }
 
     fn host_status(&self, cx: &App) -> Option<HostStatus> {

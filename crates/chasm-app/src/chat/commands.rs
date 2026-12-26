@@ -197,9 +197,6 @@ impl ChatView {
 
     /// Why files can't be attached to the composer now.
     pub fn attach_blocked(&self, cx: &App) -> Option<&'static str> {
-        if self.is_remote(cx) {
-            return Some("Local file attachments aren't available on remote servers.");
-        }
         if let Some(why) = self.inactive(cx) {
             return Some(why);
         }
@@ -211,9 +208,6 @@ impl ChatView {
     /// composer as dropping them would: images and videos as attachments,
     /// other files as their mentions.
     pub fn attach_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_remote(cx) {
-            return;
-        }
         let Some(chosen) = crate::folder_dialog::choose_files(cx) else {
             return;
         };

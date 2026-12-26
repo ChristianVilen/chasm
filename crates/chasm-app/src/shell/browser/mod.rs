@@ -1687,7 +1687,9 @@ impl Browser {
                     *slot = Some(layout);
                 }
                 if let Some(server) = &server {
-                    server.put(&paths, &attachment)?;
+                    server
+                        .put(&paths, &attachment, "the note's picture")
+                        .map_err(|e| crate::actions::capitalized(&e))?;
                 }
                 attached.push(attachment);
             }

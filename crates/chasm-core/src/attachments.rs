@@ -28,7 +28,13 @@ use crate::channel::ChannelPaths;
 
 /// The directory of `paths`' attachment store.
 pub fn dir(paths: &ChannelPaths) -> PathBuf {
-    paths.data_dir.join("attachments")
+    dir_in(&paths.data_dir)
+}
+
+/// The directory of the attachment store of the channel whose data
+/// directory is `data_dir`, which may be on another machine.
+pub fn dir_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("attachments")
 }
 
 /// The file of the attachment named `id`, a lowercase hex SHA-256.

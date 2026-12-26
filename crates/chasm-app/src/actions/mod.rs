@@ -28,6 +28,7 @@ use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use crate::chat::attachments;
 use crate::chat::attachments::importing::{self, Files, Imports, Waiting};
 use crate::hosts::{HostId, HostRegistry};
+use crate::remote_files::{self, Upload};
 use crate::sync::{Acked, SyncHub};
 use draft::{DraftMachine, Effect, Goes, Readiness, describe};
 use editing::Edit;
@@ -170,6 +171,9 @@ pub struct Actions {
     /// By session, and the edit they are for if not the draft: the pastes
     /// and drops being read into the attachment store. None is empty.
     imports: HashMap<(SessionId, Option<ActionId>), Imports>,
+    /// The files and folders dropped into a session's composer that became
+    /// mentions, whether or not its draft still has them.
+    dropped: HashMap<SessionId, Vec<PathBuf>>,
     /// By session, the request its user has had time to read, which a
     /// draft begun now answers.
     answerable: HashMap<SessionId, RequestId>,
@@ -216,6 +220,7 @@ impl Actions {
                 focus: FocusActions::default(),
                 undo_timer: None,
                 imports: HashMap::new(),
+                dropped: HashMap::new(),
                 answerable: HashMap::new(),
                 begun: HashMap::new(),
                 launches: HashMap::new(),
@@ -548,9 +553,10 @@ impl Actions {
         if edit.is_none() {
             self.draft_typed(session);
         }
-        importing::follow(files, cx, move |this, step, cx| {
+        importing::follow(files, self.host.clone(), cx, move |this, step, cx| {
             let Some(imports) = this.imports.get_mut(&(session, edit)) else {
-                return;
+                // The edit they were for was cancelled, or they were removed.
+                return step.cancel();
             };
             imports.step(batch, step);
             this.imported(session, edit, cx);
@@ -598,6 +604,38 @@ impl Actions {
         cx.notify();
     }
 
+    /// Drops the files on their way into the edit `edit`, ending their
+    /// uploads.
+    fn drop_imports(&mut self, session: SessionId, edit: ActionId) {
+        if let Some(imports) = self.imports.remove(&(session, Some(edit))) {
+            imports.cancel();
+        }
+    }
+
+    /// Puts the files of `made` in this host's store, off the main thread,
+    /// where they aren't in it: on a server. Each that doesn't get there
+    /// becomes the reason.
+    pub(crate) fn upload(
+        &self,
+        made: Vec<Result<Attachment, String>>,
+        cx: &App,
+    ) -> Task<Vec<Result<Attachment, String>>> {
+        let (Some(store), Some(paths)) = (ServerStore::of(&self.host, cx), attachments::paths(cx))
+        else {
+            return Task::ready(made);
+        };
+        cx.background_spawn(async move {
+            let put = |a: Attachment| {
+                let what = match a {
+                    Attachment::Text { .. } => "the pasted text",
+                    _ => "the image",
+                };
+                store.put(&paths, &a, what).map(|()| a)
+            };
+            made.into_iter().map(|made| made.and_then(put)).collect()
+        })
+    }
+
     /// The files on their way into what the session's composer writes,
     /// whose tiles show.
     pub fn composing_waiting(&self, session: SessionId) -> Vec<Waiting> {
@@ -633,6 +671,17 @@ impl Actions {
         let imports = (self.imports.entry((session, self.editing(session)))).or_default();
         let batch = imports.begin(1);
         imports.step(batch, importing::Step::Due);
+    }
+
+    /// The files on their way into what the session's composer writes, their
+    /// tiles showing.
+    #[cfg(test)]
+    pub fn show_waiting(&mut self, session: SessionId) -> Vec<Waiting> {
+        let edit = self.editing(session);
+        if let Some(imports) = self.imports.get_mut(&(session, edit)) {
+            imports.show();
+        }
+        self.composing_waiting(session)
     }
 
     /// Whether chasmd has the session's draft as the composer shows it,
@@ -1065,6 +1114,8 @@ impl Actions {
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
         self.finish_launch(acked.id, Some(&acked.result), cx);
+        self.retiring
+            .retain(|_, r| !matches!(r, worktree::Retiring::Archiving(id) if *id == acked.id));
         self.commit_acked(acked, cx);
         if let Some(sent) = self.discarding.as_mut().filter(|d| **d == Some(acked.id)) {
             *sent = None;
@@ -1190,13 +1241,16 @@ impl Actions {
         self.machines().all(DraftMachine::settled)
     }
 
-    /// How many sessions have drafts chasmd may not have.
+    /// How many sessions have drafts chasmd may not have, or files for one
+    /// on their way to it.
     fn unsaved(&self) -> usize {
-        let unsaved = self.machines().filter(|m| m.unsaved());
-        unsaved
-            .map(DraftMachine::session)
-            .collect::<HashSet<_>>()
-            .len()
+        let unsaved = (self.machines())
+            .filter(|m| m.unsaved())
+            .map(DraftMachine::session);
+        let arriving = (self.imports.iter())
+            .filter(|(_, i)| i.is_arriving())
+            .map(|((session, _), _)| *session);
+        unsaved.chain(arriving).collect::<HashSet<_>>().len()
     }
 
     /// Why closing the window was held, until the drafts are saved.
@@ -1521,7 +1575,7 @@ impl Actions {
     }
 }
 
-fn capitalized(text: &str) -> String {
+pub(crate) fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect::<String>() + ".",

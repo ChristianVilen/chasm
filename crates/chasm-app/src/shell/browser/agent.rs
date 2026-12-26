@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::remote_files::ServerStore;
 use crate::sync::state::BrowserCalled;
 use chasm_protocol::{BrowserCommand, BrowserReply, PageSize};
 use futures_lite::future;
@@ -577,7 +578,7 @@ async fn capture(
 
 /// Writes the capture to a new file here, or puts it on the server that
 /// `store` is of, for a `remote` chat.
-pub(super) fn save(image: &gpui::RenderImage, remote: bool, store: Option<server::Store>) -> Reply {
+pub(super) fn save(image: &gpui::RenderImage, remote: bool, store: Option<ServerStore>) -> Reply {
     let bytes = capture::png(image)?;
     match store {
         Some(store) => Ok(BrowserReply {

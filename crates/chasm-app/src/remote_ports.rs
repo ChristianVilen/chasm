@@ -302,6 +302,8 @@ pub mod tests {
         pub pictures: Mutex<Vec<Vec<u8>>>,
         /// The server's chasm takes no pictures of pages.
         pub outdated: std::sync::atomic::AtomicBool,
+        /// Why the server takes no attachment, if it doesn't.
+        pub refuses: Mutex<Option<fn() -> SshError>>,
         /// Calls other than of `open`, `list` and `stop`.
         pub calls: Mutex<Vec<&'static str>>,
     }
@@ -343,6 +345,9 @@ pub mod tests {
             self.connections.load(std::sync::atomic::Ordering::Relaxed)
         }
         fn put_attachment(&self, bytes: &[u8]) -> Result<(), SshError> {
+            if let Some(why) = *self.refuses.lock().unwrap() {
+                return Err(why());
+            }
             self.attached.lock().unwrap().push(bytes.to_owned());
             Ok(())
         }

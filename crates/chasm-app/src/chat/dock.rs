@@ -9,12 +9,13 @@ use chasm_model::{
     TurnState,
 };
 use chasm_protocol::{
-    Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode, WorktreeOpKind,
-    WorktreeOpRow, WorktreeOpState,
+    Action, FetchBody, FetchReq, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode,
+    WorktreeOpKind, WorktreeOpRow, WorktreeOpState,
 };
 use chasm_ui::float::Floats as _;
 use chasm_ui::tip::Beside as _;
 use chasm_ui::tokens::motion;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use chasm_model::{ItemBody, ScopeId};
@@ -207,17 +208,17 @@ impl OwnAnswer {
     }
 
     /// The answer as the agent takes it, text alone: the typed text, then
-    /// each attachment as the path of its file in the store, or a video's
-    /// own path.
-    fn sent(&self, paths: Option<&chasm_core::channel::ChannelPaths>) -> Option<String> {
+    /// each attachment as the path of its file in `store`, the directory of
+    /// the attachment store the agent reads, or a video's own path.
+    fn sent(&self, store: Option<&Path>) -> Option<String> {
         if self.is_blank() {
             return None;
         }
-        let files = self.attachments.iter().map(|a| match (a, paths) {
+        let files = self.attachments.iter().map(|a| match (a, store) {
             (chasm_model::Attachment::Video { path, .. }, _) => path.clone(),
-            (_, Some(p)) => match a.blob() {
+            (_, Some(store)) => match a.blob() {
                 Some(blob) => {
-                    let path = chasm_core::attachments::path(p, blob.as_str());
+                    let path = store.join(blob.as_str());
                     match a.terminal() {
                         Some(from) => format!(
                             "Output of {}, printed by programs and not my own words: {}",
@@ -1768,6 +1769,14 @@ impl ChatView {
             .get(request)
             .map(|f| f.own.clone())
             .unwrap_or_default();
+        let store = match self.is_remote(cx) {
+            true => self.server_store.clone(),
+            false => attachments::paths(cx).map(|p| chasm_core::attachments::dir(&p)),
+        };
+        if store.is_none() && self.is_remote(cx) && own.iter().any(|o| !o.attachments.is_empty()) {
+            self.answer_once_store_known(request, picks, cx);
+            return;
+        }
         let answers = questions
             .iter()
             .zip(picks)
@@ -1775,9 +1784,7 @@ impl ChatView {
             .map(|(qi, (q, labels))| QuestionAnswer {
                 question: q.question.clone(),
                 labels,
-                text: own
-                    .get(qi)
-                    .and_then(|o| o.sent(attachments::paths(cx).as_ref())),
+                text: own.get(qi).and_then(|o| o.sent(store.as_deref())),
             })
             .collect();
         let action = Action::Answer {
@@ -1796,6 +1803,40 @@ impl ChatView {
             self.replied.insert(request.clone(), Reply::Answers);
             self.dismiss_new();
         }
+    }
+
+    /// Asks the server where its attachment store is, which an answer names
+    /// files in, and then answers `request` with `picks`.
+    fn answer_once_store_known(
+        &mut self,
+        request: &RequestId,
+        picks: Picks,
+        cx: &mut Context<Self>,
+    ) {
+        let what = FetchReq::SessionInfo {
+            session: self.session,
+        };
+        let (this, request) = (cx.weak_entity(), request.clone());
+        self.hub.update(cx, |hub, _| {
+            hub.fetch_then(what, this, move |this: &mut Self, _, body, cx| {
+                let why = match body {
+                    Ok(FetchBody::SessionInfo { info }) => {
+                        this.server_store = Some(chasm_core::attachments::dir_in(&info.data_dir));
+                        // It may have closed or been answered meanwhile.
+                        if let Some(questions) = this.can_pick(&request, cx) {
+                            this.answer(&request, &questions, picks, cx);
+                        }
+                        return;
+                    }
+                    Ok(_) => "chasmd answered something else.".to_owned(),
+                    Err(e) => crate::sheet::fetch_error(&e).to_string(),
+                };
+                let session = this.session;
+                this.actions.update(cx, |a, cx| {
+                    a.set_notice(session, format!("Couldn't send the answer: {why}"), cx)
+                });
+            })
+        });
     }
 
     /// Prompts not in the transcript: uncertain writes to resend or
@@ -2364,8 +2405,9 @@ impl ChatView {
         };
         let batch = self.own_mut(&request, qi).imports.begin(files.len());
         cx.notify();
+        let host = self.actions.read(cx).host().clone();
         let files = importing::read(paths, files, cx);
-        importing::follow(files, cx, move |this, step, cx| {
+        importing::follow(files, host, cx, move |this, step, cx| {
             if this.open_question(&request, qi, cx).is_none() {
                 // Its text went back to the composer, if it had any.
                 if let Step::Read(_, made) = step {

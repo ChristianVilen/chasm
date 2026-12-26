@@ -88,13 +88,11 @@ impl ChatView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_remote = self.is_remote(cx);
-        let (thumbnails, pasted) = if is_remote {
-            (
-                remote_unavailable_attachments(attachments, ix, cx),
-                Vec::new(),
-            )
-        } else {
+        let (thumbnails, pasted) = {
+            for a in attachments {
+                self.keep_file(a, cx);
+            }
+            let here: Vec<bool> = attachments.iter().map(|a| self.has_file(a, cx)).collect();
             let me = cx.entity().downgrade();
             let opened = |i: usize| self.pasted.contains_key(&(key.clone(), i));
             let toggled = key.clone();
@@ -102,6 +100,7 @@ impl ChatView {
             let (asked, sent) = (me.clone(), attachments.to_vec());
             let thumbs = crate::chat::attachments::thumbnails(
                 attachments,
+                &|i, a| (!here[i]).then(|| unavailable_attachment(a, ix, i)),
                 &opened,
                 move |i, cx| {
                     me.update(cx, |this, cx| {
@@ -582,9 +581,6 @@ impl ChatView {
         blob: &chasm_model::BlobId,
         cx: &mut Context<Self>,
     ) {
-        if self.is_remote(cx) {
-            return;
-        }
         let of = CopyOf::Pasted(blob.clone());
         match crate::chat::attachments::pasted_text(blob, cx) {
             Some(text) => self.copied(of, text, cx),
@@ -601,9 +597,6 @@ impl ChatView {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        if self.is_remote(cx) {
-            return Vec::new();
-        }
         let mut out = Vec::new();
         for (i, a) in attachments.iter().enumerate() {
             let (Some(slot), Some(blob)) = (self.pasted.get_mut(&(key.clone(), i)), a.blob())
@@ -999,8 +992,8 @@ pub(in crate::chat::rows) fn command_chip(typed: &str, skill: bool, zoom: f32) -
     }
 }
 
-/// Human-readable label for a remote attachment that cannot be loaded from the
-/// local Mac disk. Returns `(label, copyable_remote_path)`.
+/// Human-readable label for a remote attachment whose file isn't on this
+/// machine. Returns `(label, copyable_remote_path)`.
 pub(crate) fn remote_attachment_summary(
     attachment: &chasm_model::Attachment,
 ) -> (String, Option<String>) {
@@ -1041,64 +1034,40 @@ pub(crate) fn remote_attachment_summary(
     }
 }
 
-/// Renders remote prompt attachments strictly as unavailable placeholders
-/// without touching local disk, `attachments::paths(cx)`, or local viewers.
-fn remote_unavailable_attachments(
-    attachments: &[chasm_model::Attachment],
-    ix: usize,
-    cx: &mut Context<ChatView>,
-) -> Option<AnyElement> {
-    if attachments.is_empty() {
-        return None;
-    }
-    let chips: Vec<AnyElement> = attachments
-        .iter()
-        .enumerate()
-        .map(|(i, att)| {
-            let (label, remote_path) = remote_attachment_summary(att);
-            let glyph = match att {
-                chasm_model::Attachment::Image { .. } => Icon::Image,
-                chasm_model::Attachment::Text { .. } | chasm_model::Attachment::Video { .. } => {
-                    Icon::File
-                }
-            };
+/// What stands for `attachment` `i` of the prompt on row `ix` when its file
+/// isn't on this machine.
+fn unavailable_attachment(attachment: &chasm_model::Attachment, ix: usize, i: usize) -> AnyElement {
+    let (label, remote_path) = remote_attachment_summary(attachment);
+    let glyph = match attachment {
+        chasm_model::Attachment::Image { .. } => Icon::Image,
+        chasm_model::Attachment::Text { .. } | chasm_model::Attachment::Video { .. } => Icon::File,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(style::space::S6)
+        .px(style::space::S8)
+        .py(style::space::S4)
+        .rounded(style::radius::R6)
+        .border_1()
+        .border_color(style::border())
+        .bg(style::well())
+        .ty(style::ty::CAPTION)
+        .text_color(style::muted())
+        .child(icon(glyph, style::icon::I12).text_color(style::muted()))
+        .child(SharedString::from(label))
+        .children(remote_path.map(|path| {
             div()
-                .flex()
-                .items_center()
-                .gap(style::space::S6)
-                .px(style::space::S8)
-                .py(style::space::S4)
-                .rounded(style::radius::R6)
-                .border_1()
-                .border_color(style::border())
-                .bg(style::well())
+                .id(SharedString::from(format!(
+                    "copy-remote-attachment-path-{ix}-{i}"
+                )))
+                .cursor_pointer()
                 .ty(style::ty::CAPTION)
-                .text_color(style::muted())
-                .child(icon(glyph, style::icon::I12).text_color(style::muted()))
-                .child(SharedString::from(label))
-                .children(remote_path.map(|path| {
-                    div()
-                        .id(SharedString::from(format!(
-                            "copy-remote-attachment-path-{ix}-{i}"
-                        )))
-                        .cursor_pointer()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::accent())
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
-                        }))
-                        .child("Copy remote path")
-                }))
-                .into_any_element()
-        })
-        .collect();
-    Some(
-        div()
-            .flex()
-            .flex_wrap()
-            .justify_end()
-            .gap(style::space::S6)
-            .children(chips)
-            .into_any_element(),
-    )
+                .text_color(style::accent())
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+                })
+                .child("Copy remote path")
+        }))
+        .into_any_element()
 }

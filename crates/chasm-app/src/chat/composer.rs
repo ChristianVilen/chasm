@@ -423,19 +423,7 @@ impl ChatView {
                 let is_remote = chat
                     .read_with(cx, |this, cx| this.is_remote(cx))
                     .unwrap_or(false);
-                if is_remote {
-                    // Reject local files and images before `attachments::pasted`
-                    // can stat local paths (e.g. `video::pasted_paths`). Plain
-                    // text falls through directly to the editor.
-                    let has_local_media = item.entries().iter().any(|e| {
-                        matches!(
-                            e,
-                            gpui::ClipboardEntry::ExternalPaths(_) | gpui::ClipboardEntry::Image(_)
-                        )
-                    });
-                    return has_local_media;
-                }
-                let Some(intakes) = attachments::pasted(item) else {
+                let Some(intakes) = attachments::pasted(item, is_remote) else {
                     return false;
                 };
                 let chat = chat.clone();
@@ -548,7 +536,16 @@ impl ChatView {
         }
         self.leave_unread_form();
         let answering = self.answering.clone();
-        let remote = self.is_remote(cx);
+        if let Some(store) = ServerStore::of(&self.host_id(cx), cx)
+            && attachments::keep_sendable(&mut intakes)
+        {
+            let (session, server) = (self.session, store.server());
+            let text = format!(
+                "Only images can go to {server}. Its agents can't open other files on this machine."
+            );
+            self.actions
+                .update(cx, |a, cx| a.set_notice(session, text, cx));
+        }
         // Text first: the draft takes the edit before an import changes
         // it, which would otherwise put the draft's older text back.
         intakes.sort_by_key(|i| !matches!(i, attachments::Intake::Text(_)));
@@ -564,16 +561,6 @@ impl ChatView {
                         };
                         e.paste_text(&text, window, cx)
                     });
-                }
-                // Remote hosts do not accept local file, image, video, or
-                // large-paste blob attachments; paste text inline instead.
-                attachments::Intake::Files(files) if remote => {
-                    for f in files {
-                        if let attachments::Pending::Text(text) = f {
-                            self.editor
-                                .update(cx, |e, cx| e.paste_text(&text, window, cx));
-                        }
-                    }
                 }
                 // An answer to the open form stays text, however long.
                 attachments::Intake::Files(files)
@@ -1751,7 +1738,7 @@ impl ChatView {
     }
 
     /// The files on their way into the composer, whose tiles show.
-    fn waiting(&self, cx: &App) -> Vec<attachments::importing::Waiting> {
+    pub(super) fn waiting(&self, cx: &App) -> Vec<attachments::importing::Waiting> {
         match &self.answering {
             Some((request, qi)) => (self.forms.get(request))
                 .and_then(|f| f.own.get(*qi))
@@ -1764,7 +1751,8 @@ impl ChatView {
     /// Keeps the composer's pasted texts read for their tiles, and only
     /// those.
     pub(super) fn keep_draft_texts(&mut self, cx: &mut Context<Self>) {
-        let list = self.shown_attachments(cx);
+        let mut list = self.shown_attachments(cx);
+        list.extend(self.waiting(cx).into_iter().filter_map(|w| w.made));
         let blobs: Vec<_> = (list.iter())
             .filter_map(|a| match a {
                 Attachment::Text { blob, .. } => Some(blob),
@@ -1796,18 +1784,57 @@ impl ChatView {
             .filter(|a| attachments::tiles::tiled(a))
             .count();
         let tiled = tiles + waiting.len() > 0;
-        let mut chips: Vec<_> = (list.iter().enumerate())
-            .map(|(ix, a)| {
+        // Those on their way are each in the place they will have: after the
+        // tiles, before the chips.
+        let mut shown: Vec<_> = (list.into_iter().enumerate())
+            .map(|(ix, a)| (Some(a), picked == Some(ix), None))
+            .collect();
+        let waiting = waiting.into_iter().map(|w| {
+            let arriving = w.made.clone().filter(|_| w.arriving);
+            (arriving, false, Some(w))
+        });
+        shown.splice(tiles..tiles, waiting);
+        let chips: Vec<_> = (shown.into_iter().enumerate())
+            .map(|(ix, (a, picked, waiting))| {
+                let way = waiting.as_ref().map(|w| w.key);
+                let Some(a) = &a else {
+                    let made = waiting.as_ref().and_then(|w| w.made.as_ref());
+                    let chat = chat.clone();
+                    let remove = move |cx: &mut App| {
+                        chat.update(cx, |this, cx| {
+                            if let Some(key) = way {
+                                this.remove_waiting(key, cx);
+                            }
+                        })
+                        .ok();
+                    };
+                    return attachments::tiles::waiting(ix, made, remove, window, cx)
+                        .into_any_element();
+                };
+                let arriving = way.is_some();
+                // Its marks are being drawn into it, to replace it.
+                let flattening =
+                    (a.blob()).is_some_and(|b| self.marking.flattening.contains_key(b));
+                let busy = (arriving || flattening).then(|| {
+                    let percent = waiting.as_ref().and_then(|w| w.percent);
+                    attachments::tiles::Busy { percent }
+                });
                 let remove = {
                     let (chat, attachment) = (chat.clone(), a.clone());
                     move |cx: &mut App| {
-                        chat.update(cx, |this, cx| this.detach(&attachment, cx))
-                            .ok();
+                        chat.update(cx, |this, cx| match way {
+                            Some(key) => this.remove_waiting(key, cx),
+                            None => this.detach(&attachment, cx),
+                        })
+                        .ok();
                     }
                 };
                 let open = {
                     let (chat, attachment) = (chat.clone(), a.clone());
                     move |window: &mut Window, cx: &mut App| {
+                        if arriving {
+                            return;
+                        }
                         chat.update(cx, |this, cx| match &attachment {
                             Attachment::Text { .. } => this.open_pasted(&attachment, window, cx),
                             _ => this.open_markup(&attachment, window, cx),
@@ -1815,13 +1842,13 @@ impl ChatView {
                         .ok();
                     }
                 };
-                match a {
+                let tile = match a {
                     Attachment::Text { blob, .. } => {
                         let pasted = (self.draft_texts.get(blob))
                             .map_or(attachments::Pasted::Loading, |p| p.shown(cx));
                         // In the message, a terminal's output would pass
                         // for the user's words.
-                        let on_edit = (editing && a.terminal().is_none()).then(|| {
+                        let on_edit = (editing && !arriving && a.terminal().is_none()).then(|| {
                             let (chat, attachment) = (chat.clone(), a.clone());
                             Box::new(move |window: &mut Window, cx: &mut App| {
                                 chat.update(cx, |this, cx| {
@@ -1835,7 +1862,7 @@ impl ChatView {
                             a,
                             by_file.contains(a),
                             &pasted,
-                            picked == Some(ix),
+                            picked,
                             open,
                             on_edit,
                             remove,
@@ -1843,41 +1870,27 @@ impl ChatView {
                             cx,
                         )
                     }
+                    Attachment::File { bytes, .. } => {
+                        attachments::tiles::file_tile(ix, a.label(), *bytes, picked, open, remove)
+                    }
                     _ if attachments::tiles::tiled(a) => {
-                        let markup =
-                            (self.answering.is_none() && a.is_image()).then(|| self.marked(a));
-                        attachments::tiles::tile(
-                            ix,
-                            a,
-                            picked == Some(ix),
-                            markup,
-                            open,
-                            remove,
-                            window,
-                            cx,
-                        )
+                        let markup = (self.answering.is_none() && a.is_image() && !arriving)
+                            .then(|| self.marked(a));
+                        attachments::tiles::tile(ix, a, picked, markup, open, remove, window, cx)
                     }
                     _ => {
-                        let id = ix + waiting.len();
-                        attachments::chip(id, a, picked == Some(ix), remove, window, cx)
+                        return attachments::chip(ix, a, picked, busy, open, remove, window, cx)
+                            .into_any_element();
                     }
+                };
+                match busy {
+                    true => attachments::tiles::busy(ix, tile).into_any_element(),
+                    false => tile.into_any_element(),
                 }
+                .when(arriving, |tile| tile.opacity(0.6))
                 .into_any_element()
             })
             .collect();
-        // Each in the place it will have: after the tiles, before the chips.
-        let waiting: Vec<_> = (waiting.into_iter().enumerate())
-            .map(|(n, waiting)| {
-                let (chat, key) = (chat.clone(), waiting.key);
-                let remove = move |cx: &mut App| {
-                    chat.update(cx, |this, cx| this.remove_waiting(key, cx))
-                        .ok();
-                };
-                attachments::tiles::waiting(tiles + n, waiting.made.as_ref(), remove, window, cx)
-                    .into_any_element()
-            })
-            .collect();
-        chips.splice(tiles..tiles, waiting);
         let area = div()
             .id("composer-attachments")
             .flex()
@@ -3407,26 +3420,21 @@ impl ChatView {
     /// The foot's paperclip: picks files to attach, as dropping them would;
     /// inert while the chat takes no files, as under an overlay.
     fn attach_button(&self, cx: &Context<Self>) -> AnyElement {
-        if self.is_remote(cx) {
-            return attach_mark(false)
-                .tooltip_beside(|_, cx| {
-                    crate::tooltip::text(
-                        "Local file attachments aren't available on remote servers",
-                        cx,
-                    )
-                })
-                .into_any_element();
-        }
         if !self.takes_drops() {
             return attach_mark(false).into_any_element();
         }
+        // Only images can go to a server.
+        let tip = match self.is_remote(cx) {
+            true => "Attach images",
+            false => "Attach files",
+        };
         attach_mark(true)
             .debug_selector(|| "composer-attach".to_owned())
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()))
             .active(|s| s.bg(style::press()))
-            .tooltip_beside(|_, cx| {
-                crate::tooltip::command("Attach files", crate::prefix::Cmd::AttachFiles, cx)
+            .tooltip_beside(move |_, cx| {
+                crate::tooltip::command(tip, crate::prefix::Cmd::AttachFiles, cx)
             })
             .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx)))
             .into_any_element()

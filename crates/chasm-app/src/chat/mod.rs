@@ -233,6 +233,12 @@ pub struct ChatView {
     /// takes them into the composer as a drop on it does.
     drop_over: bool,
     drop_over_host: bool,
+    /// The directory of the attachment store of the chat's server, once an
+    /// answer needed it.
+    server_store: Option<std::path::PathBuf>,
+    /// The prompts' files here that were kept for another while
+    /// ([`Self::keep_file`]).
+    files_kept: HashSet<chasm_model::BlobId>,
     /// Where the follow-up's caret was as the composer took up answering.
     follow_up_caret: Option<std::ops::Range<usize>>,
     /// Counts the follow-ups put back as forms closed, each flashing as
@@ -906,6 +912,8 @@ impl ChatView {
             removing: HashMap::new(),
             drop_over: false,
             drop_over_host: false,
+            server_store: None,
+            files_kept: HashSet::new(),
             follow_up_caret: None,
             restored: 0,
             model_menu: false,
@@ -1240,6 +1248,30 @@ impl ChatView {
         self.hub.read(cx).host().clone()
     }
 
+    /// Whether prompt attachment `a` can be shown
+    /// ([`attachments::is_here`]).
+    fn has_file(&self, a: &chasm_model::Attachment, cx: &App) -> bool {
+        attachments::is_here(self.hub.read(cx).host(), a, cx)
+    }
+
+    /// Marks this machine's copy of `a`, of a prompt on a server, used now,
+    /// once per chat view. The chasmd here knows of no prompt that names
+    /// it, and deletes one long unused.
+    fn keep_file(&mut self, a: &chasm_model::Attachment, cx: &App) {
+        if !self.is_remote(cx) || !self.has_file(a, cx) {
+            return;
+        }
+        if let (Some(blob), Some(paths)) = (a.blob(), attachments::paths(cx))
+            && self.files_kept.insert(blob.clone())
+        {
+            let blob = blob.clone();
+            cx.background_spawn(async move {
+                chasm_core::attachments::refresh(&paths, blob.as_str());
+            })
+            .detach();
+        }
+    }
+
     /// Takes files dropped on the chat or beside it into the composer, as
     /// a drop on the composer would; a chat that takes no drops ignores
     /// them.
@@ -1251,9 +1283,6 @@ impl ChatView {
     ) {
         (self.drop_over, self.drop_over_host) = (false, false);
         cx.notify();
-        if self.is_remote(cx) {
-            return;
-        }
         if self.takes_drops() {
             self.take_in(attachments::dropped(paths.paths()), window, cx);
         }
@@ -1605,9 +1634,6 @@ impl ChatView {
 
     /// Opens or closes pasted text `i` of the prompt on row `key`.
     pub(super) fn toggle_pasted(&mut self, key: RowKey, i: usize, cx: &mut Context<Self>) {
-        if self.is_remote(cx) {
-            return;
-        }
         let which = (key.clone(), i);
         self.wells
             .retain(|(k, w), _| !(*k == key && *w == rows::Well::Pasted(i)));

@@ -1680,13 +1680,22 @@ impl ChatView {
         };
         let done = key.clone();
         let flatten = cx.spawn(async move |this, cx| {
-            let made = task.await;
+            let mut made = task.await;
             // The tile shows the old picture until it has the new one.
             if let Ok(made) = &made
                 && let Some(preview) =
                     cx.update(|cx| super::attachments::importing::preview(made, cx))
             {
                 preview.await;
+            }
+            if let Ok(image) = made {
+                let sending = this.update(cx, |this, cx| {
+                    this.actions.read(cx).upload(vec![Ok(image)], cx)
+                });
+                made = match sending {
+                    Ok(sending) => sending.await.remove(0),
+                    Err(_) => return,
+                };
             }
             cx.update_window(window_handle, |_, window, cx| {
                 this.update(cx, |this, cx| {

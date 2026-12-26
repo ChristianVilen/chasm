@@ -165,10 +165,21 @@ pub(super) fn serve_live_on(
     seq: u64,
     n: u32,
 ) {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    serve_live_to(&hub, cx, lives, seq, n)
+}
+
+/// [`serve_live_on`], from the chasmd of `hub`.
+fn serve_live_to(
+    hub: &Entity<SyncHub>,
+    cx: &mut VisualTestContext,
+    lives: Vec<(u8, chasm_protocol::LiveSnapshot)>,
+    seq: u64,
+    n: u32,
+) {
     use chasm_client::{ConnState, Event};
     let base = n * 1000;
     use chasm_protocol::{DaemonPhase, Op, Row, ServerMsg, SubId, TopicSnapshot};
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
     let mut events = Vec::new();
     if seq == 0 {
         events.extend([
@@ -292,9 +303,21 @@ pub(super) fn serve_scope(
     sub: u32,
     rows: Vec<chasm_protocol::TimelineRow>,
 ) {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    serve_scope_to(&hub, cx, n, scope, sub, rows)
+}
+
+/// [`serve_scope`], from the chasmd of `hub`.
+fn serve_scope_to(
+    hub: &Entity<SyncHub>,
+    cx: &mut VisualTestContext,
+    n: u8,
+    scope: ScopeId,
+    sub: u32,
+    rows: Vec<chasm_protocol::TimelineRow>,
+) {
     use chasm_client::Event;
     use chasm_protocol::{ServerMsg, SubId, TopicSnapshot};
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
     let handle = hub.read_with(cx, |hub, _| {
         hub.handle(&timeline(session(n), scope)).unwrap()
     });
@@ -1017,6 +1040,7 @@ mod projection;
 mod queued_edit;
 mod redraws;
 mod referring;
+mod remote_files;
 mod replies;
 mod sending;
 mod slash;

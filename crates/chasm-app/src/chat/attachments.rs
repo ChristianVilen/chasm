@@ -467,8 +467,10 @@ pub fn dropped(paths: &[PathBuf]) -> Vec<Intake> {
 }
 
 /// What pasting `item` brings: its image, its files as a drop does, a
-/// text of only videos' paths as their chips, a large text as a chip, or `None` for text the editor pastes itself.
-pub fn pasted(item: &mut gpui::ClipboardItem) -> Option<Vec<Intake>> {
+/// text of only videos' paths as their chips, a large text as a chip, or `None`
+/// for text the editor pastes itself. In a chat on a server (`remote`) a
+/// pasted path may be one there, so it stays text.
+pub fn pasted(item: &mut gpui::ClipboardItem, remote: bool) -> Option<Vec<Intake>> {
     use gpui::ClipboardEntry;
     let entries = item.entries();
     // Files copied in Finder come with their icons as images: the files
@@ -498,12 +500,34 @@ pub fn pasted(item: &mut gpui::ClipboardItem) -> Option<Vec<Intake>> {
     let text = item.text()?;
     // A path the agent would get as text anyway: a chip shows the video.
     // An image's stays text, as its chip would send its content instead.
-    if let Some(videos) = video::pasted_paths(&text, crate::paths::home_dir().as_deref()) {
+    if !remote && let Some(videos) = video::pasted_paths(&text, crate::paths::home_dir().as_deref())
+    {
         return Some(vec![Intake::Files(
             videos.into_iter().map(Pending::Video).collect(),
         )]);
     }
     (text.chars().count() > LARGE_PASTE).then(|| vec![Intake::Files(vec![Pending::Text(text)])])
+}
+
+/// Leaves of `intakes` what can go to a server, whose agent can't read this
+/// machine's files: images and pasted text, but no mention of a file or
+/// folder here and no video, which is attached by its path. Whether that
+/// left anything out.
+pub fn keep_sendable(intakes: &mut Vec<Intake>) -> bool {
+    let mut all = true;
+    intakes.retain_mut(|intake| match intake {
+        Intake::Text(_) => {
+            all = false;
+            false
+        }
+        Intake::Files(files) => {
+            let before = files.len();
+            files.retain(|f| !matches!(f, Pending::Video(_)));
+            all &= files.len() == before;
+            !files.is_empty()
+        }
+    });
+    !all
 }
 
 /// Whether `path` names an image by its extension.
@@ -553,9 +577,22 @@ pub fn import(paths: &ChannelPaths, pending: Pending) -> Result<Attachment, Stri
         Pending::Image { bytes, name } => import_image::bytes(paths, bytes, name),
         Pending::ImageFile(path) => import_image::file(paths, &path),
         Pending::Video(path) => video::import(paths, &path),
+        Pending::File(path) => video::import_file(&path),
         Pending::Text(text) => import_text(paths, &text, None),
         Pending::Terminal(SelectedText { text, from }) => import_text(paths, &text, Some(from)),
     }
+}
+
+/// Whether what `a` shows can be read on this machine, for a prompt in a
+/// chat on `host`: always for a chat here, which says itself what is gone.
+/// One of a server's is if its file went there from here, as a name in the
+/// store stands for one content only. A video's path there is no file here.
+pub fn is_here(host: &crate::hosts::HostId, a: &Attachment, cx: &App) -> bool {
+    host.is_local()
+        || !matches!(a, Attachment::Video { .. })
+            && (a.blob().zip(paths(cx))).is_some_and(|(blob, paths)| {
+                chasm_core::attachments::path(&paths, blob.as_str()).is_file()
+            })
 }
 
 fn import_text(
@@ -579,6 +616,7 @@ pub fn summary(attachments: &[Attachment]) -> Option<String> {
     let count = |kind: fn(&Attachment) -> bool| attachments.iter().filter(|a| kind(a)).count();
     let images = count(|a| matches!(a, Attachment::Image { .. }));
     let videos = count(|a| matches!(a, Attachment::Video { .. }));
+    let files = count(|a| matches!(a, Attachment::File { .. }));
     let texts = count(|a| matches!(a, Attachment::Text { terminal: None, .. }));
     let terminals = count(|a| a.terminal().is_some());
     let mut parts = Vec::new();
@@ -1056,7 +1094,7 @@ pub fn inline_chip(a: &Attachment, named: bool, window: &Window, cx: &mut App) -
                 format!("{title} · {}", line_count(*lines)),
             )
         }
-        Attachment::Video { .. } => (
+        Attachment::Video { .. } | Attachment::File { .. } => (
             picture(a, 16., 16., style::radius::R3, window, cx),
             a.label(),
         ),
@@ -1092,9 +1130,11 @@ pub(super) fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {
 /// `on_view` shows at full size by its index, its videos as stills or
 /// chips that open them in their app, and a chip for each pasted
 /// text, which `on_open` opens or closes by its index, open if `open` says
-/// so.
+/// so. One that `instead` gives something for shows as that.
+#[allow(clippy::too_many_arguments)]
 pub fn thumbnails(
     attachments: &[Attachment],
+    instead: &dyn Fn(usize, &Attachment) -> Option<AnyElement>,
     open: &dyn Fn(usize) -> bool,
     on_open: impl Fn(usize, &mut App) + Clone + 'static,
     on_view: impl Fn(usize, &mut gpui::Window, &mut App) + Clone + 'static,
@@ -1105,38 +1145,37 @@ pub fn thumbnails(
     if attachments.is_empty() {
         return None;
     }
-    let items: Vec<AnyElement> = attachments
-        .iter()
-        .enumerate()
-        .map(|(i, a)| match a {
-            Attachment::Image { width, height, .. } => {
-                let (w, h) = thumbnail_size(*width, *height);
-                let (on_view, on_menu) = (on_view.clone(), on_menu.clone());
-                div()
-                    .id(("image", i))
-                    .debug_selector(move || format!("sent-image-{i}"))
-                    .flex_none()
-                    .rounded(style::radius::R8)
-                    .border_1()
-                    .border_color(style::border())
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(style::edge()))
-                    .on_click(move |_, window, cx| on_view(i, window, cx))
-                    .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                        cx.stop_propagation();
-                        on_menu(i, event.position, cx)
-                    })
-                    .child(picture(a, w, h, style::radius::R7, window, cx))
-                    .into_any_element()
-            }
-            Attachment::Text { bytes, lines, .. } => {
-                let on_open = on_open.clone();
-                sent_chip(("pasted", i).into(), a, *bytes, *lines, open(i))
-                    .on_click(move |_, _, cx| on_open(i, cx))
-                    .into_any_element()
-            }
-            Attachment::Video { .. } => sent_video(i, a, window, cx),
-        })
+    let mut item = |i: usize, a: &Attachment| match a {
+        Attachment::Image { width, height, .. } => {
+            let (w, h) = thumbnail_size(*width, *height);
+            let (on_view, on_menu) = (on_view.clone(), on_menu.clone());
+            div()
+                .id(("image", i))
+                .debug_selector(move || format!("sent-image-{i}"))
+                .flex_none()
+                .rounded(style::radius::R8)
+                .border_1()
+                .border_color(style::border())
+                .cursor_pointer()
+                .hover(|s| s.border_color(style::edge()))
+                .on_click(move |_, window, cx| on_view(i, window, cx))
+                .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                    cx.stop_propagation();
+                    on_menu(i, event.position, cx)
+                })
+                .child(picture(a, w, h, style::radius::R7, window, cx))
+                .into_any_element()
+        }
+        Attachment::Text { bytes, lines, .. } => {
+            let on_open = on_open.clone();
+            sent_chip(("pasted", i).into(), a, *bytes, *lines, open(i))
+                .on_click(move |_, _, cx| on_open(i, cx))
+                .into_any_element()
+        }
+        Attachment::Video { .. } => sent_video(i, a, window, cx),
+    };
+    let items: Vec<AnyElement> = (attachments.iter().enumerate())
+        .map(|(i, a)| instead(i, a).unwrap_or_else(|| item(i, a)))
         .collect();
     Some(
         div()
@@ -1454,7 +1493,7 @@ mod tests {
         let small = png(40, 30);
         let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, small.clone());
         let mut item = gpui::ClipboardItem::new_image(&image);
-        let Some(Intake::Files(mut files)) = pasted(&mut item).unwrap().pop() else {
+        let Some(Intake::Files(mut files)) = pasted(&mut item, false).unwrap().pop() else {
             panic!("expected an image paste");
         };
         let a = import(&paths, files.pop().unwrap()).unwrap();
@@ -1601,11 +1640,28 @@ mod tests {
             ))],
         };
         assert_eq!(
-            pasted(&mut copied),
+            pasted(&mut copied, false),
             Some(vec![Intake::Files(vec![Pending::Video(
                 absolute("/tmp/c.webm").into()
             )])])
         );
+    }
+
+    #[test]
+    fn a_pasted_path_of_a_video_here_attaches_it_in_any_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("a clip.mp4");
+        std::fs::write(&clip, b"x").unwrap();
+        for remote in [false, true] {
+            let text = clip.to_str().unwrap().to_owned();
+            assert_eq!(
+                pasted(&mut gpui::ClipboardItem::new_string(text), remote),
+                Some(vec![Intake::Files(vec![Pending::Video(clip.clone())])])
+            );
+            // One that isn't here may be the server's.
+            let there = gpui::ClipboardItem::new_string("/srv/none/a.mp4".into());
+            assert_eq!(pasted(&mut there.clone(), remote), None);
+        }
     }
 
     #[test]
@@ -1642,11 +1698,11 @@ mod tests {
     #[test]
     fn only_a_large_paste_becomes_a_chip() {
         let mut small = gpui::ClipboardItem::new_string("hi".into());
-        assert_eq!(pasted(&mut small), None);
+        assert_eq!(pasted(&mut small, false), None);
         let large = "x\n".repeat(LARGE_PASTE);
         let mut item = gpui::ClipboardItem::new_string(large.clone());
         assert_eq!(
-            pasted(&mut item),
+            pasted(&mut item, false),
             Some(vec![Intake::Files(vec![Pending::Text(large)])])
         );
     }

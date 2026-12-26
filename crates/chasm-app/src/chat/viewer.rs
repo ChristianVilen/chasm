@@ -464,9 +464,6 @@ impl ChatView {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !named && self.is_remote(cx) {
-            return;
-        }
         let file = named.then(|| {
             let root = self.worktree().map(|w| w.path);
             let host = self.host_id(cx);
@@ -509,7 +506,9 @@ impl ChatView {
                     source,
                     ..
                 } => {
-                    let images = attachments.iter().filter(|a| a.is_image());
+                    let host = self.hub.read(cx).host();
+                    let images = (attachments.iter())
+                        .filter(|a| a.is_image() && super::attachments::is_here(host, a, cx));
                     sources.extend(images.cloned().map(Source::Sent));
                     let text = super::rows::bubble_text(text, source.as_ref());
                     if named(text) {
@@ -727,14 +726,13 @@ pub(crate) trait ImageHost: Sized + 'static {
     /// The file holding the viewed image's pixels, and whether it is one
     /// the chat names rather than one the user sent.
     fn viewed_file(&self, cx: &App) -> Option<(PathBuf, bool)> {
-        if !self.image_host_id(cx).is_local() {
-            return None;
-        }
         match &self.image_viewer().as_ref()?.picture {
             Picture::Sent(image, _) => {
                 Some((super::attachments::images::stored(image, cx)?, false))
             }
-            Picture::Local { path, .. } => Some((path.clone(), true)),
+            Picture::Local { path, .. } => {
+                (self.image_host_id(cx).is_local()).then(|| (path.clone(), true))
+            }
             Picture::Revision { .. } => None,
         }
     }
@@ -888,7 +886,8 @@ pub(crate) trait ImageHost: Sized + 'static {
 
     /// Shows image attachment `image` over the window.
     fn open_image(&mut self, image: Attachment, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.image_host_id(cx).is_local() || !image.is_image() {
+        let here = super::attachments::is_here(&self.image_host_id(cx), &image, cx);
+        if !here || !image.is_image() {
             return;
         }
         let read = super::attachments::images::load(&image, None, cx);
@@ -2648,8 +2647,6 @@ mod tests {
                 cx,
             )
         });
-        let item_id: chasm_model::ItemId = serde_json::from_str("\"item-1\"").unwrap();
-        let row_key = super::super::model::RowKey::Item(chasm_model::ScopeId::Main {}, item_id);
         let decoded = super::super::attachments::images::local::Decoded {
             image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
                 image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255])),
@@ -2666,11 +2663,6 @@ mod tests {
             assert!(
                 chat.viewer.is_none(),
                 "remote open_local_image must be blocked"
-            );
-            chat.toggle_pasted(row_key, 0, cx);
-            assert!(
-                chat.pasted.is_empty(),
-                "remote toggle_pasted must be blocked"
             );
             chat.copy_pasted(&txt_blob, cx);
             assert!(chat.viewed_file(cx).is_none());
