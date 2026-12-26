@@ -9,7 +9,8 @@
             "worktree": "/repo",
             "mode": {
               "CommittedOnly": {}
-            }
+            },
+            "base": "main"
           }
         }
       }

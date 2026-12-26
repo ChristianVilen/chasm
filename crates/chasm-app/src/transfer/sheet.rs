@@ -9,7 +9,8 @@ use std::sync::atomic::AtomicBool;
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_protocol::{
-    LaunchRequestId, MAX_TRANSFER_BUNDLE_BYTES, TransferMode, TransferPreview, WorktreeRef,
+    LaunchRequestId, MAX_TRANSFER_BUNDLE_BYTES, TransferFileEntry, TransferMode, TransferPreview,
+    WorktreeRef,
 };
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -93,6 +94,68 @@ pub(crate) struct TransferSheet {
     preview_files_expanded: bool,
     _input_subs: Vec<Subscription>,
     last_primary_mode: PrimaryInputKind,
+    /// Whether the fields shown are new, and one is still to get the focus.
+    focus_due: bool,
+}
+
+/// A sheet's title, what scrolls between, and its buttons, which stay in
+/// view.
+struct Parts {
+    head: AnyElement,
+    body: gpui::Div,
+    foot: gpui::Div,
+}
+
+impl Parts {
+    fn new(title: &str, cx: &App) -> Self {
+        Self {
+            head: sheet::title(title, "", cx).into_any_element(),
+            body: div().flex().flex_col().gap(style::r(12.)),
+            foot: div(),
+        }
+    }
+
+    fn body(mut self, child: impl IntoElement) -> Self {
+        self.body = self.body.child(child);
+        self
+    }
+
+    fn bodies(mut self, children: impl IntoIterator<Item = AnyElement>) -> Self {
+        self.body = self.body.children(children);
+        self
+    }
+
+    /// `left` and `right`, the buttons, under why the last try failed.
+    fn foot(
+        mut self,
+        error: Option<&str>,
+        left: Option<AnyElement>,
+        right: Vec<AnyElement>,
+    ) -> Self {
+        self.foot = div()
+            .debug_selector(|| "transfer-foot".into())
+            .flex()
+            .flex_col()
+            .gap(style::r(12.))
+            .children(error.map(sheet::inline_error))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(8.))
+                    .children(left)
+                    .child(div().flex_1())
+                    .children(right),
+            );
+        self
+    }
+}
+
+/// Which way a preview's files go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Going {
+    There,
+    Back,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,8 +198,33 @@ fn prompt_style() -> EditorStyle {
     }
 }
 
+/// The border of a field, which shows whether typing goes there.
+fn field_border(input: &Entity<Editor>, window: &Window, cx: &App) -> gpui::Rgba {
+    match input.read(cx).focus_handle(cx).is_focused(window) {
+        true => style::accent(),
+        false => style::edge(),
+    }
+}
+
+/// `field` under its `label`, with what is wrong with it.
+fn labelled(label: String, field: gpui::Div, error: Option<&str>) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(style::space::S4)
+        .child(
+            div()
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(SharedString::from(label)),
+        )
+        .child(field)
+        .children(error.map(sheet::inline_error))
+}
+
 /// A single-line text field in the sheet.
-fn text_field(input: Entity<Editor>) -> gpui::Div {
+fn text_field(input: Entity<Editor>, window: &Window, cx: &App) -> gpui::Div {
+    let border = field_border(&input, window, cx);
     div()
         .h(style::r(30.))
         .px(style::r(9.))
@@ -144,7 +232,7 @@ fn text_field(input: Entity<Editor>) -> gpui::Div {
         .items_center()
         .rounded(style::radius::R6)
         .border_1()
-        .border_color(style::edge())
+        .border_color(border)
         .bg(style::bg())
         .child(div().flex_1().min_w_0().child(input))
 }
@@ -381,6 +469,7 @@ impl TransferSheet {
             preview_files_expanded: false,
             _input_subs: vec![sub_primary, sub_prompt],
             last_primary_mode: initial_kind,
+            focus_due: true,
         }
     }
 
@@ -399,6 +488,21 @@ impl TransferSheet {
             false => branch,
         };
         window.focus(&to, cx);
+    }
+
+    /// Focuses the field to type in first, once there is one: the prompt
+    /// where there is one, else the one-line field.
+    fn focus_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus_due || self.last_primary_mode == PrimaryInputKind::None {
+            return;
+        }
+        self.focus_due = false;
+        let field = match self.last_primary_mode {
+            PrimaryInputKind::LaunchBranch => &self.prompt_input,
+            _ => &self.primary_input,
+        };
+        let field = field.read(cx).focus_handle(cx);
+        cx.defer_in(window, move |_, window, cx| window.focus(&field, cx));
     }
 
     fn sync_inputs(&mut self, cx: &mut Context<Self>) {
@@ -430,6 +534,7 @@ impl TransferSheet {
         };
         if kind != self.last_primary_mode {
             self.last_primary_mode = kind;
+            self.focus_due = true;
             if kind != PrimaryInputKind::None {
                 let placeholder = kind.placeholder();
                 self.primary_input.update(cx, |e, cx| {
@@ -503,7 +608,13 @@ impl TransferSheet {
         self.dispatch(effects, cx);
     }
 
-    fn render_seed(&self, m: &SeedMachine, cx: &mut Context<Self>) -> AnyElement {
+    fn cancel_action(&self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        cancel_button(label)
+            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+            .into_any_element()
+    }
+
+    fn render_seed(&self, m: &SeedMachine, window: &Window, cx: &mut Context<Self>) -> Parts {
         let host = m.ctx.host_name.clone();
         match &m.state {
             SeedState::PickingLocalRepo { .. } => {
@@ -570,37 +681,17 @@ impl TransferSheet {
                 } else {
                     repo_list(rows)
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(sheet::title(
-                        &format!("Copy from {} to {host}", crate::hosts::local_display_name()),
-                        "",
-                        cx,
-                    ))
-                    .child(sheet::note(
+                let here = crate::hosts::local_display_name();
+                Parts::new(&format!("Copy from {here} to {host}"), cx)
+                    .body(sheet::note(
                         &format!(
-                            "Choose a local Git project to copy to {host}. Local edits and chat history stay on {}.",
-                            crate::hosts::local_display_name()
+                            "Choose a local Git project to copy to {host}. Local edits and chat history stay on {here}."
                         ),
                         style::muted(),
                     ))
-                    .child(
-                        text_field(self.primary_input.clone()),
-                    )
-                    .child(body)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(style::r(8.))
-                            .child(
-                                cancel_button("Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                            ),
-                    )
-                    .into_any_element()
+                    .body(text_field(self.primary_input.clone(), window, cx))
+                    .body(body)
+                    .foot(None, None, vec![self.cancel_action("Cancel", cx)])
             }
             SeedState::Confirming {
                 repo,
@@ -653,97 +744,56 @@ impl TransferSheet {
                     Load::Failed(e) => sheet::inline_error(e).into_any_element(),
                 };
                 let can_copy = matches!(preview, Load::Ready(_)) && dest_error.is_none();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(sheet::title(
-                        &format!("Copy {} to {host}", repo.name),
-                        "",
-                        cx,
-                    ))
-                    .child(sheet::note(
+                let back = sheet::button("transfer-back", "Back", sheet::Look::Quiet).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let ActiveFlow::Seed(m) = &mut this.flow {
+                            let effects = m.apply(SeedEvent::BackToPicker);
+                            this.sync_inputs(cx);
+                            this.dispatch(effects, cx);
+                            cx.notify();
+                        }
+                    }),
+                );
+                let label = format!("Copy to {host}");
+                let copy = match can_copy {
+                    true => sheet::button("transfer-confirm-seed", label, sheet::Look::Plain)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let ActiveFlow::Seed(m) = &mut this.flow {
+                                let transfer_id = new_transfer_id();
+                                let effects = m.apply(SeedEvent::Confirm { transfer_id });
+                                this.sync_inputs(cx);
+                                this.dispatch(effects, cx);
+                                cx.notify();
+                            }
+                        })),
+                    false => sheet::button_off("transfer-confirm-seed", label, sheet::Look::Plain),
+                };
+                Parts::new(&format!("Copy {} to {host}", repo.name), cx)
+                    .body(sheet::note(
                         &format!(
                             "Copies the main branch and its history into a new folder on the server. Local edits and chat history remain on {}.",
                             crate::hosts::local_display_name()
                         ),
                         style::muted(),
                     ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(style::space::S4)
-                            .child(
-                                div()
-                                    .ty(style::ty::CAPTION)
-                                    .text_color(style::muted())
-                                    .child(format!("Destination folder on {host}")),
-                            )
-                            .child(
-                                text_field(self.primary_input.clone()),
-                            )
-                            .children(dest_error.as_deref().map(sheet::inline_error))
-                            .children(
-                                dest_note
-                                    .as_deref()
-                                    .map(|note| sheet::note(note, style::wait())),
-                            ),
+                    .body(
+                        labelled(
+                            format!("Destination folder on {host}"),
+                            text_field(self.primary_input.clone(), window, cx),
+                            dest_error.as_deref(),
+                        )
+                        .children(
+                            dest_note
+                                .as_deref()
+                                .map(|note| sheet::note(note, style::wait())),
+                        ),
                     )
-                    .child(preview_block)
-                    .children(error.as_deref().map(sheet::inline_error))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(style::r(8.))
-                            .child(
-                                sheet::button("transfer-back", "Back", sheet::Look::Quiet)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let ActiveFlow::Seed(m) = &mut this.flow {
-                                            let effects = m.apply(SeedEvent::BackToPicker);
-                                            this.sync_inputs(cx);
-                                            this.dispatch(effects, cx);
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(style::r(8.))
-                                    .child(
-                                        cancel_button("Cancel")
-                                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                                    )
-                                    .child(if can_copy {
-                                        sheet::button(
-                                            "transfer-confirm-seed",
-                                            format!("Copy to {host}"),
-                                            sheet::Look::Plain,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let ActiveFlow::Seed(m) = &mut this.flow {
-                                                let tid = new_transfer_id();
-                                                let effects = m.apply(SeedEvent::Confirm {
-                                                    transfer_id: tid,
-                                                });
-                                                this.sync_inputs(cx);
-                                                this.dispatch(effects, cx);
-                                                cx.notify();
-                                            }
-                                        }))
-                                    } else {
-                                        sheet::button_off(
-                                            "transfer-confirm-seed",
-                                            format!("Copy to {host}"),
-                                            sheet::Look::Plain,
-                                        )
-                                    }),
-                            ),
+                    .body(preview_block)
+                    .foot(
+                        error.as_deref(),
+                        Some(back.into_any_element()),
+                        vec![self.cancel_action("Cancel", cx), copy.into_any_element()],
                     )
-                    .into_any_element()
             }
             SeedState::Running { phase, .. } => {
                 let stage = phase.stage();
@@ -757,217 +807,185 @@ impl TransferSheet {
                 } else {
                     stage.label(&host)
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(sheet::title(&format!("Copying to {host}"), "", cx))
-                    .child(sheet::checking(&label, cx))
-                    .child(
-                        div().flex().justify_end().child(
-                            cancel_button("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                        ),
-                    )
-                    .into_any_element()
+                Parts::new(&format!("Copying to {host}"), cx)
+                    .body(sheet::checking(&label, cx))
+                    .foot(None, None, vec![self.cancel_action("Cancel", cx)])
             }
-            SeedState::Failed { stage, error, .. } => div()
-                .flex()
-                .flex_col()
-                .gap(style::r(12.))
-                .child(sheet::title(&format!("Copy to {host} failed"), "", cx))
-                .child(sheet::inline_error(error))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(style::r(8.))
-                        .when(*stage == SeedStage::ConfirmingLocalPairing, |d| {
-                            d.child(
-                                sheet::button(
-                                    "transfer-retry-pairing",
-                                    "Retry pairing",
-                                    sheet::Look::Plain,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if let ActiveFlow::Seed(m) = &mut this.flow {
-                                            let effects = m.apply(SeedEvent::RetryLocalPairing);
-                                            this.dispatch(effects, cx);
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            )
-                        })
-                        .child(
-                            cancel_button("Close")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                        ),
-                )
-                .into_any_element(),
-            SeedState::Done { dest_path, .. } => div()
-                .flex()
-                .flex_col()
-                .gap(style::r(12.))
-                .child(sheet::title(&format!("Copied to {host}"), "", cx))
-                .child(sheet::note(dest_path, style::muted()))
-                .into_any_element(),
+            SeedState::Failed { stage, error, .. } => {
+                let mut buttons = Vec::new();
+                if *stage == SeedStage::ConfirmingLocalPairing {
+                    let retry = |this: &mut Self, _: &_, _: &mut _, cx: &mut Context<Self>| {
+                        if let ActiveFlow::Seed(m) = &mut this.flow {
+                            let effects = m.apply(SeedEvent::RetryLocalPairing);
+                            this.dispatch(effects, cx);
+                            cx.notify();
+                        }
+                    };
+                    buttons.push(
+                        sheet::button(
+                            "transfer-retry-pairing",
+                            "Retry pairing",
+                            sheet::Look::Plain,
+                        )
+                        .on_click(cx.listener(retry))
+                        .into_any_element(),
+                    );
+                }
+                buttons.push(self.cancel_action("Close", cx));
+                Parts::new(&format!("Copy to {host} failed"), cx)
+                    .body(sheet::inline_error(error))
+                    .foot(None, None, buttons)
+            }
+            SeedState::Done { dest_path, .. } => Parts::new(&format!("Copied to {host}"), cx)
+                .body(sheet::note(dest_path, style::muted())),
         }
     }
 
-    fn render_preview_details(
+    /// The rows of `files`, the first of them until all are asked for, and
+    /// `omitted`, how many the preview left out.
+    fn file_rows(
         &self,
-        preview: &TransferPreview,
+        id: &'static str,
+        files: &[TransferFileEntry],
+        omitted: u64,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut out = Vec::new();
-        let summary_rows = vec![
-            fact(
-                "Revision",
-                short_oid(&preview.token.head).to_owned(),
-                true,
-                style::text2(),
-            ),
-            fact(
-                "Tracked edits",
-                format!(
-                    "{} edits · {} deletions",
-                    preview.tracked_changes, preview.deletions
-                ),
-                false,
-                style::text2(),
-            ),
-            fact(
-                "Untracked and ignored",
-                format!(
-                    "{} untracked · {} ignored, which stay here",
-                    preview.untracked_count, preview.ignored_count
-                ),
-                false,
-                style::text2(),
-            ),
-            fact(
-                "Size",
-                format!(
-                    "{} of {} allowed",
-                    format_bytes(preview.total_bytes),
-                    format_bytes(MAX_TRANSFER_BUNDLE_BYTES)
-                ),
-                false,
-                if preview.total_bytes > MAX_TRANSFER_BUNDLE_BYTES {
-                    style::fail()
-                } else if is_large_transfer(preview.total_bytes) {
+    ) -> Vec<gpui::Div> {
+        const SHOWN: usize = 40;
+        let expanded = self.preview_files_expanded;
+        let limit = if expanded { files.len() } else { SHOWN };
+        let mut rows: Vec<_> = (files.iter().take(limit))
+            .map(|f| {
+                let color = if f.sensitive {
                     style::wait()
+                } else if f.status == 'D' {
+                    style::fail()
+                } else if f.untracked || f.status == 'A' {
+                    style::run()
                 } else {
                     style::text2()
-                },
-            ),
-        ];
-        out.push(sheet::block(
-            Icon::Branch,
-            "Files included in this snapshot".to_owned(),
-            style::text(),
-            summary_rows,
-        ));
-
-        if !preview.files.is_empty() {
-            let expanded = self.preview_files_expanded;
-            let limit = if expanded { preview.files.len() } else { 40 };
-            let mut file_rows: Vec<_> = preview
-                .files
-                .iter()
-                .take(limit)
-                .map(|f| {
-                    let color = if f.sensitive {
-                        style::wait()
-                    } else if f.status == 'D' {
-                        style::fail()
-                    } else if f.untracked || f.status == 'A' {
-                        style::run()
-                    } else {
-                        style::text2()
-                    };
-                    let mut detail = format_bytes(f.size_bytes);
-                    if f.sensitive {
-                        detail.push_str(" · sensitive");
-                    } else if f.untracked {
-                        detail.push_str(" · untracked");
-                    }
-                    sheet::line(&f.status.to_string(), color, f.path.clone(), detail)
-                })
-                .collect();
-            let total_listed = preview.files.len();
-            if total_listed > 40 {
-                let toggle_label = if expanded {
-                    "Show fewer".to_owned()
-                } else {
-                    format!("Show all {total_listed} files")
                 };
-                file_rows.push(
-                    div().child(
-                        div()
-                            .id("transfer-preview-files-toggle")
-                            .px(style::r(11.))
-                            .py(style::r(7.))
-                            .border_t_1()
-                            .border_color(style::border())
-                            .ty(style::ty::LABEL)
-                            .text_color(style::accent())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(style::hover()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.preview_files_expanded = !this.preview_files_expanded;
-                                cx.notify();
-                            }))
-                            .child(SharedString::from(toggle_label)),
-                    ),
-                );
-            }
-            let heading = if preview.omitted_files > 0 {
-                format!("Files ({total_listed}, +{} omitted)", preview.omitted_files)
-            } else if !expanded && total_listed > 40 {
-                format!("Files (40 of {total_listed})")
-            } else {
-                format!("Files ({total_listed})")
+                let detail = match (f.status, f.untracked) {
+                    ('D', _) => "deleted".to_owned(),
+                    (_, true) => format!("new · {}", format_bytes(f.size_bytes)),
+                    _ => format_bytes(f.size_bytes),
+                };
+                sheet::line(&f.status.to_string(), color, f.path.clone(), detail)
+            })
+            .collect();
+        let row = || {
+            div()
+                .px(style::r(11.))
+                .py(style::r(7.))
+                .border_t_1()
+                .border_color(style::border())
+                .ty(style::ty::LABEL)
+        };
+        if files.len() > SHOWN {
+            let label = match expanded {
+                true => "Show fewer".to_owned(),
+                false => format!("Show all {}", files.len()),
             };
-            out.push(sheet::block(Icon::File, heading, style::text2(), file_rows));
+            rows.push(
+                div().child(
+                    row()
+                        .id(id)
+                        .text_color(style::accent())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::hover()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.preview_files_expanded = !this.preview_files_expanded;
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(label)),
+                ),
+            );
         }
-
-        if !preview.sensitive_paths.is_empty() || !preview.warnings.is_empty() {
-            let mut warn_rows = Vec::new();
-            for path in &preview.sensitive_paths {
-                warn_rows.push(sheet::line(
-                    "!",
-                    style::wait(),
-                    path.clone(),
-                    "possibly sensitive".to_owned(),
-                ));
-            }
-            for w in &preview.warnings {
-                warn_rows.push(sheet::line("!", style::wait(), w.clone(), String::new()));
-            }
-            out.push(sheet::block(
-                Icon::Warn,
-                "Check before sending".to_owned(),
-                style::wait(),
-                warn_rows,
-            ));
+        if omitted > 0 {
+            let more = row().text_color(style::muted());
+            rows.push(more.child(SharedString::from(format!("{omitted} more aren't listed"))));
         }
+        rows
+    }
 
-        if !preview.omissions.is_empty() {
-            let rows = preview
-                .omissions
-                .iter()
-                .take(20)
-                .map(|o| sheet::line("·", style::faint(), o.clone(), "stays on source".to_owned()))
-                .collect();
-            out.push(sheet::block(
-                Icon::Warn,
-                "Omitted ignored files (configure secrets separately on server)".to_owned(),
-                style::muted(),
-                rows,
-            ));
+    /// What goes: the commits that come back, the uncommitted files, and
+    /// what to know about them.
+    fn render_files(
+        &self,
+        preview: &TransferPreview,
+        going: Going,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let count = |n: u64, one: &str, many: &str| {
+            crate::fmt::plural(usize::try_from(n).unwrap_or(usize::MAX), one, many)
+        };
+        let files_of = |files: &[TransferFileEntry], omitted: u64| files.len() as u64 + omitted;
+        let mut out = Vec::new();
+        let committed = preview.committed.as_ref();
+        if let Some(c) = committed.filter(|c| c.commits > 0) {
+            let heading = format!(
+                "{} · {}",
+                count(c.commits, "commit", "commits"),
+                count(files_of(&c.files, c.omitted_files), "file", "files")
+            );
+            let rows = self.file_rows("transfer-commit-files", &c.files, c.omitted_files, cx);
+            out.push(sheet::block(Icon::Branch, heading, style::text(), rows));
+        }
+        let uncommitted = files_of(&preview.files, preview.omitted_files);
+        if uncommitted > 0 {
+            let heading = format!(
+                "{} · {}",
+                count(uncommitted, "uncommitted file", "uncommitted files"),
+                format_bytes(preview.total_bytes)
+            );
+            let rows = self.file_rows(
+                "transfer-uncommitted-files",
+                &preview.files,
+                preview.omitted_files,
+                cx,
+            );
+            out.push(sheet::block(Icon::File, heading, style::text(), rows));
+        }
+        let mut note = |text: String| {
+            out.push(sheet::note(&text, style::muted()).into_any_element());
+        };
+        let head = short_oid(&preview.token.head);
+        let nothing = committed.is_some_and(|c| c.commits == 0);
+        match (going, uncommitted) {
+            (Going::There, 0) if preview.token.mode == (TransferMode::CommittedOnly {}) => {
+                note(format!("Sends commit {head}."))
+            }
+            (Going::There, 0) => note(format!("No uncommitted files. Sends commit {head}.")),
+            (Going::Back, 0) if nothing => note("No changes to bring back.".to_owned()),
+            (Going::Back, _) if committed.is_none() => {
+                note(format!("Brings the commits up to {head}."))
+            }
+            _ => {}
+        }
+        if preview.ignored_count > 0 {
+            let ignored = count(preview.ignored_count, "ignored file", "ignored files");
+            let stays = if preview.ignored_count == 1 {
+                "stays"
+            } else {
+                "stay"
+            };
+            note(format!("{ignored} {stays} behind."));
+        }
+        let secrets = (committed.iter().flat_map(|c| &c.files))
+            .filter(|f| f.sensitive && f.status != 'D')
+            .map(|f| &f.path)
+            .chain(&preview.sensitive_paths)
+            .collect::<std::collections::BTreeSet<_>>();
+        if !secrets.is_empty() {
+            let paths: Vec<_> = secrets.into_iter().map(String::as_str).collect();
+            let text = format!("May hold secrets: {}", paths.join(", "));
+            out.push(sheet::inline_warning(&text).into_any_element());
+        }
+        if preview.total_bytes > MAX_TRANSFER_BUNDLE_BYTES {
+            let text = format!(
+                "This may be too much: at most {} compressed can go.",
+                format_bytes(MAX_TRANSFER_BUNDLE_BYTES)
+            );
+            out.push(sheet::inline_warning(&text).into_any_element());
         }
         out
     }
@@ -975,8 +993,9 @@ impl TransferSheet {
     fn render_use_current_files(
         &self,
         m: &UseCurrentFilesMachine,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Parts {
         let host = m.ctx.host_name.clone();
         let server_id = m.ctx.server_id.clone();
         match &m.state {
@@ -1072,24 +1091,13 @@ impl TransferSheet {
                             .into_any_element()
                     }
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(sheet::title(
-                        &format!("Use current files on {host}"),
-                        "",
-                        cx,
-                    ))
-                    .child(body)
-                    .children(error.as_deref().map(sheet::inline_error))
-                    .child(
-                        div().flex().justify_end().child(
-                            cancel_button("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                        ),
+                Parts::new(&format!("Use current files on {host}"), cx)
+                    .body(body)
+                    .foot(
+                        error.as_deref(),
+                        None,
+                        vec![self.cancel_action("Cancel", cx)],
                     )
-                    .into_any_element()
             }
             UseCurrentFilesState::Previewing {
                 dest_root,
@@ -1101,172 +1109,99 @@ impl TransferSheet {
                 error,
                 ..
             } => {
-                let branch_error = branch.error.as_deref();
                 let committed_only = matches!(mode, TransferMode::CommittedOnly {});
                 let trust_setup = *trust_setup;
-                let can_send = m.can_send();
-                let preview_els = match preview {
-                    Load::Loading => {
-                        vec![sheet::checking("Scanning local working tree…", cx)]
-                    }
-                    Load::Ready(p) => self.render_preview_details(p, cx),
+                let files = match preview {
+                    Load::Loading => vec![sheet::checking("Looking at the files…", cx)],
+                    Load::Ready(p) => self.render_files(p, Going::There, cx),
                     Load::Failed(e) => vec![sheet::inline_error(e).into_any_element()],
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(sheet::title(
-                        &format!("Use current files on {host}"),
-                        "",
-                        cx,
-                    ))
-                    .child(sheet::note(
+                let prompt = div()
+                    .debug_selector(|| "transfer-prompt".into())
+                    .rounded(style::radius::R6)
+                    .border_1()
+                    .border_color(field_border(&self.prompt_input, window, cx))
+                    .bg(style::bg())
+                    .child(self.prompt_input.clone());
+                let only = sheet::checkbox(
+                    "transfer-committed-only",
+                    "Committed files only",
+                    None,
+                    committed_only,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let ActiveFlow::UseCurrentFiles(m) = &mut this.flow {
+                        this.preview_files_expanded = false;
+                        let toggle = UseCurrentFilesEvent::ToggleCommittedOnly(!committed_only);
+                        let effects = m.apply(toggle);
+                        this.dispatch(effects, cx);
+                        cx.notify();
+                    }
+                }));
+                let setup = sheet::checkbox(
+                    "transfer-trust-setup",
+                    "Run the project's setup hooks",
+                    None,
+                    trust_setup,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let ActiveFlow::UseCurrentFiles(m) = &mut this.flow {
+                        let toggle = UseCurrentFilesEvent::ToggleTrustSetup(!trust_setup);
+                        let effects = m.apply(toggle);
+                        this.dispatch(effects, cx);
+                        cx.notify();
+                    }
+                }));
+                let refresh = sheet::button("transfer-refresh", "Refresh", sheet::Look::Quiet)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let ActiveFlow::UseCurrentFiles(m) = &mut this.flow {
+                            let effects = m.apply(UseCurrentFilesEvent::RefreshPreview);
+                            this.dispatch(effects, cx);
+                            cx.notify();
+                        }
+                    }));
+                let label = format!("Send to {host}");
+                let send = match m.can_send() {
+                    true => sheet::button("transfer-send", label, sheet::Look::Plain).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let ActiveFlow::UseCurrentFiles(m) = &mut this.flow {
+                                let effects = m.apply(UseCurrentFilesEvent::Send {
+                                    transfer_id: new_transfer_id(),
+                                    request_id: LaunchRequestId(chasm_client::new_action_id()),
+                                });
+                                this.dispatch(effects, cx);
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                    false => sheet::button_off("transfer-send", label, sheet::Look::Plain),
+                };
+                Parts::new(&format!("Use current files on {host}"), cx)
+                    .body(sheet::note(
                         &format!(
-                            "Sends a one-time snapshot of {} to {host} ({dest_root}) with a new prompt (no prior turns).",
+                            "Starts an agent on a copy of {} in {dest_root}.",
                             m.ctx.local_project_name
                         ),
                         style::muted(),
                     ))
-                    .children(stale_error.as_deref().map(sheet::inline_error))
-                    .child(
-                        sheet::checkbox(
-                            "transfer-committed-only",
-                            "Committed files only (starts at local HEAD, including unpushed commits)",
-                            None,
-                            committed_only,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let ActiveFlow::UseCurrentFiles(m) = &mut this.flow {
-                                this.preview_files_expanded = false;
-                                let effects = m.apply(UseCurrentFilesEvent::ToggleCommittedOnly(
-                                    !committed_only,
-                                ));
-                                this.dispatch(effects, cx);
-                                cx.notify();
-                            }
-                        })),
+                    .bodies(
+                        (stale_error.as_deref()).map(|e| sheet::inline_error(e).into_any_element()),
                     )
-                    .child(
-                        sheet::checkbox(
-                            "transfer-trust-setup",
-                            "Trust project setup hooks on the server (unchecked skips hooks from copied files)",
-                            None,
-                            trust_setup,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let ActiveFlow::UseCurrentFiles(m) = &mut this.flow {
-                                let effects =
-                                    m.apply(UseCurrentFilesEvent::ToggleTrustSetup(!trust_setup));
-                                this.dispatch(effects, cx);
-                                cx.notify();
-                            }
-                        })),
+                    .body(labelled("Prompt".to_owned(), prompt, None))
+                    .body(labelled(
+                        "New branch".to_owned(),
+                        text_field(self.primary_input.clone(), window, cx),
+                        branch.error.as_deref(),
+                    ))
+                    .body(only)
+                    .body(setup)
+                    .bodies(files)
+                    .body(sheet::note(PUBLISHING_NOTICE, style::muted()))
+                    .foot(
+                        error.as_deref(),
+                        Some(refresh.into_any_element()),
+                        vec![self.cancel_action("Cancel", cx), send.into_any_element()],
                     )
-                    .children(preview_els)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(style::space::S4)
-                            .child(
-                                div()
-                                    .ty(style::ty::CAPTION)
-                                    .text_color(style::muted())
-                                    .child(format!("New destination branch on {host}")),
-                            )
-                            .child(
-                                text_field(self.primary_input.clone()),
-                            )
-                            .children(branch_error.map(sheet::inline_error)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(style::space::S4)
-                            .child(
-                                div()
-                                    .ty(style::ty::CAPTION)
-                                    .text_color(style::muted())
-                                    .child("New prompt (required)"),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "transfer-prompt".into())
-                                    .rounded(style::radius::R6)
-                                    .border_1()
-                                    .border_color(style::edge())
-                                    .bg(style::bg())
-                                    .child(self.prompt_input.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px(style::r(10.))
-                            .py(style::r(8.))
-                            .rounded(style::radius::R6)
-                            .border_1()
-                            .border_color(style::wait())
-                            .bg(style::mix(style::wait(), 0.08, style::panel()))
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::text2())
-                            .child(PUBLISHING_NOTICE),
-                    )
-                    .children(error.as_deref().map(sheet::inline_error))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(style::r(8.))
-                            .child(
-                                sheet::button("transfer-refresh", "Refresh", sheet::Look::Quiet)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let ActiveFlow::UseCurrentFiles(m) = &mut this.flow {
-                                            let effects =
-                                                m.apply(UseCurrentFilesEvent::RefreshPreview);
-                                            this.dispatch(effects, cx);
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(style::r(8.))
-                                    .child(
-                                        cancel_button("Cancel")
-                                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                                    )
-                                    .child(if can_send {
-                                        sheet::button(
-                                            "transfer-send",
-                                            format!("Send to {host}"),
-                                            sheet::Look::Plain,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let ActiveFlow::UseCurrentFiles(m) = &mut this.flow {
-                                                let effects = m.apply(UseCurrentFilesEvent::Send {
-                                                    transfer_id: new_transfer_id(),
-                                                    request_id: LaunchRequestId(
-                                                        chasm_client::new_action_id(),
-                                                    ),
-                                                });
-                                                this.dispatch(effects, cx);
-                                                cx.notify();
-                                            }
-                                        }))
-                                    } else {
-                                        sheet::button_off(
-                                            "transfer-send",
-                                            format!("Send to {host}"),
-                                            sheet::Look::Plain,
-                                        )
-                                    }),
-                            ),
-                    )
-                    .into_any_element()
             }
             UseCurrentFilesState::Sending { phase, .. } => {
                 let stage = phase.stage();
@@ -1280,34 +1215,23 @@ impl TransferSheet {
                 } else {
                     stage.label(&host)
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(sheet::title(&format!("Sending files to {host}"), "", cx))
-                    .child(sheet::checking(&label, cx))
-                    .child(sheet::note(
-                        "Local chats and approvals stay usable while this uploads.",
-                        style::faint(),
-                    ))
-                    .child(
-                        div().flex().justify_end().child(
-                            cancel_button("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                        ),
-                    )
-                    .into_any_element()
+                Parts::new(&format!("Sending files to {host}"), cx)
+                    .body(sheet::checking(&label, cx))
+                    .foot(None, None, vec![self.cancel_action("Cancel", cx)])
             }
-            UseCurrentFilesState::HandedOff { .. } => div()
-                .flex()
-                .flex_col()
-                .gap(style::r(12.))
-                .child(sheet::checking(&format!("Launching agent on {host}…"), cx))
-                .into_any_element(),
+            UseCurrentFilesState::HandedOff { .. } => {
+                Parts::new(&format!("Use current files on {host}"), cx)
+                    .body(sheet::checking(&format!("Launching agent on {host}…"), cx))
+            }
         }
     }
 
-    fn render_bring_back(&self, m: &BringBackMachine, cx: &mut Context<Self>) -> AnyElement {
+    fn render_bring_back(
+        &self,
+        m: &BringBackMachine,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Parts {
         let host = m.ctx.host_name.clone();
         match &m.state {
             BringBackState::PickingLocalRepo {
@@ -1382,31 +1306,20 @@ impl TransferSheet {
                         .collect();
                     repo_list(rows)
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(sheet::title("Bring changes back", "", cx))
-                    .child(sheet::note(
-                        &format!(
-                            "This worktree on {host} isn't paired with a local repository yet. Choose the one to bring its changes into."
-                        ),
+                let filter = (!*pairings_loading)
+                    .then(|| text_field(self.primary_input.clone(), window, cx).into_any_element());
+                Parts::new("Bring changes back", cx)
+                    .body(sheet::note(
+                        "Choose the local project they belong to.",
                         style::muted(),
                     ))
-                    .when(!*pairings_loading, |d| {
-                        d.child(
-                            text_field(self.primary_input.clone()),
-                        )
-                    })
-                    .child(body)
-                    .children(error.as_deref().map(sheet::inline_error))
-                    .child(
-                        div().flex().justify_end().gap(style::r(8.)).child(
-                            cancel_button("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                        ),
+                    .bodies(filter)
+                    .body(body)
+                    .foot(
+                        error.as_deref(),
+                        None,
+                        vec![self.cancel_action("Cancel", cx)],
                     )
-                    .into_any_element()
             }
             BringBackState::Inspecting {
                 mode,
@@ -1415,113 +1328,72 @@ impl TransferSheet {
                 error,
                 ..
             } => {
-                let branch_error = branch.error.as_deref();
-                let include_uncommitted = matches!(mode, TransferMode::WorkingTree {});
-                let show_uncommitted_toggle =
-                    m.had_uncommitted || m.ctx.remote_agent_working || !include_uncommitted;
-                let can_confirm = m.can_confirm();
-                let preview_els = match preview {
-                    Load::Loading => {
-                        vec![sheet::checking(
-                            &format!("Inspecting changes on {host}…"),
-                            cx,
-                        )]
-                    }
-                    Load::Ready(p) => self.render_preview_details(p, cx),
+                let include = matches!(mode, TransferMode::WorkingTree {});
+                let toggle = m.had_uncommitted || m.ctx.remote_agent_working || !include;
+                let files = match preview {
+                    Load::Loading => vec![sheet::checking("Looking at the changes…", cx)],
+                    Load::Ready(p) => self.render_files(p, Going::Back, cx),
                     Load::Failed(e) => vec![sheet::inline_error(e).into_any_element()],
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(sheet::title("Bring changes back", "", cx))
-                    .child(sheet::note(
+                let working = m.ctx.remote_agent_working.then(|| {
+                    sheet::inline_warning(
+                        "An agent is still working there, so uncommitted files may be half done.",
+                    )
+                    .into_any_element()
+                });
+                let uncommitted = toggle.then(|| {
+                    sheet::checkbox(
+                        "transfer-include-uncommitted",
+                        "Include uncommitted files",
+                        None,
+                        include,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let ActiveFlow::BringBack(m) = &mut this.flow {
+                            let toggle = BringBackEvent::ToggleIncludeUncommitted(!include);
+                            let effects = m.apply(toggle);
+                            this.dispatch(effects, cx);
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+                });
+                let label = "Create worktree";
+                let create = match m.can_confirm() {
+                    true => sheet::button("transfer-bring-back", label, sheet::Look::Plain)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let ActiveFlow::BringBack(m) = &mut this.flow {
+                                let effects = m.apply(BringBackEvent::Confirm {
+                                    transfer_id: new_transfer_id(),
+                                });
+                                this.dispatch(effects, cx);
+                                cx.notify();
+                            }
+                        })),
+                    false => sheet::button_off("transfer-bring-back", label, sheet::Look::Plain),
+                };
+                Parts::new("Bring changes back", cx)
+                    .body(sheet::note(
                         &format!(
-                            "Creates a new local review worktree in {}. Never merges, publishes, or modifies any existing local checkout; the remote agent on {host} remains available.",
-                            m.ctx.local_project_name
+                            "Puts them in a new worktree of {} on {}.",
+                            m.ctx.local_project_name,
+                            crate::hosts::local_name_in_text()
                         ),
                         style::muted(),
                     ))
-                    .when(m.ctx.remote_agent_working, |d| {
-                        d.child(sheet::inline_error(
-                            "The remote agent is currently working. Uncommitted edits require a stable snapshot, or choose the last committed revision.",
-                        ))
-                    })
-                    .when(show_uncommitted_toggle, |d| {
-                        d.child(
-                            sheet::checkbox(
-                                "transfer-include-uncommitted",
-                                "Include uncommitted remote edits as uncommitted changes in the new review worktree",
-                                None,
-                                include_uncommitted,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let ActiveFlow::BringBack(m) = &mut this.flow {
-                                    let effects = m.apply(
-                                        BringBackEvent::ToggleIncludeUncommitted(
-                                            !include_uncommitted,
-                                        ),
-                                    );
-                                    this.dispatch(effects, cx);
-                                    cx.notify();
-                                }
-                            })),
-                        )
-                    })
-                    .children(preview_els)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(style::space::S4)
-                            .child(
-                                div()
-                                    .ty(style::ty::CAPTION)
-                                    .text_color(style::muted())
-                                    .child(format!(
-                                        "New local review worktree branch ({})",
-                                        crate::hosts::local_display_name()
-                                    )),
-                            )
-                            .child(
-                                text_field(self.primary_input.clone()),
-                            )
-                            .children(branch_error.map(sheet::inline_error)),
+                    .bodies(working)
+                    .body(labelled(
+                        "New branch".to_owned(),
+                        text_field(self.primary_input.clone(), window, cx),
+                        branch.error.as_deref(),
+                    ))
+                    .bodies(uncommitted)
+                    .bodies(files)
+                    .foot(
+                        error.as_deref(),
+                        None,
+                        vec![self.cancel_action("Cancel", cx), create.into_any_element()],
                     )
-                    .children(error.as_deref().map(sheet::inline_error))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(style::r(8.))
-                            .child(
-                                cancel_button("Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                            )
-                            .child(if can_confirm {
-                                sheet::button(
-                                    "transfer-bring-back",
-                                    "Create review worktree",
-                                    sheet::Look::Plain,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let ActiveFlow::BringBack(m) = &mut this.flow {
-                                        let effects = m.apply(BringBackEvent::Confirm {
-                                            transfer_id: new_transfer_id(),
-                                        });
-                                        this.dispatch(effects, cx);
-                                        cx.notify();
-                                    }
-                                }))
-                            } else {
-                                sheet::button_off(
-                                    "transfer-bring-back",
-                                    "Create review worktree",
-                                    sheet::Look::Plain,
-                                )
-                            }),
-                    )
-                    .into_any_element()
             }
             BringBackState::Returning { phase, .. } => {
                 let stage = phase.stage();
@@ -1535,34 +1407,13 @@ impl TransferSheet {
                 } else {
                     stage.label(&host)
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .child(sheet::title("Bringing changes back", "", cx))
-                    .child(sheet::checking(&label, cx))
-                    .child(
-                        div().flex().justify_end().child(
-                            cancel_button("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                        ),
-                    )
-                    .into_any_element()
+                Parts::new("Bringing changes back", cx)
+                    .body(sheet::checking(&label, cx))
+                    .foot(None, None, vec![self.cancel_action("Cancel", cx)])
             }
-            BringBackState::Done { branch, .. } => div()
-                .flex()
-                .flex_col()
-                .gap(style::r(12.))
-                .child(
-                    div()
-                        .ty(style::ty::BODY)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(style::strong())
-                        .child(SharedString::from(format!(
-                            "Review worktree ready: {branch}"
-                        ))),
-                )
-                .into_any_element(),
+            BringBackState::Done { branch, .. } => {
+                Parts::new(&format!("Worktree ready: {branch}"), cx)
+            }
         }
     }
 }
@@ -1575,15 +1426,22 @@ impl Focusable for TransferSheet {
 
 impl Render for TransferSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match &self.flow {
-            ActiveFlow::Seed(m) => self.render_seed(m, cx),
-            ActiveFlow::UseCurrentFiles(m) => self.render_use_current_files(m, cx),
-            ActiveFlow::BringBack(m) => self.render_bring_back(m, cx),
+        self.focus_field(window, cx);
+        let parts = match &self.flow {
+            ActiveFlow::Seed(m) => self.render_seed(m, window, cx),
+            ActiveFlow::UseCurrentFiles(m) => self.render_use_current_files(m, window, cx),
+            ActiveFlow::BringBack(m) => self.render_bring_back(m, window, cx),
         };
-        let body = div()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(body);
-        sheet::sheet(KEY_CONTEXT, &self.focus, window, div(), body, div())
+        // A press beside the panel cancels; one on it doesn't.
+        let held = |part: AnyElement| {
+            div()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(part)
+        };
+        let head = held(parts.head);
+        let body = held(parts.body.into_any_element());
+        let foot = held(parts.foot.into_any_element());
+        sheet::sheet(KEY_CONTEXT, &self.focus, window, head, body, foot)
             .children(maybe_target(|| "transfer-sheet"))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.cancel(cx)))
             .on_action(

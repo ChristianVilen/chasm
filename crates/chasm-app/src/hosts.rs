@@ -720,6 +720,15 @@ pub fn local_display_name() -> &'static str {
     }
 }
 
+/// [`local_display_name`] within a sentence.
+pub fn local_name_in_text() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "this Mac"
+    } else {
+        "this machine"
+    }
+}
+
 /// Change events emitted by [`HostRegistry`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostChange {

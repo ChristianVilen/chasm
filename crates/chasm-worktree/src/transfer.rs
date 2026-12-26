@@ -192,8 +192,6 @@ pub struct TransferPreview {
     pub untracked_count: u64,
     pub ignored_count: u64,
     pub sensitive_paths: Vec<String>,
-    pub omissions: Vec<String>,
-    pub warnings: Vec<String>,
 }
 
 /// Immutable outgoing snapshot pointing at a single private ref.
@@ -329,7 +327,6 @@ pub fn preview(
     tools: &Tools,
     dir: &Path,
     mode: TransferMode,
-    max_bytes: u64,
 ) -> Result<TransferPreview, TransferError> {
     let top = resolve_worktree_top(tools, dir)?;
     let obj_fmt = object_format(tools, &top)?;
@@ -413,33 +410,6 @@ pub fn preview(
         }
     }
 
-    let mut omissions = Vec::new();
-    let mut warnings = Vec::new();
-    if ignored_count > 0 {
-        omissions.push(format!(
-            "{ignored_count} ignored file or directory entr{} will not be transferred",
-            if ignored_count == 1 { "y" } else { "ies" }
-        ));
-        warnings.push(
-            "Ignored files (such as local .env configs) stay on this machine; configure secrets separately on the destination.".into(),
-        );
-    }
-    if !sensitive_paths.is_empty() {
-        warnings.push(format!(
-            "Potentially sensitive paths included: {}",
-            sensitive_paths.join(", ")
-        ));
-    }
-    warnings.push(
-        "The transferred branch contains real Git history; later pushes or merges can publish it."
-            .into(),
-    );
-    if total_bytes > max_bytes {
-        warnings.push(format!(
-            "Estimated working-tree changes ({total_bytes} bytes) exceed bundle cap ({max_bytes} bytes); compressed bundle may still fail if over the limit."
-        ));
-    }
-
     let token = PreviewToken {
         worktree_top: top,
         head,
@@ -462,9 +432,58 @@ pub fn preview(
         untracked_count,
         ignored_count,
         sensitive_paths,
-        omissions,
-        warnings,
     })
+}
+
+/// The commits of a worktree since a base, and what they change together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commits {
+    pub commits: u64,
+    pub changes: Vec<TransferFileChange>,
+}
+
+/// What `head` has since the last commit it shares with `base`, a branch or
+/// commit; `None` if `base` isn't known here or shares none.
+pub fn commits_since(
+    tools: &Tools,
+    dir: &Path,
+    base: &str,
+    head: &str,
+) -> Result<Option<Commits>, TransferError> {
+    let top = resolve_worktree_top(tools, dir)?;
+    let base = format!("{base}^{{commit}}");
+    let base = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &base,
+    ];
+    let Some(base) = no_hooks_maybe(tools, &top, &base)? else {
+        return Ok(None);
+    };
+    let Some(fork) = no_hooks_maybe(tools, &top, &["merge-base", &base, head])? else {
+        return Ok(None);
+    };
+    let range = format!("{fork}..{head}");
+    let commits = no_hooks_text(tools, &top, &["rev-list", "--count", &range])?;
+    let entries = diff(tools, &top, &fork, head, IndexPolicy::Transfer)?;
+    let kept = entries.iter().filter(|(status, _)| *status != 'D');
+    let kept: Vec<String> = kept.map(|(_, path)| path.clone()).collect();
+    let sizes = tree_blob_sizes(tools, &top, head, &kept)?;
+    let changes = entries
+        .into_iter()
+        .map(|(status, path)| TransferFileChange {
+            size_bytes: sizes.get(&path).copied().unwrap_or(0),
+            sensitive: is_sensitive_path(&path),
+            untracked: false,
+            status,
+            path,
+        });
+    Ok(Some(Commits {
+        commits: commits.trim().parse().unwrap_or(0),
+        changes: changes.collect(),
+    }))
 }
 
 /// Re-verifies the worktree against `expected` and freezes the outgoing object

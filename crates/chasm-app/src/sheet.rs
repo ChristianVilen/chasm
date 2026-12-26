@@ -39,8 +39,16 @@ pub(crate) fn note(text: &str, color: gpui::Rgba) -> gpui::Div {
 /// destructive button. It starts at the field's left edge, so it reads as
 /// part of the form.
 pub(crate) fn inline_error(text: &str) -> gpui::Div {
+    inline_message(text, style::mix(style::fail(), 0.55, style::muted()))
+}
+
+/// Something to know before going on, in the form of an [`inline_error`].
+pub(crate) fn inline_warning(text: &str) -> gpui::Div {
+    inline_message(text, style::wait())
+}
+
+fn inline_message(text: &str, color: gpui::Rgba) -> gpui::Div {
     let ty = style::ty::LABEL;
-    let color = style::mix(style::fail(), 0.55, style::muted());
     div()
         .flex()
         .items_start()

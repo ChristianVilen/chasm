@@ -64,8 +64,7 @@ fn sample_preview(head: &str, mode: TransferMode, total_bytes: u64) -> TransferP
         untracked_count: 1,
         ignored_count: 2,
         sensitive_paths: vec![".env.local".to_owned()],
-        omissions: vec!["config/secret.yaml".to_owned()],
-        warnings: vec!["Check ignored config files".to_owned()],
+        committed: None,
     }
 }
 
@@ -835,7 +834,7 @@ fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
     assert!(!m.can_send());
     m.apply(UseCurrentFilesEvent::SetPrompt("Fix parser".into()));
     assert!(m.can_send());
-    assert!(PUBLISHING_NOTICE.contains("real history"));
+    assert!(PUBLISHING_NOTICE.contains("commits you haven't pushed"));
 
     // PreviewChanged on PrepareOutgoing bounces cleanly back to Previewing with
     // notice while preserving cached remote branch collision checks and trust_setup.
@@ -1100,6 +1099,7 @@ fn bring_back_defaults_safely_when_working_and_uses_returns_ref() {
             local_head_at_departure: Some("local-head-0".into()),
             return_transport_tip: None,
         }),
+        base: Some("main".into()),
     };
     let (mut m, _) = BringBackMachine::new(ctx);
     assert!(matches!(
@@ -1482,6 +1482,7 @@ fn bring_back_latches_uncommitted_toggle_when_switched_to_committed_only() {
         local_project_name: "ledger".into(),
         local_projects: Vec::new(),
         origin: None,
+        base: Some("main".into()),
     };
     let (mut m, _) = BringBackMachine::new(ctx);
     let op_gen = m.op_gen;
@@ -1494,7 +1495,15 @@ fn bring_back_latches_uncommitted_toggle_when_switched_to_committed_only() {
         )),
     });
     assert!(m.had_uncommitted);
-    m.apply(BringBackEvent::ToggleIncludeUncommitted(false));
+    // The commits it lists are those since the base, whatever is included.
+    let effects = m.apply(BringBackEvent::ToggleIncludeUncommitted(false));
+    let asked = effects.iter().any(|e| {
+        matches!(e, Effect::FetchRemote {
+            query: chasm_protocol::TransferFetch::Preview { base: Some(base), .. },
+            ..
+        } if base == "main")
+    });
+    assert!(asked, "{effects:?}");
     let op_gen = m.op_gen;
     m.apply(BringBackEvent::PreviewReady {
         op_gen,
@@ -1541,6 +1550,7 @@ fn bring_back_never_auto_pairs_unrelated_repos_with_same_display_name() {
         local_project_name: String::new(),
         local_projects: local_projects.clone(),
         origin: None,
+        base: Some("main".into()),
     };
     let (mut m, init_effects) = BringBackMachine::new(ctx);
     assert!(matches!(
@@ -1602,6 +1612,7 @@ fn bring_back_never_auto_pairs_unrelated_repos_with_same_display_name() {
         local_project_name: String::new(),
         local_projects,
         origin: None,
+        base: Some("main".into()),
     };
     let (mut m2, _) = BringBackMachine::new(ctx2);
     let op_gen = m2.op_gen;
@@ -1748,6 +1759,12 @@ fn use_current_files_sheet_takes_a_prompt(cx: &mut gpui::TestAppContext) {
     let (branch, prompt, sendable) = fields(cx);
     assert_eq!((prompt.as_str(), sendable), ("", false));
 
+    // The prompt has the focus as the fields come, and says so.
+    cx.simulate_input("Do");
+    cx.run_until_parked();
+    assert_eq!(fields(cx).1, "Do");
+    cx.simulate_keystrokes("backspace backspace");
+
     // Near the box's edge, not on a line of text.
     let bounds = cx.debug_bounds("transfer-prompt").unwrap();
     let corner = bounds.bottom_right() - gpui::point(gpui::px(4.), gpui::px(4.));
@@ -1766,10 +1783,16 @@ fn use_current_files_sheet_takes_a_prompt(cx: &mut gpui::TestAppContext) {
     assert_eq!(other.replace('x', ""), branch.replace('x', ""));
     assert_ne!(other, branch);
 
-    // A label too long for its line leaves the box its size.
-    let short = cx.debug_bounds("transfer-committed-only-box").unwrap();
-    let long = cx.debug_bounds("transfer-trust-setup-box").unwrap();
-    assert_eq!(long.size, short.size);
+    // In a window too low for all of it, the buttons are in view.
+    let low = gpui::size(gpui::px(1000.), gpui::px(320.));
+    cx.simulate_resize(low);
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("sheet-panel").unwrap();
+    let foot = cx.debug_bounds("transfer-foot").unwrap();
+    assert!(panel.bottom() <= low.height, "{panel:?}");
+    assert!(foot.bottom() <= panel.bottom(), "{foot:?} in {panel:?}");
+    let prompt = cx.debug_bounds("transfer-prompt").unwrap();
+    assert!(prompt.top() < foot.top(), "{prompt:?} above {foot:?}");
 }
 
 #[test]

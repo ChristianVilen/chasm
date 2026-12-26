@@ -69,8 +69,11 @@ impl ChangesView {
         let departure_toggle = (changes && self.departure.has_origin()).then(|| {
             let active = self.departure.is_active();
             let tip = match active {
-                true => "Show the full branch history",
-                false => "Show changes made after the files departed this Mac",
+                true => "Show the full branch history".to_owned(),
+                false => format!(
+                    "Show changes made after the files left {}",
+                    crate::hosts::local_name_in_text()
+                ),
             };
             div()
                 .id("changes-since-departure")
@@ -89,7 +92,7 @@ impl ChangesView {
                     true => d.bg(style::sel()).text_color(style::text()),
                     false => d.text_color(style::muted()).tinted_to(style::text()),
                 })
-                .tooltip_beside(move |_, cx| crate::tooltip::keyed(tip, None::<&str>, cx))
+                .tooltip_beside(move |_, cx| crate::tooltip::keyed(tip.clone(), None::<&str>, cx))
                 .child("Since departure")
                 .on_click(cx.listener(move |this, _, _, cx| this.set_since_departure(!active, cx)))
         });
@@ -114,7 +117,10 @@ impl ChangesView {
                     .tinted_to(style::text())
                     .tooltip_beside(|_, cx| {
                         crate::tooltip::keyed(
-                            "Copy changes from this remote worktree back to this Mac",
+                            format!(
+                                "Copy these changes to {}",
+                                crate::hosts::local_name_in_text()
+                            ),
                             None::<&str>,
                             cx,
                         )

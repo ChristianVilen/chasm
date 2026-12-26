@@ -162,6 +162,15 @@ pub struct TransferFileEntry {
     pub sensitive: bool,
 }
 
+/// The commits a transfer brings along since its base.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferCommits {
+    pub commits: u64,
+    /// The files they change, as `HEAD` has them.
+    pub files: Vec<TransferFileEntry>,
+    pub omitted_files: u64,
+}
+
 /// Bounded preview of what a transfer will send.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferPreview {
@@ -170,6 +179,9 @@ pub struct TransferPreview {
     pub files: Vec<TransferFileEntry>,
     #[serde(default)]
     pub omitted_files: u64,
+    /// What the commits since the asked base change, if it is known here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed: Option<TransferCommits>,
     pub total_bytes: u64,
     pub tracked_changes: u64,
     pub deletions: u64,
@@ -177,10 +189,6 @@ pub struct TransferPreview {
     pub ignored_count: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sensitive_paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub omissions: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
 }
 
 /// Immutable bundle manifest exchanged over control IPC before bulk transfer.
@@ -335,6 +343,10 @@ pub enum TransferFetch {
         project: ProjectId,
         worktree: String,
         mode: TransferMode,
+        /// A branch or commit: with one, the preview tells the
+        /// [`TransferCommits`] since the last commit `HEAD` shares with it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
     },
     Status {
         transfer_id: TransferId,

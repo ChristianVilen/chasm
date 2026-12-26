@@ -27,9 +27,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use chasm_protocol::{
     ActResult, Created, FetchBody, FetchError, MAX_TRANSFER_BUNDLE_BYTES,
     MAX_TRANSFER_PREVIEW_FILES, ProjectId, Rejection, SinceDepartureDiff, TransferAction,
-    TransferCreated, TransferDirection, TransferFetch, TransferFetchBody, TransferFileEntry,
-    TransferId, TransferManifest, TransferMode, TransferPreview, TransferPreviewToken,
-    TransferRecord, TransferState,
+    TransferCommits, TransferCreated, TransferDirection, TransferFetch, TransferFetchBody,
+    TransferFileEntry, TransferId, TransferManifest, TransferMode, TransferPreview,
+    TransferPreviewToken, TransferRecord, TransferState,
 };
 use chasm_worktree::transfer::{self as wt, INCOMING_PREFIX, RETURNS_PREFIX, SinceDepartureResult};
 use chasm_worktree::{CreatePlan, FailKind, Step, StepCtx, create};
@@ -458,6 +458,24 @@ pub(crate) fn act(shared: &Arc<Shared>, action: &TransferAction) -> (ActResult, 
     }
 }
 
+/// The first of `changes` as a preview lists them, and how many it leaves
+/// out.
+fn listed(changes: Vec<wt::TransferFileChange>) -> (Vec<TransferFileEntry>, u64) {
+    let total = changes.len();
+    let files = changes.into_iter().take(MAX_TRANSFER_PREVIEW_FILES);
+    let files: Vec<_> = files
+        .map(|c| TransferFileEntry {
+            path: c.path,
+            status: c.status,
+            size_bytes: c.size_bytes,
+            untracked: c.untracked,
+            sensitive: c.sensitive,
+        })
+        .collect();
+    let omitted = total.saturating_sub(files.len()) as u64;
+    (files, omitted)
+}
+
 /// Handles [`chasm_protocol::FetchReq::Transfer`].
 pub(crate) fn fetch(shared: &Shared, query: &TransferFetch) -> Result<FetchBody, FetchError> {
     let body = match query {
@@ -489,6 +507,7 @@ pub(crate) fn fetch(shared: &Shared, query: &TransferFetch) -> Result<FetchBody,
             project,
             worktree,
             mode,
+            base,
         } => {
             let profile = crate::profile::of_project(shared, project).map_err(fetch_internal)?;
             let tools = crate::worktree::tools_for(shared, &profile).map_err(fetch_internal)?;
@@ -498,26 +517,23 @@ pub(crate) fn fetch(shared: &Shared, query: &TransferFetch) -> Result<FetchBody,
                 TransferMode::WorkingTree {} => wt::TransferMode::WorkingTree,
                 TransferMode::CommittedOnly {} => wt::TransferMode::CommittedOnly,
             };
-            let prev =
-                wt::preview(&tools, &wt_path, wt_mode, MAX_TRANSFER_BUNDLE_BYTES).map_err(|e| {
-                    FetchError::InvalidInput {
-                        message: e.to_string(),
-                    }
-                })?;
-            let total_files = prev.changes.len();
-            let files: Vec<TransferFileEntry> = prev
-                .changes
-                .into_iter()
-                .take(MAX_TRANSFER_PREVIEW_FILES)
-                .map(|c| TransferFileEntry {
-                    path: c.path,
-                    status: c.status,
-                    size_bytes: c.size_bytes,
-                    untracked: c.untracked,
-                    sensitive: c.sensitive,
-                })
-                .collect();
-            let omitted_files = total_files.saturating_sub(files.len()) as u64;
+            let invalid = |e: wt::TransferError| FetchError::InvalidInput {
+                message: e.to_string(),
+            };
+            let prev = wt::preview(&tools, &wt_path, wt_mode).map_err(invalid)?;
+            let commits = match base {
+                Some(base) => wt::commits_since(&tools, &wt_path, base, &prev.token.head),
+                None => Ok(None),
+            };
+            let committed = commits.map_err(invalid)?.map(|c| {
+                let (files, omitted_files) = listed(c.changes);
+                TransferCommits {
+                    commits: c.commits,
+                    files,
+                    omitted_files,
+                }
+            });
+            let (files, omitted_files) = listed(prev.changes);
             TransferFetchBody::Preview {
                 preview: TransferPreview {
                     token: TransferPreviewToken {
@@ -530,14 +546,13 @@ pub(crate) fn fetch(shared: &Shared, query: &TransferFetch) -> Result<FetchBody,
                     },
                     files,
                     omitted_files,
+                    committed,
                     total_bytes: prev.total_bytes,
                     tracked_changes: prev.tracked_changes,
                     deletions: prev.deletions,
                     untracked_count: prev.untracked_count,
                     ignored_count: prev.ignored_count,
                     sensitive_paths: prev.sensitive_paths,
-                    omissions: prev.omissions,
-                    warnings: prev.warnings,
                 },
             }
         }
@@ -2183,6 +2198,7 @@ mod replay_tests {
                 project: project.clone(),
                 worktree: real.to_string_lossy().into_owned(),
                 mode: TransferMode::CommittedOnly {},
+                base: None,
             },
         )
         .unwrap() else {

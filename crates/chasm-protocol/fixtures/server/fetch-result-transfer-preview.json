@@ -23,7 +23,20 @@
                 "untracked_count": 0,
                 "ignored_count": 0,
                 "files": [],
-                "omitted_files": 0
+                "omitted_files": 0,
+                "committed": {
+                  "commits": 1,
+                  "files": [
+                    {
+                      "path": "src/lib.rs",
+                      "status": "M",
+                      "size_bytes": 12,
+                      "untracked": false,
+                      "sensitive": false
+                    }
+                  ],
+                  "omitted_files": 0
+                }
               }
             }
           }

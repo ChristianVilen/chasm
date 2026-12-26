@@ -142,6 +142,7 @@ impl DepartureComparison {
                 project: wt.project.clone(),
                 worktree: wt.path.clone(),
                 mode: TransferMode::CommittedOnly {},
+                base: None,
             }),
         }
     }
@@ -445,8 +446,7 @@ mod tests {
                     untracked_count: 0,
                     ignored_count: 0,
                     sensitive_paths: Vec::new(),
-                    omissions: Vec::new(),
-                    warnings: Vec::new(),
+                    committed: None,
                 },
             }),
         }
@@ -552,6 +552,7 @@ mod tests {
                     project,
                     worktree,
                     mode: TransferMode::CommittedOnly {},
+                    base: None,
                 } if project.0 == "p" && worktree == "/w"
             )
         ));

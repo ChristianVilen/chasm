@@ -5032,6 +5032,9 @@ impl Shell {
             local_project,
             local_project_name,
             local_projects,
+            base: (origin.as_ref())
+                .and_then(|o| o.departure_tip.clone())
+                .or_else(|| wt_group.base.clone()),
             origin,
         })
     }

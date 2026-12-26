@@ -196,6 +196,7 @@ fn prepare_import_reserve_setup_collision_and_receipt_lookup() {
             project: project.clone(),
             worktree: repo.to_string_lossy().into_owned(),
             mode: TransferMode::WorkingTree {},
+            base: None,
         },
     )
     .unwrap()
@@ -633,6 +634,7 @@ fn review_regressions_identity_binding_missing_baseline_and_launch_cancel() {
                 project: project.clone(),
                 worktree: foreign_repo.to_string_lossy().into_owned(),
                 mode: TransferMode::WorkingTree {},
+                base: None,
             }
         ),
         Err(FetchError::InvalidInput { .. })

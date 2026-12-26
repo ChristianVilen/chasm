@@ -93,16 +93,9 @@ fn staged_content_excluded_and_local_state_and_checkpoint_intact() {
         .unwrap();
     assert_eq!(cp.head.as_deref(), Some(head_before.as_str()));
 
-    let prev = preview(
-        &tools(),
-        mac_dir,
-        TransferMode::WorkingTree,
-        DEFAULT_MAX_BUNDLE_BYTES,
-    )
-    .unwrap();
+    let prev = preview(&tools(), mac_dir, TransferMode::WorkingTree).unwrap();
     assert!(prev.ignored_count >= 1);
     assert!(prev.sensitive_paths.iter().any(|p| p == ".env.shared"));
-    assert!(prev.warnings.iter().any(|w| w.contains("real Git history")));
 
     let snap = freeze_outgoing(&tools(), mac_dir, "tx-1", &prev.token, 2_000).unwrap();
     assert!(snap.is_wip);
@@ -185,13 +178,7 @@ fn committed_only_skips_dirty_edits() {
     let mac = init_repo();
     write(mac.path(), "parser.rs", "dirty-not-sent\n");
     let head = git(mac.path(), &["rev-parse", "HEAD"]).trim().to_owned();
-    let prev = preview(
-        &tools(),
-        mac.path(),
-        TransferMode::CommittedOnly,
-        DEFAULT_MAX_BUNDLE_BYTES,
-    )
-    .unwrap();
+    let prev = preview(&tools(), mac.path(), TransferMode::CommittedOnly).unwrap();
     assert!(prev.changes.is_empty());
     let snap = freeze_outgoing(&tools(), mac.path(), "tx-clean", &prev.token, 1_000).unwrap();
     assert!(!snap.is_wip);
@@ -204,24 +191,14 @@ fn preview_and_freeze_reject_all_unsupported_states() {
     let unborn = tempfile::tempdir().unwrap();
     git(unborn.path(), &["init", "-q", "-b", "main"]);
     assert!(matches!(
-        preview(
-            &tools(),
-            unborn.path(),
-            TransferMode::WorkingTree,
-            DEFAULT_MAX_BUNDLE_BYTES
-        ),
+        preview(&tools(), unborn.path(), TransferMode::WorkingTree),
         Err(TransferError::UnbornHead)
     ));
 
     // 2. Not a git repo
     let plain = tempfile::tempdir().unwrap();
     assert!(matches!(
-        preview(
-            &tools(),
-            plain.path(),
-            TransferMode::WorkingTree,
-            DEFAULT_MAX_BUNDLE_BYTES
-        ),
+        preview(&tools(), plain.path(), TransferMode::WorkingTree),
         Err(TransferError::NotGit)
     ));
 
@@ -249,12 +226,7 @@ fn preview_and_freeze_reject_all_unsupported_states() {
         .unwrap();
     assert!(!merge_out.status.success());
     assert!(matches!(
-        preview(
-            &tools(),
-            d,
-            TransferMode::WorkingTree,
-            DEFAULT_MAX_BUNDLE_BYTES
-        ),
+        preview(&tools(), d, TransferMode::WorkingTree),
         Err(TransferError::Conflicted { .. })
     ));
 
@@ -265,12 +237,7 @@ fn preview_and_freeze_reject_all_unsupported_states() {
     git(&sub, &["init", "-q", "-b", "main"]);
     write(&sub, "x.txt", "nested\n");
     assert!(matches!(
-        preview(
-            &tools(),
-            nested.path(),
-            TransferMode::WorkingTree,
-            DEFAULT_MAX_BUNDLE_BYTES
-        ),
+        preview(&tools(), nested.path(), TransferMode::WorkingTree),
         Err(TransferError::NestedRepo { .. })
     ));
 
@@ -282,12 +249,7 @@ fn preview_and_freeze_reject_all_unsupported_states() {
         "[submodule \"dep\"]\n\tpath = dep\n\turl = https://example.org/dep.git\n",
     );
     assert!(matches!(
-        preview(
-            &tools(),
-            subm.path(),
-            TransferMode::WorkingTree,
-            DEFAULT_MAX_BUNDLE_BYTES
-        ),
+        preview(&tools(), subm.path(), TransferMode::WorkingTree),
         Err(TransferError::UnsupportedSubmodule { .. })
     ));
 
@@ -295,12 +257,7 @@ fn preview_and_freeze_reject_all_unsupported_states() {
     let sparse = init_repo();
     git(sparse.path(), &["config", "core.sparseCheckout", "true"]);
     assert!(matches!(
-        preview(
-            &tools(),
-            sparse.path(),
-            TransferMode::WorkingTree,
-            DEFAULT_MAX_BUNDLE_BYTES
-        ),
+        preview(&tools(), sparse.path(), TransferMode::WorkingTree),
         Err(TransferError::UnsupportedSparseCheckout)
     ));
 
@@ -317,19 +274,13 @@ fn preview_and_freeze_reject_all_unsupported_states() {
         "version https://git-lfs.github.com/spec/v1\noid sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nsize 1234\n",
     );
     assert!(matches!(
-        preview(&tools(), lfs.path(), TransferMode::WorkingTree, DEFAULT_MAX_BUNDLE_BYTES),
+        preview(&tools(), lfs.path(), TransferMode::WorkingTree),
         Err(TransferError::MissingLfsContent { paths }) if paths == vec!["big.bin".to_owned()]
     ));
 
     // 8. Changed working tree & changed HEAD since preview
     let drift = init_repo();
-    let prev = preview(
-        &tools(),
-        drift.path(),
-        TransferMode::WorkingTree,
-        DEFAULT_MAX_BUNDLE_BYTES,
-    )
-    .unwrap();
+    let prev = preview(&tools(), drift.path(), TransferMode::WorkingTree).unwrap();
     write(drift.path(), "parser.rs", "edited-after-preview\n");
     assert!(matches!(
         freeze_outgoing(&tools(), drift.path(), "tx-drift", &prev.token, 1_000),
@@ -351,12 +302,7 @@ fn preview_and_freeze_reject_all_unsupported_states() {
     );
     write(assumed.path(), "parser.rs", "disk-version\n");
     assert!(matches!(
-        preview(
-            &tools(),
-            assumed.path(),
-            TransferMode::WorkingTree,
-            DEFAULT_MAX_BUNDLE_BYTES
-        ),
+        preview(&tools(), assumed.path(), TransferMode::WorkingTree),
         Err(TransferError::UnsupportedSparseCheckout)
     ));
 }
@@ -436,13 +382,7 @@ fn bundle_verification_missing_prereq_seed_fallback_and_hooks_disabled() {
     write(mac.path(), "parser.rs", "v2\n");
     git(mac.path(), &["commit", "-qam", "v2"]);
 
-    let prev = preview(
-        &tools(),
-        mac.path(),
-        TransferMode::WorkingTree,
-        DEFAULT_MAX_BUNDLE_BYTES,
-    )
-    .unwrap();
+    let prev = preview(&tools(), mac.path(), TransferMode::WorkingTree).unwrap();
     let snap = freeze_outgoing(&tools(), mac.path(), "tx-bundle", &prev.token, 1_000).unwrap();
 
     // Incremental bundle against `base`.
@@ -555,13 +495,7 @@ fn reverse_dirty_return_and_since_departure_diff() {
 
     // Local departure with dirty working tree.
     write(mac.path(), "parser.rs", "departed\n");
-    let mac_prev = preview(
-        &tools(),
-        mac.path(),
-        TransferMode::WorkingTree,
-        DEFAULT_MAX_BUNDLE_BYTES,
-    )
-    .unwrap();
+    let mac_prev = preview(&tools(), mac.path(), TransferMode::WorkingTree).unwrap();
     let mac_head = git(mac.path(), &["rev-parse", "HEAD"]).trim().to_owned();
     let mac_index = git(mac.path(), &["write-tree"]).trim().to_owned();
     let departure = freeze_outgoing(&tools(), mac.path(), "dep-1", &mac_prev.token, 1_000).unwrap();
@@ -604,13 +538,20 @@ fn reverse_dirty_return_and_since_departure_diff() {
     git(&wt_path, &["commit", "-qm", "add worker"]);
     write(&wt_path, "notes.txt", "uncommitted remote edit\n");
 
-    let ret_prev = preview(
-        &tools(),
-        &wt_path,
-        TransferMode::WorkingTree,
-        DEFAULT_MAX_BUNDLE_BYTES,
-    )
-    .unwrap();
+    let ret_prev = preview(&tools(), &wt_path, TransferMode::WorkingTree).unwrap();
+    // What comes back since the departure: the commit's file, apart from the
+    // uncommitted one the preview lists.
+    let since = |base: &str| commits_since(&tools(), &wt_path, base, &ret_prev.token.head).unwrap();
+    let brought = since(&departure.tip_oid).unwrap();
+    assert_eq!(brought.commits, 1);
+    let listed: Vec<_> = (brought.changes.iter())
+        .map(|c| (c.status, c.path.as_str(), c.size_bytes))
+        .collect();
+    assert_eq!(listed, [('A', "worker.rs", 15)]);
+    assert!(ret_prev.changes.iter().any(|c| c.path == "notes.txt"));
+    assert_eq!(since("no-such-branch"), None);
+    assert_eq!(since("--all"), None);
+
     let ret_snap = freeze_return(&tools(), &wt_path, "ret-1", &ret_prev.token, 2_000).unwrap();
     assert!(ret_snap.is_wip);
 

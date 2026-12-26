@@ -24,8 +24,10 @@ use crate::transfer::origin::TransferOrigin;
 /// Threshold above which initial transfers show an explicit large-size notice.
 pub(crate) const LARGE_TRANSFER_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Required notice displayed before sending any local file-copy snapshot.
-pub(crate) const PUBLISHING_NOTICE: &str = "The starting commit on the job branch is real history; a later push or merge can include all of it.";
+/// Said before sending files: the branch they go on starts at this machine's
+/// commit.
+pub(crate) const PUBLISHING_NOTICE: &str =
+    "Pushing the new branch also publishes the commits you haven't pushed.";
 
 /// Incoming ref prefix expected by `chasm-daemon` for incoming/seed imports.
 pub(crate) const INCOMING_REF_PREFIX: &str = "refs/chasm/incoming/";
@@ -1189,6 +1191,7 @@ impl SeedMachine {
                     project: repo.project.clone(),
                     worktree: repo.main_root.clone(),
                     mode: TransferMode::CommittedOnly {},
+                    base: None,
                 };
                 let size_path = PathBuf::from(&repo.main_root);
                 self.state = SeedState::Confirming {
@@ -2211,6 +2214,7 @@ impl UseCurrentFilesMachine {
                 project: self.ctx.local_project.clone(),
                 worktree: self.ctx.local_worktree.path.clone(),
                 mode,
+                base: None,
             },
         }];
         if need_branches {
@@ -2930,6 +2934,9 @@ pub(crate) struct BringBackContext {
     /// Origin provenance from the remote worktree, if it started from a local
     /// snapshot (`departure_transfer_id`, `departure_tip`).
     pub origin: Option<TransferOrigin>,
+    /// What its commits are listed since, on the server: the snapshot it
+    /// started from, else the branch it merges into.
+    pub base: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3237,6 +3244,7 @@ impl BringBackMachine {
                     project: self.ctx.remote_project.clone(),
                     worktree: self.ctx.remote_worktree.path.clone(),
                     mode,
+                    base: self.ctx.base.clone(),
                 },
             },
             Effect::FetchLocalBranches {
