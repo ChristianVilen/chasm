@@ -660,6 +660,7 @@ mod tests {
                 attachments: Vec::new(),
             },
             queued: Vec::new(),
+            edit: None,
             stash: Vec::new(),
             outbox: Vec::new(),
             resume_blocked: None,
@@ -850,6 +851,7 @@ mod tests {
         let mut quiet = live(TurnState::Idle {}, None);
         quiet.queued.push(QueuedPrompt {
             source: None,
+            editable: true,
             action: ACTION.parse().unwrap(),
             text: "hi".into(),
             attachments: Vec::new(),

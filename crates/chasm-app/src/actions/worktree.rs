@@ -136,7 +136,7 @@ impl Actions {
             if !draft.body().is_empty()
                 || draft.conflict().is_some()
                 || draft.sending()
-                || self.imports.contains_key(session)
+                || self.imports.contains_key(&(*session, None))
             {
                 return false;
             }

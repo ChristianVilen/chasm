@@ -135,15 +135,16 @@ impl ChatView {
     /// Puts `draft`, a side chat's command chasmd refused, back in the
     /// composer, unless something was typed there since.
     pub(crate) fn restore_side_chat_draft(&mut self, draft: &str, cx: &mut Context<Self>) {
-        if !self.draft_text(cx).trim().is_empty() {
+        let session = self.session;
+        let text = self.actions.read(cx).draft(session).map(|d| d.text());
+        if text.is_some_and(|t| !t.trim().is_empty()) {
             return;
         }
-        let session = self.session;
         self.actions
             .update(cx, |a, cx| a.edited(session, draft, cx));
-        // An answer showing keeps the editor; the question comes back with
-        // the follow-up.
-        if self.answering.is_none() {
+        // An answer or an edit showing keeps the editor; the question comes
+        // back with the follow-up.
+        if self.answering.is_none() && self.editing.is_none() {
             self.editor.update(cx, |e, cx| {
                 e.set_text(draft, cx);
                 e.select_range(draft.len()..draft.len(), cx);

@@ -186,9 +186,19 @@
                 }
               ],
               "mode": "Queue",
-              "queued_ms": 1764850095000
+              "queued_ms": 1764850095000,
+              "editable": true
             }
           ],
+          "edit": {
+            "id": "01JEB6QA00000000000000000B",
+            "prompt": "01JEB6QA00000000000000000A",
+            "draft": {
+              "rev": 3,
+              "text": "then update the docs and"
+            },
+            "holds": true
+          },
           "outbox": [
             {
               "intent_id": "dispatch:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:01JEB6Q9X1Y2Z3A4B5C6D7E8F9",

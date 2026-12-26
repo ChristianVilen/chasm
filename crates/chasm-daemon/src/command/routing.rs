@@ -51,7 +51,11 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::Resend { session, .. }
         | Action::Discard { session, .. }
         | Action::EditQueued { session, .. }
+        | Action::SetQueuedEdit { session, .. }
+        | Action::SaveQueuedEdit { session, .. }
+        | Action::CancelQueuedEdit { session, .. }
         | Action::RemoveQueued { session, .. }
+        | Action::RestoreQueued { session, .. }
         | Action::MoveQueued { session, .. }
         | Action::Wake { session }
         | Action::UndoSnooze { session, .. }
@@ -234,8 +238,12 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         | Action::Resend { .. }
         | Action::Discard { .. }
         | Action::EditQueued { .. }
+        | Action::SetQueuedEdit { .. }
+        | Action::SaveQueuedEdit { .. }
+        | Action::CancelQueuedEdit { .. }
         | Action::SendQueuedNow { .. }
         | Action::RemoveQueued { .. }
+        | Action::RestoreQueued { .. }
         | Action::MoveQueued { .. }
         | Action::Snooze { .. }
         | Action::Wake { .. }

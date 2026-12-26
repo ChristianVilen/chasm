@@ -62,6 +62,7 @@ pub mod model;
 mod output;
 mod patch;
 mod path_probe;
+mod queued_edit;
 pub(crate) mod quote;
 mod recall;
 mod reveal;
@@ -210,6 +211,12 @@ pub struct ChatView {
     /// editor shows its own answer, and the follow-up draft waits in
     /// [`Actions`] until the form closes.
     answering: Option<(RequestId, usize)>,
+    /// The edit of a queued prompt the composer shows in place of the
+    /// draft, which waits in [`Actions`] with its caret here.
+    editing: Option<chasm_model::ActionId>,
+    draft_caret: Option<std::ops::Range<usize>>,
+    /// The prompts taken off the queue, by the `RemoveQueued` on its way.
+    removing: HashMap<chasm_model::ActionId, chasm_model::ActionId>,
     /// Whether files dragged in from outside are over the chat, or over
     /// what its host shows with it (`over_host`), either of which then
     /// takes them into the composer as a drop on it does.
@@ -480,6 +487,7 @@ pub use kept::KeptAnswers;
 pub use launch::{WorktreeChosen, WorktreeStarted};
 pub(crate) use message_link::TurnAt;
 pub use message_link::{MessageLinkCopied, QuoteCopied};
+pub use queued_edit::QueuedRemoved;
 pub use session_mention::ShowMentionedSession;
 pub use side_chat::SideChatRequested;
 pub use subagent_pane::PaneWidth;
@@ -712,6 +720,7 @@ impl ChatView {
             this.default_acked(acked, cx);
             this.choice_acked(acked, cx);
             this.goal_acked(acked, cx);
+            this.removal_acked(acked, cx);
         })
         .detach();
         cx.subscribe(&actions, |this, _, finished, cx| {
@@ -822,6 +831,9 @@ impl ChatView {
             async_shown: (None, None),
             forms: HashMap::new(),
             answering: None,
+            editing: None,
+            draft_caret: None,
+            removing: HashMap::new(),
             drop_over: false,
             drop_over_host: false,
             follow_up_caret: None,
@@ -1209,13 +1221,20 @@ impl ChatView {
         self.remember_open_agent(cx);
         let live = self.live_snapshot(cx).map(|mut live| {
             let session = self.session;
-            self.actions
-                .update(cx, |a, cx| a.live_draft(session, &live.draft, cx));
-            live.draft = chasm_protocol::Draft {
+            self.actions.update(cx, |a, cx| {
+                a.live_draft(session, &live.draft, cx);
+                a.live_edit(session, live.edit.as_ref(), &live.queued, cx);
+            });
+            // The composer follows what is written in `Actions`.
+            let blank = chasm_protocol::Draft {
                 attachments: Vec::new(),
                 rev: chasm_protocol::DraftRev(0),
                 text: String::new(),
             };
+            if let Some(edit) = &mut live.edit {
+                edit.draft = blank.clone();
+            }
+            live.draft = blank;
             *live
         });
         // Emptied, by this client or another, the drawer is shut for good.
@@ -1249,6 +1268,7 @@ impl ChatView {
                         .any(|r| matches!(r.req, Request::Unsupported { .. })),
                     l.state.run.clone(),
                     l.queued.clone(),
+                    l.edit.as_ref().map(|e| (e.prompt, e.holds)),
                     l.outbox.clone(),
                     l.resume_blocked.clone(),
                     l.ci_notices.clone(),

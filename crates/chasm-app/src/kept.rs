@@ -260,10 +260,7 @@ impl Kept {
         );
         {
             let actions = actions.read(cx);
-            self.left.drafts.retain(|d| {
-                !gone[&d.session()]
-                    && (actions.draft(d.session())).is_some_and(DraftMachine::unsaved)
-            });
+            (self.left.drafts).retain(|d| !gone[&d.session()] && actions.still_unsaved(d));
             let pending = hub.read(cx).pending();
             self.left
                 .acts

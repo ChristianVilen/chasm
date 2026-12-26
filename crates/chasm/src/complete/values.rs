@@ -221,6 +221,7 @@ impl Ask<'_> {
             | Values::Request
             | Values::Task
             | Values::Queued
+            | Values::QueuedEdit
             | Values::Stashed
             | Values::Intent => self.of_session(values)?,
             Values::WorktreeOp | Values::WorktreeAttempt => (index()?.into_iter())
@@ -645,6 +646,9 @@ impl Ask<'_> {
                 .collect(),
             Values::Queued => (live.queued.iter())
                 .map(|q| (q.action.to_string(), cut(&q.text)))
+                .collect(),
+            Values::QueuedEdit => (live.edit.iter())
+                .map(|e| (e.id.to_string(), cut(&e.draft.text)))
                 .collect(),
             Values::Stashed => (live.stash.iter())
                 .map(|s| (s.id.to_string(), cut(&s.text)))

@@ -339,6 +339,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "deny-request",
     "fork-session",
     "edit-last-prompt",
+    "edit-queued-prompt",
     "hand-over",
     "move-to-worktree",
     "choose-model",
@@ -362,6 +363,7 @@ pub const COMPOSER_COMMAND_NAMES: &[&str] = &[
     "send",
     "steer",
     "stash-draft",
+    "edit-queued",
     "stop",
     "cycle-agent",
     "increase-effort",
@@ -372,6 +374,7 @@ pub const COMPOSER_COMMAND_NAMES: &[&str] = &[
 pub const DEFAULT_COMPOSER: &[(&str, &str)] = &[
     ("enter", "steer"),
     ("alt-enter", "send"),
+    ("alt-shift-enter", "edit-queued"),
     (
         if cfg!(not(target_os = "macos")) {
             "ctrl-enter"

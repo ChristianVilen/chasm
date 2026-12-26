@@ -5607,10 +5607,10 @@ fn queue_script() -> String {
     .join("\n")
 }
 
-/// Queued prompts are removed, taken into the draft, or sent now as a
-/// steer, each receipt-backed, until they go to the agent.
+/// Queued prompts are removed or sent now as a steer, each receipt-backed,
+/// until they go to the agent.
 #[test]
-fn queued_prompts_are_edited_sent_now_or_removed() {
+fn queued_prompts_are_sent_now_or_removed() {
     let live = Live::new(&[&queue_script()]);
     let (session_id, _) = live.new_session();
     let session: SessionId = session_id.parse().unwrap();
@@ -5654,29 +5654,12 @@ fn queued_prompts_are_edited_sent_now_or_removed() {
     assert_eq!(app.act_as(remove, action.clone()), done(None));
     assert_eq!(app.act(action), rejected(Rejection::NotFound {}));
 
-    // Edited: into the draft at its revision, in one step.
-    let edit = |prompt, base| Action::EditQueued {
-        session,
-        prompt,
-        base_rev: DraftRev(base),
-    };
-    assert_eq!(app.act(edit(three, 0)), done(Some(1)));
-    let snapshot = app.live(handle).unwrap();
     assert_eq!(
-        snapshot.draft,
-        Draft {
-            attachments: Vec::new(),
-            rev: DraftRev(1),
-            text: "three".into()
-        }
-    );
-    assert_eq!(queued(&app), ["one", "four"]);
-    // A stale revision keeps both the prompt and the draft.
-    assert_eq!(
-        app.act(edit(four, 0)),
-        rejected(Rejection::DraftConflict {
-            current: snapshot.draft.clone()
-        })
+        app.act(Action::RemoveQueued {
+            session,
+            prompt: three
+        }),
+        done(None)
     );
     assert_eq!(queued(&app), ["one", "four"]);
 
@@ -5707,12 +5690,13 @@ fn queued_prompts_are_edited_sent_now_or_removed() {
             session,
             prompt: four,
         },
-        edit(one, 1),
+        Action::EditQueued {
+            session,
+            prompt: one,
+        },
     ] {
         assert_eq!(app.act(action), rejected(Rejection::AlreadyResolved {}));
     }
-    // The rejected edits left the draft alone.
-    assert_eq!(app.live(handle).unwrap().draft.text, "three");
 }
 
 /// A turn on "first" that "three" steers, then "two" and "one" in turns of
@@ -7048,7 +7032,8 @@ fn a_queued_prompt_keeps_its_attachments() {
     let queued = app.live(handle).unwrap().queued;
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].attachments, attachments);
-    // Taken into the draft, a queued prompt brings its attachments.
+    // Edited, a queued prompt brings its attachments, and is saved with
+    // those left on it.
     let edited = chasm_client::new_action_id();
     assert_eq!(
         app.act_as(edited, with("", attachments[1..].to_vec())),
@@ -7058,13 +7043,32 @@ fn a_queued_prompt_keeps_its_attachments() {
         app.act(Action::EditQueued {
             session,
             prompt: edited,
-            base_rev: DraftRev(0),
         }),
-        done(Some(1))
+        done(None)
     );
-    let snapshot = app.live(handle).unwrap();
-    assert_eq!(snapshot.draft.attachments, attachments[1..]);
-    assert_eq!(snapshot.queued.len(), 1);
+    let edit = app.live(handle).unwrap().edit.unwrap();
+    assert_eq!(edit.draft.attachments, attachments[1..]);
+    assert_eq!(
+        app.act(Action::SaveQueuedEdit {
+            session,
+            edit: edit.id,
+            text: "just this".into(),
+            attachments: attachments[..1].to_vec(),
+            base_rev: edit.draft.rev,
+        }),
+        done(None)
+    );
+    let queued = app.live(handle).unwrap().queued;
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[1].text, "just this");
+    assert_eq!(queued[1].attachments, attachments[..1]);
+    assert_eq!(
+        app.act(Action::RemoveQueued {
+            session,
+            prompt: edited,
+        }),
+        done(None)
+    );
 
     // The script fails unless the write carries both attachments.
     fs::write(&go, "").unwrap();
@@ -7182,45 +7186,44 @@ fn a_browser_note_keeps_its_layout_on_its_crop() {
             reason: Rejection::BadAttachment { .. }
         }
     ));
-    // Stored with the layout in its text, a queued note comes back as its
-    // comment, the layout on its crop; and so does one stored as now.
-    let mut rev = 0;
+    // Stored with the layout in its text, a queued note is edited as its
+    // comment, the layout on its crop; and so is one stored as now.
     for (text, attachments) in [
         (wire.as_str(), vec![crop(None)]),
         ("tighten card", vec![crop(Some(layout))]),
     ] {
-        let id = chasm_client::new_action_id();
-        assert_eq!(app.act_as(id, with(text, attachments)), done(None));
+        let prompt = chasm_client::new_action_id();
+        assert_eq!(app.act_as(prompt, with(text, attachments)), done(None));
+        assert_eq!(app.act(Action::EditQueued { session, prompt }), done(None));
+        let edit = app.live(handle).unwrap().edit.unwrap();
+        assert_eq!(edit.draft.text, "tighten card");
+        assert_eq!(edit.draft.attachments, [crop(Some(layout))]);
+        // Kept as the composer keeps it, the layout stays.
         assert_eq!(
-            app.act(Action::EditQueued {
+            app.act(Action::SetQueuedEdit {
                 session,
-                prompt: id,
-                base_rev: DraftRev(rev),
+                edit: edit.id,
+                text: "tighter".into(),
+                attachments: edit.draft.attachments,
+                base_rev: DraftRev(1),
             }),
-            done(Some(rev + 1))
+            done(Some(2))
         );
-        rev += 1;
-        let draft = app.live(handle).unwrap().draft;
-        assert_eq!(draft.text, "tighten card");
-        assert_eq!(draft.attachments, [crop(Some(layout))]);
-        // Saved again as the composer keeps it, the layout stays.
-        let set = |text: &str, attachments: Vec<Attachment>, rev: u64| Action::SetDraft {
-            session,
-            text: text.into(),
-            attachments,
-            base_rev: DraftRev(rev),
-        };
         assert_eq!(
-            app.act(set("tighter", draft.attachments, rev)),
-            done(Some(rev + 1))
-        );
-        rev += 1;
-        assert_eq!(
-            app.live(handle).unwrap().draft.attachments,
+            app.live(handle).unwrap().edit.unwrap().draft.attachments,
             [crop(Some(layout))]
         );
-        assert_eq!(app.act(set("", vec![], rev)), done(Some(rev + 1)));
-        rev += 1;
+        assert_eq!(
+            app.act(Action::CancelQueuedEdit {
+                session,
+                edit: edit.id
+            }),
+            done(None)
+        );
+        assert_eq!(
+            app.act(Action::RemoveQueued { session, prompt }),
+            done(None)
+        );
     }
 
     // The script fails unless the agent gets the note as it always did.

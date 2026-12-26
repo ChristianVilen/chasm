@@ -371,6 +371,14 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(&chat, |this, chat, removed: &chat::QueuedRemoved, cx| {
+            let action = super::toasts::ToastAction::RestoreQueued {
+                session: chat.read(cx).session(),
+                prompt: removed.0,
+            };
+            this.toast("Removed from the queue", Some(action), cx);
+        })
+        .detach();
         cx.subscribe(&chat, |this, _, edit: &chat::EditFile, cx| {
             this.edit_file(edit.path.clone(), edit.line, edit.worktree.as_ref(), cx);
         })

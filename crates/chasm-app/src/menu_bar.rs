@@ -304,6 +304,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             SEP,
             session("Fork", "fork-session"),
             session("Rewind…", "edit-last-prompt"),
+            session("Edit Queued Prompt", "edit-queued-prompt"),
             session("Hand Over…", "hand-over"),
             session("Move to Worktree…", "move-to-worktree"),
             SEP,

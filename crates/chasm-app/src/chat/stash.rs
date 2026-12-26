@@ -1,7 +1,8 @@
 //! The session's stashed drafts: the Stash tab over the composer
 //! (`.stasht`) and the drawer it opens (`.sdrawer`), which restores a
 //! stashed draft into the composer or deletes it. While the composer
-//! answers a form, the tab shows the follow-up set aside instead.
+//! answers a form or edits a queued prompt, the tab shows what is set
+//! aside for that instead.
 
 use chasm_model::ActionId;
 use chasm_ui::tip::Beside as _;
@@ -19,7 +20,8 @@ const MAX_ROWS: f32 = 10.;
 impl ChatView {
     /// Stashes the composer's draft, by the `stash-draft` key.
     pub(super) fn stash(&mut self, cx: &mut Context<Self>) {
-        if self.mode != Mode::Active {
+        // An edit of a queued prompt is saved or cancelled, not stashed.
+        if self.mode != Mode::Active || self.editing.is_some() {
             return;
         }
         self.adopt_recalled(cx);
@@ -43,7 +45,7 @@ impl ChatView {
     /// The Stash tab, right-aligned over the composer, and its drawer when
     /// open; nothing while no draft is stashed.
     pub(super) fn stash_tab(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if self.mode != Mode::Active || self.answering.is_some() {
+        if self.mode != Mode::Active || self.answering.is_some() || self.editing.is_some() {
             return None;
         }
         let stash = &self.live_ref(cx)?.stash;
@@ -205,11 +207,30 @@ impl ChatView {
         )
     }
 
-    /// The follow-up set aside while the composer answers a form, in the
-    /// Stash tab's place; nothing for an empty one.
+    /// What waits while the composer answers a form, the follow-up or an
+    /// edit of a queued prompt, or while it is that edit, the draft, in
+    /// the Stash tab's place; nothing for an empty one.
     pub(super) fn set_aside_tab(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        self.answering.as_ref()?;
-        let draft = (self.actions.read(cx).draft(self.session)).filter(|d| !d.is_blank())?;
+        let actions = self.actions.read(cx);
+        let (label, back, waits) = match (&self.answering, self.editing) {
+            (Some(_), Some(_)) => (
+                "Edit set aside",
+                "· back when the question closes",
+                actions.edit(self.session),
+            ),
+            (Some(_), None) => (
+                "Follow-up set aside",
+                "· back when the question closes",
+                actions.draft(self.session),
+            ),
+            (None, Some(_)) => (
+                "Draft set aside",
+                "· back after the edit",
+                actions.draft(self.session),
+            ),
+            (None, None) => return None,
+        };
+        let draft = waits.filter(|d| !d.is_blank())?;
         let preview = attachments::with_summary(
             draft.text().trim().lines().next().unwrap_or(""),
             draft.attachments(),
@@ -233,7 +254,7 @@ impl ChatView {
             .ty(style::ty::CAPTION)
             .text_color(style::muted())
             .whitespace_nowrap()
-            .child(div().flex_none().child("Follow-up set aside"))
+            .child(div().flex_none().child(label))
             .child(
                 div()
                     .min_w_0()
@@ -241,12 +262,7 @@ impl ChatView {
                     .text_color(style::text2())
                     .child(SharedString::from(preview)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(style::faint())
-                    .child("· back when the question closes"),
-            );
+            .child(div().flex_none().text_color(style::faint()).child(back));
         Some(
             div()
                 .w_full()

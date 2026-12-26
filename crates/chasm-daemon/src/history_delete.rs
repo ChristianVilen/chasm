@@ -259,6 +259,8 @@ fn trash_native(path: &Path) -> Result<(), String> {
 
 /// The tables holding a session's rows, beside `sessions`.
 const ROWS: &[&str] = &[
+    // Before "prompts", whose deletion would stash an open edit.
+    "queue_edits",
     "checkout_origins",
     "auto_continues",
     "claude_configs",
@@ -269,6 +271,7 @@ const ROWS: &[&str] = &[
     "prompt_history",
     "prompts",
     "provider_sessions",
+    "removed_prompts",
     "reported_finishes",
     "reports",
     "resume_attempts",

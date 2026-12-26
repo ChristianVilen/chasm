@@ -1,6 +1,7 @@
 //! Prompt, queue and draft actions.
 
 use super::*;
+use crate::queue_edit;
 
 pub(super) fn decide(
     env: Env<'_>,
@@ -170,7 +171,6 @@ pub(super) fn decide(
                 _ if compacting => SendMode::Queue,
                 _ => *mode,
             };
-            let driver = crate::harness::driver(harness);
             // A prompt to a session with no live run starts one.
             if !matches!(live.run, RunState::Running { .. })
                 && let Err(reason) = startable_now(tx, config, &session)?
@@ -181,13 +181,8 @@ pub(super) fn decide(
                 Ok(content) => content,
                 Err(reason) => return Ok(rejected(reason)),
             };
-            let env = crate::profile::of_session(tx, config, &session)
-                .map(|p| p.harness_env())
-                .unwrap_or_default();
-            if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE, &env) {
-                return Ok(rejected(Rejection::BadAttachment {
-                    reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
-                }));
+            if let Err(reason) = fits_a_write(tx, config, &session, action_id, &content)? {
+                return Ok(rejected(reason));
             }
             if let Some(owner) = &owner
                 && !prompted(tx, &session)?
@@ -297,37 +292,114 @@ pub(super) fn decide(
             }
             done()
         }
-        Action::EditQueued {
-            session,
-            prompt,
-            base_rev,
-        } => {
+        Action::EditQueued { session, prompt } => {
             let session = session.to_string();
             let (text, attachments) = match queued_text(tx, &session, *prompt)? {
                 Ok(queued) => queued,
                 Err(reason) => return Ok(rejected(reason)),
             };
-            let current = draft(tx, &session)?.unwrap_or(empty_draft());
-            if current.rev != *base_rev {
-                return Ok(rejected(Rejection::DraftConflict { current }));
+            if !editable_queued(tx, &session, *prompt)? {
+                return Ok(rejected(Rejection::Unsupported {}));
             }
-            let rev = DraftRev(current.rev.0 + 1);
-            let text = if current.text.is_empty() {
-                text
-            } else {
-                format!("{}\n\n{text}", current.text)
-            };
-            let mut merged = current.attachments;
-            merged.extend(attachments);
-            if let Err(reason) = attach::check_refs(&merged) {
+            queue_edit::begin(tx, &session, action_id, *prompt, &text, &attachments, now)?;
+            // The scheduler takes up when the edit is abandoned.
+            fx.poke = true;
+            done()
+        }
+        Action::SetQueuedEdit {
+            session,
+            edit,
+            text,
+            attachments,
+            base_rev,
+        } => {
+            if let Err(reason) = attach::check_refs(attachments) {
                 return Ok(rejected(Rejection::BadAttachment { reason }));
             }
-            set_draft(tx, &session, rev, &text, &merged)?;
-            unqueue(tx, &session, *prompt)?;
+            let session = session.to_string();
+            let open = match queue_edit::at(tx, &session, *edit, *base_rev)? {
+                Ok(open) => open,
+                Err(Rejection::NotFound {}) => {
+                    queue_edit::keep_late(tx, &session, *edit, text, attachments, now)?;
+                    return Ok(done());
+                }
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            let was = match queued_text(tx, &session, open.prompt)? {
+                Ok(queued) => queued,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            let rev = queue_edit::change(tx, &open, &was, text, attachments, now)?;
+            fx.poke = true;
             ActResult::Done {
                 created: None,
                 draft_rev: Some(rev),
             }
+        }
+        Action::SaveQueuedEdit {
+            session,
+            edit,
+            text,
+            attachments,
+            base_rev,
+        } => {
+            let session = session.to_string();
+            let open = match queue_edit::at(tx, &session, *edit, *base_rev)? {
+                Ok(open) => open,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            if text.trim().is_empty() && attachments.is_empty() {
+                return Ok(rejected(Rejection::BadAttachment {
+                    reason: "a queued prompt can't be empty".into(),
+                }));
+            }
+            let harness = crate::harness::session_harness(tx, &session)?;
+            let command = harness.context_command(text);
+            if matches!(harness, Harness::Codex | Harness::Agy)
+                && command.is_some()
+                && !attachments.is_empty()
+            {
+                return Ok(rejected(Rejection::BadAttachment {
+                    reason: format!("{} can't take attachments", text.trim()),
+                }));
+            }
+            let content = match kind.send() {
+                Ok(content) => content,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            if let Err(reason) = fits_a_write(tx, config, &session, open.prompt, &content)? {
+                return Ok(rejected(reason));
+            }
+            tx.execute(
+                "UPDATE prompts SET text = ?3, attachments = ?4, \
+                 mode = CASE WHEN ?5 THEN 'queue' ELSE mode END \
+                 WHERE session_id = ?1 AND action_id = ?2 AND status = 'queued'",
+                params![
+                    session,
+                    open.prompt.to_string(),
+                    text,
+                    attach::to_json(attachments),
+                    command.is_some(),
+                ],
+            )?;
+            // As for a message sent now: it carries the findings there are,
+            // and a context command none.
+            let cutoff = match command {
+                Some(_) => None,
+                None => crate::watches::carry::cutoff(tx, &session)?,
+            };
+            set_finding_cutoff(tx, open.prompt, cutoff)?;
+            crate::prompts::remember(tx, &session, text)?;
+            queue_edit::end(tx, &session, *edit)?;
+            fx.poke = true;
+            done()
+        }
+        Action::CancelQueuedEdit { session, edit } => {
+            if !queue_edit::end(tx, &session.to_string(), *edit)? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            fx.poke = true;
+            done()
         }
         Action::SendQueuedNow { session, prompt } => {
             let session = session.to_string();
@@ -343,10 +415,13 @@ pub(super) fn decide(
             // Sent while the current run has ended, it resumes the session
             // as a new prompt would.
             let resume_from = resume_mark(tx, &session)?;
-            // First in the queue, below every prompt's `seq`, and a steer.
+            queue_edit::let_go(tx, &session, *prompt)?;
+            // First in the queue, below every prompt's `seq`, those that
+            // can be put back too, and a steer.
             tx.execute(
                 "UPDATE prompts SET mode = 'steer', resume_from = coalesce(?3, resume_from), \
-                 seq = (SELECT min(seq) - 1 FROM prompts) \
+                 seq = (SELECT min(seq) - 1 FROM (SELECT seq FROM prompts \
+                   UNION ALL SELECT seq FROM removed_prompts)) \
                  WHERE session_id = ?1 AND action_id = ?2 AND status = 'queued'",
                 params![session, prompt.to_string(), resume_from],
             )?;
@@ -358,8 +433,20 @@ pub(super) fn decide(
             if let Err(reason) = queued_text(tx, &session, *prompt)? {
                 return Ok(rejected(reason));
             }
-            unqueue(tx, &session, *prompt)?;
+            queue_edit::remove(tx, &session, *prompt, now)?;
             // The rest of the queue may go now.
+            fx.poke = true;
+            done()
+        }
+        Action::RestoreQueued { session, prompt } => {
+            let session = session.to_string();
+            if let Some(reason) = fenced(tx, &session)? {
+                return Ok(rejected(reason));
+            }
+            let resume_from = resume_mark(tx, &session)?;
+            if !queue_edit::restore(tx, &session, *prompt, resume_from.as_deref())? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
             fx.poke = true;
             done()
         }
@@ -464,7 +551,37 @@ pub(super) fn queued_text(
     })
 }
 
-/// Takes a queued prompt off the queue.
+/// Whether the queued `prompt` can be edited ([`queue_edit::EDITABLE`]).
+fn editable_queued(tx: &Connection, session: &str, prompt: ActionId) -> rusqlite::Result<bool> {
+    tx.query_row(
+        &format!(
+            "SELECT {} FROM prompts WHERE session_id = ?1 AND action_id = ?2",
+            queue_edit::EDITABLE
+        ),
+        [session, &prompt.to_string()],
+        |r| r.get(0),
+    )
+}
+
+/// Refuses `content`, the prompt `id` for `session`, if it is too long to
+/// write to its agent.
+fn fits_a_write(
+    tx: &Connection,
+    config: &chasm_config::Config,
+    session: &str,
+    id: ActionId,
+    content: &[chasm_model::PromptContent],
+) -> rusqlite::Result<Result<(), Rejection>> {
+    let env = crate::profile::of_session(tx, config, session)
+        .map(|p| p.harness_env())
+        .unwrap_or_default();
+    let fits = crate::harness::prompt_fits(driver_of(tx, session)?, id, content, MAX_WRITE, &env);
+    Ok(fits.then_some(()).ok_or_else(|| Rejection::BadAttachment {
+        reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
+    }))
+}
+
+/// Takes a queued prompt off the queue for good.
 pub(super) fn unqueue(tx: &Connection, session: &str, prompt: ActionId) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM prompts WHERE session_id = ?1 AND action_id = ?2 AND status = 'queued'",
@@ -844,20 +961,14 @@ pub(crate) fn queue_system_prompt(
     if let Some(reason) = fenced(tx, &id)? {
         return Ok(Err(reason));
     }
-    let driver = driver_of(tx, &id)?;
     if !matches!(live.run, RunState::Running { .. })
         && let Err(reason) = startable_now(tx, config, &id)?
     {
         return Ok(Err(reason));
     }
     let content = attach::content(paths, text, &[]);
-    let env = crate::profile::of_session(tx, config, &id)
-        .map(|p| p.harness_env())
-        .unwrap_or_default();
-    if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE, &env) {
-        return Ok(Err(Rejection::BadAttachment {
-            reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
-        }));
+    if let Err(reason) = fits_a_write(tx, config, &id, action_id, &content)? {
+        return Ok(Err(reason));
     }
     queue(
         tx,

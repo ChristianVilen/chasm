@@ -423,6 +423,7 @@ impl Shell {
             | Cmd::CopyLastCommand
             | Cmd::ForkSession
             | Cmd::EditLastPrompt
+            | Cmd::EditQueuedPrompt
             | Cmd::HandOver
             | Cmd::MoveToWorktree
             | Cmd::ChooseModel

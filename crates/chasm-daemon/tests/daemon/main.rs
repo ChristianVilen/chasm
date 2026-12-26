@@ -26,6 +26,7 @@ mod pi;
 mod profiles;
 mod projects;
 mod pull_requests;
+mod queued_edits;
 mod recovery;
 mod reported_finish;
 mod retention;

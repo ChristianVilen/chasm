@@ -83,6 +83,7 @@ pub mod projector;
 pub mod prompts;
 pub mod prune;
 pub mod publish;
+pub(crate) mod queue_edit;
 pub mod recovery;
 mod removal;
 mod repos;

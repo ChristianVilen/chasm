@@ -1669,8 +1669,9 @@ impl ChatView {
                 }
                 vec![made]
             });
-            self.actions
-                .update(cx, |a, cx| a.queue_import(session, import, cx));
+            self.actions.update(cx, |a, cx| {
+                a.queue_import(session, a.editing(session), import, cx)
+            });
             return;
         };
         let window_handle = window.window_handle();

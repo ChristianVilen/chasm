@@ -436,31 +436,67 @@ pub enum Action {
         session: SessionId,
         intent_id: String,
     },
-    /// Takes the queued prompt the `Send` action `prompt` queued off the
-    /// queue and into the draft, after the draft's text, if the draft's
-    /// revision is still `base_rev`. Rejected as `AlreadyResolved` once the
-    /// prompt has gone to the agent, and as `NotFound` once it is off the
-    /// queue otherwise.
+    /// Opens the queued prompt the `Send` action `prompt` queued for
+    /// editing, as [`LiveSnapshot::edit`](crate::LiveSnapshot::edit), named
+    /// by this action's ID. It keeps its place and text, and with the
+    /// prompts after it waits for the edit, until 10 minutes pass without
+    /// a change. An edit already open on it goes on; one of another prompt
+    /// ends, its changes going to the stash. Rejected as `AlreadyResolved`
+    /// once the prompt has gone to the agent, as `NotFound` once it is off
+    /// the queue otherwise, and as `Unsupported` unless it is
+    /// [`QueuedPrompt::editable`](crate::QueuedPrompt::editable).
     EditQueued {
         session: SessionId,
         prompt: ActionId,
+    },
+    /// Keeps what the edit `edit` holds now, as `SetDraft` does a draft. It
+    /// changes the prompt only once saved. After the edit ended, as when
+    /// its prompt went to the agent, it goes to the stash.
+    SetQueuedEdit {
+        session: SessionId,
+        edit: ActionId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
         base_rev: DraftRev,
     },
+    /// Gives the prompt of the edit `edit` this text and these attachments,
+    /// in its place, and ends the edit. Rejected as `NotFound` once the
+    /// edit ended.
+    SaveQueuedEdit {
+        session: SessionId,
+        edit: ActionId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
+        base_rev: DraftRev,
+    },
+    /// Ends the edit `edit`, dropping its changes. Rejected as `NotFound`
+    /// once it ended.
+    CancelQueuedEdit { session: SessionId, edit: ActionId },
     /// Sends a queued prompt next: into the running turn as a steer, or
-    /// ahead of the rest of the queue once no turn runs. Rejected as
-    /// `EditQueued` is.
+    /// ahead of the rest of the queue once no turn runs. It goes as it is
+    /// queued, and an edit of it ends. Rejected as `AlreadyResolved` once
+    /// it has gone to the agent, and as `NotFound` once it is off the
+    /// queue otherwise.
     SendQueuedNow {
         session: SessionId,
         prompt: ActionId,
     },
-    /// Takes a queued prompt off the queue. Rejected as `EditQueued` is.
+    /// Takes a queued prompt off the queue. Rejected as `SendQueuedNow` is.
     RemoveQueued {
+        session: SessionId,
+        prompt: ActionId,
+    },
+    /// Puts a prompt `RemoveQueued` took off the queue within the last day
+    /// back in its place. Rejected as `NotFound` if there is none.
+    RestoreQueued {
         session: SessionId,
         prompt: ActionId,
     },
     /// Moves a queued prompt to just before or after another of the
     /// session's queued prompts, which then go out in their new order.
-    /// Rejected as `EditQueued` is, for either prompt, and as `NotFound`
+    /// Rejected as `SendQueuedNow` is, for either prompt, and as `NotFound`
     /// for a prompt placed next to itself.
     MoveQueued {
         session: SessionId,

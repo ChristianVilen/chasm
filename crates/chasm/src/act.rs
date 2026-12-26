@@ -198,14 +198,32 @@ enum Command {
     Resend { session: SessionId, intent: String },
     /// Drop an uncertain or failed prompt
     Discard { session: SessionId, intent: String },
-    /// Move a queued prompt, named by the action that queued it, into the
-    /// draft if its revision is still `--base-rev`
+    /// Open a queued prompt, named by the action that queued it, for
+    /// editing. It and the prompts after it wait until the edit is saved or
+    /// cancelled, or 10 minutes pass without a change
     EditQueued {
         session: SessionId,
         prompt: ActionId,
+    },
+    /// Keep the text of an edit, named by the action that opened it, without
+    /// changing its prompt yet
+    SetQueuedEdit {
+        session: SessionId,
+        edit: ActionId,
+        text: String,
         #[arg(long)]
         base_rev: u64,
     },
+    /// Give the prompt of an edit this text, in its place in the queue
+    SaveQueuedEdit {
+        session: SessionId,
+        edit: ActionId,
+        text: String,
+        #[arg(long)]
+        base_rev: u64,
+    },
+    /// End an edit and leave its prompt as it was
+    CancelQueuedEdit { session: SessionId, edit: ActionId },
     /// Send a queued prompt next, steering the running turn
     SendQueuedNow {
         session: SessionId,
@@ -213,6 +231,11 @@ enum Command {
     },
     /// Take a prompt off the queue
     RemoveQueued {
+        session: SessionId,
+        prompt: ActionId,
+    },
+    /// Put a prompt taken off the queue in the last day back in its place
+    RestoreQueued {
         session: SessionId,
         prompt: ActionId,
     },
@@ -654,17 +677,35 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             session,
             intent_id: intent,
         },
-        Command::EditQueued {
+        Command::EditQueued { session, prompt } => Action::EditQueued { session, prompt },
+        Command::SetQueuedEdit {
             session,
-            prompt,
+            edit,
+            text,
             base_rev,
-        } => Action::EditQueued {
+        } => Action::SetQueuedEdit {
             session,
-            prompt,
+            edit,
+            text,
+            attachments: Vec::new(),
             base_rev: DraftRev(base_rev),
         },
+        Command::SaveQueuedEdit {
+            session,
+            edit,
+            text,
+            base_rev,
+        } => Action::SaveQueuedEdit {
+            session,
+            edit,
+            text,
+            attachments: Vec::new(),
+            base_rev: DraftRev(base_rev),
+        },
+        Command::CancelQueuedEdit { session, edit } => Action::CancelQueuedEdit { session, edit },
         Command::SendQueuedNow { session, prompt } => Action::SendQueuedNow { session, prompt },
         Command::RemoveQueued { session, prompt } => Action::RemoveQueued { session, prompt },
+        Command::RestoreQueued { session, prompt } => Action::RestoreQueued { session, prompt },
         Command::MoveQueued {
             session,
             prompt,

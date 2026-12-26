@@ -196,6 +196,9 @@ pub struct LiveSnapshot {
     /// Prompts waiting for the turn to end, in the order they go out.
     #[serde(default)]
     pub queued: Vec<QueuedPrompt>,
+    /// The queued prompt being edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<QueuedEdit>,
     /// Drafts set aside with `StashDraft`, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stash: Vec<StashedDraft>,
@@ -322,6 +325,25 @@ pub struct QueuedPrompt {
     /// Who sent it, when not the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<chasm_model::PromptSource>,
+    /// Whether `EditQueued` takes it: the user's own prompts, not those of
+    /// agents or chasm.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub editable: bool,
+}
+
+/// An open edit of a queued prompt, which keeps its text and place in the
+/// queue until the edit is saved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedEdit {
+    /// The `EditQueued` that began it.
+    pub id: ActionId,
+    /// The prompt, by the `Send` that queued it.
+    pub prompt: ActionId,
+    /// The prompt as edited so far, under revisions of its own.
+    pub draft: Draft,
+    /// The prompt and those after it wait for the edit. Off once the edit
+    /// had no change for a while, until its next one.
+    pub holds: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

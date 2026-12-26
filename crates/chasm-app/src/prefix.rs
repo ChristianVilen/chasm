@@ -268,6 +268,8 @@ pub enum Cmd {
     ForkSession,
     /// Opens Rewind at the current position, as Esc Esc does.
     EditLastPrompt,
+    /// Opens the latest queued prompt in the composer.
+    EditQueuedPrompt,
     /// Lists the harnesses to hand the shown session over to, as its
     /// header's harness does.
     HandOver,

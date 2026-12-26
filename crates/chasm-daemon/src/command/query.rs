@@ -1,4 +1,5 @@
 use super::*;
+use crate::queue_edit::EDITABLE;
 
 /// A session's durable state beside its evidence.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -20,6 +21,8 @@ pub struct Control {
     /// its checkout ([`crate::scheduler`]). Not durable: chasmd's own
     /// scheduler says so, not the database.
     pub held: bool,
+    /// The queued prompt being edited.
+    pub edit: Option<chasm_protocol::QueuedEdit>,
     /// Drafts set aside, newest first.
     pub stash: Vec<StashedDraft>,
     /// The latest turn the user has seen.
@@ -314,10 +317,10 @@ impl Control {
 
 pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
     let draft = draft(db, session)?.map(editable);
-    let mut stmt = db.prepare_cached(
-        "SELECT action_id, text, mode, queued_at, attachments, source FROM prompts \
-         WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
-    )?;
+    let mut stmt = db.prepare_cached(&format!(
+        "SELECT action_id, text, mode, queued_at, attachments, source, {EDITABLE} \
+         FROM prompts WHERE session_id = ?1 AND status = 'queued' ORDER BY seq"
+    ))?;
     let queued = stmt
         .query_map([session], |r| queued_at(r, 0))?
         .filter_map(Result::transpose)
@@ -342,6 +345,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
             .prepare_cached("SELECT MAX(queued_at) FROM prompts WHERE session_id = ?1")?
             .query_row([session], |r| r.get(0))?,
         held: false,
+        edit: crate::queue_edit::open(db, session)?,
         stash: stash(db, session)?,
         seen: seen(db, session)?,
         finish: crate::finish::read(db, session)?,
@@ -382,8 +386,8 @@ const UNWRITTEN: &str = "SELECT o.session_id, p.text FROM outbox o \
      WHERE o.retired_by IS NULL AND o.status <> 'written'";
 
 /// A queued prompt from `action_id`, `text`, `mode`, `queued_at`,
-/// `attachments` and `source` of `row`, from column `at` on; none if its action ID
-/// can't be read.
+/// `attachments`, `source` and [`EDITABLE`] of `row`, from column `at` on;
+/// none if its action ID can't be read.
 pub(super) fn queued_at(
     row: &rusqlite::Row<'_>,
     at: usize,
@@ -394,6 +398,7 @@ pub(super) fn queued_at(
     let queued_ms = row.get(at + 3)?;
     let attachments: String = row.get(at + 4)?;
     let source: Option<String> = row.get(at + 5)?;
+    let editable = row.get(at + 6)?;
     Ok(action.parse().ok().map(|action| QueuedPrompt {
         action,
         text,
@@ -401,6 +406,7 @@ pub(super) fn queued_at(
         mode: parse_mode(&mode),
         queued_ms,
         source: source.as_deref().and_then(crate::prompts::source),
+        editable,
     }))
 }
 
@@ -457,11 +463,13 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
         },
     )?;
     each(
-        "SELECT session_id, action_id, text, mode, queued_at, attachments, source, resume_from \
-         FROM prompts WHERE status = 'queued' ORDER BY seq",
+        &format!(
+            "SELECT session_id, action_id, text, mode, queued_at, attachments, source, \
+             {EDITABLE}, resume_from FROM prompts WHERE status = 'queued' ORDER BY seq"
+        ),
         &mut |c, r| {
             c.queued.extend(queued_at(r, 1)?);
-            let from: Option<String> = r.get(7)?;
+            let from: Option<String> = r.get(8)?;
             if let Some(run) = from.as_deref().and_then(crate::source::parse_run)
                 && !c.resuming.contains(&run)
             {

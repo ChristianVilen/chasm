@@ -82,7 +82,7 @@ Once your project is open:
 A few composer tips right away:
 - Type `@` to mention files from the current worktree.
 - Type `/` at the start of a message for slash commands and skills.
-- While an agent is running, `Enter` steers the current turn and `⌥Enter` (`Alt+Enter`) queues a follow-up.
+- While an agent is running, `Enter` steers the current turn and `⌥Enter` (`Alt+Enter`) queues a follow-up. `⌥⇧Enter` (`Alt+Shift+Enter`) edits the latest one you queued.
 
 See [Agents](/agents/) for more on harnesses, approvals, rewind, fork, side chats, and handoffs.
 

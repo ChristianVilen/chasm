@@ -22,6 +22,9 @@
 //! new line. The follow-up draft waits meanwhile, and comes back as the
 //! form closes.
 //!
+//! While a queued prompt is edited ([`super::queued_edit`]) the composer
+//! shows it in place of the draft: sending saves it, and Esc cancels.
+//!
 //! The foot shows the model, and for a harness that has them the mode and
 //! reasoning effort ([`settings`]). ⇧⇥ cycles a never-run session's agent,
 //! and any other session's mode.
@@ -81,6 +84,8 @@ actions!(
         MenuOpen,
         MenuClose,
         StashDraft,
+        /// Edits the latest queued prompt.
+        EditQueued,
         PickChip,
         RemovePickedChip,
         /// Opens the picked image chip to mark it up.
@@ -114,6 +119,7 @@ pub fn action(name: &str) -> Box<dyn gpui::Action> {
         "send" => Box::new(Send),
         "steer" => Box::new(Steer),
         "stash-draft" => Box::new(StashDraft),
+        "edit-queued" => Box::new(EditQueued),
         "stop" => Box::new(Stop),
         "increase-effort" => Box::new(IncreaseEffort),
         "decrease-effort" => Box::new(DecreaseEffort),
@@ -350,7 +356,7 @@ impl ChatView {
     ) -> Entity<Editor> {
         let text = actions
             .read(cx)
-            .draft(session)
+            .composing(session)
             .map(|d| d.text().to_owned())
             .unwrap_or_default();
         let editor = cx.new(|cx| {
@@ -435,7 +441,7 @@ impl ChatView {
                             if recalled {
                                 a.begin_draft(session, answers);
                             }
-                            a.edited(session, &text, cx);
+                            a.composed(session, &text, cx);
                         });
                     }
                 }
@@ -596,10 +602,16 @@ impl ChatView {
                 menu.searching = None;
                 let draft = self.editor.read(cx).text();
                 let reported: Vec<_> = self.prompt_commands(cx).cloned().collect();
-                let own = side_chat::commands(self.harness(), self.is_side_chat(), draft)
+                // A queued prompt goes to the agent as it is.
+                let own = (self.editing.is_none())
+                    .then(|| {
+                        side_chat::commands(self.harness(), self.is_side_chat(), draft)
+                            .into_iter()
+                            .chain(super::goal::command(self.harness(), draft))
+                            .chain(super::sign_in::commands(self.harness(), &reported, draft))
+                    })
                     .into_iter()
-                    .chain(super::goal::command(self.harness(), draft))
-                    .chain(super::sign_in::commands(self.harness(), &reported, draft));
+                    .flatten();
                 let list: Vec<_> = reported.iter().cloned().chain(own).collect();
                 let choices = completion::commands(&list, &query);
                 self.show_choices((kind, query), choices, cx);
@@ -1142,7 +1154,9 @@ impl ChatView {
             });
         let verb = match kind {
             Kind::Command if self.typed_in_full(cx) => {
-                if self.manual_compact(self.editor.read(cx).text()) {
+                if self.editing.is_some() {
+                    "save"
+                } else if self.manual_compact(self.editor.read(cx).text()) {
                     "compact"
                 } else {
                     "send"
@@ -1219,7 +1233,7 @@ impl ChatView {
         if let Some(ix) = list.iter().position(|a| a == attachment) {
             list.remove(ix);
             self.actions
-                .update(cx, |a, cx| a.set_attachments(session, list, cx));
+                .update(cx, |a, cx| a.set_composed_attachments(session, list, cx));
         }
     }
 
@@ -1320,7 +1334,7 @@ impl ChatView {
         // show its text without either.
         let (session, text) = (self.session, self.editor.read(cx).text().to_owned());
         self.actions
-            .update(cx, |a, cx| a.edited(session, &text, cx));
+            .update(cx, |a, cx| a.composed(session, &text, cx));
         self.detach(attachment, cx);
     }
 
@@ -1362,7 +1376,7 @@ impl ChatView {
             list[ix] = new;
             let session = self.session;
             self.actions
-                .update(cx, |a, cx| a.set_attachments(session, list, cx));
+                .update(cx, |a, cx| a.set_composed_attachments(session, list, cx));
         }
     }
 
@@ -1381,7 +1395,7 @@ impl ChatView {
                 list.insert(ix.min(list.len()), attachment);
                 let session = self.session;
                 self.actions
-                    .update(cx, |a, cx| a.set_attachments(session, list, cx));
+                    .update(cx, |a, cx| a.set_composed_attachments(session, list, cx));
             }
             Some(Converted::Replaced { old, new }) => self.swap_attachment(&new, old, cx),
             None => {}
@@ -1404,7 +1418,7 @@ impl ChatView {
     pub(super) fn draft_attachments(&self, cx: &App) -> Vec<Attachment> {
         self.actions
             .read(cx)
-            .draft(self.session)
+            .composing(self.session)
             .map(|d| d.attachments().to_vec())
             .unwrap_or_default()
     }
@@ -1429,7 +1443,7 @@ impl ChatView {
             None => self
                 .actions
                 .read(cx)
-                .draft(self.session)
+                .composing(self.session)
                 .is_some_and(|d| !d.attachments().is_empty()),
         }
     }
@@ -1438,7 +1452,8 @@ impl ChatView {
     /// send in full. None while answering a question.
     pub(super) fn by_file(&self, cx: &App) -> Vec<Attachment> {
         let actions = self.actions.read(cx);
-        let Some(draft) = (actions.draft(self.session)).filter(|_| self.answering.is_none()) else {
+        let Some(draft) = (actions.composing(self.session)).filter(|_| self.answering.is_none())
+        else {
             return Vec::new();
         };
         let list = draft.attachments();
@@ -1454,7 +1469,8 @@ impl ChatView {
                 .and_then(|f| f.own.get(*qi))
                 .is_some_and(|o| o.importing > 0),
             None => {
-                self.actions.read(cx).importing(self.session) || !self.marking.flattening.is_empty()
+                self.actions.read(cx).composing_import(self.session)
+                    || !self.marking.flattening.is_empty()
             }
         }
     }
@@ -1579,10 +1595,12 @@ impl ChatView {
         Some(chasm_ui::scroll_edges::shaded(area).into_any_element())
     }
 
+    /// What the composer writes: the draft's text, or that of the queued
+    /// prompt being edited.
     pub(super) fn draft_text(&self, cx: &App) -> String {
         self.actions
             .read(cx)
-            .draft(self.session)
+            .composing(self.session)
             .map(|d| d.text().to_owned())
             .unwrap_or_default()
     }
@@ -1622,8 +1640,9 @@ impl ChatView {
     /// last while a prompt shows. Whether it took the key. A first step
     /// back asks chasmd for the prompts, and is taken once they come.
     pub(super) fn recall_step(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
-        // An answer isn't a prompt: ↑ and ↓ move in it.
-        if self.mode != Mode::Active || self.answering.is_some() {
+        // An answer isn't a prompt, and an edit is of one: ↑ and ↓ move in
+        // them.
+        if self.mode != Mode::Active || self.answering.is_some() || self.editing.is_some() {
             return false;
         }
         let editor = self.editor.read(cx);
@@ -1677,7 +1696,7 @@ impl ChatView {
         let Some((req, asked_on, selection)) = &self.recall.asked else {
             return;
         };
-        if self.answering.is_some() {
+        if self.answering.is_some() || self.editing.is_some() {
             return;
         }
         if fetched.req != *req {
@@ -1726,6 +1745,7 @@ impl ChatView {
     /// Shows the draft's text if it changed other than by typing: chasmd's
     /// draft, a send clearing it, or a rejected send restoring it.
     pub(super) fn sync_editor(&mut self, cx: &mut Context<Self>) {
+        self.sync_editing(cx);
         // The follow-up shows again once the form closes.
         if self.answering.is_some() {
             return;
@@ -1789,7 +1809,7 @@ impl ChatView {
                 None,
             ),
             None => {
-                let back = self.actions.read(cx).draft(self.session);
+                let back = self.actions.read(cx).composing(self.session);
                 if back.is_some_and(|d| !d.is_blank()) {
                     self.restored += 1;
                 }
@@ -1822,6 +1842,10 @@ impl ChatView {
         self.release_held();
         if self.answering.is_some() {
             self.answer_own(cx);
+            return;
+        }
+        if self.on_send(cx) == Some(OnSend::SaveEdit) {
+            self.save_queued_edit(cx);
             return;
         }
         // Signing in is what lets an agent that can't start run.
@@ -1895,11 +1919,11 @@ impl ChatView {
         });
     }
 
-    /// Whether the follow-up has nothing to send: no draft, and no
+    /// Whether the composer has nothing to send: no draft or edit, and no
     /// recalled prompt showing over it.
     pub(super) fn blank_follow_up(&self, cx: &App) -> bool {
         !self.recall.walking()
-            && (self.actions.read(cx).draft(self.session)).is_none_or(|d| d.is_blank())
+            && (self.actions.read(cx).composing(self.session)).is_none_or(|d| d.is_blank())
     }
 
     /// Stops the running turn, or before it starts, the turn the first
@@ -1942,7 +1966,7 @@ impl ChatView {
     }
 
     fn placeholder(&self, follow_up: bool, cx: &App) -> SharedString {
-        if let Some(on_send) = self.request_on_send(cx) {
+        if let Some(on_send) = self.on_send(cx) {
             on_send.placeholder().into()
         } else if follow_up {
             "Write a follow-up".into()
@@ -1958,10 +1982,11 @@ impl ChatView {
         let sync = self.hub.read(cx).state();
         let can_act = sync.can_act();
         let actions = self.actions.read(cx);
-        let draft = actions.draft(self.session);
+        let draft = actions.composing(self.session);
         let empty = self.blank_follow_up(cx);
+        let editing = self.editing.is_some();
         // Held until what is being attached is.
-        let sending = draft.is_some_and(|d| d.sending()) || actions.importing(self.session);
+        let sending = draft.is_some_and(|d| d.sending()) || actions.composing_import(self.session);
         let conflict = draft.is_some_and(|d| d.conflict().is_some());
         let stopping = actions.is_busy(&Busy::Interrupt(self.session))
             || (self.starting_prompt()).is_some_and(|p| actions.prompt_stopped(self.session, p));
@@ -1980,8 +2005,9 @@ impl ChatView {
             primary,
             alternate,
         } = keymap::prompt_keys(cx);
-        // A command Chasm carries out is neither queued nor steered.
-        let text = draft.map_or("", |d| d.text());
+        // A command Chasm carries out is neither queued nor steered. In a
+        // queued prompt it is text for the agent.
+        let text = draft.filter(|_| !editing).map_or("", |d| d.text());
         let own = self.own_send_label(text);
         let idle_goal = !self.run_alive(cx) && super::goal::needs_run(text, harness);
         let compact_hint = self
@@ -1989,8 +2015,7 @@ impl ChatView {
             .then(|| self.compact_hint(cx))
             .flatten();
         // What a send does to the request the agent waits on.
-        let on_send =
-            (self.request_on_send(cx)).filter(|_| own.is_none() && !self.login_typed(text, cx));
+        let on_send = (self.on_send(cx)).filter(|_| own.is_none() && !self.login_typed(text, cx));
         let foot_action = if let Some((request, qi, ..)) = &answering {
             let enabled = self.can_pick(request, cx).is_some() && self.answered(request, *qi);
             send_button(
@@ -2008,7 +2033,7 @@ impl ChatView {
             // The draft went with the create; it is in hand until that
             // hands over to the agent's chat or comes back.
             send_button("send", "Starting…", None, None, Press::Dimmed).into_any_element()
-        } else if follow_up && empty {
+        } else if follow_up && empty && !editing {
             let enabled = self.stoppable(&turn) && can_act && !stopping;
             if stopping && lingers {
                 send_button("stop", "Stopping…", None, None, Press::Dimmed).into_any_element()
@@ -2040,14 +2065,15 @@ impl ChatView {
             }
         } else {
             let login = self.login_typed(text, cx);
+            // Saving a queued prompt needs neither the agent nor its turn.
             let blocked = !sync.connected()
-                || (self.harness_cant_start(cx) && !login)
+                || (self.harness_cant_start(cx) && !login && !editing)
                 || sending
                 || conflict
-                || turn.unsupported
+                || (turn.unsupported && !editing)
                 || idle_goal
                 || compact_hint.is_some();
-            let opens = empty && self.starts_without_prompt(cx);
+            let opens = empty && !editing && self.starts_without_prompt(cx);
             let enabled = can_act && (!empty || opens) && !blocked;
             let label = (login.then_some("Sign in"))
                 .or(opens.then_some("Open"))
@@ -2069,10 +2095,10 @@ impl ChatView {
                 Press::Dimmed
             };
             // The stop key still stops the turn with a draft.
-            let stop = (self.stoppable(&turn) && !self.asking(cx))
+            let stop = (self.stoppable(&turn) && !self.asking(cx) && !editing)
                 .then(|| keymap::composer_shortcut("stop", cx))
                 .flatten();
-            let fill = match on_send.as_ref().map(|o| &o.does) {
+            let fill = match on_send.as_ref().and_then(OnSend::does) {
                 Some(Does::Answer { .. }) => style::ask(),
                 Some(Does::Deny { .. }) => style::wait(),
                 None => style::accent(),
@@ -2097,8 +2123,9 @@ impl ChatView {
         let foot_action = if answering.is_some() || self.launching() || own.is_some() {
             foot_action
         } else {
-            let swap = self.action_swap(follow_up && empty, cx);
-            action_slot(foot_action, follow_up && empty, swap, cx)
+            let stops = follow_up && empty && !editing;
+            let swap = self.action_swap(stops, cx);
+            action_slot(foot_action, stops, swap, cx)
                 .debug_selector(|| "composer-action".to_owned())
                 .into_any_element()
         };
@@ -2106,7 +2133,7 @@ impl ChatView {
         let opening = self.setup_row().is_some_and(|row| row.moves.is_none());
         // While it runs, the button says when the prompt goes.
         let setup_stopped = self.setup_row().is_some_and(|row| row.stopped());
-        let hint: Option<AnyElement> = if turn.unsupported {
+        let hint: Option<AnyElement> = if turn.unsupported && !editing {
             Some(hint_text(
                 "Deny the request or interrupt to go on",
                 style::wait(),
@@ -2120,6 +2147,9 @@ impl ChatView {
             ))
         } else if answering.is_some() {
             None
+        } else if editing {
+            (empty && !sending)
+                .then(|| hint_text("A queued prompt can't be saved empty", style::wait()))
         } else if let Some(hint) = compact_hint {
             Some(hint_text(hint, style::wait()))
         } else if idle_goal {
@@ -2156,6 +2186,7 @@ impl ChatView {
         } else {
             match &answering {
                 Some(_) => SharedString::from("Type your own answer"),
+                None if editing => self.placeholder(follow_up, cx),
                 _ if opening => {
                     let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
                     SharedString::from(if waiting {
@@ -2206,6 +2237,9 @@ impl ChatView {
                         .as_ref()
                         .map(|(_, qi, q, n)| answer_band(*qi, q, *n)),
                 )
+                .children(
+                    (editing && answering.is_none()).then(|| self.edit_band(can_act, false, cx)),
+                )
                 .children(self.launch_rows(can_act, cx))
                 .children(chips)
                 .child(text)
@@ -2230,6 +2264,9 @@ impl ChatView {
         .when(answering.is_some(), |b| {
             b.border_color(style::mix(style::ask(), 0.55, style::edge()))
                 .bg(style::mix(style::ask(), 0.03, style::panel()))
+        })
+        .when(editing && answering.is_none(), |b| {
+            b.border_color(style::mix(style::accent(), 0.55, style::edge()))
         })
         .when(focused, |b| {
             let (edge, ring) = match answering {
@@ -2321,6 +2358,12 @@ impl ChatView {
                     this.stash(cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &EditQueued, window, cx| {
+                // The key can be part of a composition.
+                if !this.editor.read(cx).is_composing() {
+                    this.edit_latest_queued(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CycleAgent, _, cx| {
                 if !this.cycle_harness(cx) && !this.cycle_mode(cx) {
                     cx.propagate();
@@ -2355,6 +2398,13 @@ impl ChatView {
             .on_action(cx.listener(Self::focus_question))
             .on_action(cx.listener(|this, _: &Stop, window, cx| {
                 if this.close_stash(cx) {
+                    return;
+                }
+                // An edit ends before anything else stops.
+                if this.editing.is_some() && this.answering.is_none() {
+                    if !this.editor.update(cx, |e, cx| e.dismiss(window, cx)) {
+                        this.cancel_queued_edit(cx);
+                    }
                     return;
                 }
                 // Out of the composer, so the keys pick.
@@ -2411,7 +2461,7 @@ impl ChatView {
         let draft = self
             .actions
             .read(cx)
-            .draft(self.session)
+            .composing(self.session)
             .map(|d| attachments::with_summary(d.text().trim(), d.attachments()))
             .filter(|t| !t.is_empty());
         let status = (waiting > 0).then(|| {
@@ -2424,12 +2474,15 @@ impl ChatView {
                 style::wait(),
             )
         });
-        let action = if follow_up {
+        let editing = self.editing.is_some();
+        let follow_up_action = follow_up && !editing;
+        let action = if follow_up_action {
             let key = keymap::composer_shortcut("stop", cx);
             stop_button(key, self.stoppable(&turn), Press::Idle)
         } else {
             let key = keymap::prompt_keys(cx).primary;
-            send_button("send", "Send", key, None, Press::Idle)
+            let label = if editing { "Save" } else { "Send" };
+            send_button("send", label, key, None, Press::Idle)
         };
         // GPUI rounds measured editor heights up to a device pixel, but
         // fixed heights to the nearest one. Match the editor so switching
@@ -2503,6 +2556,7 @@ impl ChatView {
                 div()
                     .flex()
                     .flex_col()
+                    .children(editing.then(|| self.edit_band(false, true, cx)))
                     .children(self.launch_rows(false, cx))
                     .child(body)
                     .into_any_element(),
@@ -2519,7 +2573,8 @@ impl ChatView {
                         self.speed_pill(false, squeeze, cx),
                     ],
                     status,
-                    action_slot(action.into_any_element(), follow_up, None, cx).into_any_element(),
+                    action_slot(action.into_any_element(), follow_up_action, None, cx)
+                        .into_any_element(),
                     self.foot_room.track(cx.entity_id()),
                 ),
             ))
@@ -2802,9 +2857,13 @@ impl ChatView {
     fn draft_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let actions = self.actions.read(cx);
         let session = self.session;
-        // A follow-up set aside shows its conflict once it is back.
+        let what = match self.editing {
+            Some(_) => "edit",
+            None => "draft",
+        };
+        // A draft set aside shows its conflict once it is back.
         if self.answering.is_none()
-            && let Some(theirs) = actions.draft(session).and_then(|d| d.conflict())
+            && let Some(theirs) = actions.composing(session).and_then(|d| d.conflict())
         {
             let preview = attachments::with_summary(
                 theirs.text.lines().next().unwrap_or(""),
@@ -2820,7 +2879,7 @@ impl ChatView {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .child(SharedString::from(format!(
-                                "This draft changed elsewhere: “{preview}”"
+                                "This {what} changed elsewhere: “{preview}”"
                             ))),
                     )
                     .child(link("keep-mine", "Keep mine").on_click(cx.listener(
@@ -2838,9 +2897,9 @@ impl ChatView {
         }
         let message = actions.notice(session).map(str::to_owned).or_else(|| {
             actions
-                .draft(session)
+                .composing(session)
                 .and_then(|d| d.error())
-                .map(|e| format!("The draft isn't saved: {e}"))
+                .map(|e| format!("The {what} isn't saved: {e}"))
         })?;
         Some(
             bar(style::fail())

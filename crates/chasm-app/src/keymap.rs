@@ -693,6 +693,7 @@ impl Cmd {
             "deny-request" => DenyRequest,
             "fork-session" => ForkSession,
             "edit-last-prompt" => EditLastPrompt,
+            "edit-queued-prompt" => EditQueuedPrompt,
             "hand-over" => HandOver,
             "move-to-worktree" => MoveToWorktree,
             "choose-model" => ChooseModel,

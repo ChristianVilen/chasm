@@ -116,9 +116,15 @@ fn goes_now(live: &LiveSnapshot, gate: Gate, mode: SendMode, in_flight: bool) ->
 }
 
 /// The queued prompt chasmd writes next once nothing holds the session, as
-/// its scheduler picks it: into a running turn only a steer, the first one,
-/// and between turns the head of the queue.
+/// its scheduler picks it. None while that one waits for an edit of it.
 fn next(live: &LiveSnapshot) -> Option<&QueuedPrompt> {
+    let held = (live.edit.as_ref()).filter(|e| e.holds).map(|e| e.prompt);
+    head(live).filter(|q| Some(q.action) != held)
+}
+
+/// The queued prompt whose turn it is: into a running turn only a steer,
+/// the first one, and between turns the head of the queue.
+fn head(live: &LiveSnapshot) -> Option<&QueuedPrompt> {
     match live.state.turn {
         TurnState::Running { .. } => live.queued.iter().find(|q| q.mode == SendMode::Steer),
         TurnState::Idle {} => live.queued.first(),
@@ -293,7 +299,7 @@ impl Prompts {
                 // it next.
                 let first = match p.queued(live) {
                     Some(_) => next(live).map(|q| q.action) == Some(p.id),
-                    None => next(live).is_none(),
+                    None => head(live).is_none(),
                 };
                 first && goes_now(live, gate, p.mode(live), in_flight)
             };
@@ -326,6 +332,7 @@ mod tests {
                 text: String::new(),
             },
             queued: Vec::new(),
+            edit: None,
             stash: Vec::new(),
             outbox: Vec::new(),
             resume_blocked: None,
@@ -365,6 +372,7 @@ mod tests {
     fn queued(id: ActionId) -> QueuedPrompt {
         QueuedPrompt {
             source: None,
+            editable: true,
             attachments: Vec::new(),
             action: id,
             text: "t".into(),
@@ -411,6 +419,29 @@ mod tests {
             .iter()
             .map(|p| p.id)
             .collect()
+    }
+
+    /// The queue waits for an edit of its first prompt, unless it was
+    /// abandoned; a prompt before the edited one goes as usual.
+    #[test]
+    fn a_prompt_being_edited_does_not_go() {
+        for (edited, holds, goes) in [(0, true, None), (0, false, Some(0)), (1, true, Some(0))] {
+            let mut p = Prompts::default();
+            let mut l = live();
+            let ids = [(); 2].map(|_| add(&mut p, SendMode::Queue));
+            l.queued = ids.map(queued).to_vec();
+            l.edit = Some(chasm_protocol::QueuedEdit {
+                id: chasm_client::new_action_id(),
+                prompt: ids[edited],
+                draft: l.draft.clone(),
+                holds,
+            });
+            let shown = step(&mut p, &l);
+            assert_eq!(
+                shown,
+                goes.map(|n: usize| ids[n]).into_iter().collect::<Vec<_>>()
+            );
+        }
     }
 
     /// A prompt held for a worktree that is in the draft again was never
@@ -524,6 +555,7 @@ mod tests {
         let steer = add(&mut p, SendMode::Steer);
         l.queued.push(QueuedPrompt {
             source: None,
+            editable: true,
             mode: SendMode::Steer,
             ..queued(steer)
         });
@@ -623,6 +655,7 @@ mod tests {
         assert_eq!(step(&mut p, &l), [steer], "sent past the queued one");
         l.queued.push(QueuedPrompt {
             source: None,
+            editable: true,
             mode: SendMode::Steer,
             ..queued(steer)
         });

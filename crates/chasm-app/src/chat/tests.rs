@@ -257,6 +257,7 @@ pub(crate) fn live(rev: u64, text: &str) -> chasm_protocol::LiveSnapshot {
             text: text.into(),
         },
         queued: Vec::new(),
+        edit: None,
         stash: Vec::new(),
         outbox: Vec::new(),
         resume_blocked: None,
@@ -1006,6 +1007,7 @@ mod media;
 mod mentioning;
 mod on_send;
 mod projection;
+mod queued_edit;
 mod redraws;
 mod referring;
 mod replies;

@@ -184,3 +184,62 @@ fn an_unreadable_file_is_put_aside(cx: &mut TestAppContext) {
     assert!(!dir.path().join(FILE).exists());
     assert!(dir.path().join(UNREADABLE).exists());
 }
+
+/// An edit of a queued prompt is kept beside the draft: each comes back as
+/// what it was, and is saved under its own revision.
+#[gpui::test]
+fn an_unsaved_edit_of_a_queued_prompt_is_restored_beside_the_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let edit = chasm_protocol::QueuedEdit {
+        id: chasm_client::new_action_id(),
+        prompt: chasm_client::new_action_id(),
+        draft: draft(1, "queued"),
+        holds: true,
+    };
+    start(dir.path(), cx);
+    cx.update(|cx| {
+        Actions::global(cx).update(cx, |a, cx| {
+            a.live_draft(session(), &draft(4, "saved"), cx);
+            a.edited(session(), "saved and more", cx);
+            a.live_edit(session(), Some(&edit), &[], cx);
+            a.composed(session(), "queued, changed", cx);
+        });
+        save(Unsaved::default(), true, cx).unwrap();
+    });
+
+    start(dir.path(), cx);
+    assert_eq!(text(cx), "saved and more");
+    cx.update(|cx| {
+        let actions = Actions::global(cx).read(cx);
+        assert_eq!(actions.edit(session()).unwrap().text(), "queued, changed");
+    });
+    cx.update(connect);
+    cx.run_until_parked();
+    let sent = acted(cx);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    for (id, action) in sent {
+        match action {
+            Action::SetDraft { text, base_rev, .. } => {
+                assert_eq!((text.as_str(), base_rev), ("saved and more", DraftRev(4)));
+                ack(id, done(5), cx);
+            }
+            Action::SetQueuedEdit {
+                edit: of,
+                text,
+                base_rev,
+                ..
+            } => {
+                assert_eq!(
+                    (of, text.as_str(), base_rev),
+                    (edit.id, "queued, changed", DraftRev(1))
+                );
+                ack(id, done(2), cx);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(
+        saved(dir.path()).is_none(),
+        "the file outlived what it kept"
+    );
+}

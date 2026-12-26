@@ -81,6 +81,9 @@
 //! prompt: no run starts for it, so its first prompt and any added meanwhile
 //! wait in the queue until setup ends.
 //!
+//! A prompt the user is editing ([`crate::queue_edit`]) waits, and those
+//! after it with it, until the edit ends or is abandoned.
+//!
 //! The scheduler is told to look at a session (`poke`) when a prompt is
 //! queued, a run is attached, a write is settled, a session actor sees its
 //! run, turn or open requests change, and a resume of it finishes. It is
@@ -98,7 +101,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
@@ -123,6 +126,10 @@ pub enum Poke {
     All,
 }
 
+/// The longest wait for a stored time, which passes while the machine
+/// sleeps and a wait may not.
+const CLOCK_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub fn spawn(shared: Weak<Shared>, rx: Receiver<Poke>) {
     thread::Builder::new()
         .name("chasmd-scheduler".into())
@@ -131,14 +138,46 @@ pub fn spawn(shared: Weak<Shared>, rx: Receiver<Poke>) {
 }
 
 fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
-    while let Ok(first) = rx.recv() {
+    loop {
+        // Until an edit of a queued prompt is taken as abandoned.
+        let wait = match shared.upgrade() {
+            Some(shared) => crate::queue_edit::next_release(&shared.db(), now_ms()),
+            None => return,
+        };
+        let first = match wait {
+            Ok(Some(wait)) => match rx.recv_timeout(wait.min(CLOCK_CHECK)) {
+                Ok(poke) => Some(poke),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
+            Ok(None) => match rx.recv() {
+                Ok(poke) => Some(poke),
+                Err(_) => return,
+            },
+            Err(e) => {
+                eprintln!("chasmd: cannot read the queued prompts being edited: {e}");
+                match rx.recv() {
+                    Ok(poke) => Some(poke),
+                    Err(_) => return,
+                }
+            }
+        };
         let Some(shared) = shared.upgrade() else {
             return;
         };
         let mut sessions = BTreeSet::new();
+        match crate::queue_edit::release_abandoned(&shared.db(), now_ms()) {
+            Ok(released) => {
+                for session in released {
+                    shared.engine().control_changed(&session);
+                    sessions.insert(session);
+                }
+            }
+            Err(e) => eprintln!("chasmd: cannot release the queued prompts edited: {e}"),
+        }
         let mut all = false;
         let mut settling: HashMap<String, Vec<Sender<()>>> = HashMap::new();
-        for poke in std::iter::once(first).chain(rx.try_iter()) {
+        for poke in first.into_iter().chain(rx.try_iter()) {
             match poke {
                 Poke::Session(s) => {
                     sessions.insert(s);
@@ -319,6 +358,9 @@ fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
 }
 
 struct Queued {
+    /// The user is editing it ([`crate::queue_edit`]): it waits, and so
+    /// does what comes after it.
+    held: bool,
     goal: bool,
     /// The user's own, not chasm's or another agent's.
     user: bool,
@@ -354,11 +396,13 @@ fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
             r.get::<_, bool>(8)?,
         ))
     })?;
+    let held = crate::queue_edit::holds(db, session)?;
     let mut out = Vec::new();
     for row in rows {
         let (seq, action, text, mode, attachments, goal, user, finding_cutoff, wake) = row?;
         if let Ok(action) = action.parse() {
             out.push(Queued {
+                held: held == Some(action),
                 goal,
                 user,
                 seq,
@@ -470,21 +514,28 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         let Some((cwd, current)) = row else {
             return Ok(());
         };
-        if queue.is_empty() {
+        let Some(first) = queue.first() else {
             hold(false);
             return Ok(());
-        }
+        };
+        // The user edits it: no run starts for it, and only a steer goes,
+        // into a running turn. The edit's end pokes the session.
+        let edited = first.held;
         // A merge holds it at its commit ([`commit`]).
-        hold(crate::worktree::landing_in(shared, Path::new(&cwd)));
+        hold(edited || crate::worktree::landing_in(shared, Path::new(&cwd)));
         let Some(run) = current else {
+            if edited {
+                return Ok(());
+            }
             // Its attach pokes the session.
             return offload(shared, session, "chasmd-launch", |shared, session, _| {
                 launch_first(shared, session, cwd)
             });
         };
         crate::side_chat::retry_first(shared, session, &run)?;
-        if let Some(marked) =
-            resume_wanted(&shared.db(), session, &run).map_err(|e| e.to_string())?
+        if !edited
+            && let Some(marked) =
+                resume_wanted(&shared.db(), session, &run).map_err(|e| e.to_string())?
         {
             return resume_ended(shared, session, &run, marked);
         }
@@ -497,6 +548,9 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
                 Committed::No => return Ok(()),
                 Committed::Yes | Committed::Again => continue,
             }
+        }
+        if edited {
+            return Ok(());
         }
         // The turn the prompt waits behind may have ended since the probe
         // above: its probe goes out first.
@@ -2120,12 +2174,15 @@ pub(crate) fn carry_budget(attachment_bytes: usize, text: &str) -> usize {
     (MAX_WRITE / 2).saturating_sub(attachment_bytes * 2 + text_len)
 }
 
+/// The prompt that goes next, only a steer into a running turn; none while
+/// the user edits it.
 fn next_prompt(db: &Connection, session: &str, steer_only: bool) -> Result<Option<Queued>, String> {
     let queue = queued(db, session).map_err(|e| e.to_string())?;
-    Ok(match steer_only {
+    let next = match steer_only {
         true => queue.into_iter().find(|p| p.steer),
         false => queue.into_iter().next(),
-    })
+    };
+    Ok(next.filter(|p| !p.held))
 }
 
 /// Moves the prepared prompt to the outbox for `run`, if it is still the
@@ -2189,9 +2246,8 @@ fn commit(
     let Some(next) = next_prompt(&tx, session, turn.steer_only)? else {
         return Ok(Committed::No);
     };
-    // A prompt's text and attachments never change, but another may have
-    // gone ahead of it, or it may be gone. A later finding moves the
-    // cutoff of chasm's prompt about them.
+    // Another may have gone ahead of it, or it may be gone or edited. A
+    // later finding moves the cutoff of chasm's prompt about them.
     if (
         next.action,
         &next.text,

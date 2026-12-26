@@ -464,6 +464,16 @@ impl Prepared {
     }
 }
 
+/// What a prompt of `text` and `attachments` sends, its attachments read
+/// from the store.
+fn prepare_prompt(shared: &Shared, text: &str, attachments: &[Attachment]) -> Prep {
+    Prep::Send(
+        attach::check(&shared.paths, text, attachments)
+            .map(|()| attach::content(&shared.paths, text, attachments))
+            .map_err(|reason| Rejection::BadAttachment { reason }),
+    )
+}
+
 fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prepared, String> {
     let worktree = match action {
         Action::CreateShell { worktree }
@@ -501,18 +511,16 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         Action::KeepSidebarProjects { projects } => {
             prepared.kind = Prep::ProjectWork(project_close::prepare(shared, Some(projects))?);
         }
+        Action::SaveQueuedEdit {
+            text, attachments, ..
+        } => prepared.kind = prepare_prompt(shared, text, attachments),
         Action::Send {
             session,
             text,
             attachments,
             ..
         } => {
-            // Reads the attachments from the store.
-            prepared.kind = Prep::Send(
-                attach::check(&shared.paths, text, attachments)
-                    .map(|()| attach::content(&shared.paths, text, attachments))
-                    .map_err(|reason| Rejection::BadAttachment { reason }),
-            );
+            prepared.kind = prepare_prompt(shared, text, attachments);
             prepared.begins = crate::side_chat::begin(shared, *session, text, attachments)
                 .map(|context| context.map(Box::new));
             // A session's first prompt makes its harness the project's last
@@ -1763,8 +1771,12 @@ fn decide(
         | Action::Resend { .. }
         | Action::Discard { .. }
         | Action::EditQueued { .. }
+        | Action::SetQueuedEdit { .. }
+        | Action::SaveQueuedEdit { .. }
+        | Action::CancelQueuedEdit { .. }
         | Action::SendQueuedNow { .. }
         | Action::RemoveQueued { .. }
+        | Action::RestoreQueued { .. }
         | Action::MoveQueued { .. } => composer::decide(env, fx, prepared, action)?,
         Action::AddHeartbeat { .. } | Action::RemoveHeartbeat { .. } => {
             schedule::decide(env, fx, prepared, action)?

@@ -263,14 +263,19 @@ impl ChatView {
         let Some(sent) = self.goal_sent.take_if(|s| s.id == acked.id) else {
             return;
         };
+        let session = self.session;
+        let text = self.actions.read(cx).draft(session).map(|d| d.text());
         if !matches!(acked.result, ActResult::Rejected { .. })
-            || !self.draft_text(cx).trim().is_empty()
+            || text.is_some_and(|t| !t.trim().is_empty())
         {
             return;
         }
-        let session = self.session;
         self.actions
             .update(cx, |a, cx| a.edited(session, &sent.text, cx));
+        // An answer or an edit showing keeps the editor.
+        if self.answering.is_some() || self.editing.is_some() {
+            return;
+        }
         self.editor.update(cx, |e, cx| {
             e.set_text(&sent.text, cx);
             e.select_range(sent.text.len()..sent.text.len(), cx);

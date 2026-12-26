@@ -118,6 +118,7 @@ fn every_sessions_control_read_at_once_is_its_own() {
     assert_eq!(controls.len(), ids.len());
     for id in &ids {
         let alone = Control {
+            edit: None,
             stash: Vec::new(),
             heartbeats: Vec::new(),
             ci_notices: Vec::new(),

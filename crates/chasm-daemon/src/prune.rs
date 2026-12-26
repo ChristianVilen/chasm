@@ -423,7 +423,8 @@ fn transcript_copies(shared: &Shared) -> io::Result<(u64, u64)> {
 const COPIED: &str =
     "SELECT items FROM session_forks UNION ALL SELECT items FROM session_handovers";
 
-/// The attachment files every draft, stashed draft, prompt, worktree
+/// The attachment files every draft, stashed draft, prompt, queued prompt
+/// being edited or taken off the queue, worktree
 /// operation's first prompt and copied conversation names, and those of
 /// the prompts too long to go in full. `None` if one of their lists
 /// doesn't decode: then nothing is known to be unused.
@@ -431,6 +432,8 @@ fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>
     let mut stmt = db.prepare(&format!(
         "SELECT attachments FROM drafts WHERE attachments <> '[]' \
          UNION ALL SELECT attachments FROM draft_stash WHERE attachments <> '[]' \
+         UNION ALL SELECT attachments FROM queue_edits WHERE attachments <> '[]' \
+         UNION ALL SELECT attachments FROM removed_prompts WHERE attachments <> '[]' \
          UNION ALL SELECT attachments FROM prompts WHERE attachments <> '[]' \
          UNION ALL SELECT json_extract(request, '$.attachments') FROM worktree_ops \
            WHERE json_type(request, '$.attachments') = 'array' \
@@ -472,6 +475,8 @@ fn named(db: &Connection, id: &str) -> rusqlite::Result<bool> {
         &format!(
             "SELECT EXISTS (SELECT 1 FROM drafts WHERE instr(attachments, ?1) > 0) \
          OR EXISTS (SELECT 1 FROM draft_stash WHERE instr(attachments, ?1) > 0) \
+         OR EXISTS (SELECT 1 FROM queue_edits WHERE instr(attachments, ?1) > 0) \
+         OR EXISTS (SELECT 1 FROM removed_prompts WHERE instr(attachments, ?1) > 0) \
          OR EXISTS (SELECT 1 FROM prompts WHERE instr(attachments, ?1) > 0) \
          OR EXISTS (SELECT 1 FROM worktree_ops WHERE instr(request, ?1) > 0) \
          OR EXISTS (SELECT 1 FROM ({COPIED}) WHERE instr(items, ?1) > 0)"

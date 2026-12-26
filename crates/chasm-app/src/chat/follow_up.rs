@@ -1,8 +1,11 @@
-//! What sending the follow-up does while the agent waits on a request:
-//! answers it, denies it, or leaves it open and goes as a prompt. The
-//! composer's button, placeholder and tooltip and the send itself all take
-//! it from [`ChatView::request_on_send`], so what they say is what a send
-//! does.
+//! What the composer's send does when it isn't just a prompt: saves the
+//! queued prompt being edited, or while the agent waits on a request,
+//! answers or denies it. The composer's button, placeholder and tooltip and
+//! the send itself all take it from [`ChatView::on_send`], so what they say
+//! is what a send does.
+//!
+//! An edit of a queued prompt answers nothing, whatever is open: a request
+//! waits for the follow-up, which comes back once the edit ends.
 //!
 //! A follow-up answers only the request it was begun for: one that had
 //! been in view for [`SETTLE`] when the empty composer got its first text
@@ -35,11 +38,13 @@ pub(super) struct Shown {
     timer: Option<Task<()>>,
 }
 
-/// What a send does to the request it is for.
+/// What a send does besides sending a prompt, or instead of it.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct OnSend {
-    pub request: RequestId,
-    pub does: Does,
+pub(super) enum OnSend {
+    /// Saves the queued prompt being edited, in its place.
+    SaveEdit,
+    /// Does `does` to the request it is for.
+    Request { request: RequestId, does: Does },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,40 +57,51 @@ pub(super) enum Does {
 }
 
 impl OnSend {
+    /// What it does to a request, if it is for one.
+    pub fn does(&self) -> Option<&Does> {
+        match self {
+            Self::SaveEdit => None,
+            Self::Request { does, .. } => Some(does),
+        }
+    }
+
     /// The composer's button.
     pub fn label(&self) -> &'static str {
-        match self.does {
-            Does::Answer { .. } => "Answer",
+        match self.does() {
+            None => "Save",
+            Some(Does::Answer { .. }) => "Answer",
             // As the plan's card says it.
-            Does::Deny { plan: true, .. } => "Keep planning",
-            Does::Deny { .. } => "Deny",
+            Some(Does::Deny { plan: true, .. }) => "Keep planning",
+            Some(Does::Deny { .. }) => "Deny",
         }
     }
 
     /// The empty composer's text.
     pub fn placeholder(&self) -> &'static str {
-        match &self.does {
-            Does::Answer { questions, qi } => match questions.get(*qi) {
+        match self.does() {
+            None => "Edit the queued prompt",
+            Some(Does::Answer { questions, qi }) => match questions.get(*qi) {
                 Some(q) if q.options.is_empty() => "Type your answer",
                 _ => "Type your own answer",
             },
-            Does::Deny { plan: true, .. } => "Say what to change in the plan",
-            Does::Deny { .. } => "Deny and say what to do instead",
+            Some(Does::Deny { plan: true, .. }) => "Say what to change in the plan",
+            Some(Does::Deny { .. }) => "Deny and say what to do instead",
         }
     }
 
     /// What the button's label leaves out.
     pub fn tip(&self, harness: Harness) -> String {
         let agent = crate::harness::short_name(harness);
-        match self.does {
-            Does::Answer { .. } => format!("Answers {agent}'s question with your message."),
-            Does::Deny { plan, reason } => {
-                let denies = if plan {
+        match self.does() {
+            None => "Saves the queued prompt in its place.".to_owned(),
+            Some(Does::Answer { .. }) => format!("Answers {agent}'s question with your message."),
+            Some(Does::Deny { plan, reason }) => {
+                let denies = if *plan {
                     "Turns the plan down"
                 } else {
                     "Denies the request"
                 };
-                if reason {
+                if *reason {
                     format!("{denies}. {agent} gets your message as the reason.")
                 } else {
                     format!("{denies}, then sends your message.")
@@ -106,8 +122,12 @@ fn wanted(state: &LiveState) -> Option<&OpenRequest> {
 
 impl ChatView {
     /// The request the follow-up was begun to answer, or would be if begun
-    /// now, whether or not it is still open.
+    /// now, whether or not it is still open. An edit of a queued prompt
+    /// answers none.
     pub(super) fn follow_up_answers<'a>(&'a self, cx: &'a App) -> Option<&'a RequestId> {
+        if self.editing.is_some() {
+            return None;
+        }
         if self.recall.walking() {
             return self.recalled_for.as_ref();
         }
@@ -166,10 +186,11 @@ impl ChatView {
         }
     }
 
-    /// Whether the follow-up has a draft that wasn't begun for `request`.
+    /// Whether the composer has a draft that wasn't begun for `request`, or
+    /// an edit of a queued prompt.
     pub(super) fn writing_beside(&self, request: &RequestId, cx: &App) -> bool {
         let actions = self.actions.read(cx);
-        (!self.blank_follow_up(cx) || actions.importing(self.session))
+        (self.editing.is_some() || !self.blank_follow_up(cx) || actions.importing(self.session))
             && self.follow_up_answers(cx) != Some(request)
     }
 
@@ -228,12 +249,15 @@ impl ChatView {
             .is_some_and(|card| card.top() < view.bottom() && card.bottom() > view.top())
     }
 
-    /// What sending the follow-up now does to an open request; `None` if
-    /// it is a prompt like any other. For an empty composer, what sending
-    /// a text begun now would do.
-    pub(super) fn request_on_send(&self, cx: &App) -> Option<OnSend> {
+    /// What sending what the composer writes now does; `None` if it is a
+    /// prompt like any other. For an empty composer, what sending a text
+    /// begun now would do.
+    pub(super) fn on_send(&self, cx: &App) -> Option<OnSend> {
         if self.answering.is_some() {
             return None;
+        }
+        if self.editing.is_some() {
+            return Some(OnSend::SaveEdit);
         }
         let id = self.follow_up_answers(cx)?;
         let state = &self.live_ref(cx)?.state;
@@ -267,14 +291,14 @@ impl ChatView {
             },
             _ => return None,
         };
-        Some(OnSend {
+        Some(OnSend::Request {
             request: id.clone(),
             does,
         })
     }
 
     /// Has the follow-up do to an open request what
-    /// [`Self::request_on_send`] says. Whether that took the follow-up; if
+    /// [`Self::on_send`] says. Whether that took the follow-up; if
     /// not, it still goes as a prompt.
     pub(super) fn follow_up_to_request(&mut self, cx: &mut Context<Self>) -> bool {
         // It stays in the composer while nothing can be sent.
@@ -286,7 +310,7 @@ impl ChatView {
         if text.trim().is_empty() && attachments.is_empty() {
             return false;
         }
-        let Some(OnSend { request, does }) = self.request_on_send(cx) else {
+        let Some(OnSend::Request { request, does }) = self.on_send(cx) else {
             return false;
         };
         match does {

@@ -6,7 +6,7 @@
 
 use chasm_model::{
     ActionId, AlwaysOffer, LiveState, OpenRequest, Question, Request, RequestId, RunState,
-    SessionId, TurnState,
+    TurnState,
 };
 use chasm_protocol::{
     Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode, WorktreeOpKind,
@@ -1757,24 +1757,22 @@ impl ChatView {
                     .into_any_element()
             })
             .collect();
-        // Prompts that go out now show in the transcript; those that wait
-        // show here.
-        let waiting: Vec<_> = live
-            .queued
-            .iter()
-            .filter(|q| !self.sent.iter().any(|p| p.id == q.action))
-            // One that waits for nothing but its worktree has the header
-            // to say so; one that can't go out needs its Send now.
-            .filter(|q| live.resume_blocked.is_some() || !super::sender::goes_on(q.source.as_ref()))
-            .collect();
+        let waiting = self.waiting_prompts(live);
         let queued = (!waiting.is_empty()).then(|| {
             let running = matches!(live.state.turn, TurnState::Running { .. });
             let held = self.setup_row().is_some();
             // An agent that takes no prompt while it asks gets it after.
             let asking = self.gate().asking_holds && !live.state.open_requests.is_empty();
-            let (why, tone) = queue_waits(self.setup_row(), running, asking);
-            // The follow-up a queued prompt is edited in is set aside.
-            let answering = self.answering.is_some();
+            // An edit holds its prompt and those behind it until it ends or
+            // is abandoned.
+            let edit = live.edit.as_ref();
+            let edited = (edit.filter(|e| e.holds)).map(|e| e.prompt);
+            let first = (waiting.first()).is_some_and(|q| Some(q.action) == edited);
+            let (why, tone) = match first && !held {
+                true => ("waits for your edit".into(), style::accent()),
+                false => queue_waits(self.setup_row(), running, asking),
+            };
+            let can_edit = edit.is_none() && self.editing_blocked(cx).is_none();
             let n = waiting.len();
             strip()
                 .child(
@@ -1818,29 +1816,19 @@ impl ChatView {
                     // it carries, so it has nothing to edit.
                     let findings = q.text.is_empty() && q.attachments.is_empty();
                     let enabled = can_act && !actions.is_busy(&Busy::Queued(session, prompt));
+                    let editing = edit.is_some_and(|e| e.prompt == prompt);
                     let act =
-                        |name: &str, label, action: fn(SessionId, ActionId) -> Option<Action>| {
-                            let enabled = enabled && !(answering && name == "edit");
-                            text_button(format!("q{name}-{prompt}"), label, enabled).when(
-                                enabled,
-                                |b| {
+                        |name: &str,
+                         label,
+                         enabled: bool,
+                         act: fn(&mut Self, ActionId, &mut Window, &mut Context<Self>)| {
+                            text_button(format!("q{name}-{prompt}"), label, enabled)
+                                .debug_selector(move || format!("q{label}-{i}"))
+                                .when(enabled, |b| {
                                     b.on_click(cx.listener(move |this, _, window, cx| {
-                                        let Some(action) = action(session, prompt) else {
-                                            let edited = this.actions.update(cx, |a, cx| {
-                                                a.edit_queued(session, prompt, cx)
-                                            });
-                                            if edited {
-                                                let focus = this.editor.read(cx).focus_handle(cx);
-                                                focus.focus(window, cx);
-                                            }
-                                            return;
-                                        };
-                                        this.actions.update(cx, |a, cx| {
-                                            a.act(Busy::Queued(session, prompt), action, cx)
-                                        });
+                                        act(this, prompt, window, cx);
                                     }))
-                                },
-                            )
+                                })
                         };
                     div()
                         .flex()
@@ -1851,6 +1839,11 @@ impl ChatView {
                         .pr(style::space::S4)
                         .border_t_1()
                         .border_color(style::border())
+                        .when(editing, |d| {
+                            d.bg(style::mix(style::accent(), 0.09, style::panel()))
+                                // Inside the strip's border and corners.
+                                .when(i + 1 == n, |d| d.rounded_b(style::radius::R7))
+                        })
                         .child(
                             div()
                                 .flex_none()
@@ -1900,6 +1893,22 @@ impl ChatView {
                                     ),
                             )
                         })
+                        .when(editing, |d| {
+                            let tag = match (edited.is_some(), i + 1 < n) {
+                                (true, true) => "Editing · later prompts wait",
+                                (true, false) => "Editing",
+                                (false, _) => "Edit left open",
+                            };
+                            d.child(
+                                div()
+                                    .debug_selector(|| "queue-editing".to_owned())
+                                    .flex_none()
+                                    .px(style::space::S6)
+                                    .text_color(style::accent())
+                                    .child(tag)
+                                    .beside(style::ty::CAPTION, style::ty::LABEL),
+                            )
+                        })
                         .when(n > 1, |d| {
                             let mv = |name: &str,
                                       tip: &'static str,
@@ -1932,20 +1941,36 @@ impl ChatView {
                             d.child(mv("up", "Move up", Icon::ChevronUp, before))
                                 .child(mv("down", "Move down", Icon::ChevronDown, after))
                         })
-                        .when(!findings, |d| d.child(act("edit", "Edit", |_, _| None)))
+                        .when(q.editable && !editing, |d| {
+                            d.child(act(
+                                "edit",
+                                "Edit",
+                                enabled && can_edit,
+                                |this, prompt, window, cx| this.edit_queued(prompt, window, cx),
+                            ))
+                        })
                         // Sending again retries a resume that can't start,
                         // whichever way the prompt was queued.
                         // Nothing is sent while a setup holds the session;
                         // its card's buttons are what start it early.
-                        .when(!held && (q.mode == SendMode::Queue || blocked), |d| {
-                            d.child(act("send", "Send now", |session, prompt| {
-                                Some(Action::SendQueuedNow { session, prompt })
-                            }))
-                        })
+                        // The one being edited goes once it is saved.
+                        .when(
+                            !held && !editing && (q.mode == SendMode::Queue || blocked),
+                            |d| {
+                                d.child(act("send", "Send now", enabled, |this, prompt, _, cx| {
+                                    let session = this.session;
+                                    this.actions.update(cx, |a, cx| {
+                                        let action = Action::SendQueuedNow { session, prompt };
+                                        a.act(Busy::Queued(session, prompt), action, cx)
+                                    });
+                                }))
+                            },
+                        )
                         .child(
-                            act("rm", "", |session, prompt| {
-                                Some(Action::RemoveQueued { session, prompt })
+                            act("rm", "", enabled, |this, prompt, _, cx| {
+                                this.remove_queued(prompt, cx);
                             })
+                            .debug_selector(move || format!("qRemove-{i}"))
                             .flex()
                             .items_center()
                             .py(style::r(4.))
@@ -2235,7 +2260,7 @@ impl ChatView {
                     // Its text went back to the composer, if it had any.
                     let session = this.session;
                     this.actions.update(cx, |a, cx| {
-                        a.queue_import(session, gpui::Task::ready(made), cx)
+                        a.queue_import(session, None, gpui::Task::ready(made), cx)
                     });
                     return;
                 }
@@ -3703,7 +3728,7 @@ mod asked_tests {
                 cx.executor().advance_clock(super::super::SETTLE);
                 frames(cx);
             }
-            chat.read_with(cx, |chat, cx| chat.request_on_send(cx).is_some())
+            chat.read_with(cx, |chat, cx| chat.on_send(cx).is_some())
         };
         assert!(!read(cx));
         chat.update(cx, |chat, cx| chat.jump_to_bottom(cx));

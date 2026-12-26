@@ -201,6 +201,10 @@ impl Shell {
                 Ok(chat) => chat.read(cx).rewind_blocked(cx).map(str::to_owned),
                 Err(e) => why(Err(e)),
             },
+            Cmd::EditQueuedPrompt => match self.shown_chat(cx) {
+                Ok(chat) => chat.read(cx).edit_queued_blocked(cx).map(str::to_owned),
+                Err(e) => why(Err(e)),
+            },
             Cmd::ChooseModel | Cmd::ChooseMode | Cmd::ChooseEffort | Cmd::ChooseAgent => match self
                 .shown_chat(cx)
             {
@@ -330,6 +334,11 @@ impl Shell {
             Cmd::EditLastPrompt => {
                 if let Some(chat) = chat {
                     chat.update(cx, |chat, cx| chat.open_rewind(None, window, cx));
+                }
+            }
+            Cmd::EditQueuedPrompt => {
+                if let Some(chat) = chat {
+                    chat.update(cx, |chat, cx| chat.edit_latest_queued(window, cx));
                 }
             }
             Cmd::ChooseModel | Cmd::ChooseMode | Cmd::ChooseEffort | Cmd::ChooseAgent => {

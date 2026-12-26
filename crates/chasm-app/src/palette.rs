@@ -176,6 +176,7 @@ const COMPOSER: &[(&str, Option<&str>)] = &[
     ("send", None),
     ("steer", None),
     ("stash-draft", None),
+    ("edit-queued", Some("edit-queued-prompt")),
     ("stop", Some("stop-turn")),
     ("cycle-agent", Some("choose-mode")),
     ("increase-effort", Some("choose-effort")),
@@ -509,6 +510,12 @@ const SPECS: &[Spec] = &[
         "Rewind to an earlier prompt…",
         Group::Agents,
         "rewind undo back retry redo here session",
+    ),
+    spec(
+        "edit-queued-prompt",
+        "Edit the latest queued prompt",
+        Group::Agents,
+        "queue change message follow-up waiting session",
     ),
     spec(
         "hand-over",

@@ -313,11 +313,16 @@ impl SessionFacts {
             && let SessionStatus::Ended { starting, .. } = &mut self.status
         {
             let launched = control.current_run.is_some_and(|current| current > *run);
-            *starting = launched
-                || (!control.queued.is_empty()
-                    && control.resuming.contains(run)
-                    && control.resume_blocked.is_none());
+            let asked = !control.queued.is_empty()
+                && control.resuming.contains(run)
+                && control.resume_blocked.is_none();
+            // It resumes once the prompt it starts with is no longer edited.
+            let edited = (control.edit.as_ref()).is_some_and(|e| {
+                e.holds && control.queued.first().is_some_and(|q| q.action == e.prompt)
+            });
+            *starting = launched || (asked && !edited);
             if !*starting
+                && !asked
                 && !control.queued.is_empty()
                 && !user_stopped
                 && !signed_out_at_start(live, *run)
@@ -2145,6 +2150,7 @@ mod tests {
                 queued: (queued.iter())
                     .map(|text| chasm_protocol::QueuedPrompt {
                         source: None,
+                        editable: true,
                         action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
                         text: (*text).into(),
                         attachments: Vec::new(),
@@ -2622,6 +2628,7 @@ mod tests {
         };
         let queued = chasm_protocol::QueuedPrompt {
             source: None,
+            editable: true,
             action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
             text: "go on".into(),
             attachments: Vec::new(),
@@ -2732,6 +2739,7 @@ mod tests {
         let queued = Control {
             queued: vec![chasm_protocol::QueuedPrompt {
                 source: None,
+                editable: true,
                 action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
                 text: "go".into(),
                 attachments: Vec::new(),
@@ -2786,6 +2794,7 @@ mod tests {
         ));
         let queued = vec![chasm_protocol::QueuedPrompt {
             source: None,
+            editable: true,
             action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
             text: "go on".into(),
             attachments: Vec::new(),
@@ -2884,6 +2893,7 @@ mod tests {
         };
         let queued = vec![chasm_protocol::QueuedPrompt {
             source: None,
+            editable: true,
             action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
             text: "go on".into(),
             attachments: Vec::new(),

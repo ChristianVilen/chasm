@@ -15,11 +15,15 @@
 //!
 //! A draft's attachments go with its text: saved, compared, sent and put
 //! back together.
+//!
+//! An edit of a queued prompt ([`DraftMachine::editing`]) is kept the same
+//! way, as chasmd's `edit` instead of its draft. It is sent to the prompt it
+//! edits ([`Goes::QueuedEdit`]).
 
 use std::time::{Duration, Instant};
 
 use chasm_model::{ActionId, Attachment, SessionId};
-use chasm_protocol::{ActResult, Action, Draft, DraftRev, Rejection, SendMode};
+use chasm_protocol::{ActResult, Action, Draft, DraftRev, QueuedEdit, Rejection, SendMode};
 use serde::{Deserialize, Serialize};
 
 /// How long edits wait before they are saved, so typing saves once.
@@ -28,6 +32,9 @@ pub const SAVE_DELAY: Duration = Duration::from_millis(300);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DraftMachine {
     session: SessionId,
+    /// The edit of a queued prompt it holds, rather than the draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edit: Option<ActionId>,
     /// chasmd's draft as last heard: from `Live`, an ack or a conflict.
     server: Option<Draft>,
     /// What the composer shows.
@@ -133,6 +140,8 @@ pub enum Goes {
     Compact,
     /// Onto the session's stash.
     Stash,
+    /// Into the queued prompt it edits.
+    QueuedEdit,
 }
 
 /// Whether chasmd has the composer's text: see [`DraftMachine::readiness`].
@@ -157,6 +166,8 @@ pub enum Effect {
         id: ActionId,
         reason: Rejection,
         goes: Goes,
+        /// The edit it was, if not the draft.
+        edit: Option<ActionId>,
     },
 }
 
@@ -164,6 +175,7 @@ impl DraftMachine {
     pub fn new(session: SessionId) -> Self {
         Self {
             session,
+            edit: None,
             server: None,
             body: Body::default(),
             dirty: false,
@@ -173,6 +185,21 @@ impl DraftMachine {
             conflict: None,
             error: None,
         }
+    }
+
+    /// An edit of a queued prompt, as chasmd has it.
+    pub fn editing(session: SessionId, edit: &QueuedEdit) -> Self {
+        Self {
+            edit: Some(edit.id),
+            server: Some(edit.draft.clone()),
+            body: Body::of(&edit.draft),
+            ..Self::new(session)
+        }
+    }
+
+    /// The edit of a queued prompt it holds, if not the draft.
+    pub fn edit(&self) -> Option<ActionId> {
+        self.edit
     }
 
     pub fn session(&self) -> SessionId {
@@ -220,8 +247,13 @@ impl DraftMachine {
         }?;
         match sent.goes {
             Goes::Prompt(mode) => Some((sent, mode)),
-            Goes::Compact | Goes::Stash => None,
+            Goes::Compact | Goes::Stash | Goes::QueuedEdit => None,
         }
+    }
+
+    /// Whether the action `id` in flight sends it, rather than saves it.
+    pub(super) fn sends(&self, id: ActionId) -> bool {
+        matches!(&self.flight, Some(f) if f.id == id && matches!(f.kind, FlightKind::Send(_)))
     }
 
     pub fn attachments(&self) -> &[Attachment] {
@@ -491,15 +523,35 @@ impl DraftMachine {
             kind: FlightKind::Save { body: body.clone() },
             base: Some(base),
         });
-        Some(Effect::Act(
-            id,
-            Action::SetDraft {
-                session: self.session,
-                text: body.text,
-                attachments: body.attachments,
-                base_rev: base,
+        Some(Effect::Act(id, self.save(body, base)))
+    }
+
+    /// Saves `body` over chasmd's revision `base_rev`.
+    fn save(&self, body: Body, base_rev: DraftRev) -> Action {
+        let session = self.session;
+        let Body { text, attachments } = body;
+        match self.edit {
+            Some(edit) => Action::SetQueuedEdit {
+                session,
+                edit,
+                text,
+                attachments,
+                base_rev,
             },
-        ))
+            None => Action::SetDraft {
+                session,
+                text,
+                attachments,
+                base_rev,
+            },
+        }
+    }
+
+    /// Saves what chasmd may not have, whatever is in flight: for an edit
+    /// that ended, whose text chasmd then stashes.
+    pub(super) fn save_rest(&self) -> Option<Action> {
+        let base = self.server.as_ref()?.rev;
+        (self.dirty).then(|| self.save(self.body.clone(), base))
     }
 
     /// Sends the composer's text and clears the composer, or with
@@ -553,6 +605,14 @@ impl DraftMachine {
                 text: captured.text.clone(),
                 attachments: captured.attachments.clone(),
                 consumes_draft_rev,
+            },
+            // An edit is made of what chasmd has, so it has a revision.
+            Goes::QueuedEdit => Action::SaveQueuedEdit {
+                session,
+                edit: self.edit.unwrap_or(captured.id),
+                text: captured.text.clone(),
+                attachments: captured.attachments.clone(),
+                base_rev: self.server.as_ref().map_or(DraftRev(0), |d| d.rev),
             },
         };
         let id = captured.id;
@@ -643,11 +703,21 @@ impl DraftMachine {
                     id,
                     reason: reason.clone(),
                     goes,
+                    edit: self.edit,
                 });
             }
         }
-        if let Some(captured) = self.deferred.take() {
-            effects.push(self.start_send(captured, seen));
+        match self.deferred.take() {
+            // The prompt isn't given an edit over one made elsewhere that
+            // the user hasn't seen.
+            Some(captured) if captured.goes == Goes::QueuedEdit && !seen => {
+                self.body = captured.into();
+                self.conflict = self.server.clone().filter(|theirs| !self.body.is(theirs));
+                self.dirty = self.conflict.is_some();
+                self.due = None;
+            }
+            Some(captured) => effects.push(self.start_send(captured, seen)),
+            None => {}
         }
         effects
     }
@@ -1107,6 +1177,7 @@ mod tests {
                 id: captured.id,
                 reason: Rejection::NotFound {},
                 goes: Goes::Stash,
+                edit: None,
             }]
         );
         assert_eq!(m.text(), "more text");
@@ -1152,6 +1223,7 @@ mod tests {
                 id: captured.id,
                 reason: Rejection::Expired {},
                 goes: Goes::Prompt(SendMode::Queue),
+                edit: None,
             }]
         );
         assert_eq!(m.text(), "prompt");

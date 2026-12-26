@@ -59,6 +59,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0041_last_picks.sql"),
     include_str!("../migrations/0042_archive_holds.sql"),
     include_str!("../migrations/0043_project_muted.sql"),
+    include_str!("../migrations/0044_queue_edits.sql"),
 ];
 
 #[derive(Debug)]
@@ -269,7 +270,9 @@ mod tests {
                 "prompts",
                 "provider_sessions",
                 "pull_requests",
+                "queue_edits",
                 "receipts",
+                "removed_prompts",
                 "reported_finishes",
                 "reports",
                 "resume_attempts",

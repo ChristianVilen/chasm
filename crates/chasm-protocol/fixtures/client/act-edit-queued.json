@@ -4,8 +4,7 @@
     "action": {
       "EditQueued": {
         "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
-        "prompt": "01JEB6QA00000000000000000A",
-        "base_rev": 11
+        "prompt": "01JEB6QA00000000000000000A"
       }
     }
   }

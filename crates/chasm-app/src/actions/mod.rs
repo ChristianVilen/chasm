@@ -10,6 +10,7 @@
 //! for a session's draft to be saved, and their undo.
 
 pub mod draft;
+mod editing;
 pub mod focus;
 pub mod prompts;
 pub mod worktree;
@@ -20,12 +21,13 @@ use std::time::{Duration, Instant};
 use chasm_model::{
     ActionId, Attachment, MAX_ATTACHMENTS, OpenRequest, RequestId, SessionId, TaskId, TurnId,
 };
-use chasm_protocol::{ActResult, Action, Draft, SendMode};
+use chasm_protocol::{ActResult, Action, Draft, Rejection, SendMode};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task, Window};
 
 use crate::chat::attachments;
 use crate::sync::{Acked, SyncHub};
 use draft::{DraftMachine, Effect, Goes, Readiness, describe};
+use editing::Edit;
 use focus::{FocusActions, FocusOp, Undo};
 use prompts::Prompts;
 
@@ -43,7 +45,8 @@ pub enum Busy {
     /// A Resend, whose prompt shows until it is queued.
     Resend(SessionId, String),
     Seen(SessionId),
-    /// An Edit, Send now or Remove of a queued prompt, by its `Send`.
+    /// An Edit, Send now, Remove or its undo of a queued prompt, by its
+    /// `Send`.
     Queued(SessionId, ActionId),
     /// An undo of a rewind.
     Rewind(SessionId),
@@ -90,21 +93,46 @@ impl Busy {
 /// that leaves this as it was doesn't change the chat.
 #[derive(Debug, PartialEq)]
 pub struct ChatShown {
-    text: Option<String>,
-    attachments: Vec<Attachment>,
-    importing: bool,
-    sending: bool,
-    conflict: Option<Draft>,
-    error: Option<String>,
+    draft: Written,
+    /// The edit of a queued prompt the composer shows instead.
+    edit: Option<(ActionId, Written)>,
     notice: Option<String>,
     /// In order, without marking the session seen, which no chat shows.
     pub busy: Vec<Busy>,
     pub prompts: Vec<prompts::Pending>,
 }
 
+/// What a composer shows of a draft or an edit.
+#[derive(Debug, Default, PartialEq)]
+struct Written {
+    text: Option<String>,
+    attachments: Vec<Attachment>,
+    importing: bool,
+    sending: bool,
+    conflict: Option<Draft>,
+    error: Option<String>,
+}
+
+impl Written {
+    fn of(machine: Option<&DraftMachine>, importing: bool) -> Self {
+        Self {
+            text: machine.map(|d| d.text().to_owned()),
+            attachments: machine
+                .map(|d| d.attachments().to_vec())
+                .unwrap_or_default(),
+            importing,
+            sending: machine.is_some_and(DraftMachine::sending),
+            conflict: machine.and_then(|d| d.conflict().cloned()),
+            error: machine.and_then(|d| d.error().map(str::to_owned)),
+        }
+    }
+}
+
 pub struct Actions {
     hub: Entity<SyncHub>,
     drafts: HashMap<SessionId, DraftMachine>,
+    /// The edits of queued prompts, by the `EditQueued` that began each.
+    edits: HashMap<ActionId, Edit>,
     pub prompts: Prompts,
     busy: HashMap<ActionId, Busy>,
     /// Requests chasmd took an answer to, by session, until their
@@ -130,7 +158,8 @@ pub struct Actions {
     focus: FocusActions,
     /// Ends the undo offer when its time is up.
     undo_timer: Option<Task<()>>,
-    imports: HashMap<SessionId, Imports>,
+    /// By session, and the edit they are for if not the draft.
+    imports: HashMap<(SessionId, Option<ActionId>), Imports>,
     /// By session, the request its user has had time to read, which a
     /// draft begun now answers.
     answerable: HashMap<SessionId, RequestId>,
@@ -173,6 +202,7 @@ impl Actions {
             Self {
                 hub: hub.clone(),
                 drafts: HashMap::new(),
+                edits: HashMap::new(),
                 prompts: Prompts::default(),
                 busy: HashMap::new(),
                 answered: HashSet::new(),
@@ -226,6 +256,15 @@ impl Actions {
             .map(|(s, _)| *s)
     }
 
+    /// Every draft, and every edit of a queued prompt.
+    fn machines(&self) -> impl Iterator<Item = &DraftMachine> {
+        (self.drafts.values()).chain(self.edits.values().map(|e| &e.machine))
+    }
+
+    fn machines_mut(&mut self) -> impl Iterator<Item = &mut DraftMachine> {
+        (self.drafts.values_mut()).chain(self.edits.values_mut().map(|e| &mut e.machine))
+    }
+
     fn machine(&mut self, session: SessionId) -> &mut DraftMachine {
         self.drafts
             .entry(session)
@@ -234,19 +273,17 @@ impl Actions {
 
     /// What a chat of `session` shows of the actions.
     pub fn chat_shown(&self, session: SessionId) -> ChatShown {
-        let draft = self.drafts.get(&session);
         let mut busy: Vec<Busy> = (self.busy.values())
             .filter(|b| b.session() == session && !matches!(b, Busy::Seen(_)))
             .cloned()
             .collect();
         busy.sort_unstable();
         ChatShown {
-            text: draft.map(|d| d.text().to_owned()),
-            attachments: draft.map(|d| d.attachments().to_vec()).unwrap_or_default(),
-            importing: self.importing(session),
-            sending: draft.is_some_and(DraftMachine::sending),
-            conflict: draft.and_then(|d| d.conflict().cloned()),
-            error: draft.and_then(|d| d.error().map(str::to_owned)),
+            draft: Written::of(self.drafts.get(&session), self.importing(session)),
+            edit: self.editing(session).map(|id| {
+                let importing = self.composing_import(session);
+                (id, Written::of(self.edit(session), importing))
+            }),
             notice: self.notice(session).map(str::to_owned),
             busy,
             prompts: self.prompts.all(session).cloned().collect(),
@@ -266,6 +303,7 @@ impl Actions {
     /// Dismisses the session's notice, or retries its failed draft save.
     pub fn dismiss_notice(&mut self, session: SessionId, cx: &mut Context<Self>) {
         if self.notices.remove(&session).is_none()
+            && !self.change_edit(session, DraftMachine::retry, cx)
             && let Some(m) = self.drafts.get_mut(&session)
         {
             m.retry(Instant::now());
@@ -372,7 +410,8 @@ impl Actions {
         let mut begun = std::mem::take(&mut self.begun);
         begun.retain(|session, _| self.has_draft(*session));
         let drafts = (self.drafts.iter()).filter(|(_, d)| !d.is_blank());
-        for session in drafts.map(|(s, _)| s).chain(self.imports.keys()) {
+        let imports = (self.imports.keys()).filter(|(_, edit)| edit.is_none());
+        for session in drafts.map(|(s, _)| s).chain(imports.map(|(s, _)| s)) {
             begun.entry(*session).or_insert(None);
         }
         self.begun = begun;
@@ -434,7 +473,8 @@ impl Actions {
     }
 
     /// Reads `files` into the attachment store off the main thread, then
-    /// adds them to the session's draft after what earlier intakes add.
+    /// adds them to what the session's composer writes after what earlier
+    /// intakes add.
     pub fn import(
         &mut self,
         session: SessionId,
@@ -450,24 +490,28 @@ impl Actions {
                 .map(|f| attachments::import(&paths, f))
                 .collect::<Vec<_>>()
         });
-        self.queue_import(session, task, cx);
+        self.queue_import(session, self.editing(session), task, cx);
     }
 
-    /// Reserve the draft's place for an import, including a markup render.
+    /// Reserve an import's place, including a markup render, in the
+    /// session's draft, or in the edit `edit` of a queued prompt.
     pub(crate) fn queue_import(
         &mut self,
         session: SessionId,
+        edit: Option<ActionId>,
         task: Task<Vec<Result<Attachment, String>>>,
         cx: &mut Context<Self>,
     ) {
-        let imports = self.imports.entry(session).or_default();
+        let imports = self.imports.entry((session, edit)).or_default();
         let seq = imports.next;
         imports.next += 1;
         imports.slots.insert(seq, None);
-        self.draft_typed(session);
+        if edit.is_none() {
+            self.draft_typed(session);
+        }
         cx.spawn(async move |this, cx| {
             let made = task.await;
-            this.update(cx, |this, cx| this.imported(session, seq, made, cx))
+            this.update(cx, |this, cx| this.imported(session, edit, seq, made, cx))
                 .ok();
         })
         .detach();
@@ -477,11 +521,12 @@ impl Actions {
     fn imported(
         &mut self,
         session: SessionId,
+        edit: Option<ActionId>,
         seq: u64,
         made: Vec<Result<Attachment, String>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(imports) = self.imports.get_mut(&session) else {
+        let Some(imports) = self.imports.get_mut(&(session, edit)) else {
             return;
         };
         imports.slots.insert(seq, Some(made));
@@ -493,18 +538,20 @@ impl Actions {
             ready.extend(entry.remove().into_iter().flatten());
         }
         if imports.slots.is_empty() {
-            self.imports.remove(&session);
+            self.imports.remove(&(session, edit));
         }
         if ready.is_empty() {
             self.sweep_begun();
             cx.notify();
             return;
         }
-        let mut list = self
-            .drafts
-            .get(&session)
-            .map(|d| d.attachments().to_vec())
-            .unwrap_or_default();
+        // An edit that ended meanwhile has none: they go to the stash.
+        let into = match edit {
+            Some(id) => self.edits.get(&id).map(|e| &e.machine),
+            None => self.drafts.get(&session),
+        };
+        let ended = edit.is_some() && into.is_none();
+        let mut list = into.map(|d| d.attachments().to_vec()).unwrap_or_default();
         let mut failed = Vec::new();
         for result in ready {
             match result {
@@ -516,7 +563,15 @@ impl Actions {
             }
         }
         failed.dedup();
-        self.set_attachments(session, list, cx);
+        if ended {
+            self.give_back(session, String::new(), list, false, cx);
+        } else if let Some(edit) = edit.and_then(|id| self.edits.get_mut(&id)) {
+            edit.machine.set_attachments(list, Instant::now());
+            self.close_held = None;
+            self.poll(cx);
+        } else {
+            self.set_attachments(session, list, cx);
+        }
         if !failed.is_empty() {
             self.notices.insert(
                 session,
@@ -526,26 +581,32 @@ impl Actions {
         cx.notify();
     }
 
-    /// Whether pastes or drops into the session are still being read.
+    /// Whether pastes or drops into the session's draft are still being
+    /// read.
     pub fn importing(&self, session: SessionId) -> bool {
-        self.imports.contains_key(&session)
+        self.imports.contains_key(&(session, None))
     }
 
     /// Makes the session's draft wait on an import that never ends.
     #[cfg(test)]
     pub fn hold_import(&mut self, session: SessionId) {
-        let imports = self.imports.entry(session).or_default();
+        let imports = (self.imports.entry((session, self.editing(session)))).or_default();
         imports.slots.insert(imports.next, None);
         imports.next += 1;
     }
 
     /// Whether chasmd has the session's draft as the composer shows it,
-    /// with what pastes or drops into it are still reading.
+    /// and an edit of a queued prompt, with what pastes or drops into them
+    /// are still reading.
     pub fn readiness(&self, session: SessionId) -> Readiness {
-        if self.importing(session) {
+        if self.imports.keys().any(|(s, _)| *s == session) {
             return Readiness::Waiting;
         }
-        (self.drafts.get(&session)).map_or(Readiness::Ready, DraftMachine::readiness)
+        let edits = (self.edits.values().map(|e| &e.machine)).filter(|m| m.session() == session);
+        (self.drafts.get(&session).into_iter().chain(edits))
+            .map(DraftMachine::readiness)
+            .find(|r| *r != Readiness::Ready)
+            .unwrap_or(Readiness::Ready)
     }
 
     /// The draft `Live` published for the session.
@@ -569,21 +630,28 @@ impl Actions {
 
     /// Saves the session's edits now rather than after the delay.
     pub fn flush(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        if let Some(m) = self.drafts.get_mut(&session) {
-            m.flush(Instant::now());
-        }
+        self.flush_session(session, Instant::now());
         self.poll(cx);
+    }
+
+    fn flush_session(&mut self, session: SessionId, now: Instant) {
+        for m in self.machines_mut().filter(|m| m.session() == session) {
+            m.flush(now);
+        }
     }
 
     fn flush_all(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        for m in self.drafts.values_mut() {
+        for m in self.machines_mut() {
             m.flush(now);
         }
         self.poll(cx);
     }
 
     pub fn keep_mine(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if self.change_edit(session, DraftMachine::keep_mine, cx) {
+            return;
+        }
         self.machine(session).keep_mine(Instant::now());
         // A changed draft wasn't the one closing was confirmed for.
         self.close_held = None;
@@ -592,6 +660,9 @@ impl Actions {
     }
 
     pub fn take_theirs(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if self.change_edit(session, |m, _| m.take_theirs(), cx) {
+            return;
+        }
         self.machine(session).take_theirs();
         // A changed draft wasn't the one closing was confirmed for.
         self.close_held = None;
@@ -798,11 +869,7 @@ impl Actions {
         }
         self.notices.remove(&what.session());
         // Taken out of the queue, it isn't on its way any more.
-        if let Action::RemoveQueued { session, prompt }
-        | Action::EditQueued {
-            session, prompt, ..
-        } = &action
-        {
+        if let Action::RemoveQueued { session, prompt } = &action {
             self.prompts.remove(*session, *prompt);
         }
         if let Busy::Request(session, request) = &what {
@@ -892,32 +959,6 @@ impl Actions {
         }
     }
 
-    /// Moves the queued prompt `prompt` into the session's draft, after the
-    /// draft's text. Waits for the composer's edits to be saved, as the
-    /// move names the draft's revision; whether it can go now.
-    pub fn edit_queued(
-        &mut self,
-        session: SessionId,
-        prompt: ActionId,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(base_rev) = self.draft(session).and_then(DraftMachine::base) else {
-            self.notices.insert(
-                session,
-                "The draft is still being saved; edit again in a moment.".into(),
-            );
-            cx.notify();
-            return false;
-        };
-        let action = Action::EditQueued {
-            session,
-            prompt,
-            base_rev,
-        };
-        self.act(Busy::Queued(session, prompt), action, cx)
-            .is_some()
-    }
-
     /// Lets [`Self::mark_seen`] mark a turn it marked before again: the
     /// session is selected anew, after it may have been marked unread.
     /// While it stays selected, a turn marked unread isn't marked seen
@@ -944,12 +985,22 @@ impl Actions {
     fn apply(&mut self, session: SessionId, effect: Effect, cx: &mut Context<Self>) {
         match effect {
             Effect::Act(id, action) => self.hub.update(cx, |hub, _| hub.act_with_id(id, action)),
-            Effect::SendRejected { id, reason, goes } => {
+            // The prompt being edited went first: the edit ends with it.
+            Effect::SendRejected {
+                reason: Rejection::NotFound {} | Rejection::AlreadyResolved {},
+                goes: Goes::QueuedEdit,
+                edit: Some(edit),
+                ..
+            } => self.end_edit(edit, cx),
+            Effect::SendRejected {
+                id, reason, goes, ..
+            } => {
                 self.prompts.remove(session, id);
                 let not = match goes {
                     Goes::Prompt(_) => "Not sent",
                     Goes::Compact => "Couldn't compact",
                     Goes::Stash => "Not stashed",
+                    Goes::QueuedEdit => "Not saved",
                 };
                 self.notices.insert(
                     session,
@@ -978,10 +1029,14 @@ impl Actions {
             cx.notify();
             return;
         }
+        let done = matches!(acked.result, ActResult::Done { .. });
+        // Saved, the edit is the prompt.
+        self.edits
+            .retain(|_, e| !(done && e.machine.sends(acked.id)));
+        self.cancel_acked(acked, cx);
         let owner = self
-            .drafts
-            .iter_mut()
-            .map(|(s, m)| (*s, m.acked(acked.id, &acked.result, now)))
+            .machines_mut()
+            .map(|m| (m.session(), m.acked(acked.id, &acked.result, now)))
             .find(|(_, effects)| !effects.is_empty());
         if let Some((session, effects)) = owner {
             for effect in effects {
@@ -1022,8 +1077,16 @@ impl Actions {
                     if let Busy::Request(session, request) = &what {
                         self.refused.insert((*session, request.clone()));
                     }
-                    self.notices
-                        .insert(what.session(), capitalized(&describe(reason)));
+                    let why = match (&what, reason) {
+                        (Busy::Queued(..), Rejection::AlreadyResolved {}) => {
+                            "The prompt has already gone to the agent.".to_owned()
+                        }
+                        (Busy::Queued(..), Rejection::NotFound {}) => {
+                            "The prompt is no longer queued.".to_owned()
+                        }
+                        _ => capitalized(&describe(reason)),
+                    };
+                    self.notices.insert(what.session(), why);
                 }
             }
         }
@@ -1041,14 +1104,12 @@ impl Actions {
         let now = Instant::now();
         // A snooze or archive doesn't wait out the save delay.
         for session in self.focus.waiting().collect::<Vec<_>>() {
-            if let Some(m) = self.drafts.get_mut(&session) {
-                m.flush(now);
-            }
+            self.flush_session(session, now);
         }
         let mut effects = Vec::new();
-        for (session, m) in &mut self.drafts {
+        for m in self.machines_mut() {
             if let Some(effect) = m.poll(now, ready, &mut chasm_client::new_action_id) {
-                effects.push((*session, effect));
+                effects.push((m.session(), effect));
             }
         }
         for (session, effect) in effects {
@@ -1056,7 +1117,7 @@ impl Actions {
         }
         self.advance_focus(cx);
         self.archive_saved(cx);
-        let next = self.drafts.values().filter_map(DraftMachine::due).min();
+        let next = self.machines().filter_map(DraftMachine::due).min();
         self.timer = next.filter(|_| ready).map(|at| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -1068,12 +1129,16 @@ impl Actions {
     }
 
     fn settled(&self) -> bool {
-        self.drafts.values().all(DraftMachine::settled)
+        self.machines().all(DraftMachine::settled)
     }
 
     /// How many sessions have drafts chasmd may not have.
     fn unsaved(&self) -> usize {
-        self.drafts.values().filter(|m| m.unsaved()).count()
+        let unsaved = self.machines().filter(|m| m.unsaved());
+        unsaved
+            .map(DraftMachine::session)
+            .collect::<HashSet<_>>()
+            .len()
     }
 
     /// Why closing the window was held, until the drafts are saved.
@@ -1105,10 +1170,17 @@ impl Actions {
     }
 
     /// What chasmd may not have, for the next process to take up with
-    /// [`Self::restore`]: the drafts with edits, and the actions it hasn't
+    /// [`Self::restore`]: the drafts, and edits of queued prompts, with
+    /// changes, and the actions it hasn't
     /// acknowledged. Blank tabs being discarded belong to a window closing.
     pub fn to_keep(&self, cx: &App) -> (Vec<DraftMachine>, Vec<(ActionId, serde_json::Value)>) {
-        let drafts = (self.drafts.values().filter(|m| m.unsaved())).cloned();
+        let cancelled: Vec<_> = (self.edits.iter())
+            .filter(|(_, e)| e.cancelling.is_some())
+            .map(|(id, _)| Some(*id))
+            .collect();
+        let drafts = (self.machines())
+            .filter(|m| m.unsaved() && !cancelled.contains(&m.edit()))
+            .cloned();
         let acts = (self.hub.read(cx).pending().into_iter())
             .filter(|(_, action)| !matches!(action, Action::DiscardUntouched {}))
             .filter_map(|(id, action)| Some((id, serde_json::to_value(action).ok()?)));
@@ -1133,7 +1205,10 @@ impl Actions {
                 let (text, attachments) = (sent.text.clone(), sent.attachments.clone());
                 self.prompts.add(session, sent.id, text, attachments, mode);
             }
-            self.drafts.insert(session, draft);
+            match draft.edit() {
+                Some(edit) => drop(self.edits.insert(edit, Edit::new(draft))),
+                None => drop(self.drafts.insert(session, draft)),
+            }
         }
         for (id, action) in acts {
             if let Action::Send {
@@ -1155,9 +1230,17 @@ impl Actions {
         cx.notify();
     }
 
+    /// Whether chasmd may not have what `kept`, of an earlier process,
+    /// holds.
+    pub fn still_unsaved(&self, kept: &DraftMachine) -> bool {
+        self.machines()
+            .any(|m| m.session() == kept.session() && m.edit() == kept.edit() && m.unsaved())
+    }
+
     /// Drops the draft of a session that is gone.
     pub fn forget(&mut self, session: SessionId) {
         self.drafts.remove(&session);
+        self.edits.retain(|_, e| e.machine.session() != session);
         self.begun.remove(&session);
         self.answerable.remove(&session);
     }

@@ -563,7 +563,7 @@ impl ChatView {
             && self
                 .actions
                 .read(cx)
-                .draft(self.session)
+                .composing(self.session)
                 .is_none_or(|d| d.attachments().len() < chasm_model::MAX_ATTACHMENTS)
     }
 

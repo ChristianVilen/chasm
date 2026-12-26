@@ -28,6 +28,11 @@ pub(super) enum ToastAction {
     RestoreNotes(SessionId),
     /// Opens a chat's markup again with the marks it was cancelled with.
     ReopenMarkup(gpui::WeakEntity<ChatView>),
+    /// Puts a prompt taken off a session's queue back in its place.
+    RestoreQueued {
+        session: SessionId,
+        prompt: chasm_protocol::ActionId,
+    },
     /// Undoes what the changes panel did to a branch.
     UndoGit(crate::changes::GitUndo),
     /// Opens System Settings at Notifications.
@@ -43,6 +48,7 @@ impl ToastAction {
             ToastAction::WhatsNew => "What's new",
             ToastAction::RestoreNotes(_)
             | ToastAction::ReopenMarkup(_)
+            | ToastAction::RestoreQueued { .. }
             | ToastAction::UndoGit(_) => "Undo",
             ToastAction::SystemNotifications => "Open System Settings",
         }
@@ -52,7 +58,10 @@ impl ToastAction {
     fn undoes(&self) -> bool {
         matches!(
             self,
-            ToastAction::RestoreNotes(_) | ToastAction::ReopenMarkup(_) | ToastAction::UndoGit(_)
+            ToastAction::RestoreNotes(_)
+                | ToastAction::ReopenMarkup(_)
+                | ToastAction::RestoreQueued { .. }
+                | ToastAction::UndoGit(_)
         )
     }
 }
@@ -193,6 +202,12 @@ impl Shell {
             Some(ToastAction::RestoreNotes(id)) => self.restore_browser_notes(id, cx),
             Some(ToastAction::ReopenMarkup(chat)) => {
                 chat.update(cx, |chat, cx| chat.reopen_markup(cx)).ok();
+            }
+            Some(ToastAction::RestoreQueued { session, prompt }) => {
+                Actions::global(cx).update(cx, |a, cx| {
+                    let what = crate::actions::Busy::Queued(session, prompt);
+                    a.act(what, Action::RestoreQueued { session, prompt }, cx)
+                });
             }
             Some(ToastAction::WhatsNew) => {
                 if let Some(updates) = crate::updates::Updates::try_global(cx) {

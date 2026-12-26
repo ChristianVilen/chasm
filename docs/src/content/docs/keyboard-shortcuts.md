@@ -172,6 +172,8 @@ These work while the Changes panel has focus.
 | --- | --- |
 | Send prompt (steer a running turn, or [answer an open request](/agents/#approvals)) | `Enter` (or `⌘↩` on macOS, `Ctrl+Enter` on Linux/Windows) |
 | Queue follow-up while agent is running | `⌥Enter` (`Alt+Enter`) |
+| [Edit your latest queued prompt](/agents/#queued-prompts) | `⌥⇧Enter` (`Alt+Shift+Enter`) |
+| Save / cancel the edit of a queued prompt | `Enter` / `Esc` |
 | Stop running turn (when composer is empty) | `Esc` |
 | Rewind conversation & files (when idle) | `Esc Esc` |
 | Answer multiple-choice agent question | `1`–`9` (`Enter` to advance / submit) |
@@ -184,6 +186,14 @@ These work while the Changes panel has focus.
 | Scroll transcript from composer | `PageUp` / `PageDown` |
 | Select attachment chip (from start of draft) | `Backspace` (`←`/`→` move · `Enter` mark up · `Backspace` remove) |
 | Slash commands / file mentions | `/` at start of prompt · `@` anywhere |
+
+On Linux, window managers such as dwm and xmonad open a terminal on `Alt+Shift+Enter`, and a keyboard layout switch on `Alt+Shift` keeps the shortcut from reaching Chasm. If yours does either, bind another key:
+
+```yaml
+keys:
+  composer:
+    ctrl-alt-enter: edit-queued
+```
 
 On macOS, you can also open the composer pickers directly: `⌥⌘A` (agent), `⌥⌘O` (model), `⌥⌘U` (mode), and `⌥⌘E` (reasoning effort).
 

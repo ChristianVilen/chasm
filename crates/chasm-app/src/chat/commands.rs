@@ -27,7 +27,7 @@ impl ChatView {
     /// Why the chat can't act for a command; `None` if it can. The
     /// selected chat can, though an overlay such as the palette has input
     /// while it is asked: the host makes it active before running one.
-    fn inactive(&self, cx: &App) -> Option<&'static str> {
+    pub(super) fn inactive(&self, cx: &App) -> Option<&'static str> {
         if self.mode == Mode::ReadOnly {
             return Some(NOT_ACTIVE);
         }

@@ -280,14 +280,14 @@ fn attachments_alone_begin_a_draft(cx: &mut TestAppContext) {
                 reading.await;
                 vec![Ok(file)]
             });
-            Actions::global(cx).update(cx, |a, cx| a.queue_import(session(1), task, cx));
+            Actions::global(cx).update(cx, |a, cx| a.queue_import(session(1), None, task, cx));
         });
         if before {
             ask(cx);
         }
         cx.executor().advance_clock(SETTLE * 4);
         cx.run_until_parked();
-        let on_send = chat.read_with(cx, |chat, cx| chat.request_on_send(cx));
+        let on_send = chat.read_with(cx, |chat, cx| chat.on_send(cx));
         assert_eq!(on_send.is_some(), !before);
         assert!(shows(if before { "Steer" } else { "Deny" }, cx));
         draft_saved(cx);
@@ -578,7 +578,7 @@ fn the_tooltip_says_where_the_message_goes(cx: &mut TestAppContext) {
     ] {
         let (chat, cx) = asked_of(cx, harness, waiting(vec![rm()]), "no");
         chat.read_with(cx, |chat, cx| {
-            let on_send = chat.request_on_send(cx);
+            let on_send = chat.on_send(cx);
             let shown = chat.send_tip(on_send.as_ref(), None).unwrap();
             assert_eq!(shown, tip);
             let shown = chat.send_tip(on_send.as_ref(), Some("esc".into())).unwrap();

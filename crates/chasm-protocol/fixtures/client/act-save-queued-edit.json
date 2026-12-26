@@ -1,0 +1,22 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "SaveQueuedEdit": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "edit": "01JEB6QA00000000000000000B",
+        "text": "then update the docs and the changelog",
+        "attachments": [
+          {
+            "Text": {
+              "blob": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "bytes": 61234,
+              "lines": 1284
+            }
+          }
+        ],
+        "base_rev": 3
+      }
+    }
+  }
+}

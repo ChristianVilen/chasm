@@ -30,6 +30,16 @@ The composer supports a few shortcuts that work consistently across harnesses:
 - **Slash commands:** type `/` at the start of a prompt to access harness commands, skills, and Chasm's built-in commands like `/clear`, `/new`, `/compact`, `/merge`, `/rebase`, `/pr`, `/worktree`, and `/coordinator`.
 - **Notifications:** Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input. You can [show banners only when an agent needs you](/configuration/#notification-banners) or [mute a project](/worktrees/#mute-a-project). A worker that reports to the agent that started it [doesn't notify you when it finishes](#multi-agent-coordination).
 
+### Queued prompts
+
+While an agent is running, `⌥Enter` (`Alt+Enter`) queues your message. Queued prompts are listed above the composer and sent one by one as turns end. You can reorder them, send one right away or remove one. After removing one, **Undo** puts it back in its place.
+
+To change a prompt you've queued, click **Edit** on its row, or press `⌥⇧Enter` (`Alt+Shift+Enter`) to edit the latest one. The composer shows the prompt, attachments included, and sets your draft aside until you're done. `Enter` saves the prompt in its place and `Esc` cancels. Saving never answers an open request.
+
+If the prompt's turn comes while you're editing it, it waits, along with the prompts behind it. Prompts ahead of it are sent as usual. After 10 minutes without a change, the queue moves on and the prompt is sent as it was before the edit. This also applies if you switch to another chat or quit Chasm. If a prompt is sent or removed while you have unsaved changes to it, your version goes to the session's stashed drafts.
+
+You can only edit your own prompts, not those queued by other agents or by Chasm.
+
 ## Approvals
 
 When an agent wants to run a shell command or edit files outside its current permission mode, Chasm pauses the turn and shows an inline approval card right above the composer. You can approve or deny the action directly from the card, or with `<prefix> y` and `<prefix> u` (see [Keyboard shortcuts](/keyboard-shortcuts/#answering-approval-requests)). You can also adjust the session's permission mode in the composer footer to grant more autonomy. When an agent asks a multiple-choice question, press `1`–`9` to pick an option directly (`Esc` leaves the composer if you're typing so digits pick again). A question shown inside the conversation doesn't pause the agent, so `Esc` still stops the turn there: press `Tab` in the composer to move to the question, then a digit to answer it.
