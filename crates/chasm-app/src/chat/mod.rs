@@ -253,6 +253,9 @@ pub struct ChatView {
     latest_reply: Option<chasm_model::ItemId>,
     /// The row to scroll to once the rows are projected again.
     revealing: Option<RowKey>,
+    /// The running command whose call a click on its row opened, until the
+    /// pointer leaves the row: it shows no tooltip meanwhile.
+    opened_task: Option<chasm_model::TaskId>,
     forking: Option<chasm_model::ItemId>,
     reply_hovered: Option<chasm_model::ItemId>,
     /// Tool outputs read in full where their previews were cut short.
@@ -828,6 +831,7 @@ impl ChatView {
             rewinding: None,
             latest_reply: None,
             revealing: None,
+            opened_task: None,
             forking: None,
             reply_hovered: None,
             outputs: output::Outputs::default(),

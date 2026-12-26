@@ -529,6 +529,7 @@ impl ChatView {
                             })
                         });
                         let tip = (command.clone(), output);
+                        let quiet = self.opened_task.as_ref() == Some(&task.id);
                         let text = div()
                             .flex_1()
                             .min_w_0()
@@ -576,13 +577,24 @@ impl ChatView {
                             .when(i == 0, |d| d.rounded_tl(style::radius::R7))
                             .when(i + 1 == count, |d| d.rounded_bl(style::radius::R7))
                             .when_some(item, |d, item| {
+                                let id = task.id.clone();
                                 d.cursor_pointer()
                                     .hover(|s| s.bg(style::panel2()))
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.opened_task = Some(id.clone());
                                         this.reveal_item(&item, cx)
                                     }))
                             })
-                            .when(tip.0.is_some() || tip.1.is_some(), |d| {
+                            .when(quiet, |d| {
+                                d.on_hover(cx.listener(|this, over: &bool, _, cx| {
+                                    if !over {
+                                        this.opened_task = None;
+                                        cx.notify();
+                                    }
+                                }))
+                            })
+                            // It would cover the call a click just opened.
+                            .when(!quiet && (tip.0.is_some() || tip.1.is_some()), |d| {
                                 d.tooltip_beside(move |_, cx| {
                                     let (command, output) = tip.clone();
                                     cx.new(|cx| TaskTip::new(command, output, cx)).into()
@@ -2499,6 +2511,7 @@ impl Render for TaskTip {
                 .child(text)
         };
         div()
+            .debug_selector(|| "task-tip".to_owned())
             .max_w(style::r(560.))
             .flex()
             .flex_col()
@@ -3445,6 +3458,33 @@ mod running_tasks_tests {
         assert!(!shows(&chat, &item, cx));
         click_strip(cx);
         assert!(shows(&chat, &item, cx));
+    }
+
+    /// The tooltip would cover the call the click opened, so it stays away
+    /// until the pointer has left the row.
+    #[gpui::test]
+    fn a_click_hides_the_tooltip_until_the_pointer_leaves(cx: &mut TestAppContext) {
+        let (_chat, _, cx) = left_running(cx);
+        let on = cx
+            .debug_bounds("running-tasks")
+            .expect("the strip")
+            .center();
+        let rest = |at: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            frames(cx);
+            cx.executor().advance_clock(Duration::from_secs(1));
+            frames(cx);
+            cx.update(|window, _| window.refresh());
+            frames(cx);
+            cx.debug_bounds("task-tip").is_some()
+        };
+        let near = on + gpui::point(px(3.), px(1.));
+        assert!(rest(on, cx));
+        click_strip(cx);
+        assert!(!rest(near, cx));
+        assert!(!rest(on, cx));
+        assert!(!rest(gpui::point(px(5.), px(5.)), cx));
+        assert!(rest(on, cx));
     }
 
     fn click_strip(cx: &mut VisualTestContext) {
