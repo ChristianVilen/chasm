@@ -519,10 +519,12 @@ impl HistoryBrowser {
         }
     }
 
-    /// The loaded session `k`, in the list or waiting for its place there.
+    /// The loaded session `k`, in the list or waiting for its place there:
+    /// not one of a machine that didn't answer what is shown, such as one
+    /// the filter leaves out.
     fn hit(&self, k: &Key) -> Option<Hosted<HistoryHit>> {
         let waiting = || {
-            let source = self.source(&k.0)?;
+            let source = (self.source(&k.0)).filter(|s| s.answers(self.shown.as_ref()))?;
             let hit = source.hits.iter().find(|h| source.key(h) == *k)?;
             Some(Hosted::new(k.0.clone(), hit.clone()))
         };
@@ -4076,6 +4078,30 @@ mod tests {
         });
         assert_eq!(here.borrow().len(), asked + 1);
         assert!(cx.debug_bounds("history-filter-Machine").is_some());
+    }
+
+    /// Enter and the delete key never act on a row the filter took away.
+    #[gpui::test]
+    fn the_machine_filter_drops_another_machine_s_selection(cx: &mut TestAppContext) {
+        let (view, [here, there], cx) = mount_two(cx);
+        answer(&view, browsed(&here).0, page(0..1, false), cx);
+        let build_s = Ok(page(1..2, false));
+        answer_from(&build(), &view, browsed(&there).0, build_s, cx);
+        view.update(cx, |view, cx| view.step(1, cx));
+        let selected = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let key = view.selected.clone().unwrap();
+                (key.0, key.2)
+            })
+        };
+        assert_eq!(selected(cx), (build(), "s1".to_owned()));
+
+        view.update(cx, |view, cx| view.pick(Pick::Machine(Some(HERE)), cx));
+        answer(&view, browsed(&here).0, page(0..1, false), cx);
+        assert_eq!(listed(&view, cx), ["s0"]);
+        assert_eq!(selected(cx), (HERE, "s0".to_owned()));
+        let previewed = view.read_with(cx, |view, _| view.previewed().map(|p| p.0));
+        assert_eq!(previewed, Some(HERE));
     }
 
     #[gpui::test]
