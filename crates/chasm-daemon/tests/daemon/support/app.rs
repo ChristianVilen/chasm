@@ -19,6 +19,8 @@ pub struct App {
     pub notices: Vec<(chasm_model::TerminalId, String, String)>,
     /// The sessions whose attention causes chasmd raised, in order.
     pub raised: Vec<SessionId>,
+    /// chasmd welcomed the client.
+    welcomed: bool,
 }
 
 impl App {
@@ -45,6 +47,7 @@ impl App {
             store: Store::new(),
             notices: Vec::new(),
             raised: Vec::new(),
+            welcomed: false,
         }
     }
 
@@ -149,7 +152,7 @@ impl App {
         &mut self,
         what: chasm_protocol::FetchReq,
     ) -> Result<chasm_protocol::FetchBody, chasm_protocol::FetchError> {
-        let req = self.client.fetch(what);
+        let req = self.ask(what);
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -173,8 +176,11 @@ impl App {
         self.answers(&reqs)
     }
 
-    /// Sends the fetch `what`, for [`Self::answers`] to wait for.
+    /// Sends the fetch `what`, for [`Self::answers`] to wait for. A client
+    /// keeps an action until it is connected but fails a fetch at once, so
+    /// this waits for chasmd's first welcome.
     pub fn ask(&mut self, what: chasm_protocol::FetchReq) -> chasm_protocol::FetchId {
+        self.wait("chasmd's welcome", |app| app.welcomed);
         self.client.fetch(what)
     }
 
@@ -211,6 +217,7 @@ impl App {
         if let Event::Attention { session, .. } = &event {
             self.raised.push(*session);
         }
+        self.welcomed |= matches!(event, Event::Welcome { .. });
         let _ = self.store.apply(event);
     }
 

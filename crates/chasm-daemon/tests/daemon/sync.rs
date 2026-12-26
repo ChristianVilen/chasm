@@ -1198,3 +1198,16 @@ fn peeks_preview_sessions_without_marking_them_seen() {
     assert_eq!(preview_of(&peeks(&live, &[sid])[0]), ended);
     assert_eq!(seen_marks(&live), 0);
 }
+
+/// A test's fetch right after a restart is answered by chasmd, however long
+/// the client takes to connect.
+#[test]
+fn a_fetch_waits_for_the_client_to_be_welcomed() {
+    let mut live = Live::new(&[]);
+    live.kill9();
+    let mut app = support::app::App::new(&live);
+    std::thread::scope(|s| {
+        s.spawn(|| live.start());
+        app.fetch(FetchReq::Repos {}).unwrap();
+    });
+}

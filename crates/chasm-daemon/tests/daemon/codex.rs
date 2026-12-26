@@ -580,6 +580,29 @@ fn all_threads_stopped(pid: i32) -> bool {
     }
 }
 
+/// A stopped shim, which goes on once this is dropped.
+struct Paused(i32);
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
+    }
+}
+
+/// Stops the shim of `session`'s first run.
+fn pause_shim(live: &Live, session: &str) -> Paused {
+    let child: session_dir::ChildInfo =
+        session_dir::read_json(&live.dir(session, "1"), session_dir::CHILD)
+            .unwrap()
+            .unwrap();
+    let pid = chasm_run::sample::proc(child.pid).unwrap().ppid;
+    assert!(pid > 1);
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let paused = Paused(pid);
+    wait_until("the shim to stop", || all_threads_stopped(pid));
+    paused
+}
+
 fn project_close_rechecks_second_approval(queued: bool) {
     use chasm_client::View;
     use chasm_protocol::Topic;
@@ -620,24 +643,7 @@ fn project_close_rechecks_second_approval(queued: bool) {
     let sid = session.to_string();
     // Pausing the disposable shim keeps the real Approve action's reply
     // committed in the outbox without a matching projected input.
-    struct Paused(i32);
-    impl Drop for Paused {
-        fn drop(&mut self) {
-            unsafe { libc::kill(self.0, libc::SIGCONT) };
-        }
-    }
-    let paused = queued.then(|| {
-        let child: session_dir::ChildInfo =
-            session_dir::read_json(&live.dir(&sid, "1"), session_dir::CHILD)
-                .unwrap()
-                .unwrap();
-        let pid = chasm_run::sample::proc(child.pid).unwrap().ppid;
-        assert!(pid > 1);
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
-        let paused = Paused(pid);
-        wait_until("the shim to stop", || all_threads_stopped(pid));
-        paused
-    });
+    let paused = queued.then(|| pause_shim(&live, &sid));
     done(app.act(Action::Approve {
         session,
         request: requests[1].id.clone(),
@@ -2594,6 +2600,58 @@ fn codex_interaction_sends_only_explicit_permission_grants() {
     }
 }
 
+/// Codex asking a private form, which takes only `private-response`.
+fn form_script() -> String {
+    use serde_json::json;
+    scripts("unsupported").remove(0).lines().map(|line| {
+        if line.contains("doesn't serve") {
+            return json!({"dir":"in","msg":{"id":7},"match":{"result":{"action":"accept","content":{"colour":"private-response"}}}}).to_string();
+        }
+        line.replace("mcpServer/futureThing/request", "mcpServer/elicitation/request")
+            .replace("Which colour?", "private-question")
+    }).collect::<Vec<_>>().join("\n")
+}
+
+/// A form answered while chasmd can't attach to its run is refused at once
+/// and stays open; the same answer is taken, once, when chasmd is attached.
+#[test]
+fn a_form_answer_is_refused_until_chasmd_is_attached_to_the_run_again() {
+    use chasm_protocol::{FetchReq, interaction::Decision};
+    let mut live = Live::codex(&[form_script()]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Ask me which colour.");
+    let open = wait_request(&live, &id);
+    drop(app);
+    live.kill9();
+    let paused = pause_shim(&live, &id);
+    live.start();
+    let state = |live: &Live| support::run_state(&live.env.status().unwrap(), "1").state;
+    assert_eq!(state(&live), chasm_client::ctl::RunState::Blocked);
+    let mut app = App::new(&live);
+    let submit = FetchReq::Interaction {
+        session,
+        request: open.id.clone(),
+        decision: Decision::Submit(serde_json::json!({"colour":"private-response"})),
+    };
+    assert_eq!(
+        app.fetch(submit.clone()),
+        Err(chasm_protocol::FetchError::Internal {
+            message: "MCP request failed".into()
+        })
+    );
+    drop(paused);
+    wait_until("chasmd to attach", || {
+        matches!(state(&live), chasm_client::ctl::RunState::Attached { .. })
+    });
+    assert_eq!(wait_request(&live, &id).id, open.id);
+    app.fetch(submit.clone()).unwrap();
+    wait_turn(&live, &id, RunSeq(1), 1);
+    assert!(app.fetch(submit).is_err());
+    assert_eq!(texts(&live.timeline(&id)).last().unwrap().1, "Teal.");
+}
+
 #[test]
 fn codex_interaction_survives_daemon_restart_and_never_replays_a_form_answer() {
     use chasm_protocol::{
@@ -2601,13 +2659,7 @@ fn codex_interaction_survives_daemon_restart_and_never_replays_a_form_answer() {
         interaction::{Decision, Kind},
     };
     use serde_json::json;
-    let script=scripts("unsupported").remove(0).lines().map(|line|{
-        if line.contains("doesn't serve"){
-            return json!({"dir":"in","msg":{"id":7},"match":{"result":{"action":"accept","content":{"colour":"private-response"}}}}).to_string();
-        }
-        line.replace("mcpServer/futureThing/request","mcpServer/elicitation/request").replace("Which colour?","private-question")
-    }).collect::<Vec<_>>().join("\n");
-    let mut live = Live::codex(&[script]);
+    let mut live = Live::codex(&[form_script()]);
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app, false);
     let id = session.to_string();
