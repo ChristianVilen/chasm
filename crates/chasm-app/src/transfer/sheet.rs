@@ -344,6 +344,14 @@ impl TransferSheet {
         );
         // Typing filters the list straight away.
         window.focus(&this.primary_input.read(cx).focus_handle(cx), cx);
+        // The files to use there say which project it is.
+        if let ActiveFlow::Seed(m) = &mut this.flow
+            && let Some(launch) = &m.ctx.continuation
+        {
+            let project = launch.local_project.clone();
+            let effects = m.apply(SeedEvent::SelectRepo { project });
+            this.dispatch(effects, cx);
+        }
         this.sync_inputs(cx);
         this
     }
@@ -881,7 +889,8 @@ impl TransferSheet {
                     .bodies(repo_bytes.and_then(too_much))
                     .foot(
                         error.as_deref(),
-                        Some(back.into_any_element()),
+                        // With files to use there, no other project will do.
+                        (m.ctx.continuation.is_none()).then(|| back.into_any_element()),
                         vec![self.cancel_action("Cancel", cx), copy.into_any_element()],
                     )
             }

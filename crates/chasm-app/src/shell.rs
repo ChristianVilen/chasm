@@ -4951,36 +4951,9 @@ impl Shell {
             .to_owned();
         // Always read local Git projects from HostId::Local; never assume the
         // project from the active chat.
-        let mut local_projects = Vec::new();
-        if let Some(index) = reg.local().hub().read(cx).index() {
-            for row in index.values() {
-                let Row::Project(proj) = row else {
-                    continue;
-                };
-                if proj.kind != ProjectKind::Git {
-                    continue;
-                }
-                let main_wt = index.values().find_map(|r| match r {
-                    Row::Worktree(w) if w.project == proj.id && w.main => Some(w),
-                    _ => None,
-                });
-                let main_root = main_wt
-                    .map(|w| w.path.clone())
-                    .unwrap_or_else(|| proj.root.clone());
-                let main_branch = main_wt.and_then(|w| w.branch.clone());
-                local_projects.push(crate::transfer::LocalGitProject {
-                    project: proj.id.clone(),
-                    name: proj.name.clone(),
-                    main_root,
-                    main_branch,
-                });
-            }
-        }
-        local_projects.sort_by(|a, b| {
-            a.name
-                .cmp(&b.name)
-                .then_with(|| a.main_root.cmp(&b.main_root))
-        });
+        let local_projects = (reg.local().hub().read(cx).index())
+            .map(|index| crate::transfer::local_git_projects(index.values()))
+            .unwrap_or_default();
         Some(crate::transfer::SeedContext {
             server_id: server_id.clone(),
             host_name: remote_entry.display_name().to_owned(),
@@ -5058,20 +5031,7 @@ impl Shell {
         let (proj_group, wt_group) = self.model.worktree(worktree)?;
         let origin = crate::transfer::TransferOriginStore::try_get(self.host.id(), worktree, cx);
         let local_index = reg.local().hub().read(cx).index()?;
-        let local_projects: Vec<crate::transfer::LocalGitProject> = local_index
-            .values()
-            .filter_map(|r| match r {
-                Row::Project(p) if p.kind == ProjectKind::Git => {
-                    Some(crate::transfer::LocalGitProject {
-                        project: p.id.clone(),
-                        name: p.name.clone(),
-                        main_root: p.root.clone(),
-                        main_branch: None,
-                    })
-                }
-                _ => None,
-            })
-            .collect();
+        let local_projects = crate::transfer::local_git_projects(local_index.values());
         // Match ONLY via a verified `TransferOrigin` (or a unique confirmed
         // `RepoPairing` loaded inside `BringBackMachine`). Never guess by
         // display name — unrelated repos frequently share names.

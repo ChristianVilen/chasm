@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use chasm_protocol::{
     Action, CheckoutValidation, LaunchAgent, LaunchRequestId, LaunchTarget,
     MAX_TRANSFER_BUNDLE_BYTES, PairingSuggestion, ProjectId, ProjectKind, RemoteLaunch, Repo,
-    RepoPairing, RepoRoot, RootStatus, TransferAction, TransferDirection, TransferFetch,
+    RepoPairing, RepoRoot, RootStatus, Row, TransferAction, TransferDirection, TransferFetch,
     TransferId, TransferManifest, TransferMode, TransferPreview, TransferPreviewToken,
     TransferRecord, WorktreeRef,
 };
@@ -199,6 +199,37 @@ pub(crate) struct LocalGitProject {
     /// Full filesystem path to the repository's main checkout.
     pub main_root: String,
     pub main_branch: Option<String>,
+}
+
+/// This machine's Git projects among `rows`, by name. One whose folder is
+/// gone has nothing to copy, and nowhere for changes to go.
+pub(crate) fn local_git_projects<'a>(
+    rows: impl Iterator<Item = &'a Row> + Clone,
+) -> Vec<LocalGitProject> {
+    let main_of = |project: &ProjectId| {
+        rows.clone().find_map(|row| match row {
+            Row::Worktree(w) if w.project == *project && w.main => Some(w),
+            _ => None,
+        })
+    };
+    let mut projects: Vec<_> = (rows.clone())
+        .filter_map(|row| match row {
+            Row::Project(p) if p.kind == ProjectKind::Git => Some(p),
+            _ => None,
+        })
+        .map(|p| {
+            let main = main_of(&p.id);
+            LocalGitProject {
+                project: p.id.clone(),
+                name: p.name.clone(),
+                main_root: main.map_or_else(|| p.root.clone(), |w| w.path.clone()),
+                main_branch: main.and_then(|w| w.branch.clone()),
+            }
+        })
+        .filter(|p| std::path::Path::new(&p.main_root).is_dir())
+        .collect();
+    projects.sort_by(|a, b| (&a.name, &a.main_root).cmp(&(&b.name, &b.main_root)));
+    projects
 }
 
 /// Simple async load wrapper used by all three state machines.

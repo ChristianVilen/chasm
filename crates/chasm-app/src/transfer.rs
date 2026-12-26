@@ -22,7 +22,9 @@ pub(crate) mod origin;
 pub(crate) mod runner;
 pub(crate) mod sheet;
 
-pub(crate) use machine::{BringBackContext, LocalGitProject, SeedContext, UseCurrentFilesContext};
+pub(crate) use machine::{
+    BringBackContext, LocalGitProject, SeedContext, UseCurrentFilesContext, local_git_projects,
+};
 pub(crate) use origin::{TransferOrigin, TransferOriginStore};
 pub(crate) use sheet::{TransferSheet, TransferSheetEvent};
 

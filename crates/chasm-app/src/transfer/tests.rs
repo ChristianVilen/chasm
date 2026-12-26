@@ -1716,6 +1716,55 @@ fn seed_sheet_fills_its_field_with_the_suggestion_until_edited(cx: &mut gpui::Te
     assert_eq!(suggest(cx, "/home/dev"), edited);
 }
 
+/// Files to use on a server that lacks their project say which one to copy.
+#[gpui::test]
+fn a_copy_for_current_files_starts_at_their_project(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        chasm_editor::init(cx);
+        super::sheet::init(cx);
+    });
+    let mut launch = launch_ctx(None, "Fix it");
+    launch.local_project = ProjectId("p-b".into());
+    let ctx = SeedContext {
+        continuation: Some(Box::new(launch)),
+        ..seed_ctx()
+    };
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        super::TransferSheet::new_seed(ctx, dir.path().to_path_buf(), window, cx)
+    });
+    view.update(cx, |sheet, cx| {
+        sheet.with_seed(
+            |m| {
+                assert!(matches!(
+                    &m.state,
+                    SeedState::Confirming { repo, .. } if repo.project.0 == "p-b"
+                ))
+            },
+            cx,
+        )
+    });
+}
+
+#[test]
+fn a_project_whose_folder_is_gone_is_not_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = |id: &str, root: &Path| {
+        let row = serde_json::json!({
+            "Project": {"id": id, "name": id, "root": root.to_str().unwrap()}
+        });
+        serde_json::from_value::<chasm_protocol::Row>(row).unwrap()
+    };
+    let rows = [
+        project("gone", &dir.path().join("gone")),
+        project("here", dir.path()),
+    ];
+    let offered = super::local_git_projects(rows.iter());
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].name, "here");
+}
+
 /// A copy that fails goes back to its form with the reason and the folder,
 /// drops what it left on the server, and goes again as another transfer.
 /// One the server has already only does the failed step again.
