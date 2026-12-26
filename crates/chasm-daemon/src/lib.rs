@@ -885,6 +885,7 @@ impl Shared {
             build_seq: chasm_build::BUILD_SEQ,
             hostname: remote::hostname(),
             platform: Some(remote::platform()),
+            home: chasm_core::os::home_dir().and_then(|h| h.into_os_string().into_string().ok()),
             phase,
             scheduler_enabled,
             remote_launch: true,

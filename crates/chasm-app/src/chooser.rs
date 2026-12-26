@@ -1707,6 +1707,10 @@ fn makes_then(init: bool, opens: Opens) -> &'static str {
 struct RemoteBrowse {
     server_id: Option<crate::hosts::ServerId>,
     host_name: String,
+    /// The home directory there, which a typed `~` stands for, once a path
+    /// with one was typed and the server told.
+    home: Option<String>,
+    home_req: Option<FetchId>,
     browse_req: Option<(FetchId, String)>,
     browsed: Option<RemoteBrowseCache>,
     /// The listing `browsed` took the place of, which has the folder the
@@ -1717,6 +1721,22 @@ struct RemoteBrowse {
 }
 
 impl RemoteBrowse {
+    /// `query` with a leading `~` standing for the server's home, once that
+    /// is known.
+    fn full(&self, query: &str) -> String {
+        crate::paths::expand_server_tilde(query.trim_start(), self.home.as_deref())
+            .unwrap_or_else(|| query.to_owned())
+    }
+
+    /// `path` with the `~` that `query` was typed with.
+    fn as_typed(&self, query: &str, path: String) -> String {
+        let home = self.home.as_deref().map(|h| h.trim_end_matches('/'));
+        match home.and_then(|home| path.strip_prefix(home)) {
+            Some(rest) if crate::paths::is_tilded(query.trim_start()) => format!("~{rest}"),
+            _ => path,
+        }
+    }
+
     /// What the server last listed in `dir`, if it is still known.
     fn listing(
         &self,
@@ -2101,6 +2121,8 @@ impl Chooser {
             remote: is_remote.then_some(RemoteBrowse {
                 server_id: host.remote_id().cloned(),
                 host_name,
+                home: None,
+                home_req: None,
                 browse_req: None,
                 browsed: None,
                 earlier: None,
@@ -2280,6 +2302,18 @@ impl Chooser {
             return;
         };
         if let Some(remote) = picker.remote.as_mut() {
+            if remote.home_req == Some(fetched.req) {
+                match &fetched.body {
+                    Ok(FetchBody::HostInfo { info }) if info.home.is_some() => {
+                        remote.home = info.home.clone();
+                        self.rebuild_keeping(cx);
+                    }
+                    // One that doesn't tell isn't asked again.
+                    Ok(_) => {}
+                    Err(_) => remote.home_req = None,
+                }
+                return;
+            }
             if remote
                 .browse_req
                 .as_ref()
@@ -2382,6 +2416,10 @@ impl Chooser {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text().to_owned();
         self.check_offers(&query, cx);
+        let query = match self.picker.as_ref().and_then(|p| p.remote.as_ref()) {
+            Some(remote) => remote.full(&query),
+            None => query,
+        };
         match &self.picker {
             Some(picker) => {
                 let is_remote = picker.remote.is_some();
@@ -2459,7 +2497,17 @@ impl Chooser {
             return;
         };
         if let Some(remote) = picker.remote.as_mut() {
-            let trimmed = query.trim();
+            if crate::paths::is_tilded(query.trim())
+                && remote.home.is_none()
+                && remote.home_req.is_none()
+            {
+                let me = me.clone();
+                remote.home_req = Some(picker.hub.update(cx, |hub, _| {
+                    hub.fetch_to(FetchReq::HostInfo {}, me, Self::fetched)
+                }));
+            }
+            let full = remote.full(query);
+            let trimmed = full.trim();
             if !trimmed.starts_with('/') {
                 return;
             }
@@ -2564,14 +2612,17 @@ impl Chooser {
 
     /// The query completed to the directory of the row highlighted, if that
     /// is further along the path typed.
-    fn completed_to_selected(&self, query: &str, remote: bool) -> Option<String> {
+    fn completed_to_selected(&self, query: &str) -> Option<String> {
         let row = self.rows.get(*self.shown.get(self.selected)?)?;
         let dir = match &row.target {
             Target::OpenRepo(path) => path,
             Target::NewShell(worktree) => &worktree.path,
             _ => return None,
         };
-        let home = crate::paths::home_dir().filter(|_| !remote);
+        let home = match self.picker.as_ref().and_then(|p| p.remote.as_ref()) {
+            Some(remote) => remote.home.as_ref().map(PathBuf::from),
+            None => crate::paths::home_dir(),
+        };
         complete_to(query, dir, home.as_deref())
     }
 
@@ -2587,15 +2638,18 @@ impl Chooser {
             return;
         }
         let query = self.query.read(cx).text().to_owned();
-        let to_row = self.completed_to_selected(&query, picker.remote.is_some());
+        let to_row = self.completed_to_selected(&query);
         let moved = self.selected != self.best;
         let pick = move |shared: Option<String>| match moved {
             true => to_row.or(shared),
             false => shared.or(to_row),
         };
         if let Some(remote) = picker.remote.as_ref() {
-            let browsed = remote.listing(remote_query_dir(query.trim()));
-            if let Some(done) = pick(remote_complete_from_entries(&query, browsed.as_ref())) {
+            let full = remote.full(&query);
+            let browsed = remote.listing(remote_query_dir(full.trim()));
+            let shared = remote_complete_from_entries(&full, browsed.as_ref())
+                .map(|done| remote.as_typed(&query, done));
+            if let Some(done) = pick(shared) {
                 self.query.update(cx, |editor, cx| {
                     editor.replace_all(&done, cx);
                     editor.select_range(done.len()..done.len(), cx);
@@ -4465,6 +4519,8 @@ mod tests {
             c.picker.as_mut().unwrap().remote = Some(RemoteBrowse {
                 server_id: crate::hosts::ServerId::parse("srv-build").ok(),
                 host_name: "build".into(),
+                home: None,
+                home_req: None,
                 browsed: Some(RemoteBrowseCache {
                     requested: "/home/dev".into(),
                     result: Ok((
@@ -4485,6 +4541,54 @@ mod tests {
                 .unwrap();
             c.complete(window, cx);
             assert_eq!(c.query.read(cx).text(), "/home/dev/todoapp/");
+        });
+    }
+
+    /// `~` typed for a server is its home, whatever the home here is.
+    #[gpui::test]
+    fn a_tilde_path_makes_a_project_in_the_servers_home(cx: &mut gpui::TestAppContext) {
+        use chasm_protocol::{CheckoutValidation, DirectoryEntry};
+        setup(cx);
+        let (chooser, cx) = open_picker(cx);
+        chooser.update_in(cx, |c, window, cx| {
+            c.picker.as_mut().unwrap().remote = Some(RemoteBrowse {
+                server_id: crate::hosts::ServerId::parse("srv-build").ok(),
+                host_name: "build".into(),
+                home: Some("/srv/home/dev".into()),
+                home_req: None,
+                browsed: Some(RemoteBrowseCache {
+                    requested: "/srv/home/dev".into(),
+                    result: Ok((
+                        "/srv/home/dev".into(),
+                        Some("/srv/home".into()),
+                        vec![DirectoryEntry {
+                            name: "todoapp".into(),
+                            path: "/srv/home/dev/todoapp".into(),
+                        }],
+                    )),
+                }),
+                browse_req: None,
+                earlier: None,
+                validate_req: None,
+                validated: Some(("/srv/home/dev/x".into(), CheckoutValidation::Missing {})),
+            });
+            let shown = |c: &mut Chooser, query: &str, cx: &mut Context<Chooser>| {
+                c.query.update(cx, |q, cx| q.replace_all(query, cx));
+                c.refilter(cx);
+                (c.shown.iter().map(|&ix| c.rows[ix].target.clone()))
+                    .filter(|t| !t.is_action())
+                    .collect::<Vec<_>>()
+            };
+            let create = Target::Create {
+                path: "/srv/home/dev/x".into(),
+                init: false,
+            };
+            assert_eq!(shown(c, "~/x", cx), [create]);
+            let listed = shown(c, "~/to", cx);
+            assert_eq!(listed[0], Target::OpenRepo("/srv/home/dev/todoapp".into()));
+            // Completing keeps the path as it was typed.
+            c.complete(window, cx);
+            assert_eq!(c.query.read(cx).text(), "~/todoapp/");
         });
     }
 
@@ -5145,6 +5249,8 @@ mod offer_tests {
         let mut remote = RemoteBrowse {
             server_id: None,
             host_name: "build".into(),
+            home: None,
+            home_req: None,
             browse_req: None,
             browsed: listed("/home/dev", &["projects", "todoapp"]),
             earlier: None,

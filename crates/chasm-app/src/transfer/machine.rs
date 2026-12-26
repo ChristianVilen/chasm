@@ -281,6 +281,11 @@ pub(crate) enum RunnerReply {
         op_gen: u64,
         root: Option<String>,
     },
+    /// The server's home directory; `None` when it doesn't tell.
+    RemoteHome {
+        op_gen: u64,
+        home: Option<String>,
+    },
     /// What the server has at `path`.
     DestChecked {
         op_gen: u64,
@@ -600,7 +605,7 @@ pub(crate) enum Effect {
         server_id: ServerId,
         query: TransferFetch,
     },
-    /// Asks the server which folder new projects go in.
+    /// Asks the server which folder new projects go in, and which is home.
     FetchRemoteRoot {
         op_gen: u64,
         server_id: ServerId,
@@ -756,7 +761,7 @@ pub(crate) fn validate_remote_dest(path: &str) -> Option<String> {
         return Some("Enter a destination folder on the server.".to_owned());
     }
     if !trimmed.starts_with('/') {
-        return Some("Destination folder must be an absolute path on the server.".to_owned());
+        return Some("Start the path with / or ~/.".to_owned());
     }
     if trimmed == "/" {
         return Some("Choose a new subfolder, not /.".to_owned());
@@ -937,6 +942,8 @@ pub(crate) enum SeedState {
 pub(crate) struct SeedMachine {
     pub ctx: SeedContext,
     pub state: SeedState,
+    /// The server's home directory, which a typed `~` stands for.
+    pub remote_home: Option<String>,
     pub op_gen: u64,
 }
 
@@ -959,6 +966,10 @@ pub(crate) enum SeedEvent {
     RemoteRootReady {
         op_gen: u64,
         root: Option<String>,
+    },
+    RemoteHomeReady {
+        op_gen: u64,
+        home: Option<String>,
     },
     DestChecked {
         op_gen: u64,
@@ -1011,6 +1022,7 @@ impl SeedMachine {
             state: SeedState::PickingLocalRepo {
                 filter: String::new(),
             },
+            remote_home: None,
             op_gen: 1,
         }
     }
@@ -1020,6 +1032,7 @@ impl SeedMachine {
             RunnerReply::Preview { op_gen, result } => SeedEvent::PreviewReady { op_gen, result },
             RunnerReply::RepoSize { op_gen, bytes } => SeedEvent::RepoSizeReady { op_gen, bytes },
             RunnerReply::RemoteRoot { op_gen, root } => SeedEvent::RemoteRootReady { op_gen, root },
+            RunnerReply::RemoteHome { op_gen, home } => SeedEvent::RemoteHomeReady { op_gen, home },
             RunnerReply::DestChecked {
                 op_gen,
                 path,
@@ -1103,8 +1116,23 @@ impl SeedMachine {
         }
     }
 
+    /// The folder on the server that `path`, as typed, means, or why it
+    /// can't be the destination.
+    fn full_dest(&self, path: &str) -> Result<String, String> {
+        let home = self.remote_home.as_deref();
+        let full = crate::paths::expand_server_tilde(path.trim(), home).ok_or_else(|| {
+            let host = &self.ctx.host_name;
+            format!("{host} didn't say where ~ is. Type the whole path.")
+        })?;
+        match validate_remote_dest(&full) {
+            Some(why) => Err(why),
+            None => Ok(full),
+        }
+    }
+
     /// Takes `path` as the destination and asks the server what is there.
     fn set_dest(&mut self, path: String) -> Vec<Effect> {
+        let full = self.full_dest(&path);
         let SeedState::Confirming {
             dest_path,
             dest_error,
@@ -1115,17 +1143,17 @@ impl SeedMachine {
         else {
             return Vec::new();
         };
-        *dest_error = validate_remote_dest(&path);
+        *dest_error = full.as_ref().err().cloned();
         *dest_note = None;
         *error = None;
         *dest_path = path;
-        if dest_error.is_some() {
+        let Ok(path) = full else {
             return Vec::new();
-        }
+        };
         vec![Effect::CheckRemoteDest {
             op_gen: self.op_gen,
             server_id: self.ctx.server_id.clone(),
-            path: dest_path.trim().to_owned(),
+            path,
         }]
     }
 
@@ -1230,6 +1258,20 @@ impl SeedMachine {
                     _ => Vec::new(),
                 }
             }
+            SeedEvent::RemoteHomeReady { op_gen, home } => {
+                if op_gen != self.op_gen {
+                    return Vec::new();
+                }
+                self.remote_home = home;
+                match &self.state {
+                    SeedState::Confirming { dest_path, .. }
+                        if dest_path.trim().starts_with('~') =>
+                    {
+                        self.set_dest(dest_path.clone())
+                    }
+                    _ => Vec::new(),
+                }
+            }
             SeedEvent::DestChecked {
                 op_gen,
                 path,
@@ -1238,13 +1280,16 @@ impl SeedMachine {
                 if op_gen != self.op_gen {
                     return Vec::new();
                 }
+                let asked = match &self.state {
+                    SeedState::Confirming { dest_path, .. } => self.full_dest(dest_path),
+                    _ => return Vec::new(),
+                };
                 if let SeedState::Confirming {
-                    dest_path,
                     dest_error,
                     dest_note,
                     ..
                 } = &mut self.state
-                    && dest_path.trim() == path
+                    && asked.as_deref() == Ok(path.as_str())
                 {
                     (*dest_error, *dest_note) =
                         match judge_remote_dest(&self.ctx.host_name, &path, &found) {
@@ -1287,12 +1332,15 @@ impl SeedMachine {
                 else {
                     return Vec::new();
                 };
-                if let Some(err) = validate_remote_dest(&dest_path) {
-                    if let SeedState::Confirming { dest_error, .. } = &mut self.state {
-                        *dest_error = Some(err);
+                let dest_path = match self.full_dest(&dest_path) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        if let SeedState::Confirming { dest_error, .. } = &mut self.state {
+                            *dest_error = Some(err);
+                        }
+                        return Vec::new();
                     }
-                    return Vec::new();
-                }
+                };
                 self.op_gen += 1;
                 let placeholder_project = seed_placeholder_project(&transfer_id);
                 // Prepare the non-WIP full seed bundle locally FIRST, bound to
@@ -1317,7 +1365,7 @@ impl SeedMachine {
                 );
                 self.state = SeedState::Running {
                     repo,
-                    dest_path: dest_path.trim().to_owned(),
+                    dest_path,
                     transfer_id,
                     placeholder_project,
                     phase: SeedPhase::Transfer {

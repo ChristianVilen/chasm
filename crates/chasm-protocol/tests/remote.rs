@@ -217,6 +217,7 @@ fn remote_types_round_trip_and_unknown_variants_fail() {
             build_seq: 42,
             hostname: Some("build".into()),
             platform: Some("linux-x86_64".into()),
+            home: Some("/home/dev".into()),
             phase: DaemonPhase::Ready {},
             scheduler_enabled: true,
             remote_launch: false,

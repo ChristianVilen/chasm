@@ -200,6 +200,12 @@ pub(crate) fn run_effects<V: 'static>(
                 if let Ok(hub) = host_hub(&HostId::Remote(server_id), cx) {
                     let view = view.clone();
                     hub.update(cx, |h, _| {
+                        h.fetch_then(FetchReq::HostInfo {}, view.clone(), move |v, _, res, cx| {
+                            if let Ok(FetchBody::HostInfo { info }) = res {
+                                let home = info.home;
+                                on_reply(v, RunnerReply::RemoteHome { op_gen, home }, cx);
+                            }
+                        });
                         h.fetch_then(FetchReq::Repos {}, view, move |v, _, res, cx| {
                             if let Ok(FetchBody::Repos { repos, roots, .. }) = res {
                                 let root = new_project_root(&repos, &roots);

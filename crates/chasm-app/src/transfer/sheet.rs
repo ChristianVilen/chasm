@@ -109,7 +109,7 @@ impl PrimaryInputKind {
     fn placeholder(self) -> &'static str {
         match self {
             Self::SeedFilter | Self::ReturnFilter => "Filter projects",
-            Self::SeedDest => "/absolute/path/on/server",
+            Self::SeedDest => "~/path",
             Self::LaunchBranch | Self::ReturnBranch => "branch-name",
             Self::None => "",
         }

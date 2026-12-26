@@ -614,6 +614,56 @@ fn seed_lists_local_projects_with_full_paths_and_never_preselects() {
 }
 
 #[test]
+fn seed_takes_a_destination_in_the_servers_home() {
+    let mut m = SeedMachine::new(seed_ctx());
+    m.apply(SeedEvent::SelectRepo {
+        project: ProjectId("p-a".into()),
+    });
+    let op_gen = m.op_gen;
+    let error = |m: &SeedMachine| match &m.state {
+        SeedState::Confirming { dest_error, .. } => dest_error.clone(),
+        other => panic!("{other:?}"),
+    };
+    // Typed before the server told where its home is.
+    assert!(
+        m.apply(SeedEvent::SetDestPath("~/ledger".into()))
+            .is_empty()
+    );
+    assert!(error(&m).is_some());
+    let effects = m.apply(SeedEvent::RemoteHomeReady {
+        op_gen,
+        home: Some("/home/dev".into()),
+    });
+    assert_eq!(error(&m), None);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::CheckRemoteDest { path, .. }] if path == "/home/dev/ledger"
+    ));
+    m.apply(SeedEvent::DestChecked {
+        op_gen,
+        path: "/home/dev/ledger".into(),
+        found: CheckoutValidation::NotDirectory {},
+    });
+    assert!(error(&m).unwrap().contains("/home/dev/ledger is a file"));
+    m.apply(SeedEvent::DestChecked {
+        op_gen,
+        path: "/home/dev/ledger".into(),
+        found: CheckoutValidation::Missing {},
+    });
+    m.apply(SeedEvent::PreviewReady {
+        op_gen,
+        result: Ok(sample_preview("h1", TransferMode::CommittedOnly {}, 0)),
+    });
+    m.apply(SeedEvent::Confirm {
+        transfer_id: TransferId("tr-home".into()),
+    });
+    assert!(matches!(
+        &m.state,
+        SeedState::Running { dest_path, .. } if dest_path == "/home/dev/ledger"
+    ));
+}
+
+#[test]
 fn seed_failure_and_cancel_delete_remote_placeholder_pairing() {
     let mut m = SeedMachine::new(seed_ctx());
     m.apply(SeedEvent::SelectRepo {

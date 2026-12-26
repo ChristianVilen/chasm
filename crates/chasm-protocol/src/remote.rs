@@ -36,6 +36,9 @@ pub struct HostInfo {
     /// Platform string (for example `linux-x86_64`), when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// The home directory of the user it runs as: what `~` means there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
     /// Current daemon lifecycle phase.
     pub phase: DaemonPhase,
     /// Whether the scheduler accepts new work.
