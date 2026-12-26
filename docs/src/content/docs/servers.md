@@ -71,7 +71,7 @@ Signing in runs in a terminal on the server. Codex shows a link and a one-time c
 
 The keys, custom popups and scripts of your computer's [config](/configuration/) work on servers too. A popup's or script's command runs on the server, so the programs and files it uses must be there, and `~` in a popup's `dir` is your home there. A popup's result goes to the chat or terminal you opened it from, as on your computer.
 
-The server has a config file of its own for its agents and terminals. **Open config** while a server is shown opens that file in your editor.
+The server has a config file of its own for its agents and terminals. **Open config file** while a server is shown opens that file in your editor.
 
 ## Files
 
