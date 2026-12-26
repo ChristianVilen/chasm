@@ -225,7 +225,7 @@ impl Render for ServerSetupModal {
                 let details_body = details_open.then(|| Self::details_body(details));
                 vec![
                     note(
-                        "Chasm runs a background service on the server so agents keep working after you disconnect. Your projects, sign-ins and conversations stay on this machine.",
+                        "Chasm runs a background service on the server so agents keep working after you disconnect. Projects, chats and agent sign-ins there are kept on the server.",
                         style::muted(),
                     )
                     .into_any_element(),

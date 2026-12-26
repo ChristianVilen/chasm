@@ -3165,12 +3165,12 @@ impl SettingsPage {
                 )
             } else if pending_count > 0 {
                 format!(
-                    "Forget {}? {pending_count} unresolved {noun} can't be checked once it's gone. Only this Mac's saved connection is removed; the server and its agents keep running.",
+                    "Forget {}? {pending_count} unresolved {noun} can't be checked once it's gone. Only the saved connection is removed; the server and its agents keep running.",
                     rec.display_name
                 )
             } else {
                 format!(
-                    "Forget {}? Only this Mac's saved connection is removed; the server and its agents keep running.",
+                    "Forget {}? Only the saved connection is removed; the server and its agents keep running.",
                     rec.display_name
                 )
             };
