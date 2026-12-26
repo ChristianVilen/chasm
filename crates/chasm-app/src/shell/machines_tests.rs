@@ -39,6 +39,17 @@ fn mount_after<'a>(
     servers: &[&str],
     cx: &'a mut TestAppContext,
 ) -> (Machines, &'a mut VisualTestContext) {
+    mount_with(place, None, servers, cx)
+}
+
+/// [`mount_after`], with the servers' records kept in `store`, and those an
+/// app before left there besides `servers`.
+fn mount_with<'a>(
+    place: crate::last_place::Place,
+    store: Option<&std::path::Path>,
+    servers: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (Machines, &'a mut VisualTestContext) {
     let dir = tempfile::tempdir().unwrap();
     let reg = cx.update(|cx| {
         chasm_ui::theme::init(cx);
@@ -50,7 +61,7 @@ fn mount_after<'a>(
         crate::chat::composer::init(cx);
         super::init(cx);
         crate::keymap::apply(&Keymap::default(), cx);
-        let reg = HostRegistry::init_offline(cx);
+        let reg = HostRegistry::init_offline_in(store, cx);
         crate::actions::Actions::init(cx);
         for name in servers {
             let id = server(name).remote_id().unwrap().clone();
@@ -224,6 +235,49 @@ impl Machines {
         cx.run_until_parked();
     }
 
+    /// The index of `host` is `rows` now.
+    pub fn index(&self, host: &HostId, rows: Vec<Row>, cx: &mut VisualTestContext) {
+        self.hub(host, cx).update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(snapshot(index, TopicSnapshot::Index { rows }), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Says that `host`'s activity goes up to `seq`, and has no rows.
+    fn answer_activity(&self, host: &HostId, seq: u64, cx: &mut VisualTestContext) {
+        let body = FetchBody::ActivitySince {
+            rows: Vec::new(),
+            seq,
+            truncated: false,
+        };
+        let kind = |what: &FetchReq| matches!(what, FetchReq::ActivitySince { .. });
+        self.answer(host, kind, Ok(body), cx);
+    }
+
+    /// While away of `host`: its headline and what it lists.
+    fn while_away(
+        &self,
+        host: &HostId,
+        cx: &mut VisualTestContext,
+    ) -> Option<(String, Vec<Selection>)> {
+        self.root.read_with(cx, |root, _| {
+            let summary = root.while_away_for(host.remote_id().unwrap())?;
+            let targets = summary.links.iter().map(|l| l.target).collect();
+            Some((summary.headline.clone(), targets))
+        })
+    }
+
+    /// [`Self::while_away`] once a reconnect is caught up with.
+    fn catch_up(
+        &self,
+        host: &HostId,
+        cx: &mut VisualTestContext,
+    ) -> Option<(String, Vec<Selection>)> {
+        self.answer_activity(host, 0, cx);
+        self.while_away(host, cx)
+    }
+
     /// The machine in view and what it shows.
     pub fn shown(&self, cx: &mut VisualTestContext) -> (HostId, Option<Selection>) {
         self.root.read_with(cx, |root, cx| {
@@ -283,36 +337,72 @@ fn agents_that_finished_while_a_server_was_away_are_listed(cx: &mut TestAppConte
     let (m, cx) = mount(&["build"], cx);
     let build = server("build");
     let done = |n, at| waiting(titled(n, "x"), AttentionReason::TurnCompleted {}, at);
-    let caught_up = |cx: &mut VisualTestContext| {
-        let body = FetchBody::ActivitySince {
-            rows: Vec::new(),
-            seq: 0,
-            truncated: false,
-        };
-        let kind = |what: &FetchReq| matches!(what, FetchReq::ActivitySince { .. });
-        m.answer(&build, kind, Ok(body), cx);
-        m.root.read_with(cx, |root, _| {
-            let summary = root.while_away_for(build.remote_id().unwrap())?;
-            let targets = summary.links.iter().map(|l| l.target).collect::<Vec<_>>();
-            Some((summary.headline.clone(), targets))
-        })
-    };
     let mut rows = chats(&[1]);
     rows.push(done(2, 10));
     m.connect(&build, rows.clone(), 1, cx);
     // The first connection ever has nothing to compare with.
-    assert_eq!(caught_up(cx), None);
+    assert_eq!(m.catch_up(&build, cx), None);
 
     m.drop_connection(&build, cx);
     rows.push(done(3, 20));
     m.connect(&build, rows, 1, cx);
     assert_eq!(
-        caught_up(cx),
+        m.catch_up(&build, cx),
         Some((
             "1 agent finished".to_owned(),
             vec![Selection::Agent(sid(3))]
         ))
     );
+}
+
+fn failed(n: u8, at: i64) -> Row {
+    let message = "overloaded".into();
+    waiting(titled(n, "x"), AttentionReason::TurnFailed { message }, at)
+}
+
+/// An app that was killed tells the next one what it knew: only what
+/// happened since is news, but for a request that still waits.
+#[gpui::test]
+fn while_away_lists_each_thing_once_over_restarts(cx: &mut TestAppContext) {
+    let store = tempfile::tempdir().unwrap();
+    let build = server("build");
+    let done = |n, at| waiting(titled(n, "x"), AttentionReason::TurnCompleted {}, at);
+    let agents = |ns: &[u8]| ns.iter().map(|&n| Selection::Agent(sid(n))).collect();
+    let mut rows = chats(&[1]);
+
+    let mut app = cx.new_app();
+    let (m, app) = mount_with(Default::default(), Some(store.path()), &["build"], &mut app);
+    m.connect(&build, rows.clone(), 1, app);
+    assert_eq!(m.catch_up(&build, app), None);
+    // All this happens before the user's eyes.
+    rows.extend([
+        done(2, 10),
+        failed(3, 20),
+        waiting(titled(4, "x"), AttentionReason::Question {}, 30),
+    ]);
+    m.index(&build, rows.clone(), app);
+    app.executor().advance_clock(SAVE_KNOWN);
+    app.run_until_parked();
+    m.answer_activity(&build, 7, app);
+
+    rows.extend([failed(5, 5), done(6, 6)]);
+    for listed in [&[4, 5, 6][..], &[4]] {
+        let mut app = cx.new_app();
+        let (m, app) = mount_with(Default::default(), Some(store.path()), &[], &mut app);
+        m.connect(&build, rows.clone(), 1, app);
+        let asked = m.hub(&build, app).read_with(app, |hub, _| {
+            let asked = hub.asked().iter().rev();
+            asked
+                .filter_map(|(_, what)| match what {
+                    FetchReq::ActivitySince { after_seq, .. } => Some(*after_seq),
+                    _ => None,
+                })
+                .next()
+        });
+        assert_eq!(asked, Some(7));
+        let summary = m.catch_up(&build, app);
+        assert_eq!(summary.map(|(_, targets)| targets), Some(agents(listed)));
+    }
 }
 
 #[gpui::test]
@@ -611,8 +701,6 @@ fn a_server_that_goes_keeps_its_ages_as_they_were_then(cx: &mut TestAppContext) 
     m.reg.read_with(cx, |reg, _| {
         let entry = reg.entry(&build).unwrap();
         assert!(entry.known_until().is_some_and(|ms| ms >= before));
-        // What finished since the last change is still news.
-        assert_eq!(entry.away_since(), Some(1000));
     });
 }
 

@@ -437,6 +437,9 @@ struct OpenMenu {
     search: sidebar::archived::Search,
 }
 
+/// How soon what the app knows of a server is written after it changed.
+const SAVE_KNOWN: Duration = Duration::from_secs(1);
+
 pub struct Shell {
     host: HostHandle,
     actions: Entity<Actions>,
@@ -848,8 +851,11 @@ pub struct Shell {
     index_seen: (bool, u64),
     /// The window's other machines.
     peers: Rc<peers::Peers>,
-    /// A server's connection, and the causes for attention known from it.
-    known_causes: Option<(u64, crate::reconnect::Causes)>,
+    /// The server's connection While away was last summed up on. What its
+    /// agents wait for from then on is known.
+    summed_up: Option<u64>,
+    /// Writes soon what is known of the server.
+    saving_known: Option<Task<()>>,
     /// The archive revision used to build `all`.
     archive_revision: u64,
     /// What it showed of `Actions` when last notified by them.
@@ -1327,7 +1333,8 @@ impl Shell {
             status_reset: None,
             index_seen: (false, 0),
             peers: Rc::default(),
-            known_causes: None,
+            summed_up: None,
+            saving_known: None,
             archive_revision: 0,
             actions_shown,
             _intercept: intercept,
@@ -1477,18 +1484,61 @@ impl Shell {
         cx.notify();
     }
 
-    /// What to compare this server's agents with after a reconnect. Those
-    /// it has now are known from here on.
-    fn sum_up_away(&mut self, cx: &mut Context<Self>) -> crate::reconnect::Away {
-        let connection = self.hub.read(cx).state().connection();
-        let now = (connection, crate::reconnect::causes(&self.all));
-        match self.known_causes.replace(now) {
-            Some((of, causes)) if of != connection => crate::reconnect::Away::Knew(causes),
-            _ => crate::reconnect::Away::Since(
-                HostRegistry::try_global(cx)
-                    .and_then(|reg| reg.read(cx).entry(self.host.id())?.away_since()),
-            ),
+    /// What the app knew this server's agents waited for when it was last
+    /// connected. What they wait for now is known from here on.
+    fn sum_up_away(&mut self, cx: &mut Context<Self>) -> Option<crate::reconnect::Causes> {
+        self.summed_up = Some(self.hub.read(cx).state().connection());
+        self.note_causes(cx)
+    }
+
+    fn note_causes(&mut self, cx: &mut Context<Self>) -> Option<crate::reconnect::Causes> {
+        let id = self.host.id().remote_id()?.clone();
+        let causes = crate::reconnect::causes(&self.all);
+        HostRegistry::try_global(cx)?.update(cx, |reg, _| reg.note_causes(&id, causes))
+    }
+
+    /// Writes within [`SAVE_KNOWN`] what the app knows of its server, with
+    /// how far the server's activity goes, which the user sees happen.
+    fn save_known_soon(&mut self, cx: &mut Context<Self>) {
+        if self.saving_known.is_some() {
+            return;
         }
+        self.saving_known = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_KNOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving_known = None;
+                this.save_known(cx);
+            });
+        }));
+    }
+
+    fn save_known(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.host.id().remote_id().cloned() else {
+            return;
+        };
+        let connection = self.hub.read(cx).state().connection();
+        if self.summed_up != Some(connection) {
+            return;
+        }
+        let this = cx.weak_entity();
+        let req = chasm_protocol::FetchReq::ActivitySince {
+            after_seq: 0,
+            limit: 0,
+        };
+        self.hub.clone().update(cx, |hub, _| {
+            hub.fetch_then(req, this, move |shell: &mut Self, _, body, cx| {
+                if shell.hub.read(cx).state().connection() != connection {
+                    return;
+                }
+                let seq = match body {
+                    Ok(chasm_protocol::FetchBody::ActivitySince { seq, .. }) => Some(seq),
+                    _ => None,
+                };
+                if let Some(reg) = HostRegistry::try_global(cx) {
+                    reg.update(cx, |reg, _| reg.save_known(&id, seq));
+                }
+            });
+        });
     }
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {
@@ -1572,14 +1622,12 @@ impl Shell {
         if self.loaded && !fresh_snapshot && !cx.reduce_motion() {
             crate::status_fade::note_changes_for(self.host.id(), &self.all, &model);
         }
-        if current && !self.host.id().is_local() {
-            let known = (self.known_causes).get_or_insert_with(|| (connection, Default::default()));
-            // Another connection's are news until While away summed them up.
-            if known.0 == connection {
-                known.1 = crate::reconnect::causes(&model);
-            }
-        }
         self.all = Rc::new(model);
+        // Another connection's are news until While away summed them up.
+        if current && self.summed_up == Some(connection) {
+            self.note_causes(cx);
+            self.save_known_soon(cx);
+        }
         let before = self.model.setups.clone();
         self.model = self.scoped(reuse.then_some(&self.model));
         self.setups_changed(&before, cx);
@@ -6641,7 +6689,7 @@ impl Root {
             &model,
             existing,
             &pending.rows,
-            &away,
+            away.as_ref(),
             pending.truncated,
             &std::collections::BTreeMap::new(),
             sidebar::now_ms(),

@@ -170,23 +170,16 @@ pub fn causes(model: &SidebarModel) -> Causes {
         .collect()
 }
 
-/// What tells whether an agent finished while the app was away.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Away {
-    /// The causes the app knew when the connection dropped.
-    Knew(Causes),
-    /// The app wasn't running: when it last heard from the server, in Unix
-    /// milliseconds; `None` if it never did.
-    Since(Option<i64>),
-}
-
-impl Away {
-    fn is_new(&self, session: SessionId, cause: &chasm_protocol::EffectiveAttention) -> bool {
-        match self {
-            Self::Knew(causes) => !causes.contains(&(session, cause.cause_id.clone())),
-            Self::Since(at) => at.is_some_and(|at| cause.cause_ms > at),
-        }
-    }
+/// Whether the user is still waited for, rather than told of something that
+/// happened.
+fn is_request(reason: &AttentionReason) -> bool {
+    matches!(
+        reason,
+        AttentionReason::Secret {}
+            | AttentionReason::Approval { .. }
+            | AttentionReason::Question {}
+            | AttentionReason::UnsupportedRequest { .. }
+    )
 }
 
 /// Why `agent` waits when that is a finished turn nobody has read.
@@ -200,7 +193,9 @@ fn finished(agent: &AgentRow) -> Option<&chasm_protocol::EffectiveAttention> {
 
 /// Builds a compact, deduplicated [`WhileAwaySummary`] combining current
 /// attention requests (always ordered first), newly fetched durable
-/// activity rows, and the agents `while_away` says finished a turn since.
+/// activity rows, and the agents that failed or finished since. `known` is
+/// what the app knew when it was last connected; before it ever was, only
+/// requests are listed.
 /// Returns `None` when nothing warrants a summary banner.
 #[allow(clippy::too_many_arguments)]
 pub fn build_while_away_summary(
@@ -208,11 +203,20 @@ pub fn build_while_away_summary(
     model: &SidebarModel,
     existing: Option<&WhileAwaySummary>,
     new_activity: &[RemoteActivity],
-    while_away: &Away,
+    known: Option<&Causes>,
     truncated: bool,
     request_deadlines: &BTreeMap<SessionId, i64>,
     now_ms: i64,
 ) -> Option<WhileAwaySummary> {
+    let (new_activity, truncated) = match known {
+        Some(_) => (new_activity, truncated),
+        None => (&[][..], false),
+    };
+    let is_new = |cause: &(SessionId, String)| known.is_some_and(|known| !known.contains(cause));
+    let listed_before = |(id, cause): &(SessionId, String)| {
+        (existing.iter().flat_map(|s| &s.links))
+            .any(|l| l.target.agent() == Some(*id) && l.cause.as_ref() == Some(cause))
+    };
     let mut seen_seqs: BTreeSet<u64> = existing
         .map(|s| s.seen_activity_seqs.iter().copied().collect())
         .unwrap_or_default();
@@ -239,12 +243,16 @@ pub fn build_while_away_summary(
             continue;
         }
         let key = (agent.id, eff.cause_id.clone());
+        if !is_request(&eff.reason) && !is_new(&key) && !listed_before(&key) {
+            continue;
+        }
         let expired = is_request_expired(request_deadlines.get(&agent.id).copied(), now_ms);
         if seen_causes.insert(key) {
             links.push(WhileAwayLink {
                 label: request_label(agent, &eff.reason),
                 target: Selection::Agent(agent.id),
                 kind: WhileAwayKind::Request,
+                cause: Some(eff.cause_id.clone()),
                 at_ms: Some(eff.cause_ms),
                 expired,
             });
@@ -272,6 +280,7 @@ pub fn build_while_away_summary(
                 label: name,
                 target: Selection::Agent(parent),
                 kind: WhileAwayKind::Coordinator,
+                cause: None,
                 at_ms: Some(row.at_ms),
                 expired: false,
             });
@@ -293,6 +302,7 @@ pub fn build_while_away_summary(
             label,
             target: Selection::Agent(row.session),
             kind,
+            cause: None,
             at_ms: Some(row.at_ms),
             expired: false,
         });
@@ -315,7 +325,7 @@ pub fn build_while_away_summary(
             continue;
         };
         if listed.contains(&agent.id)
-            || !(earlier.contains(&agent.id) || while_away.is_new(agent.id, cause))
+            || !(earlier.contains(&agent.id) || is_new(&(agent.id, cause.cause_id.clone())))
         {
             continue;
         }
@@ -323,6 +333,7 @@ pub fn build_while_away_summary(
             label: format!("Finished: {}", agent.title),
             target: Selection::Agent(agent.id),
             kind: WhileAwayKind::Finished,
+            cause: Some(cause.cause_id.clone()),
             at_ms: Some(cause.cause_ms),
             expired: false,
         });
@@ -331,12 +342,25 @@ pub fn build_while_away_summary(
     // Current requests first, then coordinator, merged, completed, started.
     links.sort_by_key(|l| (l.kind.sort_rank(), std::cmp::Reverse(l.at_ms.unwrap_or(0))));
 
-    // Recompute headline counts strictly from deduplicated links + live requests.
+    if links.is_empty() && !partial_history {
+        return None;
+    }
+
+    Some(WhileAwaySummary {
+        server_id,
+        headline: headline(&links, model),
+        partial_history,
+        links,
+        seen_activity_seqs: seen_seqs.into_iter().collect(),
+    })
+}
+
+fn headline(links: &[WhileAwayLink], model: &SidebarModel) -> String {
     let (mut merged, mut completed, mut started) = (0usize, 0usize, 0usize);
     let mut agents_finished = 0usize;
     let (mut approvals, mut questions, mut other_requests) = (0usize, 0usize, 0usize);
     let mut failed = 0usize;
-    for link in &links {
+    for link in links {
         match link.kind {
             WhileAwayKind::Merged => merged += 1,
             WhileAwayKind::Completed => completed += 1,
@@ -361,12 +385,7 @@ pub fn build_while_away_summary(
             }
         }
     }
-
-    if links.is_empty() && !partial_history {
-        return None;
-    }
-
-    let headline = build_while_away_headline(
+    build_while_away_headline(
         merged,
         completed,
         agents_finished,
@@ -375,15 +394,7 @@ pub fn build_while_away_summary(
         approvals,
         failed,
         other_requests,
-    );
-    Some(WhileAwaySummary {
-        server_id,
-        headline,
-        partial_history,
-        links,
-        seen_activity_seqs: seen_seqs.into_iter().collect(),
-        seen_request_causes: seen_causes.into_iter().collect(),
-    })
+    )
 }
 
 fn activity_name(model: &SidebarModel, row: &RemoteActivity) -> String {
@@ -525,7 +536,7 @@ mod tests {
             &model,
             None,
             &rows,
-            &Away::Since(None),
+            Some(&Causes::new()),
             false,
             &BTreeMap::new(),
             1_700_000_010_000,
@@ -541,7 +552,7 @@ mod tests {
             &model,
             Some(&first),
             &rows,
-            &Away::Since(None),
+            Some(&Causes::new()),
             false,
             &BTreeMap::new(),
             1_700_000_020_000,
@@ -578,24 +589,25 @@ mod tests {
             5,
             Some(6),
         )];
-        let sum = |model: &SidebarModel, before: Option<&WhileAwaySummary>, away: &Away| {
-            build_while_away_summary(
-                srv(),
-                model,
-                before,
-                &rows,
-                away,
-                false,
-                &BTreeMap::new(),
-                1_000,
-            )
-            .unwrap()
-        };
+        let sum =
+            |model: &SidebarModel, before: Option<&WhileAwaySummary>, known: Option<&Causes>| {
+                build_while_away_summary(
+                    srv(),
+                    model,
+                    before,
+                    &rows,
+                    known,
+                    false,
+                    &BTreeMap::new(),
+                    1_000,
+                )
+                .unwrap()
+            };
         let labels = |s: &WhileAwaySummary| -> Vec<String> {
             s.links.iter().map(|l| l.label.clone()).collect()
         };
-        let knew = Away::Knew([(sid(1), "before".to_owned())].into());
-        let first = sum(&model, None, &knew);
+        let knew: Causes = [(sid(1), "before".to_owned())].into();
+        let first = sum(&model, None, Some(&knew));
         assert_eq!(
             labels(&first),
             [
@@ -609,15 +621,14 @@ mod tests {
             first.headline,
             "1 agent failed · 1 agent finished · 1 worker finished"
         );
-        // After a restart the time tells the same.
-        assert_eq!(sum(&model, None, &Away::Since(Some(500))), first);
-        assert!(!labels(&sum(&model, None, &Away::Since(None))).contains(&labels(&first)[2]));
-
         // The next drop leaves it there once, until it is read.
-        let known = Away::Knew(causes(&model));
-        assert_eq!(labels(&sum(&model, Some(&first), &known)), labels(&first));
+        let known = causes(&model);
+        assert_eq!(
+            labels(&sum(&model, Some(&first), Some(&known))),
+            labels(&first)
+        );
         let model = model_with(vec![finished(1, "before", 100)]);
-        let later = sum(&model, Some(&first), &known);
+        let later = sum(&model, Some(&first), Some(&known));
         assert!(!labels(&later).iter().any(|l| l.starts_with("Finished: ")));
     }
 
@@ -629,7 +640,7 @@ mod tests {
             &model,
             None,
             &[],
-            &Away::Since(None),
+            Some(&Causes::new()),
             true,
             &BTreeMap::new(),
             1_700_000_010_000,
@@ -653,7 +664,7 @@ mod tests {
             &model,
             None,
             &[],
-            &Away::Since(None),
+            Some(&Causes::new()),
             false,
             &BTreeMap::new(),
             1_700_000_010_000,
@@ -678,7 +689,7 @@ mod tests {
             &approval,
             None,
             &[],
-            &Away::Since(None),
+            Some(&Causes::new()),
             false,
             &BTreeMap::new(),
             1_700_000_010_000,
@@ -698,7 +709,7 @@ mod tests {
             &question,
             Some(&first),
             &[],
-            &Away::Since(None),
+            Some(&Causes::new()),
             false,
             &BTreeMap::new(),
             1_700_000_020_000,
@@ -724,7 +735,7 @@ mod tests {
             &model,
             None,
             &[],
-            &Away::Since(None),
+            Some(&Causes::new()),
             false,
             &deadlines,
             2_000,

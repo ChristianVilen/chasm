@@ -6,7 +6,6 @@
 
 use std::rc::Rc;
 
-use chasm_model::SessionId;
 use chasm_protocol::RemoteActivityKind;
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
@@ -300,6 +299,8 @@ pub struct WhileAwayLink {
     pub label: String,
     pub target: Selection,
     pub kind: WhileAwayKind,
+    /// The cause for attention it tells of.
+    pub cause: Option<String>,
     pub at_ms: Option<i64>,
     pub expired: bool,
 }
@@ -354,7 +355,6 @@ pub struct WhileAwaySummary {
     /// Sessions already counted in this summary's history to prevent duplicate
     /// activity rows across repeated reconnects.
     pub seen_activity_seqs: Vec<u64>,
-    pub seen_request_causes: Vec<(SessionId, String)>,
 }
 
 /// A bar's height, its sides, the gap between what it

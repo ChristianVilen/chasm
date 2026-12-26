@@ -1173,7 +1173,6 @@ mod tests {
             partial_history: false,
             links: Vec::new(),
             seen_activity_seqs: Vec::new(),
-            seen_request_causes: Vec::new(),
         };
         let launch_id = chasm_protocol::LaunchRequestId(chasm_client::new_action_id());
         let sections = [

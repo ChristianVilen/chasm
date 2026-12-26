@@ -34,6 +34,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::actions::Actions;
+use crate::reconnect::Causes;
 use crate::remote_ports::Forwards;
 use crate::servers::{ServerRunner, SshServerRunner};
 use crate::sync::SyncHub;
@@ -323,6 +324,9 @@ pub struct ServerRecord {
     pub last_synced_ms: Option<i64>,
     /// Per-client cursor over durable remote activity events.
     pub last_activity_seq: u64,
+    /// The causes for attention the app last knew of; `None` before it was
+    /// ever connected.
+    pub known_causes: Option<Causes>,
     /// Pending remote launches whose terminal outcomes are not yet confirmed.
     pub pending_launches: Vec<PendingLaunch>,
     /// The last launch of each draft that ended without an agent.
@@ -348,6 +352,7 @@ impl ServerRecord {
             explicitly_disconnected: false,
             last_synced_ms: None,
             last_activity_seq: 0,
+            known_causes: None,
             pending_launches: Vec::new(),
             failed_launches: Vec::new(),
         }
@@ -391,6 +396,9 @@ impl ServerRecord {
         });
         if let Some(ts) = self.last_synced_ms {
             v["last_synced_ms"] = json!(ts);
+        }
+        if let Some(causes) = &self.known_causes {
+            v["known_causes"] = json!(causes);
         }
         if let Some(bin) = &self.remote_bin {
             v["remote_bin"] = json!(bin);
@@ -453,6 +461,8 @@ impl ServerRecord {
                 .ok_or_else(|| "last_activity_seq must be a non-negative integer".to_owned())?,
             Some(_) => return Err("last_activity_seq must be a non-negative integer".to_owned()),
         };
+        let known_causes =
+            (v.get("known_causes")).and_then(|causes| serde_json::from_value(causes.clone()).ok());
         let mut pending_launches = Vec::new();
         let mut seen_launches = HashSet::new();
         if let Some(items) = v.get("pending_launches") {
@@ -485,6 +495,7 @@ impl ServerRecord {
             explicitly_disconnected,
             last_synced_ms,
             last_activity_seq,
+            known_causes,
             pending_launches,
             failed_launches,
         })
@@ -698,11 +709,9 @@ pub struct HostEntry {
     config_error: Option<String>,
     last_connection: u64,
     last_status: HostStatus,
-    /// When the app had last heard from the server as its connection ended,
-    /// in this run or the one before; Unix milliseconds.
-    away_since: Option<i64>,
-    /// When its connection last ended in this run; Unix milliseconds. Later
-    /// than [`Self::away_since`] if its index hadn't changed for a while.
+    /// The record's `known_causes` changed since they were written.
+    causes_unsaved: bool,
+    /// When its connection last ended in this run; Unix milliseconds.
     went_ms: Option<i64>,
     remote_update: RemoteUpdate,
     uninstall: Uninstall,
@@ -712,10 +721,6 @@ pub struct HostEntry {
 }
 
 impl HostEntry {
-    pub fn away_since(&self) -> Option<i64> {
-        self.away_since
-    }
-
     /// Until when what the app shows of a server that is away was known to
     /// be so.
     pub fn known_until(&self) -> Option<i64> {
@@ -939,7 +944,7 @@ impl HostRegistry {
     /// Installs an offline local-only registry backed by `store_dir` with no
     /// background sync threads, for deterministic persistence tests.
     #[cfg(test)]
-    fn init_offline_in(store_dir: Option<&Path>, cx: &mut App) -> Entity<Self> {
+    pub(crate) fn init_offline_in(store_dir: Option<&Path>, cx: &mut App) -> Entity<Self> {
         let hub = SyncHub::new_offline(HostId::Local, "test".to_owned(), cx);
         let actions = Actions::start(HostId::Local, hub.clone(), cx);
         let mut store = store_dir.map(ServersFile::new);
@@ -1093,6 +1098,37 @@ impl HostRegistry {
     pub fn note_synced_in_memory(&mut self, id: &ServerId, timestamp_ms: i64) {
         if let Some(record) = self.remotes.get_mut(id).and_then(|e| e.record.as_mut()) {
             record.last_synced_ms = Some(timestamp_ms);
+        }
+    }
+
+    /// Notes the causes for attention the app knows of now, in memory, and
+    /// returns those it knew before.
+    pub fn note_causes(&mut self, id: &ServerId, causes: Causes) -> Option<Causes> {
+        let entry = self.remotes.get_mut(id)?;
+        let known = &mut entry.record.as_mut()?.known_causes;
+        let before = known.replace(causes);
+        entry.causes_unsaved |= before != *known;
+        before
+    }
+
+    /// Writes what the app knows of a server it is connected to: the causes
+    /// noted, and its activity up to `seq`. An app that is killed has only
+    /// what was written.
+    pub fn save_known(&mut self, id: &ServerId, seq: Option<u64>) {
+        let Some(entry) = self.remotes.get_mut(id) else {
+            return;
+        };
+        let Some(record) = &mut entry.record else {
+            return;
+        };
+        let seq = seq.unwrap_or(0).max(record.last_activity_seq);
+        if !entry.causes_unsaved && seq == record.last_activity_seq {
+            return;
+        }
+        record.last_activity_seq = seq;
+        let failed = self.persist().is_err();
+        if let Some(entry) = self.remotes.get_mut(id) {
+            entry.causes_unsaved = failed;
         }
     }
 
@@ -1466,6 +1502,7 @@ impl HostRegistry {
         }
         updated.last_activity_seq = 0;
         updated.last_synced_ms = None;
+        updated.known_causes = None;
         updated.explicitly_disconnected = false;
         let connector = SshConnector::new(updated.ssh_config())?;
         let ssh = connector.handle();
@@ -2075,7 +2112,6 @@ impl HostRegistry {
         let status_changed = status != entry.last_status;
         let previous = std::mem::replace(&mut entry.last_status, status.clone());
         if previous.is_ready() && !status.is_ready() {
-            entry.away_since = entry.record.as_ref().and_then(|r| r.last_synced_ms);
             entry.went_ms = Some(crate::sidebar::now_ms());
         }
         if reconnected {
@@ -2125,7 +2161,6 @@ fn build_entry(
 ) -> HostEntry {
     let last_status = HostStatus::from_hub(hub.read(cx));
     let last_connection = hub.read(cx).state().connection();
-    let away_since = record.as_ref().and_then(|r| r.last_synced_ms);
     let forwards = record.as_ref().map(|record| {
         let servers = &cx.default_global::<Forwarding>().0;
         let forwards = PortForwarder::among(record.ssh_config(), servers);
@@ -2151,7 +2186,7 @@ fn build_entry(
         config_error,
         last_connection,
         last_status,
-        away_since,
+        causes_unsaved: false,
         went_ms: None,
         remote_update: RemoteUpdate::default(),
         uninstall: Uninstall::default(),
@@ -2186,6 +2221,7 @@ mod tests {
         rec.explicitly_disconnected = true;
         rec.last_synced_ms = Some(1_700_000_000_000);
         rec.last_activity_seq = 42;
+        rec.known_causes = Some([(format!("{:026}", 8).parse().unwrap(), "turn".into())].into());
         rec.pending_launches.push(PendingLaunch {
             request_id: launch_id,
             project: "proj-1".into(),
