@@ -12,7 +12,7 @@ ready. `chasm worktree merge` queues merges into the same branch. Start
 dependent work only once the prerequisite has landed in its base.
 
 Each Chasm worker needs a self-contained prompt. Give the goal, scope,
-files to read or leave alone, required checks and any stopping point.
+files to read or leave alone and any stopping point.
 Use repo-relative paths in its checkout. For an attachment, pass the
 absolute path from `[Image: source: /abs/path]` and ask it to look there.
 
@@ -20,7 +20,7 @@ Give implementation workers merge instructions up front. Unless told to
 stop earlier, each worker implements, tests, verifies and commits its own
 changes, then immediately runs `chasm skill merge` and follows it. Include
 review only when the workflow calls for it. The worker resolves conflicts,
-fixes failures and retries. Keep all required checks.
+fixes failures and retries.
 
 ```sh
 chasm agent new --branch fix-login <<'PROMPT'
