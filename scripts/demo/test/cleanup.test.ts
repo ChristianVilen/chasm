@@ -1,19 +1,69 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { devChannel, knownCheckouts, leftover, type Look } from "../cleanup";
+import { devChannel, knownCheckouts, leftover, type Look, removeDevices } from "../cleanup";
 import { env } from "../env";
 
+const CHANNEL = "demo-cleanup-test";
 const path = env.PATH;
 let dir = "";
+let fixture = "";
+let set = "";
+
+/** Puts an `xcrun` first on the PATH that notes how it is called. */
+function xcrun(script: string): void {
+  writeFileSync(`${dir}/bin/xcrun`, `#!/bin/sh\necho "$*" >>"${dir}/calls"\n${script}\n`);
+  chmodSync(`${dir}/bin/xcrun`, 0o755);
+}
+
+const calls = () => (existsSync(`${dir}/calls`) ? readFileSync(`${dir}/calls`, "utf8").trim().split("\n") : []);
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "demo-cleanup.")));
+  fixture = `${dir}/fixture`;
+  set = `${fixture}/home/Library/Developer/Chasm/${CHANNEL}/Devices`;
+  mkdirSync(`${dir}/bin`);
+  mkdirSync(fixture);
+  env.PATH = `${dir}/bin:${path}`;
+  xcrun("");
 });
 
 afterEach(() => {
+  env.PATH = path;
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("shuts down and deletes the simulators of the demo's own set", async () => {
+  mkdirSync(`${set}/A-B`, { recursive: true });
+  expect(await removeDevices(CHANNEL, fixture, false)).toBe(true);
+  expect(calls()).toEqual([`simctl --set ${set} shutdown all`, `simctl --set ${set} delete all`]);
+});
+
+test("a demo without devices asks for nothing", async () => {
+  expect(await removeDevices(CHANNEL, fixture, false)).toBe(true);
+  expect(await removeDevices(CHANNEL, "", false)).toBe(true);
+  expect(calls()).toEqual([]);
+});
+
+test("a set that is really elsewhere is left alone", async () => {
+  mkdirSync(`${dir}/theirs`);
+  mkdirSync(join(set, ".."), { recursive: true });
+  symlinkSync(`${dir}/theirs`, set);
+  expect(await removeDevices(CHANNEL, fixture, false)).toBe(true);
+  expect(calls()).toEqual([]);
+});
+
+test("a dry run touches nothing", async () => {
+  mkdirSync(set, { recursive: true });
+  expect(await removeDevices(CHANNEL, fixture, true)).toBe(true);
+  expect(calls()).toEqual([]);
+});
+
+test("simulators that can't be deleted keep the demo's files", async () => {
+  mkdirSync(set, { recursive: true });
+  xcrun(`case "$*" in *delete*) exit 1;; esac`);
+  expect(await removeDevices(CHANNEL, fixture, false)).toBe(false);
 });
 
 /** Makes a repository `dir`/chasm with a worktree beside it, `theirs`. */

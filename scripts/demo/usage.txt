@@ -20,6 +20,7 @@ Usage:
   scripts/demo-app wait-id|click-id --state DIR ID
   scripts/demo-app opened|port-menus|revealed|edited|clipboard --state DIR
   scripts/demo-app refer --state DIR REFERENCE...
+  scripts/demo-app device --state DIR STATE...
   scripts/demo-app close|reopen|windows --state DIR
   scripts/demo-app update --state DIR ARG...
   scripts/demo-app relaunch --state DIR state|fake PHASE
@@ -260,7 +261,8 @@ Commands:
                queues it. In the agents scenario, play the story on to
                MOMENT.
   down         Quit the app, stop chasmd, the agents and the shims, then
-               delete the channel's directories and DIR.
+               delete the simulators that the demo made, the channel's
+               directories and DIR.
   reap         Do what down does for every channel other than stable and
                dev-chasm whose worktree (or soak directory) is gone, or one
                of whose processes runs a deleted executable. One whose
@@ -280,6 +282,10 @@ environment or arguments, and those processes' shims' children; at most
 60 signals a run. A demo-* chasmd also exits by itself, ending its agents
 and terminals, once no app has been connected and no agent but a fake one
 has run for ten minutes (CHASM_DEMO_IDLE_SECS seconds if set).
+
+CHASM_DEVICE_SCRIPT, the script of a pretended device, and
+CHASM_DEVICE_SHIM_BIN reach the demo's chasmd, which then leases made up
+devices once its config.yaml turns `devices.enabled` on.
 
 On Linux, CHASM_DEMO_DECORATIONS=LAYOUT makes a --control app draw its
 own window buttons as under a Wayland compositor without server
@@ -334,6 +340,12 @@ permission:
   refer        Refer to changes in git in the selected chat, as the
                changes panel does. REFERENCE is one as a prompt has it:
                '@commit:{"hash":"6c15e8d","subject":"fix typo"}'.
+  device       Open the device pane beside the selected chat, and print
+               what it is at. STATE is says FILE, a `DevicesSnapshot` as chasmd
+               would publish, booting STEP,
+               problem 'MESSAGE | HINT', or run DEVICE_ID RUN_ID for the
+               run a device shim serves; turn portrait|landscape, focus,
+               state and close act on the open pane.
   clipboard    Print the clipboard's text as a JSON string, or null.
   update       Read or drive the app's updater, and print its state
                after: `update state`; `check`, `open`, `whats-new` and

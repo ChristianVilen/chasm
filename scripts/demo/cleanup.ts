@@ -6,7 +6,7 @@ import { isAbsolute } from "node:path";
 import { env, linux, root, runtimeRoot, uid } from "./env";
 import { contents, dataRoot, isDirectory, isFile, linuxFixture } from "./fixture";
 import { die, leniently, print, say } from "./output";
-import { capture, captureBytes, run } from "./proc";
+import { capture, captureBytes, run, runFor } from "./proc";
 import { dirname, leaf, pairs, values } from "./text";
 
 /** In a demo channel's data directory: the worktree it was started from
@@ -16,6 +16,8 @@ export const OWNER_FILE = "demo-owner";
 export const STAGE_MARK = ".channel";
 export const CHASM_BINS = [
   "chasm-app", "chasmd", "chasm-shim", "fake-claude", "fake-agy", "fake-pi", "fake-codex",
+  // Drives iOS simulators, so only a Mac's demo has one.
+  ...(linux ? [] : ["chasm-device-shim"]),
 ];
 const MAX_SIGNALS = 60;
 let signals = 0;
@@ -190,7 +192,9 @@ async function channelProcesses(channel: string, seen?: Look): Promise<{ role: R
   // Only those whose environment or arguments hold the channel's name can
   // be its, as owns() checks.
   const named = new Set(commands.filter((line) => line.includes(channel)).map((line) => line.trim().split(/\s/)[0]!));
-  const roles: Record<string, Role> = { "chasm-app": "app", chasmd: "chasmd", "chasm-shim": "shim" };
+  const roles: Record<string, Role> = {
+    "chasm-app": "app", chasmd: "chasmd", "chasm-shim": "shim", "chasm-device-shim": "shim",
+  };
   const found: { role: Role; pid: Pid }[] = [];
   const shims: Pid[] = [];
   for (const { pid, exe } of processes) {
@@ -265,6 +269,10 @@ async function stopChannel(channel: string, dryRun: boolean, survey?: Survey): P
 async function remove(path: string, dryRun: boolean): Promise<boolean> {
   if (!existsSync(path)) return true;
   if (dryRun) return print(`would remove ${path}`);
+  if ((await run(["rm", "-rf", path], { stderr: "null" })) === 0) return true;
+  // chasmd keeps the simulators that devices are made from without any
+  // permissions.
+  await run(["chmod", "-R", "u+rwX", path], { stderr: "null" });
   return (await run(["rm", "-rf", path])) === 0;
 }
 
@@ -282,14 +290,43 @@ function webkitStores(channel: string, fixture: string): string[] {
   });
 }
 
-/** Ends `channel`'s processes and removes its directories, and `fixture`
- * if given. Keeps them all if processes are left. */
+/** How long simulators may take to shut down or be deleted. */
+const SIMCTL_SECS = 180;
+
+/** Shuts down and deletes the simulators that `channel`'s chasmd made in
+ * its fixture. A booted one runs on without chasmd and keeps writing to its
+ * files. Only the fixture's own device set is ever named, so none of the
+ * user's can be reached. Whether none are left. */
+export async function removeDevices(channel: string, fixture: string, dryRun: boolean): Promise<boolean> {
+  if (fixture === "") return true;
+  // As chasm_daemon::devices::simctl::device_set puts it in the demo's home.
+  const set = `${fixture}/home/Library/Developer/Chasm/${channel}/Devices`;
+  if (!isDirectory(set) || realpathSync(set) !== `${realpathSync(fixture)}${set.slice(fixture.length)}`) return true;
+  if (dryRun) {
+    print(`would delete the simulators in ${set}`);
+    return true;
+  }
+  // chasmd keeps those that others are cloned from without permissions.
+  await run(["chmod", "-R", "u+rwX", set], { stderr: "null" });
+  const all = async (what: string) =>
+    (await runFor(SIMCTL_SECS, ["xcrun", "simctl", "--set", set, what, "all"], { stdout: "null" }))?.status === 0;
+  // Fails where one is shut down already, which deleting doesn't mind.
+  await all("shutdown");
+  if (await all("delete")) return true;
+  say(`the simulators in ${set} can't be deleted`);
+  return false;
+}
+
+/** Ends `channel`'s processes and removes its simulators and directories,
+ * and `fixture` if given. Keeps the directories if any of the others are
+ * left. */
 async function downChannel(channel: string, fixture: string, dryRun: boolean, survey?: Survey): Promise<boolean> {
   if (!reapable(channel)) die(`refusing to tear down channel ${channel}`);
   if (!(await stopChannel(channel, dryRun, survey))) {
     say(`processes of ${channel} are left; keeping its directories`);
     return false;
   }
+  if (!(await removeDevices(channel, fixture, dryRun))) return false;
   if (channel.startsWith("test-")) {
     // Its data directory is in the test's own temporary home. Asked again
     // just before: a live test's directory is never removed.

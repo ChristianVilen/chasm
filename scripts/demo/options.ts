@@ -8,7 +8,7 @@ import { NUMBER } from "./text";
 const DRIVING = [
   "front", "keys", "move", "click", "scroll", "wait-id", "click-id", "opened", "port-menus", "revealed", "edited",
   "clipboard", "refer", "close", "reopen", "windows", "update", "relaunch", "drag", "release", "paste", "drop", "pick",
-  "shot", "frames", "back",
+  "shot", "frames", "back", "device",
 ] as const;
 const OTHERS = [
   "trigger", "down", "reap", "browser", "page", "cli", "shoot", "scene", "undo-scene", "scan", "scan-shots",

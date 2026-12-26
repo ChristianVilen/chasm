@@ -41,6 +41,7 @@ const ARGUMENTS: Record<Driving, [number, number]> = {
   drop: [3, Infinity],
   pick: [1, Infinity],
   frames: [3, Infinity],
+  device: [1, Infinity],
 };
 
 export function takesArguments(command: Driving, count: number): boolean {
@@ -90,6 +91,8 @@ export async function drive(command: Driving, options: Options): Promise<void> {
     case "close":
     case "back":
       return ask(command);
+    case "device":
+      return control(`device ${args.join(" ")}`);
     case "refer":
       return ask(`refer ${args.join(" ")}`);
     case "update":
