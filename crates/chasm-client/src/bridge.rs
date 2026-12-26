@@ -115,8 +115,10 @@ pub const BULK_ACK_INTERVAL: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 /// Default idle duration after which the bridge expires and closes IPC.
 pub const DEFAULT_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(20);
-/// Default timeout for SSH connection setup and the bridge ready frame.
-pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Default timeout for SSH connection setup and the bridge ready frame. Setup
+/// takes about ten round trips, so this has to leave room for slow ones; ssh's
+/// own `ConnectTimeout` gives up on a host that doesn't answer sooner.
+pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
 /// Default timeout for a stalled write on the bridge transport.
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
