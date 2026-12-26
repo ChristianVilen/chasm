@@ -131,6 +131,13 @@ fn menu_items(
         ]
         .map(|(label, button)| item(label, Pick::Press(button), buttons)),
     );
+    // One key, which the device takes as either.
+    items.push(MenuItem::separator());
+    items.push(item(
+        "Show or hide keyboard",
+        Pick::Press(Button::Keyboard),
+        buttons,
+    ));
     items.push(MenuItem::separator());
     items.push(MenuItem::heading("Rotate"));
     items.extend(

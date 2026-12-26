@@ -13,12 +13,12 @@ use chasm_core::ipc::{IpcListener, IpcStream};
 use chasm_device_protocol::run::{Intent, JOURNAL_DIR};
 use chasm_device_protocol::{
     Act, Action, Actor, Event, Expectation, Features, Gated, Hello, InputEvent, MAX_DETAIL,
-    MAX_REQUEST, MAX_TEXT, PROTOCOL, Refusal, Request, RequestId, Role, Selector, Target, Welcome,
-    speaks, write_gated,
+    MAX_REQUEST, MAX_TEXT, PROTOCOL, Refusal, Request, RequestId, Role, Selector, Target,
+    TypedText, Welcome, speaks, write_gated,
 };
 use chasm_shim_protocol::framing;
 
-use crate::shim::{Refused, Shim};
+use crate::shim::{Copying, Refused, Shim};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one write may wait for a client that doesn't read.
@@ -63,6 +63,7 @@ struct Connection {
 enum Read {
     Tree { req: u64, offscreen: bool },
     Screenshot { req: u64 },
+    Copied { req: u64, copying: Copying },
 }
 
 impl Server {
@@ -232,6 +233,11 @@ impl Server {
                 queue(reads, Read::Tree { req, offscreen })
             }
             Request::Screenshot { req } => queue(reads, Read::Screenshot { req }),
+            Request::Copy { req } => {
+                only(!daemon, "a viewer")?;
+                let copying = self.shim.copying()?;
+                queue(reads, Read::Copied { req, copying })
+            }
             Request::Tail { from, kinds } => {
                 self.shim.clients.follow(id, from, kinds);
                 Ok(())
@@ -272,6 +278,13 @@ impl Server {
                         .screenshot()
                         .map(|file| Event::Screenshot { req, file }),
                 ),
+                Read::Copied { req, copying } => (
+                    req,
+                    self.shim.copied(copying).map(|text| Event::Copied {
+                        req,
+                        text: TypedText(text),
+                    }),
+                ),
             };
             let event = answer.unwrap_or_else(|refused| refused.event(Some(RequestId::Req(req))));
             self.shim.clients.send(id, &event);
@@ -290,7 +303,9 @@ fn request_id(request: &Request) -> Option<RequestId> {
     match request {
         Request::Act(act) => Some(RequestId::Act(act.id)),
         Request::CancelAct { id } => Some(RequestId::Act(*id)),
-        Request::Tree { req, .. } | Request::Screenshot { req } => Some(RequestId::Req(*req)),
+        Request::Tree { req, .. } | Request::Screenshot { req } | Request::Copy { req } => {
+            Some(RequestId::Req(*req))
+        }
         _ => None,
     }
 }

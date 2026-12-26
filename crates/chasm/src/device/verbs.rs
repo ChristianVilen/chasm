@@ -102,7 +102,8 @@ pub enum Verb {
         at: At,
     },
     /// Press a key or a button of the device: enter, escape, backspace,
-    /// cmd+a, home, lock, volume-up
+    /// cmd+a, home, lock, volume-up, or keyboard, which shows or hides the
+    /// on-screen keyboard
     #[command(display_order = 1)]
     Press {
         key: String,

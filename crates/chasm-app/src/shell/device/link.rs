@@ -15,7 +15,8 @@ use chasm_core::ipc::IpcStream;
 use chasm_device_protocol::journal::{Cursor, EndReason, Entry, Kinds};
 use chasm_device_protocol::{
     Actor, Button, DeviceState, Event, Features, FrameService, Hello, InputEvent, PROTOCOL, Point,
-    Press, Refusal, Request, RequestId, Role, TouchPhase, Welcome, read_msg, run, write_gated,
+    Press, Refusal, Request, RequestId, Role, TouchPhase, TypedText, Welcome, read_msg, run,
+    write_gated,
 };
 
 /// How often to look for a shim that isn't there: soon at first, since a
@@ -55,6 +56,11 @@ pub(super) enum News {
     Screenshot {
         req: u64,
         file: String,
+    },
+    /// What the user copied on the device.
+    Copied {
+        req: u64,
+        text: TypedText,
     },
     /// A request was refused; the connection goes on.
     Refused {
@@ -364,6 +370,7 @@ impl Reader {
             Event::State(state) => News::State(state),
             Event::Frames { service } => News::Frames(service),
             Event::Screenshot { req, file } => News::Screenshot { req, file },
+            Event::Copied { req, text } => News::Copied { req, text },
             Event::Tailed(chunk) => {
                 let records = chunk.records().unwrap_or_default();
                 let pressed: Vec<_> = records.iter().filter_map(pressed).collect();

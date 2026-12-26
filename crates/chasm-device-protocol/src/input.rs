@@ -145,6 +145,8 @@ pub enum Button {
     VolumeUp,
     VolumeDown,
     Action,
+    /// Shows or hides the on-screen keyboard.
+    Keyboard,
 }
 
 /// Which way the interface is turned.

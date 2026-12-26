@@ -284,6 +284,12 @@ impl Simulator {
         lock(&self.helper).key_layout(&self.link.device)
     }
 
+    /// How many times something was put on the device's clipboard. Only the
+    /// difference between two counts says anything.
+    pub fn copies(&self) -> Result<u64> {
+        lock(&self.helper).copies(&self.link.device)
+    }
+
     /// A stream of touches to be sent as they happen, such as a drag in the
     /// pane.
     pub fn touches(&self) -> TouchStream {

@@ -421,6 +421,34 @@ fn touches_on_the_keyboard_are_hidden_when_it_may_enter_a_secret() {
     assert!(!hides(&rig, &key_at));
 }
 
+#[test]
+fn what_is_copied_is_open_only_where_no_secret_may_be() {
+    let open = |rig: &Rig| rig.guard.copies_openly(rig.now);
+    // Before anything was seen.
+    assert!(!Guard::new(false).copies_openly(10_000 * MS));
+    let mut rig = Rig::new();
+    rig.look(APP, Taker::Field, [plain(1, "a word")]);
+    assert!(open(&rig));
+    // Text that is no field.
+    rig.pass(700);
+    assert!(rig.clear(Taker::Nothing, []) && open(&rig));
+    // What was seen before may not be what is there now.
+    rig.pass(1000);
+    assert!(!open(&rig));
+    rig.look(APP, Taker::SecureField, [secure(2, 5)]);
+    assert!(!open(&rig));
+    // The app shows the password.
+    rig.pass(200);
+    rig.look(APP, Taker::Field, [plain(2, "horse")]);
+    assert!(!open(&rig));
+    // Anything that isn't a field may show it from then on.
+    rig.pass(200);
+    rig.look(APP, Taker::Nothing, []);
+    rig.pass(700);
+    rig.look(APP, Taker::Nothing, []);
+    assert!(!open(&rig));
+}
+
 /// Another app comes to the front, and enough time goes by.
 fn leaves(rig: &mut Rig) -> Verdict {
     rig.pass(200);

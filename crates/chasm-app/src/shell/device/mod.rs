@@ -59,7 +59,7 @@ use chasm_device_protocol::{
 use chasm_model::SessionId;
 use chasm_protocol::WorktreeRef;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent,
+    App, ClipboardItem, Context, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent,
     ModifiersChangedEvent, RenderImage, SharedString, Subscription, Task, Window, actions,
 };
 
@@ -215,6 +215,8 @@ struct DevicePane {
     link: Option<Link>,
     connection: Connection,
     state: Option<DeviceState>,
+    /// Requests for what the user copies.
+    copies: Vec<u64>,
     timeline: Timeline,
     frames: Frames,
     fitting: Fitting,
@@ -314,6 +316,7 @@ impl DevicePane {
             link: None,
             connection: Connection::Connecting,
             state: None,
+            copies: Vec::new(),
             timeline: Timeline::new(changed.clone(), path),
             frames: Frames::new(changed),
             fitting: Fitting::default(),
@@ -472,6 +475,14 @@ impl DevicePane {
                 }
             }
             News::Screenshot { req, file } => return self.shot(req, &file, cx),
+            News::Copied { req, text } => {
+                let asked = self.copies.contains(&req);
+                self.copies.retain(|r| *r != req);
+                if asked && !text.0.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.0));
+                }
+                return;
+            }
             News::Refused {
                 req: Some(req),
                 detail,
@@ -480,6 +491,9 @@ impl DevicePane {
                 if self.shots.remove(&req).is_some() {
                     eprintln!("chasm-app: no screenshot of the device: {detail}");
                     self.fail("The device couldn't take a screenshot. Try again.", cx);
+                } else if self.copies.contains(&req) {
+                    self.copies.retain(|r| *r != req);
+                    self.fail(format!("Not copied to the Mac: {detail}."), cx);
                 }
                 return;
             }
@@ -512,6 +526,7 @@ impl DevicePane {
         self.menu = None;
         self.forget_input();
         self.frames.set_service(None);
+        self.copies.clear();
         if !self.shots.is_empty() {
             self.shots.clear();
             self.fail("No screenshot: the device went away.", cx);
@@ -744,6 +759,9 @@ impl DevicePane {
         }
         if let Some(events) = self.keys.down(key, event.is_held) {
             cx.stop_propagation();
+            if !event.is_held {
+                self.note_copy(key);
+            }
             self.send(events);
         }
     }
@@ -774,7 +792,24 @@ impl DevicePane {
             && let Ok(key) = gpui::Keystroke::parse(keys)
             && let Some(events) = self.keys.down(&key, false)
         {
+            self.note_copy(&key);
             self.send(events);
+        }
+    }
+
+    /// Asks for what `key` is about to copy on the device, if it does, for
+    /// the Mac's clipboard.
+    fn note_copy(&mut self, key: &gpui::Keystroke) {
+        let copies = key.modifiers == gpui::Modifiers::command() && matches!(&*key.key, "c" | "x");
+        if !copies || self.held_still() {
+            return;
+        }
+        let req = self.next_req;
+        self.next_req += 1;
+        if let Some(link) = &self.link
+            && link.send(Request::Copy { req })
+        {
+            self.copies.push(req);
         }
     }
 

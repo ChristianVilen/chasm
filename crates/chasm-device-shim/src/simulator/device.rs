@@ -1,9 +1,9 @@
 //! One simulator, joined from the crates that capture and control it.
 
-use super::acting::Acting;
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,17 +16,22 @@ use chasm_device_input::settle::SettlePolicy;
 use chasm_device_input::simulator::{Options, Simulator, SimulatorError, TouchStream};
 use chasm_device_input::tree::{self, Scope};
 use chasm_device_protocol::journal::GapCause;
-use chasm_device_protocol::{Action, Expectation, InputEvent, Press, TouchPhase, UiTree};
+use chasm_device_protocol::{
+    Action, Expectation, InputEvent, MAX_COPIED, Press, TouchPhase, UiTree,
+};
 
-use super::guard::{FOCUS_ANSWERS, Guard};
-use super::{convert, logs, supervise, watch};
-use super::{output, tethered::Tether};
+use super::acting::Acting;
+use super::guard::{FOCUS_ANSWERS, FOCUS_ANSWERS_COPY, Guard};
+use super::tethered::Tether;
+use super::{convert, logs, output, supervise, tethered, watch};
 use crate::backend::{Backend, BackendError, Host, Outcome, TextFocus};
 use crate::clock::{Clock, Halt, lock};
 use crate::steps::{StepError, Steps};
 
 /// How long a picture may take, as of a device that is starting.
 const STILL: Duration = Duration::from_secs(5);
+/// How long the user's ⌘C may wait for the count of copies before it.
+const COPIES_ANSWER: Duration = Duration::from_millis(500);
 
 /// The capture's clock, which dates the videos.
 struct SystemClock;
@@ -228,6 +233,24 @@ impl Backend for SimulatorDevice {
         }
     }
 
+    fn copies(&self) -> Option<u64> {
+        let (tell, told) = mpsc::channel();
+        let device = self.0.clone();
+        thread::spawn(move || tell.send(device.sim.copies()));
+        told.recv_timeout(COPIES_ANSWER).ok()?.ok()
+    }
+
+    fn copies_openly(&self) -> bool {
+        self.0.typing(FOCUS_ANSWERS_COPY);
+        lock(&self.0.guard).copies_openly(now())
+    }
+
+    fn copied(&self) -> Result<String, BackendError> {
+        self.0
+            .copied()
+            .map_err(|e| BackendError::Failed(format!("the device's clipboard can't be read: {e}")))
+    }
+
     fn set_paused(&self, paused: bool) {
         self.0.paused.store(paused, Ordering::Release);
         if paused {
@@ -326,6 +349,21 @@ impl Inner {
             );
         }
         lock(&self.guard).typing(now())
+    }
+
+    /// Reads the clipboard as `simctl` does, which asks nobody on the device.
+    fn copied(&self) -> io::Result<String> {
+        let set = self.set.as_ref().map(|set| set.to_string_lossy());
+        let mut command = vec!["/usr/bin/xcrun", "simctl"];
+        if let Some(set) = &set {
+            command.extend(["--set", set]);
+        }
+        command.extend(["pbpaste", self.sim.udid()]);
+        let (tether, _process, output) = tethered::spawn(&command)?;
+        let mut text = Vec::new();
+        output.take(MAX_COPIED as u64 + 4).read_to_end(&mut text)?;
+        drop(tether);
+        Ok(String::from_utf8_lossy(&text).into_owned())
     }
 
     pub fn read_tree(&self) -> Result<tree::UiTree, SimulatorError> {

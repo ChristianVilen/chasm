@@ -44,6 +44,9 @@ pub enum Button {
     Lock,
     VolumeUp,
     VolumeDown,
+    /// Shows or hides the on-screen keyboard, which keeps away while a
+    /// hardware one types.
+    Keyboard,
 }
 
 impl Button {
@@ -54,6 +57,7 @@ impl Button {
             Button::Lock => 0x30,
             Button::VolumeUp => 0xe9,
             Button::VolumeDown => 0xea,
+            Button::Keyboard => 0x1ae,
         }
     }
 }

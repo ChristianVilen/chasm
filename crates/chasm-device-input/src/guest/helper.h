@@ -27,5 +27,6 @@ Reply TreeSetValue(NSDictionary *request);
 void TextSetUp(void);
 Reply TextType(NSDictionary *request);
 Reply TextLayouts(void);
+Reply TextCopies(void);
 
 NS_ASSUME_NONNULL_END

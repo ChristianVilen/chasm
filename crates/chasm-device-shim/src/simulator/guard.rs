@@ -463,6 +463,21 @@ impl Guard {
         }
     }
 
+    /// Whether what is copied at `now` is known to be no secret: from a plain
+    /// field, or where nothing was seen that may be one.
+    pub fn copies_openly(&self, now: u64) -> bool {
+        match self.typing(now) {
+            TextFocus::Plain => true,
+            TextFocus::Secure { .. } => false,
+            TextFocus::Unknown => {
+                let front = self.focus.map(|(_, focus)| focus.process);
+                !self.is_stale(now)
+                    && self.stopped.is_none()
+                    && front.is_some_and(|p| p != 0 && !self.secretive.contains(&p))
+            }
+        }
+    }
+
     /// Whether what a touch at `now` presses may enter a secret.
     pub fn touching(&self, now: u64) -> TextFocus {
         let Some((at, focus)) = self.focus else {
@@ -504,6 +519,8 @@ pub const FOCUS_ANSWERS: Duration = Duration::from_millis(40);
 /// letters they type. A busy Mac takes longer to answer, and text taken for
 /// a secret is hidden from then on wherever it shows.
 pub const FOCUS_ANSWERS_ACTION: Duration = Duration::from_secs(2);
+/// The same for a copy, which stays on the device if the answer is late.
+pub const FOCUS_ANSWERS_COPY: Duration = Duration::from_millis(500);
 
 #[cfg(test)]
 mod tests;

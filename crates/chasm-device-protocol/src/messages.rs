@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::journal::{Chunk, Cursor, EndReason, Kinds};
 use crate::{
     Action, ActionResult, Actor, DeviceState, Expectation, Features, FrameService, InputEvent,
-    UiTree, is_default,
+    TypedText, UiTree, is_default,
 };
 
 /// A message from a client to a shim.
@@ -55,6 +55,11 @@ pub enum Request {
     /// but for the daemon's own [`Request::Tree`], which tells when there is
     /// something to use.
     Lock { locked: bool },
+    /// Viewer: the user copies or cuts with the keys that follow. Answered by
+    /// [`Event::Copied`] once the device has taken it, or shortly after if it
+    /// takes nothing, and refused as [`Refusal::NotAllowed`] where it may be
+    /// a secret.
+    Copy { req: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +144,12 @@ pub enum Event {
     Screenshot {
         req: u64,
         file: String,
+    },
+    /// The text the user copied, empty if they copied nothing. It is in no
+    /// journal.
+    Copied {
+        req: u64,
+        text: TypedText,
     },
     /// More of the journal, following on the previous one.
     Tailed(Chunk),

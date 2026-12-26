@@ -6,6 +6,8 @@ pub const MAX_MESSAGE: usize = 4 << 20;
 pub const MAX_REQUEST: usize = 128 << 10;
 /// The longest text one input enters, in bytes.
 pub const MAX_TEXT: usize = 64 << 10;
+/// The longest text [`crate::Event::Copied`] carries, in bytes.
+pub const MAX_COPIED: usize = 1 << 20;
 /// Most elements a tree in a message has.
 pub const MAX_NODES: usize = 5000;
 /// The longest label, value or explanation, in bytes.

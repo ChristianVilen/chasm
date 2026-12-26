@@ -1800,6 +1800,7 @@ fn press(name: &str) -> Early<Action> {
         "volume-up" => Some(Button::VolumeUp),
         "volume-down" => Some(Button::VolumeDown),
         "action" => Some(Button::Action),
+        "keyboard" => Some(Button::Keyboard),
         _ => None,
     };
     if let Some(button) = button {
@@ -1838,7 +1839,7 @@ fn press(name: &str) -> Early<Action> {
             format!("There is no key {}.", quoted(name)),
             "Keys: enter, escape, backspace, tab, space, up, down, left, right, a letter or \
              digit, with cmd+, shift+, alt+ or ctrl+ before it. Buttons: home, lock, volume-up, \
-             volume-down, action. For text use `chasm device type`",
+             volume-down, action, keyboard. For text use `chasm device type`",
         )));
     }
     Ok(Action::Key {
@@ -1994,6 +1995,14 @@ mod tests {
         // Down the list is up for the finger, a fifth of the area.
         assert!((from.y - to.y - 120.0).abs() < 0.1, "{from:?} {to:?}");
         assert!(from.y < 500.0 && to.y > 300.0);
+    }
+
+    #[test]
+    fn the_on_screen_keyboard_has_a_button() {
+        let button = Button::Keyboard;
+        assert_eq!(press("keyboard").ok(), Some(Action::Button { button }));
+        let unknown = press("keybord").unwrap_err();
+        assert!(unknown.next.contains("keyboard"));
     }
 
     #[test]

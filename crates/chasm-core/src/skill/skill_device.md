@@ -40,6 +40,8 @@ chasm device wait --expect-gone "Loading" --limit 60
 - `scroll --until` goes on until the element can be tapped.
 - Also: `press enter`, `swipe left --on e5`, `back`, `home`,
   `rotate landscape-left`, `open-url myapp://item/1`, `tap e3 --hold 800`.
+- `press keyboard` shows or hides the on-screen keyboard. Keys and `type`
+  without `--append` hide it again, so bring it up last.
 - `look e12` shows one element whole, `look --all` everything with places.
 - Use `chasm device screenshot` for looks, images and what `look` says it
   can't read, such as web views. One pixel is one point for `tap X,Y`. Add

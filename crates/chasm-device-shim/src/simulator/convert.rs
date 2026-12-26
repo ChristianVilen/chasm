@@ -92,6 +92,7 @@ pub fn button(b: Button) -> Result<keys::Button, BackendError> {
         Button::Lock => Ok(keys::Button::Lock),
         Button::VolumeUp => Ok(keys::Button::VolumeUp),
         Button::VolumeDown => Ok(keys::Button::VolumeDown),
+        Button::Keyboard => Ok(keys::Button::Keyboard),
         Button::Action => Err(BackendError::Unavailable(
             "simulators have no Action button".to_owned(),
         )),
@@ -104,6 +105,7 @@ pub fn button_back(b: keys::Button) -> Button {
         keys::Button::Lock => Button::Lock,
         keys::Button::VolumeUp => Button::VolumeUp,
         keys::Button::VolumeDown => Button::VolumeDown,
+        keys::Button::Keyboard => Button::Keyboard,
     }
 }
 

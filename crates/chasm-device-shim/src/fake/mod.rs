@@ -56,6 +56,9 @@ struct State {
     power: Power,
     screen: String,
     screens: BTreeMap<String, Vec<Node>>,
+    /// What is on the clipboard, and how many times something was put there.
+    copied: String,
+    copies: u64,
     /// Effects to come and when, in order.
     due: Vec<(u64, What)>,
     /// What each finger went down on.
@@ -92,6 +95,8 @@ impl FakeDevice {
             power: Power::On,
             screen: script.start.clone(),
             screens: script.screens.clone(),
+            copied: String::new(),
+            copies: 0,
             due: Vec::new(),
             fingers: BTreeMap::new(),
             hold: None,
@@ -451,6 +456,18 @@ impl Backend for FakeDevice {
         Ok(PNG.to_vec())
     }
 
+    fn copies(&self) -> Option<u64> {
+        Some(lock(&self.world.state).copies)
+    }
+
+    fn copies_openly(&self) -> bool {
+        self.text_focus(true) == TextFocus::Plain
+    }
+
+    fn copied(&self) -> Result<String, BackendError> {
+        Ok(lock(&self.world.state).copied.clone())
+    }
+
     fn set_paused(&self, _paused: bool) {}
 
     fn stop(&self) {}
@@ -575,6 +592,10 @@ impl World {
                             node.value = Some(to.clone());
                         }
                     }
+                }
+                What::Copy(text) => {
+                    state.copies += 1;
+                    state.copied = text;
                 }
                 What::Log(line) => host.log(line),
                 What::Crash(crash) => host.crash(crash),

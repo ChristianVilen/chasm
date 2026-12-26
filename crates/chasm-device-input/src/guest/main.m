@@ -40,6 +40,7 @@ static Reply Answer(NSDictionary *request) {
   if ([op isEqual:@"set-value"]) return TreeSetValue(request);
   if ([op isEqual:@"type"]) return TextType(request);
   if ([op isEqual:@"layouts"]) return TextLayouts();
+  if ([op isEqual:@"copies"]) return TextCopies();
   return Failure(@"unknown-op", [NSString stringWithFormat:@"no operation %@", op]);
 }
 

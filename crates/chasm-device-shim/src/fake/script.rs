@@ -71,6 +71,8 @@ pub enum What {
         of: String,
         to: String,
     },
+    /// It is on the clipboard.
+    Copy(String),
     Log(LogLine),
     Crash(Crash),
     Power(Power),

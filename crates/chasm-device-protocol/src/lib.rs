@@ -82,7 +82,7 @@ mod state;
 mod tree;
 
 pub use act::*;
-pub use bound::{MAX_DETAIL, MAX_MESSAGE, MAX_NODES, MAX_REQUEST, MAX_TEXT, clip};
+pub use bound::{MAX_COPIED, MAX_DETAIL, MAX_MESSAGE, MAX_NODES, MAX_REQUEST, MAX_TEXT, clip};
 pub use features::{Features, Gated};
 pub use input::*;
 pub use io::{Error, read_msg, write_gated};

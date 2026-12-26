@@ -726,6 +726,24 @@ fn a_calendar_is_closed_by_a_tap_beside_it() {
 
 #[test]
 #[ignore = "needs a simulator; run tests/live.sh"]
+fn the_keyboard_button_brings_up_the_keyboard_and_text_leaves_it() {
+    let app = Fixture::on("fields");
+    app.enter(id("plain"), "one", true);
+    let is_up = || app.sim.tree(Scope::OnScreen).ok()?.keyboard();
+    if is_up().is_some() {
+        // Before iOS 27 it stays away only once a key was pressed.
+        app.act(Action::PressButton(Button::Keyboard));
+        wait_for("no keyboard", SOON, || is_up().is_none().then_some(()));
+    }
+    app.act(Action::PressButton(Button::Keyboard));
+    wait_for("the keyboard", SOON, is_up);
+    app.enter(id("plain"), " two", false);
+    app.event_with("field", "v", "one two");
+    assert!(is_up().is_some());
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
 fn a_tap_waits_for_a_sheet_that_slides_in() {
     let app = Fixture::on("shop");
     for (over, moving) in [("half", "NO"), ("sheet", "NO"), ("half", "YES")] {

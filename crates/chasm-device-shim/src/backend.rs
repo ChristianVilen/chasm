@@ -63,6 +63,17 @@ pub trait Backend: Send + Sync + 'static {
     /// The screen now, as a PNG file's bytes.
     fn screenshot(&self) -> Result<Vec<u8>, BackendError>;
 
+    /// How many times something was put on the device's clipboard, or `None`
+    /// if it doesn't say quickly.
+    fn copies(&self) -> Option<u64>;
+
+    /// Whether what the user copies now is known to be no secret.
+    fn copies_openly(&self) -> bool;
+
+    /// The text on the device's clipboard, cut a little beyond
+    /// [`MAX_COPIED`](chasm_device_protocol::MAX_COPIED) bytes.
+    fn copied(&self) -> Result<String, BackendError>;
+
     /// Whether the user paused the recording. Until they let it go on, no
     /// video is recorded from the moment this is called, and nothing else
     /// needs to be reported that the journal then leaves out. May be called

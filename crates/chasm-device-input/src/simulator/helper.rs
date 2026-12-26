@@ -70,6 +70,11 @@ struct Layouts {
     layouts: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct Copies {
+    copies: u64,
+}
+
 /// Requests to the device's helper, starting one when there is none.
 #[derive(Debug)]
 pub(crate) struct Helper {
@@ -121,6 +126,11 @@ impl Helper {
     pub(crate) fn key_layout(&mut self, device: &SimDevice) -> Result<KeyLayout> {
         let set: Layouts = self.ask(device, &json!({"op": "layouts"}))?;
         Ok(KeyLayout::from_names(&set.layouts))
+    }
+
+    pub(crate) fn copies(&mut self, device: &SimDevice) -> Result<u64> {
+        let copies: Copies = self.ask(device, &json!({"op": "copies"}))?;
+        Ok(copies.copies)
     }
 
     fn started(&mut self, device: &SimDevice) -> Result<&mut Running> {

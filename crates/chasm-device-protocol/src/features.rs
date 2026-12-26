@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, Refusal, Request};
+use crate::{Action, Button, Event, InputEvent, Refusal, Request};
 
 /// Optional parts of the protocol, as a bit set. A client offers features
 /// in `Hello` and the shim answers with those of them it uses on that
@@ -46,10 +46,24 @@ pub trait Gated {
 impl Gated for Request {
     fn required_features(&self) -> Features {
         match self {
+            Request::Input { event, .. } => match event {
+                InputEvent::Button { button, .. } => needs(*button),
+                InputEvent::Touch { .. }
+                | InputEvent::Key { .. }
+                | InputEvent::Text { .. }
+                | InputEvent::Rotate { .. } => Features::EMPTY,
+            },
+            Request::Act(act) => match &act.action {
+                Action::Button { button } => needs(*button),
+                Action::Tap { .. }
+                | Action::Drag { .. }
+                | Action::Type { .. }
+                | Action::Key { .. }
+                | Action::Rotate { .. }
+                | Action::Wait { .. } => Features::EMPTY,
+            },
             Request::Hello(_)
             | Request::Show { .. }
-            | Request::Input { .. }
-            | Request::Act(_)
             | Request::CancelAct { .. }
             | Request::Release { .. }
             | Request::Tree { .. }
@@ -57,8 +71,20 @@ impl Gated for Request {
             | Request::Tail { .. }
             | Request::Shutdown {}
             | Request::Pause { .. }
-            | Request::Lock { .. } => Features::EMPTY,
+            | Request::Lock { .. }
+            | Request::Copy { .. } => Features::EMPTY,
         }
+    }
+}
+
+fn needs(button: Button) -> Features {
+    match button {
+        Button::Home
+        | Button::Lock
+        | Button::VolumeUp
+        | Button::VolumeDown
+        | Button::Action
+        | Button::Keyboard => Features::EMPTY,
     }
 }
 
@@ -84,6 +110,7 @@ impl Gated for Event {
             | Event::ActDone { .. }
             | Event::Tree { .. }
             | Event::Screenshot { .. }
+            | Event::Copied { .. }
             | Event::Tailed(_)
             | Event::Ended { .. } => Features::EMPTY,
         }

@@ -18,14 +18,14 @@ use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chasm_device_protocol::journal::{
     ActionNote, ControlCause, EndReason, Entry, LogLevel, MediaEntry,
 };
 use chasm_device_protocol::{
-    Act, Action, ActionResult, Actor, Delivered, Event, InputEvent, Power, Refusal, RequestId,
-    Stop, UiTree, clip,
+    Act, Action, ActionResult, Actor, Delivered, Event, InputEvent, MAX_COPIED, Power, Refusal,
+    RequestId, Stop, UiTree, clip,
 };
 use chasm_run::fence::{Fence, StaleEpoch};
 
@@ -41,6 +41,10 @@ use crate::steps::{StepError, Steps};
 
 /// Crashes and errors kept for the result of an action.
 const MAX_ERRORS: usize = 32;
+/// By when an app has put on the clipboard what the user copies in it. What
+/// comes later is taken for the app's own.
+const COPIED_BY: Duration = Duration::from_millis(1500);
+const COPIED_LOOK: Duration = Duration::from_millis(30);
 
 pub(crate) struct Shim {
     pub backend: Arc<dyn Backend>,
@@ -113,6 +117,15 @@ struct Running {
 pub(crate) enum Source {
     Client(u64),
     Action(u128),
+}
+
+/// A copy the user is about to make.
+pub(crate) struct Copying {
+    /// How many were made before it.
+    before: u64,
+    /// It is known to be no secret.
+    openly: bool,
+    until: Instant,
 }
 
 /// Why a request was declined.
@@ -754,6 +767,51 @@ impl Shim {
         })?;
         self.note(Entry::Media(MediaEntry::Screenshot { file: file.clone() }));
         Ok(file)
+    }
+
+    /// The clipboard as it is just before the user copies something.
+    pub fn copying(&self) -> Result<Copying, Refused> {
+        lock(&self.gate).check_unlocked()?;
+        let before = self.backend.copies().ok_or_else(|| {
+            Refused::new(
+                Refusal::Unavailable,
+                "the device doesn't tell what is copied",
+            )
+        })?;
+        Ok(Copying {
+            before,
+            openly: self.backend.copies_openly(),
+            until: Instant::now() + COPIED_BY,
+        })
+    }
+
+    /// What the user has copied since, waiting for the device to take it.
+    pub fn copied(&self, copying: Copying) -> Result<String, Refused> {
+        while self.backend.copies().is_none_or(|n| n == copying.before) {
+            if Instant::now() >= copying.until {
+                return Ok(String::new());
+            }
+            thread::sleep(COPIED_LOOK);
+        }
+        let secret = || Refused::new(Refusal::NotAllowed, "it may be a password");
+        // From when an agent has control it may be the agent that copied.
+        if lock(&self.gate).control != Some(Actor::User) {
+            return Ok(String::new());
+        }
+        if !copying.openly {
+            return Err(secret());
+        }
+        let text = self.backend.copied()?;
+        if self.secrets.shows(&text) {
+            return Err(secret());
+        }
+        if text.is_empty() {
+            return Err(Refused::new(Refusal::Unsupported, "it isn't text"));
+        }
+        if text.len() > MAX_COPIED {
+            return Err(Refused::new(Refusal::Unsupported, "it is too long"));
+        }
+        Ok(text)
     }
 
     // Reports of the backend.

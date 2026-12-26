@@ -14,7 +14,7 @@ use chasm_device_protocol::{
     Edge, Event, Features, FrameService, Hello, PROTOCOL, Power, Role, Screen, Welcome, read_msg,
     write_gated,
 };
-use chasm_device_shim::fake::Script;
+use chasm_device_shim::fake::{Effect, Rule, Script, What, When};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 
 use super::link::Target;
@@ -47,7 +47,16 @@ impl Shim {
         Self::serve(true, model, screen)
     }
 
-    fn serve(locked: bool, model: &str, [width, height, scale]: [f32; 3]) -> Self {
+    fn serve(locked: bool, model: &str, screen: [f32; 3]) -> Self {
+        Self::serve_script(locked, model, screen, Script::default())
+    }
+
+    fn serve_script(
+        locked: bool,
+        model: &str,
+        [width, height, scale]: [f32; 3],
+        change: Script,
+    ) -> Self {
         let shim = Self {
             paths: paths(),
             tmp: tempfile::tempdir().unwrap(),
@@ -68,7 +77,7 @@ impl Shim {
                 name: "fi.zendit.chasm.test.no-frames".into(),
                 version: 1,
             }),
-            ..Script::default()
+            ..change
         };
         let file = shim.tmp.path().join("script.json");
         std::fs::write(&file, serde_json::to_vec(&script).unwrap()).unwrap();
@@ -317,6 +326,44 @@ fn the_user_s_touches_and_keys_reach_the_device(cx: &mut TestAppContext) {
 
     pane.update(cx, |p, cx| p.hand_back(cx));
     wait("release", cx, |cx| control(&pane, cx).is_none());
+}
+
+#[gpui::test]
+fn what_is_copied_on_the_device_is_on_the_mac_s_clipboard(cx: &mut TestAppContext) {
+    let copies = |usage, text: &str| Rule {
+        when: When::Key(usage),
+        then: vec![Effect {
+            after_ms: 0,
+            what: What::Copy(text.into()),
+        }],
+    };
+    // Its app copies at a press of the arrow as well, of its own accord.
+    let script = Script {
+        rules: vec![
+            copies(0x06, "copied"),
+            copies(0x1b, "cut"),
+            copies(0x4f, "the app's own"),
+        ],
+        ..Script::default()
+    };
+    let shim = Shim::serve_script(false, "Fake 1", [400., 800., 2.], script);
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    cx.update(|window, cx| {
+        let focus = pane.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("the Mac's".into()));
+    });
+    let has = |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|i| i.text());
+    cx.simulate_keystrokes("right");
+    wait("a key", cx, |_| !shim.input().is_empty());
+    cx.run_until_parked();
+    assert_eq!(has(cx).as_deref(), Some("the Mac's"));
+    for (keys, text) in [("cmd-c", "copied"), ("cmd-x", "cut")] {
+        cx.simulate_keystrokes(keys);
+        wait("a copy", cx, |cx| has(cx).as_deref() == Some(text));
+    }
+    pane.read_with(cx, |p, _| assert!(p.copies.is_empty()));
 }
 
 #[gpui::test]

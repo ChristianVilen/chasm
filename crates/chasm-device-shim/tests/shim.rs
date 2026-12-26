@@ -639,6 +639,71 @@ fn what_is_typed_into_a_secure_field_stays_out_of_the_run() {
 }
 
 #[test]
+fn the_user_is_told_what_they_copied_unless_it_may_be_a_secret() {
+    const SECRET: &str = "correct horse";
+    let mut script = script();
+    for (key, text) in [(0x06, "a word"), (0x1b, SECRET)] {
+        script.rule(When::Key(key), [(0, What::Copy(text.into()))]);
+    }
+    let run = Run::start(script);
+    let (mut daemon, _) = run.connect(Role::Daemon, 1);
+    let (mut viewer, _) = run.connect(Role::Viewer, 0);
+    let press = |client: &mut Client, usage| {
+        for phase in [Press::Down, Press::Up] {
+            client.input(InputEvent::Key { usage, phase });
+        }
+    };
+    let told = |client: &mut Client, req| {
+        client.wait(|e| match e {
+            Event::Copied { req: r, text } if r == req => Some(Ok(text.0)),
+            Event::Refused {
+                request: Some(RequestId::Req(r)),
+                reason,
+                ..
+            } if r == req => Some(Err(reason)),
+            _ => None,
+        })
+    };
+    daemon.act(Act {
+        action: Action::Type {
+            target: Some(Target::Match(Selector::identifier("password"))),
+            text: SECRET.into(),
+            replace: false,
+            secret: false,
+        },
+        ..tap(1, "go")
+    });
+    // From the field itself.
+    viewer.send(&Request::Copy { req: 1 });
+    press(&mut viewer, 0x06);
+    assert_eq!(told(&mut viewer, 1), Err(Refusal::NotAllowed));
+    viewer.input(touch(0, TouchPhase::Down, 22.0, 222.0));
+    viewer.input(touch(0, TouchPhase::Up, 22.0, 222.0));
+    viewer.send(&Request::Copy { req: 2 });
+    press(&mut viewer, 0x06);
+    assert_eq!(told(&mut viewer, 2), Ok("a word".into()));
+    // From anywhere else that has it.
+    viewer.send(&Request::Copy { req: 3 });
+    press(&mut viewer, 0x1b);
+    assert_eq!(told(&mut viewer, 3), Err(Refusal::NotAllowed));
+    // A key that copies nothing has nothing told of what was there.
+    viewer.send(&Request::Copy { req: 4 });
+    press(&mut viewer, 0x4f);
+    assert_eq!(told(&mut viewer, 4), Ok(String::new()));
+    daemon.send(&Request::Copy { req: 5 });
+    assert_eq!(told(&mut daemon, 5), Err(Refusal::NotAllowed));
+
+    let mut all = Vec::new();
+    for file in run.files() {
+        if !file.ends_with("script.json") {
+            all.extend(fs::read(file).unwrap());
+        }
+    }
+    let has = |text: &str| all.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(!has("a word") && !has(SECRET));
+}
+
+#[test]
 fn a_restarted_daemon_gets_the_result_it_missed() {
     let hold = HoldFile::new();
     let mut script = script();

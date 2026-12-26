@@ -20,6 +20,11 @@
 - (NSString *)automaticHardwareLayout;
 @end
 
+@interface NSObject (Clipboard)
++ (id)generalPasteboard;
+- (NSInteger)changeCount;
+@end
+
 static NSString *const kText = @"text";
 // IOHIDEventCreateUnicodeEvent's name for UTF-16LE.
 static const uint32_t kUTF16LE = 1;
@@ -101,4 +106,13 @@ Reply TextLayouts(void) {
     if ([layout isKindOfClass:NSString.class]) [layouts addObject:layout];
   }
   return @{@"layouts": layouts};
+}
+
+// How many times the clipboard was set. Asking for more than that has the
+// system ask the user whether this process may paste.
+Reply TextCopies(void) {
+  dlopen("/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore", RTLD_NOW);
+  id clipboard = [objc_lookUpClass("UIPasteboard") generalPasteboard];
+  if (!clipboard) return Failure(@"unavailable", @"UIPasteboard");
+  return @{@"copies": @([clipboard changeCount])};
 }
