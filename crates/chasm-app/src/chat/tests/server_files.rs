@@ -158,3 +158,27 @@ fn an_image_a_reply_shows_comes_from_the_server(cx: &mut TestAppContext) {
     let gallery = it.chat.update(cx, |chat, cx| chat.gallery(cx));
     assert_eq!(gallery.len(), 1);
 }
+
+/// `@` completes from the list that the server makes.
+#[gpui::test]
+fn at_completes_the_servers_files(cx: &mut TestAppContext) {
+    let here = tempfile::tempdir().unwrap();
+    std::fs::create_dir(here.path().join("sub")).unwrap();
+    std::fs::write(here.path().join("sub/mainly-here.rs"), "").unwrap();
+    let (it, _, mut cx) = chat_in(here.path(), Vec::new(), cx);
+    let cx = &mut cx;
+    let there = here.path().join("sub/main-there.rs");
+    it.server.serve(there.to_str().unwrap(), b"x", 1);
+    cx.simulate_input("@main");
+    cx.run_until_parked();
+    cx.run_until_parked();
+    let shown = it.chat.read_with(cx, |chat, _| {
+        (chat.completing.entries.iter())
+            .map(|entry| match &entry.choice {
+                completion::Choice::File(path) => path.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(shown, ["sub/main-there.rs"]);
+}

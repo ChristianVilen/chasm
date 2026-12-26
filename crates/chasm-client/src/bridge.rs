@@ -22,7 +22,7 @@
 //! A `--file` bridge takes one file of any size: [`BulkFile`] names it, and
 //! once that is answered by a [`BulkAck`] of nothing its chunks follow, each
 //! acknowledged, then [`BulkFinish`], answered by [`BulkStored`].
-//! A `--read` bridge is asked for one file with [`BulkRead`] and
+//! A `--read` bridge is asked for one file or list with [`BulkRead`] and
 //! answers with [`BulkFound`] and the chunks, which the client acknowledges.
 //! [`BulkError`] answers any of them instead.
 //!
@@ -172,7 +172,7 @@ pub enum BridgeMode {
     Picture,
     /// One file of any size, for agents to read by its path.
     File,
-    /// One file, for the client.
+    /// One file, or the list of a folder's files, for the client.
     Read,
 }
 
@@ -397,6 +397,13 @@ pub enum BulkRead {
     /// The file at `path`. Of one larger than `max` bytes only the first
     /// `max` if `cut`, else nothing.
     File { path: String, max: u64, cut: bool },
+    /// The files under the folder `root`, as [`crate::read_file::Listing`],
+    /// unless they are as in the one whose digest is `seen`.
+    List {
+        root: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<String>,
+    },
 }
 
 /// What the server found, before its chunks.
@@ -410,6 +417,9 @@ pub struct BulkFound {
     /// When the file was last written, in milliseconds since 1970.
     #[serde(default)]
     pub modified_ms: i64,
+    /// A list's digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 /// Decoded frame on the dedicated off-command-stream bulk transfer bridge.

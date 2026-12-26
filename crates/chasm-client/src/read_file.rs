@@ -1,14 +1,26 @@
-//! Reads one file from a server's projects' folders, over a `chasm bridge --read` of its own, so that a
+//! Reads one file, or the list of a folder's files, from a server's
+//! projects' folders, over a `chasm bridge --read` of its own, so that a
 //! chat's connection doesn't wait for it.
 
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use chasm_core::files::Changed;
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::bridge::{
-    BridgeMode, BulkAck, BulkFound, BulkFrame, BulkRead, file_stall, write_bulk_frame,
+    BridgeMode, BulkAck, BulkFound, BulkFrame, BulkRead, file_stall, hex_lower, write_bulk_frame,
 };
 use crate::send_file::{read_answer, refusal};
 use crate::ssh::{BridgeEnds, SshConfig, SshError, open_file_bridge};
+
+/// The most bytes a list has, on its way and as JSON.
+const MAX_LIST_BYTES: u64 = 256 << 20;
 
 /// A file on the server, as it was when it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +52,89 @@ pub fn read_file(
         size: found.size,
         modified_ms: found.modified_ms,
     })
+}
+
+/// The files under a folder, as [`chasm_core::files`] lists them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listing {
+    pub files: Vec<String>,
+    pub changed: Vec<Changed>,
+    /// Tells two lists apart.
+    pub digest: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Wire {
+    files: Vec<String>,
+    changed: Vec<WireChanged>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireChanged {
+    path: String,
+    added: bool,
+    /// In milliseconds since 1970.
+    modified_ms: Option<u64>,
+}
+
+/// Packs a list for its way. Gives its digest too.
+pub fn pack_list(files: Vec<String>, changed: Vec<Changed>) -> io::Result<(String, Vec<u8>)> {
+    let since = |at: SystemTime| Some(at.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64);
+    let wire = Wire {
+        files,
+        changed: (changed.into_iter())
+            .map(|c| WireChanged {
+                path: c.path,
+                added: c.added,
+                modified_ms: c.modified.and_then(since),
+            })
+            .collect(),
+    };
+    let json = serde_json::to_vec(&wire)?;
+    let mut packed = ZlibEncoder::new(Vec::new(), Compression::fast());
+    packed.write_all(&json)?;
+    Ok((hex_lower(&Sha256::digest(&json)), packed.finish()?))
+}
+
+fn unpack_list(packed: &[u8], digest: String) -> io::Result<Listing> {
+    let mut json = Vec::new();
+    ZlibDecoder::new(packed)
+        .take(MAX_LIST_BYTES)
+        .read_to_end(&mut json)?;
+    let wire: Wire = serde_json::from_slice(&json)?;
+    let at = |ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms));
+    Ok(Listing {
+        files: wire.files,
+        changed: (wire.changed.into_iter())
+            .map(|c| Changed {
+                path: c.path,
+                added: c.added,
+                modified: c.modified_ms.and_then(at),
+            })
+            .collect(),
+        digest,
+    })
+}
+
+/// Lists the files under the server's folder `root`; `None` if they are as
+/// in the list whose digest is `seen`. Blocks as [`read_file`] does.
+pub fn list_files(
+    config: &SshConfig,
+    root: &str,
+    seen: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<Option<Listing>, SshError> {
+    let wanted = BulkRead::List {
+        root: root.to_owned(),
+        seen: seen.map(str::to_owned),
+    };
+    let mut packed = Vec::new();
+    let found = read(config, wanted, MAX_LIST_BYTES, &mut packed, stop)?;
+    let digest = found.digest.unwrap_or_default();
+    if packed.is_empty() && Some(digest.as_str()) == seen {
+        return Ok(None);
+    }
+    Ok(Some(unpack_list(&packed, digest)?))
 }
 
 fn read(
@@ -80,4 +175,30 @@ fn read(
         }
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_unpacks_as_it_was_packed() {
+        let files = vec!["src/".to_owned(), "src/ä b.rs".to_owned()];
+        let changed = vec![
+            Changed {
+                path: "src/ä b.rs".into(),
+                added: true,
+                modified: Some(UNIX_EPOCH + Duration::from_millis(1_234)),
+            },
+            Changed {
+                path: "a".into(),
+                added: false,
+                modified: None,
+            },
+        ];
+        let (digest, packed) = pack_list(files.clone(), changed.clone()).unwrap();
+        let listing = unpack_list(&packed, digest.clone()).unwrap();
+        assert_eq!((listing.files, listing.changed), (files, changed));
+        assert_ne!(digest, pack_list(Vec::new(), Vec::new()).unwrap().0);
+    }
 }

@@ -829,11 +829,12 @@ impl ChatView {
             return;
         };
         let index = FileIndex::global(cx);
-        if self.is_remote(cx) {
-            self.show_choices(answers, Vec::new(), cx);
-            return;
-        }
-        let Some(paths) = index.update(cx, |index, cx| index.paths(&root, cx)) else {
+        let host = self.host_id(cx);
+        let paths = index.update(cx, |index, cx| match host.is_local() {
+            true => index.paths(&root, cx),
+            false => index.server_paths(&host, &root.to_string_lossy(), cx),
+        });
+        let Some(paths) = paths else {
             return;
         };
         let resolved = completion::resolve(&query, &inside);

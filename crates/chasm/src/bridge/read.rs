@@ -1,4 +1,4 @@
-//! `chasm bridge --read`: one file from the projects' folders.
+//! `chasm bridge --read`: one file or list from the projects' folders.
 
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ use chasm_client::bridge::{
     BridgeMode, BridgeTiming, BulkError, BulkFound, BulkFrame, BulkRead, FILE_CHUNK,
     MAX_READ_BYTES, READ_WINDOW, file_stall, write_bulk_frame,
 };
-use chasm_client::ctl;
+use chasm_client::{ctl, read_file};
 use chasm_core::channel::ChannelPaths;
 use chasm_core::project_files::{self, Folders, Refused};
 use chasm_protocol::{FetchBody, FetchReq};
@@ -103,8 +103,23 @@ fn give(paths: &ChannelPaths, stall: Duration, going: &Going) -> io::Result<()> 
                 bytes: size.min(max),
                 size,
                 modified_ms: project_files::modified_ms(&meta),
+                digest: None,
             };
             send(found, file, stall, going)
+        }
+        BulkRead::List { root, seen } => {
+            let root = locate(&folders, &root)?;
+            let (digest, packed) = read_file::pack_list(
+                chasm_core::files::list(&root),
+                chasm_core::files::changed(&root),
+            )?;
+            let same = seen.as_ref() == Some(&digest);
+            let found = BulkFound {
+                bytes: if same { 0 } else { packed.len() as u64 },
+                digest: Some(digest),
+                ..BulkFound::default()
+            };
+            send(found, packed.as_slice(), stall, going)
         }
     }
 }

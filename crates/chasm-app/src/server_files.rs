@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chasm_client::bridge::MAX_READ_BYTES;
-use chasm_client::read_file::Facts;
+use chasm_client::read_file::{Facts, Listing};
 use chasm_client::ssh::SshError;
 use chasm_protocol::{FetchBody, FetchError, FetchReq, FileFact};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
@@ -47,6 +47,8 @@ pub enum For {
     Opening,
     /// An image that a chat or a document shows.
     Preview,
+    /// The files `@` completes.
+    List,
 }
 
 /// Why there is no file to show.
@@ -348,6 +350,40 @@ impl ServerFiles {
             _ if preview.failed => Shown::Failed,
             _ => Shown::Reading,
         }
+    }
+
+    /// The files under the folder `root` on `host`; `None` if they are as
+    /// in the list whose digest is `seen`. Dropping the task stops it.
+    pub fn list(
+        &mut self,
+        host: &HostId,
+        root: &str,
+        seen: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<Listing>, Failure>> {
+        let store = ServerStore::of(host, cx);
+        let Some((server, Ok(forwards))) =
+            store.map(|store| (store.name().to_owned(), store.forwards().cloned()))
+        else {
+            return Task::ready(Err(away("The server")));
+        };
+        let stop = Stop(Arc::default());
+        let (stopped, turn, root) = (stop.0.clone(), turn(host, For::List), root.to_owned());
+        let read = run_blocking(
+            move || {
+                let _turn = turn.lock_blocking();
+                if stopped.load(Ordering::Acquire) {
+                    return Err(away(&server));
+                }
+                (forwards.list_files(&root, seen.as_deref(), &stopped))
+                    .map_err(|e| unread(&server, &e))
+            },
+            cx,
+        );
+        cx.background_spawn(async move {
+            let _stop = stop;
+            read.await.unwrap_or_else(|| Err(away("The server")))
+        })
     }
 }
 

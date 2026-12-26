@@ -1143,6 +1143,7 @@ dependencies = [
  "chasm-run",
  "chasm-shim-protocol",
  "crc32fast",
+ "flate2",
  "libc",
  "serde",
  "serde_json",

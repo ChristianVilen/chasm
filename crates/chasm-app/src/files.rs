@@ -8,21 +8,27 @@
 //! files that come and go show up while the user goes on typing. Only the
 //! composer and the picker ask for changes from `git status`. Transcript
 //! links use names.
+//!
+//! A server's worktree is listed there and the list brought here.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext, Context, Entity, Global};
+use gpui::{App, AppContext, Context, Entity, Global, Task};
+
+pub use chasm_core::files::{CAP, Changed, changed, list};
+
+use crate::hosts::{HostId, HostRegistry};
+use crate::server_files::ServerFiles;
 
 /// How old a list gets before using it reads it again.
 const STALE: Duration = Duration::from_secs(5);
+/// How old a server's list gets, which takes longer to read.
+const SERVER_STALE: Duration = Duration::from_secs(20);
 /// Worktrees kept; the least recently used goes first.
 const KEPT: usize = 8;
-/// The most files a list holds, besides their directories.
-pub const CAP: usize = 200_000;
-
 /// What a worktree holds.
 pub type Paths = Arc<Listing>;
 
@@ -105,18 +111,23 @@ impl Listing {
     }
 }
 
-/// A file changed in the worktree.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Changed {
-    pub path: String,
-    /// New to git, rather than modified.
-    pub added: bool,
-    pub modified: Option<SystemTime>,
-}
-
 #[derive(Default)]
 pub struct FileIndex {
     roots: HashMap<PathBuf, Root>,
+    server_roots: HashMap<(HostId, String), ServerRoot>,
+}
+
+/// A worktree on a server, whose list the server makes.
+#[derive(Default)]
+struct ServerRoot {
+    paths: Option<Paths>,
+    /// Tells the server which list this is.
+    digest: Option<String>,
+    read: Option<Instant>,
+    /// When a read last failed.
+    failed: Option<Instant>,
+    reading: Option<Task<()>>,
+    used: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -148,6 +159,80 @@ impl FileIndex {
     /// The composer's paths, with the most recently changed files.
     pub fn paths(&mut self, root: &Path, cx: &mut Context<Self>) -> Option<Paths> {
         self.read(root, true, cx)
+    }
+
+    /// The names of the files in the worktree at `root` on `host`, and the
+    /// same with what git says changed, which can come later.
+    pub fn on(
+        &mut self,
+        host: &HostId,
+        root: &Path,
+        cx: &mut Context<Self>,
+    ) -> (Option<Paths>, Option<Paths>) {
+        if host.is_local() {
+            return (self.citations(root, cx), self.paths(root, cx));
+        }
+        let listed = self.server_paths(host, &root.to_string_lossy(), cx);
+        (listed.clone(), listed)
+    }
+
+    /// The composer's paths in the worktree at `root` on the server `host`.
+    pub fn server_paths(
+        &mut self,
+        host: &HostId,
+        root: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Paths> {
+        let key = (host.clone(), root.to_owned());
+        if !self.server_roots.contains_key(&key) && self.server_roots.len() >= KEPT {
+            let oldest = (self.server_roots.iter())
+                .min_by_key(|(_, r)| r.used)
+                .map(|(k, _)| k.clone());
+            oldest.and_then(|oldest| self.server_roots.remove(&oldest));
+        }
+        let entry = self.server_roots.entry(key.clone()).or_default();
+        entry.used = Some(Instant::now());
+        let old = |at: Option<Instant>, age| at.is_none_or(|at| at.elapsed() >= age);
+        let due = old(entry.read, SERVER_STALE) && old(entry.failed, STALE);
+        let ready = HostRegistry::try_global(cx)
+            .is_some_and(|r| (r.read(cx).entry(host)).is_some_and(|h| h.status(cx).is_ready()));
+        if due && ready && entry.reading.is_none() {
+            let digest = entry.digest.clone();
+            let listing =
+                ServerFiles::global(cx).update(cx, |files, cx| files.list(host, root, digest, cx));
+            entry.reading = Some(cx.spawn(async move |this, cx| {
+                let listed = match listing.await {
+                    Ok(None) => Ok(None),
+                    Ok(Some(listed)) => {
+                        let packing = cx.background_spawn(async move {
+                            (
+                                listed.digest,
+                                Arc::new(Listing::new(listed.files, listed.changed)),
+                            )
+                        });
+                        Ok(Some(packing.await))
+                    }
+                    Err(e) => Err(e),
+                };
+                let _ = this.update(cx, |this, cx| {
+                    let Some(entry) = this.server_roots.get_mut(&key) else {
+                        return;
+                    };
+                    entry.reading = None;
+                    match listed {
+                        Ok(listed) => {
+                            entry.read = Some(Instant::now());
+                            if let Some((digest, paths)) = listed {
+                                (entry.digest, entry.paths) = (Some(digest), Some(paths));
+                                cx.notify();
+                            }
+                        }
+                        Err(_) => entry.failed = Some(Instant::now()),
+                    }
+                });
+            }));
+        }
+        entry.paths.clone()
     }
 
     /// Only the names are needed to resolve citations.
@@ -231,162 +316,6 @@ impl FileIndex {
     }
 }
 
-/// The paths under `root`: git's tracked and not ignored files where it
-/// is a checkout, else every file not hidden, with their directories.
-pub fn list(root: &Path) -> Vec<String> {
-    let files = git_files(root).unwrap_or_else(|| walk(root));
-    let mut dirs = BTreeSet::new();
-    for file in &files {
-        let mut end = 0;
-        while let Some(i) = file[end..].find('/') {
-            end += i + 1;
-            dirs.insert(&file[..end]);
-        }
-    }
-    let mut out: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
-    out.extend(files);
-    out
-}
-
-/// Git's tracked and untracked, not ignored files, less those deleted
-/// from the worktree.
-fn git_files(root: &Path) -> Option<Vec<String>> {
-    let mut command = std::process::Command::new("git");
-    command.arg("-C").arg(root).args([
-        "ls-files",
-        "-z",
-        "-t",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-        "--deleted",
-    ]);
-    let out = chasm_core::spawn::output(&mut command).ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    // A deleted path occurs twice, once in the index and once tagged R.
-    // Collect the deletions before applying the limit to the surviving paths.
-    let records = out.stdout.split(|b| *b == 0);
-    let deleted: BTreeSet<_> = records
-        .clone()
-        .filter_map(|p| p.strip_prefix(b"R "))
-        .collect();
-    let mut files: Vec<String> = records
-        .filter_map(|p| p.get(2..))
-        .filter(|p| !deleted.contains(p))
-        .filter_map(|p| std::str::from_utf8(p).ok())
-        .take(CAP)
-        .map(str::to_owned)
-        .collect();
-    files.sort_unstable();
-    files.dedup();
-    Some(files)
-}
-
-/// The files git sees changed in the checkout at `root`, still there, the
-/// latest changed first; none outside a checkout.
-pub fn changed(root: &Path) -> Vec<Changed> {
-    let git = |args: &[&str]| {
-        let mut command = std::process::Command::new("git");
-        command.arg("-C").arg(root).args(args);
-        chasm_core::spawn::output(&mut command)
-            .ok()
-            .filter(|out| out.status.success())
-    };
-    // Status names paths from the repository's top, which `root` may be
-    // below.
-    let Some(prefix) = git(&["rev-parse", "--show-prefix"]) else {
-        return Vec::new();
-    };
-    let prefix = String::from_utf8_lossy(&prefix.stdout)
-        .trim_end()
-        .to_owned();
-    let Some(out) = git(&[
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=all",
-        "--",
-        ".",
-    ]) else {
-        return Vec::new();
-    };
-    let mut fields = out.stdout.split(|b| *b == 0);
-    let mut found = Vec::new();
-    while let Some(entry) = fields.next() {
-        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else {
-            continue;
-        };
-        // A rename or copy names where it came from next.
-        if code.contains(&b'R') || code.contains(&b'C') {
-            fields.next();
-        }
-        let Some(path) = std::str::from_utf8(path)
-            .ok()
-            .and_then(|p| p.strip_prefix(prefix.as_str()))
-        else {
-            continue;
-        };
-        if code.contains(&b'D') || path.ends_with('/') {
-            continue;
-        }
-        let Ok(meta) = std::fs::metadata(root.join(path)) else {
-            continue;
-        };
-        found.push(Changed {
-            path: path.to_owned(),
-            added: code == b"??" || code.contains(&b'A'),
-            modified: meta.modified().ok(),
-        });
-        if found.len() >= CAP {
-            break;
-        }
-    }
-    found.sort_by(|a, b| {
-        b.modified
-            .cmp(&a.modified)
-            .then_with(|| a.path.cmp(&b.path))
-    });
-    found
-}
-
-/// Files under `root`, skipping hidden entries and symlinked directories.
-fn walk(root: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut stack = vec![PathBuf::new()];
-    while let Some(rel) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(root.join(&rel)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if name.starts_with('.') {
-                continue;
-            }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let path = rel.join(name);
-            if kind.is_dir() {
-                stack.push(path);
-            } else if let Some(p) = path.to_str() {
-                #[cfg(windows)]
-                out.push(p.replace('\\', "/"));
-                #[cfg(not(windows))]
-                out.push(p.to_owned());
-                if out.len() >= CAP {
-                    out.sort();
-                    return out;
-                }
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,43 +368,6 @@ mod tests {
         assert!(status.success());
     }
 
-    #[test]
-    fn a_checkout_lists_what_git_doesnt_ignore() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        git(root, &["init", "-q"]);
-        std::fs::create_dir_all(root.join("src/deep")).unwrap();
-        std::fs::create_dir_all(root.join("target")).unwrap();
-        for f in [
-            "src/main.rs",
-            "src/deep/a b.rs",
-            "target/out",
-            ".gitignore",
-            "new.txt",
-            "R keep.txt",
-        ] {
-            std::fs::write(root.join(f), "x").unwrap();
-        }
-        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
-        git(root, &["add", "src/main.rs"]);
-        // Tracked, then deleted without staging it.
-        std::fs::write(root.join("gone.rs"), "x").unwrap();
-        git(root, &["add", "gone.rs"]);
-        std::fs::remove_file(root.join("gone.rs")).unwrap();
-        assert_eq!(
-            list(root),
-            [
-                "src/",
-                "src/deep/",
-                ".gitignore",
-                "R keep.txt",
-                "new.txt",
-                "src/deep/a b.rs",
-                "src/main.rs"
-            ]
-        );
-    }
-
     #[gpui::test]
     fn completion_during_a_citation_read_adds_status_to_the_same_names(
         cx: &mut gpui::TestAppContext,
@@ -511,60 +403,5 @@ mod tests {
         let complete = index.update(cx, |index, cx| index.paths(root, cx).unwrap());
         assert!(Arc::ptr_eq(&citations.packed, &complete.packed));
         assert!(complete.change("second.txt").unwrap().added);
-    }
-
-    #[test]
-    fn changes_are_git_statuses_latest_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        git(root, &["init", "-q"]);
-        for f in ["kept.rs", "edited.rs", "gone.rs"] {
-            std::fs::write(root.join(f), "x").unwrap();
-        }
-        git(root, &["add", "."]);
-        git(
-            root,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "x",
-            ],
-        );
-        std::fs::write(root.join("edited.rs"), "y").unwrap();
-        std::fs::remove_file(root.join("gone.rs")).unwrap();
-        std::fs::create_dir_all(root.join("new")).unwrap();
-        std::fs::write(root.join("new/file.rs"), "x").unwrap();
-        let old = SystemTime::now() - Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(root.join("edited.rs"))
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        let found = changed(root);
-        let got: Vec<_> = found.iter().map(|c| (c.path.as_str(), c.added)).collect();
-        assert_eq!(got, [("new/file.rs", true), ("edited.rs", false)]);
-        // Below the repository's top, paths are the directory's own.
-        let below: Vec<_> = changed(&root.join("new"))
-            .into_iter()
-            .map(|c| c.path)
-            .collect();
-        assert_eq!(below, ["file.rs"]);
-        assert!(changed(&root.join("missing")).is_empty());
-    }
-
-    #[test]
-    fn a_plain_directory_lists_what_isnt_hidden() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::create_dir_all(root.join("a/.hidden")).unwrap();
-        for f in ["a/x", "a/.hidden/y", ".z", "b"] {
-            std::fs::write(root.join(f), "x").unwrap();
-        }
-        assert_eq!(list(root), ["a/", "a/x", "b"]);
     }
 }

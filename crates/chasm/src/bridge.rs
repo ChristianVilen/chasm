@@ -19,8 +19,8 @@
 //!   writes one file of any size to disk as it arrives, for agents to read
 //!   by its path ([`chasm_core::attachments::Incoming`]).
 //! - `chasm bridge --read` verifies the channel's daemon likewise, then
-//!   gives the client one file, if it is in a project's folder
-//!   ([`chasm_core::project_files`]).
+//!   gives the client one file, or the list of a folder's files, if it is in
+//!   a project's folder ([`chasm_core::project_files`]).
 //! - `chasm bridge --terminal <id> --run <seq>` attaches to the verified
 //!   terminal run's live PTY shim socket on its own stream.
 
@@ -161,7 +161,7 @@ pub(crate) struct BridgeCmd {
         ]
     )]
     file: bool,
-    /// Give the client a file of the projects' folders.
+    /// Give the client a file, or a list of files, of the projects' folders.
     #[arg(
         long,
         conflicts_with_all = [

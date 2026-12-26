@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use chasm_client::read_file::{self, Facts};
+use chasm_client::read_file::{self, Facts, Listing};
 use chasm_client::send_file::{Transfer, send_file};
 use chasm_client::ssh::{SshError, put_attachment, put_picture};
 use chasm_client::tunnel::{ForwardError, Forwarded, PortForwarder};
@@ -52,6 +52,14 @@ pub trait Forwards: Send + Sync {
         into: &mut dyn Write,
         stop: &AtomicBool,
     ) -> Result<Facts, SshError>;
+    /// Lists the files under the server's folder `root`, as
+    /// [`read_file::list_files`] does.
+    fn list_files(
+        &self,
+        root: &str,
+        seen: Option<&str>,
+        stop: &AtomicBool,
+    ) -> Result<Option<Listing>, SshError>;
     /// Closes the connection, keeping the ports, until [`Self::resume`].
     fn suspend(&self);
     fn resume(&self);
@@ -97,6 +105,14 @@ impl Forwards for PortForwarder {
         stop: &AtomicBool,
     ) -> Result<Facts, SshError> {
         read_file::read_file(&self.config(), path, max, cut, &mut into, stop)
+    }
+    fn list_files(
+        &self,
+        root: &str,
+        seen: Option<&str>,
+        stop: &AtomicBool,
+    ) -> Result<Option<Listing>, SshError> {
+        read_file::list_files(&self.config(), root, seen, stop)
     }
     fn suspend(&self) {
         self.suspend();
@@ -507,6 +523,26 @@ pub mod tests {
                 size,
                 modified_ms: *modified_ms,
             })
+        }
+        fn list_files(
+            &self,
+            root: &str,
+            seen: Option<&str>,
+            _: &AtomicBool,
+        ) -> Result<Option<Listing>, SshError> {
+            if let Some(why) = *self.refuses.lock().unwrap() {
+                return Err(why());
+            }
+            let files: Vec<String> = (self.served.lock().unwrap().keys())
+                .filter_map(|path| path.strip_prefix(root)?.strip_prefix('/'))
+                .map(str::to_owned)
+                .collect();
+            let digest = files.join(" ");
+            Ok((seen != Some(&digest)).then_some(Listing {
+                files,
+                changed: Vec::new(),
+                digest,
+            }))
         }
         fn suspend(&self) {
             self.call("suspend");

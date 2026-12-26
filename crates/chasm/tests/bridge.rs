@@ -17,7 +17,7 @@ use chasm_client::bridge::{
     encode_bounded_frame, read_bounded_payload, read_bridge_frame, read_handshake,
     write_bridge_frame, write_handshake,
 };
-use chasm_client::read_file::{Facts, read_file};
+use chasm_client::read_file::{Facts, list_files, read_file};
 use chasm_client::send_file::{Transfer, send_file};
 use chasm_client::ssh::{
     SshConfig, SshConnector, SshError, SshTransport, download_transfer_bundle,
@@ -193,6 +193,10 @@ fn main() {
         (
             "files_of_the_projects_folders_are_read",
             files_of_the_projects_folders_are_read,
+        ),
+        (
+            "a_folders_files_are_listed_once_they_differ",
+            a_folders_files_are_listed_once_they_differ,
         ),
         (
             "a_read_that_stalls_or_is_stopped_ends",
@@ -2264,6 +2268,47 @@ fn files_of_the_projects_folders_are_read() {
         read_whole(&config, &at("empty")),
         Err(SshError::Outdated)
     ));
+}
+
+/// `@` in a chat on a server completes the files there, which are sent
+/// again only when they differ.
+fn a_folders_files_are_listed_once_they_differ() {
+    let server = Reached::start("list");
+    let config = server.config();
+    let repo = &server.chasm.repo;
+    std::fs::create_dir(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/main.rs"), "x").unwrap();
+    std::fs::write(repo.join(".gitignore"), "target\n").unwrap();
+    std::fs::write(repo.join("target"), "x").unwrap();
+    let list = |root: &str, seen: Option<&str>| list_files(&config, root, seen, &going());
+    let root = repo.to_str().unwrap();
+
+    let first = list(root, None).unwrap().unwrap();
+    assert_eq!(first.files, ["src/", ".gitignore", "src/main.rs"]);
+    assert_eq!(first.changed.len(), 2);
+    assert!(
+        first
+            .changed
+            .iter()
+            .all(|c| c.added && c.modified.is_some())
+    );
+    assert_eq!(list(root, Some(&first.digest)).unwrap(), None);
+
+    std::fs::write(repo.join("new.md"), "x").unwrap();
+    let next = list(root, Some(&first.digest)).unwrap().unwrap();
+    assert!(next.files.contains(&"new.md".to_owned()));
+
+    let below = list(repo.join("src").to_str().unwrap(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(below.files, ["main.rs"]);
+    let outside = list(server.chasm.home.path().to_str().unwrap(), None);
+    assert!(
+        outside
+            .unwrap_err()
+            .to_string()
+            .contains("project's folder")
+    );
 }
 
 /// A read ends when the server goes quiet, or when it is asked to.
