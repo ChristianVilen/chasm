@@ -51,6 +51,8 @@ Click the magnifying glass next to the watch count in the chat header to see rec
 - **Stop** ends the watch.
 - **Archiving the session** stops its watches too. Undo the archive or [restore the session](/profiles-and-history/#restoring-archived-sessions) and they go on from their next check.
 
+A small clock in the sidebar marks every session with a watch, CI watch, heartbeat or wake-up running, so you know its agent may start by itself. Rest the pointer on it to see which, such as "Wakes at 14:30" or "Watching CI". Paused ones don't count.
+
 To find a watch in another chat, open the command palette and choose **Watches…**. You'll see running and paused watches across your current [profile](/profiles-and-history/). Select one to open its chat.
 
 ## When a check fails

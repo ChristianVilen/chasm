@@ -96,6 +96,15 @@ fn asks(row: &mut Row) {
     }
 }
 
+fn arms(row: &mut Row) {
+    if let Row::Session(s) = row {
+        s.armed = Some(chasm_protocol::Armed {
+            ci: true,
+            ..Default::default()
+        });
+    }
+}
+
 fn changed(row: &mut Row) {
     if let Row::Worktree(w) = row {
         w.uncommitted = Some(DiffStat {
@@ -208,6 +217,49 @@ fn the_buttons_cover_the_time_alone_and_move_nothing(cx: &mut TestAppContext) {
                 assert!(before.right() <= end.left(), "{before:?} {end:?}");
             }
         }
+    }
+}
+
+/// The clock of a session with something armed takes its room from the
+/// name: the status, the start of the name and the time stay in place.
+#[gpui::test]
+fn the_clock_of_something_armed_moves_nothing_else(cx: &mut TestAppContext) {
+    cx.update(chasm_ui::theme::init);
+    for zoom in [1., 22. / 14.] {
+        let mut at = Vec::new();
+        for armed in [false, true] {
+            // A lead's worker, and agent 3 on a line of its own.
+            let mut own = session(3, "/repo", Some("p"), SessionStatus::Working {});
+            let arm = |row: &mut Row| {
+                if armed {
+                    arms(row)
+                }
+            };
+            arm(&mut own);
+            let both = |row: &mut Row| {
+                changed_twice(row);
+                arm(row);
+            };
+            let (_, cx) = shown(cx, SessionStatus::Working {}, both, vec![own]);
+            cx.update(|_, cx| chasm_ui::theme::set_zoom(zoom, cx));
+            cx.run_until_parked();
+            let mut bounds = |part: &str, n| {
+                let selector = format!("{part}-{}", id(n));
+                cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+            };
+            let branch = bounds("worker-branch", 2).unwrap();
+            let ends = [bounds("worker-end", 2), bounds("agent-end", 3)].map(Option::unwrap);
+            for (n, end) in [(2, ends[0]), (3, ends[1])] {
+                let clock = bounds("armed", n);
+                assert_eq!(clock.is_some(), armed);
+                if let Some(clock) = clock {
+                    assert!(clock.right() <= end.left(), "{clock:?} {end:?}");
+                    assert!(n == 3 || clock.left() >= branch.right());
+                }
+            }
+            at.push((branch.origin, ends));
+        }
+        assert_eq!(at[0], at[1]);
     }
 }
 

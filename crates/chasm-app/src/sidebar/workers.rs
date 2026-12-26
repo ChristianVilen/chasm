@@ -365,6 +365,8 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let strip = strip_room(row);
     let actions = |fades| session_actions(a, &group, highlighted, fades, cx);
     let end = |d: Div| d.debug_selector(|| format!("worker-end-{}", a.id));
+    let armed = armed::mark(a).map(|mark| peek::quiets(mark, cx.props.peek));
+    let armed_room = armed.as_ref().map_or(0., |_| armed::MARK + ROW_GAP);
     let l1 = l1()
         .gap(style::r(ROW_GAP))
         .child(shortcut(l.shortcut, selected, style::ty::CAPTION.mono()))
@@ -384,9 +386,10 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
             // The buttons have room of their own, as far as the name has
             // some left; where it hasn't, they cover its end.
             let text = op_text(op, cx.now_ms).0.chars().count() as f32 * END_CHAR;
-            let left = cx.props.width - ROW_CHROME - text;
+            let left = cx.props.width - ROW_CHROME - armed_room - text;
             let room = (left - name_kept(w).1 as f32 * stats::CHAR).clamp(0., strip);
             l1.child(branch.flex_initial().min_w_0())
+                .children(armed)
                 .child(
                     div()
                         .flex_none()
@@ -400,7 +403,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
         }
         None => {
             let text = (time.as_ref()).map_or(0., |(t, _)| t.chars().count() as f32 * END_CHAR);
-            let room = stats_room(w, cx.props.width, strip.max(text));
+            let room = stats_room(w, cx.props.width - armed_room, strip.max(text));
             let carded: stats::Carded = {
                 let (carded, id) = (cx.props.peek.worker_carded.clone(), a.id);
                 Rc::new(move |cx| carded(id, cx))
@@ -411,6 +414,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
             });
             l1.child(branch.flex_initial().min_w_0())
                 .children(stats::view(w.group, &w.worktree, room, carded, cx))
+                .children(armed)
                 .child(covered(
                     end(div()
                         .flex_none()

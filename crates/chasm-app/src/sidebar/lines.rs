@@ -239,7 +239,7 @@ pub(super) fn agent_line(
         marker(
             SharedString::from(format!("draft-{}", a.id)),
             icon(Icon::Pencil, style::icon::I11).text_color(style::wait()),
-            "Has an unsent draft",
+            || "Has an unsent draft".into(),
         )
     });
     let stop = row.and_then(|r| r.stop.as_ref()).map(|s| {
@@ -259,7 +259,7 @@ pub(super) fn agent_line(
         marker(
             SharedString::from(format!("no-window-{}", a.id)),
             icon(Icon::WindowOff, style::icon::I12).text_color(style::faint()),
-            "In no window; select it to open one",
+            || "In no window; select it to open one".into(),
         )
     });
     // One of the profile shown's, working in another profile's project.
@@ -286,9 +286,12 @@ pub(super) fn agent_line(
         .justify_end()
         .gap(style::r(8.))
         .min_w(strip)
+        .debug_selector(|| format!("agent-end-{}", a.id))
         .children(stop)
         .children(time);
-    let markers = (draft.is_some() || no_window.is_some() || elsewhere.is_some()).then(|| {
+    let armed = armed::mark(a);
+    let marked = draft.is_some() || armed.is_some() || no_window.is_some() || elsewhere.is_some();
+    let markers = marked.then(|| {
         peek::quiets(
             div()
                 .flex_none()
@@ -297,6 +300,7 @@ pub(super) fn agent_line(
                 .gap(style::r(8.))
                 .children(elsewhere)
                 .children(draft)
+                .children(armed)
                 .children(no_window),
             cx.props.peek,
         )
@@ -536,14 +540,19 @@ pub(super) fn subagent_rows(row: &AgentRow, guide: f32, cx: &Ctx) -> Option<Div>
     ))
 }
 
-/// A small glyph on a line that says what it means on hover.
-pub(super) fn marker(id: SharedString, glyph: gpui::Svg, tip: &'static str) -> Stateful<Div> {
+/// A small glyph on a line that says what it means on hover, as `tip` puts
+/// it then.
+pub(super) fn marker(
+    id: SharedString,
+    glyph: gpui::Svg,
+    tip: impl Fn() -> SharedString + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
         .flex()
         .items_center()
-        .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip(), cx))
         .child(glyph)
 }
 

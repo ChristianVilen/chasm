@@ -3,6 +3,7 @@
 //! folded projects in one line, and snoozed sessions apart.
 
 pub mod archived;
+mod armed;
 pub mod clock;
 pub mod close;
 mod emoji;
