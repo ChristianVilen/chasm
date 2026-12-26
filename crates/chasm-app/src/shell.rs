@@ -5008,6 +5008,7 @@ impl Shell {
             origin_url,
             origin_session: Some(origin_session),
             prompt,
+            attachments: crate::transfer::attached(origin_session, cx),
             agent,
             again: None,
         })

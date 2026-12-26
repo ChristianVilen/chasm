@@ -620,28 +620,7 @@ impl Actions {
         uploads: Vec<Upload>,
         cx: &App,
     ) -> Task<Vec<Result<Attachment, String>>> {
-        let (Some(store), Some(paths)) = (ServerStore::of(&self.host, cx), attachments::paths(cx))
-        else {
-            return Task::ready(uploads.into_iter().map(|u| Ok(u.file)).collect());
-        };
-        let put = move |upload: &Upload| match upload.file.origin() {
-            Some(_) => Ok(upload.file.clone()),
-            None => {
-                let what = match &upload.file {
-                    Attachment::Image { .. } => "the image".to_owned(),
-                    Attachment::Text { .. } => "the pasted text".to_owned(),
-                    file => file.label(),
-                };
-                store.put(&paths, upload, &what)
-            }
-        };
-        let n = uploads.len();
-        let work = move || uploads.iter().map(put).collect();
-        let sending = remote_files::run_blocking(work, cx);
-        cx.background_spawn(async move {
-            let stopped = || Err("the upload stopped".to_owned());
-            (sending.await).unwrap_or_else(|| std::iter::repeat_with(stopped).take(n).collect())
-        })
+        remote_files::upload_to(&self.host, uploads, cx)
     }
 
     /// The files on their way into what the session's composer writes,

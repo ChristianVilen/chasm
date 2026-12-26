@@ -26,6 +26,7 @@ pub(crate) use machine::{
     BringBackContext, LocalGitProject, SeedContext, UseCurrentFilesContext, local_git_projects,
 };
 pub(crate) use origin::{TransferOrigin, TransferOriginStore};
+pub(crate) use runner::attached;
 pub(crate) use sheet::{TransferSheet, TransferSheetEvent};
 
 #[cfg(test)]

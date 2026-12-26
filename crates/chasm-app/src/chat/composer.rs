@@ -531,7 +531,8 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.mode != Mode::Active {
+        // A launch takes the draft as it was sent.
+        if self.composer_locked(cx) {
             return;
         }
         self.leave_unread_form();

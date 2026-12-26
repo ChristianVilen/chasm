@@ -158,6 +158,7 @@ fn launch_ctx(origin_url: Option<&str>, prompt: &str) -> UseCurrentFilesContext 
         origin_url: origin_url.map(str::to_owned),
         origin_session: None,
         prompt: prompt.to_owned(),
+        attachments: Vec::new(),
         agent: LaunchAgent {
             harness: Harness::Claude,
             profile: None,
@@ -1032,7 +1033,15 @@ fn use_current_files_pairing_toggle_stale_drop_and_preview_changed() {
 
 #[test]
 fn use_current_files_sends_trust_setup_only_after_explicit_opt_in() {
-    let (mut m, _) = UseCurrentFilesMachine::new(launch_ctx(None, "Run task"));
+    // Attachments alone are enough to start with, and go along.
+    let report = chasm_model::Attachment::File {
+        path: "/mac/report.pdf".into(),
+        bytes: 9,
+        origin: None,
+    };
+    let mut ctx = launch_ctx(None, "");
+    ctx.attachments = vec![report.clone()];
+    let (mut m, _) = UseCurrentFilesMachine::new(ctx);
     let op_gen = m.op_gen;
     m.apply(UseCurrentFilesEvent::PairingsLoaded {
         op_gen,
@@ -1116,6 +1125,7 @@ fn use_current_files_sends_trust_setup_only_after_explicit_opt_in() {
     });
     match effects.as_slice() {
         [Effect::SubmitRemoteLaunch { launch, .. }, Effect::Close] => {
+            assert_eq!(launch.attachments, [report]);
             assert!(launch.trust_setup);
         }
         other => panic!("unexpected effects: {other:?}"),

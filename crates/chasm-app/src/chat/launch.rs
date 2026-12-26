@@ -278,6 +278,8 @@ pub(super) struct Launch {
     /// Inline error when a remote launch validation/submission fails before
     /// reaching `RemoteLaunchCoordinator`.
     remote_error: Option<String>,
+    /// Whether that is about the attachments, so that it goes with them.
+    attachments_refused: bool,
     /// Prevents double-submitting while switching a draft to `This Mac`.
     pending_local_switch: bool,
     /// The user went from the form to set the project's worktrees up.
@@ -1062,6 +1064,19 @@ impl ChatView {
         }
     }
 
+    /// Takes back that the attachments can't go once there are none.
+    pub(super) fn recheck_attachments(&mut self, cx: &App) {
+        let attached = (self.actions.read(cx).draft(self.session))
+            .is_some_and(|d| !d.attachments().is_empty());
+        if self.launch.attachments_refused && !attached {
+            self.launch.attachments_refused = false;
+            self.launch.remote_error = None;
+            if let Some(dest) = &mut self.launch.destination {
+                dest.validation.clear();
+            }
+        }
+    }
+
     /// The effective destination host of this unsent draft.
     pub(super) fn effective_destination_host(&self, cx: &App) -> crate::hosts::HostId {
         self.destination(cx)
@@ -1110,22 +1125,22 @@ impl LaunchProblem {
     }
 }
 
-/// Authoritative attachment-ownership rule shared by both local and remote
-/// submission paths. Cross-host submissions must NEVER forward source-host
-/// attachment references.
+/// Whether a prompt on `source_host` can go to `dest_host` with what is
+/// attached to it. This machine's files are copied to a server that a prompt
+/// goes to; a server's aren't copied anywhere.
 pub(super) fn validate_attachment_origin(
     source_host: &crate::hosts::HostId,
     dest_host: &crate::hosts::HostId,
     attachments: &[chasm_model::Attachment],
 ) -> Result<(), LaunchProblem> {
-    if source_host != dest_host && !attachments.is_empty() {
+    if source_host != dest_host && !source_host.is_local() && !attachments.is_empty() {
         let message = if dest_host.is_local() {
             format!(
                 "Remove remote attachments before switching to {}.",
                 crate::hosts::local_name_in_text()
             )
         } else {
-            "Remove local attachments before launching on another host.".to_owned()
+            "Remove the attachments before starting on another server.".to_owned()
         };
         return Err(LaunchProblem::new(message));
     }
@@ -1224,11 +1239,7 @@ pub(super) fn plan_submission(
         return Err(problems);
     }
     let same_host = input.source_host == &input.dest.host;
-    let forwarded_attachments = if same_host {
-        input.attachments.to_vec()
-    } else {
-        Vec::new()
-    };
+    let forwarded_attachments = input.attachments.to_vec();
     if same_host
         && let CrossHostTarget::Existing { path, .. } = &input.dest.target
         && input.source_worktree_path == Some(path.as_str())
@@ -1535,6 +1546,8 @@ impl ChatView {
                     slot.validation = messages.clone();
                 }
                 self.launch.remote_error = Some(messages.join(" "));
+                self.launch.attachments_refused =
+                    validate_attachment_origin(&source_host, &dest.host, &attachments).is_err();
                 cx.notify();
                 return true;
             }
@@ -1870,20 +1883,6 @@ impl ChatView {
                 self.close_picker(window, cx);
             }
             Pick::UseCurrentFiles(server_id) => {
-                let has_attachments = self
-                    .actions
-                    .read(cx)
-                    .draft(self.session)
-                    .is_some_and(|d| !d.attachments().is_empty());
-                if has_attachments {
-                    self.launch.remote_error = Some(
-                        "Remove local attachments before sending current files to a server."
-                            .to_owned(),
-                    );
-                    self.close_picker(window, cx);
-                    cx.notify();
-                    return;
-                }
                 let prompt = self.editor.read(cx).text().to_owned();
                 let agent = self.facts.as_ref().map_or(
                     chasm_protocol::LaunchAgent {
@@ -2966,6 +2965,7 @@ impl ChatView {
                     Some(format!("{} {next}", sentence(reason)))
                 }
                 RemoteLaunchPhase::Canceled => Some(next.to_owned()),
+                RemoteLaunchPhase::Attaching => launch.sending(),
                 phase => phase.detail().map(str::to_owned),
             };
             let left = launch.left.as_ref();
@@ -3228,7 +3228,7 @@ impl ChatView {
 }
 
 /// `text` with a capital and a full stop.
-fn sentence(text: &str) -> String {
+pub(crate) fn sentence(text: &str) -> String {
     let text = text.trim();
     let mut chars = text.chars();
     let mut said: String = chars
@@ -4224,6 +4224,8 @@ mod tests {
                 a.set_attachments(remote_session, Vec::new(), cx)
             });
         });
+        // It goes with them.
+        chat.read_with(cx, |c, _| assert_eq!(c.launch.remote_error, None));
         assert!(cx.update(|_, cx| local_hub.read(cx).acted().is_empty()));
 
         // 2. Existing target failure preserves the typed draft and surfaces error.
@@ -4411,10 +4413,10 @@ mod tests {
             name: Some("feat".into()),
         };
 
-        // Cross-host attachment rejection in both directions.
+        // This machine's files are copied to a server; a server's stay there.
         assert!(
             validate_attachment_origin(&HostId::Local, &remote_a, std::slice::from_ref(&image))
-                .is_err()
+                .is_ok()
         );
         assert!(
             validate_attachment_origin(&remote_a, &HostId::Local, std::slice::from_ref(&image))
@@ -4551,8 +4553,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(errs.len(), 2);
 
-        // Cross-host attachments rejected with source-specific error.
-        let errs = plan_submission(SubmissionInput {
+        let with_image = plan_submission(SubmissionInput {
             source_host: &HostId::Local,
             dest: &dest(remote_a, existing),
             source_worktree_path: Some("/repo"),
@@ -4560,8 +4561,11 @@ mod tests {
             attachments: std::slice::from_ref(&image),
             capability_issues: &[],
         })
-        .unwrap_err();
-        assert!(errs[0].message.contains("local attachments"));
+        .unwrap();
+        assert!(matches!(
+            with_image,
+            SubmissionPlan::RemoteLaunch { attachments, .. } if attachments == [image]
+        ));
     }
 
     /// A draft on this machine beside the server `build`, which has the
@@ -4974,6 +4978,105 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// A launch goes once its files are on the server, naming them as they
+    /// are there. One whose files don't get there is never heard of there.
+    #[gpui::test]
+    fn attachments_go_to_the_server_before_the_launch(cx: &mut gpui::TestAppContext) {
+        use chasm_client::{ConnState, Event};
+        let (chat, _, build, cx) = beside_a_server(cx);
+        let (_home, paths) = crate::chat::tests::store(cx);
+        let server = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
+        cx.update(|_, cx| {
+            let id = crate::hosts::ServerId::parse("srv-build").unwrap();
+            let reg = crate::hosts::HostRegistry::try_global(cx).unwrap();
+            reg.update(cx, |r, _| r.set_forwards(&id, server.clone()));
+        });
+        let blob = chasm_core::attachments::store(&paths, b"picture").unwrap();
+        let image = chasm_model::Attachment::Image {
+            blob: blob.parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 7,
+            name: None,
+            layout: None,
+            callouts: None,
+        };
+        let file = |path: &str, origin: Option<&str>| chasm_model::Attachment::File {
+            path: path.into(),
+            bytes: 9,
+            origin: origin.map(str::to_owned),
+        };
+        let here = vec![image.clone(), file("/w/report.pdf", None)];
+        let session = chat.read_with(cx, |c, _| c.session);
+        chat.update(cx, |c, cx| {
+            c.launch.destination = Some(on_build(CrossHostTarget::Existing {
+                path: "/srv/ledger".into(),
+                branch: Some("main".into()),
+            }));
+            (c.actions).update(cx, |a, cx| a.set_attachments(session, here.clone(), cx));
+        });
+        let draft = |cx: &mut gpui::VisualTestContext| {
+            chat.read_with(cx, |c, cx| (c.draft_text(cx), c.draft_attachments(cx)))
+        };
+        let phase = |cx: &mut gpui::VisualTestContext| {
+            chat.read_with(cx, |c, cx| c.last_launch(cx).unwrap().phase)
+        };
+        let kept = ("Fix it".to_owned(), here.clone());
+
+        // The connection breaks as they go.
+        *server.refuses.lock().unwrap() =
+            Some(|| chasm_client::ssh::SshError::Io(std::io::ErrorKind::UnexpectedEof.into()));
+        send_blank(&chat, "Fix it", cx);
+        assert!(launches_on(&build, cx).is_empty());
+        let RemoteLaunchPhase::NeedsSetup { reason } = phase(cx) else {
+            panic!("{:?}", phase(cx));
+        };
+        assert_eq!(
+            reason,
+            "The image didn't reach build: the server can't be reached."
+        );
+        assert_eq!(draft(cx), kept);
+        assert!(!chat.read_with(cx, |c, cx| c.composer_locked(cx)));
+
+        // Canceled as they go, while the connection comes and goes.
+        *server.refuses.lock().unwrap() = None;
+        chat.update(cx, |c, cx| {
+            c.send(SendMode::Queue, cx);
+            assert!(c.composer_locked(cx));
+            let launch = c.last_launch(cx).unwrap();
+            assert_eq!(launch.phase, RemoteLaunchPhase::Attaching);
+            build.update(cx, |h, cx| {
+                h.apply_events(vec![Event::State(ConnState::Ready)], cx)
+            });
+            let coord = RemoteLaunchCoordinator::try_global(cx).unwrap();
+            coord.update(cx, |c, cx| {
+                c.cancel(&launch.server_id, launch.request_id, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(phase(cx), RemoteLaunchPhase::Canceled);
+        assert!(launches_on(&build, cx).is_empty());
+        assert_eq!(draft(cx), kept);
+
+        // Sent again, they go with one launch.
+        let before = server.files.lock().unwrap().len();
+        send_blank(&chat, "Fix it", cx);
+        assert_eq!(phase(cx), RemoteLaunchPhase::Starting);
+        let sent = launches_on(&build, cx);
+        let [(_, launch)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let there = format!("/srv/pastes/{}/report.pdf", before + 1);
+        assert_eq!(
+            launch.attachments,
+            [image, file(&there, Some("/w/report.pdf"))]
+        );
+        assert_eq!(server.attached.lock().unwrap().last().unwrap(), b"picture");
+        // They came to the server only this once more.
+        assert_eq!(server.files.lock().unwrap().len(), before + 1);
     }
 
     /// The files a failed launch sent are asked for again, and the user can

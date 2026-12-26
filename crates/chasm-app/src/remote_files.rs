@@ -18,7 +18,7 @@ use chasm_model::Attachment;
 use chasm_terminal_view::Sending;
 use gpui::{App, AppContext as _, AsyncApp, Task};
 
-use crate::chat::attachments::video::import_file;
+use crate::chat::attachments::{self, video::import_file};
 use crate::hosts::{HostId, HostRegistry, HostStatus};
 use crate::remote_ports::Forwards;
 
@@ -189,6 +189,36 @@ fn turn(server: &str) -> Arc<Mutex<()>> {
     static TURNS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
     let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
     turns.entry(server.to_owned()).or_default().clone()
+}
+
+/// Puts the files of `uploads` where the agents of `host` get them, off the
+/// main thread, if it is a server and they aren't there yet. Gives each as
+/// it is attached, or the reason it didn't get there.
+pub fn upload_to(
+    host: &HostId,
+    uploads: Vec<Upload>,
+    cx: &App,
+) -> Task<Vec<Result<Attachment, String>>> {
+    let (Some(store), Some(paths)) = (ServerStore::of(host, cx), attachments::paths(cx)) else {
+        return Task::ready(uploads.into_iter().map(|u| Ok(u.file)).collect());
+    };
+    let put = move |upload: &Upload| match upload.file.origin() {
+        Some(_) => Ok(upload.file.clone()),
+        None => {
+            let what = match &upload.file {
+                Attachment::Image { .. } => "the image".to_owned(),
+                Attachment::Text { .. } => "the pasted text".to_owned(),
+                file => file.label(),
+            };
+            store.put(&paths, upload, &what)
+        }
+    };
+    let n = uploads.len();
+    let sending = run_blocking(move || uploads.iter().map(put).collect(), cx);
+    cx.background_spawn(async move {
+        let stopped = || Err("the upload stopped".to_owned());
+        (sending.await).unwrap_or_else(|| std::iter::repeat_with(stopped).take(n).collect())
+    })
 }
 
 /// Runs `work`, which may block for as long as a large file takes, on a

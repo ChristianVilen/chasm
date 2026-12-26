@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
+use chasm_model::Attachment;
 use chasm_protocol::{
     LaunchRequestId, MAX_TRANSFER_BUNDLE_BYTES, TransferFileEntry, TransferMode, TransferPreview,
     WorktreeRef,
@@ -30,7 +31,9 @@ use crate::transfer::machine::{
     SeedContext, SeedEvent, SeedMachine, SeedState, UseCurrentFilesContext, UseCurrentFilesEvent,
     UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer, publishing_notice, short_oid,
 };
-use crate::transfer::runner::{RunnerReply, UiEffect, keep_prompt, new_transfer_id, run_effects};
+use crate::transfer::runner::{
+    RunnerReply, UiEffect, attached, keep_prompt, new_transfer_id, run_effects,
+};
 
 pub(crate) const KEY_CONTEXT: &str = "TransferSheet";
 /// Around a field of one line, where Enter confirms.
@@ -727,6 +730,12 @@ impl TransferSheet {
             _ => None,
         };
         let transfer_id = new_transfer_id();
+        // A file still being read as the sheet opened is in the draft by now.
+        if let ActiveFlow::UseCurrentFiles(m) = &mut self.flow
+            && let Some(session) = m.ctx.origin_session
+        {
+            m.ctx.attachments = attached(session, cx);
+        }
         let effects = match &mut self.flow {
             ActiveFlow::Seed(m) => match &m.state {
                 SeedState::PickingLocalRepo { .. } => match only(m.filtered_projects()) {
@@ -1274,6 +1283,8 @@ impl TransferSheet {
                     .border_color(field_border(&self.prompt_input, window, cx))
                     .bg(style::bg())
                     .child(self.prompt_input.clone());
+                let with: Vec<_> = m.ctx.attachments.iter().map(Attachment::label).collect();
+                let with = (!with.is_empty()).then(|| with.join(", "));
                 let only = sheet::checkbox(
                     "transfer-committed-only",
                     "Committed files only",
@@ -1326,7 +1337,11 @@ impl TransferSheet {
                         style::muted(),
                     ))
                     .bodies((stale_error.as_deref()).map(|e| why(e).into_any_element()))
-                    .body(labelled("Prompt".to_owned(), prompt, None))
+                    .body(labelled("Prompt".to_owned(), prompt, None).children(
+                        with.map(|names| {
+                            sheet::note(&format!("Attached: {names}"), style::muted())
+                        }),
+                    ))
                     .body(labelled(
                         "New branch".to_owned(),
                         text_field(self.primary_input.clone(), window, cx),

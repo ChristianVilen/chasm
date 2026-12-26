@@ -732,6 +732,7 @@ impl ChatView {
                 this.unreconciled = true;
             }
             this.actions_shown = shown;
+            this.recheck_attachments(cx);
             // A read-only chat shows no editor; it catches up once shown.
             if this.mode != Mode::ReadOnly {
                 this.sync_editor(cx);

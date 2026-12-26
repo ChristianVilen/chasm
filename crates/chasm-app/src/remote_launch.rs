@@ -21,19 +21,20 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chasm_model::{ActionId, SessionId};
+use chasm_model::{ActionId, Attachment, SessionId};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, LaunchRequestId,
     LaunchStatus, LeftWorktree, ProjectId, Rejection, RemoteLaunch, SessionStatus,
     TransferPreviewToken, WorktreeRef,
 };
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription};
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, Subscription};
 
 use serde::{Deserialize, Serialize};
 
 use crate::hosts::{
     FailedLaunch, HostChange, HostHandle, HostId, HostRegistry, PendingLaunch, ServerId,
 };
+use crate::remote_files::{self, Upload};
 use crate::sidebar::now_ms;
 
 /// Where the user chose to run a draft on a server.
@@ -76,6 +77,9 @@ pub struct CurrentFiles {
 /// User-facing lifecycle state of one remote launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoteLaunchPhase {
+    /// The files attached to the prompt are on their way to the server,
+    /// which hasn't heard of the launch yet.
+    Attaching,
     /// Setting up the worktree and submitting the task.
     Starting,
     /// Querying the original `request_id` on the pinned server.
@@ -121,7 +125,11 @@ impl RemoteLaunchPhase {
     pub fn is_in_flight(&self) -> bool {
         matches!(
             self,
-            Self::Starting | Self::Checking | Self::Uncertain { .. } | Self::SetupUncertain { .. }
+            Self::Attaching
+                | Self::Starting
+                | Self::Checking
+                | Self::Uncertain { .. }
+                | Self::SetupUncertain { .. }
         )
     }
 
@@ -135,6 +143,7 @@ impl RemoteLaunchPhase {
     /// Brief status copy matching the remote launch spec.
     pub fn label(&self, host_name: &str) -> String {
         match self {
+            Self::Attaching => format!("Sending attachments to {host_name}"),
             Self::Starting => format!("Starting on {host_name}"),
             Self::Checking => "Checking launch…".to_owned(),
             Self::Uncertain { .. } => "Checking launch…".to_owned(),
@@ -163,7 +172,7 @@ impl RemoteLaunchPhase {
             Self::Uncertain { .. } | Self::SetupUncertain { .. } | Self::NeedsSetup { .. } => {
                 crate::style::wait()
             }
-            Self::Starting | Self::Checking => crate::style::muted(),
+            Self::Attaching | Self::Starting | Self::Checking => crate::style::muted(),
             Self::Canceled => crate::style::faint(),
         }
     }
@@ -186,6 +195,8 @@ pub struct TrackedLaunch {
     pub choice: Option<LaunchChoice>,
     /// The worktree it left on the server, having stopped without an agent.
     pub left: Option<LeftWorktree>,
+    /// Set while it is [`RemoteLaunchPhase::Attaching`].
+    unsent: Option<Unsent>,
     /// The user dismissed its card in the sidebar.
     dismissed: bool,
     action_id: Option<ActionId>,
@@ -195,6 +206,25 @@ pub struct TrackedLaunch {
     /// RPCs on every hub event while a launch is `Missing`.
     needs_reconcile: bool,
     generation: u64,
+}
+
+/// What the server hasn't heard of yet.
+#[derive(Clone, Debug)]
+struct Unsent {
+    /// The attached files on their way there.
+    uploads: Vec<Upload>,
+    /// What to keep of the launch once it goes or fails.
+    pending: PendingLaunch,
+}
+
+impl TrackedLaunch {
+    /// The attached file on its way that takes long, and how far it is.
+    pub fn sending(&self) -> Option<String> {
+        let uploads = &self.unsent.as_ref()?.uploads;
+        (uploads.iter().map(Upload::shown))
+            .find_map(|a| Some((a.percent.filter(|p| *p < 100)?, a.file.label())))
+            .map(|(percent, name)| format!("{name} {percent}%"))
+    }
 }
 
 /// Events emitted by [`RemoteLaunchCoordinator`].
@@ -521,6 +551,7 @@ impl RemoteLaunchCoordinator {
                         channel: channel.clone(),
                         choice: launch.choice,
                         left,
+                        unsent: None,
                         dismissed: true,
                         action_id: None,
                         in_flight_check: None,
@@ -555,6 +586,7 @@ impl RemoteLaunchCoordinator {
                         channel: channel.clone(),
                         choice: item.choice,
                         left: None,
+                        unsent: None,
                         dismissed: false,
                         action_id: None,
                         in_flight_check: None,
@@ -570,8 +602,8 @@ impl RemoteLaunchCoordinator {
         }
     }
 
-    /// Persists `launch.request_id` in `servers.json` **before** dispatching
-    /// `Action::LaunchRemote` to the pinned remote host.
+    /// Sends `launch` to `server_id`, after the files attached to it if it
+    /// comes from this machine, which has them.
     pub fn submit(
         &mut self,
         server_id: ServerId,
@@ -581,7 +613,114 @@ impl RemoteLaunchCoordinator {
         choice: Option<LaunchChoice>,
         cx: &mut Context<Self>,
     ) -> Result<LaunchRequestId, String> {
-        let (handle, host_name, store_id, channel, can_act) = {
+        let (handle, host_name) = self.can_launch(&server_id, &launch, cx)?;
+        let request_id = launch.request_id;
+        let from_here = origin.as_ref().is_some_and(|(host, _)| host.is_local());
+        let uploads: Vec<_> = match from_here {
+            true => launch
+                .attachments
+                .iter()
+                .cloned()
+                .map(Upload::new)
+                .collect(),
+            false => Vec::new(),
+        };
+        let pending = pending(&launch, origin, label, choice);
+        if uploads.is_empty() {
+            self.start(server_id, host_name, handle, launch, pending, cx)?;
+            return Ok(request_id);
+        }
+        let phase = RemoteLaunchPhase::Attaching;
+        self.track(&server_id, host_name, &launch, &pending, phase, cx);
+        if let Some(entry) = self.launches.get_mut(&request_id) {
+            entry.unsent = Some(Unsent {
+                uploads: uploads.clone(),
+                pending,
+            });
+        }
+        let sending = remote_files::upload_to(&HostId::Remote(server_id.clone()), uploads, cx);
+        let task = cx.spawn(async move |this, cx| {
+            let look = |cx: &mut AsyncApp| {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            };
+            let sent = remote_files::with_progress(sending, cx, look).await;
+            let _ = this.update(cx, |this, cx| {
+                this.attached(server_id, launch, sent, cx);
+            });
+        });
+        self.polls.insert(request_id, task);
+        Ok(request_id)
+    }
+
+    /// Starts `launch` with its files as the server has them, or says why
+    /// they didn't get there.
+    fn attached(
+        &mut self,
+        server_id: ServerId,
+        mut launch: RemoteLaunch,
+        sent: Vec<Result<Attachment, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        // Canceled meanwhile, or its server is gone.
+        let Some(unsent) =
+            (self.launches.get_mut(&launch.request_id)).and_then(|l| l.unsent.take())
+        else {
+            return;
+        };
+        let pending = unsent.pending;
+        let started = sent.into_iter().collect::<Result<_, _>>().and_then(|sent| {
+            launch.attachments = sent;
+            let (handle, host_name) = self.can_launch(&server_id, &launch, cx)?;
+            self.start(
+                server_id.clone(),
+                host_name,
+                handle,
+                launch,
+                pending.clone(),
+                cx,
+            )
+        });
+        if let Err(reason) = started {
+            let reason = crate::chat::launch::sentence(&reason);
+            let outcome = LaunchOutcome::Refused { reason, left: None };
+            self.end_unsent(&server_id, pending, outcome, cx);
+        }
+    }
+
+    /// Ends a launch the server never heard of, keeping what was chosen for
+    /// it as for one that failed there.
+    fn end_unsent(
+        &mut self,
+        server_id: &ServerId,
+        pending: PendingLaunch,
+        outcome: LaunchOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        let request_id = pending.request_id;
+        let origin = pending.origin_host.clone().zip(pending.origin_session);
+        let recorded = self.registry.update(cx, |reg, cx| {
+            reg.record_pending_launch(server_id, pending, cx)
+        });
+        if let Err(err) = recorded {
+            eprintln!("chasm-app: keep a launch that wasn't sent: {err}");
+        }
+        if let Some((host, session)) = origin {
+            self.forget_failed(&host, session, cx);
+        }
+        self.settle(request_id, outcome, cx);
+        self.bump_rev();
+        cx.emit(LaunchEvent::Updated(request_id));
+        cx.notify();
+    }
+
+    /// The server's handle and name, if `launch` can go there now.
+    fn can_launch(
+        &self,
+        server_id: &ServerId,
+        launch: &RemoteLaunch,
+        cx: &App,
+    ) -> Result<(HostHandle, String), String> {
+        let (handle, host_name, can_act) = {
             let reg = self.registry.read(cx);
             let Some(entry) = reg.entry(&HostId::Remote(server_id.clone())) else {
                 return Err(format!("Unknown server {server_id}"));
@@ -617,46 +756,54 @@ impl RemoteLaunchCoordinator {
             (
                 entry.handle(),
                 rec.display_name.clone(),
-                rec.store_id.clone(),
-                rec.channel.clone(),
                 hub.state().can_act(),
             )
         };
         if !can_act {
             return Err(format!("{host_name} isn't connected right now."));
         }
-        let branch = match &launch.target {
-            chasm_protocol::LaunchTarget::NewWorktree { name, base, .. } => {
-                name.clone().or_else(|| base.clone())
-            }
-            chasm_protocol::LaunchTarget::Existing { path } => Some(path.clone()),
-        };
-        let request_id = launch.request_id;
-        let (origin_host, origin_session) = match origin {
-            Some((h, s)) => (Some(h), Some(s)),
-            None => (None, None),
-        };
-        let pending = PendingLaunch {
-            request_id,
-            project: launch.project.0.clone(),
-            branch: branch.clone(),
-            created_at_ms: now_ms(),
-            label: label.clone(),
-            origin_host: origin_host.clone(),
-            origin_session,
-            cancel_requested: false,
-            choice: choice.clone(),
-        };
+        Ok((handle, host_name))
+    }
+
+    /// Persists `launch.request_id` in `servers.json` **before** dispatching
+    /// `Action::LaunchRemote` to the pinned remote host.
+    fn start(
+        &mut self,
+        server_id: ServerId,
+        host_name: String,
+        handle: HostHandle,
+        launch: RemoteLaunch,
+        pending: PendingLaunch,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let origin = pending.origin_host.clone().zip(pending.origin_session);
         // Persist BEFORE dispatch so a crash or drop right after sending always
         // has the logical request_id on disk for recovery.
         self.registry.update(cx, |reg, cx| {
-            reg.record_pending_launch(&server_id, pending, cx)
+            reg.record_pending_launch(&server_id, pending.clone(), cx)
         })?;
-        if let (Some(host), Some(session)) = (&origin_host, origin_session) {
-            self.forget_failed(host, session, cx);
+        if let Some((host, session)) = origin {
+            self.forget_failed(&host, session, cx);
         }
 
         self.ensure_hub_sub(&server_id, &handle, cx);
+        let phase = RemoteLaunchPhase::Starting;
+        let generation = self.track(&server_id, host_name, &launch, &pending, phase, cx);
+        self.dispatch_launch(launch.request_id, handle, launch, generation, cx);
+        Ok(())
+    }
+
+    /// Tracks `launch` in `phase` from now on. Returns its generation.
+    fn track(
+        &mut self,
+        server_id: &ServerId,
+        host_name: String,
+        launch: &RemoteLaunch,
+        pending: &PendingLaunch,
+        phase: RemoteLaunchPhase,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let request_id = launch.request_id;
         let generation = self.bump_gen();
         self.launches.insert(
             request_id,
@@ -664,16 +811,17 @@ impl RemoteLaunchCoordinator {
                 server_id: server_id.clone(),
                 host_name,
                 request_id,
-                branch,
-                label,
-                origin_host,
-                origin_session,
+                branch: pending.branch.clone(),
+                label: pending.label.clone(),
+                origin_host: pending.origin_host.clone(),
+                origin_session: pending.origin_session,
                 cancel_requested: false,
-                phase: RemoteLaunchPhase::Starting,
-                pinned_store_id: store_id,
-                channel,
-                choice,
+                phase,
+                pinned_store_id: launch.store_id.clone(),
+                channel: launch.channel.clone(),
+                choice: pending.choice.clone(),
                 left: None,
+                unsent: None,
                 dismissed: false,
                 action_id: None,
                 in_flight_check: None,
@@ -681,11 +829,10 @@ impl RemoteLaunchCoordinator {
                 generation,
             },
         );
-        self.dispatch_launch(request_id, handle, launch, generation, cx);
         self.bump_rev();
         cx.emit(LaunchEvent::Updated(request_id));
         cx.notify();
-        Ok(request_id)
+        generation
     }
 
     fn dispatch_launch(
@@ -796,6 +943,11 @@ impl RemoteLaunchCoordinator {
         };
         if &entry.server_id != server_id || entry.phase.is_terminal() {
             return;
+        }
+        if let Some(unsent) = entry.unsent.clone() {
+            unsent.uploads.iter().for_each(Upload::cancel);
+            let outcome = LaunchOutcome::Canceled { left: None };
+            return self.end_unsent(server_id, unsent.pending, outcome, cx);
         }
         // Persist cancel intent before relying on it for recovery; discard any
         // queued LaunchRemote so reconnect cannot replay it ahead of CancelLaunch.
@@ -945,10 +1097,14 @@ impl RemoteLaunchCoordinator {
         request_id: LaunchRequestId,
         cx: &mut Context<Self>,
     ) {
-        let cancel_requested = self
-            .launches
-            .get(&request_id)
-            .is_some_and(|e| e.cancel_requested);
+        let Some(entry) = self.launches.get(&request_id) else {
+            return;
+        };
+        // The server doesn't know it yet.
+        if entry.phase == RemoteLaunchPhase::Attaching {
+            return;
+        }
+        let cancel_requested = entry.cancel_requested;
         if cancel_requested {
             self.dispatch_cancel_if_ready(server_id, request_id, cx);
             return;
@@ -1539,6 +1695,32 @@ impl RemoteLaunchCoordinator {
             }
             _ => {}
         }
+    }
+}
+
+/// What is kept of `launch` until the server has decided on it.
+fn pending(
+    launch: &RemoteLaunch,
+    origin: Option<(HostId, SessionId)>,
+    label: Option<String>,
+    choice: Option<LaunchChoice>,
+) -> PendingLaunch {
+    let (origin_host, origin_session) = origin.unzip();
+    PendingLaunch {
+        request_id: launch.request_id,
+        project: launch.project.0.clone(),
+        branch: match &launch.target {
+            chasm_protocol::LaunchTarget::NewWorktree { name, base, .. } => {
+                name.clone().or_else(|| base.clone())
+            }
+            chasm_protocol::LaunchTarget::Existing { path } => Some(path.clone()),
+        },
+        created_at_ms: now_ms(),
+        label,
+        origin_host,
+        origin_session,
+        cancel_requested: false,
+        choice,
     }
 }
 

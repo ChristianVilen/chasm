@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use chasm_client::ssh::{
     SshConfig, download_transfer_bundle_with_cancel, upload_transfer_bundle_with_cancel,
 };
-use chasm_model::SessionId;
+use chasm_model::{Attachment, SessionId};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchReq, ProjectId, Rejection,
     TransferAction, TransferCreated, TransferFetch, TransferFetchBody, TransferId,
@@ -164,6 +164,15 @@ pub(crate) fn keep_prompt(host: &HostId, session: SessionId, prompt: &str, cx: &
     if let Some(handle) = handle {
         (handle.actions()).update(cx, |a, cx| a.edited(session, prompt, cx));
     }
+}
+
+/// What is attached to the draft of this machine's `session`.
+pub(crate) fn attached(session: SessionId, cx: &App) -> Vec<Attachment> {
+    let handle = HostRegistry::try_global(cx).map(|reg| reg.read(cx).local());
+    (handle.as_ref())
+        .and_then(|h| h.actions().read(cx).draft(session))
+        .map(|d| d.attachments().to_vec())
+        .unwrap_or_default()
 }
 
 fn host_hub(host: &HostId, cx: &App) -> Result<Entity<crate::sync::SyncHub>, String> {

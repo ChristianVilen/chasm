@@ -1951,6 +1951,8 @@ pub(crate) struct UseCurrentFilesContext {
     pub origin_url: Option<String>,
     pub origin_session: Option<chasm_model::SessionId>,
     pub prompt: String,
+    /// What is attached to the chat's draft, as this machine has it.
+    pub attachments: Vec<chasm_model::Attachment>,
     pub agent: LaunchAgent,
     /// The server's project and what was sent there by the launch this one
     /// tries again. It goes by itself if the files are still the same.
@@ -2262,8 +2264,13 @@ impl UseCurrentFilesMachine {
             return false;
         };
         branch.is_ready_valid()
-            && !prompt.trim().is_empty()
+            && self.says_something(prompt)
             && p.total_bytes <= MAX_TRANSFER_BUNDLE_BYTES
+    }
+
+    /// Whether there is anything to start an agent with.
+    fn says_something(&self, prompt: &str) -> bool {
+        !prompt.trim().is_empty() || !self.ctx.attachments.is_empty()
     }
 
     /// Whether the files of a launch tried again are being checked, so that
@@ -2698,7 +2705,7 @@ impl UseCurrentFilesMachine {
                 if branch.error.is_some() || branch.name.trim().is_empty() {
                     return Vec::new();
                 }
-                if prompt.trim().is_empty() {
+                if !self.says_something(&prompt) {
                     if let UseCurrentFilesState::Previewing { error, .. } = &mut self.state {
                         *error = Some("Enter a new prompt to send with these files.".to_owned());
                     }
@@ -3033,7 +3040,7 @@ impl UseCurrentFilesMachine {
                     },
                     agent: self.ctx.agent.clone(),
                     prompt,
-                    attachments: Vec::new(),
+                    attachments: self.ctx.attachments.clone(),
                     snapshot: Some(transfer_id.0.clone()),
                     trust_setup,
                 };
