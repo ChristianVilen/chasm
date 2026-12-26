@@ -2095,6 +2095,12 @@ impl HostRegistry {
     }
 }
 
+/// The servers whose ports are forwarded to this machine.
+#[derive(Default)]
+struct Forwarding(chasm_client::tunnel::Servers);
+
+impl Global for Forwarding {}
+
 #[allow(clippy::too_many_arguments)]
 fn build_entry(
     host_id: HostId,
@@ -2110,7 +2116,8 @@ fn build_entry(
     let last_connection = hub.read(cx).state().connection();
     let away_since = record.as_ref().and_then(|r| r.last_synced_ms);
     let forwards = record.as_ref().map(|record| {
-        let forwards = PortForwarder::new(record.ssh_config());
+        let servers = &cx.default_global::<Forwarding>().0;
+        let forwards = PortForwarder::among(record.ssh_config(), servers);
         if record.explicitly_disconnected {
             forwards.suspend();
         }

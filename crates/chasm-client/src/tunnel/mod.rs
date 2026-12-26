@@ -10,7 +10,7 @@ mod forwarder;
 mod listener;
 pub mod mux;
 
-pub use forwarder::{ForwardError, Forwarded, PortForwarder};
+pub use forwarder::{ForwardError, Forwarded, PortForwarder, Servers};
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};

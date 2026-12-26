@@ -9,8 +9,12 @@ use std::time::Duration;
 
 use super::loopback;
 
-/// Ports after the wanted one to try before taking any free one.
-const NEXT_PORTS: u16 = 20;
+/// How far a stand-in is from the port it stands for, or a multiple of it:
+/// 8101 becomes 18101. A project whose port is taken goes on to the next
+/// ones, so those must stay free.
+const FAR: u16 = 10_000;
+/// How many ports the system picks to try when none of those is free.
+const PICKS: u16 = 20;
 /// Added to a port only an administrator may bind, so 80 becomes 8080.
 const UNPRIVILEGED: u16 = 8000;
 /// How long to look for a program answering on a port of this machine.
@@ -23,18 +27,20 @@ pub(super) struct Bound {
     listeners: Vec<TcpListener>,
 }
 
-/// Binds `wanted`, or if it is taken here, one near it that `theirs`
-/// doesn't tell to be a port of the server's own: a page would mean the
-/// server's by that number.
-pub(super) fn bind_near(wanted: u16, theirs: impl Fn(u16) -> bool) -> io::Result<Bound> {
+/// Binds `wanted`, or if it is taken here, one far from it that `theirs`
+/// doesn't tell to be a server's own: a page would mean the server's by
+/// that number.
+pub(super) fn bind_for(wanted: u16, theirs: impl Fn(u16) -> bool) -> io::Result<Bound> {
     let base = match wanted {
         0..1024 => wanted + UNPRIVILEGED,
         _ => wanted,
     };
-    let near = (0..=NEXT_PORTS)
-        .filter_map(|n| base.checked_add(n).filter(|p| *p != wanted))
+    let above = (1..).map_while(|n| base.checked_add(FAR.checked_mul(n)?));
+    let below = (1..).map_while(|n| base.checked_sub(FAR.checked_mul(n)?));
+    let far = above
+        .chain(below.take_while(|p| *p >= FAR))
         .filter(|p| !theirs(*p));
-    for port in std::iter::once(wanted).chain(near) {
+    for port in std::iter::once(wanted).chain(far) {
         match bind(port) {
             Ok(bound) => return Ok(bound),
             Err(e) if unavailable(&e) => {}
@@ -42,7 +48,7 @@ pub(super) fn bind_near(wanted: u16, theirs: impl Fn(u16) -> bool) -> io::Result
         }
     }
     let mut last = io::Error::from(io::ErrorKind::AddrInUse);
-    for _ in 0..NEXT_PORTS {
+    for _ in 0..PICKS {
         // The system picks one for IPv4; IPv6 may have it taken.
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
@@ -161,7 +167,7 @@ mod tests {
     #[test]
     fn a_free_port_keeps_its_number_on_both_addresses() {
         let port = free();
-        let bound = bind_near(port, |_| false).unwrap();
+        let bound = bind_for(port, |_| false).unwrap();
         assert_eq!(bound.port, port);
         for l in &bound.listeners {
             let addr = l.local_addr().unwrap();
@@ -171,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn a_port_taken_on_any_address_gives_the_next() {
+    fn a_port_taken_on_any_address_gives_another() {
         for taken in ["127.0.0.1", "::1", "0.0.0.0", "::"] {
             let port = free();
             let ip: std::net::IpAddr = taken.parse().unwrap();
@@ -179,7 +185,7 @@ mod tests {
                 assert!(ip.is_ipv6(), "{taken}");
                 continue;
             };
-            assert_ne!(bind_near(port, |_| false).unwrap().port, port, "{taken}");
+            assert_ne!(bind_for(port, |_| false).unwrap().port, port, "{taken}");
         }
     }
 
@@ -187,24 +193,27 @@ mod tests {
     fn a_stand_in_isn_t_a_port_of_the_server_s() {
         let port = free();
         let ours = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
-        let theirs = |p| p <= port.saturating_add(3);
-        let got = bind_near(port, theirs).unwrap().port;
+        let first = bind_for(port, |_| false).unwrap().port;
+        // A project here or there goes on to the next ones.
+        assert!(first.abs_diff(port) >= FAR, "{first} stands for {port}");
+        let theirs = |p| p == first;
+        let got = bind_for(port, theirs).unwrap().port;
         assert!(!theirs(got), "{got} stands for {port}");
         drop(ours);
         // The wanted one is, of course, and keeps its number.
-        assert_eq!(bind_near(port, theirs).unwrap().port, port);
+        assert_eq!(bind_for(port, theirs).unwrap().port, port);
     }
 
     #[test]
     fn a_port_of_the_administrator_moves_up() {
         // Allowed to an administrator, whom the port then stays the same for.
-        let port = bind_near(81, |_| false).unwrap().port;
-        assert!(port == 81 || port >= 8081, "{port}");
+        let port = bind_for(81, |_| false).unwrap().port;
+        assert!(port == 81 || port >= 18081, "{port}");
     }
 
     #[test]
     fn stopping_frees_the_port() {
-        let bound = bind_near(free(), |_| false).unwrap();
+        let bound = bind_for(free(), |_| false).unwrap();
         let port = bound.port;
         let (tx, rx) = mpsc::channel();
         let accepting = Accepting::start(bound, move |s| tx.send(s).unwrap()).unwrap();
@@ -214,6 +223,6 @@ mod tests {
         drop(accepting);
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
         assert!(free_here(port));
-        assert_eq!(bind_near(port, |_| false).unwrap().port, port);
+        assert_eq!(bind_for(port, |_| false).unwrap().port, port);
     }
 }

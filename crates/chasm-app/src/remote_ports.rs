@@ -4,6 +4,7 @@
 //!
 //! [`crate::hosts::HostRegistry`] keeps one [`Forwards`] per server.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -28,6 +29,9 @@ pub trait Forwards: Send + Sync {
     fn free(&self, port: u16) -> bool;
     /// The ports forwarded, by the server's number.
     fn list(&self) -> Vec<Forwarded>;
+    /// Learns on which ports the server's jobs listen, whose numbers no
+    /// port here may take to stand for another.
+    fn set_listening(&self, _ports: BTreeSet<u16>) {}
     fn stop(&self, port: u16) -> bool;
     /// Counts the connections made to the server: a change means that what
     /// went through its ports before broke off.
@@ -89,6 +93,9 @@ impl Forwards for PortForwarder {
     }
     fn list(&self) -> Vec<Forwarded> {
         self.list()
+    }
+    fn set_listening(&self, ports: BTreeSet<u16>) {
+        self.set_listening(ports);
     }
     fn stop(&self, port: u16) -> bool {
         self.stop(port)

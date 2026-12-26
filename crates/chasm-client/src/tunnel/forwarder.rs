@@ -1,13 +1,13 @@
 //! What forwards one server's ports.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::TcpStream;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::listener::{Accepting, bind_near, free_here};
+use super::listener::{Accepting, bind_for, free_here};
 use super::mux::{self, Limits, Mux, Reset, STREAM_STACK};
 use super::read_frames;
 use crate::ssh::{BridgeEnds, SshConfig, SshError, open_tunnel};
@@ -20,6 +20,8 @@ const PROBE: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(30);
 const RETRY_MIN: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
+/// How many ports from one that a project listens on it may take next.
+const NEXT_PORTS: u16 = 20;
 
 /// A port of the server and the one on this machine that stands for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +79,8 @@ struct Forward {
 struct State {
     config: SshConfig,
     forwards: BTreeMap<u16, Forward>,
+    /// Ports that something on the server is known to listen on.
+    listening: BTreeSet<u16>,
     link: Link,
     /// Counts the attempts to connect that failed, with the last one's
     /// error.
@@ -100,6 +104,17 @@ impl State {
     fn wanted(&self) -> bool {
         !self.ended && !self.suspended && (self.opening > 0 || !self.forwards.is_empty())
     }
+
+    /// Whether `port` is one the server is known to listen on, or follows
+    /// one closely.
+    fn may_use(&self, port: u16) -> bool {
+        if self.ended {
+            return false;
+        }
+        let run = port.saturating_sub(NEXT_PORTS)..=port;
+        self.listening.range(run.clone()).next().is_some()
+            || self.forwards.range(run).next().is_some()
+    }
 }
 
 struct Inner {
@@ -107,6 +122,33 @@ struct Inner {
     changed: Condvar,
     /// Held while a port is bound, so that two askers get the same one.
     binding: Mutex<()>,
+    servers: Servers,
+}
+
+/// The servers whose ports are forwarded to this machine, so that no port
+/// here stands for one server's while another server uses its number.
+#[derive(Clone, Default)]
+pub struct Servers(Arc<Mutex<Vec<Weak<Inner>>>>);
+
+impl Servers {
+    fn all(&self) -> Vec<Arc<Inner>> {
+        let mut servers = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        servers.retain(|s| s.strong_count() > 0);
+        servers.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    fn add(&self, server: &Arc<Inner>) {
+        let mut servers = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        servers.push(Arc::downgrade(server));
+    }
+
+    /// Whether a server uses `port`, or may well next: as far as is known,
+    /// or as the servers connected to for their ports say.
+    fn use_port(&self, port: u16) -> bool {
+        let servers = self.all();
+        servers.iter().any(|s| s.lock().may_use(port))
+            || (servers.iter()).any(|s| s.up().is_some_and(|mux| answers(&mux, port)))
+    }
 }
 
 /// Forwards one server's ports, over one connection it starts for the first
@@ -119,11 +161,17 @@ pub struct PortForwarder {
 
 impl PortForwarder {
     pub fn new(config: SshConfig) -> Self {
-        Self {
+        Self::among(config, &Servers::default())
+    }
+
+    /// Forwards the ports of one of `servers`.
+    pub fn among(config: SshConfig, servers: &Servers) -> Self {
+        let this = Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State {
                     config,
                     forwards: BTreeMap::new(),
+                    listening: BTreeSet::new(),
                     link: Link::Down,
                     failures: 0,
                     failure: None,
@@ -137,8 +185,16 @@ impl PortForwarder {
                 }),
                 changed: Condvar::new(),
                 binding: Mutex::new(()),
+                servers: servers.clone(),
             }),
-        }
+        };
+        servers.add(&this.inner);
+        this
+    }
+
+    /// Learns on which ports the server's jobs listen.
+    pub fn set_listening(&self, ports: BTreeSet<u16>) {
+        self.inner.lock().listening = ports;
     }
 
     /// Forwards `remote` if something listens on it, or tells the port it
@@ -240,6 +296,11 @@ impl PortForwarder {
     }
 }
 
+/// Whether something listens on `port` at the other end of `mux`.
+fn answers(mux: &Arc<Mux>, port: u16) -> bool {
+    (mux.open(port).and_then(|s| s.wait_opened(ANSWER))).is_ok()
+}
+
 impl Drop for PortForwarder {
     fn drop(&mut self) {
         self.end();
@@ -274,7 +335,7 @@ impl Inner {
                 local: f.local,
             });
         }
-        let bound = bind_near(remote, |p| self.listens(p))
+        let bound = bind_for(remote, |p| self.servers.use_port(p))
             .map_err(|e| ForwardError::NoLocalPort(e.to_string()))?;
         let local = bound.port;
         let inner = Arc::downgrade(self);
@@ -296,10 +357,12 @@ impl Inner {
         Ok(Forwarded { remote, local })
     }
 
-    /// Whether something on the server is known to listen on `remote`.
-    fn listens(self: &Arc<Self>, remote: u16) -> bool {
-        self.connected()
-            .is_ok_and(|mux| (mux.open(remote).and_then(|s| s.wait_opened(ANSWER))).is_ok())
+    /// The connection, if it is up.
+    fn up(&self) -> Option<Arc<Mux>> {
+        match &self.lock().link {
+            Link::Up(mux) if !mux.is_closed() => Some(mux.clone()),
+            _ => None,
+        }
     }
 
     /// Whether `remote` takes connections.

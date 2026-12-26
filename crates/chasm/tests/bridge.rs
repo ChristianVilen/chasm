@@ -23,7 +23,7 @@ use chasm_client::ssh::{
     SshConfig, SshConnector, SshError, SshTransport, download_transfer_bundle,
     open_terminal_stream, put_attachment, put_picture, upload_transfer_bundle,
 };
-use chasm_client::tunnel::{ForwardError, Forwarded, PortForwarder};
+use chasm_client::tunnel::{ForwardError, Forwarded, PortForwarder, Servers};
 use chasm_client::{Client, Config, Event, IdentityMismatch};
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_core::daemon::{self, DaemonLock};
@@ -161,6 +161,10 @@ fn main() {
         (
             "tunnel_stops_suspends_and_ends",
             tunnel_stops_suspends_and_ends,
+        ),
+        (
+            "tunnel_stand_ins_keep_off_every_servers_ports",
+            tunnel_stand_ins_keep_off_every_servers_ports,
         ),
         (
             "tunnel_says_when_the_server_is_too_old_or_another",
@@ -1892,6 +1896,30 @@ fn tunnel_keeps_its_port_while_the_server_is_away() {
     assert_eq!(ports.connections(), 2);
     assert_eq!(ports.list(), [Forwarded { remote, local }]);
     drop(dev);
+}
+
+fn tunnel_stand_ins_keep_off_every_servers_ports() {
+    let servers = Servers::default();
+    let one = Reached::start("tunnel-one");
+    let two = Reached::start("tunnel-two");
+    let (ports, others) = (
+        PortForwarder::among(one.config(), &servers),
+        PortForwarder::among(two.config(), &servers),
+    );
+    // Taken here, as this machine stands for the servers too.
+    let web = DevServer::start(0, "web");
+    let first = ports.open(web.port).unwrap().local;
+    assert!(first.abs_diff(web.port) > 20, "{first} for {}", web.port);
+    ports.stop(web.port);
+    // The other server says that it uses the number, or one before it.
+    for near in [first, first - 3] {
+        others.set_listening([near].into());
+        let local = ports.open(web.port).unwrap().local;
+        assert!(!(near..=near + 20).contains(&local), "{local} for {near}");
+        ports.stop(web.port);
+    }
+    others.end();
+    assert_eq!(ports.open(web.port).unwrap().local, first);
 }
 
 fn tunnel_stops_suspends_and_ends() {

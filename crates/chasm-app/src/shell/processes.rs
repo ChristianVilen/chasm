@@ -118,6 +118,14 @@ impl Shell {
             model: self.model.clone(),
         };
         Latest::set_for_host(self.host.id(), latest, cx);
+        if let Some(jobs) = &jobs
+            && let Some(registry) = crate::hosts::HostRegistry::try_global(cx)
+            && let Some(entry) = registry.read(cx).entry(self.host.id())
+            && let Some(forwards) = entry.forwards()
+        {
+            let ports = jobs.jobs.iter().flat_map(|job| &job.ports);
+            forwards.set_listening(ports.map(|p| p.port).collect());
+        }
         let peeking = self.peek.read(cx).shown().is_some();
         let carded = self.worktree_hover.read(cx).shown().is_some();
         let mut redraw = chips != self.chips
