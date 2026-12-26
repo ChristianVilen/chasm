@@ -7894,10 +7894,10 @@ impl Shell {
 
 impl Shell {
     /// Has the frame's layer, `spinners`, draw the ink of `shown`, the chats
-    /// on screen, each painted in its own scope, and of the changes panel
-    /// and the sidebar, whose scope is `sidebar`, while they show, and
-    /// forgets what hidden ones last painted: the layer would go on turning
-    /// it where they were.
+    /// on screen, each painted in its own scope, of the panes around them,
+    /// and of the changes panel and the sidebar, whose scope is `sidebar`,
+    /// while they show, and forgets what hidden ones last painted: the layer
+    /// would go on turning it where they were.
     fn show_chat_ink(
         &mut self,
         spinners: &Entity<Spinners>,
@@ -7910,6 +7910,11 @@ impl Shell {
             .map(Entity::entity_id);
         for hidden in mounted.filter(|id| !shown.contains(id)) {
             forget_spin_scope(hidden, cx);
+        }
+        // A browser or a device over the tabs is drawn in place of the
+        // panes. A page is drawn in the panes.
+        if self.beside_maximised() && !self.page_open() {
+            forget_spin_scope(cx.entity_id(), cx);
         }
         let changes = self.shown_changes().map(Entity::entity_id);
         if let Some(panel) = self.changes.as_ref().map(|c| c.view.entity_id())
