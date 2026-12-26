@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::listener::{Accepting, bind_near};
+use super::listener::{Accepting, bind_near, free_here};
 use super::mux::{self, Limits, Mux, Reset, STREAM_STACK};
 use super::read_frames;
 use crate::ssh::{BridgeEnds, SshConfig, SshError, open_tunnel};
@@ -151,6 +151,15 @@ impl PortForwarder {
         self.inner.changed.notify_all();
         drop(state);
         result
+    }
+
+    /// Whether this machine has the number `port` free to forward the
+    /// server's under. Blocks for a moment.
+    pub fn free(&self, port: u16) -> bool {
+        // Finding out holds the port, which a forward must not take for
+        // someone else's.
+        let _one = (self.inner.binding.lock()).unwrap_or_else(|e| e.into_inner());
+        free_here(port)
     }
 
     /// The ports forwarded, by the server's number.

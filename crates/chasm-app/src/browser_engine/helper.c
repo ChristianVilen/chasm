@@ -928,13 +928,6 @@ static void set_dark(gboolean dark) {
     g_object_set(settings, "gtk-application-prefer-dark-theme", dark, NULL);
 }
 
-// Has the page prefer dark or light, which WebKit takes from GTK's setting.
-// A capture under way fails, as it could hold either.
-static void set_dark(gboolean dark) {
-    generation++;
-    g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", dark, NULL);
-}
-
 // Says whether the history has a page before this one and after, when
 // that changed.
 static void history_changed(WebKitBackForwardList *list, WebKitBackForwardListItem *added,

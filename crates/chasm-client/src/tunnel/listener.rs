@@ -58,6 +58,11 @@ pub(super) fn bind_near(wanted: u16, theirs: impl Fn(u16) -> bool) -> io::Result
     Err(last)
 }
 
+/// Whether `port` is free here to stand for a server's of the same number.
+pub(super) fn free_here(port: u16) -> bool {
+    bind(port).is_ok()
+}
+
 fn unavailable(e: &io::Error) -> bool {
     matches!(
         e.kind(),
@@ -208,6 +213,7 @@ mod tests {
         assert_eq!(client.read(&mut [0; 1]).unwrap_or(0), 0);
         drop(accepting);
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+        assert!(free_here(port));
         assert_eq!(bind_near(port, |_| false).unwrap().port, port);
     }
 }

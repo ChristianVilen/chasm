@@ -1053,6 +1053,52 @@ impl Browser {
             })
     }
 
+    /// Names the ports the page couldn't reach on its server, and forwards
+    /// them.
+    fn forward_offer(&self, server: &server::Server, cx: &Context<Self>) -> Option<Div> {
+        let ports: Vec<_> = server.offered().iter().map(u16::to_string).collect();
+        let (last, rest) = ports.split_last()?;
+        let (noun, ports) = match rest {
+            [] => ("port", last.clone()),
+            _ => ("ports", format!("{} and {last}", rest.join(", "))),
+        };
+        let bar = div()
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .px(style::space::S10)
+            .py(style::space::S6)
+            .bg(style::panel_low())
+            .border_b_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .ty(style::ty::LABEL)
+                    .text_color(style::text())
+                    .child(format!(
+                        "The page couldn't reach {noun} {ports} on {}.",
+                        server.name()
+                    )),
+            )
+            .child(
+                ui::button(
+                    "browser-forward-ports",
+                    format!("Forward {ports}"),
+                    ui::Tone::Secondary,
+                    !server.forwarding(),
+                )
+                .relative()
+                .debug_selector(|| "browser-forward-ports".into())
+                .children(maybe_target(|| "browser-forward-ports"))
+                .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.forward_offered(cx))),
+            );
+        Some(bar)
+    }
+
     /// Asks whether to close the pane and discard the notes kept.
     fn confirm_close_banner(&self, cx: &Context<Self>) -> Div {
         let count = self.notes.notes.len();
@@ -1328,8 +1374,15 @@ impl Render for Browser {
             .status
             .as_deref()
             .filter(|status| live && away.is_none() && *status != LOADING));
-        let notice =
-            (self.notice.as_deref()).filter(|_| status.is_none() && away.is_none() && live);
+        let unavailable = self.server.as_ref().and_then(server::Server::unavailable);
+        let quiet = status.is_none() && away.is_none() && live;
+        let notice = (self.notice.as_deref())
+            .into_iter()
+            .chain(unavailable.as_deref())
+            .filter(move |_| quiet);
+        let offer = (self.server.as_ref())
+            .filter(|_| self.status.is_none() && away.is_none() && live)
+            .and_then(|server| self.forward_offer(server, cx));
         let pane = div()
             .size_full()
             .flex()
@@ -1401,6 +1454,7 @@ impl Render for Browser {
                     .border_color(style::border())
                     .children(maybe_target(|| "browser-notice"))
             }))
+            .children(offer)
             .child(body)
             .children(docked);
         crate::titlebar::fit_corners(pane)

@@ -185,6 +185,9 @@ pub(crate) enum Nav {
     Moved { url: String, sent: bool },
     /// The page asked for this address in a new window.
     Open(String),
+    /// A page with rules called this port of its server's, or for 0, it is
+    /// a new document.
+    Called(u16),
     /// The page called alert, confirm or prompt, and its script waits
     /// until [`Engine::answer`] answers `id`.
     Dialog {
@@ -320,6 +323,10 @@ impl Engine {
         process.send(Cmd::Dark(self.dark.get()));
         process.send(Cmd::Console(include_str!("../shell/browser/console.js")));
         if let Some(rules) = &*self.rules.borrow() {
+            process.send(Cmd::Watch {
+                in_page: include_str!("../shell/browser/calls_page.js"),
+                own: include_str!("../shell/browser/calls.js"),
+            });
             process.send(Cmd::Guard(rules));
         }
         process.send(Cmd::Load(Some(target.as_str())));
@@ -791,6 +798,9 @@ impl Reader {
             }
             Message::Open(url) => {
                 let _ = self.nav.force_send(Nav::Open(url));
+            }
+            Message::Called(port) => {
+                let _ = self.nav.force_send(Nav::Called(port));
             }
             Message::Dialog {
                 id,

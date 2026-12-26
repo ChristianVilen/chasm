@@ -7,7 +7,9 @@
 //! modifiers x y, `K` down keyval modifiers, `W` modifiers x y dx dy, `A` (a
 //! frame was taken), `Z` id script, `E` id world script (world 1 for the
 //! page's, 0 for chasm's), `C` script (run in the page's world as each
-//! document starts), `B` rules (WebKit content rules as JSON, in place of
+//! document starts), `Q` script NUL script (tells of the ports the page calls:
+//! the first runs in the page's world as each document starts in any frame,
+//! the second in chasm's), `B` rules (WebKit content rules as JSON, in place of
 //! those before; a later `L` waits for them), `G` forward (1 to go forward in
 //! the page's history, 0 back), `T` dark (1 for a page that prefers dark, 0
 //! light), `D` id ok text (the answer to dialog `id`: 0
@@ -18,7 +20,9 @@
 //! layout-length layout pixels (zero width on failure), `E` id ok text, `N`
 //! back forward (whether the history has a page before and after), `M` sent
 //! url (the rules stopped the page on its way there, `sent` 1 if with a
-//! form's content), `O` url (the page asked for it in a new window), `D` id
+//! form's content), `O` url (the page asked for it in a new window), `C` port
+//! (`u16`; the page called this loopback port, or for 0 is a new document),
+//! `D` id
 //! kind message-length message default (the page called alert, kind 0,
 //! confirm, 1, or prompt, 2, with its default text, and waits for the
 //! answer), `J` id multiple (the page asks for a file, or several, and waits
@@ -63,6 +67,10 @@ pub(super) enum Command<'a> {
         body: &'a str,
     },
     Console(&'a str),
+    Watch {
+        in_page: &'a str,
+        own: &'a str,
+    },
     Guard(&'a str),
     Go(bool),
     Dark(bool),
@@ -129,6 +137,12 @@ impl Command<'_> {
                 b.push(b'C');
                 b.extend_from_slice(script.as_bytes());
             }
+            Command::Watch { in_page, own } => {
+                b.push(b'Q');
+                b.extend_from_slice(in_page.as_bytes());
+                b.push(0);
+                b.extend_from_slice(own.as_bytes());
+            }
             Command::Guard(rules) => {
                 b.push(b'B');
                 b.extend_from_slice(rules.as_bytes());
@@ -172,6 +186,7 @@ pub(super) enum Message {
         sent: bool,
     },
     Open(String),
+    Called(u16),
     Dialog {
         id: u32,
         kind: super::DialogKind,
@@ -309,6 +324,9 @@ pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
             }
         }
         b'O' => Message::Open(text(f.0)?.ok_or_else(|| invalid("url"))?),
+        b'C' => Message::Called(u16::from_le_bytes(
+            rest.try_into().map_err(|_| invalid("port"))?,
+        )),
         b'D' => {
             let id = f.u32()?;
             let kind = match f.take(1)?[0] {

@@ -18,6 +18,9 @@ static bool local(NSURL *url) {
 
 bool chasm_browser_local(const char *url) { return local([NSURL URLWithString:@(url)]); }
 
+// The name `calls.js` sends its messages to.
+static NSString *const CALLS = @"chasmCalls";
+
 typedef void (*Status)(void *, const char *);
 typedef void (*Focused)(void *);
 typedef void (*Receive)(void *, const void *, size_t, size_t, const char *);
@@ -25,6 +28,7 @@ typedef void (*Answer)(void *, bool, const char *);
 typedef void (*History)(void *, bool, bool);
 typedef void (*Moved)(void *, const char *, bool);
 typedef void (*Open)(void *, const char *);
+typedef void (*Called)(void *, uint16_t);
 typedef void (*Ask)(void *, uint32_t, int, const char *, const char *);
 typedef void (*Pick)(void *, uint32_t, bool, bool);
 // Settles what the page waits for: a dialog with `text`, nil to cancel,
@@ -43,6 +47,7 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 @property(copy) void (^history)(bool, bool);
 @property(copy) void (^moved)(const char *, bool);
 @property(copy) void (^open)(const char *);
+@property(copy) void (^called)(uint16_t);
 // The content rules in force, those asked for since, and what was to load
 // meanwhile. A page whose rules WebKit doesn't take loads nothing.
 @property WKContentRuleList *rules;
@@ -121,6 +126,11 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     self.status("Loading…");
 }
 
+- (void)webView:(WKWebView *)web didCommitNavigation:(WKNavigation *)navigation {
+    if (self.called)
+        self.called(0);
+}
+
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
     self.pendingAddress = nil;
     self.status(NULL);
@@ -170,6 +180,16 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     if (url && *url)
         self.open(url);
     return nil;
+}
+
+// A port from `calls.js`.
+- (void)userContentController:(WKUserContentController *)content
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (![message.body isKindOfClass:NSNumber.class])
+        return;
+    double port = [message.body doubleValue];
+    if (port >= 1 && port <= UINT16_MAX && self.called)
+        self.called((uint16_t)port);
 }
 
 - (uint32_t)wait:(Settle)settle {
@@ -550,6 +570,28 @@ void *chasm_browser_new(void *context, Status status, Focused focused, History h
     return (__bridge_retained void *)web;
 }
 
+// Tells of the loopback ports the page calls from now on, 0 standing for a
+// new document. `in_page` runs in the page's world and `own` in chasm's, as
+// each document starts in any frame.
+void chasm_browser_watch(ChasmBrowser *web, void *context, Called called, const char *in_page,
+                         const char *own) {
+    web.called = ^(uint16_t port) {
+      called(context, port);
+    };
+    WKUserContentController *content = web.configuration.userContentController;
+    WKContentWorld *world = WKContentWorld.defaultClientWorld;
+    [content addScriptMessageHandler:web contentWorld:world name:CALLS];
+    WKUserScriptInjectionTime start = WKUserScriptInjectionTimeAtDocumentStart;
+    [content addUserScript:[[WKUserScript alloc] initWithSource:@(own)
+                                                  injectionTime:start
+                                               forMainFrameOnly:NO
+                                                 inContentWorld:world]];
+    [content addUserScript:[[WKUserScript alloc] initWithSource:@(in_page)
+                                                  injectionTime:start
+                                               forMainFrameOnly:NO
+                                                 inContentWorld:WKContentWorld.pageWorld]];
+}
+
 bool chasm_browser_has_focus(ChasmBrowser *web) {
     NSResponder *responder = web.window.firstResponder;
     return [responder isKindOfClass:NSView.class] && [(NSView *)responder isDescendantOf:web];
@@ -608,6 +650,11 @@ void chasm_browser_drop(void *owned) {
     web.moved = ^(const char *url, bool sent) {
       (void)url, (void)sent;
     };
+    web.called = nil;
+    // The controller holds the view otherwise.
+    [web.configuration.userContentController
+        removeScriptMessageHandlerForName:CALLS
+                             contentWorld:WKContentWorld.defaultClientWorld];
     web.held = nil;
     web.open = ^(const char *url) {
       (void)url;

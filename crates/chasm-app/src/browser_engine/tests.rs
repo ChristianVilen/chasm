@@ -124,6 +124,11 @@ fn browser_engine_messages_decode_and_reject_bad_input() {
     };
     assert_eq!(url, "https://example.test/");
     assert!(protocol::decode(b"O").is_err(), "open with no address");
+    assert!(matches!(
+        protocol::decode(b"C\x40\x1f"),
+        Ok(Message::Called(8000))
+    ));
+    assert!(protocol::decode(b"C\x01").is_err(), "half a port");
     let mut dialog = b"D".to_vec();
     dialog.extend_from_slice(&3u32.to_le_bytes());
     dialog.push(2);
@@ -220,6 +225,11 @@ fn browser_engine_commands_are_length_prefixed() {
     assert_eq!(Cmd::Go(true).encode(), [2, 0, 0, 0, b'G', 1]);
     assert_eq!(Cmd::Dark(true).encode(), [2, 0, 0, 0, b'T', 1]);
     assert_eq!(Cmd::Guard("[]").encode(), *b"\x03\0\0\0B[]");
+    let watch = Cmd::Watch {
+        in_page: "a",
+        own: "b",
+    };
+    assert_eq!(watch.encode(), *b"\x04\0\0\0Qa\0b");
     for c in [Cmd::Hide, Cmd::Ack, Cmd::Focus(true)] {
         assert_eq!(c.encode()[0] as usize, c.encode().len() - 4);
     }
@@ -1492,6 +1502,16 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
             )
         };
         assert!(reaches(&h).contains("blocked"));
+        h.wait_nav(Nav::Called(other));
+
+        // Every way to call is told of, and looks as it did to the page.
+        let calls = include_str!("../shell/browser/calls_test.js");
+        let answer = h.engine.run(calls, true);
+        let answer = futures_lite::future::block_on(answer.recv()).unwrap();
+        assert_eq!(answer.as_deref(), Ok("ok"));
+        for port in 40001..=40007 {
+            h.wait_nav(Nav::Called(port));
+        }
 
         // It says where it was going, and stays.
         let go = format!("location.href = '{elsewhere}'; return 1");

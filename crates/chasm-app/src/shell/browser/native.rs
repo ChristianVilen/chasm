@@ -28,6 +28,13 @@ unsafe extern "C" {
         store: *const c_char,
         sessions: *const c_char,
     ) -> *mut c_void;
+    fn chasm_browser_watch(
+        web: *mut c_void,
+        ctx: *const c_void,
+        called: unsafe extern "C" fn(*const c_void, u16),
+        in_page: *const c_char,
+        own: *const c_char,
+    );
     fn chasm_browser_dark(web: *mut c_void, dark: bool);
     fn chasm_browser_clear(
         store: *const c_char,
@@ -116,6 +123,12 @@ unsafe extern "C" fn open(ctx: *const c_void, url: *const c_char) {
         .to_string_lossy()
         .into_owned();
     let _ = tx.try_send(Event::Open(url));
+}
+
+unsafe extern "C" fn called(ctx: *const c_void, port: u16) {
+    // SAFETY: as for `status`.
+    let tx = unsafe { &*ctx.cast::<Events>() };
+    let _ = tx.try_send(Event::Called(port));
 }
 
 unsafe extern "C" fn ask(
@@ -249,7 +262,18 @@ impl Host {
             };
             // SAFETY: the view is live.
             unsafe { chasm_browser_dark(web, self.dark.get()) }
+            // Only a server's page has rules.
             if let Some(rules) = &*self.rules.borrow() {
+                // SAFETY: as for `chasm_browser_new`; the scripts are copied.
+                unsafe {
+                    chasm_browser_watch(
+                        web,
+                        ptr::from_ref(&*self.events).cast(),
+                        called,
+                        concat!(include_str!("calls_page.js"), "\0").as_ptr().cast(),
+                        concat!(include_str!("calls.js"), "\0").as_ptr().cast(),
+                    )
+                }
                 // SAFETY: the view is live, and copies the rules at once.
                 unsafe { chasm_browser_guard(web, rules.as_ptr()) }
             }
@@ -696,6 +720,9 @@ mod tests {
             &other.to_string(),
             &rules(&[page]),
             &rules(&[page, other]),
+            include_str!("calls_page.js"),
+            include_str!("calls.js"),
+            include_str!("calls_test.js"),
         ]);
     }
 }

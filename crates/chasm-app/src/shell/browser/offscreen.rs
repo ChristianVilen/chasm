@@ -82,6 +82,7 @@ impl Host {
                     Nav::History { back, forward } => Event::History { back, forward },
                     Nav::Moved { url, sent } => Event::Moved { url, sent },
                     Nav::Open(url) => Event::Open(url),
+                    Nav::Called(port) => Event::Called(port),
                     Nav::Dialog {
                         id,
                         kind,

@@ -505,7 +505,11 @@ static void hear_status(void *context, const char *text) {
     loaded = !text;
 }
 
-// With the arguments `guard page other one both`: loads the page of the
+static NSMutableArray<NSNumber *> *ports;
+static void hear_call(void *context, uint16_t port) { [ports addObject:@(port)]; }
+
+// With the arguments `guard page other one both` and the scripts
+// `calls_page.js`, `calls.js` and `calls_test.js`: loads the page of the
 // loopback port `page` under the rules `one`, which stop it from `other`,
 // then under `both`, which don't.
 static int guard(char **argv) {
@@ -535,6 +539,25 @@ static int guard(char **argv) {
       return run(web, @"got");
     };
     check(@"a call to a port not allowed", reach(), @"blocked");
+    waitUntil(@"word of the call", ^BOOL {
+      return ports.count > 1;
+    });
+    check(@"the ports called", ports, (@[ @0, @(atoi(argv[3])) ]));
+    __block id calls = nil;
+    [web callAsyncJavaScript:@(argv[8])
+                   arguments:nil
+                     inFrame:nil
+              inContentWorld:WKContentWorld.pageWorld
+           completionHandler:^(id result, NSError *error) {
+             calls = result ?: error;
+           }];
+    waitUntil(@"every way to call", ^BOOL {
+      return calls != nil;
+    });
+    check(@"the page's own view of its calls", calls, @"ok");
+    for (int port = 40001; port <= 40007; port++)
+        check([NSString stringWithFormat:@"word of port %d", port],
+              @([ports containsObject:@(port)]), @YES);
     run(web, [NSString stringWithFormat:@"location.href='%@';1", other]);
     waitUntil(@"the move", ^BOOL {
       return movedTo != nil;
@@ -803,7 +826,7 @@ int main(int argc, char **argv) {
             return keys();
         if (argc > 1 && !strcmp(argv[1], "dark"))
             return dark();
-        if (argc > 5 && !strcmp(argv[1], "guard"))
+        if (argc > 8 && !strcmp(argv[1], "guard"))
             return guard(argv);
         [NSApplication sharedApplication];
         NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;

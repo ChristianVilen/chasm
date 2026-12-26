@@ -103,6 +103,9 @@ enum Event {
     /// The page asked for `url` in a new window, as a link with
     /// `target="_blank"` or `window.open` does.
     Open(String),
+    /// A server's page called this loopback port, or for 0, it is a new
+    /// document. The page can make it say anything.
+    Called(u16),
     /// The page called alert, confirm or prompt, `default` being a
     /// prompt's text, and its script waits until the host answers `id`.
     Dialog {
@@ -1016,6 +1019,7 @@ impl Browser {
             }
             Event::Moved { url, sent } => self.moved(&url, sent, cx),
             Event::Open(url) => self.open_new_window(&url, cx),
+            Event::Called(port) => self.called(port, cx),
             Event::Dialog {
                 id,
                 ask,

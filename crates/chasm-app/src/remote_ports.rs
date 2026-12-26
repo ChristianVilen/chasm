@@ -20,6 +20,9 @@ pub trait Forwards: Send + Sync {
     /// Forwards the server's `port`, or tells where it is forwarded
     /// already. Blocks while it connects.
     fn open(&self, port: u16) -> Result<Forwarded, ForwardError>;
+    /// Whether this machine has the number `port` free to forward the
+    /// server's under. Blocks for a moment.
+    fn free(&self, port: u16) -> bool;
     /// The ports forwarded, by the server's number.
     fn list(&self) -> Vec<Forwarded>;
     fn stop(&self, port: u16) -> bool;
@@ -50,6 +53,9 @@ pub trait Forwards: Send + Sync {
 impl Forwards for PortForwarder {
     fn open(&self, port: u16) -> Result<Forwarded, ForwardError> {
         self.open(port)
+    }
+    fn free(&self, port: u16) -> bool {
+        self.free(port)
     }
     fn list(&self) -> Vec<Forwarded> {
         self.list()
@@ -184,18 +190,29 @@ impl ServerPorts {
             })
         });
         let allows = (self.forwarded.iter()).flat_map(|f| {
-            BOUND.iter().map(move |host| {
-                let mut trigger = json!({
-                    "url-filter": format!("{START}{host}:{}/", f.local),
-                });
-                if f.local != f.remote {
-                    trigger["if-top-url"] = json!([format!("{START}[^/]*:{}/", f.local)]);
-                }
-                json!({
-                    "trigger": trigger,
-                    "action": { "type": "ignore-previous-rules" },
+            // WebKit leaves out the port that a scheme stands for.
+            let implied: &[&str] = match f.local {
+                80 => &["http", "ws"],
+                443 => &["https", "wss"],
+                _ => &[],
+            };
+            BOUND
+                .iter()
+                .flat_map(move |host| {
+                    let named = format!("{START}{host}:{}/", f.local);
+                    let implied = (implied.iter()).map(move |s| format!("^{s}://([^/]*@)?{host}/"));
+                    std::iter::once(named).chain(implied)
                 })
-            })
+                .map(move |filter| {
+                    let mut trigger = json!({ "url-filter": filter });
+                    if f.local != f.remote {
+                        trigger["if-top-url"] = json!([format!("{START}[^/]*:{}/", f.local)]);
+                    }
+                    json!({
+                        "trigger": trigger,
+                        "action": { "type": "ignore-previous-rules" },
+                    })
+                })
         });
         serde_json::Value::from_iter(blocks.chain(allows)).to_string()
     }
@@ -307,6 +324,8 @@ pub mod tests {
         pub forwarded: Mutex<Vec<Forwarded>>,
         /// Ports that nothing on the server listens on.
         pub silent: Mutex<Vec<u16>>,
+        /// Ports that something else has on this machine.
+        pub taken: Mutex<Vec<u16>>,
         pub connections: std::sync::atomic::AtomicU64,
         pub attached: Mutex<Vec<Vec<u8>>>,
         pub pictures: Mutex<Vec<Vec<u8>>>,
@@ -343,6 +362,9 @@ pub mod tests {
                 forwarded.push(f);
             }
             Ok(f)
+        }
+        fn free(&self, port: u16) -> bool {
+            !self.taken.lock().unwrap().contains(&port)
         }
         fn list(&self) -> Vec<Forwarded> {
             self.forwarded.lock().unwrap().clone()
@@ -539,6 +561,17 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_scheme_s_own_port_is_allowed_without_its_number() {
+        let rules = ports(&[(80, 80)]).rules();
+        assert!(
+            rules.contains(r"^http://([^/]*@)?127\\.0\\.0\\.1/"),
+            "{rules}"
+        );
+        assert!(rules.contains("^ws://"), "{rules}");
+        assert!(!rules.contains("https"), "{rules}");
     }
 
     #[test]

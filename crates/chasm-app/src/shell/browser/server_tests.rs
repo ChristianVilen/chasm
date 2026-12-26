@@ -661,3 +661,116 @@ fn a_pane_on_this_machine_forwards_nothing(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("browser-server").is_none());
     assert!(f.forwarded().is_empty());
 }
+
+impl Fixture {
+    /// The page's document is new, and calls `ports`.
+    fn calls(&self, ports: &[u16], cx: &mut VisualTestContext) {
+        self.hear(Event::Called(0), cx);
+        for &port in ports {
+            self.hear(Event::Called(port), cx);
+        }
+    }
+
+    fn offered(&self, cx: &VisualTestContext) -> Vec<u16> {
+        (self.pane).read_with(cx, |b, _| b.server.as_ref().unwrap().offered())
+    }
+
+    fn click_forward(&self, cx: &mut VisualTestContext) {
+        let button = cx.debug_bounds("browser-forward-ports").unwrap();
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_port_the_page_couldn_t_reach_is_forwarded_only_on_a_click(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(0, cx);
+    f.open("localhost:5173", cx);
+    f.loads(cx);
+    f.calls(&[5173, 8000, 8000], cx);
+    assert_eq!(f.offered(cx), [8000]);
+    assert_eq!(f.forwarded(), [5173], "a call forwards nothing");
+    f.click_forward(cx);
+    assert_eq!(f.forwarded(), [5173, 8000]);
+    assert_eq!(f.loads(cx), [None], "the page loads again");
+    f.calls(&[5173, 8000], cx);
+    f.load(cx);
+    assert!(f.offered(cx).is_empty());
+    assert!(cx.debug_bounds("browser-forward-ports").is_none());
+    assert_eq!(f.said(cx), "");
+}
+
+#[gpui::test]
+fn a_called_port_whose_number_is_taken_here_is_told_not_offered(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(0, cx);
+    f.forwards.taken.lock().unwrap().push(8000);
+    f.open("localhost:5173", cx);
+    f.calls(&[8000], cx);
+    assert!(f.offered(cx).is_empty());
+    assert!(cx.debug_bounds("browser-forward-ports").is_none());
+    let unavailable = |cx: &VisualTestContext| {
+        (f.pane).read_with(cx, |b, _| b.server.as_ref().unwrap().unavailable())
+    };
+    let said = unavailable(cx).unwrap();
+    assert!(said.contains("Port 8000 isn't free"), "{said}");
+    f.calls(&[], cx);
+    assert_eq!(unavailable(cx), None, "a new page's calls are its own");
+}
+
+#[gpui::test]
+fn a_port_nothing_listens_on_is_told_and_stays_offered(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(0, cx);
+    f.silence(&[8000]);
+    f.open("localhost:5173", cx);
+    f.loads(cx);
+    f.calls(&[8000], cx);
+    f.click_forward(cx);
+    assert_eq!(f.said(cx), "Nothing listens on port 8000 on build-box.");
+    assert!(f.loads(cx).is_empty(), "the page stays as it is");
+    f.silence(&[]);
+    f.click_forward(cx);
+    assert_eq!(f.forwarded(), [5173, 8000]);
+    assert_eq!(f.loads(cx), [None]);
+}
+
+#[gpui::test]
+fn a_page_that_calls_many_ports_gets_a_few_offered_at_once(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(0, cx);
+    f.open("localhost:5173", cx);
+    f.calls(&(9000..9100).collect::<Vec<_>>(), cx);
+    assert_eq!(f.offered(cx), [9000, 9001, 9002]);
+    f.click_forward(cx);
+    assert_eq!(f.forwarded(), [5173, 9000, 9001, 9002]);
+}
+
+#[gpui::test]
+fn a_port_that_didn_t_open_is_told_once_the_page_has_the_others(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(0, cx);
+    f.silence(&[8001]);
+    f.open("localhost:5173", cx);
+    f.loads(cx);
+    f.calls(&[8000, 8001], cx);
+    f.click_forward(cx);
+    assert_eq!(f.loads(cx), [None]);
+    f.calls(&[8000, 8001], cx);
+    f.load(cx);
+    assert_eq!(f.said(cx), "Nothing listens on port 8001 on build-box.");
+    assert_eq!(f.offered(cx), [8001]);
+}
+
+#[gpui::test]
+fn a_number_taken_since_isn_t_offered_again(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    f.open("localhost:5173", cx);
+    f.loads(cx);
+    f.calls(&[8000], cx);
+    f.click_forward(cx);
+    assert!(f.loads(cx).is_empty(), "it would still not be reached");
+    f.forwards
+        .forwarded
+        .lock()
+        .unwrap()
+        .retain(|f| f.remote != 8000);
+    f.follow(cx);
+    assert!(f.offered(cx).is_empty());
+}

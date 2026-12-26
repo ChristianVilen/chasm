@@ -24,6 +24,10 @@ const PATIENCE: Duration = Duration::from_millis(700);
 const OTHERS: Duration = Duration::from_millis(1500);
 /// How long until the server is tried again while only its ports fail.
 const RETRY: Duration = Duration::from_secs(2);
+/// How many of the ports a document calls are kept, and how many of those
+/// the pane names at once: a page can call any number.
+const CALLS: usize = 32;
+const NAMED: usize = 3;
 
 /// What a browser knows of the server its chat is on.
 #[derive(Default)]
@@ -55,6 +59,17 @@ pub(super) struct Server {
     retried: bool,
     /// Whether a page was loaded when the one on its way began to load.
     before: bool,
+    /// The ports the page's document called, and whether each number is
+    /// free here once that is known.
+    calls: Vec<(u16, Option<bool>)>,
+    /// Counts the page's documents.
+    document: u64,
+    /// Finds out which of the numbers called are free here.
+    probing: Option<Task<()>>,
+    /// The offered ports are being forwarded.
+    forwarding: bool,
+    /// Why some of them weren't, while the page loads again for the rest.
+    unopened: Option<String>,
     /// Waits for the server's ports to work again.
     returning: Option<Task<()>>,
     /// The addresses the page would have loaded, or `None` for a reload.
@@ -68,6 +83,12 @@ const THIS: &str = if cfg!(target_os = "macos") {
 } else {
     "this computer"
 };
+
+fn not_free(port: u16) -> String {
+    format!(
+        "Port {port} isn't free on {THIS}, so the page's calls to localhost:{port} are blocked."
+    )
+}
 
 impl Server {
     pub fn new(host: &crate::hosts::HostId, cx: &App) -> Option<Self> {
@@ -98,6 +119,49 @@ impl Server {
     /// The server's address of the page shown.
     fn there(&self) -> Option<String> {
         self.ports.there(self.here.as_deref()?, self.port_here())
+    }
+
+    /// The first of the ports the page called that aren't forwarded, whose
+    /// numbers are `free` here or not.
+    fn unreached(&self, free: bool) -> Vec<u16> {
+        (self.calls.iter())
+            .filter(|(port, known)| {
+                *known == Some(free)
+                    && self.ports.local(*port).is_none()
+                    && self.port_here() != Some(*port)
+            })
+            .map(|(port, _)| *port)
+            .take(NAMED)
+            .collect()
+    }
+
+    fn know(&mut self, port: u16, free: bool) {
+        if let Some(call) = self.calls.iter_mut().find(|(p, _)| *p == port) {
+            call.1 = Some(free);
+        }
+    }
+
+    /// The ports the pane offers to forward, as the page couldn't reach
+    /// them.
+    pub fn offered(&self) -> Vec<u16> {
+        self.unreached(true)
+    }
+
+    /// What the pane says of the ports the page couldn't reach whose
+    /// numbers aren't free here.
+    pub fn unavailable(&self) -> Option<String> {
+        let ports = self.unreached(false);
+        (!ports.is_empty()).then(|| {
+            ports
+                .into_iter()
+                .map(not_free)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+
+    pub fn forwarding(&self) -> bool {
+        self.forwarding
     }
 
     /// What an agent is told of the ports that its page can't call by their
@@ -141,10 +205,7 @@ impl Server {
                     f.remote
                 )
             } else {
-                format!(
-                    "Port {} isn't free on {THIS}, so the page's calls to localhost:{} are blocked.",
-                    f.remote, f.remote
-                )
+                not_free(f.remote)
             });
         }
         (!parts.is_empty()).then(|| parts.join(" "))
@@ -348,6 +409,123 @@ impl Browser {
         }
     }
 
+    /// The page called `port` of its server's, or for 0, it is a new
+    /// document. It only ever leads to an offer: the page can say anything.
+    pub(super) fn called(&mut self, port: u16, cx: &mut Context<Self>) {
+        let Some(server) = &mut self.server else {
+            return;
+        };
+        if port == 0 {
+            server.calls.clear();
+            server.probing = None;
+            server.document += 1;
+            return cx.notify();
+        }
+        if server.calls.len() >= CALLS || server.calls.iter().any(|(p, _)| *p == port) {
+            return;
+        }
+        // Should its forward be stopped, forwarding it again is as good.
+        let free = (server.ports.local(port) == Some(port)).then_some(true);
+        server.calls.push((port, free));
+        if free.is_none() && server.probing.is_none() {
+            self.probe_calls(cx);
+        }
+    }
+
+    /// Finds out, one after another, which numbers the page called are
+    /// free here, until there are enough to offer. A new document ends it.
+    fn probe_calls(&mut self, cx: &mut Context<Self>) {
+        let forwards = self.forwards(cx);
+        let (Some(server), Some(forwards)) = (&mut self.server, forwards) else {
+            return;
+        };
+        server.probing = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let next = this.update(cx, |b, _| {
+                    let server = b.server.as_mut()?;
+                    let next = (server.calls.iter())
+                        .find(|(_, free)| free.is_none())
+                        .filter(|_| server.offered().len() < NAMED)
+                        .map(|(port, _)| *port);
+                    if next.is_none() {
+                        // This runs in that task, which ends by itself.
+                        server.probing.take().into_iter().for_each(Task::detach);
+                    }
+                    next
+                });
+                let Ok(Some(port)) = next else { return };
+                let forwards = forwards.clone();
+                let free = cx
+                    .background_spawn(async move { forwards.free(port) })
+                    .await;
+                let _ = this.update(cx, |b, cx| {
+                    if let Some(server) = &mut b.server {
+                        server.know(port, free);
+                    }
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    /// Forwards the ports offered, and loads the page again for it to call
+    /// them.
+    pub(super) fn forward_offered(&mut self, cx: &mut Context<Self>) {
+        let forwards = self.forwards(cx);
+        let (Some(server), Some(forwards)) = (&mut self.server, forwards) else {
+            return;
+        };
+        let ports = server.offered();
+        if ports.is_empty() || std::mem::replace(&mut server.forwarding, true) {
+            return;
+        }
+        let document = server.document;
+        let opened = cx.background_spawn(async move {
+            (ports.into_iter())
+                .map(|port| (port, forwards.open(port)))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            let _ = this.update(cx, |b, cx| {
+                b.guard(cx);
+                let Some(server) = &mut b.server else {
+                    return;
+                };
+                server.forwarding = false;
+                let helps =
+                    (opened.iter()).any(|(port, f)| f.as_ref().is_ok_and(|f| f.local == *port));
+                for (port, _) in
+                    (opened.iter()).filter(|(port, f)| f.as_ref().is_ok_and(|f| f.local != *port))
+                {
+                    server.know(*port, false);
+                }
+                server
+                    .asked
+                    .extend(opened.iter().filter(|(_, f)| f.is_ok()).map(|(p, _)| *p));
+                let name = server.name();
+                let failed: Vec<_> = (opened.iter())
+                    .filter_map(|(port, f)| remote_ports::failure(name, *port, f.as_ref().err()?))
+                    .collect();
+                if server.document == document {
+                    let failed = (!failed.is_empty()).then(|| failed.join(" "));
+                    if helps {
+                        server.unopened = failed;
+                        b.reload_there(cx);
+                        return;
+                    }
+                    b.error = failed;
+                    if b.loaded {
+                        b.notice = server.taken().or(b.notice.take());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Says why the page isn't elsewhere: beside the one that stays, or as
     /// what became of `going` with none loaded.
     fn stay(&mut self, why: String, going: Option<String>, cx: &mut Context<Self>) {
@@ -430,6 +608,7 @@ impl Browser {
         }
         if server.ports.forwarded != ports.forwarded {
             self.guard(cx);
+            cx.notify();
         }
         let away = self.server.as_ref().is_some_and(|s| s.away);
         match (ready, away) {
@@ -552,6 +731,7 @@ impl Browser {
                 }
                 server.going = None;
                 server.retried = false;
+                self.error = server.unopened.take().or(self.error.take());
                 let there = server.there();
                 self.notice = server.taken();
                 if let Some(there) = there {
