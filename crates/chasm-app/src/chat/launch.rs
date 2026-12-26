@@ -278,12 +278,23 @@ pub(super) struct Launch {
     /// Inline error when a remote launch validation/submission fails before
     /// reaching `RemoteLaunchCoordinator`.
     remote_error: Option<String>,
+    /// What of it the destination's host had against the launch, which may
+    /// change with the host.
+    host_refused: Option<HostRefusal>,
     /// Whether that is about the attachments, so that it goes with them.
     attachments_refused: bool,
     /// Prevents double-submitting while switching a draft to `This Mac`.
     pending_local_switch: bool,
     /// The user went from the form to set the project's worktrees up.
     setting_up: bool,
+}
+
+/// A [`Launch::remote_error`] that the destination's host has a part in.
+struct HostRefusal {
+    /// The whole error as it was set.
+    shown: String,
+    /// What else of it there is, which doesn't change with the host.
+    others: Vec<String>,
 }
 
 /// A prompt that goes only on the model and effort chosen for it.
@@ -1064,6 +1075,41 @@ impl ChatView {
         }
     }
 
+    /// Says again what the destination's host has against the launch, as the
+    /// host changed, and whether it had anything. Any other error stays.
+    pub(super) fn host_changed(&mut self, cx: &App) -> bool {
+        let Some(refusal) = self.launch.host_refused.take() else {
+            return false;
+        };
+        if self.launch.remote_error.as_ref() != Some(&refusal.shown) {
+            return false;
+        }
+        let dest = (self.facts.as_ref()).and_then(|facts| {
+            let dest = self.resolve_remote_destination(facts, cx).ok()?;
+            Some(validate_destination_for_host(&dest, facts, cx))
+        });
+        let Some(issues) = dest else {
+            self.launch.host_refused = Some(refusal);
+            return false;
+        };
+        self.refuse_for_host(issues, refusal.others);
+        true
+    }
+
+    /// Shows the `issues` the destination's host has with the launch, and
+    /// the `others`.
+    fn refuse_for_host(&mut self, issues: Vec<String>, others: Vec<String>) {
+        let all: Vec<String> = issues.iter().chain(&others).cloned().collect();
+        let shown = (!all.is_empty()).then(|| all.join(" "));
+        if let Some(slot) = &mut self.launch.destination {
+            slot.validation = all;
+        }
+        self.launch.host_refused = (shown.clone())
+            .filter(|_| !issues.is_empty())
+            .map(|shown| HostRefusal { shown, others });
+        self.launch.remote_error = shown;
+    }
+
     /// Takes back that the attachments can't go once there are none.
     pub(super) fn recheck_attachments(&mut self, cx: &App) {
         let attached = (self.actions.read(cx).draft(self.session))
@@ -1560,11 +1606,10 @@ impl ChatView {
         }) {
             Ok(plan) => plan,
             Err(problems) => {
-                let messages: Vec<String> = problems.into_iter().map(|p| p.message).collect();
-                if let Some(slot) = &mut self.launch.destination {
-                    slot.validation = messages.clone();
-                }
-                self.launch.remote_error = Some(messages.join(" "));
+                let others = (problems.into_iter().map(|p| p.message))
+                    .filter(|message| !capability_issues.contains(message))
+                    .collect();
+                self.refuse_for_host(capability_issues, others);
                 self.launch.attachments_refused =
                     validate_attachment_origin(&source_host, &dest.host, &attachments).is_err();
                 cx.notify();
@@ -1893,10 +1938,8 @@ impl ChatView {
                     .as_ref()
                     .map(|facts| validate_destination_for_host(&dest, facts, cx))
                     .unwrap_or_default();
-                let mut dest = dest;
-                dest.validation = issues.clone();
-                self.launch.remote_error = (!issues.is_empty()).then(|| issues.join(" "));
                 self.launch.destination = Some(dest);
+                self.refuse_for_host(issues, Vec::new());
                 // The form is for the draft's own project.
                 if self.starts_worktree() {
                     self.dismiss_worktree_form(cx);
@@ -4782,6 +4825,50 @@ mod tests {
             target,
             validation: Vec::new(),
         }
+    }
+
+    /// What the composer has against a server goes once the server is back,
+    /// and what else is wrong stays.
+    #[gpui::test]
+    fn a_server_that_is_back_is_no_longer_called_offline(cx: &mut gpui::TestAppContext) {
+        use chasm_client::{ConnState, Event};
+        let (chat, _, build, cx) = beside_a_server(cx);
+        let conn = |state: ConnState, cx: &mut gpui::VisualTestContext| {
+            build.update(cx, |h, cx| h.apply_events(vec![Event::State(state)], cx));
+            cx.run_until_parked();
+        };
+        let back = |cx: &mut gpui::VisualTestContext| {
+            build.update(cx, |h, cx| {
+                h.apply_events(vec![Event::State(ConnState::Ready), Event::DaemonReady], cx)
+            });
+            cx.run_until_parked();
+        };
+        let error = |cx: &mut gpui::VisualTestContext| {
+            chat.read_with(cx, |c, _| c.launch.remote_error.clone())
+        };
+        let facts = chat.update(cx, |c, cx| {
+            blank(c, cx);
+            c.launch.destination = Some(on_build(CrossHostTarget::Existing {
+                path: "/srv/ledger".into(),
+                branch: Some("main".into()),
+            }));
+            c.facts.clone()
+        });
+        assert!(facts.is_some());
+
+        conn(ConnState::Disconnected, cx);
+        send_blank(&chat, "Fix it", cx);
+        assert_eq!(error(cx).unwrap(), "build is offline right now.");
+        back(cx);
+        assert_eq!(error(cx), None);
+        chat.read_with(cx, |c, _| {
+            assert!(c.launch.destination.as_ref().unwrap().validation.is_empty());
+        });
+
+        chat.update(cx, |c, _| c.launch.remote_error = Some("boom".into()));
+        conn(ConnState::Disconnected, cx);
+        back(cx);
+        assert_eq!(error(cx).as_deref(), Some("boom"));
     }
 
     /// Send after a launch that failed or was canceled tries that server

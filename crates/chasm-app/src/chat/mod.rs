@@ -778,6 +778,14 @@ impl ChatView {
             this.removal_acked(acked, cx);
         })
         .detach();
+        if let Some(hosts) = crate::hosts::HostRegistry::try_global(cx) {
+            cx.observe(&hosts, |this, _, cx| {
+                if this.host_changed(cx) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         if let Some(coord) = crate::remote_launch::RemoteLaunchCoordinator::try_global(cx) {
             cx.observe(&coord, |this, _, cx| {
                 // Unlock the draft editor if a remote launch returned NeedsSetup or Canceled.
