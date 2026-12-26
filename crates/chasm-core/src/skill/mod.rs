@@ -34,8 +34,9 @@ then: `chasm skill watch`.\n\
 one, run `chasm agent move --branch <name>` (or `--worktree <name>`) and end your turn: \
 you go on there by yourself. Don't create the worktree or copy files first. Add \
 `--with-changes` only if they asked to bring uncommitted changes.\n\
-- To show the user an image you made or found (a screenshot, a chart), embed it with \
-its absolute path, `![what it shows](/abs/path.png)`; the chat draws it.\n\
+- To show the user an image or video you made or found (a screenshot, a chart, a \
+recording), embed it with its absolute path, `![what it shows](/abs/path.png)` or \
+`![what it shows](/abs/path.mp4)`; the chat draws images and plays videos.\n\
 - Use a question card only when the question is clear on its own. If it needs explaining, \
 or the user answered with a question of their own, explain in a normal reply, ask at the \
 end and end your turn.";
