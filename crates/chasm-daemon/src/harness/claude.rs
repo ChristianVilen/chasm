@@ -57,10 +57,10 @@ impl HarnessDriver for Claude {
     ) -> Result<Vec<String>, String> {
         let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), env)?;
         argv.extend(plugin_args(plugins));
-        argv.extend([
-            "--append-system-prompt".to_owned(),
-            super::system_hint(&argv[0]),
-        ]);
+        // Claude refuses to start if the file isn't there.
+        if let Some(hint) = plugins.hint() {
+            argv.extend(["--append-system-prompt-file".to_owned(), hint]);
+        }
         if let Some(id) = launch.resume {
             argv.extend(["--resume".to_owned(), id.to_owned()]);
             // A new session with the conversation through that entry, or

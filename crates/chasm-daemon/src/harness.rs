@@ -953,18 +953,3 @@ pub(crate) fn find_bin(
         .into_string()
         .map_err(|p| format!("{p:?} is not UTF-8"))
 }
-
-/// Batch command lines cannot carry literal newlines. Only fold the
-/// built-in instructions, never prompt data or arbitrary arguments.
-fn system_hint(program: &str) -> String {
-    if cfg!(windows)
-        && Path::new(program)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
-    {
-        crate::skill::HINT.lines().collect::<Vec<_>>().join(" ")
-    } else {
-        crate::skill::HINT.to_owned()
-    }
-}

@@ -14,6 +14,9 @@
 //! - Codex loads [`CODEX`]'s `skills` directory as an extra skills root,
 //!   which chasm sets over its app-server connection
 //!   (`skills/extraRoots/set`), besides the user's own skills.
+//!
+//! Claude and Pi also take [`crate::skill::HINT`] from a file,
+//! [`Plugins::hint`].
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -111,6 +114,10 @@ pub const CODEX: Bundle = Bundle {
     ],
 };
 
+/// The file in the channel's data directory that holds
+/// [`crate::skill::HINT`].
+pub const HINT_FILE: &str = "agent-hint.md";
+
 /// The guide bundles of one channel's data directory and why the last
 /// agents that asked for them started without. Clones share the
 /// problems; another daemon's handle knows nothing of them.
@@ -118,7 +125,7 @@ pub const CODEX: Bundle = Bundle {
 pub struct Plugins {
     data_dir: PathBuf,
     /// Why the last agent that asked for each bundle started without it,
-    /// by [`Bundle::dir`].
+    /// by [`Bundle::dir`], or without the hint, by [`HINT_FILE`].
     problems: Arc<Mutex<BTreeMap<&'static str, String>>>,
 }
 
@@ -154,23 +161,57 @@ impl Plugins {
     /// it, and [`Self::problem`] says why until an agent gets that bundle
     /// again.
     pub(crate) fn arg(&self, bundle: &Bundle) -> Option<String> {
-        let dir = ensure(bundle, &self.data_dir)
-            .map_err(|e| format!("cannot write {}: {e}", bundle.what))
-            .and_then(|dir| {
-                dir.into_os_string()
+        self.written(bundle.dir, bundle.what, ensure(bundle, &self.data_dir))
+    }
+
+    /// The path of a file holding [`crate::skill::HINT`], written first, as
+    /// an argument. The text itself stays off agents' command lines, where
+    /// a `pkill -f` for any of its words would match every agent. An agent
+    /// whose file can't be written starts without it, as in [`Self::arg`].
+    pub(crate) fn hint(&self) -> Option<String> {
+        let path = self.data_dir.join(HINT_FILE);
+        let written = ensure_file(&path, crate::skill::HINT).map(|()| path);
+        self.written(HINT_FILE, "the agents' instructions", written)
+    }
+
+    /// The path `written` as an argument, or nothing and the problem kept
+    /// under `key`.
+    fn written(
+        &self,
+        key: &'static str,
+        what: &str,
+        written: io::Result<PathBuf>,
+    ) -> Option<String> {
+        let path = written
+            .map_err(|e| format!("cannot write {what}: {e}"))
+            .and_then(|path| {
+                path.into_os_string()
                     .into_string()
-                    .map_err(|dir| format!("{}'s path {dir:?} is not UTF-8", bundle.what))
+                    .map_err(|path| format!("{what}'s path {path:?} is not UTF-8"))
             });
         let mut problems = self.problems.lock().unwrap_or_else(|e| e.into_inner());
-        match &dir {
-            Ok(_) => problems.remove(bundle.dir),
+        match &path {
+            Ok(_) => problems.remove(key),
             Err(e) => {
                 eprintln!("chasmd: {e}");
-                problems.insert(bundle.dir, e.clone())
+                problems.insert(key, e.clone())
             }
         };
-        dir.ok()
+        path.ok()
     }
+}
+
+/// Makes the file at `path` hold `content`, replacing it atomically if it
+/// differs.
+fn ensure_file(path: &Path, content: &str) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|old| old == content.as_bytes()) {
+        return Ok(());
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        unreachable!("{} names a file in a directory", path.display());
+    };
+    fs::create_dir_all(dir)?;
+    write_atomic(dir, name, content.as_bytes())
 }
 
 /// Makes `bundle`'s directory in `data_dir` hold this chasmd's files,
@@ -180,16 +221,7 @@ impl Plugins {
 pub fn ensure(bundle: &Bundle, data_dir: &Path) -> io::Result<PathBuf> {
     let root = data_dir.join(bundle.dir);
     for (rel, content) in bundle.files {
-        let path = root.join(rel);
-        if fs::read(&path).is_ok_and(|old| old == content.as_bytes()) {
-            continue;
-        }
-        let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
-        else {
-            unreachable!("{rel} names a file in a directory");
-        };
-        fs::create_dir_all(dir)?;
-        write_atomic(dir, name, content.as_bytes())?;
+        ensure_file(&root.join(rel), content)?;
     }
     for entry in fs::read_dir(root.join(bundle.skills))? {
         let entry = entry?;
@@ -281,6 +313,31 @@ mod tests {
         assert_eq!(other.problem(), None);
         fs::remove_file(tmp.path().join(AGY.dir)).unwrap();
         assert!(plugins.arg(&AGY).is_some());
+        assert_eq!(plugins.problem(), None);
+    }
+
+    #[test]
+    fn the_hint_is_put_back_and_its_problem_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = Plugins::new(tmp.path().to_owned());
+        let path = tmp.path().join(HINT_FILE);
+        for stale in [None, Some("of another version")] {
+            if let Some(text) = stale {
+                fs::write(&path, text).unwrap();
+            }
+            assert_eq!(plugins.hint().as_deref(), path.to_str());
+            assert_eq!(fs::read_to_string(&path).unwrap(), crate::skill::HINT);
+        }
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(plugins.hint(), None);
+        assert!(
+            plugins
+                .problem()
+                .is_some_and(|p| p.starts_with("cannot write the agents' instructions"))
+        );
+        fs::remove_dir(&path).unwrap();
+        assert!(plugins.hint().is_some());
         assert_eq!(plugins.problem(), None);
     }
 

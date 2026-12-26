@@ -224,6 +224,11 @@ fn a_send_runs_a_turn_with_chasms_skill() {
     // A new session is Pi's to name; chasm's skill comes along, and Pi
     // doesn't update itself mid-session.
     let guide = live.env.paths.data_dir.join(chasm_daemon::plugin::PI.dir);
+    let hint = live
+        .env
+        .paths
+        .data_dir
+        .join(chasm_daemon::plugin::HINT_FILE);
     assert_eq!(
         args(&live, 0),
         [
@@ -232,9 +237,14 @@ fn a_send_runs_a_turn_with_chasms_skill() {
             "--skill",
             guide.to_str().unwrap(),
             "--append-system-prompt",
-            chasm_daemon::skill::HINT
+            hint.to_str().unwrap()
         ]
     );
+    assert_eq!(
+        fs::read_to_string(&hint).unwrap(),
+        chasm_daemon::skill::HINT
+    );
+    support::live::assert_no_hint(&args(&live, 0));
     let skill = fs::read_to_string(guide.join("skills/chasm/SKILL.md")).unwrap();
     assert_eq!(skill, chasm_daemon::skill::SKILL_MD);
     let env = &live.pi_record(0)["env"];
@@ -506,6 +516,11 @@ fn a_send_after_pi_exits_resumes_its_session() {
         send(&mut app, session, "What was the word?");
         wait_turn(&live, &session_id, RunSeq(2), 1);
         let guide = live.env.paths.data_dir.join(chasm_daemon::plugin::PI.dir);
+        let hint = live
+            .env
+            .paths
+            .data_dir
+            .join(chasm_daemon::plugin::HINT_FILE);
         assert_eq!(
             args(&live, 1),
             [
@@ -516,7 +531,7 @@ fn a_send_after_pi_exits_resumes_its_session() {
                 "--skill",
                 guide.to_str().unwrap(),
                 "--append-system-prompt",
-                chasm_daemon::skill::HINT
+                hint.to_str().unwrap()
             ],
             "{name}"
         );

@@ -570,3 +570,15 @@ pub fn link_script(link: &Path, script: &str) {
         linked => linked.unwrap(),
     }
 }
+
+/// Asserts that no argument has any two words of chasm's hint in a row, so
+/// that a `pkill -f` for what the hint says doesn't match the agent.
+pub fn assert_no_hint(args: &[impl AsRef<str>]) {
+    let words: Vec<_> = chasm_daemon::skill::HINT.split_whitespace().collect();
+    for pair in words.windows(2) {
+        let pair = pair.join(" ");
+        for arg in args.iter().map(AsRef::as_ref) {
+            assert!(!arg.contains(&pair), "{pair:?} is in {arg:?}");
+        }
+    }
+}

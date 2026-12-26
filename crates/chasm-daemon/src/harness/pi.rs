@@ -89,10 +89,10 @@ impl HarnessDriver for Pi {
         };
         let resume = resume(launch.resume, fork_at, file)?;
         argv.extend(chasm_pi::launch::args(resume, guide.as_slice()));
-        argv.extend([
-            "--append-system-prompt".to_owned(),
-            super::system_hint(&argv[0]),
-        ]);
+        // Pi reads the text from the file its argument names, if there is one.
+        if let Some(hint) = plugins.hint() {
+            argv.extend(["--append-system-prompt".to_owned(), hint]);
+        }
         Ok(argv)
     }
 
@@ -840,7 +840,8 @@ mod tests {
         };
         let guide = tmp.path().join(crate::plugin::PI.dir);
         let (bin, guide) = (bin.display().to_string(), guide.display().to_string());
-        let hint = crate::skill::HINT;
+        let hint = tmp.path().join(crate::plugin::HINT_FILE);
+        let hint = hint.to_str().unwrap();
         assert_eq!(
             argv(None).unwrap(),
             [
@@ -892,6 +893,7 @@ mod tests {
         // A Pi whose skill can't be written starts without it.
         let blocked = tempfile::tempdir().unwrap();
         std::fs::write(blocked.path().join(crate::plugin::PI.dir), "").unwrap();
+        let hint = blocked.path().join(crate::plugin::HINT_FILE);
         let blocked = crate::plugin::Plugins::new(blocked.path().to_owned());
         let argv = Pi.argv(&env, &blocked, Launch::default()).unwrap();
         assert_eq!(
@@ -900,7 +902,7 @@ mod tests {
                 "--mode",
                 "rpc",
                 "--append-system-prompt",
-                crate::skill::HINT
+                hint.to_str().unwrap()
             ]
         );
         assert!(
