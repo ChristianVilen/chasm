@@ -34,9 +34,9 @@ pub(super) use appearance::PageAppearance;
 use capture::{Crop, Frame};
 use chasm_protocol::SendMode;
 use chasm_protocol::layout::Direction;
-pub(super) use divider::Divider;
 #[cfg(test)]
 use divider::split_layout;
+pub(super) use divider::{Beside, Divider};
 use gpui::{Bounds, EventEmitter, Size};
 use host::Host;
 use std::cell::Cell;
@@ -231,8 +231,12 @@ impl Shell {
         let owner_host = self.host.clone();
         let browser = cx.new(|cx| Browser::new_for_host(owner_host, id, window, cx));
         cx.subscribe(&browser, move |shell, _, _: &Close, cx| {
-            if shell.browser_max.as_ref().is_some_and(|m| m.owner == id) {
-                shell.browser_max = None;
+            if shell
+                .beside_max
+                .as_ref()
+                .is_some_and(|m| m.owner == Beside::Browser(id))
+            {
+                shell.beside_max = None;
             }
             shell.browsers.remove(&id);
             shell.focus_selected = true;
@@ -240,13 +244,17 @@ impl Shell {
         })
         .detach();
         cx.subscribe_in(&browser, window, |shell, _, &Maximise(max), window, cx| {
-            shell.maximise_browser(Some(max), window, cx)
+            shell.maximise_beside(Some(max), window, cx)
         })
         .detach();
         // The chat shows the notes it took.
         cx.subscribe(&browser, move |shell, _, _: &NotesSent, cx| {
-            if shell.browser_max.as_ref().is_some_and(|m| m.owner == id) {
-                shell.unmaximise_browser(cx)
+            if shell
+                .beside_max
+                .as_ref()
+                .is_some_and(|m| m.owner == Beside::Browser(id))
+            {
+                shell.unmaximise_beside(cx)
             }
         })
         .detach();
@@ -325,7 +333,7 @@ impl Shell {
         if cfg!(windows) {
             return;
         }
-        self.unmaximise_browser(cx);
+        self.unmaximise_beside(cx);
         let replacing_changes = self.shown_changes().is_some();
         self.close_changes(cx);
         if let Some(browser) = self.browsers.get(&id) {
@@ -487,19 +495,20 @@ impl Shell {
     }
 
     /// Whether a browser covers the tabs.
-    pub(super) fn browser_maximised(&self) -> bool {
-        self.browser_max.is_some()
+    pub(super) fn beside_maximised(&self) -> bool {
+        self.beside_max.is_some()
     }
 
     /// The browser that covers the tabs.
     pub(super) fn maximised_browser(&self) -> Option<&Entity<Browser>> {
-        self.browsers.get(&self.browser_max.as_ref()?.owner)
+        let Beside::Browser(id) = self.beside_max.as_ref()?.owner;
+        self.browsers.get(&id)
     }
 
     /// Why `maximise-browser` can't run now: it needs an agent's chat,
     /// and a page being marked keeps its size until its note is done.
-    pub(super) fn browser_maximise_blocked(&self, cx: &App) -> Option<&'static str> {
-        if self.browser_maximised() {
+    pub(super) fn beside_maximise_blocked(&self, cx: &App) -> Option<&'static str> {
+        if self.beside_maximised() {
             return None;
         }
         let marking = (self.browser_shown_for(cx)).is_some_and(|id| {
@@ -515,18 +524,18 @@ impl Shell {
     /// Shows the local page over the tabs, the sidebar staying, or back
     /// beside its chat as wide as it was; `None` toggles. It opens if
     /// hidden.
-    pub(super) fn maximise_browser(
+    pub(super) fn maximise_beside(
         &mut self,
         max: Option<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !max.unwrap_or(!self.browser_maximised()) {
-            // A browser that has the keys keeps them.
-            if self.browser_maximised() && !self.browser_has_keys(window, cx) {
+        if !max.unwrap_or(!self.beside_maximised()) {
+            // What has the keys keeps them.
+            if self.beside_maximised() && !self.browser_has_keys(window, cx) {
                 self.focus_selected = true;
             }
-            return self.unmaximise_browser(cx);
+            return self.unmaximise_beside(cx);
         }
         let Some(owner) = self.browser_toggle_target(cx) else {
             return;
@@ -534,11 +543,7 @@ impl Shell {
         if self.browser_shown_for(cx) != Some(owner) {
             self.open_browser(owner, window, cx);
         }
-        self.drop_browser_divider();
-        self.browser_max = Some(Maximised {
-            owner,
-            beside: self.selected(),
-        });
+        self.cover_tabs(Beside::Browser(owner));
         // What had the keys is covered.
         if let Some(browser) = self.maximised_browser().cloned() {
             browser.update(cx, |b, cx| b.take_keys(window, cx));
@@ -546,23 +551,48 @@ impl Shell {
         cx.notify();
     }
 
+    fn cover_tabs(&mut self, owner: Beside) {
+        self.drop_browser_divider();
+        self.beside_max = Some(Maximised {
+            owner,
+            beside: self.selected(),
+        });
+    }
+
+    /// `content` over the tabs, in place of the panes.
+    fn over_tabs(&self, content: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
+        // The pane isn't laid out under it.
+        self.main_edge.set(None);
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .children(self.title_row(cx))
+            .children(self.crash_banner(cx))
+            .children(self.banner(cx))
+            .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
+    }
+
     /// Puts a maximised browser back beside its chat, so what's selected
     /// shows.
-    pub(super) fn unmaximise_browser(&mut self, cx: &mut Context<Self>) {
-        if self.browser_max.take().is_some() {
+    pub(super) fn unmaximise_beside(&mut self, cx: &mut Context<Self>) {
+        if self.beside_max.take().is_some() {
             cx.notify();
         }
     }
 
     /// Puts a maximised browser back once something else is selected, or
     /// it no longer shows. A page such as History only covers it.
-    pub(super) fn settle_maximised_browser(&mut self, cx: &mut Context<Self>) {
-        let Some(max) = &self.browser_max else {
+    pub(super) fn settle_beside(&mut self, cx: &mut Context<Self>) {
+        let Some(max) = &self.beside_max else {
             return;
         };
-        let shows = self.page_open() || self.browser_shown_for(cx) == Some(max.owner);
+        let shows = self.page_open() || self.shown_beside(cx) == Some(max.owner);
         if !shows || self.selected() != max.beside {
-            self.unmaximise_browser(cx);
+            self.unmaximise_beside(cx);
         }
     }
 
@@ -639,7 +669,8 @@ impl Shell {
         let row = self.all.agent(owner);
         let title = sidebar::model::agent_name(row);
         let worktree = row.and_then(|r| r.worktree.as_ref());
-        let maximised = (self.browser_max.as_ref()).is_some_and(|m| m.owner == owner);
+        let maximised =
+            (self.beside_max.as_ref()).is_some_and(|m| m.owner == Beside::Browser(owner));
         browser.update(cx, |b, cx| {
             b.title = title;
             b.maximised = maximised;
@@ -651,26 +682,21 @@ impl Shell {
             }
         });
         if maximised {
-            // The pane isn't laid out under it.
-            self.main_edge.set(None);
-            let over = div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .children(self.title_row(cx))
-                .children(self.crash_banner(cx))
-                .children(self.banner(cx))
-                .child(div().flex_1().min_h_0().child(browser));
+            let over = self.over_tabs(browser, cx);
             // The page is cut away under the toasts over it.
-            return (over.into_any_element(), toasts);
+            return (over, toasts);
         }
         // Toasts show over the chat, clear of the page.
         let chat = div().relative().flex().child(pane).children(toasts);
         let direction = browser.read(cx).split;
         let split = self
-            .browser_layout(owner, direction, chat, div().child(browser), cx)
+            .browser_layout(
+                Beside::Browser(owner),
+                direction,
+                chat,
+                div().child(browser),
+                cx,
+            )
             .into_any_element();
         (split, None)
     }
@@ -678,9 +704,8 @@ impl Shell {
 
 /// A browser shown over the tabs.
 pub(super) struct Maximised {
-    /// Whose browser it is.
-    owner: SessionId,
-    /// What was selected then: the browser goes back once that changes.
+    owner: Beside,
+    /// What was selected then: it goes back once that changes.
     beside: Option<Selection>,
 }
 

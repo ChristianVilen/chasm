@@ -1767,7 +1767,7 @@ mod in_the_shell {
     }
 
     fn maximised(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
-        shell.read_with(cx, |s, _| s.browser_maximised())
+        shell.read_with(cx, |s, _| s.beside_maximised())
     }
 
     fn has_keys(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
@@ -1790,7 +1790,9 @@ mod in_the_shell {
             shell.update(cx, |s, cx| {
                 s.window_active = true;
                 s.window_visible = true;
-                s.browser_divider.shares.insert(id(0), (across, 0.6));
+                s.browser_divider
+                    .shares
+                    .insert(Beside::Browser(id(0)), (across, 0.6));
                 cx.notify();
             });
             browser.update(cx, |b, cx| b.request(None, Some(direction), cx));
@@ -1907,7 +1909,7 @@ mod in_the_shell {
         run(&shell, prefix::Cmd::MaximiseBrowser, cx);
         run(&shell, prefix::Cmd::ClosePane, cx);
         shell.read_with(cx, |s, _| {
-            assert!(s.browsers.is_empty() && !s.browser_maximised());
+            assert!(s.browsers.is_empty() && !s.beside_maximised());
             assert!(s.slots.contains_key(&id(1)) && !s.panes_covered());
         });
         assert!(!has_keys(&shell, cx));

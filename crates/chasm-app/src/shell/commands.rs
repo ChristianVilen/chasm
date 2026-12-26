@@ -145,7 +145,7 @@ impl Shell {
             Cmd::AnnotatePage => return self.annotate_blocked(cx).and_then(why),
             Cmd::ToggleBrowserNotes => return self.browser_notes_blocked(cx).and_then(why),
             Cmd::ToggleBrowser => return self.browser_toggle_blocked(cx).and_then(why),
-            Cmd::MaximiseBrowser => return self.browser_maximise_blocked(cx).and_then(why),
+            Cmd::MaximiseBrowser => return self.beside_maximise_blocked(cx).and_then(why),
             Cmd::ClearBrowserData => return self.clear_browser_data_blocked().and_then(why),
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::StepProject { .. } => {
@@ -581,7 +581,7 @@ impl Shell {
             zoomed: self.tab.as_ref().is_some_and(|t| t.window.zoomed),
             changes_open: self.shown_changes().is_some(),
             changes_max: self.changes_maximised(),
-            browser_max: self.browser_maximised(),
+            beside_max: self.beside_maximised(),
             project_focus: self.focus_model(cx).focused,
             sidebar_hidden: self.sidebar_hidden,
             folder: group.is_some_and(|w| w.folder),

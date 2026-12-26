@@ -466,7 +466,7 @@ pub struct Shell {
     page_to_open: Option<crate::last_place::Page>,
     browser_divider: browser::Divider,
     /// The browser shown over the tabs, if one is.
-    browser_max: Option<browser::Maximised>,
+    beside_max: Option<browser::Maximised>,
     hub: Entity<SyncHub>,
     paths: ChannelPaths,
     /// A press on the top rows' empty space, which moves the window.
@@ -1256,7 +1256,7 @@ impl Shell {
             browser_owner: None,
             page_to_open: None,
             browser_divider: Default::default(),
-            browser_max: None,
+            beside_max: None,
             closing: HashMap::new(),
             leaving: Default::default(),
             gone: Default::default(),
@@ -2508,7 +2508,7 @@ impl Shell {
             && self.worktree.as_ref() == Some(&worktree)
             && shows.is_none_or(|s| self.selected() == Some(s))
         {
-            self.unmaximise_browser(cx);
+            self.unmaximise_beside(cx);
         }
         self.traversal = None;
         self.commit_rename(cx);
@@ -2667,7 +2667,7 @@ impl Shell {
             self.unfold(&project);
             self.save_ui_state(cx);
         }
-        self.unmaximise_browser(cx);
+        self.unmaximise_beside(cx);
         if !self.is_opening(selection) {
             self.stop_typing_ahead(cx);
         }
@@ -2786,7 +2786,7 @@ impl Shell {
                 // another tab's pane takes it once it shows. It's sent even
                 // then: a selection on its way may be about to move away.
                 if self.place.as_ref().is_some_and(|p| p.window == id) {
-                    self.unmaximise_browser(cx);
+                    self.unmaximise_beside(cx);
                     self.focus_selected = true;
                 }
                 self.layout(LayoutAction::SelectTab { target, window: id }, cx);
@@ -3652,7 +3652,7 @@ impl Shell {
         if let Some(chat) = self.selected_chat().cloned()
             && chat.update(cx, |chat, cx| chat.toggle_new_worktree(cx))
         {
-            self.unmaximise_browser(cx);
+            self.unmaximise_beside(cx);
             return;
         }
         self.new_agent_with_intent(AgentIntent::NewWorktree, cx);
@@ -4752,8 +4752,7 @@ impl Shell {
 
     /// What had focus isn't drawn any more: covered, scrolled away or gone.
     /// gpui would send the keys past the shell, whose shortcuts would do
-    /// nothing, so the shell takes them, or the changes panel if it covers
-    /// the tabs.
+    /// nothing, so the shell takes them, or what covers the tabs.
     fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lost = window.focused(cx);
         let before = self.lost_focus.as_ref().and_then(|f| f.upgrade());
@@ -4765,7 +4764,7 @@ impl Shell {
         if again {
             return;
         }
-        if self.changes_maximised() {
+        if self.tabs_covered() {
             self.focus_selected = true;
         }
         // A notification while the window draws asks for no frame.
@@ -4830,8 +4829,8 @@ impl Shell {
             let handle = open.view.focus_handle(cx);
             return window.focus(&handle, cx);
         }
-        // What's selected is covered: the changes panel over it takes the
-        // keys instead, unless something in it has them.
+        // What's selected is covered: what covers it takes the keys instead,
+        // unless something in it has them.
         if self.changes_maximised()
             && let Some(changes) = self.shown_changes()
         {
@@ -4842,7 +4841,6 @@ impl Shell {
             }
             return;
         }
-        // What's selected is covered: its browser takes the keys instead.
         if let Some(browser) = self.maximised_browser().cloned() {
             self.focus_selected = false;
             return browser.update(cx, |b, cx| b.take_keys(window, cx));
@@ -4934,7 +4932,7 @@ impl Shell {
         let Some(chat) = self.selected_chat().cloned() else {
             return Err(NoComposer::NoChat);
         };
-        let covered = self.changes_maximised() || self.browser_maximised();
+        let covered = self.tabs_covered();
         // A menu that asked for this may have just closed: the chat takes
         // input again now rather than at the next frame.
         let mode = crate::chat::Mode::of(true, self.overlays_panes());
@@ -4951,7 +4949,7 @@ impl Shell {
     /// [`Self::refer_in_chat`], telling the user what they can't see: that
     /// there is no composer, or what became of a message that is covered.
     fn refer_and_tell(&mut self, refer: &ReferInChat, window: &mut Window, cx: &mut Context<Self>) {
-        let covered = self.changes_maximised() || self.browser_maximised();
+        let covered = self.tabs_covered();
         match self.refer_in_chat(&refer.0, window, cx) {
             Err(why) => self.toast(why.why(), None, cx),
             Ok(Referred::Added) if covered => {
@@ -7516,7 +7514,7 @@ impl Shell {
         self.open_edit_popup(window, cx);
         self.ask_place(window, cx);
         self.sync_showing(cx);
-        self.settle_maximised_browser(cx);
+        self.settle_beside(cx);
         #[cfg(test)]
         tests::FRAMES.with(|n| n.set(n.get() + 1));
         // A popup that ended gives input back to the chat in this frame.

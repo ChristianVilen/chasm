@@ -92,7 +92,7 @@ pub struct State {
     pub zoomed: bool,
     pub changes_open: bool,
     pub changes_max: bool,
-    pub browser_max: bool,
+    pub beside_max: bool,
     pub project_focus: bool,
     pub sidebar_hidden: bool,
     /// The selection is a folder project's folder, which `open-in-editor`
@@ -1041,7 +1041,7 @@ pub fn items(
             "toggle-zoom" => state.zoomed,
             "toggle-changes" => state.changes_open,
             "maximise-changes" => state.changes_max,
-            "maximise-browser" => state.browser_max,
+            "maximise-browser" => state.beside_max,
             "toggle-focus" => state.project_focus,
             "toggle-sidebar" => state.sidebar_hidden,
             "open-in-editor" => state.folder,

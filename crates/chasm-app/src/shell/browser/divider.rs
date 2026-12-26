@@ -1,6 +1,6 @@
-//! The divider between a chat and its browser: dragged to share the
-//! split between them, double-clicked back to [`SHARE`]. Each chat's share
-//! lasts while the app runs.
+//! The divider between a chat and what is [`Beside`] it, its browser:
+//! dragged to share the split between them, double-clicked back to
+//! [`Beside::share`]. Each chat's share lasts while the app runs.
 //!
 //! A native page draws over GPUI wherever it lies, so the divider's grab
 //! area lies over the chat and the browser's own edge, never the page:
@@ -22,10 +22,31 @@ const GRAB: f32 = 9.;
 const MIN_BROWSER: (f32, f32) = (280., 260.);
 const MIN_CHAT: (f32, f32) = (240., 320.);
 
-/// A drag of the divider beside `owner`'s browser.
+/// What shares the split with a chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::shell) enum Beside {
+    /// This chat's browser.
+    Browser(SessionId),
+}
+
+impl Beside {
+    fn share(self) -> f32 {
+        match self {
+            Beside::Browser(_) => SHARE,
+        }
+    }
+
+    fn least(self) -> (f32, f32) {
+        match self {
+            Beside::Browser(_) => MIN_BROWSER,
+        }
+    }
+}
+
+/// A drag of the divider of `owner`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct DividerDrag {
-    owner: SessionId,
+    owner: Beside,
     direction: Direction,
     /// From the browser's edge to where the divider was pressed, along
     /// the split, so the divider doesn't jump to the pointer.
@@ -39,7 +60,7 @@ pub(super) struct DividerDrag {
 pub(in crate::shell) struct Divider {
     /// Each chat's share, and whether the split it was dragged in is
     /// side by side: one across isn't one down.
-    pub(super) shares: HashMap<SessionId, (bool, f32)>,
+    pub(super) shares: HashMap<Beside, (bool, f32)>,
     pressed: Option<DividerDrag>,
     pub(super) laid_out: Rc<Cell<Option<LaidOut>>>,
 }
@@ -47,7 +68,7 @@ pub(in crate::shell) struct Divider {
 /// Where a chat's split and its browser were laid out last.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LaidOut {
-    owner: SessionId,
+    owner: Beside,
     direction: Direction,
     pub(super) split: Rect,
     pub(super) browser: Rect,
@@ -82,16 +103,16 @@ fn length(direction: Direction, split: Rect) -> Pixels {
 
 /// The least room the browser and the chat keep in a split `length`
 /// long: the browser its own first, when there is room for only one.
-fn least(direction: Direction, length: Pixels, rem: Pixels) -> (Pixels, Pixels) {
+fn least(owner: Beside, direction: Direction, length: Pixels, rem: Pixels) -> (Pixels, Pixels) {
     let pick =
         |(w, h): (f32, f32)| style::r(if horizontal(direction) { w } else { h }).to_pixels(rem);
-    let browser = pick(MIN_BROWSER).min(length);
+    let browser = pick(owner.least()).min(length);
     (browser, pick(MIN_CHAT).min(length - browser))
 }
 
 /// The browser's share of `split` with its edge at `at`, kept to what
 /// leaves both sides their least room.
-fn share_at(direction: Direction, split: Rect, at: Pixels, rem: Pixels) -> f32 {
+fn share_at(owner: Beside, direction: Direction, split: Rect, at: Pixels, rem: Pixels) -> f32 {
     let length = length(direction, split);
     let extent = match direction {
         Direction::Right => split.right() - at,
@@ -100,18 +121,18 @@ fn share_at(direction: Direction, split: Rect, at: Pixels, rem: Pixels) -> f32 {
         Direction::Up => at - split.top(),
     };
     if length <= px(0.) {
-        return SHARE;
+        return owner.share();
     }
-    let (browser, chat) = least(direction, length, rem);
+    let (browser, chat) = least(owner, direction, length, rem);
     extent.min(length - chat).max(browser) / length
 }
 
 impl Shell {
     /// `chat` and `browser` sharing the split as `owner`'s divider has
     /// it, the divider between them.
-    pub(super) fn browser_layout(
+    pub(in crate::shell) fn browser_layout(
         &self,
-        owner: SessionId,
+        owner: Beside,
         direction: Direction,
         chat: Div,
         browser: Div,
@@ -120,7 +141,7 @@ impl Shell {
         let divider = &self.browser_divider;
         let share = match divider.shares.get(&owner) {
             Some(&(across, share)) if across == horizontal(direction) => share,
-            _ => SHARE,
+            _ => owner.share(),
         };
         let dragging = divider.pressed.is_some_and(|d| d.owner == owner);
         let laid_out = divider.laid_out.clone();
@@ -128,7 +149,7 @@ impl Shell {
         // changed size is laid out again to its own.
         let room = laid_out
             .get()
-            .map(|l| least(direction, length(direction, l.split), l.rem));
+            .map(|l| least(owner, direction, length(direction, l.split), l.rem));
         let grab = self.grab(owner, direction, dragging, cx);
         // The split's own bounds, which its sides may overflow.
         let whole = gpui::canvas(|_, _, _| {}, |_, _, _, _| {})
@@ -168,14 +189,15 @@ impl Shell {
     /// over the chat: drawn after the chat, so it is on top.
     fn grab(
         &self,
-        owner: SessionId,
+        owner: Beside,
         direction: Direction,
         dragging: bool,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         // Out from inside the browser's border, which it covers too.
         let out = px(-GRAB);
-        let id = SharedString::from(format!("browser-divider-{owner}"));
+        let Beside::Browser(chat) = owner;
+        let id = SharedString::from(format!("browser-divider-{chat}"));
         let line = div()
             .flex_none()
             .map(|line| match horizontal(direction) {
@@ -233,14 +255,15 @@ impl Shell {
 
     fn press_divider(
         &mut self,
-        owner: SessionId,
+        owner: Beside,
         direction: Direction,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // A capture under way is of the page at its old size.
-        if let Some(browser) = self.browsers.get(&owner) {
+        let Beside::Browser(id) = owner;
+        if let Some(browser) = self.browsers.get(&id) {
             browser.update(cx, |b, cx| b.cancel_capture(window, cx));
         }
         let divider = &mut self.browser_divider;
@@ -263,7 +286,7 @@ impl Shell {
     /// it was pressed.
     fn move_divider(
         &mut self,
-        owner: SessionId,
+        owner: Beside,
         split: Rect,
         at: Point<Pixels>,
         cx: &mut Context<Self>,
@@ -272,7 +295,7 @@ impl Shell {
             return;
         };
         let edge = along(pressed.direction, at) - pressed.offset;
-        let share = share_at(pressed.direction, split, edge, pressed.rem);
+        let share = share_at(owner, pressed.direction, split, edge, pressed.rem);
         let share = (horizontal(pressed.direction), share);
         if self.browser_divider.shares.insert(owner, share) != Some(share) {
             cx.notify();
@@ -296,7 +319,7 @@ impl Shell {
         };
         let shown = divider.laid_out.get().filter(|l| {
             (l.owner, l.direction) == (pressed.owner, pressed.direction)
-                && self.browser_shown_for(cx) == Some(pressed.owner)
+                && self.shown_beside(cx) == Some(pressed.owner)
         });
         if let Some(laid_out) = shown.filter(|_| cx.has_active_drag()) {
             self.move_divider(pressed.owner, laid_out.split, event.position, cx);
@@ -305,10 +328,17 @@ impl Shell {
         cx.notify();
     }
 
+    /// What shares the split with the chat now.
+    pub(super) fn shown_beside(&self, cx: &App) -> Option<Beside> {
+        self.browser_shown_for(cx).map(Beside::Browser)
+    }
+
     /// Forgets the shares of chats that are gone.
     pub(super) fn forget_browser_shares(&mut self) {
         let all = &self.all;
-        (self.browser_divider.shares).retain(|id, _| all.agent(*id).is_some());
+        (self.browser_divider.shares).retain(|owner, _| match owner {
+            Beside::Browser(id) => all.agent(*id).is_some(),
+        });
     }
 }
 
@@ -354,6 +384,7 @@ mod tests {
 
     #[test]
     fn each_side_keeps_its_room_whichever_side_the_browser_is_on() {
+        let chat = Beside::Browser("0".repeat(26).parse().unwrap());
         let rem = px(16.);
         let split = Rect::new(point(px(100.), px(50.)), size(px(1000.), px(800.)));
         let least = |(w, h): (f32, f32), direction| {
@@ -370,7 +401,7 @@ mod tests {
                 true => px(1000.),
                 false => px(800.),
             };
-            let share = |at| share_at(direction, split, at, rem);
+            let share = |at| share_at(chat, direction, split, at, rem);
             // Edge mid-split: the browser has the far side of it.
             assert!((share(mid) - expected).abs() < 1e-4, "{direction:?}");
             // Past the chat's far end, the chat keeps its least room.
@@ -383,7 +414,7 @@ mod tests {
         // Too small for both, the browser keeps its room.
         let tiny = Rect::new(point(px(0.), px(0.)), size(px(300.), px(300.)));
         let fewest = least(MIN_BROWSER, Direction::Right) / px(300.);
-        let share = share_at(Direction::Right, tiny, px(150.), rem);
+        let share = share_at(chat, Direction::Right, tiny, px(150.), rem);
         assert!((share - fewest).abs() < 1e-4);
     }
 }

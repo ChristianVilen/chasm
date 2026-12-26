@@ -78,7 +78,7 @@ impl Shell {
             self.note_opened(&path, cx);
             return self.edit_file(path, line, Some(worktree), cx);
         }
-        self.unmaximise_browser(cx);
+        self.unmaximise_beside(cx);
         let view = crate::chat::ViewFile {
             worktree: Some(worktree.clone()),
             path,
