@@ -28,6 +28,7 @@
 
 mod acting;
 mod ahead;
+mod arrival;
 mod comment_cards;
 mod commenting;
 pub mod comments;
@@ -419,6 +420,8 @@ pub struct ChangesView {
     /// The commit a step on leads to, read before it is stepped to.
     ahead: Option<ahead::Ahead>,
     listing: Listing,
+    /// The worktree's changes are held back until they can show together.
+    arrival: Option<arrival::Arrival>,
     /// The list asked for and not answered yet: one at a time.
     listing_req: Option<(FetchId, FetchReq)>,
     /// The list changed after `listing_req` was asked: asks again.
@@ -504,6 +507,8 @@ pub struct ChangesView {
     laid_wide: bool,
     /// The diff's items, as `list` has them.
     items: Vec<Item>,
+    /// The item that says its file is being read, in the frame drawn.
+    says_reading: Option<usize>,
     list: ListState,
     /// Applied during layout so Page Up can measure rows above the viewport.
     pending_pages: i32,
@@ -676,6 +681,7 @@ impl ChangesView {
             kept: Vec::new(),
             ahead: None,
             listing: Listing::Loading,
+            arrival: None,
             listing_req: None,
             listing_dirty: false,
             turns: Vec::new(),
@@ -714,6 +720,7 @@ impl ChangesView {
             told_width: None,
             laid_wide: false,
             items: Vec::new(),
+            says_reading: None,
             selection: code_selection(&list, cx),
             list,
             pending_pages: 0,
@@ -894,6 +901,7 @@ impl ChangesView {
             self.turns.clear();
         }
         if moved {
+            self.abandon_reads();
             self.reset_timeline();
             self.reset_acting();
             self.collapsed.clear();
@@ -908,6 +916,9 @@ impl ChangesView {
             self.scope_default = true;
             self.restore();
             self.recard();
+        }
+        if moved {
+            self.arriving();
         }
         cx.notify();
         if moved || turn_gone || other_agent {
@@ -1197,6 +1208,11 @@ impl ChangesView {
     }
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
+        self.take_fetched(fetched, cx);
+        self.arrived(cx);
+    }
+
+    fn take_fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
         if self.git_fetched(fetched, cx)
             || self.state_fetched(fetched, cx)
             || self.history_fetched(fetched, cx)
@@ -2357,6 +2373,9 @@ impl Render for ChangesView {
                     (None, Some(folder)) => d
                         .child(self.header(cx))
                         .child(self.folder_note(&folder, cx)),
+                    (None, None) if self.held_back() => d
+                        .child(self.header(cx))
+                        .child(loading("changes-loading", "Reading the changes…")),
                     (None, None) => {
                         let diff = self.diff_view(cx);
                         let tree = self.file_tree(cx);

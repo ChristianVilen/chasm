@@ -168,6 +168,7 @@ impl ChangesView {
             false => (ch * widest as f32 - px(120.)).max(px(0.)),
         };
         self.scroll_x = self.scroll_x.min(max_x);
+        self.says_reading = self.note_reading();
         let sticky = (self.one_scroll())
             .then(|| self.items.get(self.list.logical_scroll_top().item_ix))
             .flatten()
@@ -284,6 +285,23 @@ impl ChangesView {
             .into_any_element()
     }
 
+    /// The note that says its file is being read: the first in view, unless
+    /// the commits' place says so already.
+    pub(super) fn note_reading(&self) -> Option<usize> {
+        if self.timeline.unread() {
+            return None;
+        }
+        let top = self.list.logical_scroll_top().item_ix;
+        let unread = |item: &Item| match item {
+            Item::Note(file) => {
+                (self.files().get(*file)).is_some_and(|f| !self.patches.contains_key(&f.path))
+            }
+            _ => false,
+        };
+        let below = self.items.iter().skip(top).position(unread)?;
+        Some(top + below)
+    }
+
     pub(super) fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(&item) = self.items.get(ix) else {
             return div().into_any_element();
@@ -324,14 +342,18 @@ impl ChangesView {
                         return div()
                             .h(gpui::rems(row.0 * rows as f32))
                             .overflow_hidden()
-                            .child(chasm_ui::fade::after_loading_delay(
-                                ("changes-file-loading", file),
-                                div()
-                                    .px(style::space::S14)
-                                    .py(style::space::S10)
-                                    .ty(style::ty::LABEL)
-                                    .child(crate::chat::ui::shimmer("Reading the file's changes…")),
-                            ))
+                            .when(self.says_reading == Some(ix), |d| {
+                                d.child(chasm_ui::fade::after_loading_delay(
+                                    ("changes-file-loading", file),
+                                    div()
+                                        .px(style::space::S14)
+                                        .py(style::space::S10)
+                                        .ty(style::ty::LABEL)
+                                        .child(crate::chat::ui::shimmer(
+                                            "Reading the file's changes…",
+                                        )),
+                                ))
+                            })
                             .into_any_element();
                     }
                 };

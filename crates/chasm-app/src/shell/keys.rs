@@ -1494,6 +1494,9 @@ impl Shell {
             working: group
                 .and_then(|g| g.agents.iter().find(at_work))
                 .map(|a| crate::harness::short_name(a.harness)),
+            branch: group.filter(|g| !g.detached).map(|g| g.label.clone()),
+            head: group.and_then(|g| g.head.clone()),
+            commits: group.map_or(0, |g| g.commits as usize),
         }
     }
 

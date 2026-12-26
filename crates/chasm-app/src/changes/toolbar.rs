@@ -124,10 +124,15 @@ impl ChangesView {
             .ty(style::ty::UI)
             .text_color(style::strong())
             .whitespace_nowrap();
-        let history = self.timeline.history().filter(|_| self.folder.is_none());
-        let Some(history) = history else {
-            return label.child("Changes");
+        let standing = self.acting.standing();
+        let (branch, head) = match self.timeline.history() {
+            Some(history) => (&history.branch, &history.head),
+            None => (&standing.branch, &standing.head),
         };
+        let known = self.timeline.history().is_some() || branch.is_some() || head.is_some();
+        if self.folder.is_some() || self.worktree.is_none() || !known {
+            return label.child("Changes");
+        }
         let name = |text: String| {
             div()
                 .min_w_0()
@@ -141,7 +146,7 @@ impl ChangesView {
                 .flex_none()
                 .text_color(style::faint()),
         );
-        match (&history.branch, &history.head) {
+        match (branch, head) {
             (Some(branch), _) => label.child(name(branch.clone())),
             (None, Some(head)) => label
                 .child(

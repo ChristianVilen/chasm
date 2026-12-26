@@ -107,6 +107,14 @@ pub(super) struct Timeline {
     /// The list's height is held at this content's, in design pixels, so
     /// what is read under it stays where it is.
     held: Option<f32>,
+    /// The history to come is the first read since the panel came to the
+    /// worktree.
+    first: bool,
+    /// The list as last drawn there.
+    drawn: Option<Room>,
+    /// The room the list had when that history came, which it keeps, so
+    /// what shows under it stays where it is.
+    room: Option<Room>,
     /// A press on a commit that may become a range.
     ranging: bool,
     split: split::Split,
@@ -119,7 +127,31 @@ pub(super) struct Timeline {
     keyed: bool,
 }
 
+/// The room the commits take over the files.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Room {
+    /// The closed list's row.
+    Row,
+    List(Pixels),
+}
+
 impl Timeline {
+    /// The panel came to a worktree.
+    pub(super) fn arrive(&mut self) {
+        (self.first, self.drawn, self.room) = (true, None, None);
+    }
+
+    /// See [`ChangesView::abandon_reads`].
+    pub(super) fn abandon_read(&mut self) {
+        self.req = None;
+        self.dirty = false;
+    }
+
+    /// There is no history yet, nor why there is none.
+    pub(super) fn unread(&self) -> bool {
+        self.history.is_none() && self.failed.is_none()
+    }
+
     #[cfg(test)]
     pub(super) fn asked(&self) -> Option<FetchId> {
         self.req.as_ref().map(|(id, _)| *id)
@@ -147,6 +179,7 @@ impl Timeline {
     /// Lets the list take the height its rows need.
     pub(super) fn release(&mut self) {
         self.held = None;
+        self.room = None;
     }
 }
 
@@ -228,6 +261,9 @@ impl ChangesView {
     /// Shows `history`, and what was chosen where it is now.
     fn take_history(&mut self, history: Box<WorktreeHistory>, cx: &mut Context<Self>) {
         self.hold_above();
+        if std::mem::take(&mut self.timeline.first) {
+            self.timeline.room = self.timeline.drawn;
+        }
         let was = self.timeline.history.replace(history);
         self.follow_comments(was.as_deref());
         if let Some(wanted) = self.timeline.wanted.take() {
@@ -439,8 +475,18 @@ impl ChangesView {
         timeline.emptied = None;
         timeline.last = false;
         timeline.from = None;
-        let at = to.and_then(|to| timeline.kept.iter().position(|(of, _)| *of == to));
-        timeline.history = at.map(|at| timeline.kept.remove(at).1).or(same);
+        let at = (to.as_ref()).and_then(|to| timeline.kept.iter().position(|(of, _)| of == to));
+        let other = || {
+            let (worktree, _) = to.as_ref()?;
+            let (_, history) = timeline.kept.iter().rfind(|((w, _), _)| w == worktree)?;
+            let mut history = history.clone();
+            history.last_turn = None;
+            Some(history)
+        };
+        timeline.history = match at {
+            Some(at) => Some(timeline.kept.remove(at).1),
+            None => same.or_else(other),
+        };
         timeline.scroll.set_offset(Default::default());
     }
 
@@ -508,7 +554,10 @@ impl ChangesView {
             h.rebase.is_none() && !detached(h) && (!own(h).is_empty() || dirty(h))
         };
         chosen.unwrap_or_else(|| {
-            self.wide() || self.timeline.history.as_deref().is_some_and(|h| !folds(h))
+            let shut =
+                |h: &WorktreeHistory| h.rebase.is_none() && self.timeline.room == Some(Room::Row);
+            let history = self.timeline.history.as_deref();
+            self.wide() || history.is_some_and(|h| !folds(h) && !shut(h))
         })
     }
 
@@ -763,7 +812,8 @@ impl ChangesView {
         let reading = matches!(self.listing, Listing::Ready(_))
             && (top.item_ix > 0 || top.offset_in_item > px(0.));
         if self.wide() || !reading {
-            return self.release_above();
+            (self.tree_held, self.timeline.held) = (None, None);
+            return;
         }
         self.tree_held.get_or_insert(self.tree_shown.len());
         if let Some(shown) = self.shown() {

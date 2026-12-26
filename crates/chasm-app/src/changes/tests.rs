@@ -7,6 +7,7 @@ use super::*;
 use crate::sync::{Fetched, SyncHub};
 
 mod acting;
+mod arrival;
 mod drafts;
 mod file_list;
 mod reading;
@@ -71,8 +72,26 @@ fn listed(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
     listed_files(view, &["a.txt"], cx);
 }
 
+/// Answers the list asked for with `paths`, which show without waiting for
+/// the commits.
 #[track_caller]
 pub(crate) fn listed_files(view: &Entity<ChangesView>, paths: &[&str], cx: &mut VisualTestContext) {
+    told_files(view, paths, cx);
+    show_what_is_read(view, cx);
+}
+
+/// Has the panel show what it has, as it does in a moment by itself.
+fn show_what_is_read(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.arrival = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+/// Answers the list asked for with `paths`.
+#[track_caller]
+fn told_files(view: &Entity<ChangesView>, paths: &[&str], cx: &mut VisualTestContext) {
     let req = listing(view, cx).expect("the list asked for");
     let changes = Changes {
         files: paths
@@ -419,6 +438,7 @@ fn the_one_scroll_reads_only_the_patches_in_view(cx: &mut TestAppContext) {
     };
     let req = listing(&view, cx).unwrap();
     answer(&view, req, Ok(FetchBody::Changes { changes }), cx);
+    show_what_is_read(&view, cx);
     // One file alone: only it.
     assert_eq!(asked_paths(&view, cx), ["f00.txt"]);
     patched(&view, cx);
@@ -475,6 +495,7 @@ fn the_files_next_to_the_selected_one_are_read_ahead_of_a_pick(cx: &mut TestAppC
         ..Changes::default()
     };
     answer(&view, req, Ok(FetchBody::Changes { changes }), cx);
+    show_what_is_read(&view, cx);
     patched(&view, cx);
     while !asked_paths(&view, cx).is_empty() {
         patched(&view, cx);

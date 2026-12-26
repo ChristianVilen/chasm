@@ -173,19 +173,43 @@ impl ChangesView {
         if self.timeline_open() {
             return Some(self.timeline_list(window, cx));
         }
+        self.timeline.drawn = Some(Room::Row);
         (!(self.wide() && !self.files().is_empty())).then(|| self.closed_row(cx))
+    }
+
+    /// The height the list will likely need, in design pixels, before the
+    /// history is read: that of the commits the sidebar counts, with what is
+    /// uncommitted and the last turn.
+    fn likely_height(&self) -> f32 {
+        let last = !self.turns.is_empty();
+        let commits = self.acting.standing().commits;
+        let rows = (0..commits).map(Row::Commit);
+        let rows = [Row::All, Row::Work, Row::Base].into_iter().chain(rows);
+        (rows.chain(last.then_some(Row::Last)).map(Row::height)).sum()
     }
 
     fn timeline_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let rem = window.rem_size();
         let design = |d: f32| style::r(d).to_pixels(rem);
+        let panel = self.panel_size.get().height;
+        let most = match panel > px(0.) {
+            true => (panel * self.timeline_share()).max(design(TOP + BASE)),
+            // Its height is told at the first frame.
+            false => design(200.),
+        };
         let Some(shown) = self.shown() else {
             let note = match &self.timeline.failed {
                 Some(why) => message(&format!("The commits can't be read: {why}")),
                 None => loading("changes-history-loading", "Reading the commits…"),
             };
+            // As tall as the list will likely be, which then keeps it.
+            let height = design(self.likely_height()).min(most);
+            self.timeline.drawn = Some(Room::List(height));
             return div()
                 .flex_none()
+                .h(height + px(1.))
+                .overflow_hidden()
+                .debug_selector(|| "changes-history".into())
                 .border_b_1()
                 .border_color(style::border())
                 .child(note)
@@ -199,13 +223,12 @@ impl ChangesView {
             content += row.height();
         }
         let chosen = shown.cursor(self.begun_at(&shown));
-        let panel = self.panel_size.get().height;
-        let most = match panel > px(0.) {
-            true => (panel * self.timeline_share()).max(design(TOP + BASE)),
-            // Its height is told at the first frame.
-            false => design(200.),
-        };
-        let height = design(self.timeline.held.unwrap_or(content)).min(most);
+        let height = match self.timeline.room {
+            Some(Room::List(height)) => height,
+            _ => design(self.timeline.held.unwrap_or(content)),
+        }
+        .min(most);
+        self.timeline.drawn = Some(Room::List(height));
         let end = (design(content) - height).max(px(0.));
         let mut scroll = (-self.timeline.scroll.offset().y).clamp(px(0.), end);
         let base = rows.iter().position(|row| *row == Row::Base);

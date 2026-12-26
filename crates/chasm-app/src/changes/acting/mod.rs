@@ -42,6 +42,11 @@ pub struct Standing {
     pub landed: bool,
     /// An agent in a turn there, by its harness's name.
     pub working: Option<&'static str>,
+    /// Its branch, its HEAD, and the commits it has past its base, as the
+    /// sidebar has them: for what shows before its history is read.
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub commits: usize,
 }
 
 /// Something done that can be undone.
@@ -200,6 +205,18 @@ impl Acting {
     /// The history is asked for, or about to be.
     pub(super) fn history_due(&self) -> bool {
         self.history_due
+    }
+
+    /// See [`ChangesView::abandon_reads`].
+    pub(super) fn abandon_read(&mut self) {
+        self.req = None;
+        self.again = false;
+        self.history_due = false;
+        self.files_due = false;
+    }
+
+    pub(super) fn standing(&self) -> &Standing {
+        &self.standing
     }
 
     pub(super) fn files_due(&self) -> bool {
