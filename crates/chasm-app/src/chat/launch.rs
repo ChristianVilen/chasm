@@ -427,12 +427,16 @@ enum Pick {
     Named(String),
 }
 
+#[derive(Clone)]
 struct PickRow {
     pick: Option<Pick>,
     icon: Option<Icon>,
     mono: bool,
     label: String,
     detail: Option<String>,
+    /// The machine it is on, a server or this one, by name, where the list
+    /// has several.
+    host: Option<(bool, String)>,
     checked: bool,
 }
 
@@ -444,8 +448,14 @@ impl PickRow {
             mono: false,
             label: label.into(),
             detail: None,
+            host: None,
             checked: false,
         }
+    }
+
+    fn on(mut self, remote: bool, host: &str) -> Self {
+        self.host = Some((remote, host.to_owned()));
+        self
     }
 
     /// A heading or a note: not selectable.
@@ -2012,7 +2022,6 @@ impl ChatView {
         };
         let query = new.filter.read(cx).text().trim().to_owned();
         let bare = query.trim_start_matches('#').to_owned();
-        let fit = |text: &str| query.is_empty() || chasm_core::fuzzy::score(&bare, text).is_some();
         let mut rows = Vec::new();
         match picker.kind {
             Kind::Location => {
@@ -2050,10 +2059,11 @@ impl ChatView {
                         rows.extend(others.into_iter().map(shown));
                     }
                 } else {
-                    let hits: Vec<_> = facts
-                        .worktrees
-                        .iter()
-                        .filter(|w| w.branch.as_deref().is_some_and(&fit))
+                    let hits = (facts.worktrees.iter()).filter_map(|w| {
+                        Some((fuzzy::rank(&bare, &[w.branch.as_deref()?], None)?, w))
+                    });
+                    let hits: Vec<_> = (fuzzy::best_first(hits.collect()).into_iter())
+                        .map(|(_, w)| w)
                         .collect();
                     let exact = hits
                         .iter()
@@ -2103,7 +2113,11 @@ impl ChatView {
                 let now = new.base.read(cx).text().trim().to_owned();
                 let default = self.default_branch();
                 let all = self.base_branches(new);
-                let matches: Vec<_> = all.iter().filter(|b| fit(b)).collect();
+                let matches =
+                    (all.iter()).filter_map(|b| Some((fuzzy::rank(&bare, &[b], None)?, b)));
+                let matches: Vec<_> = (fuzzy::best_first(matches.collect()).into_iter())
+                    .map(|(_, b)| b)
+                    .collect();
                 if matches.is_empty() {
                     rows.push(PickRow::note(match &new.branches.answer {
                         None => "Loading branches…".to_owned(),
@@ -2184,6 +2198,12 @@ impl ChatView {
                             .child(SharedString::from(row.label)),
                     )
                     .child(div().flex_1())
+                    // Its machine's heading may be out of sight.
+                    .children(row.host.filter(|_| selected).map(|(remote, name)| {
+                        host_segment(remote, name)
+                            .flex_none()
+                            .ty(style::ty::CAPTION)
+                    }))
                     .children(row.detail.map(|t| {
                         div()
                             .flex_none()
@@ -3185,8 +3205,9 @@ fn sentence(text: &str) -> String {
     said
 }
 
-/// Builds the cross-host location picker rows, always keeping `current_host`
-/// first when searching or browsing.
+/// The location list over every machine, each with its rows under it:
+/// `current_host` first, or with a query the machine with the best match,
+/// and its best row first.
 fn cross_host_location_rows(
     current_host: &crate::hosts::HostId,
     query: &str,
@@ -3206,9 +3227,9 @@ fn cross_host_location_rows(
             2
         }
     });
-    let fit = |text: &str| query.is_empty() || chasm_core::fuzzy::score(query, text).is_some();
-    let mut rows = Vec::new();
-    for handle in hosts {
+    let mut found: Vec<(Rank, (usize, PickRow))> = Vec::new();
+    let mut headings = Vec::new();
+    for (at, handle) in hosts.into_iter().enumerate() {
         let host_id = handle.id().clone();
         let host_name = reg.host_display_name(&host_id).to_owned();
         let entry = reg.entry(&host_id);
@@ -3217,7 +3238,9 @@ fn cross_host_location_rows(
             .unwrap_or(crate::hosts::HostStatus::Unavailable);
         let is_remote = !host_id.is_local();
         let index_rows = handle.hub().read(cx).index();
-        let mut host_rows = Vec::new();
+        let mut add = |names: &[&str], path: Option<&str>, row: PickRow| {
+            found.extend(fuzzy::rank(query, names, path).map(|rank| (rank, (at, row))));
+        };
         if is_remote && !status.is_ready() {
             let reason = match status {
                 crate::hosts::HostStatus::ExplicitlyDisconnected => "Disconnected",
@@ -3229,28 +3252,26 @@ fn cross_host_location_rows(
                 }
                 _ => "Offline",
             };
-            if fit(&host_name) {
-                host_rows.push(PickRow {
-                    icon: Some(Icon::Branch),
-                    ..PickRow::note(host_name.clone()).detail(reason)
-                });
-            }
+            let row = PickRow {
+                icon: Some(Icon::Branch),
+                ..PickRow::note(host_name.clone()).detail(reason)
+            };
+            add(&[&host_name], None, row);
         } else {
             if is_remote
                 && current_host.is_local()
                 && let crate::hosts::HostId::Remote(server_id) = &host_id
-                && (query.is_empty() || fit(&format!("{host_name} use current files copy")))
             {
-                host_rows.push(
+                add(
+                    &[&host_name, "use current files copy"],
+                    None,
                     PickRow::new(
                         Pick::UseCurrentFiles(server_id.clone()),
                         Icon::Branch,
                         "Use current files",
                     )
-                    .detail(format!(
-                        "{} · optional file copy",
-                        crate::hosts::local_display_name()
-                    )),
+                    .detail("optional file copy")
+                    .on(is_remote, &host_name),
                 );
             }
             if let Some(index) = index_rows {
@@ -3276,14 +3297,7 @@ fn cross_host_location_rows(
                             .then_with(|| a.branch.cmp(&b.branch))
                     });
                     let main_branch = wts.iter().find(|w| w.main).and_then(|w| w.branch.clone());
-                    if proj.kind == chasm_protocol::ProjectKind::Git
-                        && (query.is_empty()
-                            || fit(&format!(
-                                "{host_name} {} {} new worktree main",
-                                proj.name,
-                                main_branch.as_deref().unwrap_or("main")
-                            )))
-                    {
+                    if proj.kind == chasm_protocol::ProjectKind::Git {
                         let label = match &main_branch {
                             Some(b) => format!("From {b}"),
                             None => "New worktree".to_owned(),
@@ -3301,17 +3315,17 @@ fn cross_host_location_rows(
                             validation: Vec::new(),
                         };
                         let detail = format!("{} · new worktree", proj.name);
-                        host_rows.push(
-                            PickRow::new(Pick::CrossHost(dest), Icon::Plus, label).detail(detail),
+                        add(
+                            &[&host_name, &proj.name, &label, "new worktree"],
+                            None,
+                            PickRow::new(Pick::CrossHost(dest), Icon::Plus, label.clone())
+                                .detail(detail)
+                                .on(is_remote, &host_name),
                         );
                     }
                     for wt in wts {
                         let branch = wt.branch.clone();
                         let label = branch.clone().unwrap_or_else(|| "detached".to_owned());
-                        let haystack = format!("{host_name} {} {label} {}", proj.name, wt.path);
-                        if !fit(&haystack) {
-                            continue;
-                        }
                         let dest = CrossHostDestination {
                             host: host_id.clone(),
                             host_name: host_name.clone(),
@@ -3328,28 +3342,36 @@ fn cross_host_location_rows(
                         } else {
                             proj.name.clone()
                         };
-                        host_rows.push(
-                            PickRow::new(Pick::CrossHost(dest), Icon::Branch, label)
+                        add(
+                            &[&host_name, &proj.name, &label],
+                            Some(&wt.path),
+                            PickRow::new(Pick::CrossHost(dest), Icon::Branch, label.clone())
                                 .mono()
-                                .detail(detail),
+                                .detail(detail)
+                                .on(is_remote, &host_name),
                         );
                     }
                 }
             }
         }
-        if !host_rows.is_empty() {
-            let glyph = if host_id.is_local() {
-                Icon::Laptop
-            } else {
-                Icon::Server
-            };
-            rows.push(PickRow {
-                icon: Some(glyph),
-                ..PickRow::note(host_name)
-            });
-            rows.extend(host_rows);
+        let glyph = match is_remote {
+            true => Icon::Server,
+            false => Icon::Laptop,
+        };
+        headings.push(PickRow {
+            icon: Some(glyph),
+            ..PickRow::note(host_name)
+        });
+    }
+    // The machines in the order of their best rows, then each one's rows.
+    let mut groups: Vec<(usize, Vec<PickRow>)> = Vec::new();
+    for (_, (at, row)) in fuzzy::best_first(found) {
+        match groups.iter_mut().find(|(of, _)| *of == at) {
+            Some((_, rows)) => rows.push(row),
+            None => groups.push((at, vec![headings[at].clone(), row])),
         }
     }
+    let mut rows: Vec<PickRow> = groups.into_iter().flat_map(|(_, rows)| rows).collect();
     if rows.is_empty() {
         rows.push(PickRow::note("No matching destination"));
     }
@@ -3746,6 +3768,31 @@ mod tests {
                 .count()
         });
         assert_eq!(created, 1);
+    }
+
+    #[gpui::test]
+    fn a_machines_name_puts_its_rows_first(cx: &mut gpui::TestAppContext) {
+        let (chat, _, _, cx) = beside_a_server(cx);
+        chat.update_in(cx, |chat, window, cx| {
+            blank(chat, cx);
+            chat.open_picker(Kind::Location, window, cx);
+            let filter = chat.launch.new.as_ref().unwrap().filter.clone();
+            let mut found = |query: &str| -> Vec<(String, bool)> {
+                filter.update(cx, |f, cx| f.set_text(query, cx));
+                (chat.picker_rows(cx).into_iter())
+                    .filter(|r| r.pick.is_some())
+                    .map(|r| (r.label, r.host.unwrap().0))
+                    .collect()
+            };
+            let files = ("Use current files".to_owned(), true);
+            let new = |remote| ("New worktree".to_owned(), remote);
+            assert_eq!(found(""), [new(false), files.clone(), new(true)]);
+            assert_eq!(found("build"), [files.clone(), new(true)]);
+            assert_eq!(found("bui led"), [new(true)]);
+            assert_eq!(found("ledger"), [new(false), new(true)]);
+            assert_eq!(found("current build"), [files]);
+            assert!(found("build nowhere").is_empty());
+        });
     }
 
     /// Picking a place in the list ends the draft's own form, which is for

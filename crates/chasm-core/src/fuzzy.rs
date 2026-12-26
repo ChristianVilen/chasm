@@ -117,6 +117,53 @@ pub fn find(query: &str, text: &str) -> Option<Found> {
     Some(Found { fit, score, at })
 }
 
+/// How well a row of several texts matches a query of several words, the
+/// greatest best: how its weakest word falls, how weighty the texts are that
+/// the words matched, then their scores, a [`STEP`] apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Rank {
+    fit: Fit,
+    weight: i32,
+    score: i32,
+}
+
+/// The rank for `query` of a row called by `names`, the weightiest first,
+/// at `path`. Each word has to match one of them by itself, a path only as
+/// a run: letters are never gathered from several. `None` if a word
+/// doesn't.
+pub fn rank(query: &str, names: &[&str], path: Option<&str>) -> Option<Rank> {
+    let mut rank = Rank {
+        fit: Fit::Whole,
+        weight: 0,
+        score: 0,
+    };
+    for word in query.split_whitespace() {
+        let named = (names.iter().enumerate())
+            .filter_map(|(at, name)| Some((-(at as i32), find(word, name)?)));
+        let path = (path.and_then(|path| find(word, path)))
+            .filter(|f| f.fit >= Fit::Inside)
+            .map(|f| (-(names.len() as i32), f));
+        let (weight, found) = named
+            .chain(path)
+            .max_by_key(|(weight, f)| (f.fit, *weight, f.score))?;
+        rank.fit = rank.fit.min(found.fit);
+        rank.weight += weight;
+        rank.score += found.score;
+    }
+    rank.score = rank.score.div_euclid(STEP);
+    Some(rank)
+}
+
+/// The ranked rows, best first, equals in the order they came. Matches of
+/// scattered letters stay only when nothing matches better.
+pub fn best_first<T>(mut rows: Vec<(Rank, T)>) -> Vec<(Rank, T)> {
+    if rows.iter().any(|(rank, _)| rank.fit > Fit::Scattered) {
+        rows.retain(|(rank, _)| rank.fit > Fit::Scattered);
+    }
+    rows.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+    rows
+}
+
 /// The characters of `t` that match `q` in one run from `start`, skipping
 /// separators after its first.
 fn run(q: &[char], t: &[char], start: usize) -> Option<Vec<usize>> {
@@ -253,6 +300,33 @@ fn align(query: &str, text: &str, trace: bool) -> Option<(i32, Vec<usize>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_rank_by_their_weakest_word_and_drop_scattered_letters() {
+        let rows = [
+            ["xfer-a", "big", "bigret"],
+            ["xfer-b", "two", "main"],
+            ["xfer-b", "big", "two-more"],
+            ["here", "acme", "fix/flaky-area"],
+        ];
+        let best = |query: &str| -> Vec<usize> {
+            let ranked = rows.iter().enumerate();
+            let ranked = ranked.filter_map(|(ix, names)| Some((rank(query, names, None)?, ix)));
+            let best = best_first(ranked.collect());
+            best.into_iter().map(|(_, ix)| ix).collect()
+        };
+        assert_eq!(best("xfer-b two"), [1, 2]);
+        assert_eq!(best("two xfer-b"), [1, 2]);
+        assert_eq!(best("xfer-b"), [1, 2]);
+        assert_eq!(best("xfer-a"), [0]);
+        assert_eq!(best("xf"), [0, 1, 2]);
+        // Nothing matches better.
+        assert_eq!(best("fxflk"), [3]);
+        assert!(best("xfer-b flaky").is_empty());
+        // A path matches only as a run.
+        assert!(rank("code/big", &["big"], Some("/home/dev/code/big")).is_some());
+        assert_eq!(rank("hdb", &["two"], Some("/home/dev/code/big")), None);
+    }
 
     #[test]
     fn scores_favour_whole_starts_runs_and_word_starts() {
