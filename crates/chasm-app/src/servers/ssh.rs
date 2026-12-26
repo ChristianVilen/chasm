@@ -16,7 +16,9 @@ use super::types::{
     CheckResult, InstallReceipt, InstallationStatus, Preflight, ServerRunner, SetupError,
     SetupTarget, VerifiedServer, Versions, classify_protocol_skew, may_uninstall,
 };
-use super::{INSTALL_TIMEOUT, MAX_CMD_OUTPUT, PREFLIGHT_TIMEOUT};
+use super::{
+    INSTALL_TIMEOUT, MAX_CMD_OUTPUT, PREFLIGHT_TIMEOUT, SERVICE_POLL, SERVICE_START_TIMEOUT,
+};
 
 /// Constant remote preflight probe script invoked via `sh -c <SCRIPT> -- <channel>`.
 /// All inputs arrive via positional parameters; no shell interpolation is used.
@@ -410,7 +412,9 @@ impl ServerRunner for SshServerRunner {
     }
 
     fn verify_service(&self, receipt: &InstallReceipt) -> Result<VerifiedServer, SetupError> {
-        let pf = self.preflight(&receipt.target)?;
+        let pf = wait_for_service(SERVICE_START_TIMEOUT, SERVICE_POLL, || {
+            self.preflight(&receipt.target)
+        })?;
         match &pf.linger {
             CheckResult::Ok => {}
             CheckResult::Failed { .. } => {
@@ -430,12 +434,7 @@ impl ServerRunner for SshServerRunner {
         }
         let status = match pf.installation {
             InstallationStatus::Compatible(st) => st,
-            other => {
-                return Err(SetupError::new(format!(
-                    "Service check failed on {}: {other:?}",
-                    receipt.target.host_label()
-                )));
-            }
+            other => return Err(not_serving(&receipt.target, &other)),
         };
         let store_id = status
             .store_id
@@ -518,6 +517,52 @@ impl ServerRunner for SshServerRunner {
             Err(errors.join("; "))
         }
     }
+}
+
+/// Runs `check` until the service it finds answers, or `timeout` has passed.
+/// systemd reports a service as started before it accepts connections, so one
+/// that can't be reached yet is asked again every `poll`.
+pub(super) fn wait_for_service(
+    timeout: Duration,
+    poll: Duration,
+    mut check: impl FnMut() -> Result<Preflight, SetupError>,
+) -> Result<Preflight, SetupError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let found = check()?;
+        let starting = matches!(
+            found.installation,
+            InstallationStatus::Stopped(_) | InstallationStatus::Broken { .. }
+        );
+        if !starting || Instant::now() >= deadline {
+            return Ok(found);
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// Why the service just installed on `target` can't be used, from what the
+/// last check `found`.
+pub(super) fn not_serving(target: &SetupTarget, found: &InstallationStatus) -> SetupError {
+    let host = target.host_label();
+    SetupError::new(match found {
+        InstallationStatus::Missing => {
+            format!("Chasm was installed on {host}, but its command can't be found there.")
+        }
+        InstallationStatus::Stopped(status) => format!(
+            "Chasm was installed on {host}, but its service didn't start{}",
+            status
+                .error
+                .as_deref()
+                .map_or(".".to_owned(), |e| format!(": {e}"))
+        ),
+        InstallationStatus::Broken { detail } => {
+            format!("Chasm was installed on {host}, but its service doesn't answer: {detail}")
+        }
+        InstallationStatus::ProtocolMismatch(_) | InstallationStatus::Compatible(_) => {
+            format!("Chasm on {host} still runs another version than this app needs.")
+        }
+    })
 }
 
 /// The headless archive to install on `target`: `override_path`

@@ -51,6 +51,10 @@ pub(super) const KEY_CONTEXT: &str = "ServerSetup";
 pub(super) const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Default SSH install/service command timeout.
 pub(super) const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a service that was just started may take to answer.
+pub(super) const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(20);
+/// Pause between two checks of a service that is starting.
+pub(super) const SERVICE_POLL: Duration = Duration::from_millis(500);
 /// Cap on captured stdout/stderr from a remote helper command.
 pub(super) const MAX_CMD_OUTPUT: u64 = 256 * 1024;
 

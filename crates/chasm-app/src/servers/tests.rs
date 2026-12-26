@@ -1007,3 +1007,91 @@ mod headless_archive {
         assert!(!path.exists());
     }
 }
+
+#[test]
+fn a_service_that_is_still_starting_is_asked_again() {
+    let unreachable = || InstallationStatus::Broken {
+        detail: "cannot connect to chasmd".into(),
+    };
+    let run = |timeout, found: Vec<InstallationStatus>| {
+        let mut asked = 0;
+        let last = ssh::wait_for_service(timeout, std::time::Duration::ZERO, || {
+            asked += 1;
+            Ok(base_preflight(
+                "dev@build",
+                found[(asked - 1).min(found.len() - 1)].clone(),
+            ))
+        });
+        (asked, last.unwrap().installation)
+    };
+    let long = std::time::Duration::from_secs(60);
+    let current = || Box::new(status(chasm_protocol::PROTOCOL, "store-1"));
+    let ready = InstallationStatus::Compatible(current());
+    assert_eq!(
+        run(
+            long,
+            vec![
+                InstallationStatus::Stopped(current()),
+                unreachable(),
+                ready.clone()
+            ]
+        ),
+        (3, ready)
+    );
+    // Waiting can't resolve another version or a missing install.
+    let skewed = InstallationStatus::ProtocolMismatch(current());
+    assert_eq!(run(long, vec![skewed.clone()]), (1, skewed));
+    assert_eq!(
+        run(long, vec![InstallationStatus::Missing]),
+        (1, InstallationStatus::Missing)
+    );
+    // A service that never answers is reported in words, with the reason.
+    let (_, last) = run(std::time::Duration::ZERO, vec![unreachable()]);
+    let error = ssh::not_serving(&SetupTarget::new("dev@build", "stable"), &last);
+    assert_eq!(
+        error.message,
+        "Chasm was installed on build, but its service doesn't answer: cannot connect to chasmd"
+    );
+}
+
+#[gpui::test]
+fn enter_retries_a_failed_install(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        chasm_ui::theme::init(cx);
+        init(cx);
+    });
+    let (runner, _) = FakeRunner::new(true);
+    let (modal, cx) = cx.add_window_view(|window, cx| {
+        ServerSetupModal::new("stable".into(), runner, None, window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_input("dev@build");
+    // Connect, then install.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    modal.read_with(cx, |m, _| {
+        assert!(
+            matches!(
+                m.phase(),
+                SetupPhase::Installing {
+                    error: Some(_),
+                    rolling_back: false,
+                    ..
+                }
+            ),
+            "{:?}",
+            m.phase()
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    modal.read_with(cx, |m, _| {
+        assert!(
+            matches!(m.phase(), SetupPhase::ConfirmInstall { .. }),
+            "{:?}",
+            m.phase()
+        );
+    });
+}

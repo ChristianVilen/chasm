@@ -466,6 +466,11 @@ impl ServerSetupModal {
                 registered_id: Some(_),
                 ..
             } => SetupEvent::Done,
+            SetupPhase::Installing {
+                error: Some(_),
+                rolling_back: false,
+                ..
+            } => SetupEvent::Retry,
             // Re-pairing replaces a pinned identity, so it takes a click.
             _ => return,
         };
