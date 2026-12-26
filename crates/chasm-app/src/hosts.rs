@@ -695,6 +695,9 @@ pub struct HostEntry {
     /// When the app had last heard from the server as its connection ended,
     /// in this run or the one before; Unix milliseconds.
     away_since: Option<i64>,
+    /// When its connection last ended in this run; Unix milliseconds. Later
+    /// than [`Self::away_since`] if its index hadn't changed for a while.
+    went_ms: Option<i64>,
     remote_update: RemoteUpdate,
     uninstall: Uninstall,
     /// Opens the server's ports on this machine; `None` for this one.
@@ -705,6 +708,13 @@ pub struct HostEntry {
 impl HostEntry {
     pub fn away_since(&self) -> Option<i64> {
         self.away_since
+    }
+
+    /// Until when what the app shows of a server that is away was known to
+    /// be so.
+    pub fn known_until(&self) -> Option<i64> {
+        self.went_ms
+            .or_else(|| self.record.as_ref()?.last_synced_ms)
     }
 
     pub fn handle(&self) -> HostHandle {
@@ -2055,6 +2065,7 @@ impl HostRegistry {
         let previous = std::mem::replace(&mut entry.last_status, status.clone());
         if previous.is_ready() && !status.is_ready() {
             entry.away_since = entry.record.as_ref().and_then(|r| r.last_synced_ms);
+            entry.went_ms = Some(crate::sidebar::now_ms());
         }
         if reconnected {
             entry.last_connection = connection;
@@ -2123,6 +2134,7 @@ fn build_entry(
         last_connection,
         last_status,
         away_since,
+        went_ms: None,
         remote_update: RemoteUpdate::default(),
         uninstall: Uninstall::default(),
         forwards,

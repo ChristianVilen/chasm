@@ -417,9 +417,7 @@ impl MultiSidebar {
             let status = entry
                 .map(|e| e.status(cx))
                 .unwrap_or(crate::hosts::HostStatus::Unavailable);
-            let last_synced_ms = entry
-                .and_then(|e| e.record())
-                .and_then(|r| r.last_synced_ms);
+            let last_synced_ms = entry.and_then(|e| e.known_until());
             let health = if host_id.is_local() {
                 HostHealth::of(&status, None)
             } else {
@@ -1023,9 +1021,7 @@ pub(super) fn build_stamp(root: &Root, cx: &App) -> MultiSidebarStamp {
         let status = entry
             .map(|e| e.status(cx))
             .unwrap_or(crate::hosts::HostStatus::Unavailable);
-        let last_synced_ms = entry
-            .and_then(|e| e.record())
-            .and_then(|r| r.last_synced_ms);
+        let last_synced_ms = entry.and_then(|e| e.known_until());
         let health = if host_id.is_local() {
             HostHealth::of(&status, None)
         } else {

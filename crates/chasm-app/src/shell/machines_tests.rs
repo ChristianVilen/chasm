@@ -558,6 +558,25 @@ fn a_folded_machine_stays_folded_in_the_next_window(cx: &mut TestAppContext) {
     assert!(!old.folds(&HostId::Local));
 }
 
+#[gpui::test]
+fn a_server_that_goes_keeps_its_ages_as_they_were_then(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let build = server("build");
+    m.connect(&build, chats(&[1]), 1, cx);
+    let id = build.remote_id().unwrap().clone();
+    // Nothing changed there for long.
+    m.reg
+        .update(cx, |reg, _| reg.note_synced_in_memory(&id, 1000));
+    let before = crate::sidebar::now_ms();
+    m.drop_connection(&build, cx);
+    m.reg.read_with(cx, |reg, _| {
+        let entry = reg.entry(&build).unwrap();
+        assert!(entry.known_until().is_some_and(|ms| ms >= before));
+        // What finished since the last change is still news.
+        assert_eq!(entry.away_since(), Some(1000));
+    });
+}
+
 fn past(n: usize) -> chasm_protocol::HistoryHit {
     chasm_protocol::HistoryHit {
         profile: None,
