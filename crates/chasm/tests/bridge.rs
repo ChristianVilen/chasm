@@ -20,8 +20,8 @@ use chasm_client::bridge::{
 use chasm_client::read_file::{Facts, list_files, read_file, read_revision};
 use chasm_client::send_file::{Transfer, send_file};
 use chasm_client::ssh::{
-    SshConfig, SshConnector, SshError, SshTransport, download_transfer_bundle,
-    open_terminal_stream, put_attachment, put_picture, upload_transfer_bundle,
+    SshConfig, SshConnector, SshError, SshOptions, SshTransport, download_transfer_bundle,
+    fetch_status, open_terminal_stream, put_attachment, put_picture, upload_transfer_bundle,
 };
 use chasm_client::tunnel::{ForwardError, Forwarded, PortForwarder, Servers};
 use chasm_client::{Client, Config, Event, IdentityMismatch};
@@ -169,6 +169,10 @@ fn main() {
         (
             "tunnel_says_when_the_server_is_too_old_or_another",
             tunnel_says_when_the_server_is_too_old_or_another,
+        ),
+        (
+            "a_server_whose_shell_prints_text_works_throughout",
+            a_server_whose_shell_prints_text_works_throughout,
         ),
         (
             "attachment_reaches_the_servers_store",
@@ -1979,6 +1983,56 @@ fn attachment_reaches_the_servers_store() {
         put_attachment(&config, b"x"),
         Err(SshError::Outdated)
     ));
+}
+
+/// Goes over an `ssh` whose server prints several lines before it runs a
+/// command, as one whose `.bashrc` does.
+fn a_server_whose_shell_prints_text_works_throughout() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let server = Reached::start("noisy");
+    let chasm = &server.chasm;
+    let ssh = server.dir.path().join("noisy-ssh");
+    let text = format!(
+        "#!/bin/sh\nprintf 'Welcome to build!\\n\\n{{\"not\": \"json\"}}\\n3 updates, no newline'\n\
+         export HOME='{}' CHASM_CHANNEL='{}'\n\
+         for last; do :; done\nexec /bin/sh -c \"$last\"\n",
+        chasm.home.path().display(),
+        chasm.channel,
+    );
+    std::fs::write(&ssh, text).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut opts = SshOptions::new("dev@build");
+    opts.ssh_bin = ssh;
+    opts.remote_bin = chasm_bin().display().to_string();
+    let config = SshConfig::new(SshTransport::Ssh(opts), &chasm.channel);
+
+    let status = fetch_status(&config).unwrap();
+    assert_eq!(status.daemon_state, DaemonState::Running);
+    let config = config.with_pinned_store_id(status.store_id.unwrap());
+
+    let mut connector = SshConnector::new(config.clone()).unwrap();
+    let stream = chasm_client::Connector::connect(&mut connector).unwrap();
+    wire::write(
+        &mut stream.try_clone().unwrap(),
+        &hello_msg(&chasm.channel, ClientKind::Ctl),
+    )
+    .unwrap();
+    let welcome: ServerMsg = wire::read(&mut BufReader::new(stream)).unwrap().unwrap();
+    assert!(matches!(welcome, ServerMsg::Welcome { .. }), "{welcome:?}");
+
+    put_attachment(&config, b"a picture").unwrap();
+
+    let bundle = server.dir.path().join("send.bundle");
+    let bytes = vec![7u8; 300 << 10];
+    std::fs::write(&bundle, &bytes).unwrap();
+    let sha256 = chasm_client::bridge::hex_lower(&Sha256::digest(&bytes));
+    let size = bytes.len() as u64;
+    upload_transfer_bundle(&config, "tx-noisy", &bundle, size, &sha256, size, |_| {}).unwrap();
+    let back = server.dir.path().join("back.bundle");
+    download_transfer_bundle(&config, "tx-noisy", "staging", &back, size, |_| {}).unwrap();
+    assert_eq!(std::fs::read(back).unwrap(), bytes);
 }
 
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {

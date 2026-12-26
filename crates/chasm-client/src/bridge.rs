@@ -4,6 +4,9 @@
 //! layout from [`chasm_shim_protocol::framing`] (`u32 LE len`, `u32 LE CRC-32`
 //! over the length bytes and payload):
 //!
+//! Over SSH the server's shell comes first: what it prints when it starts is
+//! skipped up to [`OUTPUT_MARKER`], which every remote command begins with.
+//!
 //! 1. Handshake phase: `chasm bridge` emits exactly one JSON
 //!    [`BridgeHandshake`] frame (capped at [`MAX_HANDSHAKE_FRAME_LEN`]) on
 //!    stdout before forwarding begins. Diagnostic output stays on stderr.
@@ -1076,6 +1079,50 @@ pub fn write_handshake(w: &mut impl Write, handshake: &BridgeHandshake) -> io::R
     w.flush()
 }
 
+/// What a command run over SSH prints before its own output. The server's
+/// shell may print anything before it, such as from a `.bashrc`.
+pub const OUTPUT_MARKER: &str = "chasm-output-9d41c7e2b85f";
+
+/// How much a server's shell may print before [`OUTPUT_MARKER`].
+pub const MAX_SHELL_NOISE: usize = 64 << 10;
+
+/// Reads from `r` up to and with the line of [`OUTPUT_MARKER`], and nothing
+/// after it.
+pub fn skip_shell_noise(r: &mut impl Read) -> io::Result<()> {
+    skip_noise(|byte| {
+        loop {
+            match r.read(byte) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                read => return read,
+            }
+        }
+    })
+}
+
+/// [`skip_shell_noise`] of what `read` gets, a byte at a time so that none
+/// of what follows is taken.
+fn skip_noise(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> io::Result<()> {
+    let marker = format!("{OUTPUT_MARKER}\n").into_bytes();
+    let mut seen = Vec::new();
+    while !seen.ends_with(&marker) {
+        if seen.len() >= MAX_SHELL_NOISE + marker.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the server's shell prints too much when it starts",
+            ));
+        }
+        let mut byte = [0];
+        if read(&mut byte)? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the server closed the connection before it answered",
+            ));
+        }
+        seen.push(byte[0]);
+    }
+    Ok(())
+}
+
 /// Reads a single [`BridgeHandshake`] frame capped at [`MAX_HANDSHAKE_FRAME_LEN`]
 /// before allocating the payload buffer.
 pub fn read_handshake(r: &mut impl Read) -> io::Result<BridgeHandshake> {
@@ -1301,23 +1348,24 @@ pub mod polled {
     use super::{
         BridgeFrame, BridgeHandshake, BulkFrame, MAX_BRIDGE_PAYLOAD_LEN, MAX_BULK_CHUNK_LEN,
         MAX_HANDSHAKE_FRAME_LEN, decode_bridge_frame, decode_bulk_frame, decode_handshake,
-        parse_header, verify_checksum,
+        parse_header, skip_noise, verify_checksum,
     };
 
     const POLL_SLICE: Duration = Duration::from_millis(100);
 
-    /// Reads one [`BridgeHandshake`] frame before `deadline`.
-    pub fn read_handshake(
+    /// [`super::skip_shell_noise`], consulting `deadline()` on every poll
+    /// slice.
+    pub fn skip_shell_noise(
         fd: RawFd,
-        deadline: Instant,
+        deadline: impl Fn() -> Option<Instant>,
         stop: &AtomicBool,
-    ) -> io::Result<BridgeHandshake> {
-        read_handshake_with(fd, || Some(deadline), stop)
+    ) -> io::Result<()> {
+        skip_noise(|byte| read_some(fd, byte, &deadline, stop))
     }
 
     /// Reads one [`BridgeHandshake`] frame consulting `deadline()` on every
     /// poll slice so cancellation interrupts slow SSH startups promptly.
-    pub fn read_handshake_with(
+    pub fn read_handshake(
         fd: RawFd,
         deadline: impl Fn() -> Option<Instant>,
         stop: &AtomicBool,
@@ -1559,6 +1607,30 @@ mod tests {
         bad.extend_from_slice(&0u32.to_le_bytes());
         let err = read_handshake(&mut bad.as_slice()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn what_a_shell_prints_first_is_skipped_up_to_a_limit() {
+        let output = b"\x02\0\0\0answer\n";
+        let after = |noise: &[u8]| {
+            let mut all = noise.to_vec();
+            all.extend(OUTPUT_MARKER.as_bytes());
+            all.push(b'\n');
+            all.extend(output);
+            let mut left = &all[..];
+            skip_shell_noise(&mut left).map(|()| left.to_vec())
+        };
+        // A last line without its end, bytes that aren't text, and part of
+        // the marker.
+        let part = &OUTPUT_MARKER.as_bytes()[..9];
+        for noise in [&b""[..], b"Welcome!\n\nno newline", b"\xff\0\x1b[0m", part] {
+            assert_eq!(after(noise).unwrap(), output);
+        }
+        assert_eq!(after(&vec![b'x'; MAX_SHELL_NOISE]).unwrap(), output);
+        let endless = after(&vec![b'x'; MAX_SHELL_NOISE + 1]).unwrap_err();
+        assert_eq!(endless.kind(), io::ErrorKind::InvalidData);
+        let nothing = skip_shell_noise(&mut &b"Welcome!\n"[..]).unwrap_err();
+        assert_eq!(nothing.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

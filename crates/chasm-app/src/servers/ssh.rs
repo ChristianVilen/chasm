@@ -7,7 +7,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use chasm_client::bridge::{BridgeStatus, DaemonState, validate_destination, validate_store_id};
+use chasm_client::bridge::{
+    BridgeStatus, DaemonState, skip_shell_noise, validate_destination, validate_store_id,
+};
 use chasm_client::ssh::{SshError, SshOptions, build_ssh_command, fetch_status};
 use chasm_update::headless::{ARCHIVE_ENV, Resolver, platform_for, release_version};
 use chasm_update::version::Build;
@@ -144,12 +146,13 @@ fn run_bounded(
             let _ = pipe.write_all(input);
         });
     }
-    let stdout = child.stdout.take().expect("piped stdout");
+    let mut stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let out_t = std::thread::spawn(move || {
+        skip_shell_noise(&mut stdout)?;
         let mut buf = Vec::new();
         let _ = stdout.take(MAX_CMD_OUTPUT).read_to_end(&mut buf);
-        String::from_utf8_lossy(&buf).into_owned()
+        Ok::<_, std::io::Error>(String::from_utf8_lossy(&buf).into_owned())
     });
     let err_t = std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -177,9 +180,19 @@ fn run_bounded(
             }
         }
     };
-    let out = out_t.join().unwrap_or_default();
+    let code = status.code().unwrap_or(-1);
     let err = err_t.join().unwrap_or_default();
-    Ok((status.code().unwrap_or(-1), out, err))
+    let out = match out_t.join().unwrap_or_else(|_| Ok(String::new())) {
+        Ok(out) => out,
+        // The command never ran, and what `ssh` printed says why.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && code != 0 => String::new(),
+        Err(e) => {
+            return Err(
+                SetupError::new(format!("Couldn't read the answer: {e}.")).with_output(&err)
+            );
+        }
+    };
+    Ok((code, out, err))
 }
 
 impl ServerRunner for SshServerRunner {

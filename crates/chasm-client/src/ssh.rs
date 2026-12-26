@@ -38,10 +38,11 @@ use crate::bridge::{
     ATTACHMENT_TIMEOUT, BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame,
     BridgeHandshake, BridgeMode, BridgeReady, BridgeStatus, BridgeTiming, BulkFinish, BulkFrame,
     HeartbeatState, MAX_ATTACHMENT_BYTES, MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN,
-    MAX_DATA_PAYLOAD_LEN, Outbox, QueueLimits, ShutdownMode, encode_bridge_frame,
+    MAX_DATA_PAYLOAD_LEN, OUTPUT_MARKER, Outbox, QueueLimits, ShutdownMode, encode_bridge_frame,
     encode_ping_frame, encode_pong_frame, feed_file_prefix_into_hasher, hex_lower,
-    is_shutdown_for_upgrade, run_outbox_writer, sanitize_snippet, validate_destination,
-    validate_sha256_hex, validate_store_id, validate_transfer_id, write_bulk_frame,
+    is_shutdown_for_upgrade, run_outbox_writer, sanitize_snippet, skip_shell_noise,
+    validate_destination, validate_sha256_hex, validate_store_id, validate_transfer_id,
+    write_bulk_frame,
 };
 use crate::conn::Connector;
 use crate::core::IdentityMismatch;
@@ -637,14 +638,14 @@ pub fn upload_transfer_bundle_with_cancel(
         use std::os::unix::io::AsRawFd;
         child_stdout.as_raw_fd()
     };
-    #[cfg(unix)]
-    let handshake = crate::bridge::polled::read_handshake_with(
-        stdout_fd,
+    let handshake = read_handshake(
+        config,
+        &child_stdout,
         || {
             if is_canceled(&cancel) {
-                Some(Instant::now())
+                Instant::now()
             } else {
-                Some(handshake_deadline)
+                handshake_deadline
             }
         },
         &stop,
@@ -657,11 +658,6 @@ pub fn upload_transfer_bundle_with_cancel(
             SshError::Io(e)
         }
     })?;
-    #[cfg(not(unix))]
-    let handshake = read_handshake_with_timeout(&child_stdout, handshake_deadline, &stop)
-        .inspect_err(|_| {
-            stop.store(true, Ordering::Release);
-        })?;
     if is_canceled(&cancel) {
         stop.store(true, Ordering::Release);
         return Err(canceled_err());
@@ -1019,14 +1015,14 @@ pub fn download_transfer_bundle_with_cancel(
             use std::os::unix::io::AsRawFd;
             child_stdout.as_raw_fd()
         };
-        #[cfg(unix)]
-        let handshake = crate::bridge::polled::read_handshake_with(
-            stdout_fd,
+        let handshake = read_handshake(
+            config,
+            &child_stdout,
             || {
                 if is_canceled(&cancel) {
-                    Some(Instant::now())
+                    Instant::now()
                 } else {
-                    Some(deadline)
+                    deadline
                 }
             },
             &stop,
@@ -1039,11 +1035,6 @@ pub fn download_transfer_bundle_with_cancel(
                 SshError::Io(e)
             }
         })?;
-        #[cfg(not(unix))]
-        let handshake =
-            read_handshake_with_timeout(&child_stdout, deadline, &stop).inspect_err(|_| {
-                stop.store(true, Ordering::Release);
-            })?;
         if is_canceled(&cancel) {
             stop.store(true, Ordering::Release);
             return Err(canceled_err());
@@ -1252,12 +1243,20 @@ pub fn fetch_status(config: &SshConfig) -> Result<BridgeStatus, SshError> {
     let stderr_tail = Arc::new(Mutex::new(String::new()));
     let stderr_thread = spawn_stderr_drain(stderr, stderr_tail.clone(), None);
 
-    let out_bytes = Arc::new(Mutex::new(Vec::new()));
+    let ssh = matches!(config.transport, SshTransport::Ssh(_));
+    let out_bytes = Arc::new(Mutex::new((Vec::new(), None)));
     let out_clone = out_bytes.clone();
     let out_thread = thread::spawn(move || {
+        let mut stdout = stdout;
         let mut buf = Vec::new();
-        let _ = stdout.take(256 << 10).read_to_end(&mut buf);
-        *out_clone.lock().unwrap_or_else(|e| e.into_inner()) = buf;
+        let skipped = match ssh {
+            true => skip_shell_noise(&mut stdout),
+            false => Ok(()),
+        };
+        if skipped.is_ok() {
+            let _ = stdout.take(256 << 10).read_to_end(&mut buf);
+        }
+        *out_clone.lock().unwrap_or_else(|e| e.into_inner()) = (buf, skipped.err());
     });
 
     let deadline = Instant::now() + config.timing.startup_timeout;
@@ -1268,7 +1267,8 @@ pub fn fetch_status(config: &SshConfig) -> Result<BridgeStatus, SshError> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let stdout_bytes = out_bytes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (stdout_bytes, skip_error) =
+        std::mem::take(&mut *out_bytes.lock().unwrap_or_else(|e| e.into_inner()));
 
     if stdout_bytes.is_empty() {
         if let Some(detail) = detect_host_key_mismatch(&stderr_text) {
@@ -1276,6 +1276,9 @@ pub fn fetch_status(config: &SshConfig) -> Result<BridgeStatus, SshError> {
                 destination: config.destination_label(),
                 detail,
             }));
+        }
+        if let Some(err) = skip_error.filter(|e| e.kind() == io::ErrorKind::InvalidData) {
+            return Err(SshError::Io(err));
         }
         return Err(SshError::Io(io::Error::other(format!(
             "bridge --status exited with {status} without output{}",
@@ -1312,7 +1315,8 @@ pub fn build_command(transport: &SshTransport, remote_args: &[String]) -> Result
 
 /// Builds the fixed OpenSSH exec command with strict host verification,
 /// forwarding disabled, batch mode, bounded timeouts, and optional
-/// ControlMaster reuse.
+/// ControlMaster reuse. Its output starts after [`OUTPUT_MARKER`], up to
+/// which [`skip_shell_noise`] reads.
 pub fn build_ssh_command(opts: &SshOptions, remote_args: &[String]) -> Result<Command, String> {
     validate_destination(&opts.destination)?;
     let mut cmd = Command::new(&opts.ssh_bin);
@@ -1366,7 +1370,8 @@ pub fn build_ssh_command(opts: &SshOptions, remote_args: &[String]) -> Result<Co
     for arg in remote_args {
         quoted.push(shell_quote(arg));
     }
-    cmd.arg(quoted.join(" "));
+    // Any login shell runs this, also fish and csh.
+    cmd.arg(format!("echo {OUTPUT_MARKER}; {}", quoted.join(" ")));
     Ok(cmd)
 }
 
@@ -1608,7 +1613,7 @@ fn start_bridge_until(
         .stdout
         .as_ref()
         .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))
-        .and_then(|stdout| read_handshake_with_timeout(stdout, deadline, stop))
+        .and_then(|stdout| read_handshake(config, stdout, || deadline, stop))
     {
         Ok(hs) => hs,
         Err(err) => {
@@ -1677,24 +1682,36 @@ fn open_bridge(
     Ok((client_stream, ready))
 }
 
+/// Reads the handshake of a `chasm bridge` that `config` started from its
+/// `stdout`, giving up at `deadline()`, asked again and again, or once
+/// `stop` is set.
 #[cfg(unix)]
-fn read_handshake_with_timeout(
+fn read_handshake(
+    config: &SshConfig,
     stdout: &std::process::ChildStdout,
-    deadline: Instant,
+    deadline: impl Fn() -> Instant,
     stop: &AtomicBool,
 ) -> io::Result<BridgeHandshake> {
+    use crate::bridge::polled;
     use std::os::unix::io::AsRawFd;
-    crate::bridge::polled::read_handshake(stdout.as_raw_fd(), deadline, stop)
+    let fd = stdout.as_raw_fd();
+    if matches!(config.transport, SshTransport::Ssh(_)) {
+        polled::skip_shell_noise(fd, || Some(deadline()), stop)?;
+    }
+    polled::read_handshake(fd, || Some(deadline()), stop)
 }
 
 #[cfg(not(unix))]
-fn read_handshake_with_timeout(
-    stdout: &std::process::ChildStdout,
-    _deadline: Instant,
+fn read_handshake(
+    config: &SshConfig,
+    mut stdout: &std::process::ChildStdout,
+    _deadline: impl Fn() -> Instant,
     _stop: &AtomicBool,
 ) -> io::Result<BridgeHandshake> {
-    let mut reader = stdout;
-    crate::bridge::read_handshake(&mut reader)
+    if matches!(config.transport, SshTransport::Ssh(_)) {
+        skip_shell_noise(&mut stdout)?;
+    }
+    crate::bridge::read_handshake(&mut stdout)
 }
 
 fn validate_handshake(
