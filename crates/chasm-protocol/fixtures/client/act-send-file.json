@@ -1,0 +1,22 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FB",
+    "action": {
+      "Send": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "text": "why does it flash?",
+        "attachments": [
+          {
+            "File": {
+              "path": "/home/dev/.local/share/chasm/stable/pastes/01ARZ3NDEKTSV4RRFFQ69G5FAV/spec.pdf",
+              "bytes": 52311,
+              "origin": "/Users/dev/spec.pdf"
+            }
+          }
+        ],
+        "mode": "Queue",
+        "consumes_draft_rev": 14
+      }
+    }
+  }
+}

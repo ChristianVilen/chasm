@@ -55,7 +55,8 @@
 //!   refreshes the file ([`attachments::refresh`]), so it lasts as long as
 //!   the prompt that sent it and at least a window past its last send. A file is moved aside before it is deleted and put back if
 //!   it was stored or named meanwhile. The name an agent reads a text by
-//!   ([`attachments::text_file`]) goes as its file does.
+//!   ([`attachments::text_file`]) goes as its file does, and a file from
+//!   another machine ([`attachments::Incoming`]) by the same rules.
 //! - **checkpoints** of the prompts a rewind discarded, and its undo ref,
 //!   once it can't be undone ([`crate::checkpoints::stale`]), whatever
 //!   their age.
@@ -447,6 +448,13 @@ fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>
             list.iter()
                 .filter_map(|a| Some(a.blob()?.as_str().to_owned())),
         );
+        // The directory a file is in, which is the ID of one from another
+        // machine.
+        let dir = |path| Path::new(path).parent()?.file_name()?.to_str();
+        named.extend(
+            (list.iter().filter_map(chasm_model::Attachment::path))
+                .filter_map(|path| Some(dir(path)?.to_owned())),
+        );
     }
     let mut stmt = db.prepare(&format!(
         "SELECT text FROM prompts WHERE length(CAST(text AS BLOB)) > {INLINE_TEXT} \
@@ -463,7 +471,8 @@ fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>
 }
 
 /// Whether a draft, stashed draft, prompt, worktree operation or copied
-/// conversation names attachment file `id`. A list that doesn't decode may
+/// conversation names attachment file `id`, or the file from another
+/// machine with that ID. A list that doesn't decode may
 /// name it.
 fn named(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     db.query_row(
@@ -510,7 +519,56 @@ fn attachment_files(shared: &Shared, cutoff: i64) -> io::Result<(u64, u64)> {
         &listed,
         cutoff,
     )?;
-    files_in(shared, &attachments::dir(&shared.paths), &listed, cutoff)
+    let (files, bytes) = files_in(shared, &attachments::dir(&shared.paths), &listed, cutoff)?;
+    let (incoming, incoming_bytes) = incoming_files(shared, &listed, cutoff)?;
+    Ok((files + incoming, bytes + incoming_bytes))
+}
+
+/// Deletes the files from other machines ([`attachments::Incoming`]) that
+/// nothing in `listed` names and that arrived or were last sent before
+/// `cutoff`, and those whose arrival broke off. Each has a directory of its
+/// own, which its ID names. Nothing brings one back, so it goes with the
+/// database held, in which nothing names it.
+fn incoming_files(
+    shared: &Shared,
+    listed: &HashSet<String>,
+    cutoff: i64,
+) -> io::Result<(u64, u64)> {
+    let texts = attachments::texts_dir(&shared.paths.data_dir);
+    attachments::sweep_partial(&texts);
+    let entries = match fs::read_dir(&texts) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(e),
+    };
+    let cutoff = SystemTime::UNIX_EPOCH + Duration::from_millis(cutoff.max(0) as u64);
+    let (mut n, mut bytes) = (0, 0);
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|n| attachments::is_incoming_id(n)) else {
+            continue;
+        };
+        let stale = |path: &Path| {
+            fs::symlink_metadata(path)
+                .is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|at| at < cutoff))
+        };
+        let path = entry.path();
+        if listed.contains(id) || !stale(&path) {
+            continue;
+        }
+        let db = shared.db();
+        if named(&db, id).map_err(io::Error::other)? || !stale(&path) {
+            continue;
+        }
+        bytes += (fs::read_dir(&path)?.flatten())
+            .filter_map(|e| Some(e.metadata().ok()?.len()))
+            .sum::<u64>();
+        fs::remove_dir_all(&path)?;
+        drop(db);
+        n += 1;
+    }
+    Ok((n, bytes))
 }
 
 /// [`attachment_files`] of one directory, whose files are named by their

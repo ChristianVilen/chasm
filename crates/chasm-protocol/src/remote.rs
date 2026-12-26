@@ -76,8 +76,7 @@ pub struct RemoteLaunch {
     pub agent: LaunchAgent,
     pub prompt: String,
     /// Attachments stored on the destination host. Executors must reject
-    /// path-backed host-local variants (such as `Attachment::Video`) until a
-    /// destination-side transfer exists.
+    /// those named by path (`Attachment::path`) that weren't copied there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
     /// Opaque reference to a pre-staged, verified destination-side snapshot.

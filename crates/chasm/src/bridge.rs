@@ -15,6 +15,9 @@
 //!   stores one file the client sends in the channel's attachment store.
 //!   `--picture` does the same with a picture of a page, for the agent that
 //!   asked for it ([`chasm_core::pictures`]).
+//! - `chasm bridge --file` verifies the channel's daemon likewise, then
+//!   writes one file of any size to disk as it arrives, for agents to read
+//!   by its path ([`chasm_core::attachments::Incoming`]).
 //! - `chasm bridge --terminal <id> --run <seq>` attaches to the verified
 //!   terminal run's live PTY shim socket on its own stream.
 
@@ -31,17 +34,19 @@ use std::time::{Duration, Instant};
 use chasm_client::bridge::{
     ATTACHMENT_TIMEOUT, BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BULK_ACK_INTERVAL, BridgeErrorCode,
     BridgeFrame, BridgeHandshake, BridgeMode, BridgeReady, BridgeStatus, BridgeTiming, BulkAck,
-    BulkComplete, BulkError, BulkFinish, BulkFrame, BulkResume, DaemonState, HeartbeatState,
-    MAX_ATTACHMENT_BYTES, MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN, Outbox,
-    QueueLimits, ShutdownMode, encode_bridge_frame, encode_pong_frame,
-    feed_file_prefix_into_hasher, hash_file_prefix, hex_lower, is_shutdown_for_upgrade,
-    read_bounded_payload, read_bulk_frame, run_outbox_writer, validate_sha256_hex,
-    validate_store_id, validate_transfer_id, write_bulk_frame, write_handshake,
+    BulkComplete, BulkError, BulkFile, BulkFinish, BulkFrame, BulkResume, BulkStored, DaemonState,
+    HeartbeatState, MAX_ATTACHMENT_BYTES, MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN,
+    MAX_DATA_PAYLOAD_LEN, Outbox, QueueLimits, ShutdownMode, encode_bridge_frame,
+    encode_pong_frame, feed_file_prefix_into_hasher, file_stall, hash_file_prefix, hex_lower,
+    is_shutdown_for_upgrade, read_bounded_payload, read_bulk_frame, run_outbox_writer,
+    validate_sha256_hex, validate_store_id, validate_transfer_id, write_bulk_frame,
+    write_handshake,
 };
 use chasm_client::tunnel::{
     self,
     mux::{Limits, Mux},
 };
+use chasm_core::attachments::Incoming;
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_core::daemon::{self, DaemonLock};
 use chasm_core::ipc::IpcStream;
@@ -142,6 +147,15 @@ pub(crate) struct BridgeCmd {
         ]
     )]
     picture: bool,
+    /// Take a file of any size, for agents to read by its path.
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "status", "terminal", "run", "transfer_upload", "transfer_download", "tunnel",
+            "attachment", "picture"
+        ]
+    )]
+    file: bool,
     /// Expected exact bundle byte length for `--transfer-upload`.
     #[arg(long, requires = "transfer_upload")]
     expected_bytes: Option<u64>,
@@ -254,6 +268,9 @@ pub(crate) fn run(args: BridgeCmd) -> ExitCode {
             BridgeMode::Picture,
             timing,
         );
+    }
+    if args.file {
+        return run_incoming(&paths, args.store_id.as_deref(), timing);
     }
     if let (Some(terminal), Some(run)) = (&args.terminal, &args.run) {
         run_terminal(&paths, args.store_id.as_deref(), terminal, run, timing)
@@ -793,6 +810,124 @@ fn receive_file(from: &mut impl Read) -> io::Result<Vec<u8>> {
             Some(_) => return Err(invalid("an unexpected frame")),
             None => return Err(io::ErrorKind::UnexpectedEof.into()),
         }
+    }
+}
+
+/// What stays free on the disk that a file from a client goes to, so that
+/// chasmd and the agents can go on writing.
+const DISK_RESERVE: u64 = 512 << 20;
+/// How much of a file waits to be written to the disk.
+const SYNC_EVERY: u64 = 16 << 20;
+
+/// Takes the file the client sends, and answers with its path once it is
+/// there whole. What there is of one that breaks off is deleted.
+fn run_incoming(
+    paths: &ChannelPaths,
+    expected_store_id: Option<&str>,
+    timing: BridgeTiming,
+) -> ExitCode {
+    let info = match verify_endpoint(paths, expected_store_id) {
+        Ok(endpoint) => endpoint.info,
+        Err(code) => return code,
+    };
+    if write_ready(paths, BridgeMode::File, info, timing).is_err() {
+        return ExitCode::FAILURE;
+    }
+    let (answer, code) = match take_incoming(paths, file_stall(&timing)) {
+        Ok(stored) => (BulkFrame::Stored(stored), ExitCode::SUCCESS),
+        Err(e) => {
+            eprintln!("chasm bridge: cannot take the file: {e}");
+            let error = BulkError {
+                code: "file".into(),
+                message: match e.kind() {
+                    io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+                        "the disk there is full".into()
+                    }
+                    io::ErrorKind::UnexpectedEof => "the connection broke".into(),
+                    io::ErrorKind::TimedOut => "the connection stalled".into(),
+                    _ => e.to_string(),
+                },
+                retryable: false,
+            };
+            (BulkFrame::Error(error), ExitCode::FAILURE)
+        }
+    };
+    match write_bulk_frame(&mut io::stdout().lock(), &answer) {
+        Ok(()) => code,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn take_incoming(paths: &ChannelPaths, stall: Duration) -> io::Result<BulkStored> {
+    let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what);
+    let mut stdout = io::stdout().lock();
+    let mut acknowledge =
+        |received_bytes| write_bulk_frame(&mut stdout, &BulkFrame::Ack(BulkAck { received_bytes }));
+    let Some(BulkFrame::File(BulkFile { name, bytes })) = next_bulk_frame(stall)? else {
+        return Err(invalid("the file wasn't named"));
+    };
+    let mut file = Incoming::new(paths, &name)?;
+    if let Some(free) = free_bytes(&paths.data_dir)
+        && free.saturating_sub(DISK_RESERVE) < bytes
+    {
+        return Err(io::Error::other(format!(
+            "the disk there has too little space left ({} MB)",
+            free / 1_000_000
+        )));
+    }
+    acknowledge(0)?;
+    let (mut received, mut synced) = (0u64, 0u64);
+    let mut hasher = Sha256::new();
+    loop {
+        match next_bulk_frame(stall)? {
+            Some(BulkFrame::Chunk { offset, data }) => {
+                if offset != received {
+                    return Err(invalid("a part of it is out of order"));
+                }
+                received += data.len() as u64;
+                if received > bytes {
+                    return Err(invalid("it is larger than was said"));
+                }
+                file.write_all(&data)?;
+                hasher.update(&data);
+                if received - synced >= SYNC_EVERY {
+                    file.sync()?;
+                    synced = received;
+                }
+                acknowledge(received)?;
+            }
+            Some(BulkFrame::Finish(end)) => {
+                let sha256 = hex_lower(&hasher.finalize());
+                if received != bytes || end.total_bytes != bytes || end.sha256 != sha256 {
+                    return Err(invalid("it didn't arrive whole"));
+                }
+                let path = file.finish()?;
+                let path = (path.to_str()).ok_or_else(|| invalid("its path isn't UTF-8"))?;
+                return Ok(BulkStored {
+                    path: path.to_owned(),
+                    sha256,
+                });
+            }
+            Some(_) => return Err(invalid("an unexpected frame")),
+            None => return Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
+}
+
+/// The client's next frame, waited for as long as `stall`.
+fn next_bulk_frame(stall: Duration) -> io::Result<Option<BulkFrame>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let deadline = Instant::now() + stall;
+        let stop = AtomicBool::new(false);
+        let stdin = io::stdin().as_raw_fd();
+        chasm_client::bridge::polled::read_bulk_frame(stdin, || Some(deadline), &stop)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = stall;
+        read_bulk_frame(&mut io::stdin().lock())
     }
 }
 
@@ -1842,6 +1977,8 @@ fn run_transfer_upload(
                 return ExitCode::SUCCESS;
             }
             BulkFrame::Error(_)
+            | BulkFrame::File(_)
+            | BulkFrame::Stored(_)
             | BulkFrame::Resume(_)
             | BulkFrame::Ack(_)
             | BulkFrame::Complete(_) => {

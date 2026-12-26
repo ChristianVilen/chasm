@@ -4,6 +4,9 @@
 //!
 //! [`crate::hosts::HostRegistry`] keeps one [`Forwards`] per server.
 
+use std::path::Path;
+
+use chasm_client::send_file::{Transfer, send_file};
 use chasm_client::ssh::{SshError, put_attachment, put_picture};
 use chasm_client::tunnel::{ForwardError, Forwarded, PortForwarder};
 use gpui::App;
@@ -26,6 +29,10 @@ pub trait Forwards: Send + Sync {
     /// Puts `bytes` in the server's attachment store. Blocks until they
     /// are there.
     fn put_attachment(&self, bytes: &[u8]) -> Result<(), SshError>;
+    /// Copies the file at `path` to the server as `name`, for agents there
+    /// to read, and returns its path there. Blocks until it is there or
+    /// `transfer` is canceled.
+    fn send_file(&self, path: &Path, name: &str, transfer: &Transfer) -> Result<String, SshError>;
     /// Puts the picture `bytes` among the server's page pictures, for the
     /// agent there that asked for it. Blocks until it is there.
     fn put_picture(&self, bytes: &[u8]) -> Result<(), SshError>;
@@ -55,6 +62,9 @@ impl Forwards for PortForwarder {
     }
     fn put_attachment(&self, bytes: &[u8]) -> Result<(), SshError> {
         put_attachment(&self.config(), bytes)
+    }
+    fn send_file(&self, path: &Path, name: &str, transfer: &Transfer) -> Result<String, SshError> {
+        send_file(&self.config(), path, name, transfer)
     }
     fn put_picture(&self, bytes: &[u8]) -> Result<(), SshError> {
         put_picture(&self.config(), bytes)
@@ -300,9 +310,11 @@ pub mod tests {
         pub connections: std::sync::atomic::AtomicU64,
         pub attached: Mutex<Vec<Vec<u8>>>,
         pub pictures: Mutex<Vec<Vec<u8>>>,
+        /// The files sent, by name.
+        pub files: Mutex<Vec<String>>,
         /// The server's chasm takes no pictures of pages.
         pub outdated: std::sync::atomic::AtomicBool,
-        /// Why the server takes no attachment, if it doesn't.
+        /// Why the server takes no attachment or file, if it doesn't.
         pub refuses: Mutex<Option<fn() -> SshError>>,
         /// Calls other than of `open`, `list` and `stop`.
         pub calls: Mutex<Vec<&'static str>>,
@@ -350,6 +362,17 @@ pub mod tests {
             }
             self.attached.lock().unwrap().push(bytes.to_owned());
             Ok(())
+        }
+        fn send_file(&self, _: &Path, name: &str, transfer: &Transfer) -> Result<String, SshError> {
+            if transfer.is_canceled() {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+            }
+            if let Some(why) = *self.refuses.lock().unwrap() {
+                return Err(why());
+            }
+            let mut files = self.files.lock().unwrap();
+            files.push(name.to_owned());
+            Ok(format!("/srv/pastes/{}/{name}", files.len()))
         }
         fn put_picture(&self, bytes: &[u8]) -> Result<(), SshError> {
             if self.outdated.load(std::sync::atomic::Ordering::Relaxed) {

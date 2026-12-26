@@ -7,7 +7,9 @@
 //! chasmd share. Prompts, drafts and transcript items hold only an
 //! [`Attachment`], which names its file by [`BlobId`]. A video stays
 //! where it is: its attachment names it by path, and only a still of it
-//! for showing goes into the store.
+//! for showing goes into the store. For a chat on a server, videos and
+//! other files are copied there first
+//! (`chasm_core::attachments::Incoming`), and named by their path there.
 
 use std::fmt;
 
@@ -79,7 +81,7 @@ impl fmt::Display for BlobId {
 }
 
 /// A file a prompt carries. The agent gets an image as an image, a
-/// pasted text as text and a video as its path, after the attachments
+/// pasted text as text and a video or other file as its path, after the attachments
 /// before it and before the prompt's own text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Attachment {
@@ -130,6 +132,20 @@ pub enum Attachment {
         /// A still from its start, to show.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         poster: Option<Poster>,
+        /// For one copied to a server, its path on the machine it came from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
+    },
+    /// Any other file, copied to a server for the agent there to read by
+    /// its path. A chat on the file's own machine mentions it in the text
+    /// instead.
+    File {
+        /// Its absolute path.
+        path: String,
+        bytes: u64,
+        /// Its path on the machine it came from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
     },
 }
 
@@ -212,13 +228,29 @@ pub struct Poster {
 
 impl Attachment {
     /// The file in the store the agent gets, and its size: none for a
-    /// video, which it gets by path.
+    /// video or other file, which it gets by path.
     pub fn sent(&self) -> Option<(&BlobId, u64)> {
         match self {
             Self::Image { blob, bytes, .. } | Self::Text { blob, bytes, .. } => {
                 Some((blob, *bytes))
             }
-            Self::Video { .. } => None,
+            Self::Video { .. } | Self::File { .. } => None,
+        }
+    }
+
+    /// The path of a file the agent gets by path.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Video { path, .. } | Self::File { path, .. } => Some(path),
+            Self::Image { .. } | Self::Text { .. } => None,
+        }
+    }
+
+    /// Where a file copied to a server is on the machine it came from.
+    pub fn origin(&self) -> Option<&str> {
+        match self {
+            Self::Video { origin, .. } | Self::File { origin, .. } => origin.as_deref(),
+            Self::Image { .. } | Self::Text { .. } => None,
         }
     }
 
@@ -227,6 +259,7 @@ impl Attachment {
         match self {
             Self::Image { blob, .. } | Self::Text { blob, .. } => Some(blob),
             Self::Video { poster, .. } => poster.as_ref().map(|p| &p.blob),
+            Self::File { .. } => None,
         }
     }
 
@@ -238,7 +271,7 @@ impl Attachment {
     pub fn layout(&self) -> Option<&str> {
         match self {
             Self::Image { layout, .. } => layout.as_deref(),
-            Self::Text { .. } | Self::Video { .. } => None,
+            Self::Text { .. } | Self::Video { .. } | Self::File { .. } => None,
         }
     }
 
@@ -246,7 +279,7 @@ impl Attachment {
     pub fn terminal(&self) -> Option<&TerminalSource> {
         match self {
             Self::Text { terminal, .. } => terminal.as_ref(),
-            Self::Image { .. } | Self::Video { .. } => None,
+            Self::Image { .. } | Self::Video { .. } | Self::File { .. } => None,
         }
     }
 
@@ -272,7 +305,7 @@ impl Attachment {
                 let unit = if *lines == 1 { "line" } else { "lines" };
                 format!("{title} · {lines} {unit}")
             }
-            Self::Video { path, .. } => file_name(path).to_owned(),
+            Self::Video { path, .. } | Self::File { path, .. } => file_name(path).to_owned(),
         }
     }
 }

@@ -22,7 +22,7 @@ use chasm_shim_protocol::MAX_WRITE;
 
 /// The longest name an image attachment carries, in characters.
 const MAX_NAME: usize = 255;
-/// The longest path a video attachment carries, in bytes.
+/// The longest path a video or other file attachment carries, in bytes.
 const MAX_PATH: usize = 4096;
 
 /// How an agent gets at a text's file without asking the user: a harness
@@ -61,7 +61,8 @@ pub fn editable(text: String, mut attachments: Vec<Attachment>) -> (String, Vec<
 
 /// Why `attachments` can't be kept with a draft or prompt, if they
 /// can't: too many, an image of a type the agent doesn't take, a name
-/// too long, or a video's path relative, too long or over lines.
+/// too long, or a video's or other file's path relative, too long or over
+/// lines.
 pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
     if attachments.len() > MAX_ATTACHMENTS {
         return Err(format!(
@@ -80,9 +81,9 @@ pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
                     return Err(format!("an image's name is over {MAX_NAME} characters"));
                 }
             }
-            Attachment::Video { path, .. } => {
+            Attachment::Video { path, .. } | Attachment::File { path, .. } => {
                 if !path.starts_with('/') || path.len() > MAX_PATH || path.contains(['\n', '\r']) {
-                    return Err("a video's path must be absolute and on one line".to_owned());
+                    return Err("a file's path must be absolute and on one line".to_owned());
                 }
             }
             Attachment::Text { terminal, .. } => {
@@ -108,8 +109,8 @@ pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
 /// Why `attachments` can't be sent with a prompt of `text`, if they
 /// can't: as [`check_refs`] says, or together too large to write, or a
 /// file missing from the store, not a plain file, or of another size than
-/// its attachment says. It reads no file, and doesn't look for a video,
-/// which goes by path.
+/// its attachment says. It reads no file, and of those that go by path
+/// looks only for the ones copied here from another machine.
 pub fn check(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Result<(), String> {
     check_refs(attachments)?;
     let by_file = chasm_model::by_file(text, attachments);
@@ -125,7 +126,7 @@ pub fn check(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Re
                     Attachment::Image { bytes, .. } => bytes.div_ceil(3) * 4,
                     Attachment::Text { .. } if by_file.pasted.contains(&i) => 0,
                     Attachment::Text { bytes, .. } => *bytes,
-                    Attachment::Video { .. } => 0,
+                    Attachment::Video { .. } | Attachment::File { .. } => 0,
                 }
         })
         .sum();
@@ -133,6 +134,13 @@ pub fn check(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Re
         return Err(format!(
             "the attachments are over the {MAX_WRITE}-byte limit"
         ));
+    }
+    for path in attachments.iter().filter_map(Attachment::path) {
+        if attachments::incoming_id(&paths.data_dir, path).is_some()
+            && !fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        {
+            return Err(format!("{} is gone", chasm_model::file_name(path)));
+        }
     }
     for (blob, bytes) in attachments.iter().filter_map(Attachment::sent) {
         let path = attachments::path(paths, blob.as_str());
@@ -156,7 +164,7 @@ pub fn check(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Re
 /// What the agent gets for a prompt of `text` with `attachments`: each
 /// attachment in order, its [`source_line`] then an image as an image, a
 /// pasted text as text and a terminal's output marked as such
-/// ([`terminal_block`]), or a video as its path alone. Of texts too long
+/// ([`terminal_block`]), or a video or other file as its path alone. Of texts too long
 /// to go in full ([`chasm_model::by_file`]) it gets a reference to a file
 /// ([`pasted_reference`], [`message_reference`]). The prompt ends
 /// with `text`, the layouts of the delivered browser crops and the
@@ -175,7 +183,12 @@ pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> 
         .iter()
         .enumerate()
         .flat_map(|(i, a)| match (a, part(paths, a)) {
-            (Attachment::Video { path, .. }, _) => vec![PromptContent::Text(path.clone())],
+            (Attachment::Video { path, .. } | Attachment::File { path, .. }, _) => {
+                if let Some(id) = attachments::incoming_id(&paths.data_dir, path) {
+                    attachments::refresh_incoming(&paths.data_dir, id);
+                }
+                vec![PromptContent::Text(path.clone())]
+            }
             (_, Ok(part)) => {
                 if let Some(blob) = a.blob() {
                     attachments::refresh(paths, blob.as_str());
@@ -350,11 +363,11 @@ fn kind(a: &Attachment) -> SourceKind {
 }
 
 /// The line naming the file of attachment `a` that goes with it to the
-/// agent ([`chasm_model::source_line`]), or a video's own path.
+/// agent ([`chasm_model::source_line`]), or a video's or other file's own path.
 pub fn source_line(paths: &ChannelPaths, a: &Attachment) -> String {
     let blob = match a {
         Attachment::Image { blob, .. } | Attachment::Text { blob, .. } => blob,
-        Attachment::Video { path, .. } => return path.clone(),
+        Attachment::Video { path, .. } | Attachment::File { path, .. } => return path.clone(),
     };
     let path = attachments::path(paths, blob.as_str());
     chasm_model::source_line(kind(a), &path)
@@ -398,8 +411,8 @@ pub fn whole(paths: &ChannelPaths, long: Long<'_>, in_full: usize) -> Option<Who
 }
 
 /// What attachment `a` sends, or the note sent instead when its file
-/// can't be read or no longer holds what it named. A video sends its
-/// path.
+/// can't be read or no longer holds what it named. A video or other file
+/// sends its path.
 fn part(paths: &ChannelPaths, a: &Attachment) -> Result<PromptContent, String> {
     let Some((blob, _)) = a.sent() else {
         return Ok(PromptContent::Text(source_line(paths, a)));
@@ -420,7 +433,7 @@ fn part(paths: &ChannelPaths, a: &Attachment) -> Result<PromptContent, String> {
             media_type: media_type.clone(),
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
         },
-        Attachment::Text { .. } | Attachment::Video { .. } => {
+        Attachment::Text { .. } | Attachment::Video { .. } | Attachment::File { .. } => {
             PromptContent::Text(String::from_utf8_lossy(&bytes).into_owned())
         }
     })
@@ -708,6 +721,7 @@ mod tests {
                 width: 16,
                 height: 9,
             }),
+            origin: None,
         };
         let clip = video("/Movies/Back to Bug/a clip.mp4");
         // Neither its size nor a missing still or file holds it back.
@@ -722,6 +736,39 @@ mod tests {
         assert_eq!(from_json(&to_json(std::slice::from_ref(&clip))), [clip]);
         assert!(check_refs(&[video("clip.mp4")]).is_err());
         assert!(check_refs(&[video("/a\nb.mp4")]).is_err());
+    }
+
+    #[test]
+    fn a_file_from_another_machine_goes_by_its_path_while_it_is_here() {
+        use std::io::Write as _;
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let mut incoming = attachments::Incoming::new(&paths, "spec.pdf").unwrap();
+        incoming.write_all(b"%PDF").unwrap();
+        let path = incoming.finish().unwrap();
+        let file = Attachment::File {
+            path: path.to_str().unwrap().into(),
+            bytes: 4,
+            origin: Some("/Users/me/spec.pdf".into()),
+        };
+        let list = std::slice::from_ref(&file);
+        let dir = path.parent().unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH;
+        fs::File::open(dir).unwrap().set_modified(old).unwrap();
+        assert_eq!(check(&paths, "", list), Ok(()));
+        // The path it came from says nothing to the agent.
+        assert_eq!(
+            content(&paths, "read it", list),
+            [
+                PromptContent::Text(path.to_str().unwrap().into()),
+                PromptContent::Text("read it".into()),
+            ]
+        );
+        assert!(fs::metadata(dir).unwrap().modified().unwrap() > old);
+        assert_eq!(from_json(&to_json(list)), list);
+
+        fs::remove_file(&path).unwrap();
+        assert_eq!(check(&paths, "", list), Err("spec.pdf is gone".into()));
     }
 
     #[test]

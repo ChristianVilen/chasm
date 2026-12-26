@@ -248,6 +248,73 @@ fn prompts_pruned_with_their_rows_are_still_recalled() {
     );
 }
 
+/// Files from another machine go once nothing names them, and not before:
+/// a draft, a stashed one and a queued prompt keep theirs whatever its age.
+#[test]
+fn files_from_another_machine_go_once_unnamed() {
+    use std::io::Write as _;
+    let live = live(&[]);
+    let paths = &live.env.paths;
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    let put = |age: Option<SystemTime>| {
+        let mut file = chasm_core::attachments::Incoming::new(paths, "demo.mov").unwrap();
+        file.write_all(b"video").unwrap();
+        let path = file.finish().unwrap();
+        if let Some(at) = age {
+            let dir = fs::File::open(path.parent().unwrap()).unwrap();
+            dir.set_modified(at).unwrap();
+        }
+        path
+    };
+    let list = |path: &std::path::Path, video: bool| {
+        let (path, bytes, origin) = (path.to_str().unwrap().to_owned(), 5, None);
+        let file = match video {
+            true => Attachment::Video {
+                path,
+                bytes,
+                duration_ms: None,
+                poster: None,
+                origin,
+            },
+            false => Attachment::File {
+                path,
+                bytes,
+                origin,
+            },
+        };
+        serde_json::to_string(&[file]).unwrap()
+    };
+    let (drafted, stashed, queued) = (put(Some(old)), put(Some(old)), put(Some(old)));
+    let (unnamed, recent) = (put(Some(old)), put(None));
+    let db = live.env.db();
+    db.execute(
+        "INSERT INTO drafts (session_id, rev, text, attachments) VALUES ('s', 1, '', ?1)",
+        [list(&drafted, true)],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO draft_stash (stash_id, session_id, text, attachments, stashed_at) \
+         VALUES ('x', 's', '', ?1, 0)",
+        [list(&stashed, false)],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at, attachments) \
+         VALUES ('a', 's', '', 'queue', 'queued', 0, ?1)",
+        [list(&queued, false)],
+    )
+    .unwrap();
+    assert_eq!(prune(&live).attachments, 1);
+    assert!(!unnamed.parent().unwrap().exists());
+    for kept in [&drafted, &stashed, &queued, &recent] {
+        assert!(kept.is_file(), "{}", kept.display());
+    }
+    db.execute_batch("DELETE FROM drafts; DELETE FROM draft_stash; DELETE FROM prompts;")
+        .unwrap();
+    assert_eq!(prune(&live).attachments, 3);
+    assert!(recent.is_file() && !drafted.exists());
+}
+
 /// An agent may pass an attachment's path on in text no list names, so a
 /// file sent stays a window past its send once no prompt names it.
 #[test]

@@ -98,6 +98,7 @@ impl ChatView {
             let toggled = key.clone();
             let (viewed, shown) = (me.clone(), attachments.to_vec());
             let (asked, sent) = (me.clone(), attachments.to_vec());
+            let (opening, files) = (me.clone(), attachments.to_vec());
             let thumbs = crate::chat::attachments::thumbnails(
                 attachments,
                 &|i, a| (!here[i]).then(|| unavailable_attachment(a, ix, i)),
@@ -115,6 +116,15 @@ impl ChatView {
                         .update(cx, |this, cx| {
                             if !this.dragged(cx) {
                                 this.open_image(shown[i].clone(), window, cx)
+                            }
+                        })
+                        .ok();
+                },
+                move |i, cx| {
+                    opening
+                        .update(cx, |this, cx| {
+                            if !this.dragged(cx) {
+                                this.open_file(&files[i], cx)
                             }
                         })
                         .ok();
@@ -1017,7 +1027,12 @@ pub(crate) fn remote_attachment_summary(
             ),
             None,
         ),
-        chasm_model::Attachment::Video { path, bytes, .. } => {
+        chasm_model::Attachment::Video { path, bytes, .. }
+        | chasm_model::Attachment::File { path, bytes, .. } => {
+            let kind = match attachment {
+                chasm_model::Attachment::Video { .. } => "Video",
+                _ => "File",
+            };
             let base = path
                 .rsplit('/')
                 .next()
@@ -1025,7 +1040,7 @@ pub(crate) fn remote_attachment_summary(
                 .unwrap_or(path);
             (
                 format!(
-                    "Video unavailable ({base}, {})",
+                    "{kind} unavailable ({base}, {})",
                     crate::transfer::machine::format_bytes(*bytes)
                 ),
                 Some(path.clone()),
@@ -1040,7 +1055,9 @@ fn unavailable_attachment(attachment: &chasm_model::Attachment, ix: usize, i: us
     let (label, remote_path) = remote_attachment_summary(attachment);
     let glyph = match attachment {
         chasm_model::Attachment::Image { .. } => Icon::Image,
-        chasm_model::Attachment::Text { .. } | chasm_model::Attachment::Video { .. } => Icon::File,
+        chasm_model::Attachment::Text { .. }
+        | chasm_model::Attachment::Video { .. }
+        | chasm_model::Attachment::File { .. } => Icon::File,
     };
     div()
         .flex()

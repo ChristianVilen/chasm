@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use super::listener::{Accepting, bind_near};
 use super::mux::{self, Limits, Mux, Reset, STREAM_STACK};
 use super::read_frames;
-use crate::ssh::{SshConfig, SshError, TunnelProcess, open_tunnel};
+use crate::ssh::{BridgeEnds, SshConfig, SshError, open_tunnel};
 
 /// How long a port may take to answer.
 const ANSWER: Duration = Duration::from_secs(6);
@@ -452,9 +452,9 @@ impl Inner {
     }
 
     /// Carries streams over `process` until it ends or isn't wanted.
-    fn carry(self: &Arc<Self>, process: TunnelProcess, config: &SshConfig) {
+    fn carry(self: &Arc<Self>, process: BridgeEnds, config: &SshConfig) {
         let timing = config.timing;
-        let TunnelProcess {
+        let BridgeEnds {
             stdin,
             stdout,
             child,

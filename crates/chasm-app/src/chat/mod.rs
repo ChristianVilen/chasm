@@ -1254,6 +1254,23 @@ impl ChatView {
         attachments::is_here(self.hub.read(cx).host(), a, cx)
     }
 
+    /// Opens the video `a` in its app, or shows another file in its folder.
+    /// Of one copied to a server that is the file it was copied from, and
+    /// says so if this machine doesn't have that as it was.
+    pub(super) fn open_file(&mut self, a: &chasm_model::Attachment, cx: &mut Context<Self>) {
+        let Some(path) = a.origin().or(a.path()).map(std::path::Path::new) else {
+            return;
+        };
+        if self.is_remote(cx) && !attachments::origin_is_here(a) {
+            let text = format!("{} isn't on this machine any more.", a.label());
+            let session = self.session;
+            self.actions
+                .update(cx, |a, cx| a.set_notice(session, text, cx));
+            return;
+        }
+        attachments::video::open(path, cx);
+    }
+
     /// Marks this machine's copy of `a`, of a prompt on a server, used now,
     /// once per chat view. The chasmd here knows of no prompt that names
     /// it, and deletes one long unused.
@@ -1284,7 +1301,8 @@ impl ChatView {
         (self.drop_over, self.drop_over_host) = (false, false);
         cx.notify();
         if self.takes_drops() {
-            self.take_in(attachments::dropped(paths.paths()), window, cx);
+            let intakes = attachments::dropped(paths.paths(), self.is_remote(cx));
+            self.take_in(intakes, window, cx);
         }
     }
 

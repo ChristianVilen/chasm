@@ -15,6 +15,7 @@
 //!   separately from the chasmd connection.
 //! - [`tunnel::PortForwarder`] opens a server's ports on this machine's
 //!   loopback, over an SSH process of its own.
+//! - [`send_file::send_file`] copies a file to a server, likewise.
 //!
 //! A consumer loop:
 //!
@@ -37,6 +38,7 @@ pub mod bridge;
 mod conn;
 mod core;
 pub mod ctl;
+pub mod send_file;
 pub mod ssh;
 mod store;
 pub mod terminal;

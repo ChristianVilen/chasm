@@ -329,6 +329,7 @@ pub fn item_text(seq: u64, item: &Item) -> String {
             for a in attachments {
                 let _ = match a {
                     chasm_model::Attachment::Video { path, .. } => write!(line, " [Video: {path}]"),
+                    chasm_model::Attachment::File { path, .. } => write!(line, " [File: {path}]"),
                     _ => match a.blob() {
                         Some(blob) => write!(line, " [{}: {blob}]", a.label()),
                         None => write!(line, " [{}]", a.label()),

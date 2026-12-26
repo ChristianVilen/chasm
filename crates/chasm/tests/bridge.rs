@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use chasm_client::bridge::{
@@ -16,6 +16,7 @@ use chasm_client::bridge::{
     BridgeReady, BridgeStatus, BridgeTiming, DaemonState, read_bounded_payload, read_bridge_frame,
     read_handshake, write_bridge_frame, write_handshake,
 };
+use chasm_client::send_file::{Transfer, send_file};
 use chasm_client::ssh::{
     SshConfig, SshConnector, SshError, SshTransport, download_transfer_bundle,
     open_terminal_stream, put_attachment, put_picture, upload_transfer_bundle,
@@ -150,6 +151,22 @@ fn main() {
         (
             "attachment_reaches_the_servers_store",
             attachment_reaches_the_servers_store,
+        ),
+        (
+            "a_file_of_any_size_reaches_the_server_under_its_name",
+            a_file_of_any_size_reaches_the_server_under_its_name,
+        ),
+        (
+            "a_file_that_breaks_off_leaves_nothing_on_the_server",
+            a_file_that_breaks_off_leaves_nothing_on_the_server,
+        ),
+        (
+            "a_file_the_server_has_no_room_for_is_refused_at_once",
+            a_file_the_server_has_no_room_for_is_refused_at_once,
+        ),
+        (
+            "a_file_that_stalls_is_given_up",
+            a_file_that_stalls_is_given_up,
         ),
         (
             "picture_reaches_the_agent_on_the_server",
@@ -1481,6 +1498,11 @@ impl Reached {
         )
     }
 
+    fn paths(&self) -> ChannelPaths {
+        let channel = Channel::parse(&self.chasm.channel).unwrap();
+        ChannelPaths::new(channel, self.chasm.home.path(), 0)
+    }
+
     fn starts(&self) -> usize {
         std::fs::read_to_string(self.dir.path().join("starts")).map_or(0, |s| s.lines().count())
     }
@@ -1702,6 +1724,170 @@ fn attachment_reaches_the_servers_store() {
         put_attachment(&config, b"x"),
         Err(SshError::Outdated)
     ));
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What the server has of files sent for agents to read.
+fn incoming(server: &Reached) -> Vec<std::path::PathBuf> {
+    let texts = chasm_core::attachments::texts_dir(&server.paths().data_dir);
+    let list = |dir: &std::path::Path| {
+        (std::fs::read_dir(dir).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .collect::<Vec<_>>()
+    };
+    let (dirs, files): (Vec<_>, Vec<_>) = list(&texts).into_iter().partition(|p| p.is_dir());
+    let within = dirs.into_iter().flat_map(|dir| match list(&dir) {
+        files if files.is_empty() => vec![dir],
+        files => files,
+    });
+    within.chain(files).collect()
+}
+
+fn a_file_of_any_size_reaches_the_server_under_its_name() {
+    use std::io::Write as _;
+    let server = Reached::start("file");
+    let here = tempfile::tempdir().unwrap();
+    let path = here.path().join("demo.mov");
+    // Over what an attachment may have, and no whole number of chunks.
+    let block: Vec<u8> = (0..1_000_003u32).map(|n| (n % 251) as u8).collect();
+    let mut file = std::fs::File::create(&path).unwrap();
+    for _ in 0..40 {
+        file.write_all(&block).unwrap();
+    }
+    drop(file);
+    let transfer = Transfer::default();
+    let there = send_file(&server.config(), &path, "demo.mov", &transfer).unwrap();
+    let there = std::path::PathBuf::from(there);
+    assert!(there.ends_with("demo.mov"));
+    assert_eq!(transfer.arrived(), 40 * block.len() as u64);
+    assert!(std::fs::read(&there).unwrap() == std::fs::read(&path).unwrap());
+
+    // Another of its name, a name of its own making, and an empty one.
+    let small = here.path().join("small");
+    std::fs::write(&small, b"").unwrap();
+    for name in ["demo.mov", "../../../../demo.mov"] {
+        let other = send_file(&server.config(), &small, name, &Transfer::default()).unwrap();
+        let other = std::path::PathBuf::from(other);
+        assert_ne!(other, there);
+        assert!(other.ends_with("demo.mov"));
+        assert_eq!(std::fs::read(&other).unwrap(), b"");
+    }
+    let sent = incoming(&server);
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(send_file(&server.config(), here.path(), "dir", &Transfer::default()).is_err());
+}
+
+fn a_file_that_breaks_off_leaves_nothing_on_the_server() {
+    let server = Reached::start("file-broken");
+    let here = tempfile::tempdir().unwrap();
+    let path = here.path().join("demo.mov");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(4 << 30)
+        .unwrap();
+    // Canceled on its way.
+    let transfer = Arc::new(Transfer::default());
+    let sending = {
+        let (config, transfer) = (server.config(), transfer.clone());
+        let path = path.clone();
+        std::thread::spawn(move || send_file(&config, &path, "demo.mov", &transfer))
+    };
+    wait_until("some of it to arrive", || transfer.arrived() > 0);
+    assert_eq!(incoming(&server).len(), 1);
+    transfer.cancel();
+    let ended = sending.join().unwrap();
+    assert!(
+        matches!(&ended, Err(SshError::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted),
+        "{ended:?}"
+    );
+    wait_until("the rest to go", || incoming(&server).is_empty());
+
+    // Changed on its way.
+    let transfer = Arc::new(Transfer::default());
+    let sending = {
+        let (config, transfer) = (server.config(), transfer.clone());
+        let path = path.clone();
+        std::thread::spawn(move || send_file(&config, &path, "demo.mov", &transfer))
+    };
+    wait_until("some of it to arrive", || transfer.arrived() > 0);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(1)
+        .unwrap();
+    let ended = sending.join().unwrap().unwrap_err().to_string();
+    assert!(ended.contains("it changed"), "{ended}");
+    wait_until("the rest to go", || incoming(&server).is_empty());
+}
+
+fn a_file_the_server_has_no_room_for_is_refused_at_once() {
+    let server = Reached::start("file-room");
+    let here = tempfile::tempdir().unwrap();
+    let path = here.path().join("demo.mov");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(8 << 40)
+        .unwrap();
+    let transfer = Transfer::default();
+    let refused = send_file(&server.config(), &path, "demo.mov", &transfer).unwrap_err();
+    assert!(
+        refused.to_string().contains("too little space"),
+        "{refused}"
+    );
+    assert_eq!(transfer.arrived(), 0);
+    wait_until("nothing to be left", || incoming(&server).is_empty());
+
+    let old = "echo \"error: unexpected argument '--file' found\" >&2; exit 2";
+    let config = SshConfig::new(
+        SshTransport::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), old.into()],
+            env: Vec::new(),
+        },
+        &server.chasm.channel,
+    );
+    assert!(matches!(
+        send_file(&config, &path, "demo.mov", &Transfer::default()),
+        Err(SshError::Outdated)
+    ));
+}
+
+/// A client that goes quiet doesn't hold the server's end open, nor what it
+/// sent.
+fn a_file_that_stalls_is_given_up() {
+    let server = Reached::start("file-stall");
+    let here = tempfile::tempdir().unwrap();
+    let path = here.path().join("demo.mov");
+    std::fs::write(&path, vec![7u8; 1 << 20]).unwrap();
+    // A server that takes the file's name and then says nothing.
+    let mut config = server.config();
+    config.timing.heartbeat_timeout = Duration::from_millis(300);
+    let SshTransport::Command { program, .. } = &mut config.transport else {
+        unreachable!()
+    };
+    let quiet = here.path().join("quiet");
+    std::fs::write(
+        &quiet,
+        format!(
+            "#!/bin/sh\n(head -c 1000; exec sleep 5) | '{}' \"$@\"\n",
+            program.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&quiet, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    *program = quiet;
+    let start = Instant::now();
+    assert!(send_file(&config, &path, "demo.mov", &Transfer::default()).is_err());
+    assert!(start.elapsed() < Duration::from_secs(4));
+    wait_until("nothing to be left", || incoming(&server).is_empty());
 }
 
 /// A screenshot that an agent on the server asks for: the app puts it

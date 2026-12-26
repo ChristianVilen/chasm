@@ -1187,6 +1187,7 @@ dependencies = [
  "serde",
  "sha2 0.11.3",
  "tempfile",
+ "ulid",
  "windows-sys 0.61.2",
 ]
 

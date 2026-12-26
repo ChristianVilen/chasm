@@ -55,6 +55,8 @@ const TUNNEL_ARG: &str = "--tunnel";
 const ATTACHMENT_ARG: &str = "--attachment";
 /// Argument that starts a bridge in [`BridgeMode::Picture`].
 const PICTURE_ARG: &str = "--picture";
+/// Argument that starts a bridge in [`BridgeMode::File`].
+const FILE_ARG: &str = "--file";
 /// Grace wait for a bridge child to exit on clean EOF before SIGKILL.
 const CHILD_EXIT_GRACE: Duration = Duration::from_millis(500);
 
@@ -1478,6 +1480,7 @@ fn mode_arg(mode: BridgeMode) -> Option<&'static str> {
         BridgeMode::Tunnel => Some(TUNNEL_ARG),
         BridgeMode::Attachment => Some(ATTACHMENT_ARG),
         BridgeMode::Picture => Some(PICTURE_ARG),
+        BridgeMode::File => Some(FILE_ARG),
         _ => None,
     }
 }
@@ -1549,19 +1552,35 @@ fn read_bulk_answer(mut stdout: &std::process::ChildStdout) -> io::Result<Option
     crate::bridge::read_bulk_frame(&mut stdout)
 }
 
-/// A verified `chasm bridge --tunnel` process and its two ends. Dropping it
-/// ends the process.
-pub(crate) struct TunnelProcess {
+/// A verified `chasm bridge --file` process and its two ends, unless `stop`
+/// is set before it is up.
+pub(crate) fn open_file_bridge(
+    config: &SshConfig,
+    stop: &AtomicBool,
+) -> Result<BridgeEnds, SshError> {
+    config.validate().map_err(SshError::InvalidConfig)?;
+    let (proc, _) = start_bridge_until(config, BridgeMode::File, None, None, stop)?;
+    let (child, stdin, stdout) = proc.into_proxy_parts()?;
+    Ok(BridgeEnds {
+        stdin,
+        stdout,
+        child,
+    })
+}
+
+/// A verified `chasm bridge` process and its two ends. Dropping it ends the
+/// process.
+pub(crate) struct BridgeEnds {
     pub stdin: std::process::ChildStdin,
     pub stdout: std::process::ChildStdout,
     pub child: ChildGuard,
 }
 
-pub(crate) fn open_tunnel(config: &SshConfig) -> Result<TunnelProcess, SshError> {
+pub(crate) fn open_tunnel(config: &SshConfig) -> Result<BridgeEnds, SshError> {
     config.validate().map_err(SshError::InvalidConfig)?;
     let (proc, _) = start_bridge(config, BridgeMode::Tunnel, None, None)?;
     let (child, stdin, stdout) = proc.into_proxy_parts()?;
-    Ok(TunnelProcess {
+    Ok(BridgeEnds {
         stdin,
         stdout,
         child,
@@ -1582,20 +1601,29 @@ fn start_bridge(
     terminal: Option<(TerminalId, RunSeq)>,
     handle: Option<SshHandle>,
 ) -> Result<(BridgeProcess, BridgeReady), SshError> {
+    start_bridge_until(config, mode, terminal, handle, &AtomicBool::new(false))
+}
+
+/// [`start_bridge`], given up once `stop` is set.
+fn start_bridge_until(
+    config: &SshConfig,
+    mode: BridgeMode,
+    terminal: Option<(TerminalId, RunSeq)>,
+    handle: Option<SshHandle>,
+    stop: &AtomicBool,
+) -> Result<(BridgeProcess, BridgeReady), SshError> {
     let args = bridge_args(config, mode, terminal);
     let mut proc = BridgeProcess::spawn(config, &args, handle)?;
 
-    let stop = Arc::new(AtomicBool::new(false));
     let deadline = Instant::now() + config.timing.startup_timeout;
     let handshake = match proc
         .stdout
         .as_ref()
         .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))
-        .and_then(|stdout| read_handshake_with_timeout(stdout, deadline, &stop))
+        .and_then(|stdout| read_handshake_with_timeout(stdout, deadline, stop))
     {
         Ok(hs) => hs,
         Err(err) => {
-            stop.store(true, Ordering::Release);
             proc.terminate();
             proc.wait_stderr();
             let stderr = proc.stderr_snapshot();
@@ -1616,7 +1644,6 @@ fn start_bridge(
     };
 
     let ready = validate_handshake(config, mode, terminal, handshake).inspect_err(|_| {
-        stop.store(true, Ordering::Release);
         proc.terminate();
     })?;
     Ok((proc, ready))
@@ -1755,7 +1782,8 @@ fn validate_handshake(
                     | BridgeMode::TransferDownload
                     | BridgeMode::Tunnel
                     | BridgeMode::Attachment
-                    | BridgeMode::Picture,
+                    | BridgeMode::Picture
+                    | BridgeMode::File,
                     _,
                     None,
                 ) => {
@@ -2264,7 +2292,7 @@ impl ChildGuard {
         }
     }
 
-    fn terminate(&mut self) {
+    pub(crate) fn terminate(&mut self) {
         if let Some(mut child) = self.0.take() {
             terminate_child(&mut child);
         }

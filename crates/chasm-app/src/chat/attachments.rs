@@ -409,8 +409,8 @@ pub fn paths(cx: &App) -> Option<ChannelPaths> {
 /// What a paste or drop brings into the composer.
 #[derive(Debug, PartialEq)]
 pub enum Intake {
-    /// Images, videos and large pastes, to read and store off the main
-    /// thread.
+    /// Images, videos and large pastes, and in a chat on a server any other
+    /// file, to read and store off the main thread.
     Files(Vec<Pending>),
     /// Text to put at the cursor.
     Text(String),
@@ -426,6 +426,8 @@ pub enum Pending {
     ImageFile(PathBuf),
     /// A video, attached by its path.
     Video(PathBuf),
+    /// Any other file, to be copied to a server.
+    File(PathBuf),
     Text(String),
     Terminal(SelectedText),
 }
@@ -438,8 +440,9 @@ pub struct SelectedText {
 }
 
 /// What dropped `paths` bring: their images and videos as attachments,
-/// and every other path as its mention ([`mention`]).
-pub fn dropped(paths: &[PathBuf]) -> Vec<Intake> {
+/// and every other path as its mention ([`mention`]). In a chat on a server
+/// (`remote`), where a path here names nothing, any file is an attachment.
+pub fn dropped(paths: &[PathBuf], remote: bool) -> Vec<Intake> {
     let mut files = Vec::new();
     let mut others = Vec::new();
     for p in paths {
@@ -447,6 +450,8 @@ pub fn dropped(paths: &[PathBuf]) -> Vec<Intake> {
             files.push(Pending::ImageFile(p.clone()));
         } else if video::is_video_path(p) && p.is_absolute() {
             files.push(Pending::Video(p.clone()));
+        } else if remote {
+            files.push(Pending::File(p.clone()));
         } else {
             others.push(p);
         }
@@ -479,7 +484,7 @@ pub fn pasted(item: &mut gpui::ClipboardItem, remote: bool) -> Option<Vec<Intake
         ClipboardEntry::ExternalPaths(paths) => Some(paths),
         _ => None,
     }) {
-        return Some(dropped(paths.paths()));
+        return Some(dropped(paths.paths(), remote));
     }
     // An image copied in an app may come with text, such as its name: the
     // image wins.
@@ -507,27 +512,6 @@ pub fn pasted(item: &mut gpui::ClipboardItem, remote: bool) -> Option<Vec<Intake
         )]);
     }
     (text.chars().count() > LARGE_PASTE).then(|| vec![Intake::Files(vec![Pending::Text(text)])])
-}
-
-/// Leaves of `intakes` what can go to a server, whose agent can't read this
-/// machine's files: images and pasted text, but no mention of a file or
-/// folder here and no video, which is attached by its path. Whether that
-/// left anything out.
-pub fn keep_sendable(intakes: &mut Vec<Intake>) -> bool {
-    let mut all = true;
-    intakes.retain_mut(|intake| match intake {
-        Intake::Text(_) => {
-            all = false;
-            false
-        }
-        Intake::Files(files) => {
-            let before = files.len();
-            files.retain(|f| !matches!(f, Pending::Video(_)));
-            all &= files.len() == before;
-            !files.is_empty()
-        }
-    });
-    !all
 }
 
 /// Whether `path` names an image by its extension.
@@ -586,13 +570,26 @@ pub fn import(paths: &ChannelPaths, pending: Pending) -> Result<Attachment, Stri
 /// Whether what `a` shows can be read on this machine, for a prompt in a
 /// chat on `host`: always for a chat here, which says itself what is gone.
 /// One of a server's is if its file went there from here, as a name in the
-/// store stands for one content only. A video's path there is no file here.
+/// store stands for one content only. Of a video its still or the file it was
+/// copied from will do, and another file shows only its name.
 pub fn is_here(host: &crate::hosts::HostId, a: &Attachment, cx: &App) -> bool {
     host.is_local()
-        || !matches!(a, Attachment::Video { .. })
-            && (a.blob().zip(paths(cx))).is_some_and(|(blob, paths)| {
-                chasm_core::attachments::path(&paths, blob.as_str()).is_file()
-            })
+        || matches!(a, Attachment::File { .. })
+        || (a.blob().zip(paths(cx))).is_some_and(|(blob, paths)| {
+            chasm_core::attachments::path(&paths, blob.as_str()).is_file()
+        })
+        || origin_is_here(a)
+}
+
+/// Whether the file that `a` is or was copied from is on this machine, of
+/// the size it had. One of its path may be another's.
+pub fn origin_is_here(a: &Attachment) -> bool {
+    let (Attachment::Video { bytes, .. } | Attachment::File { bytes, .. }) = a else {
+        return false;
+    };
+    (a.origin().or(a.path()))
+        .and_then(|path| std::fs::metadata(path).ok())
+        .is_some_and(|m| m.is_file() && m.len() == *bytes)
 }
 
 fn import_text(
@@ -629,6 +626,11 @@ pub fn summary(attachments: &[Attachment]) -> Option<String> {
         0 => {}
         1 => parts.push("video".to_owned()),
         n => parts.push(format!("{n} videos")),
+    }
+    match files {
+        0 => {}
+        1 => parts.push("1 file".to_owned()),
+        n => parts.push(format!("{n} files")),
     }
     match texts {
         0 => {}
@@ -671,6 +673,7 @@ fn picture(
             }),
             Icon::Video,
         ),
+        Attachment::File { .. } => (None, Icon::File),
         _ => (images::thumbnail(a, window, cx), Icon::Image),
     };
     match shown {
@@ -985,11 +988,16 @@ fn sent_chip(id: ElementId, a: &Attachment, bytes: u64, lines: u32, open: bool) 
 
 /// A composer chip (`.chip`) for `a`, what has no picture to show as a
 /// [`tiles`] tile: a video without a still. Its × removes it, a click
-/// opens the video, and it is ringed if `picked` for a key to remove.
-pub fn chip(
+/// opens the video, and it is ringed if `picked` for a key to remove. While
+/// `busy`, on its way to a server, a spinner stands for its glyph and how far
+/// it is for its length.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn chip(
     id: usize,
     a: &Attachment,
     picked: bool,
+    busy: Option<tiles::Busy>,
+    on_open: impl Fn(&mut Window, &mut App) + 'static,
     on_remove: impl Fn(&mut App) + 'static,
     window: &Window,
     cx: &mut App,
@@ -1007,11 +1015,28 @@ pub fn chip(
         Attachment::Video {
             bytes, duration_ms, ..
         } => video::detail(*duration_ms, *bytes),
+        Attachment::File { bytes, .. } => crate::fmt::bytes(*bytes),
     };
-    let video = match a {
-        Attachment::Video { path, .. } => Some(SharedString::from(path.clone())),
-        _ => None,
+    let detail = match busy.and_then(|b| b.percent) {
+        Some(percent) => format!("{percent}%"),
+        None => detail,
     };
+    let lead = match busy {
+        Some(_) => div()
+            .debug_selector(move || format!("attachment-busy-{id}"))
+            .size(style::r(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::icons::status_icon(
+                Icon::StatusRunning,
+                style::icon::I12,
+                style::muted(),
+            ))
+            .into_any_element(),
+        None => picture(a, 18., 18., style::radius::R3, window, cx),
+    };
+    let path = (a.origin().or(a.path())).map(|p| SharedString::from(p.to_owned()));
     div()
         .id(("attachment", id))
         .debug_selector(move || format!("attachment-{id}"))
@@ -1034,11 +1059,7 @@ pub fn chip(
                 .bg(style::mix(style::accent(), 0.14, style::panel()))
                 .text_color(style::text())
         })
-        .child(
-            div()
-                .flex_none()
-                .child(picture(a, 18., 18., style::radius::R3, window, cx)),
-        )
+        .child(div().flex_none().child(lead))
         .child(
             div()
                 .min_w_0()
@@ -1053,12 +1074,11 @@ pub fn chip(
                 .text_color(style::faint())
                 .child(SharedString::from(detail)),
         )
-        .when_some(video, |chip, path| {
-            let tip = path.clone();
+        .when_some(path, |chip, path| {
             chip.cursor_pointer()
                 .hover(|s| s.bg(style::panel2()))
-                .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-                .on_click(move |_, _, cx| video::open(Path::new(&*path), cx))
+                .tooltip(move |_, cx| crate::tooltip::text(path.clone(), cx))
+                .on_click(move |_, window, cx| on_open(window, cx))
         })
         .child(
             div()
@@ -1128,8 +1148,8 @@ pub(super) fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {
 
 /// The images of a sent prompt, as thumbnails above its text, which
 /// `on_view` shows at full size by its index, its videos as stills or
-/// chips that open them in their app, and a chip for each pasted
-/// text, which `on_open` opens or closes by its index, open if `open` says
+/// chips and its other files as chips, which `on_file` opens, and a chip for
+/// each pasted text, which `on_open` opens or closes by its index, open if `open` says
 /// so. One that `instead` gives something for shows as that.
 #[allow(clippy::too_many_arguments)]
 pub fn thumbnails(
@@ -1138,6 +1158,7 @@ pub fn thumbnails(
     open: &dyn Fn(usize) -> bool,
     on_open: impl Fn(usize, &mut App) + Clone + 'static,
     on_view: impl Fn(usize, &mut gpui::Window, &mut App) + Clone + 'static,
+    on_file: impl Fn(usize, &mut App) + Clone + 'static,
     on_menu: impl Fn(usize, gpui::Point<gpui::Pixels>, &mut App) + Clone + 'static,
     window: &Window,
     cx: &mut App,
@@ -1172,7 +1193,12 @@ pub fn thumbnails(
                 .on_click(move |_, _, cx| on_open(i, cx))
                 .into_any_element()
         }
-        Attachment::Video { .. } => sent_video(i, a, window, cx),
+        Attachment::Video { .. } | Attachment::File { .. } => {
+            let on_file = on_file.clone();
+            sent_file(i, a, window, cx)
+                .on_click(move |_, _, cx| on_file(i, cx))
+                .into_any_element()
+        }
     };
     let items: Vec<AnyElement> = (attachments.iter().enumerate())
         .map(|(i, a)| instead(i, a).unwrap_or_else(|| item(i, a)))
@@ -1189,35 +1215,63 @@ pub fn thumbnails(
 }
 
 /// A sent video in the transcript: its still, with a play mark and its
-/// name and duration under it, or without a still a chip with its icon.
-/// A click opens it in its app.
-fn sent_video(i: usize, a: &Attachment, window: &Window, cx: &mut App) -> AnyElement {
-    let Attachment::Video {
-        path,
-        bytes,
-        duration_ms,
-        poster,
-    } = a
-    else {
-        return div().into_any_element();
+/// name and duration under it, or without a still a chip with its icon, as
+/// any other file is.
+fn sent_file(i: usize, a: &Attachment, window: &Window, cx: &mut App) -> Stateful<Div> {
+    let label = SharedString::from(a.label());
+    let card = match a {
+        Attachment::Video {
+            bytes,
+            duration_ms,
+            poster,
+            ..
+        } => {
+            let still = poster.as_ref().map(|poster| {
+                let (w, h) = thumbnail_size(poster.width, poster.height);
+                picture(a, w, h, style::radius::R7, window, cx)
+            });
+            video_card(label, video::detail(*duration_ms, *bytes).into(), still)
+        }
+        Attachment::File { bytes, .. } => {
+            file_chip(Icon::File, label, crate::fmt::bytes(*bytes).into())
+        }
+        Attachment::Image { .. } | Attachment::Text { .. } => div(),
     };
-    let still = poster.as_ref().map(|poster| {
-        let (w, h) = thumbnail_size(poster.width, poster.height);
-        picture(a, w, h, style::radius::R7, window, cx)
-    });
-    let tip = SharedString::from(path.clone());
-    let path = PathBuf::from(path);
-    video_card(
-        a.label().into(),
-        video::detail(*duration_ms, *bytes).into(),
-        still,
-    )
-    .id(("video", i))
-    .flex_none()
-    .cursor_pointer()
-    .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-    .on_click(move |_, _, cx| video::open(&path, cx))
-    .into_any_element()
+    let tip = SharedString::from(a.path().unwrap_or_default().to_owned());
+    card.id(("video", i))
+        .debug_selector(move || format!("sent-file-{i}"))
+        .flex_none()
+        .cursor_pointer()
+        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+}
+
+/// A file as a chip: its kind's `glyph`, `label` and `detail`.
+fn file_chip(glyph: Icon, label: SharedString, detail: SharedString) -> Div {
+    div()
+        .h(style::height::H26)
+        .max_w(style::r(260.))
+        .pl(style::r(9.))
+        .pr(style::r(9.))
+        .flex()
+        .items_center()
+        .gap(style::r(7.))
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R6)
+        .bg(style::panel())
+        .ty(style::ty::CAPTION)
+        .text_color(style::text2())
+        .hover(|s| s.bg(style::panel2()))
+        .child(icon(glyph, style::icon::I12).text_color(style::faint()))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .child(div().flex_none().text_color(style::faint()).child(detail))
 }
 
 /// A video's card: its `still` with a play mark and `label` and `detail`
@@ -1229,31 +1283,7 @@ pub(super) fn video_card(
     still: Option<AnyElement>,
 ) -> Div {
     let Some(picture) = still else {
-        return div()
-            .h(style::height::H26)
-            .max_w(style::r(260.))
-            .pl(style::r(9.))
-            .pr(style::r(9.))
-            .flex()
-            .items_center()
-            .gap(style::r(7.))
-            .border_1()
-            .border_color(style::border())
-            .rounded(style::radius::R6)
-            .bg(style::panel())
-            .ty(style::ty::CAPTION)
-            .text_color(style::text2())
-            .hover(|s| s.bg(style::panel2()))
-            .child(icon(Icon::Video, style::icon::I12).text_color(style::faint()))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(label),
-            )
-            .child(div().flex_none().text_color(style::faint()).child(detail));
+        return file_chip(Icon::Video, label, detail);
     };
     let play = div()
         .absolute()
@@ -1550,11 +1580,14 @@ mod tests {
 
     #[test]
     fn drops_split_images_from_paths() {
-        let got = dropped(&[
-            PathBuf::from("/tmp/a b.png"),
-            PathBuf::from("/tmp/notes (1).txt"),
-            PathBuf::from("/tmp/x.rs"),
-        ]);
+        let got = dropped(
+            &[
+                PathBuf::from("/tmp/a b.png"),
+                PathBuf::from("/tmp/notes (1).txt"),
+                PathBuf::from("/tmp/x.rs"),
+            ],
+            false,
+        );
         assert_eq!(
             got,
             [
@@ -1572,12 +1605,15 @@ mod tests {
         let plain = dir.path().join("plain");
         std::fs::create_dir(&plain).unwrap();
         let shown = |p: &Path| p.to_string_lossy().into_owned();
-        let got = dropped(&[
-            folder.clone(),
-            plain.clone(),
-            PathBuf::from("/tmp/SECURITY-AUDIT.md"),
-            PathBuf::from("/tmp/odd\"name.md"),
-        ]);
+        let got = dropped(
+            &[
+                folder.clone(),
+                plain.clone(),
+                PathBuf::from("/tmp/SECURITY-AUDIT.md"),
+                PathBuf::from("/tmp/odd\"name.md"),
+            ],
+            false,
+        );
         assert_eq!(
             got,
             [Intake::Text(format!(
@@ -1615,13 +1651,16 @@ mod tests {
                 path.to_owned()
             }
         };
-        let got = dropped(&[
-            PathBuf::from(absolute("/Movies/Back to Bug/clip 1.MP4")),
-            PathBuf::from("/tmp/a.png"),
-            PathBuf::from(absolute("/tmp/b.mov")),
-            PathBuf::from("relative.webm"),
-            PathBuf::from("/tmp/notes.txt"),
-        ]);
+        let got = dropped(
+            &[
+                PathBuf::from(absolute("/Movies/Back to Bug/clip 1.MP4")),
+                PathBuf::from("/tmp/a.png"),
+                PathBuf::from(absolute("/tmp/b.mov")),
+                PathBuf::from("relative.webm"),
+                PathBuf::from("/tmp/notes.txt"),
+            ],
+            false,
+        );
         assert_eq!(
             got,
             [
@@ -1737,6 +1776,7 @@ mod tests {
             bytes: 1,
             duration_ms: None,
             poster: None,
+            origin: None,
         };
         assert_eq!(
             with_summary("why", &[video.clone(), video.clone()]),

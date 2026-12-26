@@ -612,27 +612,35 @@ impl Actions {
         }
     }
 
-    /// Puts the files of `made` in this host's store, off the main thread,
-    /// where they aren't in it: on a server. Each that doesn't get there
-    /// becomes the reason.
+    /// Puts the files of `uploads` where this host's agents get them, off
+    /// the main thread, if it is a server and they aren't there yet. Gives
+    /// each as it is attached, or the reason it didn't get there.
     pub(crate) fn upload(
         &self,
-        made: Vec<Result<Attachment, String>>,
+        uploads: Vec<Upload>,
         cx: &App,
     ) -> Task<Vec<Result<Attachment, String>>> {
         let (Some(store), Some(paths)) = (ServerStore::of(&self.host, cx), attachments::paths(cx))
         else {
-            return Task::ready(made);
+            return Task::ready(uploads.into_iter().map(|u| Ok(u.file)).collect());
         };
-        cx.background_spawn(async move {
-            let put = |a: Attachment| {
-                let what = match a {
-                    Attachment::Text { .. } => "the pasted text",
-                    _ => "the image",
+        let put = move |upload: &Upload| match upload.file.origin() {
+            Some(_) => Ok(upload.file.clone()),
+            None => {
+                let what = match &upload.file {
+                    Attachment::Image { .. } => "the image".to_owned(),
+                    Attachment::Text { .. } => "the pasted text".to_owned(),
+                    file => file.label(),
                 };
-                store.put(&paths, &a, what).map(|()| a)
-            };
-            made.into_iter().map(|made| made.and_then(put)).collect()
+                store.put(&paths, upload, &what)
+            }
+        };
+        let n = uploads.len();
+        let work = move || uploads.iter().map(put).collect();
+        let sending = remote_files::run_blocking(work, cx);
+        cx.background_spawn(async move {
+            let stopped = || Err("the upload stopped".to_owned());
+            (sending.await).unwrap_or_else(|| std::iter::repeat_with(stopped).take(n).collect())
         })
     }
 

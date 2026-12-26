@@ -2607,6 +2607,7 @@ mod tests {
             bytes: 8,
             duration_ms: Some(1000),
             poster: None,
+            origin: None,
         };
 
         let (img_label, img_copy) = super::super::rows::remote_attachment_summary(&img_att);

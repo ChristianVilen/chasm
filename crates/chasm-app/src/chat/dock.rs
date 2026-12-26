@@ -209,13 +209,18 @@ impl OwnAnswer {
 
     /// The answer as the agent takes it, text alone: the typed text, then
     /// each attachment as the path of its file in `store`, the directory of
-    /// the attachment store the agent reads, or a video's own path.
-    fn sent(&self, store: Option<&Path>) -> Option<String> {
+    /// the attachment store the agent reads, or a video's or other file's own
+    /// path.
+    pub(super) fn sent(&self, store: Option<&Path>) -> Option<String> {
         if self.is_blank() {
             return None;
         }
         let files = self.attachments.iter().map(|a| match (a, store) {
-            (chasm_model::Attachment::Video { path, .. }, _) => path.clone(),
+            (
+                chasm_model::Attachment::Video { path, .. }
+                | chasm_model::Attachment::File { path, .. },
+                _,
+            ) => path.clone(),
             (_, Some(store)) => match a.blob() {
                 Some(blob) => {
                     let path = store.join(blob.as_str());

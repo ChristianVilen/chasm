@@ -239,7 +239,8 @@ impl ChatView {
         if !self.takes_drops() {
             return false;
         }
-        self.take_in(super::attachments::dropped(&paths), window, cx);
+        let intakes = super::attachments::dropped(&paths, self.is_remote(cx));
+        self.take_in(intakes, window, cx);
         true
     }
 

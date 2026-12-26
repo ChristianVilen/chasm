@@ -963,12 +963,13 @@ fn validate_new_launch(shared: &Shared, launch: &RemoteLaunch) -> Result<(), Str
             launch.request_id,
         )?;
     }
-    if launch
-        .attachments
-        .iter()
-        .any(|a| matches!(a, Attachment::Video { .. }))
+    let copied =
+        |path| chasm_core::attachments::incoming_id(&shared.paths.data_dir, path).is_some();
+    if (launch.attachments.iter())
+        .filter_map(Attachment::path)
+        .any(|path| !copied(path))
     {
-        return Err("path-backed video attachments are not supported for remote launch".into());
+        return Err("an attached file isn't on this server".into());
     }
     if launch.prompt.trim().is_empty() && launch.attachments.is_empty() {
         return Err("launch prompt cannot be empty".into());
@@ -1603,6 +1604,7 @@ mod tests {
             bytes: 10,
             duration_ms: None,
             poster: None,
+            origin: None,
         });
         let (res, cacheable) = launch(shared, &video);
         assert!(cacheable);

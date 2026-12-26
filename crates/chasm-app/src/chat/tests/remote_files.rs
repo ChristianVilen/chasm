@@ -115,6 +115,10 @@ impl Fixture {
         self.server.attached.lock().unwrap().clone()
     }
 
+    fn sent_files(&self) -> Vec<String> {
+        self.server.files.lock().unwrap().clone()
+    }
+
     fn text(&self, cx: &mut VisualTestContext) -> String {
         (self.chat).read_with(cx, |c, cx| c.editor.read(cx).text().to_owned())
     }
@@ -219,7 +223,7 @@ fn an_upload_that_fails_keeps_the_draft_and_says_why(cx: &mut TestAppContext) {
         (|| SshError::Outdated, "Chasm on build-box is too old"),
         (
             || SshError::Io(std::io::ErrorKind::TimedOut.into()),
-            "it took too long",
+            "the connection stalled",
         ),
         (
             || SshError::Io(std::io::ErrorKind::UnexpectedEof.into()),
@@ -265,7 +269,7 @@ fn an_image_removed_on_its_way_doesn_t_come_back(cx: &mut TestAppContext) {
     f.paste(cx);
     f.until_arriving(cx);
     f.chat.update(cx, |c, cx| {
-        let on_its_way = c.arriving(cx).remove(0);
+        let on_its_way = c.arriving(cx).remove(0).file;
         c.drop_arriving(&on_its_way, cx);
         assert!(!c.composer_importing(cx), "nothing left to wait for");
     });
@@ -275,24 +279,141 @@ fn an_image_removed_on_its_way_doesn_t_come_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn only_images_are_taken_from_dropped_files(cx: &mut TestAppContext) {
+fn dropped_files_go_to_the_server_and_a_folder_doesn_t(cx: &mut TestAppContext) {
     let (f, cx) = fixture(live(1, ""), cx);
-    f.drop(&["shot.png", "notes.md", "clip.mp4"], cx);
+    f.drop(&["shot.png", "notes.pdf", "clip.mp4"], cx);
     assert_eq!(f.stored(), [png(40)]);
-    assert_eq!(chips(&f.chat, cx).len(), 1);
+    assert_eq!(f.sent_files(), ["notes.pdf", "clip.mp4"]);
     assert_eq!(f.text(cx), "", "no path of this machine");
-    let notice = f.notice(cx).unwrap();
-    assert!(
-        notice.contains("Only images can go to build-box"),
-        "{notice}"
+    assert_eq!(f.notice(cx), None);
+    let attached = f.chat.read_with(cx, |c, cx| c.draft_attachments(cx));
+    // The agent's path, and where it came from.
+    let paths: Vec<_> = (attached.iter())
+        .map(|a| (a.path().map(str::to_owned), a.origin().map(str::to_owned)))
+        .collect();
+    let here = |name: &str| Some(f.home.path().join(name).display().to_string());
+    let there = |path: &str| Some(path.to_owned());
+    assert_eq!(
+        paths,
+        [
+            (None, None),
+            (there("/srv/pastes/1/notes.pdf"), here("notes.pdf")),
+            (there("/srv/pastes/2/clip.mp4"), here("clip.mp4")),
+        ]
     );
+    f.chat.update(cx, |c, cx| c.send(SendMode::Queue, cx));
+    assert_eq!(f.sends(cx), [(String::new(), 3)]);
+
+    let folder = f.home.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    f.chat.update_in(cx, |chat, window, cx| {
+        chat.drop_files(&ExternalPaths(vec![folder].into()), window, cx)
+    });
+    cx.run_until_parked();
+    let notice = f.notice(cx).unwrap();
+    assert!(notice.contains("project is a folder"), "{notice}");
     // A path pasted as text may be the server's.
-    let clip = f.home.path().join("clip.mp4").display().to_string();
+    let clip = here("clip.mp4").unwrap();
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(clip.clone()));
     cx.simulate_keystrokes(chasm_editor::secondary!("v"));
     cx.run_until_parked();
     assert_eq!(f.text(cx), clip);
-    assert_eq!(chips(&f.chat, cx).len(), 1);
+}
+
+#[gpui::test]
+fn a_file_the_server_doesn_t_take_leaves_the_draft(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(live(1, ""), cx);
+    cx.simulate_input("look");
+    let reasons: [(Refusal, &str); 3] = [
+        (
+            || SshError::Outdated,
+            "Chasm on build-box is too old to take clip.mp4",
+        ),
+        (
+            || std::io::Error::other("the disk there is full").into(),
+            "clip.mp4 didn't reach build-box: the disk there is full",
+        ),
+        (
+            || std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
+            "the connection stalled",
+        ),
+    ];
+    for (why, said) in reasons {
+        *f.server.refuses.lock().unwrap() = Some(why);
+        f.drop(&["clip.mp4"], cx);
+        let notice = f.notice(cx).unwrap();
+        assert!(notice.contains(said), "{notice}");
+        assert_eq!(f.text(cx), "look");
+        assert!(chips(&f.chat, cx).is_empty());
+        assert_eq!(f.arriving(cx), 0);
+    }
+}
+
+#[gpui::test]
+fn removing_a_file_on_its_way_ends_its_upload(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(live(1, ""), cx);
+    let path = f.home.path().join("clip.mp4");
+    std::fs::write(&path, b"video").unwrap();
+    f.chat.update_in(cx, |chat, window, cx| {
+        chat.drop_files(&ExternalPaths(vec![path].into()), window, cx)
+    });
+    f.until_arriving(cx);
+    f.chat.update(cx, |c, cx| {
+        let on_its_way = c.arriving(cx).remove(0).file;
+        c.drop_arriving(&on_its_way, cx);
+        assert!(!c.composer_importing(cx));
+    });
+    cx.run_until_parked();
+    assert!(f.sent_files().is_empty(), "the server was to stop");
+    assert!(chips(&f.chat, cx).is_empty());
+    assert_eq!(f.notice(cx), None);
+}
+
+#[gpui::test]
+fn an_own_answer_names_its_file_where_the_server_has_it(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(asking(&[(2, false)]), cx);
+    let path = f.home.path().join("spec.pdf");
+    std::fs::write(&path, b"%PDF").unwrap();
+    f.chat.update_in(cx, |chat, window, cx| {
+        chat.write_own(&ask_id(), 0, window, cx);
+    });
+    cx.run_until_parked();
+    f.chat.update_in(cx, |chat, window, cx| {
+        chat.drop_files(&ExternalPaths(vec![path].into()), window, cx);
+    });
+    cx.run_until_parked();
+    let sent = f.chat.update(cx, |chat, _| {
+        let own = chat.own_mut(&ask_id(), 0).clone();
+        assert_eq!((own.importing, own.arriving.len()), (0, 0));
+        own.sent(None)
+    });
+    assert_eq!(sent.as_deref(), Some("/srv/pastes/1/spec.pdf"));
+}
+
+#[gpui::test]
+fn a_sent_video_opens_from_here_or_says_it_is_gone(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(live(1, ""), cx);
+    let origin = f.home.path().join("clip.mp4");
+    std::fs::write(&origin, b"video").unwrap();
+    let video = chasm_model::Attachment::Video {
+        path: "/srv/pastes/1/clip.mp4".into(),
+        bytes: 5,
+        duration_ms: None,
+        poster: None,
+        origin: Some(origin.display().to_string()),
+    };
+    f.chat
+        .read_with(cx, |chat, cx| assert!(chat.has_file(&video, cx)));
+    std::fs::remove_file(&origin).unwrap();
+    f.chat.update(cx, |chat, cx| {
+        assert!(!chat.has_file(&video, cx));
+        chat.open_file(&video, cx)
+    });
+    let notice = f.notice(cx).unwrap();
+    assert!(
+        notice.contains("clip.mp4 isn't on this machine"),
+        "{notice}"
+    );
 }
 
 #[gpui::test]

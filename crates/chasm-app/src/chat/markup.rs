@@ -1690,7 +1690,9 @@ impl ChatView {
             }
             if let Ok(image) = made {
                 let sending = this.update(cx, |this, cx| {
-                    this.actions.read(cx).upload(vec![Ok(image)], cx)
+                    this.actions
+                        .read(cx)
+                        .upload(vec![crate::remote_files::Upload::new(image)], cx)
                 });
                 made = match sending {
                     Ok(sending) => sending.await.remove(0),

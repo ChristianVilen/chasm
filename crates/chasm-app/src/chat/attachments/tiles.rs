@@ -36,7 +36,7 @@ const INSET: f32 = 6.;
 /// Whether `a` is drawn as a tile rather than a one-line chip.
 pub(in crate::chat) fn tiled(a: &Attachment) -> bool {
     match a {
-        Attachment::Image { .. } | Attachment::Text { .. } => true,
+        Attachment::Image { .. } | Attachment::Text { .. } | Attachment::File { .. } => true,
         Attachment::Video { poster, .. } => poster.is_some(),
     }
 }
@@ -81,9 +81,15 @@ fn corner(left: bool, button: impl IntoElement) -> Div {
     .child(button)
 }
 
-/// `tile` while its file is on its way: dimmed, with a spinner in the corner
-/// opposite the button that removes it.
-pub(in crate::chat) fn busy(id: usize, tile: Stateful<Div>) -> Div {
+/// That a file is on its way, and how much of it is there if that shows.
+#[derive(Clone, Copy)]
+pub(in crate::chat) struct Busy {
+    pub percent: Option<u8>,
+}
+
+/// `tile` while its file is on its way: dimmed, with a spinner and how far
+/// it is in the corner opposite the button that removes it.
+pub(in crate::chat) fn busy(id: usize, tile: Stateful<Div>, busy: Busy) -> Div {
     div()
         .relative()
         .flex_none()
@@ -92,39 +98,30 @@ pub(in crate::chat) fn busy(id: usize, tile: Stateful<Div>) -> Div {
             true,
             div()
                 .debug_selector(move || format!("attachment-busy-{id}"))
-                .size(style::r(20.))
+                .h(style::r(20.))
+                .min_w(style::r(20.))
                 .flex()
                 .items_center()
                 .justify_center()
+                .gap(style::space::S4)
                 .rounded_full()
                 .bg(over::scrim())
+                .when(busy.percent.is_some(), |pill| {
+                    pill.pl(style::space::S4).pr(style::space::S7)
+                })
                 .child(status_icon(
                     Icon::StatusRunning,
                     style::icon::I12,
                     over::ink(),
-                )),
+                ))
+                .children(busy.percent.map(|percent| {
+                    div()
+                        .debug_selector(move || format!("attachment-percent-{id}"))
+                        .ty(style::ty::MICRO)
+                        .text_color(over::ink())
+                        .child(SharedString::from(format!("{percent}%")))
+                })),
         ))
-}
-
-/// The tile of a file still being read, which has nothing to show yet.
-pub(in crate::chat) fn reading() -> Div {
-    div()
-        .debug_selector(|| "attachment-reading".into())
-        .relative()
-        .flex_none()
-        .w(style::r(WIDTH))
-        .h(style::r(HEIGHT))
-        .rounded(style::radius::R10)
-        .bg(style::panel2())
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(status_icon(
-            Icon::StatusRunning,
-            style::icon::I14,
-            style::faint(),
-        ))
-        .child(edge(style::border(), false))
 }
 
 /// The tile's edge, over what it shows: the accent's, thicker, when it is
@@ -239,7 +236,9 @@ pub(in crate::chat) fn waiting(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    if let Some(a) = made.filter(|a| tiled(a) && !matches!(a, Attachment::Text { .. })) {
+    if let Some(a) =
+        made.filter(|a| tiled(a) && !matches!(a, Attachment::Text { .. } | Attachment::File { .. }))
+    {
         return tile(id, a, false, None, |_, _| {}, on_remove, window, cx);
     }
     filling(id, false, window, cx);
@@ -303,14 +302,11 @@ pub(in crate::chat) fn tile(
             duration_ms.map(video::clock).unwrap_or_default(),
             crate::fmt::bytes(*bytes),
         ),
-        Attachment::Text { .. } => (String::new(), String::new()),
+        Attachment::Text { .. } | Attachment::File { .. } => (String::new(), String::new()),
     };
     let name: SharedString = a.label().into();
     let group: SharedString = format!("attachment-tile-{id}").into();
-    let video_path = match a {
-        Attachment::Video { path, .. } => Some(std::path::PathBuf::from(path)),
-        _ => None,
-    };
+    let is_video = matches!(a, Attachment::Video { .. });
     let markup = markup.filter(|_| a.is_image());
     let on_open = std::rc::Rc::new(on_open);
 
@@ -405,9 +401,7 @@ pub(in crate::chat) fn tile(
     let inside = match picture {
         Some(picture) => filled(style::panel2(), shown)
             .child(picture)
-            .when(matches!(a, Attachment::Video { .. }), |tile| {
-                tile.child(play)
-            })
+            .when(is_video, |tile| tile.child(play))
             .child(strip),
         None => working(id),
     };
@@ -415,22 +409,94 @@ pub(in crate::chat) fn tile(
         .debug_selector(move || format!("attachment-{id}"))
         .group(group.clone())
         .tooltip(move |_, cx| crate::tooltip::text(name.clone(), cx))
-        .when(markup.is_some(), {
+        .when(markup.is_some() || is_video, {
             let on_open = on_open.clone();
             move |tile| {
                 tile.cursor_pointer()
                     .on_click(move |_, window, cx| on_open(window, cx))
             }
         })
-        .when_some(video_path, |tile, path| {
-            tile.cursor_pointer()
-                .on_click(move |_, _, cx| video::open(&path, cx))
-        })
         .child(inside)
         .child(edge(style::alpha(style::text(), 0.12), picked))
         .child(Hover::probe(group.clone()))
         .child(corner(false, remove))
         .children(pencil.map(|pencil| corner(true, pencil)))
+}
+
+/// A composer tile for a file with no picture to show: its name over a foot
+/// with its size.
+pub(in crate::chat) fn file_tile(
+    id: usize,
+    name: String,
+    bytes: u64,
+    picked: bool,
+    on_open: impl Fn(&mut Window, &mut App) + 'static,
+    on_remove: impl Fn(&mut App) + 'static,
+) -> Stateful<Div> {
+    let name: SharedString = name.into();
+    let tip = name.clone();
+    let ground = style::panel2();
+    let remove = round_button(
+        ("attachment-remove", id),
+        Icon::X,
+        style::text(),
+        style::mix(style::text(), 0.16, ground),
+        style::mix(style::text(), 0.3, ground),
+    )
+    .debug_selector(move || format!("attachment-remove-{id}"))
+    .tooltip(|_, cx| crate::tooltip::text("Remove", cx))
+    .on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        on_remove(cx)
+    });
+    let foot = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .px(style::space::S8)
+        .pb(style::space::S5)
+        .flex()
+        .items_center()
+        .gap(style::space::S4)
+        .ty(style::ty::MICRO)
+        .text_color(style::text())
+        .child(
+            icon(Icon::File, style::icon::I11)
+                .flex_none()
+                .text_color(style::muted()),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(name))
+        .child(
+            div()
+                .flex_none()
+                .text_color(style::muted())
+                .child(SharedString::from(crate::fmt::bytes(bytes))),
+        );
+    div()
+        .id(("attachment", id))
+        .debug_selector(move || format!("attachment-{id}"))
+        .relative()
+        .flex_none()
+        .w(style::r(WIDTH))
+        .h(style::r(HEIGHT))
+        .rounded(style::radius::R10)
+        .bg(ground)
+        .cursor_pointer()
+        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .on_click(move |_, window, cx| on_open(window, cx))
+        .child(
+            div()
+                .size_full()
+                .pb(style::space::S8)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::File, style::r(20.)).text_color(style::faint())),
+        )
+        .child(foot)
+        .child(edge(style::edge(), picked))
+        .child(corner(false, remove))
 }
 
 /// The first lines of a pasted text, each cut to what a tile can show.
@@ -635,6 +701,7 @@ mod tests {
                 width: 16,
                 height: 9,
             }),
+            origin: None,
         }
     }
 

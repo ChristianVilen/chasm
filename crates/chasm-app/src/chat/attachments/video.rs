@@ -1,5 +1,6 @@
-//! Video attachments: a video file is referenced where it is, never
-//! copied, uploaded or transcoded. Attaching one reads its size and, where
+//! Video attachments: a video file is referenced where it is, and never
+//! transcoded; for a chat on a server a copy goes there
+//! ([`crate::remote_files`]). Attaching one reads its size and, where
 //! cheap, its duration from its header and a still from its start, which
 //! goes into the attachment store to show.
 
@@ -113,6 +114,27 @@ pub fn import(paths: &ChannelPaths, path: &Path) -> Result<Attachment, String> {
         bytes: meta.len(),
         duration_ms: File::open(path).ok().and_then(|mut f| duration_ms(&mut f)),
         poster: poster(paths, path),
+        origin: None,
+    })
+}
+
+/// Attaches the file at `path`, to be copied to a server.
+pub fn import_file(path: &Path) -> Result<Attachment, String> {
+    let name = path.file_name().unwrap_or(path.as_os_str()).display();
+    let meta = std::fs::metadata(path).map_err(|e| format!("cannot read {name}: {e}"))?;
+    if meta.is_dir() {
+        return Err(format!("{name} is a folder"));
+    }
+    if !meta.is_file() {
+        return Err(format!("{name} is not a file"));
+    }
+    let path = path.to_str().filter(|p| !p.contains(['\n', '\r']));
+    Ok(Attachment::File {
+        path: path
+            .ok_or_else(|| format!("{name} has a name that can't be sent"))?
+            .to_owned(),
+        bytes: meta.len(),
+        origin: None,
     })
 }
 
@@ -479,6 +501,7 @@ mod tests {
                 bytes: bytes.len() as u64,
                 duration_ms: Some(2500),
                 poster: None,
+                origin: None,
             }
         );
         assert_eq!(a.label(), "screen recording.mp4");

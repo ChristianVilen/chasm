@@ -1687,8 +1687,9 @@ impl Browser {
                     *slot = Some(layout);
                 }
                 if let Some(server) = &server {
+                    let upload = crate::remote_files::Upload::new(attachment.clone());
                     server
-                        .put(&paths, &attachment, "the note's picture")
+                        .put(&paths, &upload, "the note's picture")
                         .map_err(|e| crate::actions::capitalized(&e))?;
                 }
                 attached.push(attachment);

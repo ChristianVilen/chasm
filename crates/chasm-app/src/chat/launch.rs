@@ -926,13 +926,7 @@ impl ChatView {
         let (Some(facts), Some(dest)) = (&self.facts, self.launch.destination.clone()) else {
             return;
         };
-        let attachments = self
-            .actions
-            .read(cx)
-            .draft(self.session)
-            .map(|d| d.attachments().to_vec())
-            .unwrap_or_default();
-        let issues = validate_destination_for_host(&dest, facts, &attachments, cx);
+        let issues = validate_destination_for_host(&dest, facts, cx);
         let cleared = issues.is_empty();
         if let Some(slot) = &mut self.launch.destination {
             slot.validation = issues;
@@ -994,7 +988,7 @@ impl LaunchProblem {
 
 /// Authoritative attachment-ownership rule shared by both local and remote
 /// submission paths. Cross-host submissions must NEVER forward source-host
-/// attachment references, and remote launches do not support video attachments.
+/// attachment references.
 pub(super) fn validate_attachment_origin(
     source_host: &crate::hosts::HostId,
     dest_host: &crate::hosts::HostId,
@@ -1010,15 +1004,6 @@ pub(super) fn validate_attachment_origin(
             "Remove local attachments before launching on another host.".to_owned()
         };
         return Err(LaunchProblem::new(message));
-    }
-    if !dest_host.is_local()
-        && attachments
-            .iter()
-            .any(|a| matches!(a, chasm_model::Attachment::Video { .. }))
-    {
-        return Err(LaunchProblem::new(
-            "Video attachments are not supported on remote launches.",
-        ));
     }
     Ok(())
 }
@@ -1377,7 +1362,7 @@ impl ChatView {
                 return true;
             }
         };
-        let capability_issues = validate_destination_for_host(&dest, &facts, &attachments, cx);
+        let capability_issues = validate_destination_for_host(&dest, &facts, cx);
         let plan = match plan_submission(SubmissionInput {
             source_host: &source_host,
             dest: &dest,
@@ -1695,15 +1680,7 @@ impl ChatView {
                 let issues = self
                     .facts
                     .as_ref()
-                    .map(|facts| {
-                        let attachments = self
-                            .actions
-                            .read(cx)
-                            .draft(self.session)
-                            .map(|d| d.attachments().to_vec())
-                            .unwrap_or_default();
-                        validate_destination_for_host(&dest, facts, &attachments, cx)
-                    })
+                    .map(|facts| validate_destination_for_host(&dest, facts, cx))
                     .unwrap_or_default();
                 let mut dest = dest;
                 dest.validation = issues.clone();
@@ -3236,12 +3213,11 @@ pub(super) fn host_segment(remote: bool, name: String) -> gpui::Div {
         .child(div().flex_none().text_color(style::faint()).child("›"))
 }
 
-/// Validates harness, model, effort, permissions, host status, and attachments
+/// Validates harness, model, effort, permissions and host status
 /// against the chosen destination host's reported capabilities.
 pub(super) fn validate_destination_for_host(
     dest: &CrossHostDestination,
     facts: &super::facts::Facts,
-    attachments: &[chasm_model::Attachment],
     cx: &App,
 ) -> Vec<String> {
     let mut issues = Vec::new();
@@ -3291,13 +3267,6 @@ pub(super) fn validate_destination_for_host(
         ));
         return issues;
     };
-    if !dest.host.is_local()
-        && attachments
-            .iter()
-            .any(|a| matches!(a, chasm_model::Attachment::Video { .. }))
-    {
-        issues.push("Video attachments are not supported on remote launches.".to_owned());
-    }
     let harnesses: Vec<chasm_protocol::HarnessRow> = index
         .values()
         .find_map(|r| match r {
@@ -3784,7 +3753,7 @@ mod tests {
             setup: None,
             limit: None,
         };
-        let issues = cx.update(|cx| validate_destination_for_host(&dest, &facts, &[], cx));
+        let issues = cx.update(|cx| validate_destination_for_host(&dest, &facts, cx));
         assert!(issues.iter().any(|m| m.contains("offline")), "{issues:?}");
 
         // Branch choice is preserved verbatim (never silently changed to main).
@@ -4146,6 +4115,7 @@ mod tests {
             bytes: 100,
             duration_ms: Some(1000),
             poster: None,
+            origin: None,
         };
 
         let dest = |host: HostId, target: CrossHostTarget| CrossHostDestination {
@@ -4178,9 +4148,12 @@ mod tests {
         assert!(
             validate_attachment_origin(&remote_a, &remote_b, std::slice::from_ref(&image)).is_err()
         );
-        // Video rejected on remote even when same host, allowed on local same host.
+        // A video goes where its host's own copy of it is.
         assert!(
-            validate_attachment_origin(&remote_a, &remote_a, std::slice::from_ref(&video)).is_err()
+            validate_attachment_origin(&remote_a, &remote_b, std::slice::from_ref(&video)).is_err()
+        );
+        assert!(
+            validate_attachment_origin(&remote_a, &remote_a, std::slice::from_ref(&video)).is_ok()
         );
         assert!(
             validate_attachment_origin(

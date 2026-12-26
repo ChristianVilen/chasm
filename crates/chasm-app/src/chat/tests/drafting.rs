@@ -239,6 +239,7 @@ fn the_pick_goes_through_the_attachments_as_they_show(cx: &mut TestAppContext) {
         bytes: 10,
         duration_ms: None,
         poster: None,
+        origin: None,
     };
     let pasted = attachments::import(&paths, attachments::Pending::Text("one".into())).unwrap();
     chat.update(cx, |chat, cx| {

@@ -536,16 +536,6 @@ impl ChatView {
         }
         self.leave_unread_form();
         let answering = self.answering.clone();
-        if let Some(store) = ServerStore::of(&self.host_id(cx), cx)
-            && attachments::keep_sendable(&mut intakes)
-        {
-            let (session, server) = (self.session, store.server());
-            let text = format!(
-                "Only images can go to {server}. Its agents can't open other files on this machine."
-            );
-            self.actions
-                .update(cx, |a, cx| a.set_notice(session, text, cx));
-        }
         // Text first: the draft takes the edit before an import changes
         // it, which would otherwise put the draft's older text back.
         intakes.sort_by_key(|i| !matches!(i, attachments::Intake::Text(_)));
@@ -1832,10 +1822,11 @@ impl ChatView {
                 let open = {
                     let (chat, attachment) = (chat.clone(), a.clone());
                     move |window: &mut Window, cx: &mut App| {
-                        if arriving {
-                            return;
-                        }
                         chat.update(cx, |this, cx| match &attachment {
+                            Attachment::Video { .. } | Attachment::File { .. } => {
+                                this.open_file(&attachment, cx)
+                            }
+                            _ if arriving => {}
                             Attachment::Text { .. } => this.open_pasted(&attachment, window, cx),
                             _ => this.open_markup(&attachment, window, cx),
                         })
@@ -1874,7 +1865,7 @@ impl ChatView {
                         attachments::tiles::file_tile(ix, a.label(), *bytes, picked, open, remove)
                     }
                     _ if attachments::tiles::tiled(a) => {
-                        let markup = (self.answering.is_none() && a.is_image() && !busy)
+                        let markup = (self.answering.is_none() && a.is_image() && busy.is_none())
                             .then(|| self.marked(a));
                         attachments::tiles::tile(ix, a, picked, markup, open, remove, window, cx)
                     }
@@ -1884,8 +1875,8 @@ impl ChatView {
                     }
                 };
                 match busy {
-                    true => attachments::tiles::busy(ix, tile).into_any_element(),
-                    false => tile.into_any_element(),
+                    Some(busy) => attachments::tiles::busy(ix, tile, busy).into_any_element(),
+                    None => tile.into_any_element(),
                 }
             })
             .collect();
@@ -3421,18 +3412,13 @@ impl ChatView {
         if !self.takes_drops() {
             return attach_mark(false).into_any_element();
         }
-        // Only images can go to a server.
-        let tip = match self.is_remote(cx) {
-            true => "Attach images",
-            false => "Attach files",
-        };
         attach_mark(true)
             .debug_selector(|| "composer-attach".to_owned())
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()))
             .active(|s| s.bg(style::press()))
             .tooltip_beside(move |_, cx| {
-                crate::tooltip::command(tip, crate::prefix::Cmd::AttachFiles, cx)
+                crate::tooltip::command("Attach files", crate::prefix::Cmd::AttachFiles, cx)
             })
             .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx)))
             .into_any_element()

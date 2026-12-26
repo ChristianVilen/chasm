@@ -19,6 +19,10 @@
 //! [`crate::tunnel::mux`], under the same envelope and handshake. An
 //! `--attachment` bridge takes one file as [`BulkFrame`]s: its chunks in
 //! order, then [`BulkFinish`], answered by [`BulkComplete`] or [`BulkError`].
+//! A `--file` bridge takes one file of any size: [`BulkFile`] names it, and
+//! once that is answered by a [`BulkAck`] of nothing its chunks follow, each
+//! acknowledged, then [`BulkFinish`], answered by [`BulkStored`].
+//! [`BulkError`] answers any of them instead.
 //!
 //! Because heartbeats are stripped by the bridge and never forwarded onto the
 //! daemon or shim IPC socket, neither `chasmd` nor `chasm-shim` changes wire
@@ -70,6 +74,10 @@ pub const TAG_BULK_FINISH: u8 = 0x13;
 pub const TAG_BULK_COMPLETE: u8 = 0x14;
 /// Frame tag reporting a structured bulk transfer error.
 pub const TAG_BULK_ERROR: u8 = 0x15;
+/// Frame tag naming the file a `--file` bridge is to take.
+pub const TAG_BULK_FILE: u8 = 0x16;
+/// Frame tag saying where a `--file` bridge put the file.
+pub const TAG_BULK_STORED: u8 = 0x17;
 
 /// Maximum raw data bytes in a single [`TAG_BULK_CHUNK`] frame (256 KiB).
 pub const MAX_BULK_CHUNK_LEN: usize = 256 << 10;
@@ -79,6 +87,12 @@ pub const MAX_BULK_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_ATTACHMENT_BYTES: usize = 32 << 20;
 /// How long an `--attachment` bridge may take in all.
 pub const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(60);
+/// The bytes of a file in one chunk to a `--file` bridge. Small, so that a
+/// slow connection still brings one within [`file_stall`].
+pub const FILE_CHUNK: usize = 64 << 10;
+/// How far a file's chunks go ahead of their acknowledgements. It bounds
+/// what waits in the connection's buffers, which others may share.
+pub const FILE_WINDOW: u64 = 4 << 20;
 /// Interval between durable [`TAG_BULK_ACK`] progress frames (4 MiB).
 pub const BULK_ACK_INTERVAL: u64 = 4 * 1024 * 1024;
 
@@ -99,6 +113,12 @@ pub const DEFAULT_MAX_DATA_BYTES: usize = 32 << 20;
 pub const DEFAULT_MAX_CONTROL_FRAMES: usize = 256;
 /// Default maximum queued control bytes in a bridge [`Outbox`].
 pub const DEFAULT_MAX_CONTROL_BYTES: usize = 64 << 10;
+
+/// How long a `--file` bridge and its client wait for a sign of each other
+/// before the transfer counts as stalled, however long it takes in all.
+pub fn file_stall(timing: &BridgeTiming) -> Duration {
+    timing.heartbeat_timeout * 3
+}
 
 /// Timing parameters for the bridge heartbeat and startup handshake.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +154,8 @@ pub enum BridgeMode {
     Attachment,
     /// One picture of a page, for the agent that asked for it.
     Picture,
+    /// One file of any size, for agents to read by its path.
+    File,
 }
 
 /// First frame emitted on stdout when a bridge session is verified and ready.
@@ -325,6 +347,22 @@ pub struct BulkComplete {
     pub sha256: String,
 }
 
+/// The file a `--file` bridge is to take.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkFile {
+    /// What it is called on the machine it comes from.
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// Where a `--file` bridge put the file, once it is there whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkStored {
+    /// Its absolute path on the server.
+    pub path: String,
+    pub sha256: String,
+}
+
 /// Structured failure on the dedicated bulk transfer stream.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BulkError {
@@ -343,6 +381,8 @@ pub enum BulkFrame {
     Finish(BulkFinish),
     Complete(BulkComplete),
     Error(BulkError),
+    File(BulkFile),
+    Stored(BulkStored),
     Ping(u64),
     Pong(u64),
 }
@@ -748,6 +788,16 @@ pub fn encode_bulk_frame(frame: &BulkFrame) -> io::Result<Vec<u8>> {
             serde_json::to_writer(&mut payload, v)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         }
+        BulkFrame::File(v) => {
+            payload.push(TAG_BULK_FILE);
+            serde_json::to_writer(&mut payload, v)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
+        BulkFrame::Stored(v) => {
+            payload.push(TAG_BULK_STORED);
+            serde_json::to_writer(&mut payload, v)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        }
         BulkFrame::Ping(seq) => {
             payload.push(TAG_PING);
             payload.extend_from_slice(&seq.to_le_bytes());
@@ -800,6 +850,12 @@ pub fn decode_bulk_frame(payload: &[u8]) -> io::Result<BulkFrame> {
             serde_json::from_slice(rest).map_err(json_err)?,
         )),
         TAG_BULK_ERROR => Ok(BulkFrame::Error(
+            serde_json::from_slice(rest).map_err(json_err)?,
+        )),
+        TAG_BULK_FILE => Ok(BulkFrame::File(
+            serde_json::from_slice(rest).map_err(json_err)?,
+        )),
+        TAG_BULK_STORED => Ok(BulkFrame::Stored(
             serde_json::from_slice(rest).map_err(json_err)?,
         )),
         TAG_PING | TAG_PONG => {

@@ -277,6 +277,7 @@ fn attachment(a: &Attachment) -> String {
         ),
         Attachment::Text { lines, .. } => format!("pasted text, {lines} lines"),
         Attachment::Video { path, .. } => format!("video {path}"),
+        Attachment::File { path, .. } => format!("file {path}"),
     }
 }
 
