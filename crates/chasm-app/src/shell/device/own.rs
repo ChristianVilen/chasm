@@ -1,8 +1,9 @@
 //! Opening, closing and choosing the device of a worktree, and telling of
 //! it where its pane isn't.
 //!
-//! Hiding the pane leaves the device running, and a device that runs opens
-//! no pane by itself. chasmd says what each device is at
+//! Hiding the pane leaves the device running until nobody has used it for a
+//! while. One that an agent has started
+//! or uses opens its pane once ([`super::unasked`]). chasmd says what each device is at
 //! ([`Topic::Devices`](chasm_protocol::Topic::Devices)); this window keeps
 //! only which panes are open and what it has asked for.
 
@@ -48,8 +49,10 @@ impl Shell {
     /// chasmd says something else of its devices.
     pub(in crate::shell) fn devices_changed(&mut self, cx: &mut Context<Self>) {
         // A refusal says nothing of a device that starts after all.
-        if let Some(all) = self.devices_known(cx) {
-            let starts = |w: &WorktreeRef| lease::row_of(all, w).is_some_and(lease::is_active);
+        if let Some(all) = self.devices_known(cx).cloned() {
+            let devices = &mut self.devices;
+            devices.unasked.note(&all, &devices.opened);
+            let starts = |w: &WorktreeRef| lease::row_of(&all, w).is_some_and(lease::is_active);
             let started: Vec<_> = (self.devices.asked.keys())
                 .filter(|w| starts(w))
                 .cloned()
@@ -60,7 +63,7 @@ impl Shell {
             for (worktree, asked) in &mut self.devices.asked {
                 // chasmd's word is of after its answer.
                 asked.opening &= !asked.answered;
-                let comes = lease::row_of(all, worktree).is_some_and(lease::is_coming);
+                let comes = lease::row_of(&all, worktree).is_some_and(lease::is_coming);
                 asked.called_off &= asked.opening || comes;
             }
         }
@@ -534,6 +537,7 @@ impl Shell {
         open: bool,
         cx: &mut Context<Self>,
     ) {
+        self.settle_device(worktree, cx);
         if !open {
             self.devices.driven.remove(worktree);
         }

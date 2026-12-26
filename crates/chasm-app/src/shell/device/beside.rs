@@ -31,6 +31,8 @@ pub(in crate::shell) struct Devices {
     /// hidden stays, for it to come back as it was.
     pub(super) panes: HashMap<WorktreeRef, Entity<DevicePane>>,
     pub(super) asked: HashMap<WorktreeRef, lease::Asked>,
+    /// Panes that agents' use of a device opens.
+    pub(super) unasked: super::unasked::Unasked,
     /// Panes whose state [`Shell::drive_device`] says, and not chasmd.
     pub(super) driven: HashSet<WorktreeRef>,
 }

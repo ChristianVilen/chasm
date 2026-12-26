@@ -1,7 +1,9 @@
 # Chasm devices
 
-Your worktree has an iOS Simulator of its own. No other worktree uses it, and
-the user can watch it in Chasm and take over.
+Your worktree has an iOS Simulator of its own. It opens beside your chat when
+you start or use it, and the user can take over. If they closed it there, it
+stays closed. When you finish, leave the device open with the app on its screen
+for the user to try, and say that it is beside the chat.
 
 ```sh
 chasm device install "$(chasm device build --scheme App)"   # xcodebuild args after --

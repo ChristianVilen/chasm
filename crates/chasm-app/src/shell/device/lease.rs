@@ -647,7 +647,8 @@ impl<'a> Others<'a> {
     }
 }
 
-fn is_agents(row: &DeviceRow) -> bool {
+/// Whether an agent has control of the device.
+pub(super) fn is_agents(row: &DeviceRow) -> bool {
     let control = row.run.as_ref().and_then(|run| run.control.as_ref());
     matches!(control, Some(DeviceControl::Agent { .. }))
 }

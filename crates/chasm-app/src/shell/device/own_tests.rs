@@ -511,11 +511,6 @@ fn a_device_opens_without_a_question_when_one_can_be_guessed(cx: &mut TestAppCon
     assert_eq!(asked(cx), before);
 }
 
-fn queued() -> DevicePhase {
-    let wait = DeviceWait::Slot {};
-    DevicePhase::Queued { position: 1, wait }
-}
-
 #[gpui::test]
 fn a_device_can_be_called_off_from_the_click_on(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, Start::Placed);
@@ -797,7 +792,7 @@ fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut Test
 
 #[test]
 fn replacing_a_device_says_what_is_lost_and_who_has_it() {
-    let mut told = all(vec![row(DevicePhase::Ready {})]);
+    let mut told = all(vec![by_agent(DevicePhase::Ready {}, 1)]);
     let old = |told: &DevicesSnapshot| {
         let kind = lease::kinds(told, Some(&repo())).pop().unwrap();
         let old = kind.replaces.clone().unwrap();
@@ -857,10 +852,47 @@ fn an_agent_uses_a_device_only_while_its_turn_runs(cx: &mut TestAppContext) {
     }
 }
 
+/// The tab's and the chat header's spinners are behind a device or a page
+/// over the tabs. The sidebar's isn't.
+#[gpui::test]
+fn no_spinner_shows_through_what_is_maximised(cx: &mut TestAppContext) {
+    let (shell, cx) = chatting(cx);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        let rows = vec![agent(0, SessionStatus::Working {})];
+        hub.apply_events(index_events(index, false, 1, rows), cx);
+    });
+    serve(all(vec![unavailable()]), cx);
+    let spinners =
+        |cx: &mut VisualTestContext| cx.update(|_, cx| crate::icons::visible_spinners(cx));
+    let maximise = |cx: &mut VisualTestContext| {
+        let beside = spinners(cx);
+        assert!(beside > 1, "only {beside} beside the chat");
+        run(&shell, Cmd::MaximiseBrowser, cx);
+        assert!(shell.read_with(cx, |s, _| s.beside_maximised()));
+        assert_eq!(spinners(cx), 1, "maximised");
+        run(&shell, Cmd::MaximiseBrowser, cx);
+        assert_eq!(spinners(cx), beside, "restored");
+    };
+    shell.update(cx, |s, cx| s.show_device(&repo(), cx));
+    cx.run_until_parked();
+    assert!(is_shown(&shell, cx));
+    maximise(cx);
+    // Windows has no web previews.
+    if !cfg!(windows) {
+        let chat = shell.read_with(cx, |s, _| s.chat_beside_device().unwrap());
+        shell.update_in(cx, |s, window, cx| s.open_browser(chat, window, cx));
+        cx.run_until_parked();
+        shell.read_with(cx, |s, cx| assert!(s.browser_open(chat, cx)));
+        maximise(cx);
+    }
+}
+
 #[gpui::test]
 fn hiding_the_pane_leaves_the_device_and_offers_to_close_it(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, Start::Placed);
-    // One an agent opened shows by its marks alone.
+    // One there was before the app started shows by its marks alone.
     serve(all(vec![unavailable()]), cx);
     assert!(!is_shown(&shell, cx));
     shell.read_with(cx, |s, cx| {
@@ -1044,6 +1076,7 @@ fn what_a_device_gives_goes_to_the_chat_it_is_for(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_pane_stays_open_while_a_new_chasmd_reads_the_worktrees(cx: &mut TestAppContext) {
+    use super::super::sidebar_view::tests::index_events;
     use crate::sidebar::model::tests::{project, worktree};
 
     let (shell, cx) = shown(cx, Start::Placed);
@@ -1077,6 +1110,209 @@ fn a_pane_stays_open_while_a_new_chasmd_reads_the_worktrees(cx: &mut TestAppCont
     let other = worktree("p", "/other", Some("main"), true);
     index(vec![project("p", "Repo", "/repo"), other], 3, cx);
     shell.read_with(cx, |s, _| assert!(s.devices.panes.is_empty()));
+}
+
+/// A shell showing agent 0's chat in a tab of the worktree.
+fn chatting(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    use super::super::sidebar_view::tests::{index_events, mount};
+    use super::super::tests::{id, serve_chats, workspace_events};
+    use super::super::worktree_tests::agent;
+    use crate::sidebar::model::tests::{project, worktree};
+    use chasm_protocol::layout::{
+        Binding, LayoutRev, Node, Window, WorkspaceSelection, WorktreeLayout,
+    };
+    use chasm_protocol::{Row, SessionStatus};
+
+    let (shell, cx) = mount(cx);
+    let mut layout = WorktreeLayout::new(repo(), LayoutRev(1));
+    layout.windows.push(Window {
+        id: id(50),
+        name: None,
+        root: Node::leaf(id(1), Binding::Agent { session: id(0) }),
+        selected: id(1),
+        zoomed: false,
+    });
+    layout.active = Some(id(50));
+    let selected = WorkspaceSelection {
+        rev: LayoutRev(1),
+        worktree: Some(repo()),
+    };
+    let layout = vec![
+        Row::WorktreeLayout(layout),
+        Row::WorkspaceSelection(selected),
+    ];
+    let rows = vec![
+        project("p", "Repo", "/repo"),
+        worktree("p", "/repo", Some("main"), true),
+        agent(0, SessionStatus::Idle {}),
+        agent(1, SessionStatus::Idle {}),
+    ];
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let workspace = workspace_events(cx, 0, layout);
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, true, 0, rows), cx);
+        hub.apply_events(workspace, cx);
+    });
+    cx.run_until_parked();
+    serve_chats(cx);
+    (shell, cx)
+}
+
+/// One that an agent had started once the app ran.
+fn by_agent(phase: DevicePhase, since_ms: i64) -> DeviceRow {
+    let session = "01JEB6Q9X1Y2Z3A4B5C6D7E8G0".parse().ok();
+    DeviceRow {
+        lease: Some(DeviceLease {
+            since_ms: LATER + since_ms,
+            session,
+            profile: None,
+        }),
+        ..row(phase)
+    }
+}
+
+const LATER: i64 = 1 << 50;
+
+fn queued() -> DevicePhase {
+    let wait = DeviceWait::Slot {};
+    DevicePhase::Queued { position: 1, wait }
+}
+
+/// Whether the worktree is marked, as the button's dot shows.
+fn dot(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| s.device_marks(cx).contains_key(&repo()))
+}
+
+#[gpui::test]
+fn an_agent_s_device_shows_as_it_starts_and_leaves_the_keyboard(cx: &mut TestAppContext) {
+    let (shell, cx) = chatting(cx);
+    serve(all(Vec::new()), cx);
+    let chat = shell.read_with(cx, |s, _| s.selected_chat().cloned().unwrap());
+    let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
+    cx.update(|window, cx| window.focus(&composer, cx));
+    cx.run_until_parked();
+    cx.simulate_input("half a ");
+    serve(all(vec![by_agent(queued(), 0)]), cx);
+    assert!(is_shown(&shell, cx));
+    assert!(matches!(phase(&shell, cx), Phase::Coming(_)));
+    assert!(cx.update(|window, _| composer.is_focused(window)));
+    cx.simulate_input("message");
+    assert!(cx.update(|window, _| composer.is_focused(window)));
+    let text = chat.read_with(cx, |c, cx| c.composer_editor().read(cx).text().to_owned());
+    assert_eq!(text, "half a message");
+    assert!(asked(cx).is_none());
+}
+
+#[gpui::test]
+fn an_agent_s_device_waits_for_a_chat_of_its_worktree(cx: &mut TestAppContext) {
+    let (shell, cx) = chatting(cx);
+    serve(all(Vec::new()), cx);
+    let elsewhere = DeviceRow {
+        worktree: other("/login", queued()).worktree,
+        ..by_agent(queued(), 0)
+    };
+    serve(all(vec![elsewhere]), cx);
+    assert!(!is_shown(&shell, cx));
+    // Another chat is in view.
+    navigate(&shell, cx, 1);
+    serve(all(vec![by_agent(queued(), 0)]), cx);
+    assert!(!is_shown(&shell, cx));
+    shell.update(cx, |s, cx| s.leave_loose(cx));
+    cx.run_until_parked();
+    assert!(is_shown(&shell, cx));
+}
+
+#[gpui::test]
+fn a_pane_the_user_closed_stays_closed_while_the_worktree_has_the_device(cx: &mut TestAppContext) {
+    let (shell, cx) = chatting(cx);
+    // One the user took from a terminal opens once an agent uses it.
+    let used = |since_ms, by: bool| {
+        let mut row = DeviceRow {
+            run: unavailable().run,
+            ..by_agent(DevicePhase::Ready {}, since_ms)
+        };
+        row.lease.as_mut().unwrap().session = None;
+        let session = "01JEB6Q9X1Y2Z3A4B5C6D7E8G0".to_owned();
+        row.run.as_mut().unwrap().control =
+            by.then_some(chasm_protocol::DeviceControl::Agent { session });
+        all(vec![row])
+    };
+    serve(used(0, false), cx);
+    assert!(!is_shown(&shell, cx) && dot(&shell, cx));
+    serve(used(0, true), cx);
+    assert!(is_shown(&shell, cx));
+
+    run(&shell, Cmd::ToggleDevice, cx);
+    for by in [false, true] {
+        serve(used(0, by), cx);
+        assert!(!is_shown(&shell, cx) && dot(&shell, cx));
+    }
+    navigate(&shell, cx, 1);
+    shell.update(cx, |s, cx| s.leave_loose(cx));
+    cx.run_until_parked();
+    assert!(!is_shown(&shell, cx));
+    // Given up and taken again, it is another time.
+    serve(all(vec![row(DevicePhase::Off {})]), cx);
+    serve(all(vec![by_agent(queued(), 9)]), cx);
+    assert!(is_shown(&shell, cx));
+}
+
+#[gpui::test]
+fn a_device_from_before_the_app_started_opens_no_pane(cx: &mut TestAppContext) {
+    let (shell, cx) = chatting(cx);
+    let mut before = by_agent(DevicePhase::Ready {}, 0);
+    before.run = unavailable().run;
+    before.lease.as_mut().unwrap().since_ms = 1;
+    serve(all(vec![before]), cx);
+    assert!(!is_shown(&shell, cx) && dot(&shell, cx));
+}
+
+#[gpui::test]
+fn what_the_user_has_beside_the_chat_stays_there(cx: &mut TestAppContext) {
+    let (shell, cx) = chatting(cx);
+    serve(all(Vec::new()), cx);
+    let chat = shell.read_with(cx, |s, _| s.chat_beside_device().unwrap());
+    let toggle = |cx: &mut VisualTestContext| {
+        shell.update_in(cx, |s, window, cx| s.open_browser(chat, window, cx));
+        cx.run_until_parked();
+    };
+    let opens = |since_ms, cx: &mut VisualTestContext| {
+        serve(all(vec![by_agent(queued(), since_ms)]), cx);
+        is_shown(&shell, cx)
+    };
+    // Windows has no web previews.
+    if !cfg!(windows) {
+        toggle(cx);
+        assert!(!opens(1, cx));
+        shell.read_with(cx, |s, cx| assert!(s.browser_open(chat, cx)));
+        // Closing it asks for no other pane.
+        toggle(cx);
+        assert!(!is_shown(&shell, cx) && dot(&shell, cx));
+        toggle(cx);
+        run(&shell, Cmd::MaximiseBrowser, cx);
+        assert!(!opens(2, cx));
+        assert!(shell.read_with(cx, |s, _| s.beside_maximised()));
+        run(&shell, Cmd::MaximiseBrowser, cx);
+        toggle(cx);
+    }
+
+    shell.update_in(cx, |s, window, cx| s.toggle_changes(window, cx));
+    cx.run_until_parked();
+    assert!(!opens(3, cx));
+    assert!(shell.read_with(cx, |s, _| s.shown_changes().is_some()));
+    shell.update(cx, |s, cx| s.close_changes(cx));
+    cx.run_until_parked();
+    assert!(!is_shown(&shell, cx));
+
+    let whole = cx.update(|window, _| window.viewport_size());
+    cx.simulate_resize(gpui::size(gpui::px(780.), gpui::px(600.)));
+    cx.run_until_parked();
+    assert!(!opens(4, cx) && dot(&shell, cx));
+    cx.simulate_resize(whole);
+    cx.run_until_parked();
+    assert!(!is_shown(&shell, cx));
+    assert!(opens(5, cx));
 }
 
 #[gpui::test]

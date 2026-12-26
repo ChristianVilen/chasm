@@ -80,6 +80,16 @@ pub(in crate::shell) struct Divider {
 }
 
 impl Divider {
+    /// How wide `owner` is at the side of a chat in a split `length` wide.
+    pub(in crate::shell) fn width(&self, owner: Beside, length: Pixels, rem: Pixels) -> Pixels {
+        let share = match self.shares.get(&owner) {
+            Some(&(true, share)) => share,
+            _ => owner.share(),
+        };
+        let (browser, chat) = least(owner, Direction::Right, length, rem);
+        (length * share).min(length - chat).max(browser)
+    }
+
     /// Takes the devices' share as the `display` blob has it.
     pub(in crate::shell) fn read_device_share(&mut self, blob: Option<&str>) {
         match display_blob::share(blob, DEVICE_KEY) {

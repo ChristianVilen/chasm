@@ -7569,6 +7569,7 @@ impl Shell {
         self.ask_place(window, cx);
         self.sync_showing(cx);
         self.settle_beside(cx);
+        self.open_unasked_device(window, cx);
         #[cfg(test)]
         tests::FRAMES.with(|n| n.set(n.get() + 1));
         // A popup that ended gives input back to the chat in this frame.
