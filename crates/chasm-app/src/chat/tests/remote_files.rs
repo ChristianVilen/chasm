@@ -312,12 +312,18 @@ fn dropped_files_go_to_the_server_and_a_folder_doesn_t(cx: &mut TestAppContext) 
     cx.run_until_parked();
     let notice = f.notice(cx).unwrap();
     assert!(notice.contains("project is a folder"), "{notice}");
-    // A path pasted as text may be the server's.
-    let clip = here("clip.mp4").unwrap();
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string(clip.clone()));
-    cx.simulate_keystrokes(chasm_editor::secondary!("v"));
-    cx.run_until_parked();
-    assert_eq!(f.text(cx), clip);
+    // The pasted path of a video here sends it too; another may be the
+    // server's.
+    let mut paste = |path: String| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(path));
+        cx.simulate_keystrokes(chasm_editor::secondary!("v"));
+        cx.run_until_parked();
+        f.text(cx)
+    };
+    assert_eq!(paste(here("clip.mp4").unwrap()), "");
+    assert_eq!(f.sent_files().last().unwrap(), "clip.mp4");
+    assert_eq!(f.sent_files().len(), 3);
+    assert_eq!(paste("/srv/clip.mp4".into()), "/srv/clip.mp4");
 }
 
 #[gpui::test]
