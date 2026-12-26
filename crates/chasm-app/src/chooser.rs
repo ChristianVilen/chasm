@@ -999,7 +999,7 @@ pub(crate) fn remote_copy_action(server_id: crate::hosts::ServerId, host_name: &
         target: Target::CopyFromLocal(server_id),
         project: "More".to_owned(),
         glyph: Some((Icon::Laptop, style::GlyphTone::Faint)),
-        title: format!("Copy from {}…", crate::hosts::local_display_name()),
+        title: format!("Copy from {}…", crate::hosts::local_name_in_text()),
         path: format!("Choose a local Git repository to copy to {host_name}"),
         ..Row::default()
     }
@@ -5274,7 +5274,7 @@ mod offer_tests {
         assert_eq!(row.project, "More");
         assert_eq!(
             row.title,
-            format!("Copy from {}…", crate::hosts::local_display_name())
+            format!("Copy from {}…", crate::hosts::local_name_in_text())
         );
         assert_eq!(row.target, Target::CopyFromLocal(srv));
         assert!(row.target.is_action());

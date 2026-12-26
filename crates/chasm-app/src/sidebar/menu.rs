@@ -1963,7 +1963,7 @@ pub fn remote_host_menu(
         ),
         marked(
             entry(
-                format!("Copy project from {}…", crate::hosts::local_display_name()),
+                format!("Copy project from {}…", crate::hosts::local_name_in_text()),
                 Pick::CopyFromLocal(server_id.clone()),
             ),
             Icon::Laptop,

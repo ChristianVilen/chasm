@@ -1673,9 +1673,13 @@ fn seed_sheet_fills_its_field_with_the_suggestion_until_edited(cx: &mut gpui::Te
     let (view, cx) = cx.add_window_view(|window, cx| {
         super::TransferSheet::new_seed(seed_ctx(), dir.path().to_path_buf(), window, cx)
     });
+    // Enter takes the only project left, not one of several.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    view.read_with(cx, |sheet, cx| assert_eq!(sheet.primary_text(cx), ""));
     // A filter typed first must not count as an edited destination.
-    cx.simulate_input("ledger");
-    view.update(cx, |sheet, cx| sheet.select_seed_repo("p-a", cx));
+    cx.simulate_input("me/code");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let suggest = |cx: &mut gpui::VisualTestContext, root: &str| {
         view.update(cx, |sheet, cx| sheet.suggest_seed_root(root, cx));
@@ -1772,6 +1776,12 @@ fn use_current_files_sheet_takes_a_prompt(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("Fix it");
     cx.run_until_parked();
     assert_eq!(fields(cx), (branch.clone(), "Fix it".to_owned(), true));
+
+    // Enter breaks the line in the prompt only.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(fields(cx).1, "Fix it\n");
+    cx.simulate_keystrokes("backspace");
 
     cx.simulate_keystrokes("tab");
     cx.simulate_input("x");

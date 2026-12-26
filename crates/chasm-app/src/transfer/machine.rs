@@ -821,7 +821,7 @@ impl SeedStage {
         match self {
             Self::PreparingBundle => format!(
                 "Preparing history bundle on {}…",
-                crate::hosts::local_display_name()
+                crate::hosts::local_name_in_text()
             ),
             Self::RegisteringDestination => {
                 format!("Registering destination folder on {host}…")
@@ -832,7 +832,7 @@ impl SeedStage {
             Self::Finalizing => format!("Finalizing repository on {host}…"),
             Self::ConfirmingLocalPairing => format!(
                 "Saving repository pairing on {}…",
-                crate::hosts::local_display_name()
+                crate::hosts::local_name_in_text()
             ),
         }
     }
@@ -1160,6 +1160,18 @@ impl SeedMachine {
     }
 
     /// Returns filtered local Git projects; empty filter lists all.
+    /// Whether the copy can start as things are.
+    pub(crate) fn can_confirm(&self) -> bool {
+        matches!(
+            &self.state,
+            SeedState::Confirming {
+                preview: Load::Ready(_),
+                dest_error: None,
+                ..
+            }
+        )
+    }
+
     pub(crate) fn filtered_projects(&self) -> Vec<&LocalGitProject> {
         let filter = match &self.state {
             SeedState::PickingLocalRepo { filter } => filter.as_str(),
@@ -1770,7 +1782,7 @@ impl SeedMachine {
                         error: format!(
                             "Copied repository to {}, but saving the pairing on {} failed: {err}",
                             self.ctx.host_name,
-                            crate::hosts::local_display_name()
+                            crate::hosts::local_name_in_text()
                         ),
                     };
                     return Vec::new();
@@ -2953,7 +2965,7 @@ impl ReturnStage {
         match self {
             Self::PreparingRemote => format!("Preparing return bundle on {host}…"),
             Self::StagingLocal => {
-                format!("Reserving space on {}…", crate::hosts::local_display_name())
+                format!("Reserving space on {}…", crate::hosts::local_name_in_text())
             }
             Self::Downloading => format!("Downloading from {host}…"),
             Self::ImportingLocal => "Importing return bundle…".to_owned(),
@@ -3657,7 +3669,7 @@ impl BringBackMachine {
                     },
                     Effect::Toast(format!(
                         "Created review worktree {branch} on {}.",
-                        crate::hosts::local_display_name()
+                        crate::hosts::local_name_in_text()
                     )),
                     Effect::OpenLocalWorktree(local_worktree),
                     Effect::Close,

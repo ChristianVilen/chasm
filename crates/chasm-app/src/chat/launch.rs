@@ -998,7 +998,7 @@ pub(super) fn validate_attachment_origin(
         let message = if dest_host.is_local() {
             format!(
                 "Remove remote attachments before switching to {}.",
-                crate::hosts::local_display_name()
+                crate::hosts::local_name_in_text()
             )
         } else {
             "Remove local attachments before launching on another host.".to_owned()

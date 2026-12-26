@@ -32,8 +32,10 @@ use crate::transfer::machine::{
 use crate::transfer::runner::{RunnerReply, UiEffect, new_transfer_id, run_effects};
 
 pub(crate) const KEY_CONTEXT: &str = "TransferSheet";
+/// Around a field of one line, where Enter confirms.
+const LINE_CONTEXT: &str = "TransferLine";
 
-gpui::actions!(transfer_sheet, [SwitchField]);
+gpui::actions!(transfer_sheet, [Confirm, SwitchField]);
 
 /// Registers the keys that close the transfer sheet and go between its
 /// fields.
@@ -45,6 +47,10 @@ pub(crate) fn init(cx: &mut App) {
             KeyBinding::new("tab", SwitchField, ctx),
             KeyBinding::new("shift-tab", SwitchField, ctx),
         ]);
+    }
+    let line = format!("{LINE_CONTEXT} > Editor");
+    for key in ["enter", "shift-enter"] {
+        cx.bind_keys([KeyBinding::new(key, Confirm, Some(line.as_str()))]);
     }
 }
 
@@ -226,6 +232,7 @@ fn labelled(label: String, field: gpui::Div, error: Option<&str>) -> gpui::Div {
 fn text_field(input: Entity<Editor>, window: &Window, cx: &App) -> gpui::Div {
     let border = field_border(&input, window, cx);
     div()
+        .key_context(LINE_CONTEXT)
         .h(style::r(30.))
         .px(style::r(9.))
         .flex()
@@ -306,17 +313,6 @@ impl TransferSheet {
         window.focus(&this.primary_input.read(cx).focus_handle(cx), cx);
         this.sync_inputs(cx);
         this
-    }
-
-    #[cfg(test)]
-    pub(crate) fn select_seed_repo(&mut self, project: &str, cx: &mut Context<Self>) {
-        if let ActiveFlow::Seed(m) = &mut self.flow {
-            m.apply(SeedEvent::SelectRepo {
-                project: chasm_protocol::ProjectId(project.to_owned()),
-            });
-        }
-        self.sync_inputs(cx);
-        cx.notify();
     }
 
     #[cfg(test)]
@@ -608,6 +604,45 @@ impl TransferSheet {
         self.dispatch(effects, cx);
     }
 
+    /// Does what the sheet's main button does if that can be pressed, or
+    /// chooses the only project the filter leaves.
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let only = |projects: Vec<&super::LocalGitProject>| match projects[..] {
+            [one] => Some(one.project.clone()),
+            _ => None,
+        };
+        let transfer_id = new_transfer_id();
+        let effects = match &mut self.flow {
+            ActiveFlow::Seed(m) => match &m.state {
+                SeedState::PickingLocalRepo { .. } => match only(m.filtered_projects()) {
+                    Some(project) => m.apply(SeedEvent::SelectRepo { project }),
+                    None => return,
+                },
+                _ if m.can_confirm() => m.apply(SeedEvent::Confirm { transfer_id }),
+                _ => return,
+            },
+            ActiveFlow::UseCurrentFiles(m) if m.can_send() => m.apply(UseCurrentFilesEvent::Send {
+                transfer_id,
+                request_id: LaunchRequestId(chasm_client::new_action_id()),
+            }),
+            ActiveFlow::UseCurrentFiles(_) => return,
+            ActiveFlow::BringBack(m) => match &m.state {
+                BringBackState::PickingLocalRepo {
+                    pairings_loading: false,
+                    ..
+                } => match only(m.filtered_projects()) {
+                    Some(project) => m.apply(BringBackEvent::SelectLocalRepo { project }),
+                    None => return,
+                },
+                _ if m.can_confirm() => m.apply(BringBackEvent::Confirm { transfer_id }),
+                _ => return,
+            },
+        };
+        self.sync_inputs(cx);
+        self.dispatch(effects, cx);
+        cx.notify();
+    }
+
     fn cancel_action(&self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
         cancel_button(label)
             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
@@ -681,7 +716,7 @@ impl TransferSheet {
                 } else {
                     repo_list(rows)
                 };
-                let here = crate::hosts::local_display_name();
+                let here = crate::hosts::local_name_in_text();
                 Parts::new(&format!("Copy from {here} to {host}"), cx)
                     .body(sheet::note(
                         &format!(
@@ -743,7 +778,6 @@ impl TransferSheet {
                     }
                     Load::Failed(e) => sheet::inline_error(e).into_any_element(),
                 };
-                let can_copy = matches!(preview, Load::Ready(_)) && dest_error.is_none();
                 let back = sheet::button("transfer-back", "Back", sheet::Look::Quiet).on_click(
                     cx.listener(|this, _, _, cx| {
                         if let ActiveFlow::Seed(m) = &mut this.flow {
@@ -755,24 +789,16 @@ impl TransferSheet {
                     }),
                 );
                 let label = format!("Copy to {host}");
-                let copy = match can_copy {
+                let copy = match m.can_confirm() {
                     true => sheet::button("transfer-confirm-seed", label, sheet::Look::Plain)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let ActiveFlow::Seed(m) = &mut this.flow {
-                                let transfer_id = new_transfer_id();
-                                let effects = m.apply(SeedEvent::Confirm { transfer_id });
-                                this.sync_inputs(cx);
-                                this.dispatch(effects, cx);
-                                cx.notify();
-                            }
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                     false => sheet::button_off("transfer-confirm-seed", label, sheet::Look::Plain),
                 };
                 Parts::new(&format!("Copy {} to {host}", repo.name), cx)
                     .body(sheet::note(
                         &format!(
                             "Copies the main branch and its history into a new folder on the server. Local edits and chat history remain on {}.",
-                            crate::hosts::local_display_name()
+                            crate::hosts::local_name_in_text()
                         ),
                         style::muted(),
                     ))
@@ -1162,18 +1188,8 @@ impl TransferSheet {
                     }));
                 let label = format!("Send to {host}");
                 let send = match m.can_send() {
-                    true => sheet::button("transfer-send", label, sheet::Look::Plain).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            if let ActiveFlow::UseCurrentFiles(m) = &mut this.flow {
-                                let effects = m.apply(UseCurrentFilesEvent::Send {
-                                    transfer_id: new_transfer_id(),
-                                    request_id: LaunchRequestId(chasm_client::new_action_id()),
-                                });
-                                this.dispatch(effects, cx);
-                                cx.notify();
-                            }
-                        }),
-                    ),
+                    true => sheet::button("transfer-send", label, sheet::Look::Plain)
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                     false => sheet::button_off("transfer-send", label, sheet::Look::Plain),
                 };
                 Parts::new(&format!("Use current files on {host}"), cx)
@@ -1361,15 +1377,7 @@ impl TransferSheet {
                 let label = "Create worktree";
                 let create = match m.can_confirm() {
                     true => sheet::button("transfer-bring-back", label, sheet::Look::Plain)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let ActiveFlow::BringBack(m) = &mut this.flow {
-                                let effects = m.apply(BringBackEvent::Confirm {
-                                    transfer_id: new_transfer_id(),
-                                });
-                                this.dispatch(effects, cx);
-                                cx.notify();
-                            }
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                     false => sheet::button_off("transfer-bring-back", label, sheet::Look::Plain),
                 };
                 Parts::new("Bring changes back", cx)
@@ -1444,6 +1452,7 @@ impl Render for TransferSheet {
         sheet::sheet(KEY_CONTEXT, &self.focus, window, head, body, foot)
             .children(maybe_target(|| "transfer-sheet"))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
             .on_action(
                 cx.listener(|this, _: &SwitchField, window, cx| this.switch_field(window, cx)),
             )
