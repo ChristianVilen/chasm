@@ -20,6 +20,7 @@ use gpui::{
 
 use super::{Chip, cpu};
 use crate::fmt::gib;
+use crate::hosts::{HostId, HostRegistry};
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar;
 use crate::sidebar::model::{AgentRow, ProjectGroup, SidebarModel, WorktreeGroup};
@@ -748,12 +749,6 @@ struct Host {
 }
 
 impl Host {
-    const NAME: &str = if cfg!(target_os = "macos") {
-        "This Mac"
-    } else {
-        "System"
-    };
-
     fn of(s: &JobsSnapshot) -> Self {
         use chasm_protocol::MemoryPressure::*;
         let (state, alarm) = match s.host.pressure {
@@ -782,14 +777,23 @@ impl Host {
     }
 }
 
-/// The Processes popover's line for the machine.
-pub fn host(s: &JobsSnapshot) -> Div {
+/// What the machine is called where its memory shows.
+pub fn machine_name(host: &HostId, cx: &App) -> SharedString {
+    match HostRegistry::try_global(cx).filter(|_| !host.is_local()) {
+        Some(hosts) => hosts.read(cx).host_display_name(host).to_owned().into(),
+        None if cfg!(target_os = "macos") => "This Mac".into(),
+        None => "System".into(),
+    }
+}
+
+/// The Processes popover's line for the machine, called `machine`.
+pub fn host(machine: &str, s: &JobsSnapshot) -> Div {
     let host = Host::of(s);
     let state = host.state.unwrap_or("unknown");
     row()
         .ty(style::ty::CAPTION)
         .text_color(host.alarm.unwrap_or(style::muted()))
-        .child(name(format!("{} · Pressure {state}", Host::NAME), false).flex_1())
+        .child(name(format!("{machine} · Pressure {state}"), false).flex_1())
         .children(host.in_use().map(|(n, of)| format!("{n} of {of} GB")))
 }
 
@@ -837,12 +841,14 @@ pub fn memory_summary(
         AppParts::Folded => (Some(Icon::ChevronRight), None),
         AppParts::Shown(b) => (Some(Icon::ChevronDown), Some(b)),
     };
-    let app = part(
-        "App & service",
-        chevron,
-        format!("Desktop {} · Service {}", m.app, m.daemon),
-        m.overhead.clone(),
-    );
+    let (label, detail) = match &m.app {
+        Some(app) => (
+            "App & service",
+            format!("Desktop {app} · Service {}", m.daemon),
+        ),
+        None => ("Service", String::new()),
+    };
+    let app = part(label, chevron, detail, m.overhead.clone());
     let app = match chevron {
         None => app.into_any_element(),
         Some(_) => app
@@ -1146,6 +1152,7 @@ fn counted(multi: bool) -> &'static str {
 /// that goes to, the worktrees the work is in, and how full the machine
 /// is. Under memory pressure the machine comes first.
 pub struct StatusTip {
+    pub machine: SharedString,
     pub snapshot: Rc<JobsSnapshot>,
     pub model: Rc<SidebarModel>,
     pub memory: super::Memory,
@@ -1156,7 +1163,10 @@ impl StatusTip {
     /// The total, the bar of its parts and their legend.
     fn usage(&self, cx: &App) -> Div {
         let m = &self.memory;
-        let parts = Part::ALL.map(|p| (p, p.bytes(m)));
+        let parts: Vec<_> = (Part::ALL.into_iter())
+            .filter(|p| !(m.server && matches!(p, Part::App)))
+            .map(|p| (p, p.bytes(m)))
+            .collect();
         div()
             .flex()
             .flex_col()
@@ -1183,11 +1193,15 @@ impl StatusTip {
                         .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
-            .child(div().pt(style::r(7.)).pb(style::r(8.)).child(bar(
-                &parts.map(|(p, n)| (n.unwrap_or(0), p.color().into())),
-                8.,
-            )))
-            .children(parts.map(|(p, n)| {
+            .child(
+                div().pt(style::r(7.)).pb(style::r(8.)).child(bar(
+                    &(parts.iter())
+                        .map(|(p, n)| (n.unwrap_or(0), p.color().into()))
+                        .collect::<Vec<_>>(),
+                    8.,
+                )),
+            )
+            .children(parts.into_iter().map(|(p, n)| {
                 row()
                     .min_h(style::r(20.))
                     .gap(style::r(8.))
@@ -1297,7 +1311,7 @@ impl StatusTip {
                 .text_color(color)
                 .child(icon(Icon::Warn, style::icon::I12).text_color(color))
                 .child(name(format!("Memory pressure {state}"), false)),
-            _ => row().child(name(Host::NAME, false)),
+            _ => row().child(name(self.machine.clone(), false)),
         };
         let mut d = div().flex().flex_col().child(
             div()

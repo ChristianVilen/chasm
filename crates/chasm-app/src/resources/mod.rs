@@ -136,6 +136,8 @@ pub fn in_worktree<'a>(
 /// Process sums use job footprints. Each job already includes its processes.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Memory {
+    /// It is a server's, where no desktop app runs.
+    server: bool,
     app: Option<u64>,
     daemon: Option<u64>,
     agents: u64,
@@ -159,12 +161,23 @@ impl Memory {
         m
     }
 
+    /// What a server's service, agents and terminals use.
+    pub fn of_server(s: &JobsSnapshot) -> Self {
+        Self {
+            server: true,
+            ..Self::of(s, None)
+        }
+    }
+
     fn work(self) -> u64 {
         self.agents + self.terminals
     }
 
     fn overhead(self) -> Option<u64> {
-        self.app.zip(self.daemon).map(|(a, d)| a + d)
+        match self.server {
+            true => self.daemon,
+            false => self.app.zip(self.daemon).map(|(a, d)| a + d),
+        }
     }
 
     fn total(self) -> Option<u64> {
@@ -173,7 +186,7 @@ impl Memory {
 
     pub fn summary(self) -> MemorySummary {
         MemorySummary {
-            app: memory_text(self.app),
+            app: (!self.server).then(|| memory_text(self.app)),
             daemon: memory_text(self.daemon),
             overhead: memory_text(self.overhead()),
             agents: memory_text(Some(self.agents)),
@@ -183,8 +196,9 @@ impl Memory {
         }
     }
 
-    pub fn status(self, pressure: Option<MemoryPressure>) -> StatusItem {
+    pub fn status(self, host: HostId, pressure: Option<MemoryPressure>) -> StatusItem {
         StatusItem {
+            host,
             total: self
                 .total()
                 .map_or_else(|| "—".into(), |n| memory_text(Some(n))),
@@ -300,7 +314,8 @@ fn memory_text(footprint: Option<u64>) -> String {
 
 #[derive(PartialEq, Eq)]
 pub struct MemorySummary {
-    pub app: String,
+    /// `None` for a server, where no desktop app runs.
+    pub app: Option<String>,
     pub daemon: String,
     pub overhead: String,
     pub agents: String,
@@ -825,6 +840,8 @@ impl Strays {
 /// What the status bar shows of the jobs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusItem {
+    /// The machine it is of.
+    pub host: HostId,
     pub total: String,
     pub pressure: Option<MemoryPressure>,
 }
@@ -1428,12 +1445,14 @@ pub(crate) mod tests {
             .push(job(JobOwner::Stray {}, JobRole::Stray {}, 9, 900 * MB));
         with_cmd.daemon_footprint = Some(42 * MB);
         let summary = Memory::of(&with_cmd, Some(168 * MB)).summary();
-        assert_eq!(summary.app, "168 MB");
+        assert_eq!(summary.app.as_deref(), Some("168 MB"));
         assert_eq!(summary.daemon, "42 MB");
         assert_eq!(summary.work, "301 MB");
         assert_eq!(summary.total, "511 MB");
         assert_eq!(
-            Memory::of(&with_cmd, Some(168 * MB)).status(None).total,
+            Memory::of(&with_cmd, Some(168 * MB))
+                .status(HostId::Local, None)
+                .total,
             summary.total
         );
     }
@@ -1441,21 +1460,36 @@ pub(crate) mod tests {
     #[test]
     fn memory_summary_distinguishes_unavailable_processes_from_no_jobs() {
         let summary = Memory::of(&snapshot(Vec::new(), None), None).summary();
-        assert_eq!(summary.app, "Unavailable");
+        assert_eq!(summary.app.as_deref(), Some("Unavailable"));
         assert_eq!(summary.daemon, "Unavailable");
         assert_eq!(summary.work, "0 B");
         assert_eq!(summary.total, "Unavailable");
         let s = snapshot(Vec::new(), Some(MemoryPressure::Critical {}));
         let m = Memory::of(&s, Some(221 * MB));
-        assert_eq!(m.status(s.host.pressure).total, "—");
-        assert_eq!(m.summary().app, "221 MB");
+        assert_eq!(m.status(HostId::Local, s.host.pressure).total, "—");
+        assert_eq!(m.summary().app.as_deref(), Some("221 MB"));
         let s = JobsSnapshot {
             daemon_footprint: Some(68 * MB),
             ..s
         };
         let m = Memory::of(&s, Some(221 * MB));
-        assert_eq!(m.status(s.host.pressure).total, "289 MB");
-        assert_eq!(m.status(s.host.pressure).pressure, s.host.pressure);
+        assert_eq!(m.status(HostId::Local, s.host.pressure).total, "289 MB");
+        assert_eq!(
+            m.status(HostId::Local, s.host.pressure).pressure,
+            s.host.pressure
+        );
+    }
+
+    #[test]
+    fn a_servers_memory_leaves_this_machines_app_out() {
+        let s = JobsSnapshot {
+            daemon_footprint: Some(68 * MB),
+            ..snapshot(Vec::new(), None)
+        };
+        let m = Memory::of_server(&s);
+        assert_eq!(m.status(HostId::Local, None).total, "68 MB");
+        assert_eq!(m.summary().app, None);
+        assert_eq!(m.summary().overhead, "68 MB");
     }
 
     #[test]

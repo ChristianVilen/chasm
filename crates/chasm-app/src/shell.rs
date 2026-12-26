@@ -1620,7 +1620,6 @@ struct LocalStatusOverride {
     conn: status_bar::Conn,
     channel: Option<String>,
     live: Option<usize>,
-    resources: Option<crate::resources::StatusItem>,
     plugin_problem: Option<String>,
     layout: chasm_config::BarLayout,
 }
@@ -1685,16 +1684,17 @@ impl Shell {
     }
 
     /// Refreshes the status bar. In multi-host mode, `local_override` supplies
-    /// `This Mac`'s daemon connection, live agent count, and memory readout so
-    /// the bar stays scoped to the local machine even while viewing a remote
-    /// host.
+    /// `This Mac`'s daemon connection and live agent count, which the bar
+    /// keeps to while viewing a remote host. Its memory is that of the host
+    /// in view.
     fn refresh_status_with_local(
         &mut self,
         local_override: Option<LocalStatusOverride>,
         cx: &mut Context<Self>,
     ) {
         if !self.host.id().is_local() && local_override.is_none() {
-            return;
+            let (resources, open) = (self.memory_item(cx), self.processes.is_some());
+            return (self.status_bar).update(cx, |bar, cx| bar.show_memory(resources, open, cx));
         }
         let now_ms = sidebar::now_ms();
         let hub = self.hub.read(cx);
@@ -1707,7 +1707,6 @@ impl Shell {
         };
         let usage = daemon.map_or(&[][..], |d| d.usage.as_slice());
         let worktree = self.selected_worktree();
-        let jobs = crate::resources::Latest::get_for(self.host.id(), cx);
         let mut state = status_bar::derive(&status_bar::Inputs {
             sync: hub.state(),
             launching: self.unloaded(),
@@ -1716,9 +1715,7 @@ impl Shell {
             worktree: worktree.as_ref(),
             usage,
             plugin_problem: daemon.and_then(|d| d.plugin_problem.as_deref()),
-            resources: jobs.as_deref().map(|s| {
-                crate::resources::Latest::memory_for(self.host.id(), cx).status(s.host.pressure)
-            }),
+            resources: self.memory_item(cx),
             processes_open: self.processes.is_some(),
             usage_meters: self.usage_meters,
             update: crate::updates::Updates::try_global(cx).and_then(|u| u.read(cx).item()),
@@ -1729,7 +1726,6 @@ impl Shell {
             state.conn = ov.conn;
             state.channel = ov.channel;
             state.live = ov.live;
-            state.resources = ov.resources;
             state.plugin_problem = ov.plugin_problem;
             state.layout = ov.layout;
             state.update = crate::updates::Updates::try_global(cx)
@@ -1758,6 +1754,14 @@ impl Shell {
                 (at, task)
             });
         }
+    }
+
+    /// The memory of this shell's machine, once sampled.
+    fn memory_item(&self, cx: &App) -> Option<crate::resources::StatusItem> {
+        let host = self.host.id();
+        let jobs = crate::resources::Latest::get_for(host, cx)?;
+        let memory = crate::resources::Latest::memory_for(host, cx);
+        Some(memory.status(host.clone(), jobs.host.pressure))
     }
 
     /// Follows the shells' bells and finished commands, marking those not
@@ -6962,9 +6966,6 @@ impl Render for Root {
             let local_shell = self.shell().read(cx);
             let local_hub = local_shell.hub.read(cx);
             let local_live = local_shell.let_local_live();
-            let local_res = crate::resources::Latest::get_for(&HostId::Local, cx).map(|s| {
-                crate::resources::Latest::memory_for(&HostId::Local, cx).status(s.host.pressure)
-            });
             let local_daemon = match local_hub.view(&local_shell.index) {
                 Some((View::Index(rows), _)) => match rows.get(&Key::Daemon {}) {
                     Some(Row::Daemon(daemon)) => Some(daemon),
@@ -6991,7 +6992,6 @@ impl Render for Root {
                 conn: local_conn,
                 channel: local_channel,
                 live: local_live,
-                resources: local_res,
                 plugin_problem: local_daemon
                     .and_then(|d| d.plugin_problem.as_deref().map(str::to_owned)),
                 layout: local_shell.bar_layout.clone(),
@@ -8676,6 +8676,23 @@ pub(crate) mod tests {
         assert!(cx.update(|cx| theme::zoom(cx)) > zoom);
         local_shell.read_with(cx, |s, _| {
             assert_eq!((s.text_size.offset, s.terminal_size.offset), (1, 1));
+        });
+
+        // Its memory is the server's, and follows it without a frame.
+        remote_shell.update(cx, |s, cx| {
+            let mut jobs = crate::resources::tests::snapshot(Vec::new(), None);
+            jobs.daemon_footprint = Some(68 << 20);
+            let latest = crate::resources::Latest {
+                memory: crate::resources::Memory::of_server(&jobs),
+                jobs: Some(std::rc::Rc::new(jobs)),
+                model: s.model.clone(),
+            };
+            crate::resources::Latest::set_for_host(&remote_id, latest, cx);
+            s.refresh_status(cx);
+            let item = s.status_bar.read(cx).state().resources.clone().unwrap();
+            assert_eq!((&item.host, item.total.as_str()), (&remote_id, "68 MB"));
+            let name = crate::resources::view::machine_name(&remote_id, cx);
+            assert_eq!(name, "chasm-remote-test");
         });
 
         // The bar's layout, its items and what is done to them are local too.

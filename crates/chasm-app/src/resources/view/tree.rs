@@ -663,7 +663,9 @@ mod tests {
         assert_eq!(m.work, "1.0 GB");
         assert_eq!(m.total, "1.3 GB");
         assert_eq!(
-            resources::Memory::of(&s, Some(221 * MB)).status(None).total,
+            resources::Memory::of(&s, Some(221 * MB))
+                .status(crate::hosts::HostId::Local, None)
+                .total,
             m.total
         );
         let mut other = model;

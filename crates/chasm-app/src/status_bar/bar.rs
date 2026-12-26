@@ -333,6 +333,21 @@ impl StatusBar {
         }
     }
 
+    /// Shows `resources` as the machine's memory, whose popover is `open`.
+    pub fn show_memory(
+        &mut self,
+        resources: Option<crate::resources::StatusItem>,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let state = BarState {
+            resources,
+            processes_open: open,
+            ..self.state.clone()
+        };
+        self.show(state, cx);
+    }
+
     #[cfg(test)]
     pub fn state(&self) -> &BarState {
         &self.state

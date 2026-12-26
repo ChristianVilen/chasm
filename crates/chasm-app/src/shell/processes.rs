@@ -109,7 +109,10 @@ impl Shell {
         let latest = Latest {
             memory: jobs
                 .as_ref()
-                .map(|s| resources::Memory::of(s, app.or_else(resources::app_footprint)))
+                .map(|s| match self.host.id().is_local() {
+                    true => resources::Memory::of(s, app.or_else(resources::app_footprint)),
+                    false => resources::Memory::of_server(s),
+                })
                 .unwrap_or_default(),
             jobs: jobs.clone(),
             model: self.model.clone(),
@@ -167,9 +170,8 @@ impl Shell {
     /// Whether that changed.
     pub(super) fn sync_jobs_watch(&mut self, cx: &mut Context<Self>) -> bool {
         let mut want = chasm_client::JobsWatch::default();
-        // Keep local jobs sampling while the window is visible even when a
-        // remote host is active so the status bar's local memory readout
-        // stays current.
+        // This machine's are sampled while the window shows a server too,
+        // so that they are current once it shows this machine again.
         if self.host_visible() || (self.host.id().is_local() && self.window_visible) {
             want.ports = true;
             if let Some(open) = &self.processes {
@@ -945,7 +947,7 @@ impl Shell {
                     Latest::memory_for(self.host.id(), cx).summary(),
                     self.model.multi(),
                     match open.parts {
-                        _ if !APP_PARTS => res::AppParts::Unknown,
+                        _ if !APP_PARTS || !self.host.id().is_local() => res::AppParts::Unknown,
                         None => res::AppParts::Folded,
                         Some(parts) => res::AppParts::Shown(parts),
                     },
@@ -958,7 +960,7 @@ impl Shell {
             );
         }
         if open.scope.is_none() || resources::under_pressure(s) {
-            body.push(res::host(s).into_any_element());
+            body.push(res::host(&res::machine_name(self.host.id(), cx), s).into_any_element());
         }
         if !idle.is_empty() {
             body.push(
