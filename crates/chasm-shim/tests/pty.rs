@@ -210,6 +210,8 @@ struct Client {
     /// Every event other than frames, in order.
     events: Vec<Event>,
     frames: usize,
+    /// What the test is waiting for, to name it if it never comes.
+    awaiting: String,
     /// What the shim acknowledged.
     features: Features,
 }
@@ -224,6 +226,7 @@ impl Client {
             screen: None,
             events: Vec::new(),
             frames: 0,
+            awaiting: "HelloAck".into(),
             features: Features::EMPTY,
         };
         client.send(hello);
@@ -265,10 +268,14 @@ impl Client {
             {
                 return None;
             }
-            Err(e) => panic!(
-                "reading an event: {e}; screen: {:#?}",
-                self.screen.as_ref().map(Screen::text)
-            ),
+            Err(e) => {
+                let state = self.shim_state();
+                panic!(
+                    "reading an event: {e}; waiting for {:?}; screen: {:#?}; {state}",
+                    self.awaiting,
+                    self.screen.as_ref().map(Screen::text),
+                )
+            }
         };
         if let Event::Frame(frame) = &event {
             self.frames += 1;
@@ -282,8 +289,38 @@ impl Client {
         Some(event)
     }
 
+    /// For a wait that timed out: whether the shim still answers, what it
+    /// sends before the answer, and the rows its terminal holds. Rows that
+    /// differ from the client's screen mean a frame wasn't sent.
+    fn shim_state(&mut self) -> String {
+        let _ = (self.stream).set_read_timeout(Some(Duration::from_secs(2)));
+        let ask = Request::GetRows {
+            from_abs_line: 0,
+            count: u32::MAX,
+        };
+        if let Err(e) = write_msg(&mut self.stream, &ask) {
+            return format!("the shim takes no requests: {e}");
+        }
+        let mut late = Vec::new();
+        loop {
+            match read_msg(&mut self.reader) {
+                Ok(Some(Event::Rows { rows, .. })) => {
+                    let rows: Vec<String> = (rows.iter())
+                        .map(|r| r.cells.iter().map(|c| c.text.as_str()).collect::<String>())
+                        .map(|r| r.trim_end().to_owned())
+                        .filter(|r| !r.is_empty())
+                        .collect();
+                    return format!("the shim sent {late:?}, and its terminal holds {rows:#?}");
+                }
+                Ok(Some(event)) => late.push(event),
+                other => return format!("the shim sent {late:?}, then no answer: {other:?}"),
+            }
+        }
+    }
+
     /// Reads events until the screen satisfies `done`.
     fn until(&mut self, what: &str, done: impl Fn(&Screen) -> bool) -> Screen {
+        what.clone_into(&mut self.awaiting);
         loop {
             if let Some(screen) = &self.screen
                 && done(screen)
@@ -302,6 +339,7 @@ impl Client {
 
     /// Reads events until the screen shows a row satisfying `row`.
     fn until_row(&mut self, what: &str, row: impl Fn(&str) -> bool) -> String {
+        what.clone_into(&mut self.awaiting);
         loop {
             if let Some(screen) = &self.screen
                 && let Some(found) = screen.text().into_iter().find(|r| row(r))
@@ -325,6 +363,7 @@ impl Client {
 
     /// Reads events until one satisfies `want`.
     fn until_event(&mut self, what: &str, want: impl Fn(&Event) -> bool) -> Event {
+        what.clone_into(&mut self.awaiting);
         loop {
             let event = self
                 .next()
@@ -1040,6 +1079,8 @@ fn the_focused_viewer_owns_size_theme_and_clipboard() {
     b.send(&Request::Input(InputEvent::Focus(true)));
     b.until_event("owning", |e| matches!(e, Event::Ownership { owned: true }));
     a.until_event("losing", |e| matches!(e, Event::Ownership { owned: false }));
+    // Ownership is told before B's size and theme are applied.
+    b.sync();
     report(&mut a, (90, 25, 8, 16), 0x20);
     // A pixel-only change reaches the PTY and the size queries.
     b.send(&resize(90, 25, 10, 20));
@@ -1247,7 +1288,7 @@ fn size_script() {
     // Asks for focus reports, to count focus gains.
     out.write_all(b"\x1b[?1004h\x1b[2J\x1b[HREADY\r\n").unwrap();
     out.flush().unwrap();
-    let mut gained = 0;
+    let mut gained = 0u32;
     for n in 1.. {
         let mut k = key();
         while k == 0x1b {
@@ -1273,6 +1314,13 @@ fn size_script() {
                     || !replies.ends_with(b"\x07")
                 {
                     replies.push(key());
+                    // Another client may gain focus while this one asks, so
+                    // a focus report may come between the replies.
+                    let focus_in = replies.ends_with(b"\x1b[I");
+                    if focus_in || replies.ends_with(b"\x1b[O") {
+                        replies.truncate(replies.len() - 3);
+                        gained += u32::from(focus_in);
+                    }
                 }
                 let replies = String::from_utf8(replies)
                     .unwrap()
