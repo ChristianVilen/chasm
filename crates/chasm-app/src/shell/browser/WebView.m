@@ -828,7 +828,7 @@ void chasm_browser_guard(ChasmBrowser *web, const char *json) {
     NSString *name = [NSString stringWithFormat:@"rules-%d-%lu", getpid(), (unsigned long)++made];
     [store compileContentRuleListForIdentifier:name
                         encodedContentRuleList:@(json)
-                             completionHandler:^(WKContentRuleList *list, NSError *error) {
+                             completionHandler:^(WKContentRuleList *list, __unused NSError *error) {
                                // The list stays, mapped, without its file.
                                [store removeContentRuleListForIdentifier:name
                                                        completionHandler:^(NSError *error) {
