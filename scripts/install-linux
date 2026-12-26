@@ -13,10 +13,12 @@ import pwd
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 # chasm-app runs the WebKitGTK page helper beside it, and no other.
 HELPER = "chasm-webkit"
@@ -344,6 +346,75 @@ def run_systemctl(*args, check=True):
                           capture_output=True, text=True, timeout=60, check=check)
 
 
+# Where the control groups of systemd's units are, on cgroup v2 and v1.
+CGROUPS = (Path("/sys/fs/cgroup"), Path("/sys/fs/cgroup/systemd"))
+
+
+def group_processes(group):
+    """The processes in control group `group` and the groups below it."""
+    pids = set()
+    for listed in group.rglob("cgroup.procs"):
+        try:
+            pids.update(int(pid) for pid in listed.read_text().split())
+        except OSError:
+            pass
+    return pids
+
+
+def is_shim(pid):
+    try:
+        return Path(f"/proc/{pid}/comm").read_text().strip() == "chasm-shim"
+    except OSError:
+        return False
+
+
+def signal_all(pids, sig):
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def end_service(unit, grace=5):
+    """Stops service `unit` for good and ends the agents and terminals it
+    started, which outlive it and stay in its control group."""
+    shown = run_systemctl("show", unit, "--property=ControlGroup", "--value", check=False)
+    if shown is None:
+        raise ValueError("systemctl not found")
+    if shown.returncode != 0:
+        raise ValueError(f"systemctl --user show {unit} failed: {shown.stderr.strip()}")
+    name = shown.stdout.strip().lstrip("/")
+    if not name:
+        raise ValueError(f"{unit} isn't running")
+    # Never a group that holds more than the service.
+    if Path(name).name != unit:
+        raise ValueError(f"unexpected control group for {unit}: /{name}")
+    groups = [root / name for root in CGROUPS if (root / name).is_dir()]
+    if not groups:
+        raise ValueError(f"couldn't find the processes of {unit}")
+    stopped = run_systemctl("disable", "--now", unit, check=False)
+    if stopped.returncode != 0:
+        raise ValueError(f"systemctl --user disable --now {unit} failed: {stopped.stderr.strip()}")
+
+    def left():
+        return set().union(*(group_processes(group) for group in groups))
+
+    # A shim writes down how its agent ended, so it goes last.
+    signal_all({pid for pid in left() if not is_shim(pid)}, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while left() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    deadline = time.monotonic() + grace
+    while left() and time.monotonic() < deadline:
+        pids = left()
+        signal_all({pid for pid in pids if not is_shim(pid)} or pids, signal.SIGKILL)
+        time.sleep(0.1)
+    if left():
+        run_systemctl("enable", "--now", unit, check=False)
+        raise ValueError(f"couldn't stop the agents of {unit}")
+
+
 def check_linger():
     exe = shutil.which("loginctl")
     if not exe:
@@ -398,6 +469,10 @@ def install_headless(args):
             raise ValueError(f"refusing to change an unrelated file: {unit_path}")
         if unit_existed and not existing:
             raise ValueError(f"refusing to overwrite an existing service unit: {unit_path}")
+        if args.uninstall and args.end_agents:
+            if not (existing and unit_existed):
+                raise ValueError(f"no headless installation at {app}")
+            end_service(unit_name)
         if args.uninstall:
             if unit_existed and existing:
                 try:
@@ -684,7 +759,12 @@ def main():
     parser.add_argument("--headless", action="store_true",
                         help="install headless daemon binaries and systemd user unit")
     parser.add_argument("--uninstall", action="store_true", help="keep data and settings")
+    parser.add_argument("--end-agents", action="store_true",
+                        help="with --headless --uninstall, also end the channel's agents and "
+                             "terminals, and fail if its service can't be stopped")
     args = parser.parse_args()
+    if args.end_agents and not (args.headless and args.uninstall):
+        parser.error("--end-agents needs --headless --uninstall")
     if sys.platform != "linux":
         parser.error("this installer requires Linux")
     try:

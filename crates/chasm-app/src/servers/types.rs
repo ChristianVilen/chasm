@@ -178,6 +178,46 @@ pub fn classify_protocol_skew(status: &BridgeStatus) -> Option<SkewKind> {
     None
 }
 
+/// Whether what `found` says is installed on `target` may be uninstalled:
+/// the headless install of its channel, run by its service, on the server
+/// whose store is `store_id`. `Ok(false)` if nothing is installed.
+pub fn may_uninstall(
+    found: &InstallationStatus,
+    target: &SetupTarget,
+    store_id: &str,
+) -> Result<(), SetupError> {
+    let host = target.host_label();
+    let refuse = |why: String| Err(SetupError::non_retryable(why));
+    let status = match found {
+        InstallationStatus::Missing => return refuse(format!("Chasm wasn't found on {host}.")),
+        InstallationStatus::Broken { detail } => return refuse(detail.clone()),
+        InstallationStatus::Stopped(_) => {
+            return refuse(format!(
+                "Chasm isn't running on {host}, so this app can't confirm it's the server it paired with."
+            ));
+        }
+        InstallationStatus::Compatible(status) | InstallationStatus::ProtocolMismatch(status) => {
+            status
+        }
+    };
+    if status.channel != target.channel || status.store_id.as_deref() != Some(store_id) {
+        return refuse(format!(
+            "Couldn't confirm that {host} is the server this app paired with."
+        ));
+    }
+    if status.headless != Some(true) {
+        return refuse(format!(
+            "Chasm on {host} wasn't installed from here. Uninstall it there."
+        ));
+    }
+    if status.service_state.as_deref() != Some("active") {
+        return refuse(format!(
+            "Chasm on {host} isn't run by its background service. Uninstall it there."
+        ));
+    }
+    Ok(())
+}
+
 /// Whether an older server may be replaced with the headless build over
 /// SSH: never when its `chasm` belongs to a desktop install, which updates
 /// through its own app.
@@ -368,6 +408,10 @@ pub trait ServerRunner: Send + Sync + 'static {
     fn verify_service(&self, receipt: &InstallReceipt) -> Result<VerifiedServer, SetupError>;
     fn rollback(&self, receipt: &InstallReceipt) -> Result<(), String>;
     fn cleanup_staging(&self, _receipt: &InstallReceipt) {}
+    /// Uninstalls `target`'s channel from the server whose store is
+    /// `store_id`, ending its agents. Keeps its data. Succeeds if Chasm
+    /// is already gone.
+    fn uninstall(&self, target: &SetupTarget, store_id: &str) -> Result<(), SetupError>;
 }
 
 /// Status of one of the three guided install/update steps.

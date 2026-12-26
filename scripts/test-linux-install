@@ -365,7 +365,7 @@ with tempfile.TemporaryDirectory() as tmp:
     hinstaller = runpy.run_path(str(htree / "install"))
     hargs = type("Args", (), {
         "channel": "srv", "dest": hdest, "bin_dir": hbin,
-        "headless": True, "uninstall": False, "from_checkout": False,
+        "headless": True, "uninstall": False, "from_checkout": False, "end_agents": False,
     })()
     with patch.object(ctypes, "CDLL") as mock_libc, \
          patch.object(ctypes, "get_errno", return_value=errno.EOPNOTSUPP), \
@@ -392,6 +392,76 @@ with tempfile.TemporaryDirectory() as tmp:
     assert subprocess.check_output([happ / "chasm", "--version"]) == b"chasm build2\n"
     assert "--user daemon-reload" in hlog.read_text()
     assert "--user restart chasmd-srv.service" in hlog.read_text()
+
+    # --end-agents removes nothing when the service can't be stopped, and
+    # only ever its own channel's install.
+    for failing, why in (("show", "mock failure on show"), ("", "isn't running")):
+        hrun("--uninstall", "--end-agents", ok=False, why=why,
+             extra_env={"FAIL_SYSTEMCTL": failing})
+        assert (happ / "chasmd").is_file() and hcmd.is_symlink() and hunit.is_file()
+    hrun("--uninstall", "--end-agents", channel="other", ok=False,
+         why="no headless installation")
+    assert (happ / "chasmd").is_file()
+
+    # It ends what the service left in its control group, even what
+    # ignores SIGTERM, and nothing else.
+    groups = home / "cgroup"
+    group = groups / "app.slice/chasmd-srv.service"
+    (group / "below").mkdir(parents=True)
+    agent = subprocess.Popen(["sleep", "300"])
+    stubborn = subprocess.Popen(["bash", "-c", "trap '' TERM; echo ready; while :; do sleep 0.1; done"],
+                                stdout=subprocess.PIPE)
+    stubborn.stdout.readline()
+    bystander = subprocess.Popen(["sleep", "300"])
+    ending = runpy.run_path(str(htree / "install"))["end_service"]
+    scope = ending.__globals__
+
+    calls = []
+    failing = None
+    shown = "/app.slice/chasmd-srv.service\n"
+
+    def mock_systemctl(*args, check=True):
+        calls.append(args)
+        out = shown if args[0] == "show" else ""
+        return subprocess.CompletedProcess(args, int(args[0] == failing), out, "")
+
+    def mock_processes(at):
+        assert at == group, at
+        return {p.pid for p in (agent, stubborn) if p.poll() is None}
+
+    scope.update(run_systemctl=mock_systemctl, CGROUPS=(groups,), group_processes=mock_processes)
+    try:
+        ending("chasmd-srv.service", grace=1)
+        assert agent.returncode == -15 and stubborn.returncode == -9
+        assert bystander.poll() is None
+
+        def refuses(unit, why):
+            calls.clear()
+            try:
+                ending(unit, grace=0.2)
+            except ValueError as err:
+                assert why in str(err), err
+            else:
+                raise AssertionError(f"ending {unit} didn't fail: {why}")
+
+        refuses("chasmd-other.service", "unexpected control group")
+        assert [c[0] for c in calls] == ["show"], calls
+        failing = "disable"
+        refuses("chasmd-srv.service", "disable --now chasmd-srv.service failed")
+        assert bystander.poll() is None
+        failing = None
+        # What can't be ended leaves the service running.
+        scope["group_processes"] = lambda _: {bystander.pid}
+        scope["signal_all"] = lambda pids, sig: None
+        refuses("chasmd-srv.service", "couldn't stop the agents")
+        assert calls[-1] == ("enable", "--now", "chasmd-srv.service"), calls
+        shown = "\n"
+        refuses("chasmd-srv.service", "isn't running")
+        assert [c[0] for c in calls] == ["show"], calls
+    finally:
+        for process in (agent, stubborn, bystander):
+            process.kill()
+            process.wait()
 
     # Uninstall cleans up unit, symlink, and binaries while keeping config.
     hlog.write_text("")

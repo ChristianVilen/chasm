@@ -38,8 +38,10 @@ use crate::servers::{ServerRunner, SshServerRunner};
 use crate::sync::SyncHub;
 
 mod remote_update;
+mod uninstall;
 
 pub use remote_update::{RemoteUpdate, RemoteUpdatePhase, UpdateHint};
+pub use uninstall::Uninstall;
 
 /// File name in the local channel's data directory.
 pub const SERVERS_FILE: &str = "servers.json";
@@ -614,6 +616,7 @@ pub struct HostEntry {
     last_connection: u64,
     last_status: HostStatus,
     remote_update: RemoteUpdate,
+    uninstall: Uninstall,
     /// Opens the server's ports on this machine; `None` for this one.
     forwards: Option<Arc<dyn Forwards>>,
     _subs: Vec<Subscription>,
@@ -669,6 +672,11 @@ impl HostEntry {
     /// What the registry is doing about the server's version.
     pub fn remote_update(&self) -> &RemoteUpdate {
         &self.remote_update
+    }
+
+    /// Where uninstalling Chasm from the server is.
+    pub fn uninstall(&self) -> &Uninstall {
+        &self.uninstall
     }
 
     fn end_forwards(&self) {
@@ -1961,6 +1969,7 @@ fn build_entry(
         last_connection,
         last_status,
         remote_update: RemoteUpdate::default(),
+        uninstall: Uninstall::default(),
         forwards,
         _subs: vec![sub],
     }

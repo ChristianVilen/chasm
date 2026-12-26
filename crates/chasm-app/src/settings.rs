@@ -24,7 +24,9 @@ use chasm_config::{
 };
 use chasm_editor::Editor;
 use chasm_model::Harness;
-use chasm_protocol::{ActResult, Action, AppConfig, FetchError, FetchReq, RootStatus, Topic};
+use chasm_protocol::{
+    ActResult, Action, AppConfig, FetchError, FetchReq, RootStatus, SessionStatus, Topic,
+};
 use chasm_ui::fade::Hover;
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
@@ -34,7 +36,7 @@ use gpui::{
 };
 
 use crate::chooser::{Dismiss, key_hint};
-use crate::hosts::{HostRegistry, HostStatus, ServerId};
+use crate::hosts::{HostRegistry, HostStatus, ServerId, Uninstall};
 use crate::icons::{Icon, icon, spinner_preview};
 use crate::notifications::{Banners, Notifier};
 use crate::root_sheet::{RootSheet, RootSheetEvent};
@@ -743,8 +745,29 @@ struct ServersState {
     /// Replaces the registry's runner, in tests.
     runner: Option<Arc<dyn ServerRunner>>,
     editing_name: Option<(ServerId, Entity<Editor>)>,
-    confirm_forget: Option<ServerId>,
+    forgetting: Option<Forgetting>,
     error: Option<String>,
+}
+
+/// The confirmation that forgets a server.
+struct Forgetting {
+    server: ServerId,
+    /// Whether to uninstall Chasm from the server too.
+    uninstall: bool,
+    /// The server's agents, to say which of them run.
+    agents: Lease,
+    _observe: Subscription,
+}
+
+/// Warns that uninstalling Chasm from a server stops its `running` agents,
+/// or an unknown number.
+fn uninstall_stops(running: Option<usize>) -> Option<String> {
+    match running {
+        Some(0) => None,
+        Some(1) => Some("1 agent is running there and will be stopped.".to_owned()),
+        Some(n) => Some(format!("{n} agents are running there and will be stopped.")),
+        None => Some("Agents running there will be stopped.".to_owned()),
+    }
 }
 
 /// The project roots block's state; the roots themselves are the hub's,
@@ -2607,7 +2630,7 @@ impl SettingsPage {
     pub fn focus_server(&mut self, server_id: ServerId, cx: &mut Context<Self>) {
         self.servers.focused = Some(server_id);
         self.servers.error = None;
-        self.servers.confirm_forget = None;
+        self.servers.forgetting = None;
         self.show(Section::Servers, cx);
     }
 
@@ -2700,7 +2723,7 @@ impl SettingsPage {
         ed.update(cx, |e, cx| e.select_range(0..name.len(), cx));
         window.focus(&ed.read(cx).focus_handle(cx), cx);
         self.servers.editing_name = Some((server_id, ed));
-        self.servers.confirm_forget = None;
+        self.servers.forgetting = None;
         cx.notify();
     }
 
@@ -2721,6 +2744,47 @@ impl SettingsPage {
         self.servers.editing_name = None;
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Asks whether to forget `server`.
+    fn confirm_forget(&mut self, server: ServerId, cx: &mut Context<Self>) {
+        let hub = HostRegistry::try_global(cx).and_then(|reg| {
+            let id = crate::hosts::HostId::Remote(server.clone());
+            Some(reg.read(cx).entry(&id)?.hub().clone())
+        });
+        let Some(hub) = hub else {
+            return;
+        };
+        let agents = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
+        self.servers.forgetting = Some(Forgetting {
+            server,
+            uninstall: false,
+            _observe: cx.observe(agents.cell(), |_, _, cx| cx.notify()),
+            agents,
+        });
+        self.servers.editing_name = None;
+        cx.notify();
+    }
+
+    /// How many agents of the server being forgotten are at work or wait
+    /// on the user, if it says.
+    fn running_agents(&self, forgetting: &Forgetting, cx: &App) -> Option<usize> {
+        let reg = HostRegistry::try_global(cx)?;
+        let id = crate::hosts::HostId::Remote(forgetting.server.clone());
+        let hub = reg.read(cx).entry(&id)?.hub().read(cx);
+        let (View::Index(rows), true) = hub.view(&forgetting.agents)? else {
+            return None;
+        };
+        let running = rows.values().filter(|row| {
+            matches!(row, chasm_protocol::Row::Session(s)
+            if matches!(
+                s.status,
+                SessionStatus::Working {}
+                    | SessionStatus::Blocked {}
+                    | SessionStatus::Ended { starting: true, .. }
+            ))
+        });
+        Some(running.count())
     }
 
     fn servers_section(&self, cx: &Context<Self>) -> Div {
@@ -2817,7 +2881,15 @@ impl SettingsPage {
         let can_retry = shows_failure
             && !update.is_busy()
             && matches!(update_hint, crate::hosts::UpdateHint::Failed(_));
-        let confirming_forget = self.servers.confirm_forget.as_ref() == Some(&server_id);
+        let forgetting = (self.servers.forgetting.as_ref()).filter(|f| f.server == server_id);
+        let confirming_forget = forgetting.is_some();
+        let registry = HostRegistry::try_global(cx);
+        let entry = (registry.as_ref()).and_then(|reg| {
+            reg.read(cx)
+                .entry(&crate::hosts::HostId::Remote(server_id.clone()))
+        });
+        let uninstall = entry.map(|e| e.uninstall().clone()).unwrap_or_default();
+        let uninstalling = uninstall.is_running();
         let editing = self
             .servers
             .editing_name
@@ -2890,7 +2962,7 @@ impl SettingsPage {
                     ),
                 )
             })
-            .when(!renaming && !confirming_forget, |d| {
+            .when(!renaming && !confirming_forget && !uninstalling, |d| {
                 let srv_rename = srv.clone();
                 let srv_conn = srv.clone();
                 let srv_update = srv.clone();
@@ -2967,9 +3039,7 @@ impl SettingsPage {
                 .child(
                     button(format!("settings-server-forget-{server_id}"), "Forget…").on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.servers.confirm_forget = Some(srv_forget.clone());
-                            this.servers.editing_name = None;
-                            cx.notify();
+                            this.confirm_forget(srv_forget.clone(), cx);
                         }),
                     ),
                 )
@@ -3068,9 +3138,32 @@ impl SettingsPage {
                 .child(SharedString::from(text))
         });
 
+        let uninstall_note = match uninstall {
+            Uninstall::Idle => None,
+            Uninstall::Running => Some(crate::sheet::note("Uninstalling Chasm…", style::muted())),
+            Uninstall::Failed(why) => Some(crate::sheet::inline_error(&why)),
+        }
+        .filter(|_| !confirming_forget)
+        .map(|note| div().pt(style::r(6.)).pl(style::r(24.)).child(note));
+
         let srv_forget_confirm = server_id.clone();
-        let confirm = confirming_forget.then(|| {
-            let text = if pending_count > 0 {
+        let confirm = forgetting.map(|forgetting| {
+            let can_uninstall = (registry.as_ref())
+                .is_some_and(|reg| reg.read(cx).can_uninstall(&server_id));
+            let also = can_uninstall && forgetting.uninstall;
+            let stops = also
+                .then(|| uninstall_stops(self.running_agents(forgetting, cx)))
+                .flatten();
+            let text = if also {
+                let lost = match pending_count {
+                    0 => String::new(),
+                    n => format!(" {n} unresolved {noun} can't be checked once it's gone."),
+                };
+                format!(
+                    "Forget {} and uninstall Chasm from it?{lost} Its terminals are closed. Projects and chat history stay on the server.",
+                    rec.display_name
+                )
+            } else if pending_count > 0 {
                 format!(
                     "Forget {}? {pending_count} unresolved {noun} can't be checked once it's gone. Only this Mac's saved connection is removed; the server and its agents keep running.",
                     rec.display_name
@@ -3081,52 +3174,80 @@ impl SettingsPage {
                     rec.display_name
                 )
             };
-            div()
-                .pt(style::r(8.))
-                .pl(style::r(24.))
+            let buttons = div()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(style::r(8.))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .ty(style::ty::LABEL)
-                        .text_color(style::muted())
-                        .child(SharedString::from(text)),
-                )
-                .child(
                     button(format!("settings-server-forget-cancel-{server_id}"), "Cancel")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.servers.confirm_forget = None;
+                            this.servers.forgetting = None;
                             cx.notify();
                         })),
                 )
                 .child(
                     button(
                         format!("settings-server-forget-confirm-{server_id}"),
-                        if pending_count > 0 {
-                            "Abandon & Forget"
-                        } else {
-                            "Forget"
+                        match (also, pending_count > 0) {
+                            (true, _) => "Uninstall & Forget",
+                            (false, true) => "Abandon & Forget",
+                            (false, false) => "Forget",
                         },
                     )
                     .text_color(style::fail())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.servers.confirm_forget = None;
+                        this.servers.forgetting = None;
                         if let Some(reg) = HostRegistry::try_global(cx) {
                             this.servers.error = reg
                                 .update(cx, |r, cx| {
+                                    if also {
+                                        return r.uninstall_remote(&srv_forget_confirm, cx);
+                                    }
                                     if pending_count > 0 {
                                         r.remove_remote_force(&srv_forget_confirm, cx)
                                     } else {
                                         r.remove_remote(&srv_forget_confirm, cx)
                                     }
+                                    .map(|_| ())
                                 })
                                 .err();
                         }
                         cx.notify();
                     })),
+                );
+            div()
+                .pt(style::r(8.))
+                .pl(style::r(24.))
+                .flex()
+                .flex_col()
+                .gap(style::r(8.))
+                .child(crate::sheet::note(&text, style::muted()))
+                .children(stops.map(|stops| crate::sheet::note(&stops, style::wait())))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(style::r(8.))
+                        .child(div().when(can_uninstall, |d| {
+                            d.child(
+                                crate::sheet::checkbox(
+                                    "settings-server-forget-uninstall",
+                                    "Also uninstall Chasm from the server",
+                                    None,
+                                    also,
+                                )
+                                .children(target(|| "settings-server-forget-uninstall".to_owned()))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if let Some(forgetting) = &mut this.servers.forgetting {
+                                        forgetting.uninstall ^= true;
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                        }))
+                        .child(buttons),
                 )
         });
 
@@ -3142,6 +3263,7 @@ impl SettingsPage {
             .child(line)
             .children(update_note)
             .children(pending)
+            .children(uninstall_note)
             .children(confirm)
     }
 }

@@ -39,7 +39,7 @@ pub use types::{
 #[cfg(test)]
 use machine::SetupMachine;
 #[cfg(test)]
-pub use types::{CheckResult, InstallReceipt, VerifiedServer};
+pub use types::{CheckResult, InstallReceipt, VerifiedServer, may_uninstall};
 #[cfg(test)]
 use types::{SetupEffect, SetupEvent, SetupPhase, StepState};
 

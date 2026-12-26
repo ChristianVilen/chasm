@@ -1,7 +1,7 @@
 //! Real SSH-backed [`ServerRunner`] implementation with bounded I/O and no
 //! shell interpolation of user input.
 
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
@@ -14,7 +14,7 @@ use chasm_update::version::Build;
 
 use super::types::{
     CheckResult, InstallReceipt, InstallationStatus, Preflight, ServerRunner, SetupError,
-    SetupTarget, VerifiedServer, classify_protocol_skew,
+    SetupTarget, VerifiedServer, classify_protocol_skew, may_uninstall,
 };
 use super::{INSTALL_TIMEOUT, MAX_CMD_OUTPUT, PREFLIGHT_TIMEOUT};
 
@@ -46,6 +46,10 @@ else
 fi
 "#;
 
+/// The installer, which also uninstalls. Run from here, since a server
+/// doesn't keep its own.
+const INSTALLER: &str = include_str!("../../../../scripts/install-linux");
+
 /// Real SSH-backed [`ServerRunner`] using hardened `build_ssh_command` and
 /// read-only `fetch_status`.
 #[derive(Clone, Default)]
@@ -73,13 +77,16 @@ impl SshServerRunner {
         let mut opts = SshOptions::new(destination.to_owned());
         opts.remote_bin = remote_bin.to_owned();
         let mut cmd = build_ssh_command(&opts, args).map_err(SetupError::non_retryable)?;
-        run_bounded(&mut cmd, Stdio::null(), timeout)
+        run_bounded(&mut cmd, Stdio::null(), b"", timeout)
     }
 }
 
+/// Runs `cmd` for at most `timeout`: its exit code, output and errors.
+/// `input` is written to a piped `stdin`.
 fn run_bounded(
     cmd: &mut Command,
     stdin: Stdio,
+    input: &'static [u8],
     timeout: Duration,
 ) -> Result<(i32, String, String), SetupError> {
     let mut child = chasm_core::spawn::spawn(
@@ -89,6 +96,11 @@ fn run_bounded(
     )
     .map_err(|e| SetupError::new(format!("couldn't start ssh: {e}")))?;
 
+    if let Some(mut pipe) = child.stdin.take() {
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(input);
+        });
+    }
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let out_t = std::thread::spawn(move || {
@@ -302,7 +314,7 @@ impl ServerRunner for SshServerRunner {
             SetupError::new(format!("couldn't read {}: {e}", local_archive.display()))
         })?;
         let (code, stdout, stderr) =
-            run_bounded(&mut cmd, Stdio::from(archive_file), INSTALL_TIMEOUT)?;
+            run_bounded(&mut cmd, Stdio::from(archive_file), b"", INSTALL_TIMEOUT)?;
         if code != 0 {
             return Err(SetupError::new(format!(
                 "Couldn't copy Chasm binaries to {}: {}",
@@ -407,6 +419,35 @@ impl ServerRunner for SshServerRunner {
             ],
             PREFLIGHT_TIMEOUT,
         );
+    }
+
+    fn uninstall(&self, target: &SetupTarget, store_id: &str) -> Result<(), SetupError> {
+        let found = self.preflight(target)?;
+        may_uninstall(&found.installation, target, store_id)?;
+        let args = [
+            "-I",
+            "-",
+            "--headless",
+            "--uninstall",
+            "--end-agents",
+            "--channel",
+            &target.channel,
+        ]
+        .map(str::to_owned);
+        let mut opts = SshOptions::new(target.destination.clone());
+        opts.remote_bin = "python3".to_owned();
+        let mut cmd = build_ssh_command(&opts, &args).map_err(SetupError::non_retryable)?;
+        let (code, _, stderr) = run_bounded(
+            &mut cmd,
+            Stdio::piped(),
+            INSTALLER.as_bytes(),
+            INSTALL_TIMEOUT,
+        )?;
+        match code {
+            0 => Ok(()),
+            255 => Err(SetupError::ssh(target, code, &stderr)),
+            _ => Err(SetupError::new("The uninstaller failed.").with_output(&stderr)),
+        }
     }
 
     fn rollback(&self, receipt: &InstallReceipt) -> Result<(), String> {

@@ -104,6 +104,10 @@ impl ServerRunner for FakeRunner {
         })
     }
 
+    fn uninstall(&self, _target: &SetupTarget, _store_id: &str) -> Result<(), SetupError> {
+        unreachable!("setup never uninstalls a registered server")
+    }
+
     fn rollback(&self, _receipt: &InstallReceipt) -> Result<(), String> {
         self.calls.lock().unwrap().push("rollback");
         Ok(())
@@ -611,6 +615,38 @@ fn a_suggested_host_is_picked_by_key_or_typed_past(cx: &mut gpui::TestAppContext
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(connected(cx).0, "dev@example.com");
+}
+
+#[test]
+fn only_the_paired_server_s_own_headless_install_is_uninstalled() {
+    let target = SetupTarget::new("dev@build", "stable");
+    let may = |found: InstallationStatus| may_uninstall(&found, &target, "store-1");
+    let mut found = status(chasm_protocol::PROTOCOL, "store-1");
+    let compatible = |s: &BridgeStatus| InstallationStatus::Compatible(Box::new(s.clone()));
+    assert_eq!(may(compatible(&found)), Ok(()));
+    // An older server can be uninstalled too.
+    assert_eq!(
+        may(InstallationStatus::ProtocolMismatch(Box::new(
+            found.clone()
+        ))),
+        Ok(())
+    );
+    // Not finding it doesn't mean that nothing runs there.
+    assert!(may(InstallationStatus::Missing).is_err());
+    assert!(may(InstallationStatus::Stopped(Box::new(found.clone()))).is_err());
+
+    assert!(may_uninstall(&compatible(&found), &target, "store-2").is_err());
+    for headless in [Some(false), None] {
+        found.headless = headless;
+        assert!(may(compatible(&found)).is_err());
+    }
+    found.headless = Some(true);
+    found.channel = "dev-foo".into();
+    assert!(may(compatible(&found)).is_err());
+    found.channel = "stable".into();
+    found.service_state = Some("inactive".into());
+    assert!(may(compatible(&found)).is_err());
+    assert!(may(InstallationStatus::Broken { detail: "x".into() }).is_err());
 }
 
 mod headless_archive {

@@ -365,6 +365,7 @@ impl HostRegistry {
         };
         if record.explicitly_disconnected
             || entry.remote_update.in_flight.is_some()
+            || entry.uninstall.is_running()
             || !(outdated || is_version_skew(&entry.status(cx)))
         {
             return;
@@ -564,7 +565,7 @@ impl HostRegistry {
         self.notify_update(id, cx);
     }
 
-    fn notify_update(&self, id: &ServerId, cx: &mut Context<Self>) {
+    pub(super) fn notify_update(&self, id: &ServerId, cx: &mut Context<Self>) {
         cx.emit(HostChange::Updated(HostId::Remote(id.clone())));
         cx.notify();
     }
@@ -747,6 +748,7 @@ mod tests {
         status: Mutex<BridgeStatus>,
         fail_install: Mutex<bool>,
         release: Mutex<Option<Build>>,
+        fail_uninstall: Mutex<bool>,
         calls: Mutex<Vec<&'static str>>,
     }
 
@@ -756,6 +758,7 @@ mod tests {
                 status: Mutex::new(status),
                 fail_install: Mutex::new(false),
                 release: Mutex::new(None),
+                fail_uninstall: Mutex::new(false),
                 calls: Mutex::new(Vec::new()),
             })
         }
@@ -836,9 +839,57 @@ mod tests {
             unreachable!("updates never roll back")
         }
 
+        fn uninstall(&self, target: &SetupTarget, store_id: &str) -> Result<(), SetupError> {
+            assert_eq!((target.channel.as_str(), store_id), ("test", STORE));
+            self.calls.lock().unwrap().push("uninstall");
+            if *self.fail_uninstall.lock().unwrap() {
+                Err(SetupError::new("The uninstaller failed.").with_output("install: no bus\n"))
+            } else {
+                Ok(())
+            }
+        }
+
         fn cleanup_staging(&self, _receipt: &InstallReceipt) {
             self.calls.lock().unwrap().push("cleanup");
         }
+    }
+
+    #[gpui::test]
+    fn a_server_is_forgotten_only_once_chasm_is_uninstalled(cx: &mut gpui::TestAppContext) {
+        let server = FakeServer::new(status(chasm_protocol::PROTOCOL, Some(true)));
+        *server.fail_uninstall.lock().unwrap() = true;
+        let mut record = record();
+        record.channel = "test".into();
+        let Fixture { reg, id, .. } = fixture(cx, &server, record);
+        let start = |cx: &mut gpui::TestAppContext| {
+            reg.update(cx, |r, cx| r.uninstall_remote(&id, cx)).unwrap();
+            reg.read_with(cx, |r, _| assert!(r.remotes[&id].uninstall().is_running()));
+            cx.run_until_parked();
+        };
+        start(cx);
+        reg.read_with(cx, |r, _| {
+            let crate::hosts::Uninstall::Failed(why) = r.remotes[&id].uninstall() else {
+                panic!("the failure is kept with the server");
+            };
+            assert!(why.contains("install: no bus"), "{why}");
+        });
+        *server.fail_uninstall.lock().unwrap() = false;
+        start(cx);
+        reg.read_with(cx, |r, _| assert!(r.remotes.is_empty()));
+        assert_eq!(server.calls(), ["uninstall", "uninstall"]);
+    }
+
+    #[gpui::test]
+    fn another_channel_s_install_can_t_be_removed(cx: &mut gpui::TestAppContext) {
+        let server = FakeServer::new(status(chasm_protocol::PROTOCOL, Some(true)));
+        let Fixture { reg, id, .. } = fixture(cx, &server, record());
+        reg.update(cx, |r, cx| {
+            assert!(!r.can_uninstall(&id));
+            assert!(r.uninstall_remote(&id, cx).is_err());
+        });
+        cx.run_until_parked();
+        assert!(server.calls().is_empty());
+        reg.read_with(cx, |r, _| assert_eq!(r.remotes.len(), 1));
     }
 
     struct Fixture {
