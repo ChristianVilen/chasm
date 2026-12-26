@@ -7,9 +7,13 @@
 # which signs whatever it copies. scripts/check-bundle fails when a binary
 # or helper script exists that this list lacks.
 #
-# Usage: scripts/bundle-files DIR | --names | --notices | --notice-files
+# Usage: scripts/bundle-files DIR | --names [SYSTEM] | --all-names |
+#                             --notices | --notice-files
 #
-# --names prints the file names alone, without a directory. --notices prints
+# The list is the one of the system this runs on. --names prints the file
+# names alone, without a directory, of SYSTEM if given, as `uname -s` calls
+# it, and --all-names those of every system.
+# --notices prints
 # the names of the license notices every distribution carries: the macOS
 # bundle in Contents/Resources, the Linux one beside the binaries.
 # --notice-files prints their paths: LICENSE from the checkout's root and
@@ -20,6 +24,8 @@ set -euo pipefail
 
 # The first is the bundle's main executable.
 binaries=(chasm-app chasmd chasm-shim chasm)
+# iOS simulators run only on a Mac, so only there does their shim ship.
+mac_binaries=(chasm-device-shim)
 # Scripts in scripts/ that chasm runs by name.
 helpers=(chasm-file-picker)
 # License notices.
@@ -27,8 +33,14 @@ notices=(LICENSE THIRD_PARTY_LICENSES)
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+system="$(uname -s)"
+[[ "${1:-}" != --names ]] || system="${2:-$system}"
+if [[ "$system" == Darwin || "${1:-}" == --all-names ]]; then
+  binaries+=("${mac_binaries[@]}")
+fi
+
 case "${1:-}" in
-  --names)
+  --names | --all-names)
     printf '%s\n' "${binaries[@]}" "${helpers[@]}"
     ;;
   --notices)
@@ -40,7 +52,7 @@ case "${1:-}" in
     [[ -z "$generated" ]] || echo "$generated"
     ;;
   -* | "")
-    echo "usage: scripts/bundle-files DIR | --names | --notices | --notice-files" >&2
+    echo "usage: scripts/bundle-files DIR | --names [SYSTEM] | --all-names | --notices | --notice-files" >&2
     exit 2
     ;;
   *)

@@ -61,11 +61,11 @@ test:
     @checkle run test
 
 # Build and run chasm-app on this checkout's dev-<worktree> channel, ignoring
-# CHASM_CHANNEL. chasmd, chasm-shim and chasm are built next to it, where the app
+# CHASM_CHANNEL. chasmd, the shims and chasm are built next to it, where the app
 # finds them.
 dev-app:
     scripts/agent-visible-guard "run the dev app"
-    cargo build -p chasm -p chasm-daemon -p chasm-shim
+    cargo build -p chasm -p chasm-daemon -p chasm-shim -p chasm-device-shim
     env -u CHASM_CHANNEL cargo run -p chasm-app
 
 # Build chasm-app into a dev .app bundle for this checkout's channel and open

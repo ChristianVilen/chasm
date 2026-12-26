@@ -11,8 +11,8 @@ Builds this checkout's debug binaries, puts them in an app bundle under
 target/dev-bundle/ with scripts/assemble-bundle, which signs it (with the
 identity scripts/signing-identity creates, if there is one), registers it with LaunchServices and opens it with `open`.
 
-  app             chasm-app with chasmd, chasm-shim and chasm beside it, where
-                  it finds them: "Chasm (<channel>).app", bundle id
+  app             chasm-app with chasmd, chasm-shim, chasm and
+                  chasm-device-shim beside it, where it finds them: "Chasm (<channel>).app", bundle id
                   fi.zendit.chasm.<id>
   notify-example  the chasm-ui notify_mac example: "chasm notify
                   (<channel>).app", bundle id fi.zendit.chasm.notify.<id>
@@ -55,7 +55,7 @@ if $build; then
   # Separate invocations keep gpui's features from unifying into chasmd.
   case "$kind" in
     app)
-      cargo_build -p chasm -p chasm-daemon -p chasm-shim
+      cargo_build -p chasm -p chasm-daemon -p chasm-shim -p chasm-device-shim
       cargo_build -p chasm-app
       ;;
     notify-example)

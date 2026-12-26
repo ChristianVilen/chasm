@@ -687,7 +687,13 @@ mod macos {
             ),
         )
         .unwrap();
-        for name in ["chasm-app", "chasmd", "chasm-shim", "chasm"] {
+        for name in [
+            "chasm-app",
+            "chasmd",
+            "chasm-shim",
+            "chasm",
+            "chasm-device-shim",
+        ] {
             let printed = if wrong == Some(name) {
                 "9.9.9"
             } else {

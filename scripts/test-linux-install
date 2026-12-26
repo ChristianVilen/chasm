@@ -18,7 +18,7 @@ from unittest.mock import patch
 root = Path(__file__).resolve().parents[1]
 script = root / "scripts/install-linux"
 installer = runpy.run_path(str(script))
-names = subprocess.check_output([root / "scripts/bundle-files", "--names"], text=True)
+names = subprocess.check_output([root / "scripts/bundle-files", "--names", "Linux"], text=True)
 assert set(names.splitlines()) | {installer["HELPER"]} == set(installer["PROGRAMS"])
 notices = subprocess.check_output([root / "scripts/bundle-files", "--notices"], text=True)
 assert notices.splitlines() == list(installer["NOTICES"])

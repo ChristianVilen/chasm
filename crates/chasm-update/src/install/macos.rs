@@ -37,7 +37,13 @@ const STAGING_PREFIX: &str = ".chasm-update-";
 /// Where the bundle an update replaced waits to be deleted.
 pub const PREVIOUS_DIR: &str = ".chasm-update-previous";
 /// The binaries in `Contents/MacOS` whose `--version` must match.
-const BINARIES: [&str; 4] = ["chasm-app", "chasmd", "chasm-shim", "chasm"];
+const BINARIES: [&str; 5] = [
+    "chasm-app",
+    "chasmd",
+    "chasm-shim",
+    "chasm",
+    "chasm-device-shim",
+];
 /// A staging directory this old that nobody holds was left by a process
 /// that exited mid-install.
 const STAGING_GRACE: Duration = Duration::from_secs(60);

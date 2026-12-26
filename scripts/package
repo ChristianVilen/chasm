@@ -7,12 +7,13 @@ usage() {
 Usage: scripts/package [--channel CHANNEL] [--out DIR] [--no-build]
                        [--no-symbols]
 
-Builds chasm-app, chasmd, chasm-shim and the chasm CLI in release mode and puts
-them, with their debug symbols (BINARY.dSYM, for file:line in panic
-backtraces), in a bundle that scripts/assemble-bundle signs (with the
-identity scripts/signing-identity creates, if there is one) and which
-replaces an existing bundle at the same path in one rename, so sessions
-started from it keep running. Prints the bundle's path. Nothing is
+Builds chasm-app, chasmd, chasm-shim and the chasm CLI, and on macOS
+chasm-device-shim, in release mode and puts them, with their debug symbols
+(BINARY.dSYM, for file:line in panic backtraces), in a bundle that
+scripts/assemble-bundle signs (with the identity scripts/signing-identity
+creates, if there is one) and which replaces an existing bundle at the same
+path in one rename, so sessions started from it keep running. Prints the
+bundle's path. Nothing is
 installed, registered or opened.
 
 The bundle's Info.plist stores the channel as ChasmChannel; every binary in
@@ -104,7 +105,9 @@ if $build; then
     cargo build --release --locked --manifest-path "$root/Cargo.toml" "$@"
   }
   # Separate invocations keep gpui's features from unifying into chasmd.
-  cargo_build -p chasm -p chasm-daemon -p chasm-shim
+  packages=(-p chasm -p chasm-daemon -p chasm-shim)
+  [[ "$(uname -s)" != Darwin ]] || packages+=(-p chasm-device-shim)
+  cargo_build "${packages[@]}"
   cargo_build -p chasm-app
 fi
 

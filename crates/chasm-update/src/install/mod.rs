@@ -223,7 +223,12 @@ pub fn handover(cli: &Path, start: bool) -> Result<String> {
         command.arg("--start");
     }
     // These name the running build's binaries, not the installed ones.
-    for var in ["CHASMD_BIN", "CHASM_SHIM_BIN", "CHASM_CLI_BIN"] {
+    for var in [
+        "CHASMD_BIN",
+        "CHASM_SHIM_BIN",
+        "CHASM_DEVICE_SHIM_BIN",
+        "CHASM_CLI_BIN",
+    ] {
         command.env_remove(var);
     }
     let output = chasm_core::spawn::output(&mut command)

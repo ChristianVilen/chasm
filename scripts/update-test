@@ -260,7 +260,9 @@ cargo_release() {
   (
     cd "$src"
     export CHASM_RELEASE=1 CHASM_BUILD_ID=$version CHASM_BUILD_SEQ=$seq CARGO_TARGET_DIR="$src/target"
-    cargo build --release --locked -p chasm -p chasm-daemon -p chasm-shim --features chasm/update-test
+    packages=(-p chasm -p chasm-daemon -p chasm-shim)
+    $linux || packages+=(-p chasm-device-shim)
+    cargo build --release --locked "${packages[@]}" --features chasm/update-test
     if $linux; then
       CHASM_REQUIRE_WEBKIT=1 cargo build --release --locked -p chasm-app \
         --features update-test,dev-control,demo-capture
@@ -449,7 +451,7 @@ programs() {
   if $linux; then
     echo chasm-app chasmd chasm-shim chasm chasm-webkit
   else
-    echo chasm-app chasmd chasm-shim chasm
+    echo chasm-app chasmd chasm-shim chasm chasm-device-shim
   fi
 }
 

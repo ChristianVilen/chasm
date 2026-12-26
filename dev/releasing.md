@@ -544,7 +544,8 @@ Build with the test feature and a release identity:
 
 ```sh
 CHASM_RELEASE=1 CHASM_BUILD_ID=0.2.1 CHASM_BUILD_SEQ=<n> \
-  cargo build --release -p chasm -p chasm-daemon -p chasm-shim --features chasm/update-test
+  cargo build --release -p chasm -p chasm-daemon -p chasm-shim -p chasm-device-shim \
+  --features chasm/update-test
 ```
 
 Lay a feed out as GitHub does (`latest/download/manifest.json` and
