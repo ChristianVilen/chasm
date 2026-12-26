@@ -324,6 +324,16 @@ class Release(unittest.TestCase):
         self.assertEqual(self.state()["releases"], before)
         self.check_one_release()
 
+    def test_signed_before_the_tag_was_pushed(self):
+        """The macOS run then skips its signing job."""
+        self.add_run("linux")
+        self.add_run("windows")
+        self.add_run("macos", status="in_progress",
+                     jobs=[job("build"), job("sign", conclusion="skipped"), job("start-publication", "in_progress")],
+                     then=[{}, {"status": "completed", "conclusion": "success"}])
+        self.assertEqual(self.workflow(), "ready")
+        self.check_one_release()
+
     def test_other_platform_yet_to_start_publication(self):
         self.env["RELEASE_POLL_LIMIT"] = "0.2"
         self.add_run("macos")
@@ -632,7 +642,7 @@ class Version(unittest.TestCase):
 
 class MacosBuild(unittest.TestCase):
     """scripts/macos-release-build with stand-ins for the compiler, gh and
-    curl, from a build made here to the files the signing job gets."""
+    curl, from a build made here to the files a release gets."""
 
     TOOLS = {
         "uname": 'echo "Darwin arm64"',
@@ -640,7 +650,8 @@ class MacosBuild(unittest.TestCase):
         "rustup": '''mkdir -p "$STORE/toolchain" && cp "$(dirname "$0")/toolchain-cargo" "$STORE/toolchain/cargo"
             echo "$STORE/toolchain/cargo"''',
         "cargo": "echo wrapper ran >&2; exit 1",
-        "toolchain-cargo": 'mkdir -p target/release && echo tool >target/release/chasm-release',
+        "toolchain-cargo": '''mkdir -p target/release
+            printf '#!/bin/sh\\necho "updater $1 ${2##*/} $3 $4 $5 $6" >>"$STORE/steps"\\n' >target/release/chasm-release''',
         # Keeps uploads in $STORE, as `gh release upload` does.
         "gh": '''echo "$*" >>"$STORE/log"
             case "$1 $2" in
@@ -659,6 +670,16 @@ class MacosBuild(unittest.TestCase):
             mkdir -p "$3/Chasm.app" target/release/chasm.dSYM/Contents/Resources/DWARF
             echo app >"$3/Chasm.app/app"; echo dwarf >target/release/chasm.dSYM/Contents/Resources/DWARF/chasm
             [[ ! -e "$STORE/dirty" ]] || echo x >stray''',
+        # Each leaves a mark in the app, and fails when $STORE/no-NAME exists.
+        "sign-macos-release": '''echo "sign ${1##*/}" >>"$STORE/steps"
+            [[ ! -e "$STORE/no-sign" ]] || { echo "no identity" >&2; exit 1; }
+            [[ "$1" == --check ]] || echo signed >>"$1/app"''',
+        "notarize-macos-release": '''echo "notarize ${1##*/}" >>"$STORE/steps"
+            [[ ! -e "$STORE/no-notary" ]] || { echo "no credentials" >&2; exit 1; }
+            [[ "$1" == --check ]] || { [[ ! -e "$STORE/rejected" ]] || { echo "not accepted" >&2; exit 1; }
+              echo notarized >>"$1/app"; }''',
+        "verify-macos-release": '''[[ "$1" == --notarized && "$(tail -1 "$2/app")" == notarized ]]
+            echo verify >>"$STORE/steps"''',
     }
 
     def setUp(self):
@@ -709,7 +730,7 @@ class MacosBuild(unittest.TestCase):
         self.run_build("pinned", GITHUB_REF=ref, GITHUB_OUTPUT=str(out), **more)
         return out.read_text().removeprefix("pinned=").strip()
 
-    def test_build_reaches_the_signing_job(self):
+    def test_signed_release_reaches_the_runner(self):
         commit = self.git("rev-parse", "HEAD")
         self.run_build("prepare", TAG, CHASM_CHANNEL="dev", RUSTFLAGS="-Ctarget-cpu=native")
         self.assertEqual(self.git("cat-file", "-t", TAG), "tag")
@@ -721,8 +742,18 @@ class MacosBuild(unittest.TestCase):
         checksum = self.pinned()
         self.assertRegex(checksum, "^[0-9a-f]{64}$")
         self.run_build("fetch", checksum, "dist")
-        self.assertEqual({path.name for path in (self.repo / "dist").iterdir()},
-                         {"unsigned.tar.gz", "chasm-release", f"chasm-{VERSION}-macos-aarch64-dsym.tar.gz"})
+        # What the publishing job takes from a macOS run, checksums included.
+        dist = self.repo / "dist"
+        self.assertEqual(sorted(path.name for path in dist.iterdir()), sorted(
+            f"chasm-{VERSION}-{suffix}.tar.gz{end}" for suffix in FILES["macos"] for end in ("", ".sha256")))
+        for archive in dist.glob("*.tar.gz"):
+            checksum_line = f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
+            self.assertEqual((dist / f"{archive.name}.sha256").read_text(), checksum_line)
+        subprocess.run(["tar", "-xzf", dist / f"chasm-{VERSION}-macos-aarch64.tar.gz", "-C", self.dir], check=True)
+        self.assertEqual((self.dir / "Chasm.app/app").read_text(), "app\nsigned\nnotarized\n")
+        self.assertEqual((self.store / "steps").read_text().splitlines(), [
+            "sign --check", "notarize --check", "sign Chasm.app", "notarize Chasm.app", "verify",
+            f"updater verify-archive chasm-{VERSION}-macos-aarch64.tar.gz --version {VERSION} --build-seq 17"])
         self.assertEqual((self.store / "urls").read_text().strip(),
                          f"https://github.com/{REPO}/releases/download/macos-builds/chasm-macos-build-{checksum}.tar")
         create = [line for line in (self.store / "log").read_text().splitlines() if line.startswith("release create")]
@@ -739,6 +770,19 @@ class MacosBuild(unittest.TestCase):
         self.run_build("prepare", TAG, "--no-upload")
         self.assertEqual(self.git("rev-parse", TAG), before)
         self.assertFalse((self.store / "log").exists())
+
+    def test_unsigned_build_goes_nowhere(self):
+        before = self.git("rev-parse", TAG)
+        for blocker, said, built in (("no-sign", "no identity", False), ("no-notary", "no credentials", False),
+                                     ("rejected", "not accepted", True)):
+            with self.subTest(blocker):
+                (self.store / blocker).touch()
+                self.run_build("prepare", TAG, fails=said)
+                (self.store / blocker).unlink()
+                # Missing credentials show before the build, which is slow.
+                self.assertEqual((self.repo / "target").exists(), built)
+                self.assertEqual(self.git("rev-parse", TAG), before)
+                self.assertNotIn("upload", (self.store / "log").read_text())
 
     def test_altered_download(self):
         self.run_build("prepare", TAG)
@@ -793,7 +837,7 @@ class Workflows(unittest.TestCase):
                         self.assertNotIn("actions/checkout", body)
                     self.assertEqual("contents: write" in body, (name, job_name) == ("release.yml", "release"))
         for name in platforms:
-            self.assertIn("if: github.event_name == 'push'", self.jobs(name)["start-publication"])
+            self.assertRegex(self.jobs(name)["start-publication"], r"if:.*\s.*github\.event_name == 'push'")
 
 
 def main():

@@ -3,10 +3,10 @@
 Chasm updates itself from GitHub releases on `raine/chasm`
 (`crates/chasm-update`). When a `vX.Y.Z` tag is pushed, one GitHub workflow
 per platform builds it and `.github/workflows/release.yml` signs the
-manifest and publishes. The macOS app can be compiled on a Mac beforehand,
-but it is always signed on GitHub. This page covers the one-time setup,
-cutting a release, what the workflow does, what a release contains, and how
-to test the updater against a local feed.
+manifest and publishes. The macOS app is normally built, signed and notarized
+on a Mac beforehand, and otherwise on GitHub. This page covers the one-time
+setup, cutting a release, what the workflow does, what a release contains, and
+how to test the updater against a local feed.
 
 ## One-time setup
 
@@ -74,6 +74,28 @@ those `release.yml` uses included. Only a `vX.Y.Z` tag needs
 
 `release.yml` runs at the tag it publishes, so the `v*` rule covers it too.
 
+### The Mac that signs
+
+`just release-macos-build` takes the same two Apple credentials from the
+keychain of the Mac it runs on:
+
+- The "Developer ID Application: Zendit Oy (YG824X87Y2)" certificate with its
+  private key. macOS may ask the first time whether `codesign` may use the
+  key: choose Always Allow.
+- The App Store Connect API key, saved once as the notary profile
+  `chasm-notary`:
+
+  ```sh
+  xcrun notarytool store-credentials chasm-notary \
+    --key AuthKey_<ID>.p8 --key-id <ID> --issuer <ISSUER_ID>
+  ```
+
+These check both:
+
+```sh
+scripts/sign-macos-release --check && scripts/notarize-macos-release --check
+```
+
 ## Versions
 
 Every crate inherits the workspace version in the root `Cargo.toml`. A source
@@ -126,15 +148,16 @@ Otherwise it changes nothing. It sets the workspace version, renames
 `## Unreleased` to `## vX.Y.Z (YYYY-MM-DD)` under a new empty Unreleased,
 commits "release vX.Y.Z" and tags `vX.Y.Z`. It builds and pushes nothing.
 
-Then build the macOS app in the same checkout, on a Mac with Apple silicon:
+Then build, sign and notarize the macOS app in the same checkout, on a Mac with
+Apple silicon that [has the credentials](#the-mac-that-signs):
 
 ```sh
 just release-macos-build vX.Y.Z
 ```
 
-This saves waiting for one of the two macOS runners a release needs, and
-takes the place of the longest build (see
-[The macOS build](#the-macos-build)). Skip it to have a runner build the app.
+The release then needs no macOS runner, which GitHub may take long to give or
+not give at all (see [The macOS build](#the-macos-build)). Skip it to have
+runners build and sign the app.
 
 Publishing is pushing the tag, the command `just release` prints:
 
@@ -236,27 +259,30 @@ such a check again. It repeats a failed one only with `--retry-local`.
 ### The macOS build
 
 `scripts/macos-release-build prepare vX.Y.Z`, which `just
-release-macos-build` runs, makes the build `release-macos.yml` would
-otherwise make on a runner: the unsigned app, its debug symbols and
-`chasm-release`. It needs the Xcode with the Metal toolchain that is selected
-on the Mac, `cargo-about` 0.9.3, and `gh` signed in with write access to the
-repository. The checkout must be clean and at the tag before and after the
-build.
+release-macos-build` runs, makes what `release-macos.yml` would otherwise make
+on two runners: the signed and notarized app and its debug symbols, packed as
+release assets with their checksums. It uses the same scripts and makes the
+same checks of the packed app as the workflow. It needs the Xcode with the
+Metal toolchain that is selected on the Mac, `cargo-about` 0.9.3,
+[the credentials](#the-mac-that-signs), which it checks before it builds, and
+`gh` signed in with write access to the repository. The checkout must be clean
+and at the tag before and after the build.
 
 It compiles everything with the toolchain's own cargo. A wrapper such as mbx
 would take crates from a cache that every checkout on the Mac writes to.
 
-It uploads the build to the `macos-builds` prerelease, in a file named by its
+It uploads the assets to the `macos-builds` prerelease, in one file named by its
 SHA-256, and makes the tag again at the same commit with a
 `macos-build-sha256:` line in its message. The workflow reads that line and
 accepts only a file with that checksum. A tag already on GitHub is refused,
 since its run has started.
 
-- To try a build without uploading or changing the tag, add `--no-upload`.
-- To have a runner build after all, before the tag is pushed, make the tag
+- To try it without uploading or changing the tag, add `--no-upload`. It still
+  signs and notarizes.
+- To have runners build and sign after all, before the tag is pushed, make the tag
   again without the line: `git tag -f -a vX.Y.Z -m "chasm X.Y.Z" vX.Y.Z^{}`.
 - `git push` must send the tag as `prepare` left it. Making it again by hand
-  loses the line, and a runner then builds.
+  loses the line, and runners then build and sign.
 
 A file in `macos-builds` is needed only until its release is published.
 
@@ -297,14 +323,16 @@ commit alone, so every platform gets the same.
 
 1. **preflight** (`release` environment) checks the secrets and reads the
    checksum of the macOS build from the tag's message.
-2. **build** has no secrets. With a checksum it runs on ubuntu-latest and
-   fetches [the build](#the-macos-build). Without one it runs on macos-15
+2. **build** has no secrets. With a checksum it runs on ubuntu-latest, fetches
+   [the signed build](#the-macos-build) and hands it to `release.yml`; **sign**
+   is then skipped. Without one it runs on macos-15
    (arm64) and makes it with `scripts/macos-release-build build`:
    `scripts/package --no-symbols` as a release build, signed ad hoc, packed
    with the binaries' dSYMs and `chasm-release`.
 3. **sign** (`release` environment) compiles nothing. It signs with
    `scripts/sign-macos-release`, notarizes and staples with
-   `scripts/notarize-macos-release`, and packs `Chasm.app` with bsdtar. Then
+   `scripts/notarize-macos-release`, and packs `Chasm.app` with bsdtar
+   (`scripts/macos-release-build pack`). Then
    it checks that the archive holds only `Chasm.app`'s directories and
    regular files, that the extracted copy passes
    `scripts/verify-macos-release --notarized`, and that the archive passes
@@ -464,14 +492,17 @@ assets after publishing and with the download path. It doesn't protect
 against someone who can run the release workflow, since the key is a secret
 of that workflow's environment. On macOS the staged bundle must also satisfy
 the Developer ID requirement, so the release key alone can't install an
-arbitrary bundle. The jobs that compile code have no secrets. The jobs with
-secrets run only system tools, the repository's scripts and `chasm-release`.
+arbitrary bundle. The workflows' jobs that compile code have no secrets, and
+those with secrets run only system tools, the repository's scripts and
+`chasm-release`. A Mac that builds and signs does both as one user, so code
+that the build runs could reach the keychain.
 
-A macOS build made before the tag was pushed is trusted because the tag's
+A macOS build made and signed before the tag was pushed is trusted because the tag's
 message has its checksum: replacing the uploaded file fails the run, and
 choosing another takes the right to push a `v*` tag, which is enough to
 release anything. Nothing shows that such a build came from the tagged
-commit, so the Mac that makes it is trusted as much as the repository.
+commit, and the workflow, which has no Mac then, doesn't check its Apple
+signature again. So the Mac that makes it is trusted as much as the repository.
 
 ## How clients find releases
 

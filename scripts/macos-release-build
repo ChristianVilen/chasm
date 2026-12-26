@@ -1,31 +1,39 @@
 #!/usr/bin/env bash
-# Builds the unsigned macOS release, on a Mac or a runner; see usage below.
+# Builds the macOS release, on a Mac or a runner; see usage below.
 set -euo pipefail
 
 usage() {
   cat <<'USAGE'
 Usage: scripts/macos-release-build prepare TAG [--no-upload]
        scripts/macos-release-build build DIR
+       scripts/macos-release-build pack BUILD APP DIR
        scripts/macos-release-build pinned
        scripts/macos-release-build fetch SHA256 DIR
 
-prepare builds the release TAG on this Mac, so that release-macos.yml signs
-that build instead of waiting for a macOS runner to make one. Run it after
-`just release` and before pushing the tag, in the clean checkout of the
-tagged commit. It uploads the build to the `macos-builds` prerelease and
-makes the tag again, at the same commit, with the build's SHA-256 in its
-message. It pushes no tag. A tag without a checksum is built by a runner.
-With --no-upload it stops after the build and changes no tag.
+prepare builds, signs and notarizes the release TAG on this Mac, so that
+release-macos.yml needs no macOS runner. Run it after `just release` and
+before pushing the tag, in the clean checkout of the tagged commit. It
+uploads the finished archives to the `macos-builds` prerelease and makes the
+tag again, at the same commit, with their SHA-256 in its message. It pushes
+no tag. A tag without a checksum is built and signed by runners. With
+--no-upload it stops before the upload and changes no tag. The certificate
+and the notary credentials come from the keychain; see
+scripts/sign-macos-release and scripts/notarize-macos-release.
 
 The other commands are what release-macos.yml runs:
 
   build DIR         build the checkout and put into the new directory DIR
                     what the signing job needs: unsigned.tar.gz (Chasm.app,
                     signed ad hoc), the debug symbols and chasm-release
+  pack BUILD APP DIR
+                    put into the new directory DIR what a release has for
+                    macOS: APP, signed and notarized, and the debug symbols
+                    from BUILD, a DIR of `build`, each with its checksum.
+                    Checks the packed app as the updater does
   pinned            write to GITHUB_OUTPUT (or print, without it) `pinned`,
                     the checksum in GITHUB_REF's tag, empty if there is none
-  fetch SHA256 DIR  download the build with that checksum, check it and
-                    unpack it into the new directory DIR
+  fetch SHA256 DIR  download the archives with that checksum, check them
+                    and unpack them into the new directory DIR
 USAGE
 }
 
@@ -47,15 +55,21 @@ checksum_in() {
   echo "$found"
 }
 
-build() {
-  local out=$1 values version build_seq name dsym dsyms=()
-  mkdir "$out"
-  out="$(cd "$out" && pwd)"
+# Sets `version` and `build_seq` to the checkout's.
+read_version() {
+  local values
   values="$(mktemp)"
   GITHUB_OUTPUT="$values" scripts/release-version
   version="$(sed -n 's/^version=//p' "$values")"
   build_seq="$(sed -n 's/^build_seq=//p' "$values")"
   rm "$values"
+}
+
+build() {
+  local out=$1 version build_seq name dsym dsyms=()
+  mkdir "$out"
+  out="$(cd "$out" && pwd)"
+  read_version
 
   # Settings of the calling shell that would change the binaries.
   unset "${!CHASM_@}" RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET MACOSX_DEPLOYMENT_TARGET \
@@ -64,7 +78,7 @@ build() {
   # compiled crates from a cache every checkout on the Mac writes to.
   PATH="$(dirname "$(rustup which cargo)"):$PATH"
   # Without the update-test feature: scripts/verify-macos-release checks the
-  # binaries for it. Signed ad hoc here, for real in the signing job.
+  # binaries for it. Signed ad hoc here, for real afterwards.
   local app
   app="$(mktemp -d)"
   CHASM_RELEASE=1 CHASM_BUILD_ID="$version" CHASM_BUILD_SEQ="$build_seq" CHASM_SIGNING_IDENTITY=- \
@@ -84,10 +98,44 @@ build() {
       die "$dsym has no debug symbols for $name"
   done
 
-  # For the signing job, which compiles nothing. A tool, so not a release
-  # build.
+  # For `pack`, which compiles nothing. A tool, so not a release build.
   cargo build --release --locked -p chasm-release
   cp target/release/chasm-release "$out/"
+  ls -l "$out"
+}
+
+pack() {
+  local from=$1 app=$2 out=$3 version build_seq archive dsym check
+  read_version
+  mkdir "$out"
+  # bsdtar keeps chasm-file-picker's signature, which lives in extended
+  # attributes, as PAX records; see dev/releasing.md.
+  archive="$out/chasm-$version-macos-aarch64.tar.gz"
+  COPYFILE_DISABLE=1 /usr/bin/tar -czf "$archive" -C "$(dirname "$app")" Chasm.app
+  dsym="chasm-$version-macos-aarch64-dsym.tar.gz"
+  cp "$from/$dsym" "$out/"
+  (cd "$out" && for file in *.tar.gz; do shasum -a 256 "$file" >"$file.sha256"; done)
+
+  # What a download and the updater get: only Chasm.app's directories and
+  # regular files, signed, notarized and stapled.
+  python3 -I -c '
+import sys, tarfile
+for m in tarfile.open(sys.argv[1]):
+    if not (m.isdir() or m.isreg()) or not (m.name == "Chasm.app" or m.name.startswith("Chasm.app/")):
+        sys.exit(f"unexpected archive entry: {m.name}")
+' "$archive"
+  check="$(mktemp -d)"
+  # --xattrs: bsdtar restores extended attributes only for root by default.
+  /usr/bin/tar --xattrs -xzf "$archive" -C "$check"
+  diff -r "$app" "$check/Chasm.app"
+  scripts/verify-macos-release --notarized "$check/Chasm.app"
+  rm -r "$check"
+  # What the updater checks before it installs the archive, with its own
+  # extractor and checks: the stable bundle of this version and build,
+  # signed to the release requirement, every binary printing the version.
+  # A workflow artifact loses the executable bit.
+  chmod +x "$from/chasm-release"
+  "$from/chasm-release" verify-archive "$archive" --version "$version" --build-seq "$build_seq"
   ls -l "$out"
 }
 
@@ -113,25 +161,36 @@ prepare() {
     check_unpushed
     gh auth status >/dev/null || die "gh isn't signed in"
   fi
+  # Before the build, which takes minutes.
+  scripts/sign-macos-release --check
+  scripts/notarize-macos-release --check
 
   work="$(mktemp -d)"
   # A sleeping Mac stops the build.
   caffeinate -i -w $$ >/dev/null 2>&1 &
-  GITHUB_REF="refs/tags/$tag" build "$work/build"
+  export GITHUB_REF="refs/tags/$tag"
+  build "$work/build"
+  check_checkout
+  mkdir "$work/app"
+  # --xattrs: see pack.
+  /usr/bin/tar --xattrs -xzf "$work/build/unsigned.tar.gz" -C "$work/app"
+  scripts/sign-macos-release "$work/app/Chasm.app"
+  scripts/notarize-macos-release "$work/app/Chasm.app"
+  pack "$work/build" "$work/app/Chasm.app" "$work/release"
   check_checkout
   if ! $upload; then
-    echo "built $tag in $work/build"
+    echo "built and signed $tag in $work/release"
     return
   fi
 
-  COPYFILE_DISABLE=1 /usr/bin/tar -cf "$work/build.tar" -C "$work/build" .
+  COPYFILE_DISABLE=1 /usr/bin/tar -cf "$work/build.tar" -C "$work/release" .
   sum="$(shasum -a 256 "$work/build.tar" | cut -d' ' -f1)"
   # Named by its checksum, so no upload replaces a build a tag refers to.
   asset="$work/chasm-macos-build-$sum.tar"
   mv "$work/build.tar" "$asset"
   gh release view "$store" >/dev/null 2>&1 ||
     gh release create "$store" --prerelease --latest=false --title "macOS builds" \
-      --notes "Unsigned builds that release-macos.yml signs. Not for installing: use the latest release."
+      --notes "Builds that release-macos.yml releases. Not for installing: use the latest release."
   gh release upload "$store" "$asset" --clobber
   check_unpushed
   git tag -f -a "$tag" -m "chasm $version" -m "$trailer: $sum" "$head"
@@ -173,6 +232,7 @@ case "${1:-} $#" in
   "prepare 2") prepare "$2" true ;;
   "prepare 3") [[ "$3" == --no-upload ]] || { usage >&2; exit 2; }; prepare "$2" false ;;
   "build 2") build "$2" ;;
+  "pack 4") pack "$2" "$3" "$4" ;;
   "pinned 1") pinned ;;
   "fetch 3") fetch "$2" "$3" ;;
   "-h 1" | "--help 1") usage ;;

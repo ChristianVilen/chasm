@@ -115,8 +115,9 @@ uninstall *args:
 release version:
     scripts/release "$1"
 
-# After `just release`, before pushing the tag: build the macOS app on this
-# Mac, upload it and name it in the tag, so no GitHub runner has to build it
+# After `just release`, before pushing the tag: build, sign and notarize the
+# macOS app on this Mac, upload it and name it in the tag, so the release needs
+# no macOS runner
 release-macos-build tag *args:
     scripts/macos-release-build prepare "$@"
 

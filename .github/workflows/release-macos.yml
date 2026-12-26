@@ -25,8 +25,6 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      build_seq: ${{ steps.version.outputs.build_seq }}
       pinned: ${{ steps.pinned.outputs.pinned }}
     steps:
       - uses: actions/checkout@v5
@@ -64,17 +62,17 @@ jobs:
           done
           exit "$missing"
 
-  # Fetches the build whose checksum the tag's message has, which
-  # scripts/macos-release-build prepare made and uploaded. Without one it
-  # compiles here, on a macOS runner.
+  # Fetches the signed release whose checksum the tag's message has, which
+  # scripts/macos-release-build prepare made and uploaded. Then nothing is
+  # left to sign. Without one it compiles here, on a macOS runner.
   build:
     needs: preflight
     runs-on: ${{ needs.preflight.outputs.pinned && 'ubuntu-latest' || 'macos-15' }}
     timeout-minutes: 90
     env:
       PINNED: ${{ needs.preflight.outputs.pinned }}
-      # One name per attempt: an artifact of an earlier attempt stays, and
-      # a download by name can pick either.
+      # One name per attempt for an unsigned build: an artifact of an
+      # earlier attempt stays, and a download by name can pick either.
       ARTIFACT: macos-unsigned-${{ github.run_attempt }}
     outputs:
       artifact: ${{ steps.artifact.outputs.name }}
@@ -82,7 +80,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Fetch the build the tag names
+      - name: Fetch the release the tag names
         if: env.PINNED != ''
         run: scripts/macos-release-build fetch "$PINNED" dist
       - name: Install Rust
@@ -103,23 +101,20 @@ jobs:
         run: scripts/macos-release-build build dist
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.ARTIFACT }}
+          name: ${{ env.PINNED != '' && 'release-macos' || env.ARTIFACT }}
           path: dist/
           if-no-files-found: error
       - name: Name the artifact for sign
         id: artifact
         run: echo "name=$ARTIFACT" >>"$GITHUB_OUTPUT"
 
-  # Signs and checks in one job, so a release waits for one macOS runner, or
-  # two when build compiles. It can't join build, which has no secrets.
+  # Signs what build compiled. It can't join build, which has no secrets.
   sign:
     needs: [preflight, build]
+    if: needs.preflight.outputs.pinned == ''
     runs-on: macos-15
     timeout-minutes: 90
     environment: release
-    env:
-      VERSION: ${{ needs.preflight.outputs.version }}
-      BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -146,41 +141,8 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: scripts/notarize-macos-release "$RUNNER_TEMP/app/Chasm.app"
-      # bsdtar keeps chasm-file-picker's signature, which lives in extended
-      # attributes, as PAX records; see dev/releasing.md.
-      - name: Pack
-        run: |
-          mkdir dist
-          archive="chasm-$VERSION-macos-aarch64.tar.gz"
-          COPYFILE_DISABLE=1 /usr/bin/tar -czf "dist/$archive" -C "$RUNNER_TEMP/app" Chasm.app
-          mv "unsigned/chasm-$VERSION-macos-aarch64-dsym.tar.gz" dist/
-          cd dist
-          for file in *.tar.gz; do shasum -a 256 "$file" >"$file.sha256"; done
-          ls -l
-      # What a download and the updater get: only Chasm.app's directories
-      # and regular files, signed, notarized and stapled.
-      - name: Check the archive
-        run: |
-          archive="dist/chasm-$VERSION-macos-aarch64.tar.gz"
-          python3 -I -c '
-          import sys, tarfile
-          for m in tarfile.open(sys.argv[1]):
-              if not (m.isdir() or m.isreg()) or not (m.name == "Chasm.app" or m.name.startswith("Chasm.app/")):
-                  sys.exit(f"unexpected archive entry: {m.name}")
-          ' "$archive"
-          mkdir check
-          /usr/bin/tar --xattrs -xzf "$archive" -C check
-          diff -r "$RUNNER_TEMP/app/Chasm.app" check/Chasm.app
-          scripts/verify-macos-release --notarized check/Chasm.app
-      # What the updater checks before it installs the archive, with its
-      # own extractor and checks: the stable bundle of this version and
-      # build, signed to the release requirement, every binary printing
-      # the version.
-      - name: Verify the archive as the updater does
-        run: |
-          chmod +x unsigned/chasm-release
-          unsigned/chasm-release verify-archive "dist/chasm-$VERSION-macos-aarch64.tar.gz" \
-            --version "$VERSION" --build-seq "$BUILD_SEQ"
+      - name: Pack and check as the updater does
+        run: scripts/macos-release-build pack unsigned "$RUNNER_TEMP/app/Chasm.app" dist
       - uses: actions/upload-artifact@v7
         with:
           name: release-macos
@@ -190,8 +152,11 @@ jobs:
   # No checkout and no secrets: this job can start workflows. release.yml
   # knows it by its name.
   start-publication:
-    needs: sign
-    if: github.event_name == 'push'
+    needs: [build, sign]
+    # sign is skipped when build fetched a signed release, and when it failed.
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.build.result == 'success' &&
+      (needs.sign.result == 'success' || needs.sign.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -189,7 +189,7 @@ def look(platform, tag):
     starter = [job for job in jobs if job["name"] == STARTER]
     others = [job for job in jobs if job["name"] != STARTER]
     built = others and all(
-        job["status"] == "completed" and job["conclusion"] == "success" for job in others
+        job["status"] == "completed" and job["conclusion"] in ("success", "skipped") for job in others
     )
     # Before its last job exists, a finished build may have more to do.
     if built and starter:

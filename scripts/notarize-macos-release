@@ -9,6 +9,7 @@ export PATH
 usage() {
   cat <<'USAGE'
 Usage: scripts/notarize-macos-release APP
+       scripts/notarize-macos-release --check
 
 Submits APP, signed by scripts/sign-macos-release, to Apple's notary
 service as a zip, waits for the verdict (up to an hour), prints the
@@ -22,6 +23,14 @@ afterwards:
   ASC_KEY_ID     the key's ID
   ASC_ISSUER_ID  its issuer ID
   ASC_KEY_P8     the private key, the contents of AuthKey_<ID>.p8
+
+On a Mac with none of them set it uses the keychain profile "chasm-notary",
+which this makes once, from the API key's file:
+
+  xcrun notarytool store-credentials chasm-notary \
+    --key AuthKey_<ID>.p8 --key-id <ID> --issuer <ISSUER_ID>
+
+  --check  only check that Apple accepts the credentials
 USAGE
 }
 
@@ -34,19 +43,31 @@ case "${1:-}" in
   -h | --help) usage; exit 0 ;;
 esac
 [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+profile=chasm-notary
 app=$1
-[[ -d "$app" && ! -L "$app" && "$app" == *.app ]] || die "not an app bundle: $app"
-for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
-  [[ -n "${!name:-}" ]] || die "$name is not set"
-done
-[[ "$ASC_KEY_ID" =~ ^[A-Z0-9]+$ ]] || die "ASC_KEY_ID must be alphanumeric"
+if [[ "$app" != --check ]]; then
+  [[ -d "$app" && ! -L "$app" && "$app" == *.app ]] || die "not an app bundle: $app"
+fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/chasm-notarization.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-key="$work/AuthKey_$ASC_KEY_ID.p8"
-(umask 077 && printf '%s\n' "$ASC_KEY_P8" >"$key")
-credentials=(--key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+key="$work/key.p8"
+if [[ "${GITHUB_ACTIONS:-}" != true && -z "${ASC_KEY_ID:-}${ASC_ISSUER_ID:-}${ASC_KEY_P8:-}" ]]; then
+  credentials=(--keychain-profile "$profile")
+else
+  for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
+    [[ -n "${!name:-}" ]] || die "$name is not set"
+  done
+  [[ "$ASC_KEY_ID" =~ ^[A-Z0-9]+$ ]] || die "ASC_KEY_ID must be alphanumeric"
+  (umask 077 && printf '%s\n' "$ASC_KEY_P8" >"$key")
+  credentials=(--key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+fi
+if [[ "$app" == --check ]]; then
+  xcrun notarytool history "${credentials[@]}" >/dev/null ||
+    die "Apple's notary service doesn't take the credentials (see --help for the keychain profile $profile)"
+  exit 0
+fi
 
 # ditto keeps the extended attributes chasm-file-picker's signature lives in.
 submission="$work/$(basename "$app" .app).zip"

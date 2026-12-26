@@ -19,7 +19,7 @@ of the commit to release, without building or pushing anything:
    `## Unreleased` above it;
 4. commits that as "release vX.Y.Z" and tags it vX.Y.Z.
 
-Then it prints the command that builds the macOS app on this Mac, which is
+Then it prints the command that builds and signs the macOS app on this Mac, which is
 optional, and the push that publishes the release: the tag starts a run for
 each platform, and once all three have succeeded, publication follows
 by itself. It also prints the command that wakes an agent about those runs.
@@ -98,7 +98,7 @@ git commit --quiet -m "release $tag"
 git tag -a "$tag" -m "chasm $version"
 git --no-pager show --stat --format='%h %s' HEAD
 echo
-echo "tagged $tag. To build the macOS app on this Mac rather than on a runner:"
+echo "tagged $tag. To build and sign the macOS app on this Mac rather than on runners:"
 echo "  just release-macos-build $tag"
 echo "Then publish it with:"
 if [[ -n "$branch" ]]; then

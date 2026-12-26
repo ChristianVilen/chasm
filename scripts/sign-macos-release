@@ -9,6 +9,7 @@ export PATH
 usage() {
   cat <<'USAGE'
 Usage: scripts/sign-macos-release [--identity NAME] APP
+       scripts/sign-macos-release --check
 
 Signs APP, a Chasm.app from scripts/package, for release: every executable
 in Contents/MacOS, then the bundle, with the hardened runtime and a secure
@@ -23,6 +24,11 @@ afterwards:
   APPLE_DEVELOPER_ID_CERT_BASE64    the identity's .p12, base64
   APPLE_DEVELOPER_ID_CERT_PASSWORD  its password
 
+On a Mac with neither variable set it uses the identity of that name on the
+keychain search list. macOS may ask once whether codesign may use its key:
+choose Always Allow.
+
+  --check          only check that the release identity is there
   --identity NAME  for testing the script: sign with NAME, an identity
                    already on the keychain search list (such as "chasm local
                    signing"), and verify with --any-identity. Such a bundle
@@ -38,6 +44,7 @@ die() {
 release_identity="Developer ID Application: Zendit Oy (YG824X87Y2)"
 bundle_id=fi.zendit.chasm
 local_identity=""
+check=false
 app=""
 while (($#)); do
   case "$1" in
@@ -46,6 +53,7 @@ while (($#)); do
       local_identity=$2
       shift
       ;;
+    --check) check=true ;;
     -h | --help) usage; exit 0 ;;
     -*) usage >&2; exit 2 ;;
     *)
@@ -55,6 +63,32 @@ while (($#)); do
   esac
   shift
 done
+
+# The runner's keychain has no identity, so there a missing secret is an
+# error.
+in_keychain=false
+if [[ -z "$local_identity" && "${GITHUB_ACTIONS:-}" != true &&
+  -z "${APPLE_DEVELOPER_ID_CERT_BASE64:-}${APPLE_DEVELOPER_ID_CERT_PASSWORD:-}" ]]; then
+  in_keychain=true
+fi
+
+# The SHA-1 of the only valid release identity in the keychain given, or on
+# the search list.
+release_hash() {
+  local hashes
+  hashes="$(security find-identity -v -p codesigning "$@" |
+    awk -v name="\"$release_identity\"" '$2 ~ /^[0-9A-F]{40}$/ && index($0, " " name) { print $2 }' | sort -u)"
+  [[ "$hashes" =~ ^[0-9A-F]{40}$ ]] || return 1
+  echo "$hashes"
+}
+
+if $check; then
+  [[ -z "$app$local_identity" ]] || { usage >&2; exit 2; }
+  if $in_keychain; then
+    release_hash >/dev/null || die "the keychain holds no single valid \"$release_identity\" identity"
+  fi
+  exit 0
+fi
 [[ -n "$app" ]] || { usage >&2; exit 2; }
 [[ -d "$app" && ! -L "$app" && "$app" == *.app ]] || die "not an app bundle: $app"
 plist="$app/Contents/Info.plist"
@@ -74,6 +108,8 @@ if [[ -n "$local_identity" ]]; then
       $2 ~ /^[0-9A-F]{40}$/ && index($0, " " name) { print $2; exit }')"
   [[ -n "$hash" ]] || die "no code signing identity \"$local_identity\" on the keychain search list"
   verify_args+=(--any-identity)
+elif $in_keychain; then
+  hash="$(release_hash)" || die "the keychain holds no single valid \"$release_identity\" identity"
 else
   [[ -n "${APPLE_DEVELOPER_ID_CERT_BASE64:-}" ]] ||
     die "APPLE_DEVELOPER_ID_CERT_BASE64 is not set; release signing imports \"$release_identity\" from it (--identity NAME signs with a local identity, for testing)"
@@ -128,11 +164,8 @@ else
     -s -k "$keychain_password" "$keychain" >/dev/null
 
   # Exactly one valid identity of that name in the imported keychain.
-  hashes="$(security find-identity -v -p codesigning "$keychain" |
-    awk -v name="\"$release_identity\"" '$2 ~ /^[0-9A-F]{40}$/ && index($0, " " name) { print $2 }')"
-  [[ "$hashes" =~ ^[0-9A-F]{40}$ ]] ||
+  hash="$(release_hash "$keychain")" ||
     die "the certificate holds no single valid \"$release_identity\" identity"
-  hash=$hashes
   keychain_args=(--keychain "$keychain")
 fi
 
