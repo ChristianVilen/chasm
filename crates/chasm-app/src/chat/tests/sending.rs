@@ -1144,3 +1144,31 @@ fn a_steer_whose_turn_ended_out_of_view_leaves_the_chat_idle(cx: &mut TestAppCon
     serve_live(cx, vec![(1, l)], 4);
     assert_eq!(sent_frame(&chat, next, cx), at, "queued, with no strip");
 }
+
+#[gpui::test]
+fn enter_while_the_chat_loads_sends_once_it_has(cx: &mut TestAppContext) {
+    for edited in [false, true] {
+        let mut cx = cx.new_app();
+        let (chats, cx) = mount_split(&mut cx);
+        let lives = (1..=3).map(|n| (n, live(1, ""))).collect();
+        serve_live(cx, lives, 0);
+        let chat = chats[0].clone();
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        // The transcripts are still on their way.
+        cx.simulate_input("fix it");
+        cx.simulate_keystrokes("enter");
+        assert_eq!((sent(cx), text(&chat, cx).as_str()), (0, "fix it"));
+        if edited {
+            cx.simulate_input(" later");
+        }
+        for n in 1..=3 {
+            serve_timeline(cx, n, Vec::new());
+        }
+        // One changed since isn't what the user sent.
+        let expected = if edited { (0, "fix it later") } else { (1, "") };
+        assert_eq!((sent(cx), text(&chat, cx).as_str()), expected);
+    }
+}

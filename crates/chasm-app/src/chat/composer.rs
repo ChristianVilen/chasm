@@ -2158,6 +2158,9 @@ impl ChatView {
         {
             return;
         }
+        if self.waits_to_send(mode, cx) {
+            return;
+        }
         self.release_held();
         if self.answering.is_some() {
             self.answer_own(cx);
@@ -2212,6 +2215,39 @@ impl ChatView {
             // Sent images are drawn as they went; their marks are done.
             self.marking.memory.clear();
             self.follow_sent(cx);
+        }
+    }
+
+    /// Whether what is sent now waits, as something of the chat still loads:
+    /// chasmd takes no action until it has. What goes to another machine
+    /// doesn't need it.
+    fn waits_to_send(&mut self, mode: SendMode, cx: &mut Context<Self>) -> bool {
+        self.waiting_send = None;
+        let state = self.hub.read(cx).state();
+        if !state.connected() || state.can_act() || self.should_submit_destination(cx) {
+            return false;
+        }
+        let text = self.editor.read(cx).text().to_owned();
+        self.waiting_send = Some((mode, text));
+        true
+    }
+
+    /// Sends what waited for the chat to load, unless the composer shows
+    /// something else by now.
+    pub(super) fn send_waiting(&mut self, cx: &mut Context<Self>) {
+        if self.waiting_send.is_none() {
+            return;
+        }
+        let state = self.hub.read(cx).state();
+        let (connected, ready) = (state.connected(), state.can_act());
+        if connected && !ready {
+            return;
+        }
+        if let Some((mode, text)) = self.waiting_send.take()
+            && ready
+            && self.editor.read(cx).text() == text
+        {
+            self.send(mode, cx);
         }
     }
 

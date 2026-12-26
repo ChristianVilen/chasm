@@ -452,6 +452,9 @@ pub struct ChatView {
     /// The index of the composer's chip Backspace at the start of the
     /// text selected, which the next Backspace removes.
     picked_chip: Option<usize>,
+    /// The prompt the user sent while the chat loaded, and how: it goes
+    /// once chasmd takes actions.
+    waiting_send: Option<(chasm_protocol::SendMode, String)>,
     /// Which well the current scroll gesture belongs to.
     latch: latch::Latch,
     /// The transcript's stretch past its ends.
@@ -758,6 +761,7 @@ impl ChatView {
             } else {
                 this.sync_secret(cx);
             }
+            this.send_waiting(cx);
             this.seek_command(cx);
             cx.notify();
         })
@@ -1031,6 +1035,7 @@ impl ChatView {
             pasted_view: None,
             converted: HashMap::new(),
             picked_chip: None,
+            waiting_send: None,
             latch: latch::Latch::default(),
             bounce: Rc::default(),
             glide: Rc::default(),
