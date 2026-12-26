@@ -79,6 +79,11 @@ impl Shell {
                 self.open_menu_at(MenuTarget::StatusBar(entry.clone()), *at, cx)
             }
             Asked::Fix(failure) => self.ask_to_fix(failure, cx),
+            Asked::Open(session) => {
+                let selection = Selection::Agent(*session);
+                self.sidebar_event(SidebarEvent::Select(selection), cx);
+                self.reveal_line(selection, cx);
+            }
         }
     }
 
@@ -449,6 +454,110 @@ mod tests {
         // A removed worktree is left for another, with nowhere in between.
         let told = select(7, Some(("p", "/code/chasm__gone")), cx).len();
         assert_eq!(told, 6);
+    }
+
+    /// Hands `rows` on as the next of the index's changes.
+    fn index(shell: &Entity<Shell>, seq: u64, rows: Vec<Row>, cx: &mut VisualTestContext) {
+        let hub = shell.read_with(cx, |s, _| s.hub.clone());
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, false, seq, rows), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_agents_item_opens_a_card_whose_rows_open_agents(cx: &mut TestAppContext) {
+        use crate::sidebar::model::tests::{id, project, worktree};
+        use crate::status_bar::agents::tests::{agent, asks};
+        use chasm_protocol::SessionStatus;
+
+        let (shell, cx) = shell_with(cx, Vec::new());
+        let rows = vec![
+            project("p", "acme", "/acme"),
+            worktree("p", "/acme", Some("main"), true),
+            agent(1, SessionStatus::Idle {}, None),
+            agent(2, SessionStatus::Idle {}, None),
+        ];
+        index(&shell, 1, rows, cx);
+        assert!(cx.debug_bounds("agents-need-you").is_none());
+        rest_on("status-part-agents", cx);
+        assert!(cx.debug_bounds("status-agents-quiet").is_some());
+        assert!(cx.debug_bounds("status-agents-idle").is_some());
+
+        // The open card follows the index.
+        let asking = agent(2, SessionStatus::Idle {}, Some((asks(), 5)));
+        index(&shell, 2, vec![asking], cx);
+        assert!(cx.debug_bounds("agents-need-you").is_some());
+        assert!(cx.debug_bounds("status-agents-quiet").is_none());
+
+        // The pointer goes into the card, which stays, and clicks the row.
+        let row: &'static str = format!("status-agent-{}", id(2)).leak();
+        rest_on(row, cx);
+        let at = cx.debug_bounds(row).expect("the card went").center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("status-card").is_none());
+        let asked = shell.read_with(cx, |s, _| s.selected());
+        assert_eq!(asked, Some(Selection::Agent(id(2))));
+    }
+
+    #[gpui::test]
+    fn many_agents_scroll_in_a_card_of_limited_height(cx: &mut TestAppContext) {
+        use crate::sidebar::model::tests::{project, worktree};
+        use crate::status_bar::agents::tests::{agent, asks};
+        use chasm_protocol::SessionStatus;
+
+        let (shell, cx) = shell_with(cx, Vec::new());
+        cx.simulate_resize(size(px(1200.), px(1000.)));
+        let mut rows = vec![
+            project("p", "acme", "/acme"),
+            worktree("p", "/acme", Some("main"), true),
+            agent(41, SessionStatus::Idle {}, None),
+        ];
+        rows.extend((1..=40).map(|n| {
+            let cause = Some((asks(), i64::from(n)));
+            agent(n, SessionStatus::Idle {}, cause)
+        }));
+        index(&shell, 1, rows, cx);
+        rest_on("status-part-agents", cx);
+        let card = cx.debug_bounds("status-card").unwrap();
+        assert!(card.size.height < px(500.), "{card:?}");
+        // The count of the idle ones stays in sight.
+        let idle = cx.debug_bounds("status-agents-idle").unwrap();
+        assert!(idle.bottom() <= card.bottom());
+    }
+
+    #[gpui::test]
+    fn an_index_change_the_agents_item_does_not_show_draws_nothing(cx: &mut TestAppContext) {
+        use crate::sidebar::model::tests::{project, worktree};
+        use crate::status_bar::agents::tests::{agent, asks, done};
+        use chasm_protocol::SessionStatus;
+
+        let (shell, cx) = shell_with(cx, Vec::new());
+        let rows = vec![
+            project("p", "acme", "/acme"),
+            worktree("p", "/acme", Some("main"), true),
+            agent(1, SessionStatus::Idle {}, None),
+        ];
+        index(&shell, 1, rows, cx);
+        let drawn = Rc::new(Cell::new(0));
+        let bar = shell.read_with(cx, |s, _| s.status_bar.clone());
+        let count = drawn.clone();
+        let _watch = cx.update(|_, cx| cx.observe(&bar, move |_, _| count.set(count.get() + 1)));
+        let before = BAR.with(Cell::get);
+        index(
+            &shell,
+            2,
+            vec![agent(1, SessionStatus::Working {}, None)],
+            cx,
+        );
+        let finished = agent(1, SessionStatus::Idle {}, Some((done(), 5)));
+        index(&shell, 3, vec![finished], cx);
+        assert_eq!((drawn.get(), BAR.with(Cell::get)), (0, before));
+        let asking = agent(1, SessionStatus::Idle {}, Some((asks(), 6)));
+        index(&shell, 4, vec![asking], cx);
+        assert!(drawn.get() > 0);
     }
 
     #[gpui::test]

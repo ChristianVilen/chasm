@@ -1,8 +1,9 @@
-//! The window's bottom bar: the connection to chasmd, how many agents are
-//! live, the focused worktree's pull request and how much of the user's
+//! The window's bottom bar: the connection to chasmd, how many sessions
+//! there are, the focused worktree's pull request and how much of the user's
 //! plan the agents' providers report used. [`BarState`] is derived from
 //! the shell's inputs when they change; the bar draws only when it does.
 
+pub(crate) mod agents;
 pub mod bar;
 pub mod pieces;
 pub(crate) mod preview;
@@ -36,8 +37,8 @@ pub struct BarState {
     /// The channel, unless it is `stable` or a demo's (`scripts/demo-app`),
     /// which stays out of its screenshots.
     pub channel: Option<String>,
-    /// Agents the sidebar lists as live; unknown until the index is.
-    pub live: Option<usize>,
+    /// The sidebar's agents; unknown until the index is.
+    pub agents: Option<agents::Summary>,
     pub pr: Option<PullRequest>,
     pub meters: Vec<Meter>,
     /// How the meters are drawn.
@@ -124,7 +125,7 @@ pub(crate) const SETTLE: std::time::Duration = std::time::Duration::from_secs(3)
 enum Shown {
     /// With the channel to name beside it.
     Connection(Conn, Option<String>),
-    Agents(usize),
+    Agents(agents::Summary),
     /// Whether the Processes popover is open.
     Memory(crate::resources::StatusItem, bool),
     PullRequest(Box<PullRequest>),
@@ -148,7 +149,7 @@ impl BarState {
             Own::Part(BarPart::Connection) => {
                 (!self.launching).then(|| Shown::Connection(self.conn, self.channel.clone()))
             }
-            Own::Part(BarPart::Agents) => self.live.map(Shown::Agents),
+            Own::Part(BarPart::Agents) => self.agents.map(Shown::Agents),
             Own::Part(BarPart::Memory) => {
                 (self.resources.clone()).map(|item| Shown::Memory(item, self.processes_open))
             }
@@ -388,7 +389,7 @@ pub fn derive(i: &Inputs) -> BarState {
         launching: i.launching,
         channel: (i.channel != "stable" && !i.channel.starts_with("demo-"))
             .then(|| i.channel.to_owned()),
-        live: i.model.map(|m| m.agents().count()),
+        agents: i.model.map(agents::Summary::of),
         pr,
         meters: meters(i.usage, i.now_ms),
         usage_meters: i.usage_meters,
@@ -496,7 +497,7 @@ impl Render for PartView {
             Shown::Connection(conn, channel) => {
                 part.child(connection(*conn, channel.as_deref(), cx))
             }
-            Shown::Agents(live) => part.child(format!("{live} live")),
+            Shown::Agents(summary) => part.child(agents::item(*summary)),
             Shown::Memory(item, open) => part.child(resources_item(item, *open, cx)),
             Shown::PullRequest(pr) => part
                 .gap(style::space::S5)
@@ -1231,12 +1232,12 @@ pub(crate) mod tests {
         assert_eq!(state("demo-x-1").channel, None);
         assert_eq!(state("dev-x").channel.as_deref(), Some("dev-x"));
         // Nothing of the index is known before it loads.
-        assert_eq!(state("stable").live, None);
+        assert_eq!(state("stable").agents, None);
         assert_eq!(state("stable").pr, None);
     }
 
     #[test]
-    fn live_agents_and_the_focused_worktrees_pull_request_come_from_the_index() {
+    fn sessions_and_the_focused_worktrees_pull_request_come_from_the_index() {
         let mut linked = worktree("p", "/acme-login", Some("feature/login"), false);
         if let Row::Worktree(w) = &mut linked {
             w.pr = Some(PullRequest {
@@ -1288,8 +1289,9 @@ pub(crate) mod tests {
         };
         let focused = state(Some("/acme-login"));
         assert_eq!(focused.pr.map(|p| p.number), Some(482));
-        // An agent without a process is live until archived.
-        assert_eq!(focused.live, Some(3));
+        // An agent without a process counts until archived.
+        let summary = focused.agents.unwrap();
+        assert_eq!((summary.sessions, summary.needs_you), (3, false));
         assert_eq!(state(Some("/acme")).pr, None);
         assert_eq!(state(None).pr, None);
     }

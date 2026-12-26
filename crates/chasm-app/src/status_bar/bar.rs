@@ -9,11 +9,13 @@
 //! with it.
 
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use chasm_model::config::BarEntry;
+use chasm_model::SessionId;
+use chasm_model::config::{BarEntry, BarPart};
 use chasm_model::status_bar::Piece;
-use chasm_protocol::{StatusItemAct, StatusItemRow, StatusItemState};
+use chasm_protocol::{FetchBody, FetchReq, StatusItemAct, StatusItemRow, StatusItemState};
 use chasm_ui::float::Floats as _;
 use gpui::{
     Anchor, AnyElement, AnyView, App, AvailableSpace, Bounds, Context, DispatchPhase, Div, Element,
@@ -24,11 +26,14 @@ use gpui::{
     size,
 };
 
+use super::agents::{Agents, Told};
 use super::pieces::{Clicked, PictureView, Place};
 use super::{BarState, OpenProcesses, OpenUpdate, Own, PartView, Slot};
 use crate::icons::{Icon, beside_text, icon};
+use crate::sidebar::SidebarModel;
 use crate::sidebar::peek::DWELL;
 use crate::style::{self, Typed as _};
+use crate::sync::SyncHub;
 
 /// How long a program may be broken off, or run again without a word,
 /// before its item changes for it.
@@ -40,6 +45,8 @@ const GRACE: Duration = Duration::from_millis(200);
 const TICK: Duration = Duration::from_secs(20);
 /// An item's greatest width, in design pixels.
 const MAX_WIDTH: f32 = 240.;
+/// The part whose card lists the agents.
+const AGENTS: Own = Own::Part(BarPart::Agents);
 /// The room beside what is at either end of the bar, in design pixels.
 const END: f32 = 13.;
 /// How much room must be left over, in design pixels, for a folded item to
@@ -61,6 +68,8 @@ pub enum Asked {
     },
     /// A chat about the item's failure.
     Fix(Failure),
+    /// This agent.
+    Open(SessionId),
 }
 
 /// What there is to say of an item whose program broke off.
@@ -204,6 +213,8 @@ enum Of {
     Item(String),
     /// Those that don't fit.
     Rest,
+    /// The agents.
+    Agents,
 }
 
 struct Card {
@@ -223,12 +234,18 @@ struct Card {
     left: Option<(Pixels, Pixels)>,
     /// An item's own pieces.
     pieces: Entity<PictureView>,
+    agents: Agents,
     _clicks: Subscription,
     _tick: Task<()>,
 }
 
 pub struct StatusBar {
     state: BarState,
+    /// The index as the sidebar has it, for the agents' card.
+    model: Option<Rc<SidebarModel>>,
+    told: Told,
+    /// A preview of an agent is on its way.
+    asking: bool,
     own: HashMap<Own, OwnPart>,
     /// The user's own items that aren't off.
     items: Vec<Item>,
@@ -277,6 +294,9 @@ impl StatusBar {
         style::observe_theme_colors(cx).detach();
         let mut bar = Self {
             state: BarState::default(),
+            model: None,
+            told: Told::default(),
+            asking: false,
             own: HashMap::new(),
             items: Vec::new(),
             connected: false,
@@ -290,8 +310,22 @@ impl StatusBar {
         bar
     }
 
-    /// Shows `state`, drawing only what changed in it.
-    pub fn show(&mut self, state: BarState, cx: &mut Context<Self>) {
+    /// Shows `state`, and `model` in the agents' card, drawing only what
+    /// changed in them.
+    pub fn show(
+        &mut self,
+        state: BarState,
+        model: Option<Rc<SidebarModel>>,
+        cx: &mut Context<Self>,
+    ) {
+        let same = match (&self.model, &model) {
+            (Some(old), Some(new)) => Rc::ptr_eq(old, new),
+            (old, new) => old.is_none() && new.is_none(),
+        };
+        self.model = model;
+        if !same {
+            self.refresh_agents(cx);
+        }
         if self.state != state {
             self.state = state;
             self.take_state(cx);
@@ -332,6 +366,68 @@ impl StatusBar {
             };
             self.own.insert(own, part);
         }
+    }
+
+    /// Brings the agents' card up to date, if it is open, and again when
+    /// its times read differently.
+    fn refresh_agents(&mut self, cx: &mut Context<Self>) {
+        let (Some(card), Some(model)) = (&mut self.card, &self.model) else {
+            return;
+        };
+        if card.of != Of::Agents {
+            return;
+        }
+        let now_ms = crate::sidebar::now_ms();
+        let (agents, next) = Agents::of(model, &self.told, now_ms);
+        if card.agents != agents {
+            card.agents = agents;
+            cx.notify();
+        }
+        card._tick = next.map_or_else(
+            || Task::ready(()),
+            |at| {
+                let wait = Duration::from_millis(u64::try_from(at - now_ms).unwrap_or(0));
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |this, cx| this.refresh_agents(cx));
+                })
+            },
+        );
+        self.ask_preview(cx);
+    }
+
+    /// Fetches the preview of the next agent in the open card that lacks
+    /// it: one at a time, so that many cost chasmd no burst of reads.
+    fn ask_preview(&mut self, cx: &mut Context<Self>) {
+        let (false, Some(model), Some(hub)) = (self.asking, &self.model, SyncHub::try_global(cx))
+        else {
+            return;
+        };
+        let Some((session, cause)) = self.told.missing(model) else {
+            return;
+        };
+        self.asking = true;
+        let what = FetchReq::Peek {
+            session,
+            tail: 0,
+            preview: true,
+            before: None,
+        };
+        let me = cx.weak_entity();
+        hub.update(cx, |hub, _| {
+            hub.fetch_then(what, me, move |this, _, body, cx| {
+                this.asking = false;
+                let preview = match body {
+                    Ok(FetchBody::Peek { preview, .. }) => preview,
+                    // It has none, which doesn't hold up the others'.
+                    _ if SyncHub::global(cx).read(cx).state().connected() => None,
+                    // Asked again when the card next changes.
+                    _ => return,
+                };
+                this.told.hear(session, cause, preview.as_ref());
+                this.refresh_agents(cx);
+            })
+        });
     }
 
     /// The item of the program `file`, unless it is off or gone.
@@ -452,6 +548,7 @@ impl StatusBar {
             Of::Item(file) => (self.find(file))
                 .is_some_and(|i| !i.card().is_empty() || i.health.trouble().is_some()),
             Of::Rest => self.kept.is_some(),
+            Of::Agents => self.model.is_some(),
         }
     }
 
@@ -540,7 +637,7 @@ impl StatusBar {
         let pieces = cx.new(|cx| PictureView::new(Place::Card, cx));
         let file = match &of {
             Of::Item(file) => file.clone(),
-            Of::Rest => String::new(),
+            Of::Rest | Of::Agents => String::new(),
         };
         if let Some(item) = self.find(&file) {
             let faint = !self.connected || item.health.trouble().is_some();
@@ -563,12 +660,17 @@ impl StatusBar {
             slid: None,
             left: None,
             pieces,
+            agents: Agents::default(),
             _clicks: clicks,
             _tick: tick,
         });
+        if let Some(model) = &self.model {
+            self.told.prune(model);
+        }
+        self.refresh_agents(cx);
     }
 
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.card = None;
         self.resting = None;
         self.leaving = None;
@@ -676,7 +778,12 @@ impl StatusBar {
                     self.count(more(folded), cx).into_any_element()
                 }
                 Put::Drawn(drawn) => match drawn.what {
-                    What::Own(own) => self.own_in_bar(own, drawn.size, cx).into_any_element(),
+                    What::Own(own) => {
+                        if own == AGENTS && open == Some(Of::Agents) {
+                            at = Some((x, width));
+                        }
+                        self.own_in_bar(own, drawn.size, cx).into_any_element()
+                    }
                     What::Item(i) => {
                         let item = &self.items[i];
                         if open == Some(Of::Item(item.row.file.clone())) {
@@ -757,6 +864,11 @@ impl StatusBar {
             .relative()
             .h_full()
             .children(view)
+            .when(own == AGENTS, |d| {
+                d.on_hover(cx.listener(|this, on: &bool, window, cx| {
+                    this.hovered(Of::Agents, *on, window, cx)
+                }))
+            })
             .children(crate::dev_control::maybe_target(|| target))
     }
 
@@ -878,8 +990,15 @@ impl StatusBar {
                 let ruled = pieces.is_some();
                 body.children(pieces)
                     .children(item.and_then(|i| self.failure(i, true, ruled, cx)))
+                    .into_any_element()
             }
-            Of::Rest => body.children(folded.iter().map(|&i| self.folded(&self.items[i], cx))),
+            Of::Rest => body
+                .children(folded.iter().map(|&i| self.folded(&self.items[i], cx)))
+                .into_any_element(),
+            Of::Agents => match &self.card {
+                Some(card) => card.agents.render(cx).into_any_element(),
+                None => body.into_any_element(),
+            },
         };
         let rem = window.rem_size();
         div()

@@ -97,7 +97,7 @@ fn phase(row: &AgentRow, now_ms: i64) -> Option<Phase> {
 
 /// What an agent line's time slot shows, and its hover.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Slot {
+pub(crate) struct Slot {
     pub text: String,
     pub color: Rgba,
     pub tip: Option<String>,
@@ -107,7 +107,7 @@ pub(super) struct Slot {
 /// clock in the run colour. Waiting on the user, it is how long it has
 /// waited, in the glyph's colour. Otherwise, how long ago it last did
 /// anything, faint, with how long its last turn worked on hover.
-pub(super) fn slot(row: &AgentRow, now_ms: i64) -> Option<Slot> {
+pub(crate) fn slot(row: &AgentRow, now_ms: i64) -> Option<Slot> {
     Some(match phase(row, now_ms)? {
         Phase::Working { worked_ms } => Slot {
             text: run_time(worked_ms),

@@ -1421,7 +1421,9 @@ impl Shell {
             now_ms,
         });
         let reset = status_bar::next_reset(usage, now_ms);
-        self.status_bar.update(cx, |bar, cx| bar.show(state, cx));
+        let model = self.loaded.then(|| self.model.clone());
+        self.status_bar
+            .update(cx, |bar, cx| bar.show(state, model, cx));
         self.tell_focus(cx);
         if self.status_reset.as_ref().map(|(at, _)| *at) != reset {
             self.status_reset = reset.map(|at| {

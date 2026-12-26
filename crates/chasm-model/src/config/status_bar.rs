@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub enum BarPart {
     /// `connection`: whether the app is connected to chasmd.
     Connection,
-    /// `agents`: how many agents are live.
+    /// `agents`: how many sessions there are, and which agents need the user.
     Agents,
     /// `memory`: what Chasm and its agents use.
     Memory,

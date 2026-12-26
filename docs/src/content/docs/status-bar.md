@@ -3,7 +3,7 @@ title: Status bar
 description: Add custom status bar items with live metrics, sparklines, hover cards, and clickable actions backed by small local programs.
 ---
 
-Chasm's bottom status bar shows your connection to `chasmd`, live agents, processes, pull requests, and plan usage meters. You can extend it with your own live items, such as server status, sparklines, timers, agent counts, build pipelines, or anything else a small local program can print.
+Chasm's bottom status bar shows your connection to `chasmd`, your sessions, processes, pull requests, and plan usage meters. You can extend it with your own live items, such as server status, sparklines, timers, agent counts, build pipelines, or anything else a small local program can print.
 
 ![Four rows of custom status bar items in dark mode, including CPU graphs, cell grids, disk space, network throughput, battery, timers, world clocks, pipeline status, and weather](../../assets/screenshots/status-bar-loop.webp)
 ![Four rows of custom status bar items in light mode, including CPU graphs, cell grids, disk space, network throughput, battery, timers, world clocks, pipeline status, and weather](../../assets/screenshots/status-bar-loop-light.webp)
@@ -27,7 +27,7 @@ To move something, move its name. To hide it, take the name out. Without these l
 | Name | Shows |
 | --- | --- |
 | `connection` | Whether Chasm is connected to `chasmd` |
-| `agents` | How many agents are live |
+| `agents` | How many sessions you have, with a dot when an agent needs you. Its [card](#see-what-your-agents-are-doing) lists the agents |
 | `memory` | The memory Chasm and its agents use |
 | `pull_request` | The pull request of the worktree you are in |
 | `update` | A new version, when there is one |
@@ -37,6 +37,12 @@ To move something, move its name. To hide it, take the name out. Without these l
 Problems, such as a lost connection, always show, even when `connection` isn't listed.
 
 Set `status_bar.usage.style` to `columns` or `stacked` to choose how the plan usage meters are drawn. It is also in **Settings → Status bar**.
+
+## See what your agents are doing
+
+The `agents` item counts the sessions you haven't archived, idle ones too, such as "22 sessions". An orange dot before it means at least one agent needs you.
+
+Rest the pointer over it to see which agents need you, which are working, and which have finished with a reply you haven't read. Each has its project, what it wants or is doing where Chasm knows, and how long it has been. Click one to open it. The last line says how many more are idle.
 
 ## Using items in the bar
 

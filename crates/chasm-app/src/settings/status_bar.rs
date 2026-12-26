@@ -121,7 +121,7 @@ fn changes_in(states: impl Iterator<Item = StatusItemState>, now: i64) -> Option
 fn about(part: BarPart) -> &'static str {
     match part {
         BarPart::Connection => "The connection to chasmd. A lost one always shows.",
-        BarPart::Agents => "How many agents are live",
+        BarPart::Agents => "How many sessions you have, and which agents need you",
         BarPart::Memory => "What Chasm and its agents use",
         BarPart::PullRequest => "The pull request of the worktree you are in",
         BarPart::Update => "Shows when there is a new version",
