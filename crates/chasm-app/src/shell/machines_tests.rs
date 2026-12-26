@@ -477,6 +477,55 @@ fn a_server_that_cant_be_reached_doesnt_hold_the_window(cx: &mut TestAppContext)
     }
 }
 
+#[gpui::test]
+fn a_key_while_waiting_for_a_server_doesnt_leave_its_empty_page(cx: &mut TestAppContext) {
+    let build = server("build");
+    let place = crate::last_place::Place::new(&build, None);
+    let (m, cx) = mount_after(place, &["build"], cx);
+    m.connect(&HostId::Local, chats(&[1]), 1, cx);
+    let wait = |cx: &mut VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(4));
+        cx.run_until_parked();
+    };
+    cx.simulate_keystrokes("x");
+    cx.simulate_click(gpui::point(px(500.), px(300.)), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(m.shown(cx).0, build);
+    wait(cx);
+    assert_eq!(m.shown(cx), (HostId::Local, Some(Selection::Agent(sid(1)))));
+    // The user is at work here by now.
+    m.connect(&build, chats(&[1, 2]), 2, cx);
+    assert_eq!(m.shown(cx).0, HostId::Local);
+}
+
+#[gpui::test]
+fn what_is_opened_while_waiting_for_a_server_stays_until_closed(cx: &mut TestAppContext) {
+    let build = server("build");
+    let place = crate::last_place::Place::new(&build, None);
+    for comes in [false, true] {
+        let mut cx = cx.new_app();
+        let (m, cx) = mount_after(place.clone(), &["build"], &mut cx);
+        m.connect(&HostId::Local, chats(&[1]), 1, cx);
+        let shell = m.shell(&build, cx);
+        cx.simulate_keystrokes("x");
+        shell.update_in(cx, |s, window, cx| s.open_history(window, cx));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(4));
+        cx.run_until_parked();
+        assert_eq!(m.shown(cx).0, build);
+        assert!(shell.read_with(cx, |s, _| s.history.is_some()));
+        if comes {
+            m.connect(&build, chats(&[1, 2]), 2, cx);
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, _| s.history.is_none()));
+        let expected = if comes { build.clone() } else { HostId::Local };
+        assert_eq!(m.shown(cx).0, expected);
+    }
+}
+
 fn past(n: usize) -> chasm_protocol::HistoryHit {
     chasm_protocol::HistoryHit {
         profile: None,

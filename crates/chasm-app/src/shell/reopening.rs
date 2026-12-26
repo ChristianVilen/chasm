@@ -4,7 +4,8 @@
 //! A server may take a while to connect, or not be reached at all. The
 //! window waits for it for [`PATIENCE`], then shows this machine, and goes
 //! back to the server once it is there unless the user did something
-//! meanwhile.
+//! meanwhile. What the user opened over the server's empty page stays
+//! until it is closed.
 
 use std::time::Duration;
 
@@ -20,8 +21,12 @@ const PATIENCE: Duration = Duration::from_secs(3);
 /// The server the window is about to show again.
 pub(super) struct Reopening {
     host: HostId,
-    /// This machine shows meanwhile.
+    /// The wait is over: this machine shows meanwhile, or does once what
+    /// the user opened closes.
     gave_up: bool,
+    /// The user pressed a key or clicked: the window doesn't go back to the
+    /// server by itself.
+    touched: bool,
     _patience: Task<()>,
     _keys: Subscription,
 }
@@ -54,11 +59,12 @@ impl Root {
         self.reopening = Some(Reopening {
             host,
             gave_up: false,
+            touched: false,
             _patience: cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(PATIENCE).await;
                 let _ = this.update_in(cx, |this, window, cx| this.show_this_machine(window, cx));
             }),
-            _keys: cx.observe_keystrokes(|this, _, _, _| this.reopening = None),
+            _keys: cx.observe_keystrokes(|this, _, _, _| this.touch_reopening()),
         });
         self.follow_reopening(window, cx);
     }
@@ -93,23 +99,48 @@ impl Root {
         }
     }
 
-    fn show_this_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Going to a machine ends the wait otherwise.
-        if let Some(mut reopening) = self.reopening.take_if(|r| !r.gave_up) {
-            self.activate_host(HostId::Local, window, cx);
-            reopening.gave_up = true;
-            self.reopening = Some(reopening);
+    /// The user did something. This machine still shows if the server
+    /// doesn't come, as there is nothing on its page to stay for.
+    fn touch_reopening(&mut self) {
+        if let Some(reopening) = &mut self.reopening {
+            reopening.touched = true;
+            if self.active_host != reopening.host {
+                self.reopening = None;
+            }
         }
     }
 
-    /// `content`, and a click anywhere in it keeps the user where they are.
+    /// Gives up waiting for the server.
+    fn show_this_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reopening) = &mut self.reopening {
+            reopening.gave_up = true;
+            self.leave_empty_page(window, cx);
+        }
+    }
+
+    /// Goes from the server given up on to this machine, unless the user has
+    /// something open there.
+    pub(super) fn leave_empty_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_it = |r: &mut Reopening| r.gave_up && r.host == self.active_host;
+        if self.active_shell().read(cx).has_something_open() {
+            return;
+        }
+        // Going to a machine ends the wait otherwise.
+        if let Some(reopening) = self.reopening.take_if(on_it) {
+            self.activate_host(HostId::Local, window, cx);
+            self.reopening = Some(reopening).filter(|r| !r.touched);
+        }
+    }
+
+    /// `content`, and a click anywhere in it keeps the user on this machine
+    /// once it shows.
     pub(super) fn watch_clicks(&self, content: AnyElement, cx: &Context<Self>) -> AnyElement {
         if self.reopening.is_none() {
             return content;
         }
         div()
             .size_full()
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.reopening = None))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch_reopening()))
             .child(content)
             .into_any_element()
     }
@@ -125,6 +156,11 @@ impl Root {
 }
 
 impl Shell {
+    /// Whether the user has something open over the tabs, or in their place.
+    fn has_something_open(&self) -> bool {
+        self.holds_focus() || self.renaming.is_some() || self.page_open()
+    }
+
     /// The page open beside the chat shown, under a page of the app's too,
     /// or the one to open there once the chat shows.
     fn page_beside_chat(&self, cx: &App) -> Option<Page> {

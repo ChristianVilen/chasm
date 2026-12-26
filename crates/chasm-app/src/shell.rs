@@ -6023,7 +6023,9 @@ impl Root {
         peers.add(host.clone(), &shell);
         // The status bar shows this machine's state and every machine's
         // agents in each view.
-        let seen = cx.observe(&shell, move |this: &mut Self, _, cx| {
+        let seen = cx.observe_in(&shell, window, move |this: &mut Self, _, window, cx| {
+            // Something of the user's may have closed.
+            this.leave_empty_page(window, cx);
             if this.shells.len() > 1 && this.active_host != host {
                 let active = this.active_shell().clone();
                 active.update(cx, |shell, cx| shell.follow_machines(cx));
@@ -6464,7 +6466,9 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prev = (!self.active_host.is_local()).then(|| self.active_host.clone());
+        // Nor back to a server the window only waits for.
+        let returns = !self.active_host.is_local() && self.reopening.is_none();
+        let prev = returns.then(|| self.active_host.clone());
         self.switch_host(HostId::Local, window, cx);
         self.settings_return_host = prev;
         let local = self.shell().clone();
