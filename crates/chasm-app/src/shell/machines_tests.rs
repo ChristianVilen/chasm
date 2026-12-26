@@ -746,6 +746,22 @@ fn history_follows_servers_as_they_come_and_go(cx: &mut TestAppContext) {
     };
     assert_eq!(previewed(cx), Some(build.clone()));
     m.answer(&here, kind, page(2), cx);
+    // What couldn't be read of its session is once it is back.
+    m.answer(&build, kind, page(1), cx);
+    m.drop_connection(&build, cx);
+    let read = |what: &FetchReq| matches!(what, FetchReq::HistoryMessages { .. });
+    let reads = |cx: &mut VisualTestContext| {
+        m.hub(&build, cx).read_with(cx, |hub, _| {
+            hub.asked().iter().filter(|(_, what)| read(what)).count()
+        })
+    };
+    let away = Err(chasm_protocol::FetchError::Internal {
+        message: "disconnected".into(),
+    });
+    m.answer(&build, read, away, cx);
+    let before = reads(cx);
+    m.connect(&build, chats(&[1]), 1, cx);
+    assert_eq!(reads(cx), before + 1);
     // Its row goes with a server that is removed.
     m.reg.update(cx, |reg, cx| {
         reg.remove_remote(build.remote_id().unwrap(), cx).unwrap()

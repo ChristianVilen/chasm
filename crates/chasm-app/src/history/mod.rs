@@ -668,6 +668,9 @@ impl HistoryBrowser {
             .retain(|s| machines.iter().any(|m| m.host == s.host));
         let mut changed = self.sources.len() != count;
         let mut again = Vec::new();
+        // The session shown, if it couldn't be read while its machine was
+        // away.
+        let mut retry = None;
         for machine in machines {
             let Some(at) = self.sources.iter().position(|s| s.host == machine.host) else {
                 if machine.connected || machine.host == self.own {
@@ -701,8 +704,21 @@ impl HistoryBrowser {
                 changed = true;
             }
             if ask {
-                again.push(machine.host);
+                again.push(machine.host.clone());
             }
+            if came
+                && let Some(preview) = &self.preview
+                && preview.error.is_some()
+                && preview.key.0 == machine.host
+            {
+                retry = self.preview.take().map(|p| p.key);
+            }
+        }
+        if let Some(key) = retry {
+            // The user didn't choose it anew.
+            let auto = self.auto;
+            self.select(Some(key), cx);
+            self.auto = auto;
         }
         if !changed && again.is_empty() {
             return;
@@ -860,8 +876,8 @@ impl HistoryBrowser {
                 }
                 // The first page of a newer request is on its way.
                 Err(FetchError::Superseded {}) => {}
-                Err(e) => source.more_failed = Some(format!("{e:?}")),
-                Ok(other) => source.more_failed = Some(format!("unexpected answer {other:?}")),
+                Err(e) => source.more_failed = Some(why(e)),
+                Ok(_) => source.more_failed = Some(UNEXPECTED.into()),
             }
             source.loose |= source.more_failed.is_some();
             self.arrange();
@@ -928,8 +944,14 @@ impl HistoryBrowser {
                 Err(FetchError::NotFound {}) => {
                     preview.error = Some("This session is no longer in the history.".into());
                 }
-                Err(e) => preview.error = Some(format!("{e:?}")),
-                Ok(other) => preview.error = Some(format!("unexpected answer {other:?}")),
+                Err(e) if is_away(e) => {
+                    let name = (self.sources.iter())
+                        .find(|s| s.host == *host && !host.is_local())
+                        .map_or("chasmd", |s| &s.name);
+                    preview.error = Some(format!("{name} isn't connected."));
+                }
+                Err(e) => preview.error = Some(format!("Couldn't read this session: {}", why(e))),
+                Ok(_) => preview.error = Some(format!("Couldn't read this session: {UNEXPECTED}")),
             }
             cx.notify();
         }
@@ -960,12 +982,10 @@ impl HistoryBrowser {
             }
             // A later one is on its way.
             Err(FetchError::Superseded {}) => return,
-            Ok(other) => Some(format!("unexpected answer {other:?}")),
+            Ok(_) => Some(UNEXPECTED.into()),
             Err(FetchError::NotFound {}) => Some("chasmd can't list them".into()),
             Err(FetchError::Unsupported {}) => Some("chasmd doesn't support listing them".into()),
-            Err(FetchError::InvalidInput { message }) | Err(FetchError::Internal { message }) => {
-                Some(message.clone())
-            }
+            Err(e) => Some(why(e)),
         };
         if error.is_some() {
             source.hits.clear();
@@ -2839,6 +2859,22 @@ impl Render for HistoryBrowser {
     }
 }
 
+/// What is said of an answer to another question.
+const UNEXPECTED: &str = "chasmd gave an unexpected answer";
+
+/// Whether a fetch failed because its machine isn't connected.
+fn is_away(e: &FetchError) -> bool {
+    matches!(e, FetchError::Internal { message } if message == "disconnected")
+}
+
+/// Why a machine didn't give what it was asked for.
+fn why(e: &FetchError) -> String {
+    match is_away(e) {
+        true => "it isn't connected".into(),
+        false => crate::sheet::fetch_error(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -4150,6 +4186,53 @@ mod tests {
         view.read_with(cx, |view, cx| {
             assert_eq!(view.list_status(cx), None);
             assert_eq!(view.absent().collect::<Vec<_>>(), ["Waiting for build…"]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_machine_that_is_away_is_said_in_plain_words(cx: &mut TestAppContext) {
+        let (view, [here, there], cx) = mount_two(cx);
+        let failed = |message: &str| {
+            Err(FetchError::Internal {
+                message: message.into(),
+            })
+        };
+        let first = Ok(page(0..20, true));
+        answer_from(&build(), &view, browsed(&there).0, first, cx);
+        answer(&view, browsed(&here).0, page(30..31, false), cx);
+        // Its last request for a session's messages.
+        let read = |sent: &Sent| {
+            (sent.borrow().iter().rev())
+                .find(|(_, r)| matches!(r, FetchReq::HistoryMessages { .. }))
+                .unwrap()
+                .0
+        };
+        let said = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                view.preview.as_ref().and_then(|p| p.error.clone())
+            })
+        };
+        answer_from(&build(), &view, read(&there), failed("disconnected"), cx);
+        assert_eq!(said(cx).as_deref(), Some("build isn't connected."));
+        view.update(cx, |view, cx| view.step(1, cx));
+        answer_from(&build(), &view, read(&there), failed("disk is full"), cx);
+        assert_eq!(
+            said(cx).as_deref(),
+            Some("Couldn't read this session: disk is full")
+        );
+        view.update(cx, |view, cx| view.ask_more(true, cx));
+        answer_from(
+            &build(),
+            &view,
+            browsed(&there).0,
+            failed("disconnected"),
+            cx,
+        );
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.more_failed().as_deref(),
+                Some("build: it isn't connected")
+            )
         });
     }
 
