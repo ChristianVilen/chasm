@@ -566,12 +566,34 @@ exit 0
             process.kill()
             process.wait()
 
+    # An uninstall that couldn't remove everything changes nothing.
+    if os.geteuid() != 0:
+        for blocked in (happ.parent, happ, hcmd.parent, hunit.parent):
+            mode = blocked.stat().st_mode
+            blocked.chmod(0o555)
+            hlog.write_text("")
+            try:
+                hrun("--uninstall", ok=False, why=f"you can't write to {blocked}")
+            finally:
+                blocked.chmod(mode)
+            assert "disable" not in hlog.read_text()
+            assert (happ / "chasmd").is_file() and hcmd.is_symlink() and hunit.is_file()
+
     # Uninstall cleans up unit, symlink, and binaries while keeping config.
     hlog.write_text("")
     hrun("--uninstall")
     assert not any(os.path.lexists(p) for p in (happ, hcmd, hunit))
     assert "--user disable --now chasmd-srv.service" in hlog.read_text()
     assert settings.read_text() == "keep"
+
+    # An empty folder that an uninstall left is no obstacle to either.
+    happ.mkdir()
+    hrun("--uninstall")
+    assert not os.path.lexists(happ)
+    happ.mkdir()
+    hrun()
+    assert (happ / "chasmd").is_file()
+    hrun("--uninstall")
 
     # Fresh HOME under umask 0002 (Ubuntu 24.04 UPG default): ~/.local and
     # newly created ancestors must be 0755, never group-writable 0775.

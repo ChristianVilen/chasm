@@ -629,6 +629,9 @@ def install_headless(args):
     try:
         if lock is not None:
             fcntl.flock(lock, fcntl.LOCK_EX)
+        if app.is_dir() and not app.is_symlink() and not any(app.iterdir()):
+            # What an uninstall leaves that couldn't remove the folder.
+            app.rmdir()
         existing = os.path.lexists(app)
         if existing:
             check_owned(app, channel, manifest, HEADLESS_FILES, headless=True)
@@ -640,6 +643,8 @@ def install_headless(args):
             raise ValueError(f"refusing to change an unrelated file: {unit_path}")
         if unit_existed and not existing:
             raise ValueError(f"refusing to overwrite an existing service unit: {unit_path}")
+        if args.uninstall:
+            check_removable(app, app / "chasm", command, unit_path)
         if args.uninstall and args.end_agents:
             if not (existing and unit_existed):
                 raise ValueError(f"no headless installation at {app}")
@@ -755,6 +760,14 @@ def install_headless(args):
     finally:
         if lock is not None:
             os.close(lock)
+
+
+def check_removable(*paths):
+    """Refuses to start an uninstall that couldn't finish: once the service
+    and some files are gone, the rest is no installation to uninstall."""
+    for path in paths:
+        if os.path.lexists(path) and not os.access(path.parent, os.W_OK | os.X_OK):
+            raise ValueError(f"can't remove {path}: you can't write to {path.parent}")
 
 
 def unlink(link, target):
