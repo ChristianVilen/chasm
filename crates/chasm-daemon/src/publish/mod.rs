@@ -1630,6 +1630,7 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
         what @ (FetchReq::Changes { .. } | FetchReq::ChangedFile { .. }) => {
             let deadline = crate::changes::deadline();
             let job_shared = shared.clone();
+            let listed = what.clone();
             submit_fetch(
                 &shared.pools.changes,
                 conn,
@@ -1641,6 +1642,7 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                     body
                 },
             );
+            crate::changes::warm_patches(shared, &listed);
         }
         FetchReq::WorktreeHistory { worktree, session } => {
             let deadline = crate::changes::deadline();

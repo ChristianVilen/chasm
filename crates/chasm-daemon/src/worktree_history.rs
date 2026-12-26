@@ -51,7 +51,7 @@ pub(crate) struct Cache {
     conflicts: Mutex<Vec<(Pair, Option<Vec<String>>)>>,
     /// When the agent last worked in a turn another began after, by
     /// session and prompt.
-    ends: Mutex<HashMap<(String, String), Option<i64>>>,
+    ends: Mutex<HashMap<TurnKey, Option<i64>>>,
 }
 
 impl Cache {
@@ -618,33 +618,72 @@ fn turns(shared: &Shared, dir: &Path) -> rusqlite::Result<Vec<Turn>> {
         .collect())
 }
 
-/// When the agent last worked in `turn`; `None` if its timeline doesn't
-/// say, as for a turn a rewind discarded.
-fn worked_until(shared: &Shared, turn: &Turn) -> Option<i64> {
-    let key = (turn.session.clone(), turn.prompt.clone());
-    if turn.next.is_some()
-        && let Some(end) = shared.histories.ends.lock().unwrap().get(&key)
-    {
-        return *end;
+/// A turn by its session and prompt.
+type TurnKey = (String, String);
+
+/// When the agent last worked in each of `turns`; `None` if its timeline
+/// doesn't say, as for a turn a rewind discarded. Each session is asked once
+/// for all of its turns, and the sessions together: a worktree's agents may
+/// have had hundreds.
+fn worked_until(shared: &Shared, turns: &[Turn]) -> HashMap<TurnKey, Option<i64>> {
+    let mut sessions: HashMap<&str, Vec<&Turn>> = HashMap::new();
+    for turn in turns {
+        sessions.entry(&turn.session).or_default().push(turn);
     }
-    if turn.next.is_none() {
-        let live = shared.engine().live(&turn.session).ok()?;
-        if matches!(live.turn, TurnState::Running { .. }) {
-            return Some(now_ms());
+    std::thread::scope(|scope| {
+        let reads: Vec<_> = (sessions.into_iter())
+            .map(|(session, turns)| scope.spawn(move || session_worked(shared, session, &turns)))
+            .collect();
+        (reads.into_iter())
+            .flat_map(|read| read.join().expect("reading the turns' ends"))
+            .collect()
+    })
+}
+
+/// [`worked_until`] for `turns` of one `session`.
+fn session_worked(shared: &Shared, session: &str, turns: &[&Turn]) -> Vec<(TurnKey, Option<i64>)> {
+    let key = |turn: &Turn| (turn.session.clone(), turn.prompt.clone());
+    let mut out = Vec::with_capacity(turns.len());
+    let mut unread = Vec::new();
+    for &turn in turns {
+        let kept = || {
+            shared
+                .histories
+                .ends
+                .lock()
+                .unwrap()
+                .get(&key(turn))
+                .copied()
+        };
+        let end = match turn.next {
+            Some(_) => kept(),
+            None => (shared.engine().live(session).ok())
+                .filter(|live| matches!(live.turn, TurnState::Running { .. }))
+                .map(|_| Some(now_ms())),
+        };
+        match end {
+            Some(end) => out.push((key(turn), end)),
+            None => unread.push(turn),
         }
     }
-    let until = turn.next.as_ref().map_or(i64::MAX, |(_, at)| *at);
-    let page =
-        |after: Option<ItemSeq>, limit| shared.engine().timeline(&turn.session, after, limit).ok();
-    let end = last_work(page, turn.start, until)?;
-    if turn.next.is_some() {
-        let mut ends = shared.histories.ends.lock().unwrap();
-        if ends.len() >= ENDS {
-            ends.clear();
+    let spans: Vec<_> = (unread.iter())
+        .map(|t| (t.start, t.next.as_ref().map_or(i64::MAX, |(_, at)| *at)))
+        .collect();
+    let Ok(found) = shared.engine().last_work(session, &spans) else {
+        out.extend(unread.into_iter().map(|turn| (key(turn), None)));
+        return out;
+    };
+    let mut ends = shared.histories.ends.lock().unwrap();
+    for (turn, end) in unread.into_iter().zip(found) {
+        if turn.next.is_some() {
+            if ends.len() >= ENDS {
+                ends.clear();
+            }
+            ends.insert(key(turn), end);
         }
-        ends.insert(key, end);
+        out.push((key(turn), end));
     }
-    end
+    out
 }
 
 /// Items before a turn's end looked at for the agent's work.
@@ -653,20 +692,18 @@ const BEFORE_END: u64 = 64;
 /// When the last item of a turn from `start` until `until` was seen, in a
 /// timeline read by `page`, which gives up to so many items after a place
 /// in it. A long session's isn't read whole: items follow each other in
-/// time, so the end is found by halves. `None` when it can't be read.
-fn last_work(
-    page: impl Fn(Option<ItemSeq>, usize) -> Option<Vec<(ItemSeq, chasm_model::Item)>>,
+/// time, so the end is found by halves.
+pub(crate) fn last_work<E>(
+    page: impl Fn(Option<ItemSeq>, usize) -> Result<Vec<(ItemSeq, chasm_model::Item)>, E>,
     start: i64,
     until: i64,
-) -> Option<Option<i64>> {
+) -> Result<Option<i64>, E> {
     let after = |at: u64| at.checked_sub(1).map(ItemSeq);
     // Whether the turn is over at place `at`.
-    let over = |at: u64| -> Option<bool> {
-        Some(
-            page(after(at), 1)?
-                .first()
-                .is_none_or(|(_, i)| i.at_ms >= until),
-        )
+    let over = |at: u64| -> Result<bool, E> {
+        Ok(page(after(at), 1)?
+            .first()
+            .is_none_or(|(_, i)| i.at_ms >= until))
     };
     let (mut low, mut high) = (0u64, 1024u64);
     while !over(high)? {
@@ -692,7 +729,7 @@ fn last_work(
             .chain(last)
             .max();
     }
-    Some(last)
+    Ok(last)
 }
 
 /// What HEADs say of a commit: `Some(true)` if HEAD had it then, `None` if
@@ -784,15 +821,8 @@ fn place_all(
         })
         .collect();
     let heads = Heads { at, had };
-    let ends: HashMap<(&str, &str), Option<i64>> = (turns.iter())
-        .map(|t| {
-            (
-                (t.session.as_str(), t.prompt.as_str()),
-                worked_until(shared, t),
-            )
-        })
-        .collect();
-    let end = |t: &Turn| *ends.get(&(t.session.as_str(), t.prompt.as_str()))?;
+    let ends = worked_until(shared, &turns);
+    let end = |t: &Turn| *ends.get(&(t.session.clone(), t.prompt.clone()))?;
 
     let mut used: Vec<usize> = Vec::new();
     let mut out = Vec::new();

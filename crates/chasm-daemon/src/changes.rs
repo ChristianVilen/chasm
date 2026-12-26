@@ -246,6 +246,35 @@ pub(crate) fn fetch(
     }
 }
 
+/// Reads the patches of the changes `what` lists while they are listed: the
+/// first files' are asked for as soon as the list is told, and all of them
+/// come from one diff of the scope ([`cached_patch`]). Only for the
+/// worktree's changes until now, whose patches show with their list.
+pub(crate) fn warm_patches(shared: &std::sync::Arc<Shared>, what: &FetchReq) {
+    let FetchReq::Changes {
+        worktree,
+        scope: scope @ (ChangeScope::Branch {} | ChangeScope::Uncommitted {}),
+        ignore_whitespace,
+        ..
+    } = what
+    else {
+        return;
+    };
+    let (worktree, scope, ignore_whitespace) =
+        (worktree.clone(), scope.clone(), *ignore_whitespace);
+    let pool = shared.pools.changes.clone();
+    let shared = shared.clone();
+    let _ = pool.try_submit_reserved(
+        WARM_RESERVE,
+        Box::new(move || {
+            if let Ok(tools) = crate::worktree::tools(&shared) {
+                let key = (&worktree, &scope, ignore_whitespace);
+                let _ = cached_patch(&shared, &tools, key, None, deadline());
+            }
+        }),
+    );
+}
+
 /// Reads the turns next to the one just listed, the previous and the next,
 /// in the background, so stepping to them finds their files and patches
 /// kept. Only turns another began after are read: the latest changes while

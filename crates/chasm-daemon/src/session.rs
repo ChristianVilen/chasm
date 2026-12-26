@@ -122,6 +122,9 @@ const OBSERVE_EVERY: Duration = Duration::from_secs(1);
 const SETTLE: Duration = Duration::from_secs(10);
 /// Bytes of items one timeline page carries, well under a ctl frame.
 const PAGE_BYTES: usize = 8 << 20;
+
+/// From one time until another, in Unix milliseconds.
+pub(crate) type Span = (i64, i64);
 /// Bytes of lines queued for one actor.
 const MAX_BACKLOG: usize = 16 << 20;
 
@@ -170,6 +173,9 @@ enum Msg {
         limit: usize,
         reply: Sender<Result<Vec<(ItemSeq, Item)>, String>>,
     },
+    /// When the agent last worked in each of some spans of time; see
+    /// [`crate::worktree_history::last_work`].
+    LastWork(Vec<Span>, Sender<Result<Vec<Option<i64>>, String>>),
     UserMessages(Sender<Result<Vec<Item>, String>>),
     Item(chasm_model::ItemId, Sender<Result<Option<Item>, String>>),
     Live(Sender<Result<Snapshot, String>>),
@@ -714,6 +720,22 @@ impl Engine {
             limit,
             reply,
         })?
+    }
+
+    /// When the agent last worked in each of `spans`, `None` for one it
+    /// didn't work in. A few are looked up at a time, so what else the
+    /// session is asked meanwhile waits for no more than those.
+    pub(crate) fn last_work(
+        &self,
+        session: &str,
+        spans: &[Span],
+    ) -> Result<Vec<Option<i64>>, String> {
+        const AT_ONCE: usize = 16;
+        let mut found = Vec::with_capacity(spans.len());
+        for some in spans.chunks(AT_ONCE) {
+            found.extend(self.ask(session, |reply| Msg::LastWork(some.to_vec(), reply))??);
+        }
+        Ok(found)
     }
 
     /// The user messages among the session's [`Self::timeline`], without
@@ -1412,6 +1434,9 @@ impl Actor {
                 reply,
             } => {
                 let _ = reply.send(self.timeline(after, limit));
+            }
+            Msg::LastWork(spans, reply) => {
+                let _ = reply.send(self.last_work(&spans));
             }
             Msg::UserMessages(reply) => {
                 let _ = reply.send(self.user_messages());
@@ -2700,6 +2725,22 @@ impl Actor {
             .filter(|(seq, _)| after.is_none_or(|after| *seq > after))
             .collect();
         cache::items(cache, &self.session, after, limit, PAGE_BYTES, newer)
+    }
+
+    fn last_work(&mut self, spans: &[Span]) -> Result<Vec<Option<i64>>, String> {
+        self.catch_up()?;
+        self.commit();
+        self.cache()?;
+        let cache = self.cache.as_ref().unwrap();
+        let page = |after: Option<ItemSeq>, limit| {
+            let newer = (self.uncommitted())
+                .filter(|(seq, _)| after.is_none_or(|after| *seq > after))
+                .collect();
+            cache::items(cache, &self.session, after, limit, PAGE_BYTES, newer)
+        };
+        (spans.iter())
+            .map(|&(start, until)| crate::worktree_history::last_work(page, start, until))
+            .collect()
     }
 
     fn user_messages(&mut self) -> Result<Vec<Item>, String> {
