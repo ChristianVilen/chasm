@@ -506,6 +506,8 @@ fn bundle_verification_missing_prereq_seed_fallback_and_hooks_disabled() {
         .unwrap();
         fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755)).unwrap();
 
+        let with_secret = "https://me:secret@github.com/org/app.git";
+        git(mac.path(), &["remote", "add", "origin", with_secret]);
         let seed_path = bundles.path().join("seed.bundle");
         let seed_manifest = create_bundle(
             &tools(),
@@ -518,6 +520,8 @@ fn bundle_verification_missing_prereq_seed_fallback_and_hooks_disabled() {
         )
         .unwrap();
         assert!(seed_manifest.is_seed);
+        let url = "https://github.com/org/app.git";
+        assert_eq!(seed_manifest.origin.as_deref(), Some(url));
 
         verify_and_import_bundle(
             &tools(),

@@ -200,6 +200,10 @@ pub struct TransferManifest {
     pub is_seed: bool,
     pub bundle_bytes: u64,
     pub bundle_sha256: String,
+    /// The address of the repository's `origin`, without credentials, for a
+    /// new copy to have the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// Endpoint tree comparison for `Since departure`.

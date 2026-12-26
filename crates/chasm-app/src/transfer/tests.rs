@@ -82,6 +82,7 @@ fn sample_manifest(id: &str, tip: &str, source_head: &str, bytes: u64) -> Transf
         is_seed: true,
         bundle_bytes: bytes,
         bundle_sha256: "a".repeat(64),
+        origin: None,
     }
 }
 

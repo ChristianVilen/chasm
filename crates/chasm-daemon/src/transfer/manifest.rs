@@ -30,6 +30,7 @@ pub(super) fn to_wire_manifest(m: &BundleManifest) -> TransferManifest {
         is_seed: m.is_seed,
         bundle_bytes: m.bundle_bytes,
         bundle_sha256: m.bundle_sha256.clone(),
+        origin: m.origin.clone(),
     }
 }
 
@@ -46,6 +47,7 @@ pub(super) fn to_wt_manifest(m: &TransferManifest) -> BundleManifest {
         is_seed: m.is_seed,
         bundle_bytes: m.bundle_bytes,
         bundle_sha256: m.bundle_sha256.clone(),
+        origin: m.origin.clone(),
     }
 }
 

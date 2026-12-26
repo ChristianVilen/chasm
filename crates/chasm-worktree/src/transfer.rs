@@ -222,6 +222,9 @@ pub struct BundleManifest {
     pub is_seed: bool,
     pub bundle_bytes: u64,
     pub bundle_sha256: String,
+    /// The address a seeded repository's `origin` gets, without credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// Result of importing a verified bundle into a private ref.
@@ -309,10 +312,15 @@ pub fn object_format(tools: &Tools, dir: &Path) -> Result<String, TransferError>
 
 /// Returns the normalized origin URL of the repository at `dir`, if set.
 pub fn origin_url(tools: &Tools, dir: &Path) -> Option<String> {
-    let raw = no_hooks_maybe(tools, dir, &["config", "--get", "remote.origin.url"])
+    normalize_origin_url(&raw_origin(tools, dir)?)
+}
+
+/// The address `origin` has in the config of the repository at `dir`, which
+/// can hold credentials.
+fn raw_origin(tools: &Tools, dir: &Path) -> Option<String> {
+    no_hooks_maybe(tools, dir, &["config", "--get", "remote.origin.url"])
         .ok()
-        .flatten()?;
-    normalize_origin_url(&raw)
+        .flatten()
 }
 
 /// Captures a preview of `dir` for transfer and returns its stability token,
@@ -761,7 +769,13 @@ pub fn create_bundle(
     drop(file);
 
     let sha256 = hex_lower(&hasher.finalize());
-    finalize_bundle(&part_path, dest_path, snapshot, force_seed, written, sha256)
+    let mut manifest =
+        finalize_bundle(&part_path, dest_path, snapshot, force_seed, written, sha256)?;
+    if manifest.is_seed {
+        manifest.origin =
+            raw_origin(tools, &top).and_then(|url| chasm_core::remote::portable_origin(&url));
+    }
+    Ok(manifest)
 }
 
 /// Validates a finished temporary bundle header before atomically publishing
@@ -819,6 +833,7 @@ fn finalize_bundle(
         is_seed,
         bundle_bytes: written,
         bundle_sha256: sha256,
+        origin: None,
     })
 }
 
@@ -1275,6 +1290,11 @@ pub fn seed_repository_from_bundle(
     )?;
     no_hooks_bytes(tools, stage, &["symbolic-ref", "HEAD", &dest_ref])?;
     no_hooks_bytes(tools, stage, &["read-tree", "--reset", "-u", &dest_ref])?;
+
+    let origin = expected.origin.as_deref();
+    if let Some(url) = origin.and_then(chasm_core::remote::portable_origin) {
+        no_hooks_bytes(tools, stage, &["remote", "add", "origin", &url])?;
+    }
 
     // Publish atomically: `rename` onto a non-existent path or an empty dir
     // succeeds, and fails without overwriting if another process populated it.

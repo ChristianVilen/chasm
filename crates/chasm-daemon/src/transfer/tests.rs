@@ -652,6 +652,7 @@ fn review_regressions_identity_binding_missing_baseline_and_launch_cancel() {
         is_seed: true,
         bundle_bytes: 128,
         bundle_sha256: "a".repeat(64),
+        origin: None,
     };
     let (sb_res, _) = act(
         shared,
@@ -797,6 +798,7 @@ fn seed_new_repository_checks_out_source_commits_without_empty_commit() {
         is_seed: true,
         bundle_bytes: bundle_bytes.len() as u64,
         bundle_sha256: sha256_hex(&bundle_bytes),
+        origin: Some("https://me:secret@github.com/org/app.git".into()),
     };
 
     // Confirm a pairing targeting a brand-new non-existent destination directory.
@@ -876,6 +878,13 @@ fn seed_new_repository_checks_out_source_commits_without_empty_commit() {
         fs::read_to_string(dest_dir.join("b.txt")).unwrap(),
         "second\n"
     );
+    // Its origin is the source's, but for the credentials.
+    let config = fs::read_to_string(dest_dir.join(".git/config")).unwrap();
+    assert!(!config.contains("secret"), "{config}");
+    assert_eq!(
+        git(&dest_dir, &["remote", "get-url", "origin"]).trim(),
+        "https://github.com/org/app.git"
+    );
 
     // Pairing updated with real project_id and real dest_common_git_dir.
     let updated_pairing: (String, String) = shared
@@ -932,6 +941,7 @@ fn seed_new_repository_checks_out_source_commits_without_empty_commit() {
         is_seed: true,
         bundle_bytes: bundle_bytes.len() as u64,
         bundle_sha256: sha256_hex(&bundle_bytes),
+        origin: None,
     };
     assert!(
         wt::seed_repository_from_bundle(&tools, &nonempty, "main", &bundle_path, &wt_manifest)
@@ -978,6 +988,7 @@ fn pairing_validation_common_git_dir_and_reserved_return_resume() {
         is_seed: true,
         bundle_bytes: 16,
         bundle_sha256: "a".repeat(64),
+        origin: None,
     };
     let (bad, _) = act(
         shared,

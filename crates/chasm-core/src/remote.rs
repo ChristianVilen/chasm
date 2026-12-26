@@ -153,6 +153,87 @@ pub fn normalize_origin_wire(value: &str) -> Option<String> {
     OriginIdentity::from_wire(value).map(OriginIdentity::into_string)
 }
 
+/// The Git remote address `raw` as another machine's copy of the repository
+/// can keep it: an http(s) one without its user name, password, query and
+/// fragment, an SSH one with its user name but no password. `None` for one
+/// that means nothing there, such as a local path, or that isn't understood.
+pub fn portable_origin(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.starts_with('-') || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        // `[user@]host:path`, as `git@github.com:org/repo.git`. An `@` past
+        // the colon ends a password.
+        let (left, path) = raw.split_once(':')?;
+        let (user, host) = match left.split_once('@') {
+            Some((user, host)) => (Some(user), host),
+            None => (None, left),
+        };
+        let named = match user {
+            Some(user) => !user.is_empty(),
+            // Not a Windows drive, nor an address missing its `//`.
+            None => {
+                let scheme = ["file", "http", "https", "ssh", "git"];
+                host.len() > 1 && !scheme.iter().any(|s| host.eq_ignore_ascii_case(s))
+            }
+        };
+        let understood = named
+            && is_valid_host(host)
+            && !host.starts_with('-')
+            && !left.contains(['/', '\\'])
+            && !path.is_empty()
+            && !path.starts_with(':')
+            && !path.contains('@');
+        return understood.then(|| raw.to_owned());
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let (userinfo, host) = match authority.rsplit_once('@') {
+        Some((userinfo, host)) => (Some(userinfo), host),
+        None => (None, authority),
+    };
+    if !is_host_and_port(host) || !path.starts_with('/') || path.len() < 2 {
+        return None;
+    }
+    match scheme.as_str() {
+        "http" | "https" | "git" => {
+            let path = path.split(['?', '#']).next().unwrap_or("");
+            // An `@` here ends a password that has a `/` in it.
+            (path.len() > 1 && !path.contains('@')).then(|| format!("{scheme}://{host}{path}"))
+        }
+        "ssh" | "git+ssh" | "ssh+git" => {
+            let user = userinfo.map(|u| u.split(':').next().unwrap_or(""));
+            match user {
+                None | Some("") => Some(format!("{scheme}://{host}{path}")),
+                Some(user) if user.starts_with('-') || user.contains('@') => None,
+                Some(user) => Some(format!("{scheme}://{user}@{host}{path}")),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `value` is a host, or one in brackets, with at most a port.
+fn is_host_and_port(value: &str) -> bool {
+    let (host, port) = match value.strip_prefix('[').and_then(|v| v.split_once(']')) {
+        Some((host, "")) => (host, None),
+        Some((host, rest)) => match rest.strip_prefix(':') {
+            Some(port) => (host, Some(port)),
+            None => return false,
+        },
+        None => match value.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (value, None),
+        },
+    };
+    is_valid_host(host)
+        && !host.starts_with('-')
+        && !host.contains(['[', ']', '\\'])
+        && port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
+}
+
 /// The OS hostname reported by `gethostname`, when available and UTF-8.
 pub fn hostname() -> Option<String> {
     #[cfg(unix)]
@@ -253,6 +334,65 @@ mod tests {
         assert_eq!(normalize_origin_wire("user:pass@github.com/Org/Repo"), None);
         assert_eq!(normalize_origin_wire("github.com/org/repo\n"), None);
         assert_eq!(normalize_origin_wire("not-a-repo"), None);
+    }
+
+    #[test]
+    fn a_portable_origin_keeps_the_address_and_drops_its_secrets() {
+        let same = [
+            "https://github.com/org/app.git",
+            "http://git.example.com:8080/org/app",
+            "git@github.com:org/app.git",
+            "github-work:org/app.git",
+            "ssh://git@example.com:2222/team/proj.git",
+            "ssh://git@[::1]:22/team/proj.git",
+            "git://example.com/proj.git",
+        ];
+        for url in same {
+            assert_eq!(portable_origin(url).as_deref(), Some(url));
+        }
+        for url in [
+            "https://me@github.com/org/app.git",
+            "https://me:secret@github.com/org/app.git",
+            "https://secret@github.com/org/app.git",
+            "https://x-access-token:secret@github.com/org/app.git",
+            "https://me:se@cret@github.com/org/app.git",
+            "HTTPS://me:secret@github.com/org/app.git?private_token=secret#secret",
+        ] {
+            let kept = portable_origin(url);
+            assert_eq!(kept.as_deref(), Some("https://github.com/org/app.git"));
+        }
+        assert_eq!(
+            portable_origin("ssh://git:secret@example.com/proj.git").as_deref(),
+            Some("ssh://git@example.com/proj.git")
+        );
+        for url in [
+            "",
+            "/Users/me/app.git",
+            "../app.git",
+            "C:\\repos\\app",
+            "C:/repos/app",
+            "file:///Users/me/app.git",
+            "ext::sh -c whoami",
+            "ext::whoami",
+            "-oProxyCommand=whoami:app",
+            "ssh://-oProxyCommand=whoami/app",
+            "me:secret@github.com/org/app.git",
+            "https://me:se/cret@github.com/org/app.git",
+            "https://me:/secret@github.com/org/app.git",
+            "https://me:12/secret@github.com/org/app.git",
+            "https://me:pass:80/secret@github.com/org/app.git",
+            "https://secret/x@github.com/org/app.git",
+            "https://:80/org/app.git",
+            "git://example.com?token=secret",
+            "me:sec/ret@github.com/org/app.git",
+            "file:/Users/me/app.git",
+            "ssh://-oProxyCommand=whoami@example.com/app.git",
+            "ssh://a@b@example.com/app.git",
+            "https://github.com",
+            "https://github.com/org/app.git\nx",
+        ] {
+            assert_eq!(portable_origin(url), None, "{url:?}");
+        }
     }
 
     #[test]
