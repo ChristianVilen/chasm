@@ -1,0 +1,90 @@
+//! What a connection's peers both know beyond the first version.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Event, Refusal, Request};
+
+/// Optional parts of the protocol, as a bit set. A client offers features
+/// in `Hello` and the shim answers with those of them it uses on that
+/// connection, which both sides then hold to. A bit a peer doesn't know is
+/// preserved and never acknowledged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Features(pub u64);
+
+impl Features {
+    pub const EMPTY: Self = Self(0);
+    /// [`Event::Frames`]: the client can receive the device's picture. Only
+    /// a client that offers this learns the frame service's name.
+    pub const FRAMES: Self = Self(1 << 0);
+    /// Every feature this build defines.
+    pub const ALL: Self = Self::FRAMES;
+
+    pub const fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
+/// A message whose sending may depend on negotiated features. Matches are
+/// exhaustive, so that a new variant has to state what it needs. A new
+/// variant of an enum nested in a message ([`crate::Stop`],
+/// [`crate::Power`], [`crate::InputEvent`] and the like) needs a feature
+/// too, checked here on the messages that carry it.
+pub trait Gated {
+    fn required_features(&self) -> Features;
+}
+
+impl Gated for Request {
+    fn required_features(&self) -> Features {
+        match self {
+            Request::Hello(_)
+            | Request::Show { .. }
+            | Request::Input { .. }
+            | Request::Act(_)
+            | Request::CancelAct { .. }
+            | Request::Release { .. }
+            | Request::Tree { .. }
+            | Request::Screenshot { .. }
+            | Request::Tail { .. }
+            | Request::Shutdown {}
+            | Request::Pause { .. } => Features::EMPTY,
+        }
+    }
+}
+
+impl Gated for Event {
+    fn required_features(&self) -> Features {
+        match self {
+            Event::Frames { .. } => Features::FRAMES,
+            Event::Refused { reason, .. } => match reason {
+                Refusal::UnsupportedProtocol
+                | Refusal::WrongChannel
+                | Refusal::WrongRun
+                | Refusal::StaleEpoch
+                | Refusal::Fenced
+                | Refusal::NotAllowed
+                | Refusal::NotInControl
+                | Refusal::Busy
+                | Refusal::Unavailable
+                | Refusal::Unsupported
+                | Refusal::BadRequest => Features::EMPTY,
+            },
+            Event::Welcome(_)
+            | Event::State(_)
+            | Event::ActDone { .. }
+            | Event::Tree { .. }
+            | Event::Screenshot { .. }
+            | Event::Tailed(_)
+            | Event::Ended { .. } => Features::EMPTY,
+        }
+    }
+}

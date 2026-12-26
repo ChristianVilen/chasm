@@ -26,6 +26,9 @@ command = "scripts/build-test-fixture chasm-fake fake-codex CHASM_FAKE_CODEX"
 [script.chasm-shim]
 command = "scripts/build-test-fixture chasm-shim chasm-shim CHASM_TEST_SHIM_BIN"
 
+[script.chasm-device-shim]
+command = "scripts/build-test-fixture chasm-device-shim chasm-device-shim CHASM_TEST_DEVICE_SHIM_BIN"
+
 [script.chasmd]
 command = "scripts/build-test-fixture chasm-daemon chasmd CHASM_TEST_CHASMD_BIN"
 
@@ -43,6 +46,10 @@ setup = ["fake-claude", "chasm-shim"]
 [[profile.default.scripts]]
 filter = "package(chasm-shim) & binary(pty)"
 setup = "chasm-shim"
+
+[[profile.default.scripts]]
+filter = "package(chasm-device-shim) & binary(shim)"
+setup = "chasm-device-shim"
 
 [[profile.default.scripts]]
 filter = "package(chasm-fake) & binary(claude)"

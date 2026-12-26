@@ -9,10 +9,13 @@ upgrade replaces processes at different times:
 - **chasm-shim**, one per agent run or terminal, is never replaced: it runs
   the build that started it until its run ends. After an upgrade an older
   shim routinely talks to a newer chasmd and app.
+- **chasm-device-shim**, one per device run, is never replaced either. Only
+  the macOS bundle carries it.
 - **chasm**, the CLI, is one process per command.
 
-Wire rules are in the rustdoc of `chasm-protocol` (app and CLI to chasmd) and
-`chasm-shim-protocol` (chasmd and app to a shim).
+Wire rules are in the rustdoc of `chasm-protocol` (app and CLI to chasmd),
+`chasm-shim-protocol` (chasmd and app to a shim) and `chasm-device-protocol`
+(chasmd and app to a device shim).
 
 | Version | Where | Role |
 | --- | --- | --- |
@@ -20,6 +23,8 @@ Wire rules are in the rustdoc of `chasm-protocol` (app and CLI to chasmd) and
 | Build sequence | `chasm_build::BUILD_SEQ` | Orders builds: a newer client may replace an older chasmd, never the reverse. |
 | chasmd protocol | `chasm_protocol::PROTOCOL` | Bumped for any change the previous version can't read. |
 | Shim protocol | `chasm_shim_protocol::PROTOCOL` | Kept at 1; new messages are negotiated per connection with `Features` bits. |
+| Device protocol | `chasm_device_protocol::PROTOCOL` | As the shim protocol, with `Features` bits of its own. |
+| Device journal | `chasm_device_protocol::journal::FORMAT` | Kept at 1; readers pass over kinds of records they don't know. |
 | Database schema | `PRAGMA user_version` | Migrations only go forward. |
 
 ## App or CLI and chasmd
@@ -87,6 +92,26 @@ chasmd. `chasm ctl status` shows each run's shim `build_id=`.
   run whose shim it can't attach as blocked; the child keeps running and is
   never killed to make way.
 - A shim protocol 2 must ship with a chasmd and app that still speak 1.
+
+## chasmd or app and a device shim
+
+`chasm-device-shim` owns one device for one run and keeps the build that
+started it, like `chasm-shim`. The same rules hold: epochs, refusals of
+another channel, run or protocol, and messages negotiated by feature. What
+differs:
+
+- The device goes on without its shim, so a run outlives a shim that died.
+  chasmd starts another one, of its own build, on the same run directory. It
+  takes the journal up where it stopped, with the control as it was: a
+  crash or an upgrade never hands an agent what the user took.
+- A newer shim therefore reads a journal an older one wrote, and must keep
+  reading every `FORMAT` before its own. It refuses a newer `FORMAT` and
+  leaves the run alone.
+- A run doesn't outlive a restart of the machine, which stops the device and
+  the clock the journal counts on. The shim refuses it, and chasmd ends it
+  with `run::end_dead` and starts another run.
+- An action has an ID and is performed at most once. A chasmd that lost its
+  connection sends it again to get the result.
 
 ## Channels and the bundle
 

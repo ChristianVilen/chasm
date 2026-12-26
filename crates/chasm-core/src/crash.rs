@@ -27,7 +27,8 @@ use crate::channel::ChannelPaths;
 /// How many reports a channel keeps.
 pub const KEEP: usize = 50;
 
-/// Set to a binary's name (`chasm-app`, `chasmd`, `chasm-shim`, `chasm`) to make
+/// Set to a binary's name (`chasm-app`, `chasmd`, `chasm-shim`, `chasm`,
+/// `chasm-device-shim`) to make
 /// that binary panic right after installing the hook, for testing crash
 /// reports in any build.
 pub const TEST_PANIC_ENV: &str = "CHASM_TEST_PANIC";
@@ -37,7 +38,13 @@ pub const TEST_PANIC_ENV: &str = "CHASM_TEST_PANIC";
 pub const MACOS_REPORTS_DIR: &str = "Library/Logs/DiagnosticReports";
 
 /// The binaries whose macOS crash reports [`macos_reports`] lists.
-const BINARIES: [&str; 4] = ["chasm-app", "chasmd", "chasm-shim", "chasm"];
+const BINARIES: [&str; 5] = [
+    "chasm-app",
+    "chasmd",
+    "chasm-shim",
+    "chasm",
+    "chasm-device-shim",
+];
 
 /// Holds the name of the newest report the user has seen.
 const SEEN_FILE: &str = ".last-seen";
@@ -434,6 +441,7 @@ mod tests {
             "chasmd-2026-12-07-071411.ips",
             "chasm-app-2026-12-08-010203.ips",
             "chasm-2026-12-06-000000.crash",
+            "chasm-device-shim-2026-12-07-000000.ips",
             "chasmask-2026-12-07-071411.ips",
             "chasm-shim-2026-12-07-071411.txt",
             "Safari-2026-12-07-071411.ips",
@@ -449,6 +457,7 @@ mod tests {
             [
                 "chasm-app-2026-12-08-010203.ips",
                 "chasmd-2026-12-07-071411.ips",
+                "chasm-device-shim-2026-12-07-000000.ips",
                 "chasm-2026-12-06-000000.crash",
                 "chasmd-2026-12-05-000000.ips",
             ]

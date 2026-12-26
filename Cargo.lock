@@ -1244,6 +1244,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-device-protocol"
+version = "0.1.11"
+dependencies = [
+ "chasm-core",
+ "chasm-run",
+ "chasm-shim-protocol",
+ "ciborium",
+ "serde",
+ "serde_bytes",
+ "tempfile",
+]
+
+[[package]]
+name = "chasm-device-shim"
+version = "0.1.11"
+dependencies = [
+ "chasm-build",
+ "chasm-core",
+ "chasm-device-protocol",
+ "chasm-fake",
+ "chasm-run",
+ "chasm-shim-protocol",
+ "libc",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "chasm-docs"
 version = "0.1.11"
 dependencies = [
