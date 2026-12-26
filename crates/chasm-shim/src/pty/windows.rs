@@ -289,7 +289,7 @@ impl Shim {
                 || foreground(self.info.pid).is_none_or(|(fg, _)| fg != pid)
         });
         let st = self.state();
-        let refusal = if role != Role::Controller || st.roles.controller != Some(id) {
+        let refusal = if role != Role::Controller || st.fence.controller != Some(id) {
             Some(Refusal::NotController)
         } else if st.child_exited {
             Some(Refusal::ChildExited)

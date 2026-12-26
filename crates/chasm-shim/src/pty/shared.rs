@@ -91,7 +91,7 @@ use chasm_shim_protocol::{
 };
 
 use crate::common::{
-    self, BUILD_ID, CLIENT_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT, Service, Startup,
+    self, BUILD_ID, CLIENT_GRACE, Hello, MAX_EVENTS, SOCKET_WRITE_TIMEOUT, Service, Startup,
     close_behind, refused,
 };
 use crate::encode::encode;
@@ -99,6 +99,7 @@ use crate::find;
 use crate::frames::{ClientFrames, Snapshot, get_rows};
 use crate::pty_writer::{Class, Rejected, WriteQueue};
 use crate::vt::{Core, HISTORY, MAX_HISTORY, Output, Theme};
+use chasm_run::fence::Fence;
 use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, Intent, LAST_FRAME, RUN_TOKEN_ENV};
 use chasm_shim_protocol::FindQuery;
 
@@ -525,7 +526,7 @@ struct SearchRequest {
 
 #[derive(Default)]
 struct State {
-    roles: Roles,
+    fence: Fence,
     conns: HashMap<u64, Conn>,
     /// The last input number taken of each viewer that numbers its input,
     /// the one that connected last at the back.
@@ -1673,7 +1674,7 @@ impl State {
     fn release(&mut self, id: u64) {
         self.cancel_running(id);
         self.searches.retain(|s| s.viewer != id);
-        self.roles.release(id);
+        self.fence.release(id);
         if self.owner.is_some_and(|owner| owner.id() == id) {
             self.owner = None;
         }
@@ -1757,7 +1758,7 @@ impl Service for Shim {
 
     fn admit(&self, hello: Hello) -> Result<u64, Event> {
         let mut st = self.state();
-        let (id, fenced) = st.roles.admit(hello.role, hello.epoch)?;
+        let (id, fenced) = common::admit(&mut st.fence, hello.role, hello.epoch)?;
         if let Some(old) = fenced {
             // Sent even past the event limit: it says why the connection
             // closes.
@@ -1855,7 +1856,7 @@ impl Service for Shim {
             Request::Signal { sig } => {
                 let st = self.state();
                 let refusal = signal_group(
-                    role == Role::Controller && st.roles.controller == Some(id),
+                    role == Role::Controller && st.fence.controller == Some(id),
                     st.child_exited,
                     self.info.pgid,
                     sig,
@@ -1869,7 +1870,7 @@ impl Service for Shim {
             #[cfg(unix)]
             Request::SignalForeground { sig, pgid } => {
                 let st = self.state();
-                let refusal = if role != Role::Controller || st.roles.controller != Some(id) {
+                let refusal = if role != Role::Controller || st.fence.controller != Some(id) {
                     Some(Refusal::NotController)
                 } else if st.child_exited {
                     Some(Refusal::ChildExited)

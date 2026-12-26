@@ -50,11 +50,12 @@ use chasm_shim_protocol::{
 use memchr::memmem;
 
 use crate::common::{
-    self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT,
-    Service, Startup, close_behind, now_us, refused,
+    self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, SOCKET_WRITE_TIMEOUT, Service,
+    Startup, close_behind, now_us, refused,
 };
 #[cfg(unix)]
 use crate::common::{signal_group, wait_exited};
+use chasm_run::fence::Fence;
 use chasm_run::procs;
 #[cfg(unix)]
 use chasm_run::sample;
@@ -626,7 +627,7 @@ struct State {
     out_end: u64,
     child_exited: bool,
     exit: Option<ExitInfo>,
-    roles: Roles,
+    fence: Fence,
     conns: HashMap<u64, Conn>,
 }
 
@@ -732,7 +733,7 @@ impl Shim {
 
     fn interaction(&self, id: u64, rpc: &str, handle: &str, frame: &serde_json::Value) {
         let st = self.state();
-        if st.roles.controller != Some(id)
+        if st.fence.controller != Some(id)
             || st.child_exited
             || !st
                 .conns
@@ -865,7 +866,7 @@ impl Shim {
                 }
                 for (reply, line) in redactor.private.drain(..) {
                     let mut st = self.state();
-                    if let Some(id) = st.roles.controller
+                    if let Some(id) = st.fence.controller
                         && let Some(conn) = st.conns.get_mut(&id)
                         && conn.features.contains(Features::PRIVATE_RPC)
                     {
@@ -1016,7 +1017,7 @@ impl Shim {
             let requests = &mut redactor.interactions;
             let spool = self.spool.lock().unwrap();
             let st = self.state();
-            if st.roles.controller != Some(s.controller)
+            if st.fence.controller != Some(s.controller)
                 || st.child_exited
                 || spool.closed
                 || spool.broken.is_some()
@@ -1149,7 +1150,7 @@ impl Shim {
             log.unlogged.pop_front();
             log.states.insert(req_id, state);
             let mut st = self.state();
-            if let Some(id) = st.roles.controller {
+            if let Some(id) = st.fence.controller {
                 queue(&mut st, id, Event::WriteAck { req_id, state });
                 self.changed.notify_all();
             }
@@ -1197,7 +1198,7 @@ impl Shim {
                 }
                 let mut st = self.state();
                 let cost = stdin_cost(&line.0);
-                if st.roles.controller == Some(id)
+                if st.fence.controller == Some(id)
                     && !st.child_exited
                     && st.conns[&id].features.contains(Features::PRIVATE_RPC)
                     && line.0.len() <= MAX_WRITE
@@ -1235,7 +1236,7 @@ impl Shim {
             Request::Signal { sig } => {
                 let st = self.state();
                 #[cfg(windows)]
-                let refusal = if st.roles.controller != Some(id) {
+                let refusal = if st.fence.controller != Some(id) {
                     Some(refused(Refusal::NotController, None, "not the controller"))
                 } else if st.child_exited {
                     Some(refused(Refusal::ChildExited, None, "child exited"))
@@ -1253,7 +1254,7 @@ impl Shim {
                 };
                 #[cfg(unix)]
                 let refusal = signal_group(
-                    st.roles.controller == Some(id),
+                    st.fence.controller == Some(id),
                     st.child_exited,
                     self.info.pgid,
                     sig,
@@ -1287,7 +1288,7 @@ impl Shim {
         let mut log = self.in_log.lock().unwrap();
         let mut st = self.state();
         let queued = self.stdin_queued.load(Ordering::Relaxed);
-        let refusal = if st.roles.controller != Some(id) {
+        let refusal = if st.fence.controller != Some(id) {
             refused(
                 Refusal::NotController,
                 Some(req_id),
@@ -1310,7 +1311,7 @@ impl Shim {
                 format!("the agent hasn't read the {queued} bytes already written to it"),
             )
         } else {
-            let epoch = st.roles.epoch;
+            let epoch = st.fence.epoch;
             drop(st);
             let event = self.accept_write(&mut log, epoch, req_id, bytes);
             self.reply(id, event);
@@ -1480,7 +1481,7 @@ impl Shim {
         }
         let mut st = self.state();
         st.conns.remove(&id);
-        st.roles.release(id);
+        st.fence.release(id);
         drop(st);
         self.changed.notify_all();
         let _ = stream.shutdown(Shutdown::Both);
@@ -1613,7 +1614,7 @@ impl Service for Shim {
     fn admit(&self, hello: Hello) -> Result<u64, Event> {
         let _log = (hello.role == Role::Controller).then(|| self.in_log.lock().unwrap());
         let mut st = self.state();
-        let (id, fenced) = st.roles.admit(hello.role, hello.epoch)?;
+        let (id, fenced) = common::admit(&mut st.fence, hello.role, hello.epoch)?;
         // `Fenced` goes out even past the bound: a fenced controller must
         // learn it was fenced, not just see the connection drop.
         if let Some(old) = fenced
@@ -1666,7 +1667,7 @@ impl Service for Shim {
 
     fn reader_closed(&self, id: u64) {
         let mut st = self.state();
-        st.roles.release(id);
+        st.fence.release(id);
         if let Some(conn) = st.conns.get_mut(&id) {
             conn.closing = true;
         }
@@ -1697,7 +1698,7 @@ fn queue(st: &mut State, id: u64, event: Event) {
         &mut conn.events,
         conn.socket.as_ref(),
     );
-    st.roles.release(id);
+    st.fence.release(id);
 }
 
 #[cfg(windows)]
@@ -1738,7 +1739,7 @@ mod tests {
     #[test]
     fn a_connection_too_far_behind_is_closed_and_loses_its_role() {
         let mut st = State::default();
-        let (id, _) = st.roles.admit(Role::Controller, 1).unwrap();
+        let (id, _) = common::admit(&mut st.fence, Role::Controller, 1).unwrap();
         st.conns.insert(
             id,
             Conn {
@@ -1761,12 +1762,12 @@ mod tests {
         }
         assert_eq!(st.conns[&id].events.len(), MAX_EVENTS);
         assert!(!st.conns[&id].closing);
-        assert_eq!(st.roles.controller, Some(id));
+        assert_eq!(st.fence.controller, Some(id));
 
         queue(&mut st, id, ack(u128::MAX));
         let conn = &st.conns[&id];
         assert!(conn.closing && conn.events.is_empty());
-        assert_eq!(st.roles.controller, None);
+        assert_eq!(st.fence.controller, None);
         queue(&mut st, id, ack(0));
         assert!(st.conns[&id].events.is_empty());
     }
