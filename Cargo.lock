@@ -987,6 +987,7 @@ dependencies = [
  "cc",
  "chasm-acp",
  "chasm-build",
+ "chasm-catalog",
  "chasm-client",
  "chasm-codex",
  "chasm-config",

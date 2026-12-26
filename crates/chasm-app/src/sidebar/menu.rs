@@ -1629,13 +1629,13 @@ fn discard(label: &str, of: &crate::changes::Discards, path: Option<&str>) -> Me
     }
 }
 
-/// The menu of a row of the changes panel's timeline, `github` being the
-/// web page of its repository.
+/// The menu of a row of the changes panel's timeline, or of a commit a chat
+/// names, `github` being the web page of its repository.
 pub fn commit_menu(of: &crate::changes::CommitMenu, github: Option<&str>) -> Vec<MenuItem<Pick>> {
     let click = chasm_editor::by_platform!("⌘ click", "Ctrl click");
     let mut items = vec![item(
         "Refer to in chat",
-        Some(click.to_owned()),
+        of.row.then(|| click.to_owned()),
         Pick::Refer(of.reference.clone()),
     )];
     if let Some(discards) = &of.discards {
@@ -1648,7 +1648,7 @@ pub fn commit_menu(of: &crate::changes::CommitMenu, github: Option<&str>) -> Vec
         separator(),
         item(
             "Copy hash",
-            Some("Y".to_owned()),
+            of.row.then(|| "Y".to_owned()),
             Pick::Copy(commit.hash.clone()),
         ),
         item(
@@ -1657,13 +1657,13 @@ pub fn commit_menu(of: &crate::changes::CommitMenu, github: Option<&str>) -> Vec
             Pick::CopyMessage(commit.message.clone()),
         ),
     ]);
-    if let Some(github) = github {
+    if let Some((github, pushed)) = github.zip(commit.pushed) {
         let page = Pick::OpenUrl(format!(
             "{}/commit/{}",
             github.trim_end_matches('/'),
             commit.hash
         ));
-        items.push(match commit.pushed {
+        items.push(match pushed {
             true => item("Open on GitHub", None, page),
             false => disabled("Open on GitHub", Some("not pushed".to_owned()), page),
         });

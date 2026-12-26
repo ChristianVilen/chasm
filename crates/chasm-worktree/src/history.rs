@@ -121,6 +121,41 @@ pub fn named(
     commits(tools, dir, &revs, oids.len(), deadline)
 }
 
+/// The commits `hashes` name, each short or full and in lowercase, whether
+/// or not a branch has them: `None` for one that is no commit here, one
+/// that several commits' hashes start with, and one that names something
+/// else, such as an annotated tag.
+pub fn lookup(
+    tools: &Tools,
+    dir: &Path,
+    hashes: &[String],
+    deadline: Instant,
+) -> Result<Vec<Option<Commit>>, git::Error> {
+    let revs: Vec<String> = hashes.iter().map(|h| format!("{h}^{{commit}}")).collect();
+    let git = crate::landed::Git {
+        tools,
+        dir,
+        deadline,
+    };
+    let out = git.fed(&["cat-file", "--batch-check=%(objectname)"], &revs)?;
+    let mut lines = out.lines();
+    // A branch or a tag may be called what a hash looks like, and a tag's
+    // hash leads to its commit's.
+    let oids: Vec<Option<&str>> = (hashes.iter())
+        .map(|hash| lines.next().filter(|line| line.starts_with(hash.as_str())))
+        .map(|line| line.filter(|line| line.bytes().all(|b| b.is_ascii_hexdigit())))
+        .collect();
+    let mut found: Vec<String> = oids.iter().flatten().map(|&o| o.to_owned()).collect();
+    found.sort_unstable();
+    found.dedup();
+    let commits: HashMap<String, Commit> = (named(tools, dir, &found, Some(deadline))?.into_iter())
+        .map(|c| (c.oid.clone(), c))
+        .collect();
+    Ok((oids.iter())
+        .map(|oid| commits.get((*oid)?).cloned())
+        .collect())
+}
+
 /// Commits by first parents, newest first, and how many there are.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Range {

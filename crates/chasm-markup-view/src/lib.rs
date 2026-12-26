@@ -135,9 +135,10 @@ pub struct MarkupStyle {
     pub checkbox_unchecked_background: Hsla,
     pub checkbox_unchecked_border: Hsla,
     pub alert_colors: AlertColors,
-    /// Makes what cites a file a link to it: words of plain text, inline
-    /// code and link targets (see [`markup::file_links`]). Called with the
-    /// text and whether it is a word of plain text; `None` links no files.
+    /// Makes what cites a file or a commit a link to it: words of plain
+    /// text, inline code and link targets (see [`markup::file_links`]).
+    /// Called with the text and whether it is a word of plain text; `None`
+    /// links none.
     pub file_links: Option<FileLinks>,
     /// Resolves web and mail links the app opens itself. `None`, for all
     /// or for one, leaves them to the system.

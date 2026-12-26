@@ -61,7 +61,7 @@ pub(in crate::changes) enum Chosen {
     Turn(u32),
     /// A commit that isn't one of the branch's.
     Other(Row),
-    /// Nothing listed.
+    /// Nothing listed, such as a commit of another branch.
     Elsewhere,
 }
 

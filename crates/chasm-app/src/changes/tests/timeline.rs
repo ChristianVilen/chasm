@@ -690,6 +690,45 @@ fn a_link_shows_a_commit_that_is_there_and_gives_back_others(cx: &mut TestAppCon
     assert_eq!(picked(&view, cx), one(100));
 }
 
+/// A commit a chat names shows at once, before the commits are read and
+/// whether or not they turn out to list it.
+#[gpui::test]
+fn a_commit_outside_the_branch_shows_with_its_message(cx: &mut TestAppContext) {
+    let (view, cx) = tree_panel(&["a.txt"], cx);
+    let card = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| match view.about_card() {
+            Some(Card::Commit { commit, facts, .. }) => (commit.oid, facts),
+            other => panic!("{other:?}"),
+        })
+    };
+    view.update(cx, |view, cx| view.show_commit(commit(7, None), cx));
+    assert_eq!(picked(&view, cx), one(7));
+    listed_files(&view, &["b.txt"], cx);
+    assert_eq!(card(&view, cx), (oid(7), Vec::new()));
+
+    told(&view, history(3, 0), cx);
+    assert_eq!(picked(&view, cx), one(7));
+    let unlisted = vec!["Not in the commit list".to_owned()];
+    assert_eq!(card(&view, cx), (oid(7), unlisted));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.shown().unwrap().chosen(), Chosen::Elsewhere);
+        assert_eq!(view.scope_place(), "commit 7");
+    });
+    // It stays while the branch goes on.
+    reread(&view, history(4, 0), cx);
+    assert_eq!(picked(&view, cx), one(7));
+
+    // One the branch has is chosen in its list.
+    view.update(cx, |view, cx| view.show_commit(commit(101, None), cx));
+    listed_files(&view, &["a.txt"], cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.shown().unwrap().chosen(), Chosen::Span(3, 3));
+    });
+    assert_eq!(card(&view, cx).0, oid(101));
+    view.update(cx, |view, cx| view.step_commit(false, false, cx));
+    assert_eq!(picked(&view, cx), one(102));
+}
+
 /// The commits chosen by the pointer: one, and a range by a shift-click.
 #[gpui::test]
 fn the_list_opens_and_its_rows_are_clicked(cx: &mut TestAppContext) {

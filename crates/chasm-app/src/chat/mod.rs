@@ -28,6 +28,7 @@ pub mod attachments;
 mod blank;
 pub(crate) mod browser_note;
 mod commands;
+pub(crate) mod commit_links;
 pub(crate) mod completion;
 pub mod composer;
 pub(crate) mod diff;
@@ -463,6 +464,7 @@ pub struct FocusRequested;
 
 impl EventEmitter<FocusRequested> for ChatView {}
 
+pub use commit_links::{CommitMenuRequested, OpenCommit};
 pub(crate) use file_links::local_document_links;
 pub use file_links::{EditFile, OpenFile, ViewFile};
 pub(crate) use file_links::{open_externally, opens_externally};
@@ -725,6 +727,10 @@ impl ChatView {
             cx.notify();
         })
         .detach();
+        // A hash in the transcript turned out a commit's, or one is gone.
+        // Its text only changes colour, so the rows keep their heights.
+        let commits = commit_links::CommitProbe::global(cx);
+        cx.observe(&commits, |_, _, cx| cx.notify()).detach();
         // The start of a mentioned turn's prompt came, for its tooltip.
         let excerpts = session_mention::Excerpts::global(cx);
         cx.observe(&excerpts, |this, _, cx| {

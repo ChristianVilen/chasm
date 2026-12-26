@@ -95,6 +95,8 @@ To read a changed file whole, point at its header in the diff and click the page
 
 Clicking a file link in a chat opens that file directly in the panel's read-only viewer at the cited line, and you can toggle straight to its diff if the branch modified it.
 
+Commit hashes in an agent's reply are links too, short or full. Point at one to see the commit's subject, click it to open the commit in the panel, or right-click it to copy its hash or refer to it in your message. Any commit the repository has opens, including one that's already merged, on another branch or replaced by a rebase. The panel marks a commit it doesn't list with **Not in the commit list**. Text that only looks like a hash stays plain, as does a short hash that several commits share.
+
 To give targeted feedback, click any line in the diff to write an inline comment. Press `↩` or click **Add comment** to collect it. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send to** followed by the agent's name to deliver all of them as one structured prompt.
 
 To send a single comment right away, press `⌘↩` (`Ctrl+Enter` on Linux/Windows) or click **Send** in the comment box. Comments you've already collected stay unsent. Either way, the prompt is queued automatically if the agent is still busy.

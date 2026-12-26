@@ -53,8 +53,8 @@ pub fn local_drive_path(path: &str) -> Option<&str> {
     }
 }
 
-/// The byte ranges of the words of plain `text` that may cite a file,
-/// each without the punctuation around it.
+/// The byte ranges of the words of plain `text` that may cite a file or a
+/// commit, each without the punctuation around it.
 pub fn candidates(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -68,11 +68,27 @@ pub fn candidates(text: &str) -> Vec<Range<usize>> {
                 .len();
         let body = word[lead..]
             .trim_end_matches([')', ']', '}', '>', '"', '\'', ',', ';', '.', '!', '?', ':']);
-        if parse(body, true).is_some() {
+        if parse(body, true).is_some() || is_commit_hash(body, true) {
             out.push(start + lead..start + lead + body.len());
         }
     }
     out
+}
+
+/// The fewest digits git shortens a hash to by default.
+pub const SHORT_HASH: usize = 7;
+
+/// Whether `token` is written as git writes a commit's hash, short or
+/// full: lowercase, and nothing else in it. A word of plain text, when
+/// `plain`, needs a digit and a letter, as numbers and words such as
+/// `defaced` have the same form.
+pub fn is_commit_hash(token: &str, plain: bool) -> bool {
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    (SHORT_HASH..=64).contains(&token.len())
+        && token.bytes().all(hex)
+        && (!plain
+            || token.contains(|c: char| c.is_ascii_digit())
+                && token.contains(|c: char| c.is_ascii_alphabetic()))
 }
 
 /// `token` read as a citation: a word of plain text when `plain`, else
@@ -323,6 +339,33 @@ pub fn percent_decode(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashes_are_told_from_words_and_numbers() {
+        let full = "d00fd0cd7b1e4c0a9f3e2d1c0b9a8f7e6d5c4b3a";
+        for hash in [full, &full[..7], &full[..9]] {
+            assert!(is_commit_hash(hash, true) && is_commit_hash(hash, false));
+        }
+        // Said to be code, they may be hashes; as plain words they aren't.
+        for either in ["defaced", "1234567", "20261226"] {
+            assert!(is_commit_hash(either, false) && !is_commit_hash(either, true));
+        }
+        let long = "ab".repeat(33);
+        for not in [
+            "",
+            "d00fd0",
+            "D00FD0C",
+            "#d00fd0c",
+            "d00fd0c-1",
+            "0xd00fd0c",
+            &long,
+        ] {
+            assert!(!is_commit_hash(not, false), "{not}");
+        }
+        let text = "In d00fd0c, (0ab12cd) and #d00fd0c or 1234567.";
+        let found: Vec<&str> = candidates(text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(found, ["d00fd0c", "0ab12cd"]);
+    }
 
     #[cfg(windows)]
     #[test]

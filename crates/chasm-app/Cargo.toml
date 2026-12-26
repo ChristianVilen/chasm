@@ -24,6 +24,7 @@ async-channel.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 futures-lite.workspace = true
 chasm-build = { path = "../chasm-build" }
+chasm-catalog = { path = "../chasm-catalog" }
 chasm-client = { path = "../chasm-client" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }

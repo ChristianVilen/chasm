@@ -1220,18 +1220,41 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(view) = self.changes_for_chat(&open.worktree, window, cx) {
+            view.update(cx, |view, cx| {
+                view.open_file(open.path.clone(), open.line, cx)
+            });
+            self.focus_panel(&view, window, cx);
+        }
+    }
+
+    /// Shows a commit a chat names in the changes panel, aimed at the
+    /// chat's worktree, and gives the panel the keys.
+    pub(super) fn open_commit(
+        &mut self,
+        open: &crate::chat::OpenCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.changes_for_chat(&open.worktree, window, cx) {
+            view.update(cx, |view, cx| view.show_commit(open.commit.clone(), cx));
+            self.focus_panel(&view, window, cx);
+        }
+    }
+
+    /// The changes panel, opened and aimed at a chat's `worktree`.
+    fn changes_for_chat(
+        &mut self,
+        worktree: &WorktreeRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Entity<ChangesView>> {
         self.close_page(cx);
         if !self.changes.as_ref().is_some_and(|c| c.open) {
             self.toggle_changes(window, cx);
         }
-        self.aim_changes_at(Some(open.worktree.clone()), cx);
-        let Some(view) = self.shown_changes().cloned() else {
-            return;
-        };
-        view.update(cx, |view, cx| {
-            view.open_file(open.path.clone(), open.line, cx)
-        });
-        self.focus_panel(&view, window, cx);
+        self.aim_changes_at(Some(worktree.clone()), cx);
+        self.shown_changes().cloned()
     }
 
     /// Shows the local file a chat links to in the changes panel's

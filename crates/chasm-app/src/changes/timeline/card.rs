@@ -126,10 +126,18 @@ impl ChangesView {
     }
 
     /// What the card over the diff says; none over the whole branch, what
-    /// is uncommitted, or commits the history doesn't list.
+    /// is uncommitted, or a range the history doesn't list.
     pub(in crate::changes) fn about_card(&self) -> Option<Card> {
         if let ChangeScope::Turn { session, prompt } = self.scope {
             return self.turn_made(session, prompt).map(Card::Turn);
+        }
+        if let Some(commit) = self.unlisted(&self.scope) {
+            let read = self.timeline.history.is_some();
+            return Some(Card::Commit {
+                commit: commit.clone(),
+                facts: Vec::from_iter(read.then(|| "Not in the commit list".to_owned())),
+                turn: None,
+            });
         }
         let shown = self.drawn()?;
         let row = match (self.scope.clone(), shown.chosen()) {
@@ -201,8 +209,10 @@ impl ChangesView {
                     .map_or("One turn".to_owned(), |t| format!("“{}”", t.title))
             }
             ChangeScope::Commits { first, last } if first == last => {
-                (self.timeline.history().and_then(|h| find(h, last)))
-                    .map_or_else(|| hash(last), |(_, c)| c.subject.clone())
+                let listed = self.timeline.history().and_then(|h| find(h, last));
+                (listed.map(|(_, c)| c))
+                    .or_else(|| self.unlisted(self.scope_picked()))
+                    .map_or_else(|| hash(last), |c| c.subject.clone())
             }
             ChangeScope::Commits { last, .. } => match shown.map(|s| s.chosen()) {
                 Some(Chosen::Span(new, old)) => commits(new, old),

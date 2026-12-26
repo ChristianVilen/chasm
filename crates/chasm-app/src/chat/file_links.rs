@@ -32,6 +32,7 @@
 //! [`PathProbe`](super::path_probe::PathProbe) checks such paths off the
 //! main thread, so one shows plain until its check finds a file, and the
 //! chat draws again then. Citations in the index take precedence.
+//! What cites no file may be a commit's hash ([`super::commit_links`]).
 
 use crate::chat::viewer::ImageHost as _;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,7 @@ use markup::file_links;
 
 use super::ChatView;
 use super::attachments::video;
+use super::commit_links::CommitProbe;
 use super::facts::Place;
 use super::path_probe::{PathProbe, Probe};
 use crate::file_actions::{FileMenuRequested, FileTarget};
@@ -672,7 +674,7 @@ impl ChatView {
             .map(|(w, _)| w.clone())
     }
 
-    /// Makes the markup styles link the files cited, as the worktree's
+    /// Makes the markup styles link the files and commits cited, files as the worktree's
     /// files are listed now, if that changed since they last did, or
     /// `restyle` asks for new styles anyway.
     pub(super) fn style_links(&mut self, restyle: bool, cx: &mut Context<Self>) -> bool {
@@ -724,10 +726,22 @@ impl ChatView {
             }),
             _ => None,
         };
+        let checkout = worktree.filter(|_| !folder).map(|(w, _)| w.clone());
         let worktree = indexed.as_ref().and(worktree).map(|(w, _)| w.clone());
         let cites = cites(indexed, locator);
         self.cited_images = (cites.clone()).map(|c| cited_images(c, worktree.clone()));
-        let links = cites.map(|c| cited_links(c, worktree, cx.weak_entity()));
+        let files = cites.map(|c| cited_links(c, worktree, cx.weak_entity()));
+        let links = match checkout {
+            Some(checkout) => {
+                let commits = CommitProbe::global(cx).read(cx).commits();
+                let me = cx.weak_entity();
+                Some(Rc::new(move |text: &str, plain: bool| {
+                    (files.as_ref().and_then(|files| files(text, plain)))
+                        .or_else(|| commits.link(text, plain, &checkout, &me))
+                }) as FileLinks)
+            }
+            None => files,
+        };
         let images = super::attachments::images::local::previews(
             self.links_for.as_ref().map(|k| k.cwd.clone()),
             cx.weak_entity(),
@@ -1145,7 +1159,7 @@ mod tests {
         };
         // Until the index is read, nothing in the worktree links, so paths
         // in it never link as files outside it.
-        assert!(pending.file_links.is_none());
+        assert!((pending.file_links.as_ref().unwrap())("README.md:4", true).is_none());
         let files = indexed.file_links.as_ref().unwrap();
         assert!(files("README.md:4", true).is_some());
         // An ignored file links as code once found, never as a word.

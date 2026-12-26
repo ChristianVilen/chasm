@@ -76,10 +76,10 @@ pub fn landed(
 /// Commits the base doesn't reach, with their parents.
 type Beyond = HashMap<String, Vec<String>>;
 
-struct Git<'a> {
-    tools: &'a Tools,
-    dir: &'a Path,
-    deadline: Instant,
+pub(crate) struct Git<'a> {
+    pub(crate) tools: &'a Tools,
+    pub(crate) dir: &'a Path,
+    pub(crate) deadline: Instant,
 }
 
 impl Git<'_> {
@@ -92,7 +92,7 @@ impl Git<'_> {
     }
 
     /// git's output given `lines` on its stdin.
-    fn fed(&self, args: &[&str], lines: &[String]) -> Result<String, String> {
+    pub(crate) fn fed(&self, args: &[&str], lines: &[String]) -> Result<String, String> {
         let mut cmd = self.command(args);
         cmd.stdin(input(lines)?);
         self.output(&mut cmd, args[0])

@@ -4030,8 +4030,9 @@ impl Shell {
     }
 
     /// Shows what a prompt's reference names: a turn in its session, other
-    /// changes in the changes panel. The hash of a commit that isn't in the
-    /// branch, or its base's list, is copied.
+    /// changes in the changes panel. The hash of a commit the repository no
+    /// longer has is copied, as is that of a range's last when they aren't
+    /// in the branch.
     fn show_git_reference(
         &mut self,
         show: &ShowGitReference,
@@ -4050,7 +4051,7 @@ impl Shell {
                 }
                 return;
             }
-            GitReference::Commit(c) => return self.show_commit(c.hash.clone(), window, cx),
+            GitReference::Commit(c) => return self.show_named(c.hash.clone(), window, cx),
             GitReference::Commits(c) => {
                 let first = c.oldest.hash.clone();
                 let scope = match c.uncommitted {
@@ -4072,6 +4073,38 @@ impl Shell {
         if let Some(worktree) = self.selected_worktree() {
             self.open_changes_at(worktree, scope, window, cx);
         }
+    }
+
+    /// Shows commit `hash` in the changes panel if the selected worktree's
+    /// repository has it, on its branch or not, or copies the hash.
+    fn show_named(&mut self, hash: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(worktree) = self.selected_worktree() else {
+            return self.copy(hash, cx);
+        };
+        let (root, named) = (std::path::PathBuf::from(&worktree.path), [hash]);
+        let read = cx.background_spawn(async move {
+            let found = chat::commit_links::lookup(&root, &named);
+            let [hash] = named;
+            (found.and_then(|mut found| found.pop()?), hash)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (found, hash) = read.await;
+            this.update_in(cx, |this, window, cx| {
+                // Something else was selected meanwhile.
+                if this.selected_worktree().as_ref() != Some(&worktree) {
+                    return;
+                }
+                match found {
+                    Some(commit) => {
+                        let open = chat::OpenCommit { worktree, commit };
+                        this.open_commit(&open, window, cx)
+                    }
+                    None => this.show_commit(hash, window, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Shows commit `hash` in the changes panel, as [`Self::show_commits`]

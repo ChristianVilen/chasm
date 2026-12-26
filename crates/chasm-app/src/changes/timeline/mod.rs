@@ -94,6 +94,9 @@ pub(super) struct Timeline {
     /// is being read.
     emptied: Option<Changes>,
     wanted: Option<Wanted>,
+    /// The commits shown by [`ChangesView::show_commit`], by hash, for what
+    /// the history doesn't list. What a hash names never changes.
+    named: HashMap<String, HistoryCommit>,
     /// A rebase asked for here stopped, and is to be shown once the history
     /// tells where.
     pub(super) stopping: bool,
@@ -768,6 +771,27 @@ impl ChangesView {
             true => self.show_wanted(wanted, cx),
             false => self.timeline.wanted = Some(wanted),
         }
+    }
+
+    /// Shows `commit`, which the worktree's repository has, whether or not
+    /// the history lists it.
+    pub fn show_commit(&mut self, commit: HistoryCommit, cx: &mut Context<Self>) {
+        let scope = rows::alone(&commit.oid);
+        self.timeline.named.insert(commit.oid.clone(), commit);
+        self.timeline.wanted = None;
+        self.show_scope(scope, cx);
+        self.timeline.reveal = true;
+        cx.notify();
+    }
+
+    /// The commit `scope` is, shown by its hash, that the history read
+    /// doesn't list.
+    fn unlisted(&self, scope: &ChangeScope) -> Option<&HistoryCommit> {
+        let ChangeScope::Commits { first, last } = scope else {
+            return None;
+        };
+        let listed = (self.timeline.history()).is_some_and(|h| find(h, last).is_some());
+        (self.timeline.named.get(last)).filter(|_| first == last && !listed)
     }
 
     fn show_wanted(&mut self, wanted: Wanted, cx: &mut Context<Self>) {

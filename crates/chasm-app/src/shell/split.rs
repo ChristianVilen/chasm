@@ -345,6 +345,19 @@ impl Shell {
         cx.subscribe_in(
             &chat,
             window,
+            |this, _, open: &chat::OpenCommit, window, cx| {
+                this.open_commit(open, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe(&chat, |this, _, asked: &chat::CommitMenuRequested, cx| {
+            let target = crate::sidebar::menu::MenuTarget::Commit(asked.menu.clone());
+            this.sidebar_event(SidebarEvent::OpenMenu(target, asked.at), cx);
+        })
+        .detach();
+        cx.subscribe_in(
+            &chat,
+            window,
             |this, _, view: &chat::ViewFile, window, cx| {
                 this.view_file(view, window, cx);
             },
