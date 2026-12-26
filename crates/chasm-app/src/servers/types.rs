@@ -101,6 +101,8 @@ pub struct Preflight {
     pub linger: CheckResult,
     pub git: CheckResult,
     pub versions: Versions,
+    /// Why the installer would refuse the server's folders, as it says it.
+    pub refused: Option<String>,
 }
 
 /// What the server's own tools print of their versions, as they print it:
@@ -133,8 +135,9 @@ fn version_in(line: &str) -> Option<(u32, u32)> {
 impl Versions {
     /// What `host` lacks to have Chasm installed, or updated if
     /// `is_update`: all of it at once, with what the server printed. A
-    /// version it doesn't tell is let through.
-    fn missing(&self, host: &str, is_update: bool) -> Option<SetupError> {
+    /// version it doesn't tell is let through. `refused` is what the
+    /// installer has against the server's folders.
+    fn missing(&self, host: &str, is_update: bool, refused: Option<&str>) -> Option<SetupError> {
         let mut lacks = Vec::new();
         let mut printed = Vec::new();
         let mut check = |line: &str,
@@ -179,6 +182,12 @@ impl Versions {
                 absent.then(|| format!("Git isn't installed on {host}.")),
             );
         }
+        if let Some(refused) = refused {
+            lacks.push(format!(
+                "Other users could change a folder that Chasm needs on {host}."
+            ));
+            printed.push(refused.to_owned());
+        }
         (!lacks.is_empty())
             .then(|| SetupError::new(lacks.join(" ")).with_output(&printed.join("\n")))
     }
@@ -197,7 +206,9 @@ impl Preflight {
             )));
         }
         if let Some(is_update) = self.installs()
-            && let Some(missing) = self.versions.missing(host, is_update)
+            && let Some(missing) = self
+                .versions
+                .missing(host, is_update, self.refused.as_deref())
         {
             return Some(missing);
         }
@@ -222,7 +233,7 @@ impl Preflight {
 
     /// Whether setup goes on to install Chasm on the server
     /// (`Some(false)`) or update it (`Some(true)`).
-    fn installs(&self) -> Option<bool> {
+    pub(super) fn installs(&self) -> Option<bool> {
         match &self.installation {
             InstallationStatus::Missing => Some(false),
             InstallationStatus::Compatible(status)

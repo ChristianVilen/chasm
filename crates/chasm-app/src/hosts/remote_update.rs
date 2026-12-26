@@ -796,6 +796,7 @@ mod tests {
                 linger: CheckResult::Ok,
                 git: CheckResult::Ok,
                 versions: Default::default(),
+                refused: None,
             })
         }
 

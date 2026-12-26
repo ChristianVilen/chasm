@@ -46,6 +46,7 @@ fn base_preflight(dest: &str, installation: InstallationStatus) -> Preflight {
             python: "Python 3.10.12".into(),
             git: "git version 2.36.0".into(),
         },
+        refused: None,
     }
 }
 
@@ -455,6 +456,65 @@ fn requirements_a_server_lacks_are_told_before_an_install() {
             "sh: 1: python3: not found\ngit version 2.34.1"
         )
     );
+}
+
+/// The installer itself is asked, so the check can't differ from it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_others_can_write_to_is_told_before_an_install() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = tempfile::tempdir().unwrap();
+    let local = home.path().join(".local");
+    std::fs::create_dir(&local).unwrap();
+    let installer = home.path().join("installer");
+    std::fs::write(&installer, super::ssh::INSTALLER).unwrap();
+    let check = |mode| {
+        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(mode)).unwrap();
+        let output = chasm_core::spawn::output(
+            std::process::Command::new("python3")
+                .arg("-I")
+                .arg(&installer)
+                .args(["--headless", "--channel", "stable", "--check"])
+                .env("HOME", home.path())
+                .env_remove("XDG_DATA_HOME"),
+        )
+        .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let code = output.status.code().unwrap();
+        (code, super::ssh::refusal(code, &stderr))
+    };
+    assert_eq!(check(0o755), (0, None));
+    // It only looks.
+    assert!(std::fs::read_dir(&local).unwrap().next().is_none());
+    let refused = check(0o775).1.unwrap();
+    let path = local.display();
+    assert_eq!(
+        refused,
+        format!("unsafe channel path: {path} (mode 0o775); fix with: chmod go-w {path}")
+    );
+
+    let mut pf = base_preflight("dev@build", InstallationStatus::Missing);
+    pf.versions.python = "Python 3.6.8".into();
+    pf.refused = Some(refused.clone());
+    match phase_after(pf) {
+        SetupPhase::PreflightBlocked { error, .. } => {
+            assert!(error.retryable);
+            assert_eq!(
+                error.message,
+                "build has Python 3.6, but Chasm needs 3.8 or later. \
+                 Other users could change a folder that Chasm needs on build."
+            );
+            assert_eq!(error.output.unwrap(), format!("Python 3.6.8\n{refused}"));
+        }
+        other => panic!("expected PreflightBlocked, got {other:?}"),
+    }
+    // A check that couldn't run holds nothing back.
+    assert_eq!(
+        super::ssh::refusal(1, "Traceback (most recent call last):"),
+        None
+    );
+    assert_eq!(super::ssh::refusal(255, "Connection closed"), None);
 }
 
 #[test]

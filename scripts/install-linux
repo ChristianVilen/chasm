@@ -452,7 +452,9 @@ def install_headless(args):
     if any(link == app or app in link.parents or link in app.parents for link in (command, unit_path)):
         raise ValueError("installation and links overlap")
     if not args.uninstall:
-        check_channel_data_dir_safe(channel, create_data_base=True)
+        check_channel_data_dir_safe(channel, create_data_base=not args.check)
+        if args.check:
+            return
         mkdir_safe(app.parent)
     lock = os.open(app.parent, os.O_DIRECTORY) if app.parent.exists() else None
     try:
@@ -759,12 +761,16 @@ def main():
     parser.add_argument("--headless", action="store_true",
                         help="install headless daemon binaries and systemd user unit")
     parser.add_argument("--uninstall", action="store_true", help="keep data and settings")
+    # What the app asks of a server before it uploads anything.
+    parser.add_argument("--check", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--end-agents", action="store_true",
                         help="with --headless --uninstall, also end the channel's agents and "
                              "terminals, and fail if its service can't be stopped")
     args = parser.parse_args()
     if args.end_agents and not (args.headless and args.uninstall):
         parser.error("--end-agents needs --headless --uninstall")
+    if args.check and (args.uninstall or not args.headless):
+        parser.error("--check needs --headless without --uninstall")
     if sys.platform != "linux":
         parser.error("this installer requires Linux")
     try:

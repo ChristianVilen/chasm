@@ -53,9 +53,9 @@ if [ "$(uname -s 2>/dev/null)" = Linux ]; then
 fi
 "#;
 
-/// The installer, which also uninstalls. Run from here, since a server
-/// doesn't keep its own.
-const INSTALLER: &str = include_str!("../../../../scripts/install-linux");
+/// The installer, which also checks a server's folders and uninstalls. Run
+/// from here, since a server doesn't keep its own.
+pub(super) const INSTALLER: &str = include_str!("../../../../scripts/install-linux");
 
 /// Real SSH-backed [`ServerRunner`] using hardened `build_ssh_command` and
 /// read-only `fetch_status`.
@@ -86,6 +86,40 @@ impl SshServerRunner {
         let mut cmd = build_ssh_command(&opts, args).map_err(SetupError::non_retryable)?;
         run_bounded(&mut cmd, Stdio::null(), b"", timeout)
     }
+
+    /// Runs the installer on `target` with `args`, from here.
+    fn run_installer(
+        target: &SetupTarget,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<(i32, String, String), SetupError> {
+        let args: Vec<String> = ["-I", "-", "--headless", "--channel", &target.channel]
+            .iter()
+            .chain(args)
+            .map(|arg| (*arg).to_owned())
+            .collect();
+        let mut opts = SshOptions::new(target.destination.clone());
+        opts.remote_bin = "python3".to_owned();
+        let mut cmd = build_ssh_command(&opts, &args).map_err(SetupError::non_retryable)?;
+        run_bounded(&mut cmd, Stdio::piped(), INSTALLER.as_bytes(), timeout)
+    }
+
+    /// Why the installer would refuse `target`, asked of itself. A check
+    /// that can't run holds nothing back.
+    fn refused(target: &SetupTarget) -> Option<String> {
+        let (code, _, stderr) =
+            Self::run_installer(target, &["--check"], PREFLIGHT_TIMEOUT).ok()?;
+        refusal(code, &stderr)
+    }
+}
+
+/// What the installer that exited with `code` refused in `stderr`, rather
+/// than failed at.
+pub(super) fn refusal(code: i32, stderr: &str) -> Option<String> {
+    let said = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("install: "));
+    said.filter(|_| code == 1).map(|why| why.trim().to_owned())
 }
 
 /// Runs `cmd` for at most `timeout`: its exit code, output and errors.
@@ -286,7 +320,7 @@ impl ServerRunner for SshServerRunner {
             }
         };
 
-        Ok(Preflight {
+        let mut found = Preflight {
             destination: target.destination.clone(),
             channel: target.channel.clone(),
             account,
@@ -297,7 +331,12 @@ impl ServerRunner for SshServerRunner {
             linger,
             git,
             versions,
-        })
+            refused: None,
+        };
+        if found.installs().is_some() {
+            found.refused = Self::refused(target);
+        }
+        Ok(found)
     }
 
     fn copy_binaries(
@@ -436,25 +475,8 @@ impl ServerRunner for SshServerRunner {
     fn uninstall(&self, target: &SetupTarget, store_id: &str) -> Result<(), SetupError> {
         let found = self.preflight(target)?;
         may_uninstall(&found.installation, target, store_id)?;
-        let args = [
-            "-I",
-            "-",
-            "--headless",
-            "--uninstall",
-            "--end-agents",
-            "--channel",
-            &target.channel,
-        ]
-        .map(str::to_owned);
-        let mut opts = SshOptions::new(target.destination.clone());
-        opts.remote_bin = "python3".to_owned();
-        let mut cmd = build_ssh_command(&opts, &args).map_err(SetupError::non_retryable)?;
-        let (code, _, stderr) = run_bounded(
-            &mut cmd,
-            Stdio::piped(),
-            INSTALLER.as_bytes(),
-            INSTALL_TIMEOUT,
-        )?;
+        let (code, _, stderr) =
+            Self::run_installer(target, &["--uninstall", "--end-agents"], INSTALL_TIMEOUT)?;
         match code {
             0 => Ok(()),
             255 => Err(SetupError::ssh(target, code, &stderr)),

@@ -366,6 +366,7 @@ with tempfile.TemporaryDirectory() as tmp:
     hargs = type("Args", (), {
         "channel": "srv", "dest": hdest, "bin_dir": hbin,
         "headless": True, "uninstall": False, "from_checkout": False, "end_agents": False,
+        "check": False,
     })()
     with patch.object(ctypes, "CDLL") as mock_libc, \
          patch.object(ctypes, "get_errno", return_value=errno.EOPNOTSUPP), \
@@ -508,6 +509,16 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         assert bad.returncode != 0, bad
         assert "unsafe channel path" in bad.stderr, bad.stderr
+
+        # --check says the same, and makes no folders.
+        check = [htree / "install", "--headless", "--channel", "srv4", "--check"]
+        checked = subprocess.run(check, env=fresh_env, capture_output=True, text=True)
+        assert (checked.returncode, checked.stderr) == (bad.returncode, bad.stderr), checked
+        (fresh_home / ".local").chmod(0o755)
+        before = sorted(fresh_home.rglob("*"))
+        checked = subprocess.run(check, env=fresh_env, capture_output=True, text=True)
+        assert (checked.returncode, checked.stderr) == (0, ""), checked
+        assert sorted(fresh_home.rglob("*")) == before
 
         # Reject XDG_DATA_HOME containing '..' before normalization.
         (fresh_home / ".local").chmod(0o755)
