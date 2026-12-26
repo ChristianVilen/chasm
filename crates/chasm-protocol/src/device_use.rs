@@ -235,6 +235,26 @@ pub struct DeviceExpected {
     pub held: Option<bool>,
 }
 
+/// Begins the line in which a device command tells an agent how it went,
+/// with its exit code. A chat tells by it which commands of a script ran and
+/// which lines are theirs.
+pub fn device_mark(exit: u8) -> String {
+    match exit {
+        0 => "[device] ".to_owned(),
+        code => format!("[device {code}] "),
+    }
+}
+
+/// The exit code and the words of a line that [`device_mark`] begins.
+pub fn device_marked(line: &str) -> Option<(u8, &str)> {
+    let (exit, says) = line.strip_prefix("[device")?.split_once("] ")?;
+    let exit = match exit {
+        "" => 0,
+        code => code.strip_prefix(' ')?.parse().ok()?,
+    };
+    Some((exit, says))
+}
+
 /// An element, or several that belong together, such as a list's row with
 /// the texts in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

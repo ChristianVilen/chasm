@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chasm_run::session_dir::write_atomic;
@@ -127,6 +128,8 @@ pub struct Plugins {
     /// Why the last agent that asked for each bundle started without it,
     /// by [`Bundle::dir`], or without the hint, by [`HINT_FILE`].
     problems: Arc<Mutex<BTreeMap<&'static str, String>>>,
+    /// The guides tell of devices.
+    devices: Arc<AtomicBool>,
 }
 
 impl Plugins {
@@ -134,7 +137,13 @@ impl Plugins {
         Self {
             data_dir,
             problems: Arc::default(),
+            devices: Arc::default(),
         }
+    }
+
+    /// Whether the agents that start from now on are told of devices.
+    pub fn set_devices(&self, on: bool) {
+        self.devices.store(on, Ordering::Relaxed);
     }
 
     /// The directory of the texts agents get by file, which they may read
@@ -161,16 +170,20 @@ impl Plugins {
     /// it, and [`Self::problem`] says why until an agent gets that bundle
     /// again.
     pub(crate) fn arg(&self, bundle: &Bundle) -> Option<String> {
-        self.written(bundle.dir, bundle.what, ensure(bundle, &self.data_dir))
+        let devices = self.devices.load(Ordering::Relaxed);
+        let written = ensure(bundle, &self.data_dir, devices);
+        self.written(bundle.dir, bundle.what, written)
     }
 
-    /// The path of a file holding [`crate::skill::HINT`], written first, as
-    /// an argument. The text itself stays off agents' command lines, where
-    /// a `pkill -f` for any of its words would match every agent. An agent
-    /// whose file can't be written starts without it, as in [`Self::arg`].
+    /// The path of a file holding [`crate::skill::HINT`] with what is turned
+    /// on, written first, as an argument. The text itself stays off agents'
+    /// command lines, where a `pkill -f` for any of its words would match
+    /// every agent. An agent whose file can't be written starts without it,
+    /// as in [`Self::arg`].
     pub(crate) fn hint(&self) -> Option<String> {
         let path = self.data_dir.join(HINT_FILE);
-        let written = ensure_file(&path, crate::skill::HINT).map(|()| path);
+        let written =
+            ensure_file(&path, &hint(self.devices.load(Ordering::Relaxed))).map(|()| path);
         self.written(HINT_FILE, "the agents' instructions", written)
     }
 
@@ -214,14 +227,31 @@ fn ensure_file(path: &Path, content: &str) -> io::Result<()> {
     write_atomic(dir, name, content.as_bytes())
 }
 
-/// Makes `bundle`'s directory in `data_dir` hold this chasmd's files,
-/// rewriting any that differ and removing skills it doesn't have, and
-/// returns its path. Each file is replaced atomically, so an agent
-/// starting meanwhile reads a whole file, old or new.
-pub fn ensure(bundle: &Bundle, data_dir: &Path) -> io::Result<PathBuf> {
+fn hint(devices: bool) -> String {
+    let more = if devices {
+        crate::skill::DEVICE_HINT
+    } else {
+        ""
+    };
+    format!("{}{more}", crate::skill::HINT)
+}
+
+/// Makes `bundle`'s directory in `data_dir` hold this chasmd's files, with
+/// what they say of `devices` if those are on, rewriting any that differ and
+/// removing skills it doesn't have, and returns its path. Each file is
+/// replaced atomically, so an agent starting meanwhile reads a whole file,
+/// old or new.
+pub fn ensure(bundle: &Bundle, data_dir: &Path, devices: bool) -> io::Result<PathBuf> {
     let root = data_dir.join(bundle.dir);
-    for (rel, content) in bundle.files {
-        ensure_file(&root.join(rel), content)?;
+    for &(rel, content) in bundle.files {
+        let path = root.join(rel);
+        if content == crate::skill::HINT {
+            ensure_file(&path, &hint(devices))?;
+        } else if devices && content == crate::skill::SKILL_MD {
+            ensure_file(&path, &format!("{content}{}", crate::skill::DEVICE_GUIDE))?;
+        } else {
+            ensure_file(&path, content)?;
+        }
     }
     for entry in fs::read_dir(root.join(bundle.skills))? {
         let entry = entry?;
@@ -252,7 +282,7 @@ mod tests {
     #[test]
     fn ensure_writes_the_plugin_and_repairs_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = ensure(&CLAUDE, tmp.path()).unwrap();
+        let root = ensure(&CLAUDE, tmp.path(), false).unwrap();
         assert_eq!(root, tmp.path().join(CLAUDE.dir));
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join(".claude-plugin/plugin.json")).unwrap())
@@ -280,20 +310,27 @@ mod tests {
         // skill chasm doesn't ship is removed.
         use std::os::unix::fs::MetadataExt;
         let ino = fs::metadata(&skill).unwrap().ino();
-        ensure(&CLAUDE, tmp.path()).unwrap();
+        ensure(&CLAUDE, tmp.path(), false).unwrap();
         assert_eq!(fs::metadata(&skill).unwrap().ino(), ino);
         fs::write(&skill, "edited").unwrap();
         let stale = root.join("skills/old");
         fs::create_dir(&stale).unwrap();
         fs::write(stale.join("SKILL.md"), "old").unwrap();
-        ensure(&CLAUDE, tmp.path()).unwrap();
+        ensure(&CLAUDE, tmp.path(), false).unwrap();
         assert_eq!(fs::read_to_string(&skill).unwrap(), text);
         assert!(!stale.exists());
+
+        // While devices are on, it says so.
+        ensure(&CLAUDE, tmp.path(), true).unwrap();
+        let told = fs::read_to_string(&skill).unwrap();
+        assert!(told.starts_with(&text) && told.contains("chasm skill device"));
+        ensure(&CLAUDE, tmp.path(), false).unwrap();
+        assert_eq!(fs::read_to_string(&skill).unwrap(), text);
 
         // Something else in the way is an error.
         let blocked = tempfile::tempdir().unwrap();
         fs::write(blocked.path().join(CLAUDE.dir), "").unwrap();
-        assert!(ensure(&CLAUDE, blocked.path()).is_err());
+        assert!(ensure(&CLAUDE, blocked.path(), false).is_err());
     }
 
     #[test]
@@ -328,6 +365,12 @@ mod tests {
             assert_eq!(plugins.hint().as_deref(), path.to_str());
             assert_eq!(fs::read_to_string(&path).unwrap(), crate::skill::HINT);
         }
+        // While devices are on, it says so.
+        plugins.set_devices(true);
+        assert_eq!(plugins.hint().as_deref(), path.to_str());
+        let told = fs::read_to_string(&path).unwrap();
+        assert_eq!(told, hint(true));
+        assert!(told.contains("chasm skill device"));
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         assert_eq!(plugins.hint(), None);
@@ -344,7 +387,7 @@ mod tests {
     #[test]
     fn agys_bundle_is_a_workspace_with_the_skill() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = ensure(&AGY, tmp.path()).unwrap();
+        let root = ensure(&AGY, tmp.path(), false).unwrap();
         assert_eq!(root, tmp.path().join(AGY.dir));
         assert_eq!(
             fs::read_to_string(root.join(".agents/skills/chasm/SKILL.md")).unwrap(),
@@ -352,17 +395,17 @@ mod tests {
         );
         let stale = root.join(".agents/skills/old");
         fs::create_dir(&stale).unwrap();
-        ensure(&AGY, tmp.path()).unwrap();
+        ensure(&AGY, tmp.path(), false).unwrap();
         assert!(!stale.exists());
         // The bundles don't share a directory.
-        assert_ne!(ensure(&CLAUDE, tmp.path()).unwrap(), root);
-        assert_ne!(ensure(&PI, tmp.path()).unwrap(), root);
+        assert_ne!(ensure(&CLAUDE, tmp.path(), false).unwrap(), root);
+        assert_ne!(ensure(&PI, tmp.path(), false).unwrap(), root);
     }
 
     #[test]
     fn pis_bundle_is_a_directory_of_skills() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = ensure(&PI, tmp.path()).unwrap();
+        let root = ensure(&PI, tmp.path(), false).unwrap();
         assert_eq!(root, tmp.path().join(PI.dir));
         assert_eq!(
             fs::read_to_string(root.join("skills/chasm/SKILL.md")).unwrap(),

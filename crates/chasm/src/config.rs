@@ -67,6 +67,15 @@ impl File {
     }
 }
 
+/// `devices.enabled`, as this channel's config file sets it.
+pub fn devices_on() -> bool {
+    let read = || {
+        let config = File::locate()?.load(&ChannelPaths::current()?).config;
+        Ok::<_, anyhow::Error>(config.is_some_and(|c| c.devices.enabled))
+    };
+    read().unwrap_or(false)
+}
+
 /// The preset `name` of `agents.presets`, as this channel's config file
 /// sets it. Says why when there is none: the problems of its entry, else
 /// the presets there are.

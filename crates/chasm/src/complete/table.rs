@@ -115,6 +115,19 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
         (["agent", "handoff"], "to") => Harness,
         (["history", "show"], "reference") => Past,
 
+        (["device", _], "app") => Dir,
+        (["device", "bases", "add"], "app") => Dir,
+        (["device", _], "base") => Free,
+        (["device", _], "bundle" | "env" | "args") => Free,
+        (["device", "screenshot"], "file") | (["device", "type"], "from") => File,
+        (
+            ["device", _],
+            "target" | "on" | "text" | "key" | "url" | "why" | "hold" | "until" | "expect"
+            | "expect_gone" | "limit" | "since" | "find" | "lines",
+        ) => Free,
+        (["device", "bases", _], "id" | "device_model" | "ios") => Free,
+        (["device", _], "worktree") => WorktreePath,
+
         (["add"] | ["worktree", "add"], "branch") => Checkout,
         (["agent", "new"], "branch") => Checkout,
         (["worktree", "merge"], "into") => Branch,

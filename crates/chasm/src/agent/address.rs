@@ -60,6 +60,19 @@ pub struct Agents {
     folders: HashSet<ProjectId>,
 }
 
+impl Agents {
+    /// `text` with the address of each session in the place of its ID.
+    pub fn named(&self, text: &str) -> String {
+        let mut named = text.to_owned();
+        for (word, id) in sessions_in(text) {
+            if let Some(agent) = self.agents.iter().find(|a| a.id() == id) {
+                named = named.replace(word, &agent.address);
+            }
+        }
+        named
+    }
+}
+
 /// An address that names no session, or several.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unresolved {
@@ -341,6 +354,13 @@ impl Agents {
     }
 }
 
+/// The sessions that `text` names by their whole IDs.
+pub fn sessions_in(text: &str) -> impl Iterator<Item = (&str, SessionId)> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| word.len() == ulid::ULID_LEN)
+        .filter_map(|word| Some((word, word.parse().ok()?)))
+}
+
 /// The handle address of each agent that has one: not archived, in a
 /// worktree, and in the only worktree of its project with that handle.
 fn addresses(
@@ -589,6 +609,17 @@ mod tests {
         ]);
         assert_eq!(address(&one, A), "agent-cli");
         assert_eq!(resolved(&one, "agent-cli"), A);
+    }
+
+    #[test]
+    fn whole_ids_in_a_text_become_addresses() {
+        let agents = agents();
+        let text = format!(
+            "agent {A} (\"x\") has it: `chasm agent send {A} \"hi\"`, not {}",
+            &A[..20]
+        );
+        assert_eq!(agents.named(&text), text.replace(A, "agent-cli/1"));
+        assert_eq!(agents.named("no agent"), "no agent");
     }
 
     #[test]

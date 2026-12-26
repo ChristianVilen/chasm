@@ -506,6 +506,10 @@ fn publish(shared: &Arc<Shared>, changed: Change) -> bool {
     // A project worktree.remove_on_merge newly names arms.
     shared.publish(GlobalMsg::Rearm);
     let devices = &shared.settings.config().devices;
+    shared
+        .engine()
+        .plugins()
+        .set_devices(crate::devices::turned_on(devices));
     shared.devices.configure(devices);
     // A profile or root added may own what had none.
     shared.profiles_changed();

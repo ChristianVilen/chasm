@@ -135,6 +135,29 @@ fn show_annotates_each_setting_with_its_source() {
     assert!(!out.status.success());
 }
 
+/// Runs `chasm` in `dir`, where `config.yaml` is its config file.
+fn chasm_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(chasm_bin())
+        .args(args)
+        .env("CHASM_CHANNEL", "test-config")
+        .env("CHASM_CONFIG", dir.join("config.yaml"))
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+const DEVICES_ON: &str = "devices:\n  enabled: true\n";
+
+#[test]
+fn the_device_guide_says_that_devices_are_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let guide = || stdout(&chasm_in(dir.path(), &["skill", "device"]));
+    assert!(guide().contains("devices.enabled"));
+    assert!(!guide().contains("chasm device launch"));
+    fs::write(dir.path().join("config.yaml"), DEVICES_ON).unwrap();
+    assert!(guide().contains("chasm device launch"));
+}
+
 #[test]
 fn import_is_exclusive_and_project_inspection_never_runs_commands() {
     let tmp = tempfile::tempdir().unwrap();

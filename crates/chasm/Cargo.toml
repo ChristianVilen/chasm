@@ -29,10 +29,12 @@ chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 chasm-update = { path = "../chasm-update" }
 chasm-worktree = { path = "../chasm-worktree" }
+image = { workspace = true, features = ["png"] }
 semver.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+ulid = { workspace = true, features = ["std"] }
 unicode-width = "0.2"
 
 [build-dependencies]

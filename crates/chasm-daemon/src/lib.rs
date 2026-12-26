@@ -607,6 +607,8 @@ impl Daemon {
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
         let config = self.shared.settings.config();
+        let plugins = self.shared.engine().plugins();
+        plugins.set_devices(devices::turned_on(&config.devices));
         self.shared
             .devices
             .start(&config.devices, Arc::downgrade(&self.shared));

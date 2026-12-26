@@ -15,6 +15,7 @@ mod complete;
 mod config;
 mod ctl;
 mod daemon;
+mod device;
 mod doctor;
 mod fmt;
 mod fold;
@@ -69,6 +70,10 @@ enum Commands {
     /// List, check and control your own status bar items, the programs in
     /// the `statusbar` folder
     Statusbar(statusbar::Statusbar),
+    /// Use an iOS Simulator of the worktree's own, on a Mac. Off unless
+    /// `devices.enabled` is set in the config file
+    #[command(subcommand)]
+    Device(device::Command),
     /// Create, list, rebase, merge and remove worktrees, and restore removed
     /// ones
     #[command(subcommand)]
@@ -81,6 +86,8 @@ enum Commands {
     /// Print a guide for agents using chasm: by default the main one,
     /// on agents, history and the rest; `browser` for reading and using a
     /// page beside a chat, `terminal` for running commands in terminals,
+    /// `device` for an iOS Simulator of the worktree's own, off unless
+    /// `devices.enabled` is set,
     /// `coordinator` for running work across agents,
     /// `watch` for adding a background watch,
     /// `statusbar` for making a status bar item,
@@ -142,6 +149,7 @@ impl From<Split> for chasm_protocol::layout::Direction {
 enum SkillTopic {
     Browser,
     Terminal,
+    Device,
     Coordinator,
     Watch,
     Statusbar,
@@ -220,12 +228,21 @@ fn run() -> Result<ExitCode> {
         return Ok(bridge::run(args));
     }
     if let Commands::Skill { topic } = command {
+        if matches!(topic, Some(SkillTopic::Device)) && !config::devices_on() {
+            println!(
+                "Worktrees have no iOS Simulators of their own here: devices are turned off. \
+                 `chasm device` is refused. Only the user turns them on, with \
+                 `devices.enabled: true` in Chasm's config.yaml."
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
         print!(
             "{}",
             match topic {
                 None => chasm_core::skill::BODY,
                 Some(SkillTopic::Browser) => chasm_core::skill::BROWSER,
                 Some(SkillTopic::Terminal) => chasm_core::skill::TERMINAL,
+                Some(SkillTopic::Device) => chasm_core::skill::DEVICE,
                 Some(SkillTopic::Coordinator) => chasm_core::skill::COORDINATOR,
                 Some(SkillTopic::Watch) => chasm_core::skill::WATCH,
                 Some(SkillTopic::Statusbar) => chasm_core::skill::STATUSBAR,
@@ -235,6 +252,9 @@ fn run() -> Result<ExitCode> {
                 Some(SkillTopic::Worktree) => chasm_core::skill::WORKTREE,
             }
         );
+        if topic.is_none() && config::devices_on() {
+            print!("{}", chasm_core::skill::DEVICE_GUIDE);
+        }
         return Ok(ExitCode::SUCCESS);
     }
     if let Commands::Docs { page, search } = command {
@@ -275,6 +295,7 @@ fn run() -> Result<ExitCode> {
         }
         Commands::Pane(p) => pane::run(&paths, p),
         Commands::Terminal(t) => terminal::run(&paths, t),
+        Commands::Device(cmd) => device::run(&paths, cmd),
         Commands::Browser(cmd) => {
             browser::run(&paths, cmd)?;
             Ok(ExitCode::SUCCESS)
@@ -307,6 +328,7 @@ mod tests {
             chasm_core::skill::BODY,
             chasm_core::skill::BROWSER,
             chasm_core::skill::TERMINAL,
+            chasm_core::skill::DEVICE,
             chasm_core::skill::COORDINATOR,
             chasm_core::skill::WATCH,
             chasm_core::skill::STATUSBAR,

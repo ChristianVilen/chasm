@@ -80,6 +80,15 @@ pub const WATCH: &str = include_str!("skill_watch.md");
 /// How to write a program that puts an item in the user's status bar.
 pub const STATUSBAR: &str = include_str!("skill_statusbar.md");
 
+/// How to use the simulator of one's worktree.
+pub const DEVICE: &str = include_str!("skill_device.md");
+
+/// What [`BODY`] says of [`DEVICE`] at its end, and [`HINT`] in a line,
+/// where `devices.enabled` is on.
+pub const DEVICE_GUIDE: &str = include_str!("skill_guide_device.md");
+pub const DEVICE_HINT: &str = "\n- This worktree can have an iOS Simulator of its own. Before you \
+build, run or test an iOS app, run `chasm skill device`; don't use the user's simulators.";
+
 /// The steps a worker follows to merge its own branch.
 pub const MERGE: &str = include_str!("skill_merge.md");
 
