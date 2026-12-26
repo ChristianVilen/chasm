@@ -40,26 +40,29 @@ impl<'a> Names<'a> {
 
 /// A machine's archived sessions.
 pub struct Archive<'a> {
-    /// The machine and its name, unless it is the one in view.
-    pub elsewhere: Option<(&'a HostId, &'a str)>,
+    /// The machine, unless it is the one in view.
+    pub elsewhere: Option<&'a HostId>,
+    /// The machine's name, if there are several.
+    pub machine: Option<&'a str>,
     pub rows: &'a Archived,
     pub names: Names<'a>,
 }
 
-/// An archived session with its project's name, and its machine if that
-/// isn't the one in view.
+/// An archived session with its project's name, its machine if that isn't
+/// the one in view, and the machine's name if there are several.
 #[derive(Clone, Copy)]
 pub struct Entry<'a> {
     row: &'a AgentRow,
     project: &'a str,
-    elsewhere: Option<(&'a HostId, &'a str)>,
+    elsewhere: Option<&'a HostId>,
+    machine: Option<&'a str>,
 }
 
 impl Entry<'_> {
     /// Where it was: its project, on its machine.
     fn place(&self) -> String {
-        match self.elsewhere {
-            Some((_, machine)) => format!("{} on {machine}", self.project),
+        match self.machine {
+            Some(machine) => format!("{} on {machine}", self.project),
             None => self.project.to_owned(),
         }
     }
@@ -108,6 +111,7 @@ impl Search {
                     row,
                     project: archive.names.get(row),
                     elsewhere: archive.elsewhere,
+                    machine: archive.machine,
                 })
             })
             .collect()
@@ -234,7 +238,7 @@ pub fn menu(
     }
     items.extend(rows.iter().zip(notes(rows)).map(|(entry, note)| {
         let row = entry.row;
-        let host = entry.elsewhere.map(|(host, _)| host);
+        let host = entry.elsewhere;
         let pick = match host {
             Some(host) => Pick::RestoreOn(Hosted::new(host.clone(), row.id)),
             None => Pick::Act(row.id, FocusOp::Restore),
@@ -294,12 +298,10 @@ mod tests {
         SidebarModel::build(&rows)
     }
 
-    fn archive<'a>(
-        model: &'a SidebarModel,
-        elsewhere: Option<(&'a HostId, &'a str)>,
-    ) -> Archive<'a> {
+    fn archive<'a>(model: &'a SidebarModel, elsewhere: Option<&'a HostId>) -> Archive<'a> {
         Archive {
             elsewhere,
+            machine: None,
             rows: &model.archived,
             names: Names::of(&model.projects),
         }
@@ -312,8 +314,14 @@ mod tests {
         let (here, there) = (titled("here"), titled("there"));
         let build = HostId::Remote(crate::hosts::ServerId::parse("srv-build").unwrap());
         let archives = [
-            archive(&here, None),
-            archive(&there, Some((&build, "build"))),
+            Archive {
+                machine: Some("This machine"),
+                ..archive(&here, None)
+            },
+            Archive {
+                machine: Some("build"),
+                ..archive(&there, Some(&build))
+            },
         ];
         let mut search = Search::default();
         let shown = |search: &Search| {
@@ -322,7 +330,16 @@ mod tests {
                 .filter_map(|i| Some((i.label.to_string(), i.aside?.to_string(), i.action?)))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(shown(&search).len(), 4);
+        let places = shown(&search).into_iter().map(|(_, place, _)| place);
+        assert_eq!(
+            places.collect::<Vec<_>>(),
+            [
+                "acme on This machine",
+                "acme on build",
+                "beacon on This machine",
+                "beacon on build"
+            ]
+        );
         search.ask("there 2".into());
         let id = there.archived.recent(2)[1].id;
         assert_eq!(

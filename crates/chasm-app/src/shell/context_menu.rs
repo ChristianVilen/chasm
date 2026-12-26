@@ -215,14 +215,18 @@ impl Shell {
                 let others = self.archives_elsewhere(cx);
                 // Every profile's projects: a session can have run in
                 // another's.
+                let registry = HostRegistry::try_global(cx).map(|r| r.read(cx));
                 let own = sidebar::archived::Archive {
                     elsewhere: None,
+                    machine: (registry.filter(|r| r.is_multi_host()))
+                        .map(|r| r.host_display_name(self.host.id())),
                     rows: &self.model.archived,
                     names: sidebar::archived::Names::of(&self.all.projects),
                 };
                 let archives: Vec<_> = (std::iter::once(own))
                     .chain(others.iter().map(|m| sidebar::archived::Archive {
-                        elsewhere: Some((&m.host, m.name.as_ref())),
+                        elsewhere: Some(&m.host),
+                        machine: Some(m.name.as_ref()),
                         rows: &m.archived,
                         names: sidebar::archived::Names::of(&m.index.projects),
                     }))
