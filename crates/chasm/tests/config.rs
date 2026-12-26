@@ -158,6 +158,33 @@ fn the_device_guide_says_that_devices_are_off() {
     assert!(guide().contains("chasm device launch"));
 }
 
+/// The rows of the project's own `devices` settings.
+fn project_rows(shown: &str) -> Vec<&str> {
+    let user = |l: &&str| l.contains("devices.enabled") || l.contains("devices.max");
+    (shown.lines())
+        .filter(|l| l.contains("devices.") && !user(l))
+        .collect()
+}
+
+#[test]
+fn a_projects_device_settings_show_once_devices_are_on_or_they_are_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = Command::new("git").arg("init").arg(dir.path()).output();
+    assert!(git.unwrap().status.success());
+    let shown = || stdout(&chasm_in(dir.path(), &["config", "show", "--project"]));
+    assert!(shown().contains("ci.notify_success"));
+    assert!(project_rows(&shown()).is_empty(), "{}", shown());
+    let settings = dir.path().join(".chasm.yaml");
+    fs::write(&settings, "devices:\n  probe: false\n").unwrap();
+    let set = shown();
+    let rows = project_rows(&set);
+    assert_eq!(rows.len(), 1, "{set}");
+    assert!(rows[0].contains("devices.probe") && rows[0].contains("false"));
+    fs::remove_file(&settings).unwrap();
+    fs::write(dir.path().join("config.yaml"), DEVICES_ON).unwrap();
+    assert!(shown().contains("devices.probe"), "{}", shown());
+}
+
 #[test]
 fn import_is_exclusive_and_project_inspection_never_runs_commands() {
     let tmp = tempfile::tempdir().unwrap();

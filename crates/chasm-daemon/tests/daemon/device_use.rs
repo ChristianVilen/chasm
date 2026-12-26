@@ -158,6 +158,7 @@ impl World {
         self.ask(DeviceVerb::Look {
             of: None,
             all: false,
+            source: false,
         })
     }
 
@@ -331,9 +332,16 @@ fn a_secret_where_a_text_is_cut_leaves_no_beginning() {
         w.ask(DeviceVerb::Look {
             of: of.map(str::to_owned),
             all,
+            source: false,
         })
     };
-    for told in [look(None, false), look(None, true), look(Some("e4"), false)] {
+    let parts = w.ask(DeviceVerb::Inspect {});
+    for told in [
+        look(None, false),
+        look(None, true),
+        look(Some("e4"), false),
+        parts,
+    ] {
         assert_eq!(told.outcome, DeviceOutcome::Done, "{told:?}");
         assert!(!format!("{told:?}").contains("hunt"), "{told:?}");
     }

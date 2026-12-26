@@ -1217,6 +1217,7 @@ dependencies = [
  "chasm-codex",
  "chasm-config",
  "chasm-core",
+ "chasm-device-probe",
  "chasm-device-protocol",
  "chasm-fake",
  "chasm-history",
@@ -1289,6 +1290,21 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "chasm-device-probe"
+version = "0.1.11"
+dependencies = [
+ "base64 0.22.1",
+ "chasm-device-protocol",
+ "chasm-protocol",
+ "chasm-run",
+ "object",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

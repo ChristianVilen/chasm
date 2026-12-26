@@ -38,6 +38,7 @@ mod fake;
 mod hold;
 mod lifecycle;
 mod memory;
+mod probe;
 mod reset;
 mod runs;
 mod screen;
@@ -65,7 +66,7 @@ use chasm_protocol::{
     Action, Created, DeviceCall, DeviceCommand, DeviceDone, DeviceProblem, DeviceReport, DeviceUse,
     Rejection, SubId, WorktreeRef,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use self::core::{Core, Timings, internal, problem};
 use self::sim::{Kind, Runtime, Simulators};
@@ -218,15 +219,49 @@ pub(crate) fn drive(shared: &Arc<Shared>, used: &DeviceUse, gone: &AtomicBool) -
             turn: crate::report::turn(shared, session).map(|t| format!("{}.{}", t.run.0, t.n)),
         },
     };
+    let probe = used.verb.launches() && probes(shared, &worktree);
     drive::run(
         &shared.devices.core,
         &drive::Asked {
             worktree: &worktree,
             actor,
             verb: &used.verb,
+            probe,
             gone,
         },
     )
+}
+
+/// Whether the worktree's project has its apps launched so that they tell
+/// where their views come from. Not if its settings can't be read: they may
+/// say so.
+fn probes(shared: &Shared, worktree: &WorktreeRef) -> bool {
+    settings(shared, worktree).is_ok_and(|devices| devices.probe)
+}
+
+/// How the worktree's project has its devices set up.
+fn settings(
+    shared: &Shared,
+    worktree: &WorktreeRef,
+) -> Result<chasm_config::worktree::Devices, DeviceProblem> {
+    let root: Option<String> = (shared.db())
+        .query_row(
+            "SELECT root FROM projects WHERE project_id = ?1",
+            [&worktree.project.0],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(internal)?;
+    let path = Path::new(&worktree.path);
+    let main = root.as_deref().map_or(path, Path::new);
+    let defaults = &shared.settings.config().worktree.defaults;
+    let selected = chasm_worktree::config::current(path, path, main, defaults).map_err(|e| {
+        problem(
+            format!("the project's settings can't be read: {e}"),
+            "Fix them and open the device again",
+        )
+    })?;
+    Ok(selected.project.devices)
 }
 
 fn no_worktree() -> DeviceProblem {

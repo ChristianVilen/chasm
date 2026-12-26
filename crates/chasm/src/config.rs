@@ -224,7 +224,7 @@ fn show(paths: &ChannelPaths, file: &File, project: bool) -> Result<bool> {
     let mut config = config.clone();
     let mut keys = std::collections::BTreeSet::new();
     let mut origin = String::new();
-    let mut ci = None;
+    let mut only = Vec::new();
     if project {
         let selection = selected(&config.worktree.defaults)?;
         config.worktree.defaults = selection.project.defaults;
@@ -232,16 +232,24 @@ fn show(paths: &ChannelPaths, file: &File, project: bool) -> Result<bool> {
         if let Some(path) = selection.file {
             origin = path.display().to_string()
         }
-        ci = Some(selection.project.notify_success);
+        let devices = selection.project.devices;
+        only = vec![(
+            "ci.notify_success",
+            selection.project.notify_success.to_string(),
+        )];
+        // While devices are off, only what the project sets.
+        only.extend(
+            [("devices.probe", devices.probe.to_string())]
+                .into_iter()
+                .filter(|(key, _)| config.devices.enabled || keys.contains(*key)),
+        );
     }
     let mut rows = chasm_config::show(&config, &parsed);
-    if let Some(value) = ci {
-        rows.push(chasm_config::Shown {
-            key: "ci.notify_success".into(),
-            value: value.to_string(),
-            source: Source::Default,
-        });
-    }
+    rows.extend(only.into_iter().map(|(key, value)| chasm_config::Shown {
+        key: key.into(),
+        value,
+        source: Source::Default,
+    }));
     // A value such as a block scalar's command stays on its row.
     for row in &mut rows {
         if row.value.contains(char::is_control) {

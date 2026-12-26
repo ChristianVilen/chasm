@@ -1,0 +1,53 @@
+{
+  "CtlResult": {
+    "req": 62,
+    "response": {
+      "Device": {
+        "outcome": "Done",
+        "message": "",
+        "sources": [
+          {
+            "name": "Text",
+            "text": "6",
+            "frame": [
+              330.5,
+              276.0,
+              8.0,
+              14.5
+            ],
+            "draws": true,
+            "source": {
+              "file": "App/Rows.swift",
+              "line": 29,
+              "certainty": "File",
+              "view": "Badge",
+              "declared": {
+                "file": "App/Rows.swift",
+                "line": 26,
+                "column": 8
+              },
+              "uses": [
+                {
+                  "file": "App/Rows.swift",
+                  "line": 21,
+                  "column": 13
+                }
+              ],
+              "edited": true
+            }
+          },
+          {
+            "name": "UIView",
+            "identifier": "row",
+            "frame": [
+              0.0,
+              0.0,
+              100.0,
+              40.0
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

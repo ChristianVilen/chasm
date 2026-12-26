@@ -469,6 +469,10 @@ fn fixtures_cover_every_variant() {
         ("DeviceTurn", variants::<chasm_protocol::DeviceTurn>()),
         ("DeviceExpect", variants::<chasm_protocol::DeviceExpect>()),
         ("DeviceOutcome", variants::<chasm_protocol::DeviceOutcome>()),
+        (
+            "SourceCertainty",
+            variants::<chasm_protocol::SourceCertainty>(),
+        ),
         ("RunawayKind", variants::<RunawayKind>()),
         (
             "StatusItemState",

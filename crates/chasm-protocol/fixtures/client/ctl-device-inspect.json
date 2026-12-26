@@ -1,0 +1,16 @@
+{
+  "Ctl": {
+    "req": 63,
+    "request": {
+      "Device": {
+        "worktree": {
+          "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+          "path": "/w"
+        },
+        "verb": {
+          "Inspect": {}
+        }
+      }
+    }
+  }
+}

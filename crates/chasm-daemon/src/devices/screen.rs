@@ -204,6 +204,7 @@ fn element(n: &Node, depth: u32, text: String, max: usize) -> DeviceElement {
         row: None,
         depth,
         frame: [n.frame.x, n.frame.y, n.frame.width, n.frame.height].map(|v| v.round() as i32),
+        source: None,
     }
 }
 

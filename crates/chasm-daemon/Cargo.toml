@@ -18,6 +18,7 @@ chasm-catalog = { path = "../chasm-catalog" }
 chasm-claude = { path = "../chasm-claude" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
+chasm-device-probe = { path = "../chasm-device-probe" }
 chasm-device-protocol = { path = "../chasm-device-protocol" }
 chasm-history = { path = "../chasm-history" }
 chasm-model = { path = "../chasm-model" }

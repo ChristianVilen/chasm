@@ -15,7 +15,7 @@ use std::fmt;
 use chasm_model::SessionId;
 use serde::{Deserialize, Serialize};
 
-use crate::WorktreeRef;
+use crate::{DeviceInspection, DevicePart, DeviceSource, WorktreeRef};
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
@@ -46,7 +46,17 @@ pub enum DeviceVerb {
         /// Every element with its place, also those outside the screen.
         #[serde(default, skip_serializing_if = "is_default")]
         all: bool,
+        /// With where in the project each element comes from.
+        #[serde(default, skip_serializing_if = "is_default")]
+        source: bool,
     },
+    /// Where in the project what is at an element or a place comes from,
+    /// with what it is in.
+    Source {
+        of: String,
+    },
+    /// Everything on the screen with its source, for a person to point at.
+    Inspect {},
     Screenshot {},
     /// The device's log and crashes, by default since the agent's last
     /// action began.
@@ -206,6 +216,11 @@ pub struct DeviceReport {
     pub logs: Option<DeviceLogs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<DevicePicture>,
+    /// What [`DeviceVerb::Source`] asked about first, then what it is in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<DevicePart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<Box<DeviceInspection>>,
 }
 
 /// How it went, for programs.
@@ -285,6 +300,8 @@ pub struct DeviceElement {
     pub depth: u32,
     /// Left, top, width and height in points.
     pub frame: [i32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Box<DeviceSource>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

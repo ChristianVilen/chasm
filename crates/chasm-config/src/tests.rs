@@ -3041,3 +3041,33 @@ fn devices_are_off_by_default_and_as_many_as_fit() {
     assert_eq!(parsed.config.unwrap().devices.max, None);
     assert_eq!(parsed.diagnostics.len(), 1);
 }
+
+#[test]
+fn a_key_in_the_wrong_file_is_told_where_it_belongs() {
+    let parsed = parse("devices: { enabled: true, probe: false, prob: false }\n");
+    let said = rendered(&parsed);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("devices.probe") && said[0].contains(".chasm.yaml"));
+    assert!(!said[1].contains(".chasm.yaml"), "{said:?}");
+    assert!(parsed.config.unwrap().devices.enabled);
+
+    let project = |text: &str| worktree::parse_project(text, &Default::default()).unwrap_err();
+    for text in [
+        "devices: { enabled: true }",
+        "devices: { max: 2 }",
+        "keys: {}",
+    ] {
+        assert!(project(text).contains("config.yaml"), "{}", project(text));
+    }
+    assert!(!project("devices: { enable: true }").contains("config.yaml"));
+}
+
+#[test]
+fn a_project_says_how_its_devices_are_used() {
+    let project = |text: &str| worktree::parse_project(text, &Default::default());
+    let devices = |text: &str| project(text).unwrap().devices;
+    assert_eq!(devices(""), worktree::Devices::default());
+    assert!(devices("").probe);
+    assert!(!devices("devices: { probe: false }").probe);
+    assert!(project("devices: { probe: 'no' }").is_err());
+}

@@ -1,0 +1,85 @@
+{
+  "CtlResult": {
+    "req": 63,
+    "response": {
+      "Device": {
+        "outcome": "Done",
+        "message": "",
+        "inspection": {
+          "app": "test.harbor",
+          "size": [
+            402,
+            874
+          ],
+          "parts": [
+            {
+              "name": "UIWindow",
+              "frame": [
+                0.0,
+                0.0,
+                402.0,
+                874.0
+              ]
+            },
+            {
+              "parent": 0,
+              "name": "UILabel",
+              "text": "Hello",
+              "frame": [
+                16.0,
+                116.0,
+                370.0,
+                20.5
+              ],
+              "draws": true,
+              "source": {
+                "file": "App/List.swift",
+                "line": 32,
+                "function": "ListViewController.makeCaption(_:)",
+                "certainty": "Near",
+                "callers": [
+                  {
+                    "file": "App/List.swift",
+                    "line": 18
+                  }
+                ]
+              }
+            },
+            {
+              "parent": 0,
+              "name": "Text",
+              "frame": [
+                16.0,
+                140.0,
+                370.0,
+                20.5
+              ],
+              "source": {
+                "file": "App/Rows.swift",
+                "line": 29,
+                "certainty": "Guess",
+                "view": "Badge",
+                "declared": {
+                  "file": "App/Rows.swift",
+                  "line": 26,
+                  "column": 8
+                },
+                "uses": [
+                  {
+                    "file": "App/Rows.swift",
+                    "line": 21,
+                    "column": 13
+                  }
+                ],
+                "edited": true
+              }
+            }
+          ],
+          "notes": [
+            "The app doesn't answer."
+          ]
+        }
+      }
+    }
+  }
+}

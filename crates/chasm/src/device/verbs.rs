@@ -27,6 +27,17 @@ pub enum Verb {
         /// identifiers
         #[arg(long)]
         all: bool,
+        /// With the file and line in the project that each comes from
+        #[arg(long)]
+        source: bool,
+        #[command(flatten)]
+        at: At,
+    },
+    /// Show which code made an element, and how sure that is
+    #[command(display_order = 1)]
+    Source {
+        /// A reference (e12), the element's exact text, or a place (120,340)
+        target: String,
         #[command(flatten)]
         at: At,
     },
@@ -266,10 +277,16 @@ fn secret(from: &PathBuf) -> Result<String> {
 pub fn run(cli: &mut Cli<'_>, verb: Verb) -> Result<ExitCode> {
     let mut picture = None;
     let (at, verb) = match verb {
-        Verb::Look { target, all, at } => {
+        Verb::Look {
+            target,
+            all,
+            source,
+            at,
+        } => {
             let of = target;
-            (at, DeviceVerb::Look { of, all })
+            (at, DeviceVerb::Look { of, all, source })
         }
+        Verb::Source { target, at } => (at, DeviceVerb::Source { of: target }),
         Verb::Screenshot { file, full, at } => {
             picture = Some(Picture { file, full });
             (at, DeviceVerb::Screenshot {})
@@ -410,6 +427,8 @@ fn lost(e: &io::Error) -> DeviceReport {
         screen: None,
         logs: None,
         picture: None,
+        sources: Vec::new(),
+        inspection: None,
     }
 }
 

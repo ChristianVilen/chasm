@@ -653,7 +653,8 @@ impl Default for Updates {
     }
 }
 
-/// `devices`: the iOS Simulators Chasm gives worktrees.
+/// `devices`: the iOS Simulators Chasm gives worktrees. How a project's are
+/// set up is in its own file, as [`worktree::Devices`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Devices {
     /// `devices.enabled`: whether worktrees can have an iOS Simulator
@@ -2077,7 +2078,12 @@ impl Merge<'_> {
             }
             let group = format!("{path}.");
             if !KEYS.iter().any(|k| k.path.starts_with(&group)) {
-                self.warn(entry, &shown, "unknown key");
+                let message = if worktree::has(&path) {
+                    "unknown key here, set it in a project's .chasm.yaml"
+                } else {
+                    "unknown key"
+                };
+                self.warn(entry, &shown, message);
                 continue;
             }
             match &entry.value.kind {
@@ -2161,6 +2167,15 @@ impl Merge<'_> {
             file: None,
         });
     }
+}
+
+/// Whether `config.yaml` has the key or section `path`.
+pub(crate) fn has(path: &str) -> bool {
+    let within = |key: &str| {
+        let rest = key.strip_prefix(path);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    sections::SECTIONS.contains(&path) || KEYS.iter().any(|k| within(k.path))
 }
 
 pub(crate) fn scalar(node: &Node, expected: &str) -> Result<String, String> {

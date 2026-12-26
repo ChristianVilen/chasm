@@ -1,0 +1,41 @@
+{
+  "CtlResult": {
+    "req": 61,
+    "response": {
+      "Device": {
+        "outcome": "Done",
+        "message": "",
+        "screen": {
+          "size": [
+            402,
+            874
+          ],
+          "elements": [
+            {
+              "id": "e12",
+              "text": "Hello",
+              "frame": [
+                16,
+                116,
+                370,
+                20
+              ],
+              "source": {
+                "file": "App/List.swift",
+                "line": 32,
+                "function": "ListViewController.makeCaption(_:)",
+                "certainty": "Line",
+                "callers": [
+                  {
+                    "file": "App/List.swift",
+                    "line": 18
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

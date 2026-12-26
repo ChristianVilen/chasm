@@ -57,10 +57,26 @@ pub struct Pane {
     pub target: Option<usize>,
 }
 
+/// `devices`: how a project's worktrees' simulators are set up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Devices {
+    /// `devices.probe`: whether the project's own debug builds are launched
+    /// with the library that tells which code made what is on the screen.
+    /// Default `true`.
+    pub probe: bool,
+}
+
+impl Default for Devices {
+    fn default() -> Self {
+        Self { probe: true }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Project {
     pub defaults: Defaults,
     pub notify_success: bool,
+    pub devices: Devices,
     pub keys: BTreeSet<String>,
 }
 
@@ -283,23 +299,36 @@ pub fn parse_project(text: &str, defaults: &Defaults) -> Result<Project, String>
     }
     Ok(project)
 }
+/// The settings a project's file takes under `parent`, or at its top if that
+/// is empty.
+fn settings(parent: &str) -> &'static [&'static str] {
+    match parent {
+        "" => &["ci", "devices", "worktree"],
+        "ci" => &["notify_success"],
+        "devices" => &["probe"],
+        "worktree" => &[
+            "main_branch",
+            "base_branch",
+            "rebase",
+            "files",
+            "hooks",
+            "panes",
+        ],
+        "worktree.files" => &["copy", "symlink"],
+        "worktree.hooks" => &["post_create", "pre_merge", "pre_remove"],
+        _ => &[],
+    }
+}
+
+/// Whether `.chasm.yaml` has the setting or section `path`.
+pub(crate) fn has(path: &str) -> bool {
+    let (parent, key) = path.rsplit_once('.').unwrap_or(("", path));
+    settings(parent).contains(&key)
+}
+
 impl Project {
     fn mapping(&mut self, parent: &str, node: &Node) -> Result<(), String> {
-        let allowed: &[&str] = match parent {
-            "" => &["ci", "worktree"],
-            "ci" => &["notify_success"],
-            "worktree" => &[
-                "main_branch",
-                "base_branch",
-                "rebase",
-                "files",
-                "hooks",
-                "panes",
-            ],
-            "worktree.files" => &["copy", "symlink"],
-            "worktree.hooks" => &["post_create", "pre_merge", "pre_remove"],
-            _ => unreachable!(),
-        };
+        let allowed = settings(parent);
         let Kind::Map(fields) = &node.kind else {
             return Err(format!(
                 "{}: {}: expected a mapping with {}",
@@ -319,6 +348,12 @@ impl Project {
                 return Err(format!("{}: {key}: duplicate key, keep one value", f.line));
             }
             if !allowed.contains(&f.key.as_str()) {
+                if crate::has(&key) {
+                    return Err(format!(
+                        "{}: {key}: not a project setting, set it in Chasm's config.yaml",
+                        f.line
+                    ));
+                }
                 return Err(format!(
                     "{}: {key}: unknown project setting, use {}",
                     f.line,
@@ -329,14 +364,14 @@ impl Project {
                 continue;
             }
             match key.as_str() {
-                "worktree" | "ci" | "worktree.files" | "worktree.hooks" => {
+                "worktree" | "ci" | "devices" | "worktree.files" | "worktree.hooks" => {
                     self.mapping(&key, &f.value)?
                 }
                 _ => {
-                    if key == "ci.notify_success" {
-                        flag(&f.value).map(|v| self.notify_success = v)
-                    } else {
-                        set(&mut self.defaults, &key, &f.value)
+                    match key.as_str() {
+                        "ci.notify_success" => flag(&f.value).map(|v| self.notify_success = v),
+                        "devices.probe" => flag(&f.value).map(|v| self.devices.probe = v),
+                        _ => set(&mut self.defaults, &key, &f.value),
                     }
                     .map_err(|e| format!("{}: {key}: {e}", f.value.line))?;
                     self.keys.insert(key);

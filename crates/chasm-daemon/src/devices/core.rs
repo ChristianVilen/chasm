@@ -35,6 +35,7 @@ use super::builds::Builds;
 use super::copies::{Copies, Copy};
 use super::hold::{Holder, Who};
 use super::memory::{self, CEILING, Room};
+use super::probe::Probes;
 use super::runs::{Run, Shims};
 use super::sim::{SimError, Simulators};
 use super::snapshot::Subs;
@@ -215,6 +216,7 @@ pub(super) struct Core {
     pub sims: Arc<dyn Simulators>,
     pub shims: Shims,
     /// Launches apps so that they tell where their views come from.
+    pub probes: Probes,
     /// Names this boot of the machine.
     pub(super) boot: String,
     pub(super) t: Timings,
@@ -252,6 +254,7 @@ impl Core {
         let now = Instant::now();
         Arc::new(Self {
             sims,
+            probes: Probes::new(shims.paths.runtime_dir.join("probe")),
             shims,
             boot,
             t,

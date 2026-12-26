@@ -1292,6 +1292,7 @@ fn gets_to(doing: Doing, held: Held, by_user: bool) -> bool {
                 },
             },
             verb: &verb,
+            probe: false,
             gone: &Default::default(),
         };
         let told = drive::run(&w.core, &asked);

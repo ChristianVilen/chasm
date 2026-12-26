@@ -24,12 +24,14 @@ use chasm_device_protocol::{
     Orientation, Outside, Point, Refusal, Selector, Stop, Target, Typed, UiTree,
 };
 use chasm_protocol::{
-    DeviceExpect, DeviceExpected, DeviceInput, DeviceLogLine, DeviceLogs, DeviceOutcome,
-    DevicePicture, DeviceProblem, DeviceReport, DeviceSide, DeviceTurn, DeviceVerb, WorktreeRef,
+    DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine, DeviceLogs,
+    DeviceOutcome, DevicePart, DevicePicture, DeviceProblem, DeviceReport, DeviceSide, DeviceTurn,
+    DeviceVerb, SourceCertainty, WorktreeRef,
 };
 
 use super::core::{Core, lock};
 use super::hold::{Barred, Holder, Permit, THEIRS, session_of};
+use super::probe::Launch;
 use super::runs::{self, Answer, NoAnswer, Run};
 use super::screen::{self, Found, Said, Screen, plain};
 use super::scrub::Scrub;
@@ -53,6 +55,11 @@ const CRASH_REPORT: Duration = Duration::from_secs(12);
 const ERRORS: usize = 5;
 const ERROR_TEXT: usize = 240;
 const LOG_TEXT: usize = 400;
+const SOURCE_TEXT: usize = 200;
+/// Places told of one element.
+const SOURCES: usize = 8;
+/// Uses told of one view.
+const USES: usize = 5;
 const MAX_LOG_LINES: u32 = 1000;
 /// Elements a session's references are kept of.
 const REFS: usize = 5000;
@@ -106,6 +113,8 @@ pub(super) struct Asked<'a> {
     pub worktree: &'a WorktreeRef,
     pub actor: Actor,
     pub verb: &'a DeviceVerb,
+    /// Apps are launched so that they tell where their views come from.
+    pub probe: bool,
     /// Set once nobody waits for the answer.
     pub gone: &'a AtomicBool,
 }
@@ -125,6 +134,17 @@ pub(super) fn report(
         screen: None,
         logs: None,
         picture: None,
+        sources: Vec::new(),
+        inspection: None,
+    }
+}
+
+/// How an agent has the views of an app that Chasm didn't launch linked to
+/// code.
+fn relaunch(found: &DeviceInspection) -> String {
+    match &found.app {
+        Some(app) if found.outside => format!("Launch it with `chasm device launch {app}`"),
+        _ => String::new(),
     }
 }
 
@@ -139,6 +159,9 @@ pub(super) fn unusable(p: DeviceProblem) -> DeviceReport {
 /// What the log never has.
 const UNLOGGED: &str = "Debug messages aren't kept, and what an app prints is only if \
                         `chasm device launch` started it";
+
+const EXACT_LINES: &str = "Exact lines need `devices.exact_lines: true` in .chasm.yaml and an \
+                           app from `chasm device build`";
 
 const LOOK: &str = "Look before you repeat it: it may have landed. `chasm device look`";
 
@@ -169,14 +192,17 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
             udid,
             actor: &asked.actor,
             worktree: Path::new(&asked.worktree.path),
+            probe: asked.probe,
             gone: asked.gone,
         };
         let mut report = match asked.verb {
-            DeviceVerb::Look { of, all } => {
-                let mut report = driver.look(of.as_deref(), *all);
+            DeviceVerb::Look { of, all, source } => {
+                let mut report = driver.look(of.as_deref(), *all, *source);
                 driver.tell_crash(&mut report, driver.crash());
                 report
             }
+            DeviceVerb::Source { of } => driver.source(of),
+            DeviceVerb::Inspect {} => driver.inspect(),
             DeviceVerb::Screenshot {} => driver.screenshot(),
             DeviceVerb::Logs { since, find, lines } => {
                 driver.logs(*since, find.as_deref(), (*lines).min(MAX_LOG_LINES))
@@ -200,6 +226,7 @@ struct Driver<'a> {
     udid: &'a str,
     actor: &'a Actor,
     worktree: &'a Path,
+    probe: bool,
     gone: &'a AtomicBool,
 }
 
@@ -324,14 +351,14 @@ impl Driver<'_> {
         self.showed(tree, screen, |id| cut && !told.contains(&id));
     }
 
-    fn look(&self, of: Option<&str>, all: bool) -> DeviceReport {
+    fn look(&self, of: Option<&str>, all: bool, source: bool) -> DeviceReport {
         let tree = match self.tree(all) {
             Ok(tree) => tree,
             Err(early) => return *early,
         };
         let brief = self.brief(&tree);
         let mut answer = report(DeviceOutcome::Done, "", "");
-        let shown = match of {
+        let mut shown = match of {
             None if all => self.whole(&tree, None).show(),
             None => brief.show(),
             Some(of) => {
@@ -360,6 +387,21 @@ impl Driver<'_> {
         if self.user_was_here() {
             let was = "The user used the device since you last saw it.";
             answer.message = format!("{was} {}", answer.message).trim().to_owned();
+        }
+        if source {
+            let mut found = self.inspection(&tree);
+            for element in &mut shown.elements {
+                let part = part_at(&found, element.frame.map(|v| v as f32));
+                element.source = part
+                    .and_then(|p| found.parts[p].source.clone())
+                    .map(Box::new);
+            }
+            found.notes.insert(0, std::mem::take(&mut answer.message));
+            found.notes.retain(|n| !n.is_empty());
+            answer.message = found.notes.join(" ");
+            if answer.next.is_empty() {
+                answer.next = relaunch(&found);
+            }
         }
         answer.screen = Some(shown);
         if all {
@@ -407,6 +449,91 @@ impl Driver<'_> {
             ..Default::default()
         });
         answer
+    }
+
+    /// The front app's views with their sources. The app isn't touched.
+    fn inspection(&self, tree: &UiTree) -> DeviceInspection {
+        DeviceInspection {
+            size: self.size(),
+            ..inspect(
+                self.core,
+                self.worktree,
+                self.udid,
+                tree,
+                &self.run.shown.scrub(),
+            )
+        }
+    }
+
+    fn inspect(&self) -> DeviceReport {
+        // What the device tells only adds to it.
+        let tree = self.run.tree(false).unwrap_or_default();
+        DeviceReport {
+            inspection: Some(Box::new(self.inspection(&tree))),
+            ..report(DeviceOutcome::Done, "", "")
+        }
+    }
+
+    /// Where what is at `of` comes from, and what it is in.
+    fn source(&self, of: &str) -> DeviceReport {
+        let found = || -> Early<DeviceReport> {
+            let tree = self.tree(false)?;
+            let (target, element) = self.aim(of)?;
+            let node = (element.as_ref())
+                .and_then(|e| tree.nodes.iter().find(|n| n.element.id == e.id))
+                .map(|n| [n.frame.x, n.frame.y, n.frame.width, n.frame.height]);
+            let inspection = self.inspection(&tree);
+            let (at, frame) = match (target, node) {
+                (Target::Point(at), _) => ([at.x, at.y], None),
+                (_, Some([x, y, w, h])) => ([x + w / 2.0, y + h / 2.0], Some([x, y, w, h])),
+                _ => {
+                    let gone = format!("{} isn't on the screen anymore.", quoted(of));
+                    return Ok(self.with_screen(not_done(gone, "Pick from the screen as it is")));
+                }
+            };
+            let part = match frame {
+                Some(frame) => part_at(&inspection, frame),
+                None => inspection.at(at[0], at[1]),
+            };
+            let label = (element.and_then(|e| e.label)).filter(|label| label != of);
+            let asked = match label {
+                Some(label) => format!("{} ({:?})", quoted(of), self.plain(&label, 80)),
+                None => quoted(of),
+            };
+            let (sources, known) = trace(&inspection, part, at);
+            let notes = inspection.notes.join(" ");
+            let next = match notes.contains("devices.exact_lines") {
+                true => String::new(),
+                false => EXACT_LINES.to_owned(),
+            };
+            if sources.is_empty() {
+                let none = format!("Nothing is known of where {asked} comes from. {notes}");
+                // The notes say why, and exact lines may be no help.
+                return Ok(not_done(none.trim(), relaunch(&inspection)));
+            }
+            let said = match known {
+                Known::Itself => String::new(),
+                Known::Around => {
+                    format!("Where {asked} itself comes from isn't known. This is what it is in.")
+                }
+                Known::Near => format!(
+                    "Where {asked} itself comes from isn't known. This is the nearest view that is."
+                ),
+            };
+            let exact = |p: &DevicePart| {
+                let certainty = p.source.as_ref().map(|s| s.certainty);
+                certainty >= Some(SourceCertainty::Near)
+            };
+            let next = match sources.iter().any(exact) {
+                true => String::new(),
+                false => next,
+            };
+            Ok(DeviceReport {
+                sources,
+                ..report(DeviceOutcome::Done, format!("{said} {notes}").trim(), next)
+            })
+        };
+        found().unwrap_or_else(|early| *early)
     }
 
     fn screenshot(&self) -> DeviceReport {
@@ -927,9 +1054,22 @@ impl Driver<'_> {
             DeviceInput::Launch { bundle, args, env } => {
                 super::check_bundle(bundle).map_err(|p| self.failed(&p))?;
                 super::check_env(env).map_err(|p| self.failed(&p))?;
-                let pid = (self.core.sims.launch(self.udid, bundle, args, env))
+                let output = self.run.state().and_then(|s| s.output);
+                let launch = Launch {
+                    output: output.as_ref(),
+                    worktree: self.worktree,
+                    udid: self.udid,
+                    bundle,
+                    args,
+                    env,
+                    probe: self.probe,
+                };
+                let running = (self.core.probes.launch(&*self.core.sims, &launch))
                     .map_err(|e| self.not_launched(bundle, &e.problem()))?;
-                said = format!("Launched {bundle} (pid {pid}).");
+                said = format!("Launched {bundle} (pid {}).", running.pid);
+                if let Some(note) = running.note {
+                    said = format!("{said} {note}");
+                }
                 Action::Wait {
                     after: Some(Outside::Launched {
                         bundle: bundle.clone(),
@@ -1275,6 +1415,11 @@ fn hide(scrub: &Scrub, report: &mut DeviceReport) {
     if let Some(s) = &mut report.screen {
         s.elements.iter_mut().for_each(texts);
     }
+    let parts =
+        (report.sources.iter_mut()).chain(report.inspection.iter_mut().flat_map(|i| &mut i.parts));
+    for part in parts {
+        part.text.iter_mut().for_each(hide);
+    }
     if let Some(l) = &mut report.logs {
         l.lines.iter_mut().for_each(|l| hide(&mut l.message));
     }
@@ -1355,6 +1500,114 @@ fn back_stroke(size: [i32; 2]) -> Action {
         duration_ms: Some(250),
         edge: Some(Edge::Left),
     }
+}
+
+/// The views on a screen with their sources, for an app built of the
+/// checkout at `code`, without the secrets of `scrub`. The app isn't touched.
+fn inspect(core: &Core, code: &Path, udid: &str, tree: &UiTree, scrub: &Scrub) -> DeviceInspection {
+    let shown: Vec<_> = (tree.nodes.iter())
+        .filter(|n| n.element.label.is_some() || n.element.identifier.is_some())
+        .map(|n| {
+            let kind = if n.kind.is_empty() {
+                &n.element.class
+            } else {
+                &n.kind
+            };
+            // A value may be what was typed.
+            let text = |t: &Option<String>| t.as_deref().map(|t| scrub.plain(t, SOURCE_TEXT));
+            chasm_device_probe::Shown {
+                frame: [n.frame.x, n.frame.y, n.frame.width, n.frame.height],
+                kind: plain(kind, SOURCE_TEXT),
+                text: text(&n.element.label),
+                identifier: text(&n.element.identifier),
+            }
+        })
+        .collect();
+    let app = tree.app.as_deref();
+    (core.probes).inspect(&*core.sims, code, udid, app, &shown, scrub)
+}
+
+/// The part that an element at `frame` is: the one that shares most of its
+/// place, of several the one whose source is known best, and of those the
+/// innermost.
+fn part_at(found: &DeviceInspection, frame: [f32; 4]) -> Option<usize> {
+    let [x, y, w, h] = frame;
+    let shared = |part: &DevicePart| {
+        let [px, py, pw, ph] = part.frame;
+        let across = (x + w).min(px + pw) - x.max(px);
+        let down = (y + h).min(py + ph) - y.max(py);
+        let both = across.max(0.0) * down.max(0.0);
+        both / (w * h + pw * ph - both).max(1.0)
+    };
+    let rank = |part: &DevicePart| {
+        let certainty = part.source.as_ref().map(|s| s.certainty);
+        ((shared(part) * 20.0).round() as u32, certainty)
+    };
+    let best = (0..found.parts.len()).max_by_key(|i| (rank(&found.parts[*i]), *i))?;
+    if shared(&found.parts[best]) >= 0.5 {
+        return Some(best);
+    }
+    found.at(x + w / 2.0, y + h / 2.0)
+}
+
+/// What [`trace`] found the source of.
+#[derive(Debug, PartialEq)]
+enum Known {
+    Itself,
+    /// What the element is in.
+    Around,
+    /// The view that is nearest to it, or the smallest it lies on.
+    Near,
+}
+
+/// What is known of the sources of `part`, then of those it is in. If
+/// nothing is, those of the view nearest to the point `at`.
+fn trace(found: &DeviceInspection, part: Option<usize>, at: [f32; 2]) -> (Vec<DevicePart>, Known) {
+    let sourced = |part: usize| -> Vec<DevicePart> {
+        let mut sources: Vec<DevicePart> = Vec::new();
+        for part in found.within(part) {
+            let part = &found.parts[part];
+            let Some(source) = &part.source else { continue };
+            // Those a framework put between say nothing new.
+            let told = |s: &DevicePart| s.source.as_ref().is_some_and(|s| s.at == source.at);
+            if sources.iter().any(told) {
+                continue;
+            }
+            let mut part = part.clone();
+            if let Some(source) = &mut part.source {
+                source.uses.truncate(USES);
+            }
+            sources.push(part);
+            if sources.len() == SOURCES {
+                break;
+            }
+        }
+        sources
+    };
+    if let Some(part) = part {
+        let sources = sourced(part);
+        if !sources.is_empty() {
+            let known = match found.parts[part].source {
+                Some(_) => Known::Itself,
+                None => Known::Around,
+            };
+            return (sources, known);
+        }
+    }
+    let far = |p: &DevicePart| {
+        let [x, y, w, h] = p.frame;
+        let across = (x - at[0]).max(at[0] - x - w).max(0.0);
+        let down = (y - at[1]).max(at[1] - y - h).max(0.0);
+        (across.hypot(down), w * h)
+    };
+    let nearest = (found.parts.iter().enumerate())
+        .filter(|(_, p)| p.source.is_some())
+        .min_by(|(_, a), (_, b)| {
+            let (a, b) = (far(a), far(b));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        });
+    let sources = nearest.map_or(Vec::new(), |(i, _)| sourced(i));
+    (sources, Known::Near)
 }
 
 fn noted(mut answer: DeviceReport, notes: Vec<String>) -> DeviceReport {
@@ -1715,6 +1968,50 @@ mod tests {
         let told = verdict(&Scrub::new(Vec::<String>::new()), &result, false, 1000);
         assert_eq!(told.outcome, DeviceOutcome::NotDone);
         assert_eq!(told.message, "Nothing was done: \"Save\" is disabled.");
+    }
+
+    #[test]
+    fn an_element_without_a_source_has_what_it_is_in_or_near() {
+        let part = |parent, name: &str, frame, file: Option<&str>| DevicePart {
+            parent,
+            name: name.into(),
+            frame,
+            source: file.map(|file| {
+                let source = serde_json::json!({"file": file, "certainty": "File"});
+                serde_json::from_value(source).unwrap()
+            }),
+            ..DevicePart::default()
+        };
+        let screen = [0., 0., 400., 800.];
+        let mut found = DeviceInspection {
+            parts: vec![
+                part(None, "HostingView", screen, None),
+                part(Some(0), "Page", [0., 0., 400., 600.], Some("Page.swift")),
+                part(Some(1), "Row", [0., 100., 400., 40.], Some("Row.swift")),
+                part(Some(2), "Label", [10., 110., 50., 20.], None),
+            ],
+            ..DeviceInspection::default()
+        };
+        let trace = |found: &DeviceInspection, part, at| {
+            let (parts, known) = trace(found, part, at);
+            let names: Vec<_> = parts.into_iter().map(|p| p.name).collect();
+            (names.join(" "), known)
+        };
+        let told = |names: &str, known| (names.to_owned(), known);
+        assert_eq!(
+            trace(&found, Some(2), [0., 0.]),
+            told("Row Page", Known::Itself)
+        );
+        assert_eq!(
+            trace(&found, Some(3), [0., 0.]),
+            told("Row Page", Known::Around)
+        );
+        // A button that is only known as the whole screen.
+        let near = told("Row Page", Known::Near);
+        assert_eq!(trace(&found, Some(0), [200., 120.]), near);
+        assert_eq!(trace(&found, None, [200., 700.]), told("Page", Known::Near));
+        found.parts.truncate(1);
+        assert_eq!(trace(&found, Some(0), [1., 1.]).0, "");
     }
 
     #[test]

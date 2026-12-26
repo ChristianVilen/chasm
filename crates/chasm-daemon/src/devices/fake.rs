@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+use chasm_device_protocol::AppOutput;
 use chasm_run::sample::Pressure;
 use serde::{Deserialize, Serialize};
 
@@ -467,6 +468,7 @@ impl Simulators for Fake {
         bundle: &str,
         _args: &[String],
         _env: &BTreeMap<String, String>,
+        _output: Option<&AppOutput>,
     ) -> Result<u32, SimError> {
         let then = self.call("launch", udid)?;
         if !self.with(udid, |s| s.apps.contains_key(bundle))? {
@@ -489,6 +491,10 @@ impl Simulators for Fake {
     fn pid(&self, udid: &str, bundle: &str) -> Option<u32> {
         // Its apps never end.
         self.app(udid, bundle).map(|_| 1)
+    }
+
+    fn name(&self, _udid: &str) -> Option<String> {
+        None
     }
 
     fn open_url(&self, udid: &str, _url: &str) -> Result<(), SimError> {

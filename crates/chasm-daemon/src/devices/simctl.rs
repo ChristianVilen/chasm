@@ -20,6 +20,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+use chasm_device_protocol::AppOutput;
 use chasm_run::sample::Proc;
 use serde::Deserialize;
 use serde_json::Value;
@@ -651,9 +652,15 @@ impl Simulators for Simctl {
         bundle: &str,
         args: &[String],
         env: &BTreeMap<String, String>,
+        output: Option<&AppOutput>,
     ) -> Result<u32, SimError> {
         let mut cmd = self.command();
-        cmd.args(["launch", "--terminate-running-process", udid, bundle]);
+        cmd.args(["launch", "--terminate-running-process"]);
+        if let Some(AppOutput { stdout, stderr }) = output {
+            cmd.arg(format!("--stdout={stdout}"));
+            cmd.arg(format!("--stderr={stderr}"));
+        }
+        cmd.args([udid, bundle]);
         cmd.args(args);
         // simctl passes these on without the prefix.
         cmd.envs(env.iter().map(|(k, v)| (format!("SIMCTL_CHILD_{k}"), v)));
@@ -693,6 +700,14 @@ impl Simulators for Simctl {
             .filter(|p| is_app(p))
             .max_by_key(|p| p.start_us)?;
         u32::try_from(found.pid).ok()
+    }
+
+    fn name(&self, udid: &str) -> Option<String> {
+        let mut cmd = Command::new("/usr/bin/plutil");
+        cmd.args(["-extract", "name", "raw", "-o", "-"])
+            .arg(self.device(udid).join("device.plist"));
+        let name = finish(cmd, "read its name", LIMIT, None).ok()?;
+        Some(String::from_utf8_lossy(&name).trim().to_owned())
     }
 
     fn open_url(&self, udid: &str, url: &str) -> Result<(), SimError> {
@@ -1015,7 +1030,7 @@ mod tests {
         let found = sims.containment(&clone.1).unwrap();
         eprintln!("checked in {:?}", begun.elapsed());
         assert_eq!((&found.outside[..], &found.strays[..]), (&[][..], &[][..]));
-        sims.launch(&clone.1, &bundle, &[], &BTreeMap::new())
+        sims.launch(&clone.1, &bundle, &[], &BTreeMap::new(), None)
             .unwrap();
         for url in ["https://example.com", "App-prefs:", "photos-redirect://"] {
             let _ = sims.run("open a page", ["openurl", &clone.1, url]);
