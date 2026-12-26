@@ -124,6 +124,37 @@ impl ChangesView {
         cx.notify();
     }
 
+    /// The code of row `row` of the file at `file`, drawn in `column`, was
+    /// clicked: a comment opens on it. A press that selected text does
+    /// nothing more, and a second click, which selects a word, closes the
+    /// empty comment the first one opened.
+    pub(super) fn click_line(
+        &mut self,
+        file: usize,
+        row: usize,
+        column: Option<Side>,
+        clicks: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = self.selection.read(cx);
+        if clicks > 1 {
+            if !self.draft_has_text(cx)
+                && let Some(drafting) = self.drafting.take()
+            {
+                self.relist_path(&drafting.path);
+                self.release(cx);
+                cx.notify();
+            }
+            return;
+        }
+        if selection.moved() || selection.range().is_some() {
+            return;
+        }
+        self.press(file, row, column, false, window, cx);
+        self.open_draft(false, window, cx);
+    }
+
     /// The pointer moved over row `row` of the file at `path`, drawn in
     /// `column`, while picking: the pick reaches it, within its hunk and
     /// its column.

@@ -566,8 +566,8 @@ impl ChangesView {
 
     /// Row `row` of the patch of the file at `file`, or of the file shown
     /// whole: its number and sign held at the left, its code scrolled
-    /// sideways with the others. In a diff, a press on its number picks it
-    /// for a comment and a drag over the rows after picks a range. In a
+    /// sideways with the others. In a diff, a click on it opens a comment,
+    /// and a drag from its number picks a range of rows for one. In a
     /// whole file, the line it was opened at is marked, and a line the
     /// branch touched has a bar that opens the diff there.
     pub(super) fn code_row(
@@ -820,6 +820,11 @@ impl ChangesView {
                     }
                 }),
             )
+            .when_some(file.filter(|_| commentable), |d, file| {
+                d.on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                    this.click_line(file, row, column, e.click_count(), window, cx);
+                }))
+            })
             .child(gutter)
             .child(match wrap {
                 // Continuation lines hang 4ch in, under the code.

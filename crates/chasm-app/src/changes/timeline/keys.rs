@@ -154,7 +154,10 @@ impl ChangesView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ReferChosen, window, cx| {
-                if this.keys_apply() {
+                // It gives the composer the keys. What is typed after
+                // selecting code isn't meant for a prompt.
+                let in_code = this.selection.focus_handle(cx).is_focused(window);
+                if this.keys_apply() && !in_code {
                     this.refer_chosen(window, cx)
                 }
             }))
