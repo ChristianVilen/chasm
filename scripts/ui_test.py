@@ -525,7 +525,6 @@ exit 125
                 case.demo(action, *args)
             command.assert_not_called()
 
-    @unittest.skip("flaky")
     @unittest.skipUnless(shutil.which("magick"), "needs ImageMagick")
     def test_shot_until(self):
         self.out.mkdir(parents=True)
@@ -542,7 +541,8 @@ exit 125
             return ui.near(image.at(0, 0), (0, 0, 255))
 
         with patch.object(ui, "command", side_effect=capture) as command:
-            image = case.shot("page", until=blue)
+            # Each capture starts ImageMagick, which a loaded machine makes slow.
+            image = case.shot("page", until=blue, timeout=60)
         self.assertEqual(command.call_count, 3)
         self.assertEqual((image.width, image.height, image.pixel(2, 1)), (4, 2, (0, 255, 0)))
         self.assertEqual(case.shots["page.png"], ui.digest(path))
