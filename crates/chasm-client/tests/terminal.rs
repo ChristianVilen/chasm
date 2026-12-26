@@ -347,10 +347,6 @@ fn wrong_channel_terminal_or_run_fail_before_input() {
             move |_: &Target| UnixStream::connect(&socket),
             || {},
         );
-        assert_eq!(
-            viewer.input(InputEvent::Paste("x".into())),
-            Err(SendError::NotReady)
-        );
         until(&viewer, "the refusal", |v| {
             matches!(v.status(), Status::Failed(_))
         });
@@ -374,8 +370,12 @@ struct ProxyState {
     drop_delta: bool,
     /// Full frames passed to the viewer, by connection.
     fulls: Vec<usize>,
-    /// Keep input from the shim.
-    hold_input: bool,
+    /// Lose input on its way to the shim, without a word.
+    lose_input: bool,
+    /// Lose everything on its way to the viewer, likewise.
+    lose_events: bool,
+    /// Take no new connection.
+    away: bool,
     /// The viewer's end of each connection, to cut it.
     viewer_side: Vec<UnixStream>,
 }
@@ -390,6 +390,9 @@ struct Proxy {
 
 impl Proxy {
     fn connect(&self) -> std::io::Result<UnixStream> {
+        if self.state().away {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        }
         let shim = UnixStream::connect(&self.socket)?;
         let (ours, theirs) = UnixStream::pair()?;
         let n = {
@@ -402,10 +405,11 @@ impl Proxy {
         thread::spawn(move || {
             while let Ok(Some(request)) = read_msg::<Request>(&mut from_viewer) {
                 let mut st = state.lock().unwrap();
-                let hold = st.hold_input && matches!(request, Request::Input(_));
+                let lose = st.lose_input
+                    && matches!(request, Request::Input(_) | Request::NumberedInput { .. });
                 st.requests.push((n, request.clone()));
                 drop(st);
-                if !hold && write_msg(&mut to_shim, &request).is_err() {
+                if !lose && write_msg(&mut to_shim, &request).is_err() {
                     break;
                 }
             }
@@ -415,6 +419,9 @@ impl Proxy {
         let (mut from_shim, mut to_viewer) = (BufReader::new(shim), ours);
         thread::spawn(move || {
             while let Ok(Some(event)) = read_msg::<Event>(&mut from_shim) {
+                if state.lock().unwrap().lose_events {
+                    continue;
+                }
                 if let Event::Frame(frame) = &event {
                     let mut st = state.lock().unwrap();
                     if frame.full {
@@ -435,10 +442,31 @@ impl Proxy {
     fn state(&self) -> std::sync::MutexGuard<'_, ProxyState> {
         self.state.lock().unwrap()
     }
+
+    /// Ends the current connection; the next one works.
+    fn cut(&self) {
+        let mut st = self.state();
+        (st.lose_input, st.lose_events) = (false, false);
+        let current = st.viewer_side.last().unwrap();
+        let _ = current.shutdown(std::net::Shutdown::Both);
+    }
+
+    /// Waits until the viewer has sent `input`.
+    fn until_sent(&self, input: &InputEvent) {
+        let deadline = Instant::now() + TIMEOUT;
+        let sent = |(_, r): &(usize, Request)| match r {
+            Request::Input(i) | Request::NumberedInput { input: i, .. } => i == input,
+            _ => false,
+        };
+        while !self.state().requests.iter().any(sent) {
+            assert!(Instant::now() < deadline, "{input:?} wasn't sent");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 #[test]
-fn a_lost_frame_resyncs_and_a_drop_replays_nothing() {
+fn a_lost_frame_resyncs() {
     let shell = Shell::start();
     let proxy = Proxy {
         socket: shell.socket(),
@@ -446,7 +474,7 @@ fn a_lost_frame_resyncs_and_a_drop_replays_nothing() {
     };
     let connect = proxy.clone();
     let viewer = Viewer::attach(shell.target(), move |_: &Target| connect.connect(), || {});
-    let (_, pid) = ready(&viewer);
+    ready(&viewer);
     until(&viewer, "the prompt", |v| {
         v.with_screen(|s| s.is_some_and(|s| s.row_text(0).starts_with("chasm$")))
     });
@@ -469,54 +497,103 @@ fn a_lost_frame_resyncs_and_a_drop_replays_nothing() {
         );
         assert_eq!(st.fulls, vec![1, 1]);
     }
+}
 
-    // Input the shim never got, then the connection drops: the viewer
-    // reattaches to the same child and doesn't send the input again.
-    proxy.state().hold_input = true;
-    type_line(&viewer, "echo lost-$((3*3))");
-    until(&viewer, "the held input", |_| {
-        proxy
-            .state()
-            .requests
-            .iter()
-            .filter(|(_, r)| matches!(r, Request::Input(_)))
-            .count()
-            >= 6
+/// Lines typed into `cat` over a connection that goes silent and is cut, at
+/// every point: `cat` gets each once and in order.
+#[test]
+fn what_is_typed_over_a_failing_connection_arrives_once_and_in_order() {
+    let shell = Shell::start();
+    let proxy = Proxy {
+        socket: shell.socket(),
+        state: Arc::default(),
+    };
+    let connect = proxy.clone();
+    let viewer = Viewer::attach_with_timing(
+        shell.target(),
+        move |_: &Target| connect.connect(),
+        Duration::ZERO,
+        TIMEOUT,
+        || {},
+    );
+    ready(&viewer);
+    let got = shell.tmp.path().join("got");
+    let arrived = || fs::read_to_string(&got).unwrap_or_default();
+    let until_arrived = |line: &str| {
+        let line = format!("{line}\n");
+        until(&viewer, &line, |_| arrived().ends_with(&line));
+    };
+    let on = |conn: u64| {
+        until(
+            &viewer,
+            "the next connection",
+            |v| matches!(v.status(), Status::Ready(a) if a.conn >= conn),
+        );
+    };
+    type_line(&viewer, "exec cat > got");
+    // Before that, the shell's line editor has the terminal.
+    until(&viewer, "cat", |_| got.exists());
+    type_line(&viewer, "L1 connected");
+    until_arrived("L1 connected");
+
+    // Lost on the way to the shim, then more while there is no connection.
+    proxy.state().lose_input = true;
+    type_line(&viewer, "L2 lost");
+    proxy.until_sent(&InputEvent::Paste("L2 lost".into()));
+    proxy.state().away = true;
+    proxy.cut();
+    until(&viewer, "the drop", |v| v.status() == Status::Connecting);
+    type_line(&viewer, "L3 cut off");
+    proxy.state().away = false;
+    until_arrived("L3 cut off");
+
+    // The shim took it, but the viewer didn't hear so.
+    proxy.state().lose_events = true;
+    type_line(&viewer, "L4 taken");
+    until_arrived("L4 taken");
+    proxy.cut();
+    type_line(&viewer, "L5 after");
+    until_arrived("L5 after");
+
+    // Twice in a row: once before the shim got it, once after.
+    on(3);
+    proxy.state().lose_input = true;
+    type_line(&viewer, "L6 lost twice");
+    proxy.until_sent(&InputEvent::Paste("L6 lost twice".into()));
+    proxy.cut();
+    on(4);
+    proxy.state().lose_events = true;
+    type_line(&viewer, "L7 taken");
+    proxy.cut();
+    until_arrived("L7 taken");
+
+    // Wherever the cut happens to fall.
+    let mut want = [
+        "L1 connected",
+        "L2 lost",
+        "L3 cut off",
+        "L4 taken",
+        "L5 after",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    want.extend(["L6 lost twice".to_owned(), "L7 taken".to_owned()]);
+    for n in 8..40 {
+        want.push(format!("L{n}"));
+        type_line(&viewer, want.last().unwrap());
+        thread::sleep(Duration::from_millis(n % 5));
+        proxy.cut();
+        if n % 3 == 0 {
+            thread::sleep(Duration::from_millis(60));
+        }
+    }
+    until_arrived("L39");
+    let ctrl_d = InputEvent::key(Key::Char("d".into()), Mods(Mods::CTRL), None);
+    viewer.input(ctrl_d).unwrap();
+    until(&viewer, "the exit", |v| {
+        matches!(v.status(), Status::Exited { .. })
     });
-    proxy.state().hold_input = false;
-    let cut = proxy.state().viewer_side[0].try_clone().unwrap();
-    cut.shutdown(std::net::Shutdown::Both).unwrap();
-    until(
-        &viewer,
-        "the second connection",
-        |v| matches!(v.status(), Status::Ready(a) if a.conn == 2),
-    );
-    let (_, again) = ready(&viewer);
-    assert_eq!(again, pid);
-    type_line(&viewer, "echo next-$((4*4))");
-    until_row(&viewer, "next-16");
-    let st = proxy.state();
-    let second: Vec<&InputEvent> = st
-        .requests
-        .iter()
-        .filter_map(|(n, r)| match r {
-            Request::Input(input) if *n == 2 => Some(input),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        second,
-        [
-            &InputEvent::Paste("echo next-$((4*4))".into()),
-            &InputEvent::key(Key::Enter, Mods::default(), None)
-        ],
-        "only the new input went to the new connection"
-    );
-    drop(st);
-    assert!(
-        viewer.with_screen(|s| !s.unwrap().text().iter().any(|r| r == "lost-9")),
-        "held input reached the shell"
-    );
+    assert_eq!(arrived().lines().collect::<Vec<_>>(), want);
 }
 
 #[test]

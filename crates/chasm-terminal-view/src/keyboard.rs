@@ -24,7 +24,7 @@
 //! isn't down belongs to the one character key that is down and was
 //! pressed with Shift the other way, when there is just one.
 
-use chasm_shim_protocol::{Features, InputEvent, Key, KeyKind, Mods};
+use chasm_shim_protocol::{InputEvent, Key, KeyKind, Mods};
 use gpui::{App, KeyBinding, Keystroke, Modifiers, actions};
 
 use crate::pointer::Copy;
@@ -428,33 +428,11 @@ pub(crate) fn mods(m: Modifiers) -> Mods {
     Mods(bits)
 }
 
-/// `event` as a shim with `features` takes it: without key events, a
-/// repeat is a press and a release isn't sent; without IME commits, a
-/// commit is typed as one key per character.
-pub(crate) fn fit(event: InputEvent, features: Features) -> Vec<InputEvent> {
-    match event {
-        InputEvent::Key { kind, .. }
-            if kind != KeyKind::Press && !features.contains(Features::KEY_EVENTS) =>
-        {
-            let mut event = event;
-            match &mut event {
-                InputEvent::Key { kind, .. } if *kind == KeyKind::Repeat => {
-                    *kind = KeyKind::Press;
-                    vec![event]
-                }
-                _ => vec![],
-            }
-        }
-        InputEvent::ImeCommit { text } if !features.contains(Features::IME_COMMIT) => text
-            .chars()
-            .map(|c| InputEvent::key(Key::Char(c.into()), Mods::default(), Some(c.into())))
-            .collect(),
-        event => vec![event],
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use chasm_client::terminal::fit;
+    use chasm_shim_protocol::Features;
+
     use super::*;
 
     fn ks(key: &str, key_char: Option<&str>, f: impl FnOnce(&mut Modifiers)) -> Keystroke {

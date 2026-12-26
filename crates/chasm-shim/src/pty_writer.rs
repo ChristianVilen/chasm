@@ -50,6 +50,9 @@ struct Inner {
     /// yet finished.
     charged: usize,
     closed: bool,
+    /// Input was turned away as [`Rejected::Full`], and the writer hasn't
+    /// been told since that there is room.
+    turned_away: bool,
 }
 
 fn cost(len: usize) -> usize {
@@ -88,6 +91,7 @@ impl WriteQueue {
         }
         let charged = inner.charged + cost(bytes.len());
         if charged > limit {
+            inner.turned_away |= class == Class::Input;
             return Err(Rejected::Full);
         }
         inner.charged = charged;
@@ -112,10 +116,13 @@ impl WriteQueue {
         }
     }
 
-    /// For the writer: it is finished with a write of `len` bytes.
-    pub fn done(&self, len: usize) {
+    /// For the writer: it is finished with a write of `len` bytes. Returns
+    /// whether input turned away before may be tried again: true once, when
+    /// input could use half of its budget.
+    pub fn done(&self, len: usize) -> bool {
         let mut inner = self.inner.lock().unwrap();
         inner.charged -= cost(len);
+        inner.charged <= (self.budget - self.reserve) / 2 && std::mem::take(&mut inner.turned_away)
     }
 
     /// Takes no more writes and drops those waiting. A write the writer
@@ -154,8 +161,14 @@ mod tests {
         // The reserve still takes a reply.
         q.push(b"rep".to_vec(), Class::Reply).unwrap();
         assert_eq!(q.push(b"r".to_vec(), Class::Reply), Err(Rejected::Full));
-        q.done(taken.len());
+        assert!(!q.done(taken.len()));
         assert_eq!(q.charged(), cost(3));
+        // Now there is room for the input turned away, which is said once.
+        let taken = q.next().unwrap();
+        assert!(q.done(taken.len()));
+        q.push(b"a".to_vec(), Class::Input).unwrap();
+        let taken = q.next().unwrap();
+        assert!(!q.done(taken.len()));
     }
 
     #[test]

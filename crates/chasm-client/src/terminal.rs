@@ -21,12 +21,15 @@
 //! viewer remembers them and sends them again on every new connection, so
 //! a focused view takes ownership of the terminal again after a drop.
 //!
-//! Input is queued per connection, bounded by [`MAX_INPUT_EVENTS`] and
-//! [`MAX_INPUT_BYTES`], and written by that connection's writer thread.
-//! When the connection drops, what it hadn't written is discarded: the
-//! viewer reconnects to the same run, but never replays keystrokes or
-//! pastes the shim may already have received. Effects (bell, clipboard,
-//! notifications) arrive only while attached and are never replayed.
+//! What is typed and pasted is numbered and kept, bounded by
+//! [`MAX_INPUT_EVENTS`] and [`MAX_INPUT_BYTES`], until the shim says it has
+//! it. After a drop the viewer sends what the shim doesn't have again, then
+//! what was typed meanwhile, so the program gets all of it once and in
+//! order; [`Viewer::reattach`] hands it on to the new viewer. A shim without
+//! `Features::NUMBERED_INPUT` can't tell what it has: what it wasn't sent
+//! when the connection drops is discarded, and nothing is taken until the
+//! next connection. Effects (bell, clipboard, notifications) arrive only
+//! while attached and are never replayed.
 //!
 //! ```no_run
 //! # use chasm_client::terminal::*;
@@ -47,10 +50,11 @@
 //! # }
 //! ```
 
+mod input;
 mod read;
 mod state;
+pub use input::{fit, input_bytes};
 pub use read::{ReadError, Snapshot, read, read_with, rows_to_text};
-pub use state::input_bytes;
 
 use chasm_core::ipc::IpcStream;
 use std::collections::BTreeSet;
@@ -72,10 +76,10 @@ pub use chasm_shim_protocol::{FindMatch, FindQuery, Found, MAX_FIND_QUERY};
 
 use self::state::{Handshake, State};
 
-/// Input events waiting to be written, per connection.
+/// Input events the shim hasn't acknowledged, or, if it can't, that wait to
+/// be written.
 pub const MAX_INPUT_EVENTS: usize = 1024;
-/// Bytes of input text waiting to be written, per connection. A single
-/// event above it is refused as [`SendError::TooLarge`].
+/// Bytes of text in them.
 pub const MAX_INPUT_BYTES: usize = 1 << 20;
 /// Effects, and refusals, waiting for the consumer; older ones are
 /// dropped beyond it.
@@ -215,6 +219,17 @@ pub enum Failure {
     Unreachable(String),
 }
 
+impl Failure {
+    /// Whether the run asked for isn't there, so that attaching again can't
+    /// help.
+    pub fn is_final(&self) -> bool {
+        match self {
+            Failure::Refused(_) | Failure::Mismatch(_) => true,
+            Failure::Unreachable(_) => false,
+        }
+    }
+}
+
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -250,9 +265,11 @@ pub enum SendError {
     Exited,
     /// The connection didn't negotiate the features the input needs.
     NotNegotiated(Features),
-    /// The input alone exceeds [`MAX_INPUT_BYTES`].
+    /// The input has more text than the shim takes in one event,
+    /// [`chasm_shim_protocol::MAX_INPUT_TEXT`].
     TooLarge,
-    /// The input queue is full; try again once the shim has taken some.
+    /// The input queue was full, and nothing more is taken until the shim
+    /// has all of it.
     Full,
     /// A history request is already waiting for its reply.
     Busy,
@@ -397,7 +414,8 @@ impl Viewer {
 
     /// Attaches again to `target` through `connector`, preserving the
     /// verified child identity, size, theme, focus, and parked state from
-    /// this viewer.
+    /// this viewer. The new viewer takes over the input the shim may not
+    /// have; this one is done.
     pub fn reattach(
         &self,
         target: Target,
@@ -508,9 +526,23 @@ impl Viewer {
         st.dirty
     }
 
-    /// Queues input for the current connection.
+    /// Queues input for the program. Without a connection it waits for the
+    /// next while [`Self::takes_input`] says so; mouse events don't wait
+    /// and are dropped.
     pub fn input(&self, event: InputEvent) -> Result<(), SendError> {
         self.shared.request(|s| s.input(event))
+    }
+
+    /// Whether what is typed reaches the program, now or after connecting
+    /// again. False once the run ended or can't be reached for good, and
+    /// between connections to a shim that can't tell what input it has.
+    pub fn takes_input(&self) -> bool {
+        self.shared.lock().takes_input()
+    }
+
+    /// Whether some input isn't known to have reached the shim.
+    pub fn input_waiting(&self) -> bool {
+        self.shared.lock().input_waiting()
     }
 
     /// Sets the terminal size, now and on every later connection. Queued

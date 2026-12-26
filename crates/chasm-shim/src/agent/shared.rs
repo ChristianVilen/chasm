@@ -1201,6 +1201,8 @@ impl Shim {
             }
             Request::Ack { .. } => {}
             Request::Input(_)
+            | Request::ResumeInput { .. }
+            | Request::NumberedInput { .. }
             | Request::Resize { .. }
             | Request::GetRows { .. }
             | Request::Frames { .. }

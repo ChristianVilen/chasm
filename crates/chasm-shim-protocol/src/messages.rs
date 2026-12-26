@@ -104,7 +104,22 @@ pub enum Request {
     Clear,
     /// Controller only, without logging or replay.
     Private(PrivateLine),
+    /// PTY: this connection sends the input of viewer `viewer`, an ID the
+    /// viewer drew at random and keeps across its connections. Answered by
+    /// [`Event::InputResumed`]. Needs [`Features::NUMBERED_INPUT`].
+    ResumeInput { viewer: u128 },
+    /// PTY: input `seq` of the viewer that [`Request::ResumeInput`] named,
+    /// counted from 1. The shim takes each number once and in order,
+    /// whichever connection brings it: one it has taken is only
+    /// acknowledged again, one that doesn't follow the last is ignored.
+    /// Acknowledged by [`Event::InputTaken`]. Needs
+    /// [`Features::NUMBERED_INPUT`].
+    NumberedInput { seq: u64, input: InputEvent },
 }
+
+/// The most text one input event may carry, as a paste or a key's text, in
+/// bytes. A PTY shim refuses more.
+pub const MAX_INPUT_TEXT: usize = 256 * 1024;
 
 /// The longest [`FindQuery::query`] a shim searches for, in bytes.
 pub const MAX_FIND_QUERY: usize = 4096;
@@ -349,6 +364,20 @@ pub enum Event {
     Found(Found),
     /// Unspooled response or provider notification for the controller.
     Private(PrivateLine),
+    /// PTY: answer to [`Request::ResumeInput`]: the last input taken from
+    /// the viewer, or `None` if the shim doesn't know it. It remembers a
+    /// viewer while that is connected, and a bounded number of others.
+    InputResumed {
+        taken: Option<u64>,
+    },
+    /// PTY: every [`Request::NumberedInput`] up to `seq` is taken: it goes
+    /// to the program without the viewer's help. With `resend`, input after
+    /// it was turned away because the program wasn't reading and there was
+    /// no room, and has to be sent again; there is room now.
+    InputTaken {
+        seq: u64,
+        resend: bool,
+    },
 }
 
 /// Where a [`Request::Find`]'s query matched: every match in primary

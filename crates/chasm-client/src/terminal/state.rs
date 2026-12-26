@@ -2,17 +2,17 @@
 //! resync, history replies, effects and the outgoing queue. The driver in
 //! the parent module holds it behind one mutex.
 
-use std::collections::VecDeque;
 use std::mem;
 
 use chasm_shim_protocol::{
-    Effect, Event, Features, FindQuery, Frame, Gated, Hyperlink, InputEvent, Key, PROTOCOL,
-    Request, Row, Screen, ShimKind,
+    Effect, Event, Features, FindQuery, Frame, Gated, Hyperlink, InputEvent, PROTOCOL, Request,
+    Row, Screen, ShimKind,
 };
 
+use super::input::Input;
 use super::{
-    Attached, Damage, Failure, HistoryPage, MAX_EFFECTS, MAX_INPUT_BYTES, MAX_INPUT_EVENTS,
-    Refused, SendError, Status, Target, Updates,
+    Attached, Damage, Failure, HistoryPage, MAX_EFFECTS, Refused, SendError, Status, Target,
+    Updates,
 };
 
 /// The features a viewer offers: those whose events it handles and whose
@@ -27,7 +27,8 @@ pub(super) const OFFERED: Features = Features(
         | Features::PACKED_FRAMES.0
         | Features::PAUSE_FRAMES.0
         | Features::FIND.0
-        | Features::CLEAR.0,
+        | Features::CLEAR.0
+        | Features::NUMBERED_INPUT.0,
 );
 
 /// The most shifts [`Updates::shifts`] holds; more come as
@@ -119,6 +120,8 @@ fn event_name(event: &Event) -> &'static str {
         Event::Refused { .. } => "Refused",
         Event::Ownership { .. } => "Ownership",
         Event::Found(_) => "Found",
+        Event::InputResumed { .. } => "InputResumed",
+        Event::InputTaken { .. } => "InputTaken",
     }
 }
 
@@ -135,9 +138,11 @@ struct PendingRows {
 }
 
 /// Requests waiting for the writer of the current connection, taken in
-/// this order. Only input is queued in full, and it is bounded.
+/// this order, ahead of [`Input`].
 #[derive(Debug, Default)]
 pub(super) struct Outbox {
+    /// Ask how much input the shim took (`ResumeInput`).
+    resume: Option<Request>,
     /// Ask for a full frame (`Attach`).
     resync: bool,
     resize: Option<Request>,
@@ -151,8 +156,6 @@ pub(super) struct Outbox {
     find: Option<Request>,
     /// Clear the scrollback and the rows above the cursor (`Clear`).
     clear: bool,
-    input: VecDeque<InputEvent>,
-    input_bytes: usize,
 }
 
 impl Outbox {
@@ -178,6 +181,8 @@ pub(super) struct State {
     /// another child is not the same run.
     pinned_pid: Option<i32>,
     pub out: Outbox,
+    /// What was typed and pasted, across connections.
+    input: Input,
     /// The last size asked for, sent again on each new connection: it is
     /// the view's state, not input.
     size: Option<Request>,
@@ -209,6 +214,7 @@ impl State {
             conns: 0,
             pinned_pid: None,
             out: Outbox::default(),
+            input: Input::new(),
             size: None,
             theme: None,
             focused: false,
@@ -223,8 +229,12 @@ impl State {
 
     /// A state for a new viewer on the same run: the view's size, theme
     /// and focus carry over, and so does the child connections must reach.
-    pub fn successor(&self) -> Self {
+    /// Input the shim may not have goes over to it.
+    pub fn successor(&mut self) -> Self {
+        let mut input = mem::replace(&mut self.input, Input::new());
+        input.disconnected();
         Self {
+            input,
             pinned_pid: self.pinned_pid,
             size: self.size.clone(),
             theme: self.theme.clone(),
@@ -316,6 +326,8 @@ impl State {
         self.conns += 1;
         self.conn = self.conns;
         self.out.clear();
+        self.input.connected(features);
+        self.out.resume = self.input.resume();
         self.out.resize.clone_from(&self.size);
         self.out.theme.clone_from(&self.theme);
         // After the size and theme, so taking ownership applies both.
@@ -353,14 +365,14 @@ impl State {
         }
     }
 
-    /// Connection `conn` closed. Whatever it hadn't written is dropped,
-    /// never sent on another connection: the shim may have received part
-    /// of it.
+    /// Connection `conn` closed. Its requests are dropped; input waits
+    /// for the next one, if the shim can tell what it has.
     pub fn disconnected(&mut self, conn: u64) -> bool {
         if self.conn != conn {
             return false;
         }
         self.end_connection(false);
+        self.input.disconnected();
         matches!(self.status, Status::Ready(_)) && self.set_status(Status::Connecting)
     }
 
@@ -368,6 +380,7 @@ impl State {
     /// to tell.
     pub fn exited(&mut self, status: Option<i32>, signal: Option<i32>) -> bool {
         self.end_connection(true);
+        self.input.clear();
         self.set_status(Status::Exited { status, signal })
     }
 
@@ -379,6 +392,10 @@ impl State {
 
     pub fn fail(&mut self, failure: Failure) -> bool {
         self.end_connection(false);
+        self.input.disconnected();
+        if failure.is_final() {
+            self.input.clear();
+        }
         self.set_status(Status::Failed(failure))
     }
 
@@ -390,24 +407,35 @@ impl State {
         }
     }
 
+    /// Whether input reaches the program, now or once there is a
+    /// connection again.
+    pub fn takes_input(&self) -> bool {
+        match &self.status {
+            Status::Exited { .. } => false,
+            Status::Failed(failure) if failure.is_final() => false,
+            _ => self.attached().is_ok() || self.input.outlives_connections(),
+        }
+    }
+
+    /// Whether the shim doesn't have, for all the viewer knows, everything
+    /// typed.
+    pub fn input_waiting(&self) -> bool {
+        !self.input.is_empty()
+    }
+
     pub fn input(&mut self, event: InputEvent) -> Result<(), SendError> {
-        let features = self.attached()?.features;
-        let required = event.required_features();
-        if !features.contains(required) {
-            return Err(SendError::NotNegotiated(required));
-        }
-        let bytes = input_bytes(&event);
-        if bytes > MAX_INPUT_BYTES {
-            return Err(SendError::TooLarge);
-        }
-        if self.out.input.len() >= MAX_INPUT_EVENTS
-            || self.out.input_bytes + bytes > MAX_INPUT_BYTES
-        {
-            return Err(SendError::Full);
-        }
-        self.out.input_bytes += bytes;
-        self.out.input.push_back(event);
-        Ok(())
+        let connected = match self.attached() {
+            Ok(attached) => {
+                let required = event.required_features();
+                if !attached.features.contains(required) {
+                    return Err(SendError::NotNegotiated(required));
+                }
+                true
+            }
+            Err(_) if self.takes_input() => false,
+            Err(e) => return Err(e),
+        };
+        self.input.push(event, connected)
     }
 
     /// Records the size for later connections and, when attached, asks
@@ -441,14 +469,7 @@ impl State {
         // A refocus not yet sent is answered by this report or made moot.
         self.out.refocus = false;
         self.attached()?;
-        let report = InputEvent::Focus(focused);
-        match self.out.input.back_mut() {
-            Some(last @ InputEvent::Focus(_)) => *last = report,
-            _ => {
-                self.out.input_bytes += input_bytes(&report);
-                self.out.input.push_back(report);
-            }
-        }
+        self.input.focus(focused);
         Ok(())
     }
 
@@ -513,6 +534,9 @@ impl State {
             return None;
         }
         let out = &mut self.out;
+        if let Some(request) = out.resume.take() {
+            return Some(request);
+        }
         if mem::take(&mut out.resync) {
             return Some(Request::Attach { from_offset: 0 });
         }
@@ -537,9 +561,7 @@ impl State {
         if mem::take(&mut out.clear) {
             return Some(Request::Clear);
         }
-        let event = out.input.pop_front()?;
-        out.input_bytes -= input_bytes(&event);
-        Some(Request::Input(event))
+        self.input.next()
     }
 
     /// Applies an event from connection `conn`. Returns whether to wake
@@ -561,6 +583,17 @@ impl State {
             Event::Found(found) => {
                 self.updates.found = Some(found);
                 self.changed()
+            }
+            Event::InputResumed { taken } => {
+                self.input.resumed(taken);
+                false
+            }
+            Event::InputTaken { seq, resend } => {
+                self.input.taken(seq);
+                if resend {
+                    self.input.send_again();
+                }
+                false
             }
             Event::Ownership { owned } => match &mut self.status {
                 Status::Ready(attached) if attached.owned.is_some() => {
@@ -740,27 +773,14 @@ fn copy_all_but_rows(dst: &mut Screen, src: &Screen) {
     dst.title.clone_from(title);
 }
 
-/// What an input event costs the queue: its text, plus a fixed amount.
-pub fn input_bytes(event: &InputEvent) -> usize {
-    const FIXED: usize = 16;
-    FIXED
-        + match event {
-            InputEvent::Key { key, text, .. } => {
-                let key_len = match key {
-                    Key::Char(s) => s.len(),
-                    _ => 0,
-                };
-                key_len + text.as_ref().map_or(0, String::len)
-            }
-            InputEvent::Paste(text) | InputEvent::ImeCommit { text } => text.len(),
-            InputEvent::Mouse { .. } | InputEvent::Focus(_) | InputEvent::Theme { .. } => 0,
-        }
-}
-
 #[cfg(test)]
 mod tests {
-    use chasm_shim_protocol::{Cell, Cursor, CursorShape, Mods, Refusal, Rgb, Width};
+    use chasm_shim_protocol::{
+        Button, Cell, Cursor, CursorShape, Key, MAX_INPUT_TEXT, Mods, MouseKind, Refusal, Rgb,
+        Width,
+    };
 
+    use super::super::{MAX_INPUT_BYTES, MAX_INPUT_EVENTS};
     use super::*;
 
     fn target() -> Target {
@@ -846,9 +866,12 @@ mod tests {
         Event::Frame(Box::new(f.clone()))
     }
 
+    /// What a shim from before numbered input negotiates.
+    const UNNUMBERED: Features = Features(OFFERED.0 & !Features::NUMBERED_INPUT.0);
+
     fn ready() -> State {
         let mut state = State::new();
-        state.connected(10, "b".into(), OFFERED).unwrap();
+        state.connected(10, "b".into(), UNNUMBERED).unwrap();
         state.take_updates();
         state
     }
@@ -930,9 +953,8 @@ mod tests {
     }
 
     #[test]
-    fn no_input_before_a_verified_connection_or_after_exit() {
+    fn no_input_after_exit() {
         let mut state = State::new();
-        assert_eq!(state.input(key("a")), Err(SendError::NotReady));
         let (conn, _) = state.connected(10, "b".into(), Features::EMPTY).unwrap();
         state.input(key("a")).unwrap();
         state.apply(
@@ -963,14 +985,18 @@ mod tests {
     #[test]
     fn input_is_bounded_by_count_and_bytes() {
         let mut state = ready();
-        let big = "x".repeat(MAX_INPUT_BYTES);
+        let big = "x".repeat(MAX_INPUT_TEXT + 1);
         assert_eq!(
             state.input(InputEvent::Paste(big)),
             Err(SendError::TooLarge)
         );
-        let half = "x".repeat(MAX_INPUT_BYTES / 2);
-        state.input(InputEvent::Paste(half.clone())).unwrap();
-        assert_eq!(state.input(InputEvent::Paste(half)), Err(SendError::Full));
+        let most = "x".repeat(MAX_INPUT_TEXT);
+        for _ in 1..MAX_INPUT_BYTES / MAX_INPUT_TEXT {
+            state.input(InputEvent::Paste(most.clone())).unwrap();
+        }
+        assert_eq!(state.input(InputEvent::Paste(most)), Err(SendError::Full));
+        // What would fit isn't taken after it either.
+        assert_eq!(state.input(key("a")), Err(SendError::Full));
         drain(&mut state);
         for _ in 0..MAX_INPUT_EVENTS {
             state.input(key("a")).unwrap();
@@ -989,9 +1015,183 @@ mod tests {
         state.disconnected(first);
         assert!(matches!(state.status, Status::Connecting));
         assert_eq!(state.next_request(first), None);
-        let (second, _) = state.connected(10, "b".into(), OFFERED).unwrap();
+        let (second, _) = state.connected(10, "b".into(), UNNUMBERED).unwrap();
         assert_ne!(first, second);
         assert!(drain(&mut state).is_empty());
+        // Nor is anything taken between connections.
+        state.disconnected(second);
+        assert!(!state.takes_input());
+        assert_eq!(state.input(key("a")), Err(SendError::NotReady));
+    }
+
+    #[test]
+    fn what_is_typed_before_the_first_connection_fits_an_older_shim() {
+        let mut state = State::new();
+        state.input(key("a")).unwrap();
+        state
+            .input(InputEvent::ImeCommit { text: "éa".into() })
+            .unwrap();
+        state.connected(10, "b".into(), Features::EMPTY).unwrap();
+        let typed = |c: &str| InputEvent::key(Key::Char(c.into()), Mods::default(), Some(c.into()));
+        let sent = [key("a"), typed("é"), typed("a")].map(Request::Input);
+        assert_eq!(drain(&mut state), sent);
+    }
+
+    /// Connects `state` to a shim that takes numbered input and last took
+    /// `taken`.
+    fn connect(state: &mut State, taken: Option<u64>) {
+        let (conn, _) = state.connected(10, "b".into(), OFFERED).unwrap();
+        let asked = drain(state);
+        assert!(
+            matches!(asked[..], [Request::ResumeInput { .. }]),
+            "input before the answer: {asked:?}"
+        );
+        state.apply(conn, Event::InputResumed { taken });
+    }
+
+    fn drop_connection(state: &mut State) {
+        let conn = state.conn;
+        state.disconnected(conn);
+    }
+
+    fn take(state: &mut State, seq: u64, resend: bool) {
+        state.apply(state.conn, Event::InputTaken { seq, resend });
+    }
+
+    /// The numbers and keys sent next, all of them numbered.
+    fn sent(state: &mut State) -> Vec<(u64, InputEvent)> {
+        let sent = drain(state).into_iter().map(|r| match r {
+            Request::NumberedInput { seq, input } => (seq, input),
+            other => panic!("{other:?}"),
+        });
+        sent.collect()
+    }
+
+    #[test]
+    fn input_not_acknowledged_is_sent_again_and_what_is_typed_meanwhile_follows() {
+        let mut state = State::new();
+        state.input(key("a")).unwrap();
+        connect(&mut state, None);
+        state.input(key("b")).unwrap();
+        state.input(key("c")).unwrap();
+        assert_eq!(
+            sent(&mut state),
+            [(1, key("a")), (2, key("b")), (3, key("c"))]
+        );
+        take(&mut state, 1, false);
+
+        // The shim took b, and the answer was lost.
+        drop_connection(&mut state);
+        assert!(state.takes_input() && state.input_waiting());
+        state.input(key("d")).unwrap();
+        connect(&mut state, Some(2));
+        assert_eq!(sent(&mut state), [(3, key("c")), (4, key("d"))]);
+
+        // It drops again before anything arrived, and once more before
+        // the shim even answered.
+        drop_connection(&mut state);
+        state.connected(10, "b".into(), OFFERED).unwrap();
+        state.input(key("e")).unwrap();
+        drop_connection(&mut state);
+        connect(&mut state, Some(2));
+        let rest = [(3, key("c")), (4, key("d")), (5, key("e"))];
+        assert_eq!(sent(&mut state), rest);
+        take(&mut state, 5, false);
+        assert!(!state.input_waiting());
+
+        // A new viewer takes over from one that gave up or was closed.
+        state.input(key("f")).unwrap();
+        assert_eq!(sent(&mut state), [(6, key("f"))]);
+        state.fail(Failure::Unreachable("gone".into()));
+        state.input(key("g")).unwrap();
+        let mut next = state.successor();
+        assert!(!state.input_waiting());
+        connect(&mut next, Some(5));
+        assert_eq!(sent(&mut next), [(6, key("f")), (7, key("g"))]);
+    }
+
+    #[test]
+    fn input_the_shim_had_no_room_for_is_sent_again() {
+        let mut state = State::new();
+        connect(&mut state, None);
+        for c in ["a", "b", "c"] {
+            state.input(key(c)).unwrap();
+        }
+        assert_eq!(sent(&mut state).len(), 3);
+        take(&mut state, 1, true);
+        assert_eq!(sent(&mut state), [(2, key("b")), (3, key("c"))]);
+    }
+
+    #[test]
+    fn input_is_dropped_with_its_run_or_when_the_shim_forgot_the_viewer() {
+        let mut state = State::new();
+        connect(&mut state, None);
+        state.input(key("a")).unwrap();
+        drop_connection(&mut state);
+        assert!(state.connected(11, "b".into(), OFFERED).is_err());
+        state.fail(Failure::Mismatch("another child".into()));
+        assert!(!state.input_waiting() && !state.takes_input());
+        assert_eq!(state.input(key("b")), Err(SendError::NotReady));
+
+        let mut state = State::new();
+        connect(&mut state, None);
+        state.input(key("a")).unwrap();
+        drop_connection(&mut state);
+        connect(&mut state, None);
+        assert!(drain(&mut state).is_empty());
+        state.input(key("b")).unwrap();
+        assert_eq!(sent(&mut state), [(1, key("b"))]);
+    }
+
+    #[test]
+    fn a_full_queue_takes_nothing_until_the_shim_has_it_all() {
+        let mut state = State::new();
+        connect(&mut state, None);
+        for _ in 0..MAX_INPUT_EVENTS {
+            state.input(key("a")).unwrap();
+        }
+        assert_eq!(state.input(key("b")), Err(SendError::Full));
+        assert_eq!(sent(&mut state).len(), MAX_INPUT_EVENTS);
+        take(&mut state, MAX_INPUT_EVENTS as u64 - 1, false);
+        drop_connection(&mut state);
+        assert_eq!(state.input(key("b")), Err(SendError::Full));
+        connect(&mut state, Some(MAX_INPUT_EVENTS as u64));
+        state.input(key("c")).unwrap();
+        assert_eq!(sent(&mut state), [(MAX_INPUT_EVENTS as u64 + 1, key("c"))]);
+    }
+
+    #[test]
+    fn mouse_events_are_not_sent_late_but_a_held_button_is_released() {
+        let mouse = |kind, col| InputEvent::Mouse {
+            col,
+            row: 1,
+            button: Button::Left,
+            kind,
+            mods: Mods::default(),
+        };
+        let mut state = State::new();
+        connect(&mut state, None);
+        state.input(mouse(MouseKind::Press, 3)).unwrap();
+        assert_eq!(
+            drain(&mut state),
+            [Request::Input(mouse(MouseKind::Press, 3))]
+        );
+        state.input(mouse(MouseKind::Motion, 4)).unwrap();
+        state.input(key("a")).unwrap();
+        drop_connection(&mut state);
+        for kind in [MouseKind::Motion, MouseKind::Release, MouseKind::Press] {
+            state.input(mouse(kind, 5)).unwrap();
+        }
+        connect(&mut state, Some(0));
+        state.input(mouse(MouseKind::Release, 6)).unwrap();
+        let release = mouse(MouseKind::Release, 3);
+        assert_eq!(sent(&mut state), [(1, key("a")), (2, release)]);
+
+        // However much of it there is, typing has room.
+        for _ in 0..2 * MAX_INPUT_EVENTS {
+            state.input(mouse(MouseKind::Motion, 7)).unwrap();
+        }
+        state.input(key("b")).unwrap();
     }
 
     #[test]
@@ -1008,7 +1208,7 @@ mod tests {
         assert_eq!(drain(&mut state), vec![resize(90)]);
         let conn = state.conn;
         state.disconnected(conn);
-        state.connected(10, "b".into(), OFFERED).unwrap();
+        state.connected(10, "b".into(), UNNUMBERED).unwrap();
         assert_eq!(drain(&mut state), vec![resize(90)]);
     }
 
@@ -1031,7 +1231,7 @@ mod tests {
         assert_eq!(state.set_theme(theme.clone()), Err(SendError::NotReady));
         assert_eq!(state.set_focus(true), Err(SendError::NotReady));
         assert_eq!(state.resize(resize.clone()), Err(SendError::NotReady));
-        state.connected(10, "b".into(), OFFERED).unwrap();
+        state.connected(10, "b".into(), UNNUMBERED).unwrap();
         let restored = vec![
             resize.clone(),
             Request::Input(theme.clone()),
@@ -1052,7 +1252,7 @@ mod tests {
         // Unfocused, a new connection doesn't take ownership.
         let conn = state.conn;
         state.disconnected(conn);
-        state.connected(10, "b".into(), OFFERED).unwrap();
+        state.connected(10, "b".into(), UNNUMBERED).unwrap();
         assert_eq!(drain(&mut state), restored[..2]);
 
         // A full input queue doesn't lose focus; reports not yet sent
@@ -1072,7 +1272,7 @@ mod tests {
             Err(Failure::Mismatch(_))
         ));
         let mut next = state.successor();
-        next.connected(10, "b".into(), OFFERED).unwrap();
+        next.connected(10, "b".into(), UNNUMBERED).unwrap();
         assert_eq!(drain(&mut next), restored);
     }
 
@@ -1260,7 +1460,7 @@ mod tests {
         let mut state = ready();
         let old = state.conn;
         state.disconnected(old);
-        state.connected(10, "b".into(), OFFERED).unwrap();
+        state.connected(10, "b".into(), UNNUMBERED).unwrap();
         assert!(!state.apply(old, frame(&full(1, 1, "a"))));
         assert!(!state.apply(old, Event::Effect(Effect::Bell)));
         assert!(state.screen.is_none());
@@ -1397,7 +1597,7 @@ mod tests {
         state.apply(conn, rows_reply(Some(1)));
         state.disconnected(conn);
         assert!(state.take_updates().pages.is_empty());
-        let (conn, _) = state.connected(10, "b".into(), OFFERED).unwrap();
+        let (conn, _) = state.connected(10, "b".into(), UNNUMBERED).unwrap();
         assert_eq!(state.get_rows(0, 1), Err(SendError::NotReady));
         // A delta of the old stream is no use; the new full frame is.
         assert!(!state.apply(conn, frame(&delta(&full(1, 1, "a"), "x"))));
@@ -1455,7 +1655,7 @@ mod tests {
         // A reconnect before the consumer took the drop wakes it once.
         state.take_updates();
         assert!(state.disconnected(conn));
-        let (_, wake) = state.connected(10, "b".into(), OFFERED).unwrap();
+        let (_, wake) = state.connected(10, "b".into(), UNNUMBERED).unwrap();
         assert!(!wake);
     }
 

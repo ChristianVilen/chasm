@@ -356,6 +356,21 @@ fn each_gated_message_needs_its_own_feature() {
         ),
         (Request::Find(FindQuery::default()), Features::FIND),
         (Request::Clear, Features::CLEAR),
+        (Request::ResumeInput { viewer: 1 }, Features::NUMBERED_INPUT),
+        (
+            Request::NumberedInput {
+                seq: 1,
+                input: key(KeyKind::Press),
+            },
+            Features::NUMBERED_INPUT,
+        ),
+        (
+            Request::NumberedInput {
+                seq: 1,
+                input: key(KeyKind::Release),
+            },
+            Features(Features::NUMBERED_INPUT.0 | Features::KEY_EVENTS.0),
+        ),
         (
             Request::SignalForeground { sig: 2, pgid: 2 },
             Features::SIGNAL_FOREGROUND,
@@ -365,6 +380,17 @@ fn each_gated_message_needs_its_own_feature() {
         (Event::Ownership { owned: true }, Features::OWNERSHIP),
         (Event::Private(PrivateLine(vec![])), Features::PRIVATE_RPC),
         (Event::Found(Found::default()), Features::FIND),
+        (
+            Event::InputResumed { taken: None },
+            Features::NUMBERED_INPUT,
+        ),
+        (
+            Event::InputTaken {
+                seq: 1,
+                resend: false,
+            },
+            Features::NUMBERED_INPUT,
+        ),
         (frame(false), Features::PALETTE_RESETS),
         (
             Event::Frame(Box::new(Frame {

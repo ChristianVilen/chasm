@@ -26,11 +26,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chasm_client::ssh::{RemoteTerminalConnector, SshConfig};
-use chasm_client::terminal::{SendError, ShimSocket, Status, Target as TerminalTarget, Viewer};
+use chasm_client::terminal::{
+    SendError, ShimSocket, Status, Target as TerminalTarget, Viewer, fit,
+};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
 use chasm_shim_protocol::{
-    Effect, InputEvent, Key, KeyKind, MAX_CELLS, MAX_COLS, MAX_ROWS, Mods, Screen,
+    Effect, Features, InputEvent, Key, KeyKind, MAX_CELLS, MAX_COLS, MAX_ROWS, Mods, Screen,
 };
 use chasm_ui::tokens::ty::{self, Typed};
 use chasm_ui::tokens::{border, color, radius, space};
@@ -46,7 +48,7 @@ use crate::geometry::CellGeometry;
 use crate::ime::{Preedit, ime_layer};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::keyboard::PastePrimary;
-use crate::keyboard::{Clear, KEY_CONTEXT, KeyDown, Keyboard, Paste, SelectAll, fit};
+use crate::keyboard::{Clear, KEY_CONTEXT, KeyDown, Keyboard, Paste, SelectAll, key_events};
 use crate::pointer;
 use crate::theme::TerminalTheme;
 use crate::trace;
@@ -290,9 +292,9 @@ pub struct TerminalPane {
     _blink: Option<Task<()>>,
     keyboard: Keyboard,
     pending_paste: Option<paste::Pending>,
-    /// What was typed before the terminal first takes input: for a new
-    /// one from when it was asked for, for one on a server from when it is
-    /// opened here.
+    /// What was typed before the terminal first connects: for a new one
+    /// from when it was asked for, for one on a server from when it is
+    /// opened here. The viewer keeps what comes after.
     ahead: Option<paste::Ahead>,
     /// It takes the keys without being on screen, so it has no size.
     offstage: bool,
@@ -393,6 +395,7 @@ impl TerminalPane {
             window,
             cx,
         );
+        pane.ahead = Some(paste::Ahead::default());
         pane.suspended = true;
         pane.needs_reattach = true;
         pane.waiting_for_host = waiting_for_host;
@@ -659,10 +662,8 @@ impl TerminalPane {
                 self.pending_paste = None;
                 self.ahead = None;
             }
-            let accepts = self.takes_input();
-            self.view
-                .update(cx, |view, cx| view.set_takes_input(accepts, cx));
-            if !accepts {
+            self.sync_mouse(cx);
+            if !self.takes_input() {
                 self.keyboard.reset();
                 self.preedit = None;
             }
@@ -697,18 +698,18 @@ impl TerminalPane {
                     viewer.disconnect();
                 }
                 self.needs_reattach = true;
-                self.keyboard.reset();
-                self.preedit = None;
-                let pending = self.pending_paste.take();
-                if pending.is_some_and(|p| p.sending().is_some()) {
-                    self.paste_failed = Some("Files not sent: the server disconnected".into());
+                if !self.takes_input() {
+                    self.keyboard.reset();
+                    self.preedit = None;
+                }
+                if self.pending_paste.is_some() {
+                    let why = "Files not sent: the server disconnected".into();
+                    self.paste_failed = Some(self.drop_paste(why).into());
                 }
                 self._blink = None;
                 self.blink_off = false;
             }
-            let accepts = self.takes_input();
-            self.view
-                .update(cx, |view, cx| view.set_takes_input(accepts, cx));
+            self.sync_mouse(cx);
             cx.notify();
         }
     }
@@ -751,9 +752,7 @@ impl TerminalPane {
                 Ok(ReconnectOutcome::WaitingForHost) => {
                     self.needs_reattach = true;
                     self.waiting_for_host = true;
-                    let accepts = self.takes_input();
-                    self.view
-                        .update(cx, |view, cx| view.set_takes_input(accepts, cx));
+                    self.sync_mouse(cx);
                     cx.notify();
                 }
                 Err(err) => self.show_notice(err, cx),
@@ -793,12 +792,11 @@ impl TerminalPane {
         self.suspended = false;
         self.needs_reattach = false;
         self.waiting_for_host = false;
-        // Typing for a terminal that takes no input yet goes on.
-        if self.ahead.is_none() {
+        // Keys held and a composition go on where typing does.
+        if !self.takes_input() {
             self.keyboard.reset();
             self.preedit = None;
         }
-        self.pending_paste = None;
         self.send_theme(cx);
         if let Some((cols, rows, w, h)) = self.size
             && let Some(viewer) = &self.viewer
@@ -808,9 +806,7 @@ impl TerminalPane {
         if let Some(viewer) = &self.viewer {
             viewer.set_focus(self.focused).ok();
         }
-        let accepts = self.takes_input();
-        self.view
-            .update(cx, |view, cx| view.set_takes_input(accepts, cx));
+        self.sync_mouse(cx);
         cx.notify();
     }
 
@@ -878,7 +874,7 @@ impl TerminalPane {
     ) {
         match request {
             ViewRequest::Input(input) => {
-                if !self.takes_input() || self.ahead.is_some() {
+                if !self.takes_mouse() {
                     return;
                 }
                 let Some(viewer) = &self.viewer else {
@@ -1014,9 +1010,13 @@ impl TerminalPane {
             _ => None,
         };
         if next_conn != self.last_conn {
-            // Never carry key-release or IME composition state across drops
-            // or reconnects to a different connection generation.
-            if self.ahead.is_none() {
+            // Where input doesn't outlive the connection, neither do the
+            // keys held and the composition.
+            let outlives = match &updates.status {
+                Status::Ready(attached) => attached.features.contains(Features::NUMBERED_INPUT),
+                _ => viewer.takes_input(),
+            };
+            if self.ahead.is_none() && !outlives {
                 self.keyboard.reset();
                 self.preedit = None;
             }
@@ -1025,7 +1025,15 @@ impl TerminalPane {
         if updates.status != self.status {
             reattached = matches!(updates.status, Status::Ready(_));
             self.status = updates.status;
-            if matches!(self.status, Status::Exited { .. } | Status::Failed(_)) {
+            let ended = match &self.status {
+                Status::Exited { .. } => true,
+                Status::Failed(failure) => failure.is_final(),
+                Status::Connecting | Status::Ready(_) => false,
+            };
+            if ended {
+                self.ahead = None;
+            }
+            if !self.takes_input() {
                 self.pending_paste = None;
             }
             cx.notify();
@@ -1033,10 +1041,7 @@ impl TerminalPane {
         if matches!(self.status, Status::Ready(_)) && !self.suspended {
             self.send_ahead(cx);
         }
-        // Pane is the single source of truth for effective input eligibility.
-        let accepts = self.takes_input();
-        self.view
-            .update(cx, |view, cx| view.set_takes_input(accepts, cx));
+        self.sync_mouse(cx);
         self.find_updates(updates.found.take(), reattached, cx);
         for effect in updates.effects {
             cx.emit(match effect {
@@ -1160,15 +1165,20 @@ impl TerminalPane {
         }
     }
 
-    /// Whether the program can take input. Remote terminals require a live
-    /// verified `Ready` stream so offline keystrokes are discarded instead of
-    /// buffered or sent later. What is typed for a new one is kept until it
-    /// first has that.
+    /// Whether what is typed reaches the program, now or, kept in order,
+    /// once it is connected again. A shim that can't tell what it has gets
+    /// only what is typed while connected.
     fn takes_input(&self) -> bool {
-        if self.ahead.is_some() {
-            return !self.host_ended;
+        if self.host_ended || matches!(self.status, Status::Exited { .. }) {
+            return false;
         }
-        if self.host_ended || self.suspended || self.needs_reattach {
+        self.ahead.is_some() || self.viewer.as_ref().is_some_and(Viewer::takes_input)
+    }
+
+    /// Whether the program gets mouse reports: they don't wait for a
+    /// connection, so without one the mouse stays local.
+    fn takes_mouse(&self) -> bool {
+        if self.host_ended || self.suspended || self.needs_reattach || self.ahead.is_some() {
             return false;
         }
         if self.endpoint.is_remote() {
@@ -1178,6 +1188,12 @@ impl TerminalPane {
         } else {
             !matches!(self.status, Status::Exited { .. } | Status::Failed(_))
         }
+    }
+
+    fn sync_mouse(&self, cx: &mut Context<Self>) {
+        let takes = self.takes_mouse();
+        self.view
+            .update(cx, |view, cx| view.set_takes_input(takes, cx));
     }
 
     /// Prints a trace line with the screen's revision.
@@ -1196,14 +1212,25 @@ impl TerminalPane {
         match self.status {
             Status::Failed(_) => {
                 if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                    // After something typed it ends that line too.
+                    let types = self.has_ahead()
+                        || self.pending_paste.is_some()
+                        || (self.viewer.as_ref()).is_some_and(Viewer::input_waiting);
+                    if types && let Some(events) = key_events(&event.keystroke) {
+                        for event in events {
+                            self.send_input(event, cx);
+                        }
+                    }
                     self.trigger_reconnect(window, cx);
                     cx.stop_propagation();
+                    return;
                 }
-                return;
+                if !self.takes_input() {
+                    return;
+                }
             }
             Status::Exited { .. } => return,
             _ if !self.takes_input() => {
-                // Discard offline input cleanly on disconnected/suspended remotes.
                 if self.endpoint.is_remote() || self.offstage {
                     cx.stop_propagation();
                 }
@@ -1408,20 +1435,22 @@ impl TerminalPane {
                 || self.needs_reattach
                 || matches!(self.status, Status::Failed(_))
                 || (is_remote && has_screen && matches!(self.status, Status::Connecting)));
-        let text: SharedString = if self.ahead.is_some() && self.needs_reattach {
-            if self.suspended && !self.waiting_for_host {
-                "Disconnected".into()
+        let blocked = !self.takes_input();
+        let reconnecting = || -> SharedString {
+            if blocked {
+                "Disconnected · reconnecting… (input blocked)".into()
             } else {
                 "Disconnected · reconnecting…".into()
             }
-        } else if self.suspended {
-            if self.waiting_for_host {
-                "Disconnected · reconnecting… (input blocked)".into()
-            } else {
+        };
+        let text: SharedString = if self.suspended && !self.waiting_for_host {
+            if blocked {
                 "Disconnected · input blocked".into()
+            } else {
+                "Disconnected".into()
             }
-        } else if self.needs_reattach {
-            "Disconnected · reconnecting… (input blocked)".into()
+        } else if self.suspended || self.needs_reattach {
+            reconnecting()
         } else {
             match &self.status {
                 Status::Connecting if !has_screen => {
@@ -1439,9 +1468,7 @@ impl TerminalPane {
                             .child("Connecting…"),
                     );
                 }
-                Status::Connecting if is_remote => {
-                    "Disconnected · reconnecting… (input blocked)".into()
-                }
+                Status::Connecting if is_remote => reconnecting(),
                 Status::Connecting => "Reconnecting…".into(),
                 Status::Ready(_) => {
                     let sending = || Some(self.pending_paste.as_ref()?.sending()?.into());
@@ -1453,7 +1480,10 @@ impl TerminalPane {
                     (Some(status), None) => format!("Exited with status {status}").into(),
                     (None, None) => "Exited".into(),
                 },
-                Status::Failed(failure) => format!("{failure}. Input is blocked.").into(),
+                Status::Failed(failure) if blocked => {
+                    format!("{failure}. Input is blocked.").into()
+                }
+                Status::Failed(failure) => format!("{failure}.").into(),
             }
         };
         let fg = if (self.suspended && !self.waiting_for_host)

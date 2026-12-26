@@ -34,6 +34,16 @@
 //! while nobody owns or claims them, and get clipboard writes while
 //! nobody owns the terminal. A controller never does either.
 //!
+//! # Input
+//!
+//! A viewer that negotiated `Features::NUMBERED_INPUT` numbers its input
+//! under an ID it keeps when it connects again, and sends again what it
+//! doesn't know to be taken. The shim remembers the last number it took of
+//! each viewer, so that each reaches the program once and in order,
+//! whichever connection brings it first. While the program isn't reading
+//! and the queue for it is full, nothing is taken; the viewer is told to
+//! send again once there is room.
+//!
 //! A connection's writer renders the frame it sends from the terminal as
 //! it is at that moment, against what that client was last sent. A slow
 //! client gets fewer, larger frames; frames are never queued.
@@ -76,8 +86,8 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::term::TermMode;
 use chasm_shim_protocol::{
-    Effect, Event, Features, Gated, InputEvent, Key, MAX_CELLS, MAX_COLS, MAX_ROWS, Meta, PROTOCOL,
-    Refusal, Request, Role, ShimKind, write_gated,
+    Effect, Event, Features, Gated, InputEvent, Key, MAX_CELLS, MAX_COLS, MAX_INPUT_TEXT, MAX_ROWS,
+    Meta, PROTOCOL, Refusal, Request, Role, ShimKind, write_gated,
 };
 
 use crate::common::{
@@ -129,8 +139,9 @@ struct Batch {
     sync_deadline: Option<Instant>,
 }
 
-/// Most text one input event may carry, as a paste or a key's text.
-const MAX_TEXT: usize = 256 * 1024;
+/// How many viewers' input numbers are remembered, besides those of the
+/// viewers connected.
+const MAX_VIEWERS: usize = 256;
 
 /// Runs the shim for the session in `dir` until its child has exited and
 /// `exit.json` is written.
@@ -193,7 +204,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     });
     thread::spawn({
         let shim = shim.clone();
-        move || write_pty(writer, &shim.writes)
+        move || write_pty(writer, &shim.writes, || shim.ask_again())
     });
     thread::spawn({
         let shim = shim.clone();
@@ -330,14 +341,17 @@ fn spawn(
 }
 
 /// Writes query replies and input to the PTY in order, until the queue
-/// closes or the PTY stops taking them.
-fn write_pty(mut pty: Writer, queue: &WriteQueue) {
+/// closes or the PTY stops taking them. Calls `room` when input that was
+/// turned away may be tried again.
+fn write_pty(mut pty: Writer, queue: &WriteQueue, room: impl Fn()) {
     while let Some(bytes) = queue.next() {
         #[cfg(windows)]
         let written = pty.write_all(&bytes);
         #[cfg(unix)]
         let written = write_all(&mut pty, &bytes);
-        queue.done(bytes.len());
+        if queue.done(bytes.len()) {
+            room();
+        }
         if let Err(e) = written {
             log!("cannot write to the PTY: {e}");
             queue.close();
@@ -513,6 +527,9 @@ struct SearchRequest {
 struct State {
     roles: Roles,
     conns: HashMap<u64, Conn>,
+    /// The last input number taken of each viewer that numbers its input,
+    /// the one that connected last at the back.
+    viewers: VecDeque<(u128, u64)>,
     /// One waiting query per viewer, in order of first submission.
     searches: VecDeque<SearchRequest>,
     searching: Option<(u64, Arc<AtomicBool>)>,
@@ -581,6 +598,11 @@ struct Conn {
     /// Send what is queued, then close. Nothing more is queued.
     closing: bool,
     exit_sent: bool,
+    /// Whose numbered input it sends (`Request::ResumeInput`).
+    viewer: Option<u128>,
+    /// Numbered input was turned away for lack of room: ask for it again
+    /// once there is some.
+    turned_away: bool,
 }
 
 /// What sets when a connection's next frame is due, besides the time.
@@ -706,7 +728,46 @@ fn latest_only(event: &Event) -> Option<u8> {
         Event::Effect(Effect::Clipboard(_)) => Some(6),
         Event::Ownership { .. } => Some(7),
         Event::Found(_) => Some(9),
+        Event::InputTaken { resend: false, .. } => Some(10),
         _ => None,
+    }
+}
+
+/// Refuses more text than one event may carry.
+fn check_text(event: &InputEvent) -> Result<(), Event> {
+    let text = match event {
+        InputEvent::Paste(text) | InputEvent::ImeCommit { text } => text.len(),
+        InputEvent::Key { key, text, .. } => {
+            let key = match key {
+                Key::Char(c) => c.len(),
+                _ => 0,
+            };
+            key + text.as_ref().map_or(0, String::len)
+        }
+        _ => 0,
+    };
+    if text <= MAX_INPUT_TEXT {
+        return Ok(());
+    }
+    let detail =
+        format!("{text} bytes of text is over the {MAX_INPUT_TEXT}-byte limit; nothing was sent");
+    Err(refused(Refusal::BadRequest, None, detail))
+}
+
+/// The refusal for `len` bytes of input the queue rejected.
+fn not_queued(why: Rejected, len: usize) -> Event {
+    match why {
+        Rejected::Full => refused(
+            Refusal::Unavailable,
+            None,
+            "the program isn't reading its input; this input was dropped",
+        ),
+        Rejected::TooLarge => refused(
+            Refusal::BadRequest,
+            None,
+            format!("{len} bytes of input is more than the PTY queue holds"),
+        ),
+        Rejected::Closed => refused(Refusal::ChildExited, None, "input not sent"),
     }
 }
 
@@ -1197,21 +1258,8 @@ impl Shim {
     }
 
     fn input(&self, id: u64, event: InputEvent) {
-        let text = match &event {
-            InputEvent::Paste(text) | InputEvent::ImeCommit { text } => text.len(),
-            InputEvent::Key { key, text, .. } => {
-                let key = match key {
-                    Key::Char(c) => c.len(),
-                    _ => 0,
-                };
-                key + text.as_ref().map_or(0, String::len)
-            }
-            _ => 0,
-        };
-        if text > MAX_TEXT {
-            let detail =
-                format!("{text} bytes of text is over the {MAX_TEXT}-byte limit; nothing was sent");
-            self.reply(id, refused(Refusal::BadRequest, None, detail));
+        if let Err(refusal) = check_text(&event) {
+            self.reply(id, refusal);
             return;
         }
         match event {
@@ -1231,44 +1279,119 @@ impl Shim {
             }
             InputEvent::Focus(focused) => self.focus(id, focused),
             event => {
-                let mode = TermMode::from_bits_truncate(self.mode.load(Ordering::Relaxed));
-                if let Err(refusal) = self.push_input(encode(&event, mode), true) {
+                if let Err(refusal) = self.push_input(self.encode(&event), true) {
                     self.reply(id, refusal);
                 }
             }
         }
     }
 
+    fn encode(&self, event: &InputEvent) -> Vec<u8> {
+        let mode = TermMode::from_bits_truncate(self.mode.load(Ordering::Relaxed));
+        encode(event, mode)
+    }
+
+    /// Connection `id` goes on with the input of `viewer`.
+    fn resume_input(&self, id: u64, viewer: u128) {
+        let mut st = self.state();
+        if let Some(conn) = st.conns.get_mut(&id) {
+            conn.viewer = Some(viewer);
+        }
+        let taken = st.resume_viewer(viewer);
+        queue(&mut st, id, Event::InputResumed { taken });
+        drop(st);
+        self.changed.notify_all();
+    }
+
+    /// Takes input `seq` of connection `id`'s viewer if it is the next, all
+    /// under the state's lock, so that two connections of a viewer can't
+    /// both have it taken.
+    fn numbered_input(&self, id: u64, seq: u64, event: &InputEvent) {
+        // Input that can never be taken still uses up its number.
+        let bytes = match event {
+            InputEvent::Theme { .. } | InputEvent::Focus(_) => Err(refused(
+                Refusal::BadRequest,
+                None,
+                "themes and focus aren't numbered",
+            )),
+            event => check_text(event).map(|()| self.encode(event)),
+        };
+        let mut st = self.state();
+        let Some(last) = st.taken(id) else {
+            drop(st);
+            let detail = "numbered input before ResumeInput";
+            self.reply(id, refused(Refusal::BadRequest, None, detail));
+            return;
+        };
+        if seq > last + 1 {
+            // Input before it was turned away, and both come again.
+            return;
+        }
+        if seq == last + 1 {
+            let refusal = match bytes {
+                Err(refusal) => Some(refusal),
+                Ok(bytes) => {
+                    let len = bytes.len();
+                    match self.push_locked(&mut st, bytes, true) {
+                        Ok(()) => None,
+                        Err(Rejected::Full) => {
+                            if let Some(conn) = st.conns.get_mut(&id) {
+                                conn.turned_away = true;
+                            }
+                            return;
+                        }
+                        Err(e) => Some(not_queued(e, len)),
+                    }
+                }
+            };
+            st.set_taken(id, seq);
+            if let Some(refusal) = refusal {
+                queue(&mut st, id, refusal);
+            }
+        }
+        let seq = seq.max(last);
+        let resend = false;
+        queue(&mut st, id, Event::InputTaken { seq, resend });
+        drop(st);
+        self.changed.notify_all();
+    }
+
+    /// Asks the viewers whose numbered input was turned away to send it
+    /// again.
+    fn ask_again(&self) {
+        let mut st = self.state();
+        let ids: Vec<u64> = (st.conns.iter_mut())
+            .filter_map(|(id, c)| std::mem::take(&mut c.turned_away).then_some(*id))
+            .collect();
+        for id in ids {
+            if let Some(seq) = st.taken(id) {
+                let resend = true;
+                queue(&mut st, id, Event::InputTaken { seq, resend });
+            }
+        }
+        drop(st);
+        self.changed.notify_all();
+    }
+
     /// Queues input for the program, or says why it can't be. `typed` says
     /// whether someone sent it, rather than the terminal reporting a change.
     fn push_input(&self, bytes: Vec<u8>, typed: bool) -> Result<(), Event> {
+        let len = bytes.len();
+        self.push_locked(&mut self.state(), bytes, typed)
+            .map_err(|e| not_queued(e, len))
+    }
+
+    fn push_locked(&self, st: &mut State, bytes: Vec<u8>, typed: bool) -> Result<(), Rejected> {
         if bytes.is_empty() {
             return Ok(());
         }
-        let len = bytes.len();
-        // Marked before the writer can see the input, so its echo can't be
+        // Marked before the state is unlocked, so the echo can't be
         // published first. The queue's lock never takes the state's.
-        let mut st = self.state();
-        let pushed = self.writes.push(bytes, Class::Input);
-        if pushed.is_ok() {
-            st.last_input = Some(Instant::now());
-            st.input_unanswered = true;
-            st.typed |= typed;
-        }
-        drop(st);
-        pushed.map_err(|e| match e {
-            Rejected::Full => refused(
-                Refusal::Unavailable,
-                None,
-                "the program isn't reading its input; this input was dropped",
-            ),
-            Rejected::TooLarge => refused(
-                Refusal::BadRequest,
-                None,
-                format!("{len} bytes of input is more than the PTY queue holds"),
-            ),
-            Rejected::Closed => refused(Refusal::ChildExited, None, "input not sent"),
-        })
+        self.writes.push(bytes, Class::Input)?;
+        st.last_input = Some(Instant::now());
+        st.input_unanswered = true;
+        st.typed |= typed;
+        Ok(())
     }
 
     /// Handles a focus report from `id`. Gaining focus makes a viewer that
@@ -1482,6 +1605,38 @@ impl Shim {
 }
 
 impl State {
+    /// The last input taken of `viewer`, which connected, if it is known.
+    /// Forgets the viewers longest gone beyond [`MAX_VIEWERS`].
+    fn resume_viewer(&mut self, viewer: u128) -> Option<u64> {
+        let known = self.viewers.iter().position(|(v, _)| *v == viewer);
+        let taken = known.and_then(|i| self.viewers.remove(i)).map(|(_, n)| n);
+        self.viewers.push_back((viewer, taken.unwrap_or(0)));
+        let conns = &self.conns;
+        let mut excess = self.viewers.len().saturating_sub(MAX_VIEWERS);
+        self.viewers.retain(|(v, _)| {
+            let forget = excess > 0 && !conns.values().any(|c| c.viewer == Some(*v));
+            excess -= usize::from(forget);
+            !forget
+        });
+        taken
+    }
+
+    /// The last input taken of connection `id`'s viewer.
+    fn taken(&self, id: u64) -> Option<u64> {
+        let viewer = self.conns.get(&id)?.viewer?;
+        (self.viewers.iter().rev())
+            .find(|(v, _)| *v == viewer)
+            .map(|(_, taken)| *taken)
+    }
+
+    fn set_taken(&mut self, id: u64, seq: u64) {
+        let viewer = self.conns.get(&id).and_then(|c| c.viewer);
+        let mut viewers = self.viewers.iter_mut().rev();
+        if let Some((_, taken)) = viewers.find(|(v, _)| Some(*v) == viewer) {
+            *taken = seq;
+        }
+    }
+
     fn cancel_running(&self, id: u64) {
         if let Some((viewer, cancelled)) = &self.searching
             && *viewer == id
@@ -1567,7 +1722,8 @@ impl State {
 impl Service for Shim {
     fn features(&self, hello: &Hello) -> Features {
         // Any connection may type.
-        let mut features = Features::KEY_EVENTS.0 | Features::IME_COMMIT.0;
+        let mut features =
+            Features::KEY_EVENTS.0 | Features::IME_COMMIT.0 | Features::NUMBERED_INPUT.0;
         if hello.frames {
             features |= Features::PALETTE_RESETS.0
                 | Features::PACKED_FRAMES.0
@@ -1641,6 +1797,8 @@ impl Service for Shim {
                 exit_sent: false,
                 urgent: false,
                 paused: false,
+                viewer: None,
+                turned_away: false,
             },
         );
         self.changed.notify_all();
@@ -1660,6 +1818,8 @@ impl Service for Shim {
                 self.changed.notify_all();
             }
             Request::Input(event) => self.input(id, event),
+            Request::ResumeInput { viewer } => self.resume_input(id, viewer),
+            Request::NumberedInput { seq, input } => self.numbered_input(id, seq, &input),
             Request::Resize {
                 cols,
                 rows,
@@ -1943,6 +2103,8 @@ mod tests {
             paused: false,
             closing: false,
             exit_sent: false,
+            viewer: None,
+            turned_away: false,
         }
     }
 
@@ -1968,6 +2130,110 @@ mod tests {
             shim.state().conns.insert(id, viewer);
         }
         shim
+    }
+
+    fn typing(st: &mut State, id: u64) {
+        let mut viewer = conn(true, Some(0));
+        viewer.features = Features::NUMBERED_INPUT;
+        st.conns.insert(id, viewer);
+    }
+
+    fn events(shim: &Shim, id: u64) -> Vec<Event> {
+        let mut st = shim.state();
+        st.conns.get_mut(&id).unwrap().events.drain(..).collect()
+    }
+
+    fn taken(seq: u64, resend: bool) -> Event {
+        Event::InputTaken { seq, resend }
+    }
+
+    #[test]
+    fn numbered_input_is_taken_once_and_in_order_over_two_connections() {
+        let (pty, _slave) = test_pty();
+        let shim = search_shim(&pty);
+        for id in [1, 2] {
+            typing(&mut shim.state(), id);
+        }
+        let paste = |id, seq, text: &str| {
+            shim.numbered_input(id, seq, &InputEvent::Paste(text.into()));
+        };
+        paste(1, 1, "unannounced");
+        let refusal = &events(&shim, 1)[..];
+        assert!(matches!(refusal, [Event::Refused { .. }]), "{refusal:?}");
+
+        shim.resume_input(1, 7);
+        paste(1, 1, "a");
+        paste(1, 2, "b");
+        assert_eq!(
+            events(&shim, 1),
+            [Event::InputResumed { taken: None }, taken(2, false)]
+        );
+        // The viewer connects again and sends what it has no answer for,
+        // while the first connection still brings some of it.
+        shim.resume_input(2, 7);
+        paste(2, 2, "b");
+        paste(2, 3, "c");
+        paste(1, 3, "c");
+        paste(1, 5, "e");
+        paste(1, 4, "d");
+        paste(2, 4, "d");
+        paste(2, 5, "e");
+        assert_eq!(
+            events(&shim, 2),
+            [Event::InputResumed { taken: Some(2) }, taken(5, false)]
+        );
+        // Too much text is refused and uses up its number.
+        paste(2, 6, &"x".repeat(MAX_INPUT_TEXT + 1));
+        paste(2, 7, "g");
+        let answers = events(&shim, 2);
+        assert!(matches!(answers[0], Event::Refused { .. }), "{answers:?}");
+        assert_eq!(answers[1..], [taken(7, false)]);
+        for want in ["a", "b", "c", "d", "e", "g"] {
+            assert_eq!(&*shim.writes.next().unwrap(), want.as_bytes());
+        }
+    }
+
+    #[test]
+    fn numbered_input_without_room_comes_again() {
+        let (pty, _slave) = test_pty();
+        let shim = search_shim(&pty);
+        typing(&mut shim.state(), 1);
+        shim.resume_input(1, 7);
+        let fill = "x".repeat(MAX_INPUT_TEXT - 1);
+        let mut seq = 0;
+        while !shim.state().conns[&1].turned_away {
+            seq += 1;
+            shim.numbered_input(1, seq, &InputEvent::Paste(fill.clone()));
+        }
+        // Smaller input after it would fit, and isn't taken either.
+        shim.numbered_input(1, seq + 1, &InputEvent::Paste("later".into()));
+        let last = seq - 1;
+        assert_eq!(events(&shim, 1).pop(), Some(taken(last, false)));
+        for _ in 0..last {
+            let bytes = shim.writes.next().unwrap();
+            if shim.writes.done(bytes.len()) {
+                shim.ask_again();
+            }
+        }
+        assert_eq!(events(&shim, 1), [taken(last, true)]);
+        shim.numbered_input(1, seq, &InputEvent::Paste("now".into()));
+        assert_eq!(&*shim.writes.next().unwrap(), b"now");
+    }
+
+    #[test]
+    fn viewers_remembered_are_bounded_but_for_those_connected() {
+        let mut st = State::default();
+        typing(&mut st, 1);
+        st.conns.get_mut(&1).unwrap().viewer = Some(1);
+        st.resume_viewer(1);
+        st.set_taken(1, 9);
+        for gone in 2..=2 * MAX_VIEWERS as u128 {
+            st.resume_viewer(gone);
+        }
+        assert_eq!(st.viewers.len(), MAX_VIEWERS);
+        assert_eq!(st.taken(1), Some(9));
+        assert_eq!(st.resume_viewer(2), None);
+        assert_eq!(st.resume_viewer(2), Some(0));
     }
 
     #[test]

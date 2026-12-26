@@ -36,7 +36,8 @@ const VIEWER_FEATURES: Features = Features(
 );
 /// What the shim acknowledges to a connection without frames offering
 /// everything.
-const INPUT_FEATURES: Features = Features(Features::KEY_EVENTS.0 | Features::IME_COMMIT.0);
+const INPUT_FEATURES: Features =
+    Features(Features::KEY_EVENTS.0 | Features::IME_COMMIT.0 | Features::NUMBERED_INPUT.0);
 const KIND: ShimKind = ShimKind::Pty;
 
 /// A PTY shim running in a fresh session directory on its own channel.

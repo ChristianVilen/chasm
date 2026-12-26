@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chasm_client::terminal::{MAX_INPUT_BYTES, MAX_INPUT_EVENTS, Status, Viewer, input_bytes};
+use chasm_client::terminal::{MAX_INPUT_BYTES, MAX_INPUT_EVENTS, input_bytes};
 use chasm_run::session_dir::{EXIT, PASTES, SessionLock};
 use chasm_shim_protocol::{InputEvent, Key, KeyKind};
 use gpui::{
@@ -57,6 +57,9 @@ pub(super) fn restore_drag_hover(window: &Window, cx: &mut App) {
 pub(super) struct Pending {
     events: Vec<InputEvent>,
     bytes: usize,
+    /// It turned something away: nothing more is taken, so that only the
+    /// end is missing.
+    full: bool,
     /// Whether it is of files that go to a server first.
     to_server: bool,
     /// Those files once they are on their way, and what repaints meanwhile.
@@ -74,7 +77,8 @@ impl Pending {
 
     pub(super) fn push(&mut self, event: InputEvent) -> bool {
         let bytes = self.bytes + input_bytes(&event);
-        if bytes > MAX_INPUT_BYTES || self.events.len() >= MAX_INPUT_EVENTS {
+        self.full |= bytes > MAX_INPUT_BYTES || self.events.len() >= MAX_INPUT_EVENTS;
+        if self.full {
             return false;
         }
         self.bytes = bytes;
@@ -93,21 +97,24 @@ pub(super) enum Held {
     Image(ReadImage),
 }
 
-/// What was typed and pasted for a new terminal, in order.
+/// What was typed and pasted before there was a viewer, in order.
 #[derive(Default)]
 pub(super) struct Ahead {
     held: Vec<Held>,
     bytes: usize,
+    /// As [`Pending::full`].
+    full: bool,
 }
 
 impl Ahead {
-    /// Keeps `held`, unless that is more than a connection's queue takes.
+    /// Keeps `held`, within what the viewer's queue takes.
     fn push(&mut self, held: Held) -> bool {
         let bytes = match &held {
             Held::Input(event) => self.bytes + input_bytes(event),
             Held::Files(_) | Held::Image(_) => self.bytes,
         };
-        if bytes > MAX_INPUT_BYTES || self.held.len() >= MAX_INPUT_EVENTS {
+        self.full |= bytes > MAX_INPUT_BYTES || self.held.len() >= MAX_INPUT_EVENTS;
+        if self.full {
             return false;
         }
         self.bytes = bytes;
@@ -235,8 +242,7 @@ impl TerminalPane {
             self.keep_ahead(Held::Image(Box::new(read)), cx);
             return;
         }
-        let ready = |v: &Viewer| matches!(v.status(), Status::Ready(_));
-        if !self.takes_input() || !self.viewer.as_ref().is_some_and(ready) {
+        if !self.takes_input() {
             self.show_notice("Cannot paste image: terminal not ready".into(), cx);
             return;
         }
@@ -359,7 +365,7 @@ impl TerminalPane {
 
     /// Ends the paste under way without one, for the reason `why`, which it
     /// returns with what became of the input behind it.
-    fn drop_paste(&mut self, mut why: String) -> String {
+    pub(super) fn drop_paste(&mut self, mut why: String) -> String {
         let pending = self.pending_paste.take();
         if pending.is_some_and(|p| !p.events.is_empty()) {
             why.push_str(". Subsequent input was not sent.");

@@ -137,19 +137,28 @@ fn terminal_pane_reads_existing_terminal_settings_on_open(cx: &mut TestAppContex
     assert!(pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
 }
 
+/// A viewer of a shim from before numbered input, and the shim's end.
 pub(super) fn attach(target: Target) -> (Viewer, IpcStream) {
+    let features = Features(Features::ALL.0 & !Features::NUMBERED_INPUT.0);
+    serve(features, |connector, wake| {
+        Viewer::attach(target, connector, wake)
+    })
+}
+
+/// What `view` attaches with a connector for one connection, and the shim's
+/// end of that.
+fn serve(
+    features: Features,
+    view: impl FnOnce(OneConnection, Box<dyn Fn() + Send + Sync>) -> Viewer,
+) -> (Viewer, IpcStream) {
     let (mut socket, peer) = IpcStream::pair().unwrap();
     let timeout = Duration::from_secs(3);
     socket.set_read_timeout(Some(timeout)).unwrap();
-    let mut peer = Some(peer);
     let (wake, ready) = mpsc::channel();
-    let viewer = Viewer::attach(
-        target,
-        move |_: &Target| peer.take().ok_or(std::io::ErrorKind::NotConnected.into()),
-        move || {
-            let _ = wake.send(());
-        },
-    );
+    let wake = move || {
+        let _ = wake.send(());
+    };
+    let viewer = view(OneConnection(Some(peer)), Box::new(wake));
     let Some(Request::Hello {
         session_id, run_id, ..
     }) = read_msg(&mut socket).unwrap()
@@ -168,12 +177,20 @@ pub(super) fn attach(target: Target) -> (Viewer, IpcStream) {
             out_end: 0,
             session_id,
             run_id,
-            features: Features::ALL,
+            features,
         },
     )
     .unwrap();
     ready.recv_timeout(timeout).unwrap();
     (viewer, socket)
+}
+
+struct OneConnection(Option<IpcStream>);
+
+impl chasm_client::terminal::ShimConnector for OneConnection {
+    fn connect(&mut self, _: &Target) -> std::io::Result<IpcStream> {
+        self.0.take().ok_or(std::io::ErrorKind::NotConnected.into())
+    }
 }
 
 fn next_theme_or_paste(socket: &mut IpcStream) -> InputEvent {
@@ -574,6 +591,7 @@ fn remote_endpoint_rejects_missing_store_id() {
     assert!(err.contains("store_id"), "unexpected error: {err}");
 }
 
+/// With a shim from before numbered input.
 #[gpui::test]
 fn remote_terminal_blocks_offline_input_keeps_screen_and_reattaches_same_run(
     cx: &mut TestAppContext,
@@ -808,7 +826,7 @@ fn open_suspended_skips_viewer_attach_until_reconnected(cx: &mut TestAppContext)
         assert!(pane.suspended);
         assert!(pane.needs_reattach());
         assert!(pane.waiting_for_host);
-        assert!(!pane.takes_input());
+        assert!(pane.takes_input());
     });
 
     let fresh_endpoint = TerminalEndpoint::remote(cfg).unwrap();
@@ -846,7 +864,8 @@ fn input_for_a_servers_terminal_waits_until_it_first_connects(cx: &mut TestAppCo
 }
 
 /// What is typed and pasted for a new terminal on a server arrives there
-/// once, in order; after a drop, input is discarded as before.
+/// once, in order; after a drop, a shim from before numbered input gets
+/// nothing more.
 #[gpui::test]
 fn input_for_a_new_terminal_waits_until_it_first_connects(cx: &mut TestAppContext) {
     use gpui::ClipboardItem;
@@ -922,4 +941,99 @@ fn a_refused_terminal_drops_what_was_typed(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("b enter");
     assert!(!pane.read_with(cx, |pane, _| pane.has_ahead()));
+}
+
+/// Typing goes on while a server's terminal is cut off, and arrives behind
+/// what the shim didn't get, held keys and all.
+#[gpui::test]
+fn typing_while_cut_off_goes_to_the_next_connection(cx: &mut TestAppContext) {
+    cx.update(chasm_ui::theme::init);
+    cx.update(crate::bind_keys);
+    let config = SshConfig::new(
+        chasm_client::ssh::SshTransport::Command {
+            program: "/bin/false".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+        },
+        "stable",
+    )
+    .with_pinned_store_id("store");
+    let endpoint = TerminalEndpoint::remote(config).unwrap();
+    let id = format!("{:026}", 6).parse().unwrap();
+    let target = Target::for_channel("stable", id, RunSeq(1));
+    let (viewer, mut socket) = serve(Features::ALL, |connector, wake| {
+        Viewer::attach(target.clone(), connector, wake)
+    });
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        let pump = gpui::Task::ready(());
+        TerminalPane::with_viewer(endpoint, id, RunSeq(1), Some(viewer), pump, window, cx)
+    });
+    cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
+    cx.run_until_parked();
+    // Reads the input up to and including the paste of `last`.
+    let read = |socket: &mut IpcStream, taken: Option<u64>, last: &str| {
+        let mut got = Vec::new();
+        loop {
+            match read_msg(socket).unwrap().unwrap() {
+                Request::ResumeInput { .. } => {
+                    write_msg(socket, &Event::InputResumed { taken }).unwrap();
+                }
+                Request::NumberedInput { seq, input } => match input {
+                    InputEvent::Paste(text) => {
+                        got.push(format!("{seq} {text}"));
+                        if text == last {
+                            return got;
+                        }
+                    }
+                    InputEvent::Key { key, kind, .. } => {
+                        got.push(format!("{seq} {key:?} {kind:?}"));
+                    }
+                    other => panic!("{other:?}"),
+                },
+                _ => {}
+            }
+        }
+    };
+    let paste = |text: &str, cx: &mut VisualTestContext| {
+        pane.update(cx, |pane, cx| {
+            pane.pump(cx);
+            pane.paste_text(text.into(), cx);
+        });
+    };
+    paste("one", cx);
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("up").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    paste("two", cx);
+    assert_eq!(
+        read(&mut socket, None, "two"),
+        ["1 one", "2 Up Press", "3 two"]
+    );
+
+    // The server goes away before the shim said it has "two".
+    pane.update(cx, |pane, cx| {
+        pane.set_suspended(true, cx);
+        assert!(pane.takes_input() && !pane.view.read(cx).takes_input);
+    });
+    cx.simulate_event(KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("up").unwrap(),
+    });
+    paste("three", cx);
+    let (viewer, mut socket) = serve(Features::ALL, |connector, wake| {
+        pane.read_with(cx, |pane, _| {
+            let before = pane.viewer.as_ref().unwrap();
+            before.reattach(target.clone(), connector, wake)
+        })
+    });
+    pane.update(cx, |pane, _| {
+        pane.viewer = Some(viewer);
+        (pane.suspended, pane.needs_reattach) = (false, false);
+    });
+    paste("four", cx);
+    assert_eq!(
+        read(&mut socket, Some(2), "four"),
+        ["3 two", "4 Up Release", "5 three", "6 four"]
+    );
 }

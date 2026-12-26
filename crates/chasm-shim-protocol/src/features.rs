@@ -55,6 +55,10 @@ impl Features {
     pub const SIGNALS: Self = Self(1 << 11);
     /// `Request::Clear`, for a PTY display.
     pub const CLEAR: Self = Self(1 << 12);
+    /// `Request::ResumeInput`, `Request::NumberedInput` and what answers
+    /// them: input that reaches the program once however often the viewer's
+    /// connection drops.
+    pub const NUMBERED_INPUT: Self = Self(1 << 13);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -69,7 +73,8 @@ impl Features {
             | Self::PRIVATE_RPC.0
             | Self::INTERACTIONS.0
             | Self::SIGNALS.0
-            | Self::CLEAR.0,
+            | Self::CLEAR.0
+            | Self::NUMBERED_INPUT.0,
     );
 
     pub const fn is_empty(&self) -> bool {
@@ -124,6 +129,10 @@ impl Gated for Request {
             Request::Frames { .. } => Features::PAUSE_FRAMES,
             Request::Find(_) => Features::FIND,
             Request::Clear => Features::CLEAR,
+            Request::ResumeInput { .. } => Features::NUMBERED_INPUT,
+            Request::NumberedInput { input, .. } => {
+                Features(Features::NUMBERED_INPUT.0 | input.required_features().0)
+            }
             Request::SignalForeground { .. } => Features::SIGNAL_FOREGROUND,
         }
     }
@@ -204,6 +213,7 @@ impl Gated for Event {
             }
             Event::Ownership { .. } => Features::OWNERSHIP,
             Event::Found(_) => Features::FIND,
+            Event::InputResumed { .. } | Event::InputTaken { .. } => Features::NUMBERED_INPUT,
             Event::Effect(effect) => match effect {
                 Effect::Bell | Effect::Clipboard(_) | Effect::Notify { .. } => Features::EMPTY,
             },
