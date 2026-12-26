@@ -404,6 +404,9 @@ pub enum FetchReq {
     FilesMovedEnd { req: FetchId },
     /// Read-only host and daemon identity metadata.
     HostInfo {},
+    /// What the command of a [`RunPopup`](crate::Action::RunPopup) wrote to
+    /// its result file so far; empty if nothing.
+    PopupOutput { terminal: TerminalId },
     /// Durable status of a remote launch request by its logical ID,
     /// independent of ordinary action receipt expiry.
     LaunchStatus { request_id: crate::LaunchRequestId },
@@ -683,6 +686,9 @@ pub enum FetchBody {
     },
     HostInfo {
         info: crate::HostInfo,
+    },
+    PopupOutput {
+        text: String,
     },
     LaunchStatus {
         request_id: crate::LaunchRequestId,

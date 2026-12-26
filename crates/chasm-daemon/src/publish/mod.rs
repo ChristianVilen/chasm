@@ -1779,6 +1779,19 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 }),
             });
         }
+        FetchReq::PopupOutput { terminal } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || {
+                    crate::terminal::popup_output(&job_shared, terminal)
+                        .map(|text| FetchBody::PopupOutput { text })
+                },
+            );
+        }
         FetchReq::LaunchStatus { request_id } => {
             let job_shared = shared.clone();
             submit_fetch(

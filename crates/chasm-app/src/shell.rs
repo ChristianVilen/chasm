@@ -1316,6 +1316,8 @@ impl Shell {
         shell.sync_jobs_watch(cx);
         if is_local {
             shell.updates_changed(cx);
+        } else {
+            shell.follow_own_interaction(cx);
         }
         shell
     }
@@ -2186,25 +2188,9 @@ impl Shell {
             }
             chasm_ui::theme::set_terminal_font(terminal_font, cx);
             if let Some(interaction) = new_keys {
-                self.keymap = Keymap::new(&interaction);
-                self.interaction = interaction;
+                cx.set_global(keys::OwnInteraction(interaction.clone()));
+                self.set_interaction(interaction, cx);
                 crate::keymap::apply(&self.keymap, cx);
-                self.refresh_palette(cx);
-                // The keys the armed prefix waits for may be gone or mean
-                // something else now.
-                if self.prefix.is_armed() {
-                    let shell = cx.entity();
-                    cx.defer(move |cx| {
-                        for window in cx.windows() {
-                            let shell = shell.clone();
-                            window
-                                .update(cx, move |_, window, cx| {
-                                    shell.update(cx, |this, cx| this.cancel_prefix(window, cx));
-                                })
-                                .ok();
-                        }
-                    });
-                }
             }
         } else if outside_processes != self.outside_processes {
             self.outside_processes = outside_processes;
@@ -8714,6 +8700,27 @@ pub(crate) mod tests {
         assert!(cx.update(|cx| theme::zoom(cx)) > zoom);
         local_shell.read_with(cx, |s, _| {
             assert_eq!((s.text_size.offset, s.terminal_size.offset), (1, 1));
+        });
+
+        // The keys, popups and scripts are those of this machine's config.
+        let yaml = "scripts:\n  dev: { command: start }\npopups:\n  git: { command: lazygit }\n\
+                    keys:\n  prefix:\n    d: script dev\n";
+        let config = chasm_config::parse(yaml, "", std::path::Path::new("/")).config;
+        let config = config.unwrap();
+        let own = chasm_protocol::Interaction {
+            keys: config.keys,
+            popups: config.popups,
+            scripts: config.scripts,
+            ..Default::default()
+        };
+        cx.update(|cx| cx.set_global(super::keys::OwnInteraction(own.clone())));
+        cx.run_until_parked();
+        remote_shell.update(cx, |s, cx| {
+            assert_eq!(s.interaction, own);
+            let items = s.palette_items(&s.palette_origin(false, cx), cx);
+            let script = items.iter().find(|i| i.name == "script dev").unwrap();
+            assert_eq!(script.keys.len(), 1);
+            assert!(items.iter().any(|i| i.name == "popup git"));
         });
 
         // Its memory is the server's, and follows it without a frame.

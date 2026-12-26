@@ -4,23 +4,20 @@
 //! A popup is the shell's [`Popup`](super::Popup) with a [`CommandRun`]: it
 //! shares the window's overlay, focus and dismissal with the popup shell.
 //! chasmd runs the command as a terminal in no layout (`RunPopup`), with the
-//! environment `CHASM_POPUP_OUTPUT` (a fresh file), `CHASM_POPUP_TARGET`,
+//! environment `CHASM_POPUP_OUTPUT` (a fresh file, which chasmd makes, reads
+//! for the popup and removes with the terminal), `CHASM_POPUP_TARGET`,
 //! `CHASM_POPUP_FG`, `CHASM_POPUP_HARNESS` and `CHASM_PANE_DIR`. If it exits 0
 //! and wrote something to the file, the text goes, unchanged, to the target
 //! fixed when the popup opened: a composer's cursor, a terminal's paste or
 //! typed input, or the clipboard when there is none left.
 
-use std::fs;
-use std::io::Write as _;
-
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
 use chasm_client::terminal::Status;
 use chasm_config::{Dir, Paste};
 use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::TerminalLifecycle;
-use chasm_protocol::{ActResult, Action, Created};
+use chasm_protocol::{ActResult, Action, Created, FetchBody, FetchReq};
 use gpui::{ClipboardItem, Context, FocusHandle, Focusable as _, WeakEntity, Window};
 
 use super::{Notice, Popup, PopupOf, Shell};
@@ -54,8 +51,8 @@ pub(super) struct CommandRun {
     pub dir: String,
     pub target: Target,
     pub paste: Paste,
-    /// The result file the command writes.
-    pub output: PathBuf,
+    /// Whether it succeeded and its result is asked for.
+    pub reading: bool,
     /// The `RunPopup` waiting for its result.
     pub action: ActionId,
     pub terminal: Option<TerminalId>,
@@ -183,15 +180,7 @@ impl Shell {
             Some(dir) => self.popup_dir(&dir, &worktree, &pane_dir),
             None => worktree.path.clone(),
         };
-        let output = match create_output() {
-            Ok(path) => path,
-            Err(e) => return self.hint(format!("Can't make the popup's result file: {e}"), cx),
-        };
         let mut env = vec![
-            (
-                "CHASM_POPUP_OUTPUT".to_owned(),
-                output.display().to_string(),
-            ),
             ("CHASM_POPUP_TARGET".to_owned(), target.name().to_owned()),
             ("CHASM_PANE_DIR".to_owned(), pane_dir),
         ];
@@ -229,7 +218,7 @@ impl Shell {
                 dir,
                 target,
                 paste,
-                output,
+                reading: false,
                 action,
                 terminal: None,
                 failed: None,
@@ -287,7 +276,11 @@ impl Shell {
         let root = (self.model.projects.iter())
             .find(|p| p.id == worktree.project)
             .map(|p| p.root.as_str());
-        let home = crate::paths::home_dir();
+        let home = match self.host.id().is_local() {
+            true => crate::paths::home_dir(),
+            // The server knows its own.
+            false => Some("~".into()),
+        };
         resolve_dir(dir, &worktree.path, root, pane_dir, home.as_deref())
     }
 
@@ -341,9 +334,8 @@ impl Shell {
     }
 
     /// Ends a command popup that is no longer shown: the command is hung
-    /// up and its result file removed.
+    /// up, and its result file goes with its terminal.
     pub(super) fn end_command(&mut self, command: &CommandRun, cx: &mut Context<Self>) {
-        let _ = fs::remove_file(&command.output);
         if command.recheck {
             self.hub
                 .update(cx, |hub, _| hub.act(Action::RecheckHarnesses {}));
@@ -484,22 +476,55 @@ impl Shell {
         }
     }
 
-    /// Closes the popup and gives what the command wrote to the target.
+    /// Asks chasmd for what the command wrote, then closes the popup and
+    /// gives it to the target.
     fn finish_command(&mut self, cx: &mut Context<Self>) {
-        let Some(command) = self.popup.as_ref().and_then(|p| p.command.as_ref()) else {
+        let Some(command) = self.popup.as_mut().and_then(|p| p.command.as_mut()) else {
             return;
         };
-        let text = fs::read(&command.output)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
-        let (target, paste) = match &command.target {
-            Target::None => (Target::None, command.paste),
-            Target::Terminal(id) => (Target::Terminal(*id), command.paste),
-            Target::Composer(chat) => (Target::Composer(chat.clone()), command.paste),
+        let (Some(terminal), false) = (command.terminal, command.reading) else {
+            return;
         };
+        command.reading = true;
+        let action = command.action;
+        let read = FetchReq::PopupOutput { terminal };
+        let this = cx.weak_entity();
+        self.hub.update(cx, |hub, _| {
+            hub.fetch_then(read, this, move |this, _, body, cx| {
+                this.give_result(action, body, cx);
+            })
+        });
+    }
+
+    /// Closes the popup `action` opened, unless it was closed meanwhile, and
+    /// gives its result to the target.
+    fn give_result(
+        &mut self,
+        action: ActionId,
+        body: Result<FetchBody, chasm_protocol::FetchError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(command) = (self.popup.as_mut())
+            .and_then(|p| p.command.as_mut())
+            .filter(|c| c.action == action)
+        else {
+            return;
+        };
+        let target = std::mem::replace(&mut command.target, Target::None);
+        let paste = command.paste;
         self.hide_popup(cx);
-        if !text.is_empty() {
-            self.deliver(target, paste, text, cx);
+        match body {
+            Ok(FetchBody::PopupOutput { text }) if !text.is_empty() => {
+                self.deliver(target, paste, text, cx);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let why = crate::sheet::fetch_error(&e);
+                self.notice = Some(Notice::Failed(format!(
+                    "Couldn't read the popup's result: {why}"
+                )));
+                cx.notify();
+            }
         }
     }
 
@@ -592,7 +617,7 @@ fn resolve_dir(
             let Some(path) = crate::paths::expand_tilde(path, home) else {
                 return pane_dir.to_owned();
             };
-            if path.is_absolute() {
+            if path.is_absolute() || path.starts_with("~") {
                 path
             } else {
                 Path::new(pane_dir).join(path)
@@ -656,37 +681,9 @@ pub(super) fn card_size(
     )
 }
 
-/// A new, empty, private file for a popup's result.
-fn create_output() -> std::io::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    for attempt in 0..16 {
-        let path = std::env::temp_dir().join(format!(
-            "chasm-popup-{}-{nanos}-{attempt}",
-            std::process::id()
-        ));
-        match chasm_core::os::private_file()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                file.flush()?;
-                return Ok(path);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn dirs_resolve_against_the_pane_worktree_project_and_home() {
@@ -702,6 +699,10 @@ mod tests {
         assert_eq!(go(Dir::Path("/etc".into()), None), "/etc");
         assert_eq!(go(Dir::Path("~/notes".into()), None), "/home/me/notes");
         assert_eq!(go(Dir::Path("../up".into()), None), "/w/tree/sub/../up");
+        // A server's home is for the server to say.
+        let notes = Dir::Path("~/notes".into());
+        let there = resolve_dir(&notes, "/w", None, "/w", Some(Path::new("~")));
+        assert_eq!(there.replace('\\', "/"), "~/notes");
     }
 
     #[test]
@@ -771,19 +772,5 @@ mod tests {
         assert_eq!(cells(85., 8.), 10);
         assert_eq!(cells(0., 8.), 1);
         assert_eq!(cells(1e9, 1.), u16::MAX);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn output_files_are_private_empty_and_distinct() {
-        let a = create_output().unwrap();
-        let b = create_output().unwrap();
-        assert_ne!(a, b);
-        for path in [&a, &b] {
-            let meta = fs::metadata(path).unwrap();
-            assert_eq!(meta.len(), 0);
-            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-            fs::remove_file(path).unwrap();
-        }
     }
 }

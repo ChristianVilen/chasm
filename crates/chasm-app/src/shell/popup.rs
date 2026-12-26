@@ -487,7 +487,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use chasm_protocol::layout::{LayoutRev, WorkspaceSelection};
-    use chasm_protocol::{DaemonPhase, DaemonRow, TerminalRow};
+    use chasm_protocol::{DaemonPhase, DaemonRow, FetchBody, FetchError, FetchReq, TerminalRow};
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{index_events, mount};
@@ -670,6 +670,27 @@ mod tests {
         status: Option<i32>,
         signal: Option<i32>,
     ) -> Option<CommandShown> {
+        let (shell, cx) = command_exited(cx, status, signal);
+        command_shown(&shell, cx)
+    }
+
+    fn command_shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<CommandShown> {
+        shell.read_with(cx, |shell, _| {
+            let popup = shell.popup.as_ref()?;
+            let failed = popup.command.as_ref().and_then(|c| c.failed.clone());
+            let mounted = popup
+                .shown
+                .filter(|(id, run)| shell.terminals.get(id).is_some_and(|m| m.run == *run));
+            Some((mounted, failed))
+        })
+    }
+
+    /// The shell of [`command_exiting_at_once`].
+    fn command_exited(
+        cx: &mut TestAppContext,
+        status: Option<i32>,
+        signal: Option<i32>,
+    ) -> (Entity<Shell>, &mut VisualTestContext) {
         let (shell, cx) = mount(cx);
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let rows = vec![
@@ -739,14 +760,7 @@ mod tests {
                 draft_rev: None,
             },
         );
-        shell.read_with(cx, |shell, _| {
-            let popup = shell.popup.as_ref()?;
-            let failed = popup.command.as_ref().and_then(|c| c.failed.clone());
-            let mounted = popup
-                .shown
-                .filter(|(id, run)| shell.terminals.get(id).is_some_and(|m| m.run == *run));
-            Some((mounted, failed))
-        })
+        (shell, cx)
     }
 
     /// A command that failed before the popup showed it is shown anyway,
@@ -762,9 +776,64 @@ mod tests {
         );
     }
 
+    /// Answers the one read of the popup's result.
+    fn answer_output(cx: &mut VisualTestContext, body: Result<FetchBody, FetchError>) {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let reads = hub.read_with(cx, |hub, _| {
+            let of = |r: &FetchReq| matches!(r, FetchReq::PopupOutput { terminal } if *terminal == id(41));
+            let asked = hub.asked().iter().filter(|(_, r)| of(r));
+            asked.map(|(req, _)| *req).collect::<Vec<_>>()
+        });
+        let [req] = reads[..] else {
+            panic!("{reads:?}");
+        };
+        hub.update(cx, |hub, cx| hub.answer(req, body, cx));
+        cx.run_until_parked();
+    }
+
+    /// The result is chasmd's to read, and its terminal stays until it is.
     #[gpui::test]
-    fn a_command_succeeding_at_once_closes(cx: &mut TestAppContext) {
-        assert_eq!(command_exiting_at_once(cx, Some(0), None), None);
+    fn a_command_succeeding_gives_its_result_and_closes(cx: &mut TestAppContext) {
+        let (shell, cx) = command_exited(cx, Some(0), None);
+        let closes = |cx: &mut VisualTestContext| {
+            let close =
+                |a: &Action| matches!(a, Action::CloseTerminal { terminal } if *terminal == id(41));
+            acted(cx).iter().filter(|(_, a)| close(a)).count()
+        };
+        assert_eq!(closes(cx), 0);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        let text = "src/a.rs\n".to_owned();
+        answer_output(cx, Ok(FetchBody::PopupOutput { text }));
+        assert_eq!(command_shown(&shell, cx), None);
+        assert_eq!(closes(cx), 1);
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some("src/a.rs\n"));
+    }
+
+    #[gpui::test]
+    fn a_popup_says_why_its_result_cannot_be_read(cx: &mut TestAppContext) {
+        let (shell, cx) = command_exited(cx, Some(0), None);
+        let message = "this chasmd doesn't support it".to_owned();
+        answer_output(cx, Err(FetchError::Internal { message }));
+        assert_eq!(command_shown(&shell, cx), None);
+        shell.read_with(cx, |shell, _| {
+            let Some(Notice::Failed(said)) = &shell.notice else {
+                panic!("nothing said");
+            };
+            assert!(said.ends_with("this chasmd doesn't support it"), "{said}");
+        });
+    }
+
+    /// Closed while its result is read, the popup gives it to nobody.
+    #[gpui::test]
+    fn a_popup_closed_meanwhile_drops_its_result(cx: &mut TestAppContext) {
+        let (shell, cx) = command_exited(cx, Some(0), None);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        shell.update(cx, |shell, cx| shell.hide_popup(cx));
+        let text = "late".to_owned();
+        answer_output(cx, Ok(FetchBody::PopupOutput { text }));
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some("before"));
     }
 
     #[gpui::test]

@@ -18,8 +18,9 @@ use chasm_client::{TopicHandle, View as TopicView};
 use chasm_daemon::terminal::{QUICK_EXIT, ReopenCwd, reopen_cwd};
 use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::{
-    ActResult, Action, ClientKind, ClientMsg, CommandEnd, Created, Key, ProjectId, Rejection, Row,
-    TerminalKind, TerminalLifecycle, TerminalRow, Topic, WorktreeRef, wire,
+    ActResult, Action, ClientKind, ClientMsg, CommandEnd, Created, FetchBody, FetchReq, Key,
+    ProjectId, Rejection, Row, TerminalKind, TerminalLifecycle, TerminalRow, Topic, WorktreeRef,
+    wire,
 };
 use chasm_run::session_dir::{self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, INTENT, Intent};
 use chasm_shim_protocol::{InputEvent, Request, ShimKind};
@@ -2680,6 +2681,44 @@ fn a_command_popup_runs_with_its_env_outside_the_layout() {
     assert!(layouts.get(&owner).is_none_or(|l| l.windows.is_empty()));
     // Closing it removes it for good.
     app.act(Action::CloseTerminal { terminal: popup });
+}
+
+/// The command's result file is chasmd's, on its machine: private, read by
+/// the terminal's ID, and gone once the popup is closed.
+#[test]
+fn a_command_popups_result_is_read_and_then_removed() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    let ix = app.subscribe(Topic::Index {});
+    let run = |app: &mut App, command: &str| {
+        let popup = terminal(&app.act(Action::RunPopup {
+            worktree: fx.worktree_ref(),
+            command: command.into(),
+            cwd: "~".into(),
+            env: Vec::new(),
+            size: None,
+        }));
+        wait_row(app, ix, popup, "the command to exit", |t| {
+            matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+        });
+        popup
+    };
+    let file = |popup: TerminalId| {
+        chasm_run::run_dir(&fx.live.env.paths, &popup.to_string(), "1").join("popup-output")
+    };
+    let read = |app: &mut App, terminal| app.fetch(FetchReq::PopupOutput { terminal });
+
+    let picked = run(&mut app, r#"printf 'a b\n' > "$CHASM_POPUP_OUTPUT""#);
+    let silent = run(&mut app, "true");
+    let mode = fs::metadata(file(picked)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let text = |text: &str| Ok(FetchBody::PopupOutput { text: text.into() });
+    assert_eq!(read(&mut app, picked), text("a b\n"));
+    assert_eq!(read(&mut app, silent), text(""));
+
+    app.act(Action::CloseTerminal { terminal: picked });
+    wait_until("the result file to go", || !file(picked).exists());
+    assert!(file(silent).exists());
 }
 
 #[test]

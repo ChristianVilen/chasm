@@ -8,7 +8,7 @@ use chasm_client::View;
 use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
-use chasm_protocol::{Action, AttentionRank, HistoryHit, SessionStatus, WorktreeRef};
+use chasm_protocol::{Action, AttentionRank, HistoryHit, Interaction, SessionStatus, WorktreeRef};
 use gpui::{
     AnyView, App, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString,
     Subscription, Task, Window,
@@ -20,6 +20,7 @@ use super::{Notice, PendingSheet, Shell};
 use crate::changes::{ChangesEvent, ChangesView, Recipient};
 use crate::chooser::{self, Chooser, ChooserEvent, Opens, Target};
 use crate::history::{HistoryBrowser, HistoryEvent};
+use crate::keymap::Keymap;
 use crate::palette::List;
 use crate::prefix::{Cmd, Held};
 use crate::search::{self, SearchEvent, SearchPalette};
@@ -31,6 +32,13 @@ use crate::sidebar::traversal::{self, Step};
 use crate::tabs::TabEvent;
 use crate::themes;
 use crate::workspace::{self, AgentIntent, Selection};
+
+/// The keys, popups and scripts of this machine's config, which the shells of
+/// servers use too.
+#[derive(Clone)]
+pub(super) struct OwnInteraction(pub Interaction);
+
+impl gpui::Global for OwnInteraction {}
 
 /// How long a hint shows in the bar's place.
 const HINT: Duration = Duration::from_millis(1800);
@@ -1999,6 +2007,41 @@ impl Shell {
                 self.view_file(&view, window, cx);
             }
         }
+    }
+
+    /// Uses the keys, popups and scripts of `interaction`.
+    pub(super) fn set_interaction(&mut self, interaction: Interaction, cx: &mut Context<Self>) {
+        self.keymap = Keymap::new(&interaction);
+        self.interaction = interaction;
+        self.refresh_palette(cx);
+        // The keys the armed prefix waits for may be gone or mean
+        // something else now.
+        if self.prefix.is_armed() {
+            let shell = cx.entity();
+            cx.defer(move |cx| {
+                for window in cx.windows() {
+                    let shell = shell.clone();
+                    window
+                        .update(cx, move |_, window, cx| {
+                            shell.update(cx, |this, cx| this.cancel_prefix(window, cx));
+                        })
+                        .ok();
+                }
+            });
+        }
+    }
+
+    /// Has a server's shell follow [`OwnInteraction`].
+    pub(super) fn follow_own_interaction(&mut self, cx: &mut Context<Self>) {
+        let take = |this: &mut Self, cx: &mut Context<Self>| {
+            if let Some(OwnInteraction(own)) = cx.try_global::<OwnInteraction>().cloned()
+                && own != this.interaction
+            {
+                this.set_interaction(own, cx);
+            }
+        };
+        take(self, cx);
+        cx.observe_global::<OwnInteraction>(take).detach();
     }
 
     /// Opens the file `problem` is in, at its line.

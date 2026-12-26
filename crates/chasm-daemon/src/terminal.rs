@@ -115,12 +115,16 @@ pub(crate) enum Effect {
         env: Vec<(String, String)>,
         /// `(cols, rows)` the program starts at; [`SIZE`] if none.
         size: Option<(u16, u16)>,
+        /// Whether it gets a file for its result ([`make_output`]).
+        output: bool,
     },
     /// Nothing: the run starts once its worktree has its files, or its
     /// setup ends ([`release`]).
     Wait,
     /// End the run of a closed terminal.
     Close { terminal: String, run: String },
+    /// Remove what the ended run of a closed terminal left for a client.
+    Closed { terminal: String, run: String },
 }
 
 /// Which popup shell an action names.
@@ -424,6 +428,11 @@ pub(crate) fn decide(
             let Some((project, path)) = worktree(w) else {
                 return Ok(rejected(Rejection::NotFound {}));
             };
+            let cwd = match crate::folder::home() {
+                Some(home) => chasm_config::expand_home(cwd, &home),
+                None => cwd.into(),
+            };
+            let cwd = &*cwd.to_string_lossy();
             if command.trim().is_empty() || !valid_cwd(cwd) || !valid_env(env) {
                 return Ok(rejected(Rejection::NotPlaceable {}));
             }
@@ -434,11 +443,15 @@ pub(crate) fn decide(
             let (terminal, _, mut effect) =
                 create(tx, &project, &path, COMMAND_POPUP, cwd, Some(&run), now)?;
             if let Effect::Launch {
-                env: e, size: s, ..
+                env: e,
+                size: s,
+                output,
+                ..
             } = &mut effect
             {
                 e.clone_from(env);
                 *s = *size;
+                *output = true;
             }
             effects.push(effect);
             created(&terminal.to_string())
@@ -575,14 +588,14 @@ pub(crate) fn mark_closed(
     effects: &mut Vec<Effect>,
 ) -> rusqlite::Result<bool> {
     let terminal = terminal.to_string();
-    let row: Option<(String, Option<i64>)> = tx
+    let row: Option<(String, Option<i64>, bool)> = tx
         .query_row(
-            "SELECT current_run, closed_at FROM terminals WHERE terminal_id = ?1",
+            "SELECT current_run, closed_at, one_shot FROM terminals WHERE terminal_id = ?1",
             [&terminal],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((run, closed)) = row else {
+    let Some((run, closed, one_shot)) = row else {
         return Ok(false);
     };
     if closed.is_none() {
@@ -600,6 +613,8 @@ pub(crate) fn mark_closed(
             seal::record_failed(tx, &terminal, &run, why, now)?;
         } else if seal::ended(tx, &terminal, &run)?.is_none() {
             effects.push(Effect::Close { terminal, run });
+        } else if one_shot {
+            effects.push(Effect::Closed { terminal, run });
         }
     }
     Ok(true)
@@ -743,6 +758,7 @@ fn create_in(
         program: command.map_or(Program::Shell, |c| Program::Command(c.command.clone())),
         env: Vec::new(),
         size: None,
+        output: false,
     };
     // A shell in a worktree without its files yet starts once it has them.
     // A popup is asked for to be used now.
@@ -835,6 +851,7 @@ fn let_go(tx: &Connection, terminal: &str) -> rusqlite::Result<Option<Effect>> {
             program: command.map_or(Program::Shell, Program::Command),
             env: Vec::new(),
             size: None,
+            output: false,
         })
     })
     .transpose()
@@ -891,6 +908,7 @@ fn advance(
         program: Program::Shell,
         env: Vec::new(),
         size: None,
+        output: false,
     });
     Ok(())
 }
@@ -1109,12 +1127,93 @@ pub(crate) fn apply(shared: &Arc<Shared>, effect: Effect) {
             run,
             cwd,
             program,
-            env,
+            mut env,
             size,
-        } => launch(shared, &terminal, run, &cwd, &program, &env, size),
+            output,
+        } => {
+            if output {
+                let run = run.to_string();
+                match make_output(shared, &terminal, &run) {
+                    Ok(path) => env.push((OUTPUT_ENV.to_owned(), path)),
+                    Err(e) => {
+                        let why = format!("cannot make the result file: {e}");
+                        return failed(shared, &terminal, &run, &why);
+                    }
+                }
+            }
+            launch(shared, &terminal, run, &cwd, &program, &env, size);
+        }
         Effect::Wait => {}
+        Effect::Closed { terminal, run } => remove_output(shared, &terminal, &run),
         Effect::Close { terminal, run } => close(shared, &terminal, &run),
     }
+}
+
+/// The file in a popup's run directory that its command writes its result to.
+const OUTPUT: &str = "popup-output";
+/// Tells the command where [`OUTPUT`] is.
+const OUTPUT_ENV: &str = "CHASM_POPUP_OUTPUT";
+/// The longest result read, as sent: half a frame.
+const MAX_OUTPUT: usize = chasm_shim_protocol::framing::MAX_FRAME_LEN as usize / 2;
+
+/// Makes the empty result file of `run`, which only the user can read, and
+/// returns its path.
+fn make_output(shared: &Shared, terminal: &str, run: &str) -> std::io::Result<String> {
+    let dir = run_dir(&shared.paths, terminal, run);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(OUTPUT);
+    chasm_core::os::private_file()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|p| std::io::Error::other(format!("{p:?} is not UTF-8")))
+}
+
+fn remove_output(shared: &Shared, terminal: &str, run: &str) {
+    let path = run_dir(&shared.paths, terminal, run).join(OUTPUT);
+    if let Err(e) = fs::remove_file(&path)
+        && e.kind() != ErrorKind::NotFound
+    {
+        eprintln!("chasmd: cannot remove {}: {e}", path.display());
+    }
+}
+
+/// What the command of popup `terminal` wrote to its result file, for
+/// [`FetchReq::PopupOutput`](chasm_protocol::FetchReq::PopupOutput).
+pub(crate) fn popup_output(
+    shared: &Shared,
+    terminal: TerminalId,
+) -> Result<String, chasm_protocol::FetchError> {
+    use chasm_protocol::FetchError;
+    use std::io::Read as _;
+    let internal = |message: String| FetchError::Internal { message };
+    let terminal = terminal.to_string();
+    let run: Option<String> = shared
+        .db()
+        .query_row(
+            "SELECT current_run FROM terminals WHERE terminal_id = ?1 AND one_shot",
+            [&terminal],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| internal(e.to_string()))?;
+    let run = run.ok_or(FetchError::NotFound {})?;
+    let mut bytes = Vec::new();
+    match fs::File::open(run_dir(&shared.paths, &terminal, &run).join(OUTPUT)) {
+        Ok(file) => file.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut bytes),
+        // The command may have removed it.
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    }
+    .map_err(|e| internal(format!("cannot read the result file: {e}")))?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let sent = serde_json::to_string(&text).map_or(usize::MAX, |s| s.len());
+    if sent > MAX_OUTPUT {
+        return Err(internal("the result is too long".to_owned()));
+    }
+    Ok(text)
 }
 
 fn status(terminal: &str, run: &str, state: RunState) -> RunStatus {
@@ -1328,6 +1427,7 @@ fn login_shell() -> Option<PathBuf> {
 /// still runs after [`CLOSE_GRACE`]. A run chasmd isn't attached to is hung
 /// up once it is.
 fn close(shared: &Arc<Shared>, terminal: &str, run: &str) {
+    remove_output(shared, terminal, run);
     if !signal(shared, terminal, run, chasm_core::os::Signal::Hangup.raw()) {
         return;
     }
@@ -1335,6 +1435,8 @@ fn close(shared: &Arc<Shared>, terminal: &str, run: &str) {
     thread::spawn(move || {
         thread::sleep(CLOSE_GRACE);
         signal(&shared, &terminal, &run, chasm_core::os::Signal::Kill.raw());
+        // It may have written its result as it was hung up.
+        remove_output(&shared, &terminal, &run);
     });
 }
 

@@ -1,0 +1,12 @@
+{
+  "FetchResult": {
+    "req": 31,
+    "body": {
+      "Ok": {
+        "PopupOutput": {
+          "text": "src/main.rs\n"
+        }
+      }
+    }
+  }
+}

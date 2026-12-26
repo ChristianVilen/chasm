@@ -865,6 +865,12 @@ pub enum Action {
     /// a program that draws as it starts doesn't draw twice; chasmd limits
     /// it to what a terminal can be. Without it the terminal starts at a
     /// default size until a view resizes it.
+    ///
+    /// The command finds a private, empty file for its result in
+    /// `CHASM_POPUP_OUTPUT`, which
+    /// [`FetchReq::PopupOutput`](crate::FetchReq::PopupOutput) reads and
+    /// closing the terminal removes. A `cwd` that starts with `~` is in
+    /// chasmd's home.
     RunPopup {
         worktree: WorktreeRef,
         command: String,
