@@ -810,7 +810,7 @@ impl HistoryBrowser {
         };
         if source.req == Some(req) {
             source.late = true;
-            self.show_answers(cx);
+            self.show_answers(false, cx);
         } else if source.more == Some(req) {
             source.loose = true;
             self.arrange();
@@ -972,6 +972,9 @@ impl HistoryBrowser {
         }
         source.error = error;
         source.more_failed = None;
+        // Its rows are new to the list, and nobody had long to read the
+        // others'.
+        let follow = !source.late && !source.answers(source.asked.as_ref().map(|a| &a.question));
         // Rows shown while it was late stay.
         source.loose = std::mem::take(&mut source.late);
         source.shown = source.asked.clone();
@@ -983,14 +986,14 @@ impl HistoryBrowser {
                 let _ = this.update(cx, |this, cx| this.refresh(cx));
             }));
         }
-        self.show_answers(cx);
+        self.show_answers(follow, cx);
         self.settle(cx);
         cx.notify();
     }
 
     /// Lists what the machines answered to what was asked last, once one
-    /// did.
-    fn show_answers(&mut self, cx: &mut Context<Self>) {
+    /// did. A selection the user didn't make can `follow` the first row.
+    fn show_answers(&mut self, follow: bool, cx: &mut Context<Self>) {
         let asked = self.asked.as_ref();
         let mut answered = (self.sources.iter())
             .filter(|s| s.answers(asked))
@@ -1025,6 +1028,7 @@ impl HistoryBrowser {
             .filter(|k| self.hit(k).is_some());
         match kept {
             Some(k) if fresh => self.reveal(&k),
+            Some(_) if follow && self.auto => self.select_first(cx),
             Some(_) => {}
             None => self.select_first(cx),
         }
@@ -1701,6 +1705,7 @@ impl HistoryBrowser {
         let (model, _) = self.index_of(host);
         let place = search::ran(model, hit.cwd.as_deref());
         let missing = history_hit::missing(hit, place.as_ref());
+        let preceded = place.is_some() || hit.session.is_some() || missing.is_some();
         div()
             .id(ElementId::Name(
                 format!(
@@ -1771,7 +1776,7 @@ impl HistoryBrowser {
                                 d.child("·").child(div().flex_none().child(missing))
                             })
                             .when_some(source.filter(|_| self.several()), |d, source| {
-                                d.child("·")
+                                d.when(preceded, |d| d.child("·"))
                                     .child(history_hit::machine(host, source.name.clone()))
                             })
                             .when_some(
