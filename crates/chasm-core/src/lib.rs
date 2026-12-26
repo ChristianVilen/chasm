@@ -18,6 +18,7 @@ pub mod os;
 pub mod pictures;
 pub mod project_files;
 pub mod remote;
+pub mod revision;
 pub mod skill;
 pub mod spawn;
 

@@ -11,6 +11,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use chasm_core::revision::{self, Unread};
 use chasm_model::{Attachment, ItemBody};
 use chasm_ui::{fade::Hover, tip::Beside as _};
 use gpui::{
@@ -23,8 +24,9 @@ use gpui::{
 use super::ChatView;
 use super::attachments::images::local::Decoded;
 use super::model::RowKey;
+use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
-use crate::server_files::ServerFiles;
+use crate::server_files::{For, ServerFiles, Want};
 use crate::style;
 use crate::style::Typed as _;
 
@@ -142,13 +144,16 @@ pub(crate) enum Shot {
     /// A file a reply or a prompt shows or links to: the paths to try in
     /// turn.
     File(Vec<PathBuf>),
+    /// A file on a server that has no copy here yet.
+    There(HostId, PathBuf),
     /// One a revision of a repository has.
     Revision(Revision),
 }
 
-/// The file at `path` in `rev` of the repository at `root`.
+/// The file at `path` in `rev` of the repository at `root` on `host`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Revision {
+    pub host: HostId,
     pub root: PathBuf,
     pub rev: String,
     /// Relative to `root`, `/`-separated.
@@ -156,30 +161,14 @@ pub(crate) struct Revision {
 }
 
 impl Revision {
-    /// The file's bytes, read from git's object without checking anything
-    /// out, if it is there and no larger than an image file read.
+    /// The bytes of a file of this machine's, if it is there and no larger
+    /// than an image file read.
     pub(crate) fn read(&self) -> Result<Vec<u8>, &'static str> {
-        let object = format!("{}:{}", self.rev, self.path);
-        let git = |args: &[&str]| {
-            let mut command = std::process::Command::new("git");
-            command.arg("-C").arg(&self.root).args(args).arg(&object);
-            chasm_core::spawn::output(&mut command)
-                .ok()
-                .filter(|out| out.status.success())
-                .map(|out| out.stdout)
-        };
-        let gone = "It can't be read from git.";
-        let bytes: u64 = (git(&["cat-file", "-s"]).ok_or(gone)?)
-            .trim_ascii()
-            .iter()
-            .try_fold(0u64, |n, d| {
-                d.is_ascii_digit().then(|| n * 10 + u64::from(d - b'0'))
-            })
-            .ok_or(gone)?;
-        if bytes > super::attachments::images::local::MAX_FILE {
-            return Err("The image is too large to show.");
-        }
-        git(&["cat-file", "blob"]).ok_or(gone)
+        let max = super::attachments::images::local::MAX_FILE;
+        revision::read(&self.root, &self.rev, &self.path, max).map_err(|e| match e {
+            Unread::Gone => "It can't be read from git.",
+            Unread::TooLarge => "The image is too large to show.",
+        })
     }
 
     fn name(&self) -> &str {
@@ -195,9 +184,42 @@ enum Read {
 
 /// Reads the image `shot` names, at its own size: a file the first of
 /// its paths that is one.
-fn read_shot(shot: Shot, cx: &App) -> Task<Option<Read>> {
+fn read_shot(shot: Shot, cx: &mut App) -> Task<Option<Read>> {
+    use super::attachments::images::local::{original, read_bytes};
     match shot {
         Shot::Sent(_) => Task::ready(None),
+        Shot::There(host, path) => {
+            let path = path.to_string_lossy();
+            let copy = ServerFiles::global(cx).update(cx, |files, cx| {
+                files.fetch(&host, &path, Want::Whole, For::Opening, cx)
+            });
+            cx.spawn(async move |cx| {
+                let copy = copy.await.ok()?.path;
+                let read = cx.update(|cx| original(copy.clone(), cx));
+                Some(Read::File(copy, read.await?))
+            })
+        }
+        Shot::Revision(revision) if !revision.host.is_local() => {
+            let Revision {
+                host,
+                root,
+                rev,
+                path,
+            } = &revision;
+            let copy = ServerFiles::global(cx).update(cx, |files, cx| {
+                files.revision(host, root, rev, path, For::Opening, cx)
+            });
+            let svg = cx.svg_renderer();
+            cx.spawn(async move |cx| {
+                let copy = copy.await.ok()?.path;
+                cx.background_spawn(async move {
+                    let bytes = std::fs::read(copy).ok()?;
+                    let decoded = read_bytes(bytes.clone(), None, &svg)?;
+                    Some(Read::Revision(revision, decoded, bytes))
+                })
+                .await
+            })
+        }
         Shot::File(paths) => {
             let read = super::attachments::images::local::first_original(paths, cx);
             cx.background_spawn(async move { read.await.map(|(path, d)| Read::File(path, d)) })
@@ -206,8 +228,7 @@ fn read_shot(shot: Shot, cx: &App) -> Task<Option<Read>> {
             let svg = cx.svg_renderer();
             cx.background_spawn(async move {
                 let bytes = revision.read().ok()?;
-                let decoded =
-                    super::attachments::images::local::read_bytes(bytes.clone(), None, &svg)?;
+                let decoded = read_bytes(bytes.clone(), None, &svg)?;
                 Some(Read::Revision(revision, decoded, bytes))
             })
         }
@@ -240,6 +261,7 @@ impl Shot {
             (Shot::Sent(a), Shot::Sent(b)) => a.blob() == b.blob(),
             (Shot::File(a), Shot::File(b)) => a.iter().any(|path| b.contains(path)),
             (Shot::Revision(a), Shot::Revision(b)) => a == b,
+            (Shot::There(a, p), Shot::There(b, q)) => a == b && p == q,
             _ => false,
         }
     }
@@ -714,7 +736,7 @@ pub(crate) trait ImageHost: Sized + 'static {
 
     /// What tells `shot` apart from an image of the same name, after it
     /// in the caption.
-    fn shot_tag(&self, _shot: &Shot) -> Option<&'static str> {
+    fn shot_tag(&self, _shot: &Shot, _cx: &App) -> Option<&'static str> {
         None
     }
 
@@ -1021,7 +1043,9 @@ pub(crate) trait ImageHost: Sized + 'static {
             viewer.place = (images.iter())
                 .position(|shot| shot.same(&shown))
                 .map(|at| (at, images.len()));
-            viewer.files = images.iter().any(|shot| matches!(shot, Shot::File(_)));
+            viewer.files = images
+                .iter()
+                .any(|shot| matches!(shot, Shot::File(_) | Shot::There(..)));
         }
     }
 
@@ -1064,6 +1088,10 @@ pub(crate) trait ImageHost: Sized + 'static {
                         Some(read) => {
                             let (picture, read) = picture_of(read, cx);
                             this.swap_picture(picture, read, window, cx);
+                            // A server's file goes by its copy from now on.
+                            if let Some(viewer) = this.image_viewer_mut() {
+                                viewer.aim = viewer.picture.shot();
+                            }
                         }
                         // Past one that can't be read, or back to the one
                         // shown at the end.
@@ -1282,7 +1310,7 @@ pub(crate) trait ImageHost: Sized + 'static {
                 None,
             ),
         };
-        let tag = self.shot_tag(&viewer.picture.shot()).map(str::to_owned);
+        let tag = self.shot_tag(&viewer.picture.shot(), cx).map(str::to_owned);
         let (w, h) = viewer.natural();
         let caption = [Some(name.clone()), tag, Some(format!("{w}×{h}")), detail]
             .into_iter()
@@ -2467,7 +2495,9 @@ mod tests {
             (images.into_iter())
                 .map(|shot| match shot {
                     super::Shot::File(paths) => paths[0].file_name().unwrap().to_owned(),
-                    super::Shot::Sent(_) | super::Shot::Revision(_) => panic!("no attachments"),
+                    super::Shot::Sent(_) | super::Shot::There(..) | super::Shot::Revision(_) => {
+                        panic!("no attachments")
+                    }
                 })
                 .collect::<Vec<_>>()
         });

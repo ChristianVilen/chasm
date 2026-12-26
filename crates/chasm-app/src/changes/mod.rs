@@ -617,16 +617,20 @@ impl crate::chat::viewer::ImageHost for ChangesView {
         &mut self.viewer
     }
 
-    fn gallery(&mut self, _: &App) -> Vec<crate::chat::viewer::Shot> {
-        (self.diff_images().into_iter())
+    fn gallery(&mut self, cx: &App) -> Vec<crate::chat::viewer::Shot> {
+        (self.diff_images(cx).into_iter())
             .map(|image| image.shot)
             .collect()
     }
 
-    fn shot_tag(&self, shot: &crate::chat::viewer::Shot) -> Option<&'static str> {
-        (self.diff_images().into_iter())
+    fn shot_tag(&self, shot: &crate::chat::viewer::Shot, cx: &App) -> Option<&'static str> {
+        (self.diff_images(cx).into_iter())
             .find(|image| image.shot.same(shot))
             .map(|image| image.side)
+    }
+
+    fn image_host_id(&self, cx: &App) -> crate::hosts::HostId {
+        self.hub.read(cx).host().clone()
     }
 }
 

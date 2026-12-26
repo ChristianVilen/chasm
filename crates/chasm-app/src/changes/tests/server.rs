@@ -160,3 +160,79 @@ fn a_servers_pictures_and_documents_show(cx: &mut TestAppContext) {
         assert_eq!(view.viewing.as_ref().unwrap().path, "docs/b.md");
     });
 }
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    (image::RgbImage::from_pixel(width, height, image::Rgb([1, 8, 7])))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+/// The images come from the server, though this machine has a file at the
+/// same path.
+#[gpui::test]
+fn a_changed_image_shows_before_and_after(cx: &mut TestAppContext) {
+    let here = tempfile::tempdir().unwrap();
+    std::fs::write(here.path().join("a.png"), png(50, 50)).unwrap();
+    let (it, cx) = fixture(here.path(), cx);
+    cx.update(|_, cx| crate::chat::viewer::init(cx));
+    let at = |name: &str| here.path().join(name).to_str().unwrap().to_owned();
+    let rev = "1f".repeat(20);
+    it.server
+        .serve(&format!("{rev}:{}", at("a.png")), &png(30, 20), 0);
+    it.server.serve(&at("a.png"), &png(40, 10), 1);
+    let show = |cx: &mut VisualTestContext| {
+        it.view.update(cx, |view, cx| {
+            view.generation += 1;
+            view.listing = Listing::Ready(Changes {
+                files: vec![ChangedFile {
+                    path: "a.png".into(),
+                    old_path: None,
+                    status: 'M',
+                    lines: None,
+                    whitespace_only: false,
+                }],
+                live: true,
+                from: Some(rev.clone()),
+                ..Changes::default()
+            });
+            assert!(view.image_compare(0, cx).is_some());
+        });
+        it.server.tell(&it.hub, cx);
+        it.view.read_with(cx, |view, _| view.compared("a.png"))
+    };
+    assert!(show(cx)[0].starts_with("30×20"), "{:?}", show(cx));
+    assert!(show(cx)[1].starts_with("40×10"));
+    // What a commit has never changes, so it is read once.
+    let reads = |path: &str| {
+        let read = it.server.read.lock().unwrap();
+        read.iter().filter(|p| *p == path).count()
+    };
+    assert_eq!(reads(&format!("{rev}:{}", at("a.png"))), 1);
+    it.server.serve(&at("a.png"), &png(60, 10), 2);
+    assert!(show(cx)[1].starts_with("60×10"));
+
+    // Both open in the viewer, one after the other.
+    it.view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus, cx);
+        view.open_compared("a.png", true, window, cx)
+    });
+    it.server.tell(&it.hub, cx);
+    let viewed = |cx: &mut VisualTestContext| {
+        it.view.read_with(cx, |view, _| {
+            let (_, size, place) = view.viewer.as_ref().unwrap().showing();
+            (size, place)
+        })
+    };
+    assert_eq!(viewed(cx), ((30, 20), Some((0, 2))));
+    it.view.update(cx, |_, cx| cx.notify());
+    for (key, size, at) in [("right", (60, 10), 1), ("left", (30, 20), 0)] {
+        cx.simulate_keystrokes(key);
+        it.server.tell(&it.hub, cx);
+        assert_eq!(viewed(cx), (size, Some((at, 2))));
+    }
+
+    *it.server.away.lock().unwrap() = true;
+    assert_eq!(show(cx)[1], "build-box isn't connected.");
+}

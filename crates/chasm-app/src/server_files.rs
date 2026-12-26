@@ -23,6 +23,7 @@ use tempfile::TempDir;
 
 use crate::hosts::{HostId, HostRegistry};
 use crate::remote_files::{ServerStore, reason, run_blocking};
+use crate::remote_ports::Forwards;
 
 /// How long a preview shows before a look whether its file changed.
 const RECHECK: Duration = Duration::from_secs(5);
@@ -74,10 +75,19 @@ struct Kept {
     _folder: TempDir,
     host: HostId,
     path: String,
+    /// The commit or tree that has it so, if it isn't the file now.
+    rev: Option<String>,
     want: Want,
     copy: ServerCopy,
     bytes: u64,
     used: Instant,
+}
+
+impl Kept {
+    /// It is of the file at `path` on `host`, as `rev` has it if given.
+    fn is(&self, host: &HostId, path: &str, rev: Option<&str>) -> bool {
+        self.path == path && self.host == *host && self.rev.as_deref() == rev
+    }
 }
 
 /// An image a view asked for with [`ServerFiles::preview`].
@@ -119,6 +129,22 @@ impl Drop for Stop {
     }
 }
 
+/// A copy being made.
+struct Started {
+    read: Task<Option<Result<Facts, Failure>>>,
+    folder: TempDir,
+    into: PathBuf,
+    _stop: Stop,
+}
+
+impl Started {
+    async fn copy(self) -> Result<(TempDir, ServerCopy), Failure> {
+        let facts = self.read.await.ok_or_else(|| away("The server"))??;
+        let path = self.into;
+        Ok((self.folder, ServerCopy { path, facts }))
+    }
+}
+
 /// What the reads from `server` for one thing take turns by.
 fn turn(server: &HostId, what: For) -> Arc<async_lock::Mutex<()>> {
     type Turns = BTreeMap<(HostId, For), Arc<async_lock::Mutex<()>>>;
@@ -152,7 +178,7 @@ impl ServerFiles {
     /// The server's file that `path`, on this machine, is a copy of.
     pub fn origin(path: &Path, cx: &App) -> Option<(HostId, PathBuf)> {
         (Self::try_global(cx)?.kept.iter())
-            .find(|kept| kept.copy.path == path)
+            .find(|kept| kept.copy.path == path && kept.rev.is_none())
             .map(|kept| (kept.host.clone(), kept.path.clone().into()))
     }
 
@@ -160,7 +186,7 @@ impl ServerFiles {
     /// one.
     pub fn at_hand(host: &HostId, path: &str, cx: &App) -> Option<PathBuf> {
         (Self::try_global(cx)?.kept.iter().rev())
-            .find(|k| k.path == path && k.host == *host && k.want == Want::Whole)
+            .find(|k| k.is(host, path, None) && k.want == Want::Whole)
             .map(|kept| kept.copy.path.clone())
     }
 
@@ -231,45 +257,110 @@ impl ServerFiles {
                         sure: true,
                     });
                 }
-                let (folder, into) = this.place(&path)?;
-                let forwards = store.forwards().map_err(|_| away(store.name()))?.clone();
-                let stop = Stop(Arc::default());
-                let stopped = stop.0.clone();
-                let (from, to) = (path.clone(), into.clone());
-                let server = store.name().to_owned();
-                let read = run_blocking(
-                    move || {
-                        let _turn = turn;
-                        let mut file = File::create(&to).map_err(|e| unwritten(&e))?;
-                        let (max, cut) = match want {
-                            Want::Whole => (MAX_READ_BYTES, false),
-                            Want::Start(max) => (max, true),
-                        };
-                        (forwards.read_file(&from, max, cut, &mut file, &stopped))
-                            .map_err(|e| unread(&server, &e))
-                    },
-                    cx,
-                );
-                Ok(Ok((read, folder, into, stop)))
+                let from = path.clone();
+                let started = this.start(&store, &path, turn, cx, move |server, file, stop| {
+                    let (max, cut) = match want {
+                        Want::Whole => (MAX_READ_BYTES, false),
+                        Want::Start(max) => (max, true),
+                    };
+                    server.read_file(&from, max, cut, file, stop)
+                });
+                started.map(Ok)
             });
-            let (read, folder, into, _stop) = match started.map_err(|_| gone())?? {
+            let started = match started.map_err(|_| gone())?? {
                 Ok(started) => started,
                 Err(copy) => return Ok(copy),
             };
-            let copy = ServerCopy {
-                facts: read.await.ok_or_else(gone)??,
-                path: into,
-            };
+            let (folder, copy) = started.copy().await?;
             let kept = copy.clone();
-            let _ = this.update(cx, |this, _| this.keep(folder, host, path, want, kept));
+            let _ = this.update(cx, |this, _| {
+                this.keep(folder, host, path, None, want, kept)
+            });
             Ok(copy)
+        })
+    }
+
+    /// A copy of the file at `path` as `rev`, a commit's or tree's hash, of
+    /// the repository at `root` on `host` has it. One made before serves
+    /// again. Dropping the task stops the read.
+    pub fn revision(
+        &mut self,
+        host: &HostId,
+        root: &Path,
+        rev: &str,
+        path: &str,
+        what: For,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ServerCopy, Failure>> {
+        let there = root.join(path).to_string_lossy().into_owned();
+        let root = root.to_string_lossy().into_owned();
+        let (host, rev, path) = (host.clone(), rev.to_owned(), path.to_owned());
+        cx.spawn(async move |this, cx| {
+            let gone = || away("The server");
+            let turn = turn(&host, what).lock_arc().await;
+            let started = this.update(cx, |this, cx| {
+                let kept = (this.kept.iter_mut()).find(|k| k.is(&host, &there, Some(&rev)));
+                if let Some(kept) = kept {
+                    kept.used = Instant::now();
+                    return Ok(Err(kept.copy.clone()));
+                }
+                let store = ServerStore::of(&host, cx).ok_or_else(gone)?;
+                let at = rev.clone();
+                let started = this.start(&store, &there, turn, cx, move |server, file, stop| {
+                    server.read_revision((&root, &at, &path), MAX_READ_BYTES, file, stop)
+                });
+                started.map(Ok)
+            });
+            let started = match started.map_err(|_| gone())?? {
+                Ok(started) => started,
+                Err(copy) => return Ok(copy),
+            };
+            let (folder, copy) = started.copy().await?;
+            let kept = copy.clone();
+            let _ = this.update(cx, |this, _| {
+                this.keep(folder, host, there, Some(rev), Want::Whole, kept)
+            });
+            Ok(copy)
+        })
+    }
+
+    /// Starts to copy what `read` writes, the file at `path` on the server
+    /// of `store`. It has `turn` until it ends.
+    fn start(
+        &mut self,
+        store: &ServerStore,
+        path: &str,
+        turn: async_lock::MutexGuardArc<()>,
+        cx: &App,
+        read: impl FnOnce(&dyn Forwards, &mut File, &AtomicBool) -> Result<Facts, SshError>
+        + Send
+        + 'static,
+    ) -> Result<Started, Failure> {
+        let (folder, into) = self.place(path)?;
+        let forwards = store.forwards().map_err(|_| away(store.name()))?.clone();
+        let stop = Stop(Arc::default());
+        let (stopped, to) = (stop.0.clone(), into.clone());
+        let server = store.name().to_owned();
+        let read = run_blocking(
+            move || {
+                let _turn = turn;
+                let mut file = File::create(&to).map_err(|e| unwritten(&e))?;
+                read(&*forwards, &mut file, &stopped).map_err(|e| unread(&server, &e))
+            },
+            cx,
+        );
+        Ok(Started {
+            read,
+            folder,
+            into,
+            _stop: stop,
         })
     }
 
     /// The copy of a file that is still as `now`.
     fn reuse(&mut self, host: &HostId, path: &str, want: Want, now: Facts) -> Option<ServerCopy> {
         let kept = (self.kept.iter_mut())
-            .find(|k| k.path == path && k.host == *host && k.want == want && k.copy.facts == now)?;
+            .find(|k| k.is(host, path, None) && k.want == want && k.copy.facts == now)?;
         kept.used = Instant::now();
         Some(kept.copy.clone())
     }
@@ -290,7 +381,15 @@ impl ServerFiles {
         Ok((folder, into))
     }
 
-    fn keep(&mut self, folder: TempDir, host: HostId, path: String, want: Want, copy: ServerCopy) {
+    fn keep(
+        &mut self,
+        folder: TempDir,
+        host: HostId,
+        path: String,
+        rev: Option<String>,
+        want: Want,
+        copy: ServerCopy,
+    ) {
         self.kept.push(Kept {
             _folder: folder,
             bytes: match want {
@@ -299,6 +398,7 @@ impl ServerFiles {
             },
             host,
             path,
+            rev,
             want,
             copy,
             used: Instant::now(),

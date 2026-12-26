@@ -17,7 +17,7 @@ use chasm_client::bridge::{
     encode_bounded_frame, read_bounded_payload, read_bridge_frame, read_handshake,
     write_bridge_frame, write_handshake,
 };
-use chasm_client::read_file::{Facts, list_files, read_file};
+use chasm_client::read_file::{Facts, list_files, read_file, read_revision};
 use chasm_client::send_file::{Transfer, send_file};
 use chasm_client::ssh::{
     SshConfig, SshConnector, SshError, SshTransport, download_transfer_bundle,
@@ -189,6 +189,10 @@ fn main() {
         (
             "picture_reaches_the_agent_on_the_server",
             picture_reaches_the_agent_on_the_server,
+        ),
+        (
+            "a_file_is_read_as_a_commit_has_it",
+            a_file_is_read_as_a_commit_has_it,
         ),
         (
             "files_of_the_projects_folders_are_read",
@@ -2182,6 +2186,53 @@ fn read_whole(config: &SshConfig, path: &str) -> Result<(Vec<u8>, Facts), SshErr
 
 fn going() -> std::sync::atomic::AtomicBool {
     std::sync::atomic::AtomicBool::new(false)
+}
+
+/// An image's diff shows it as it was in the commit compared with, whatever
+/// the worktree has now.
+fn a_file_is_read_as_a_commit_has_it() {
+    let server = Reached::start("revision");
+    let config = server.config();
+    let repo = &server.chasm.repo;
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let picture: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
+    std::fs::create_dir(repo.join("art")).unwrap();
+    std::fs::write(repo.join("art/a b.png"), &picture).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "picture"]);
+    let rev = git(&["rev-parse", "HEAD"]);
+    git(&["rm", "-q", "art/a b.png"]);
+
+    let root = repo.to_str().unwrap();
+    let read = |root: &str, rev: &str, path: &str, max: u64| {
+        let mut bytes = Vec::new();
+        read_revision(&config, (root, rev, path), max, &mut bytes, &going())
+            .map(|facts| (bytes, facts.size))
+            .map_err(|e| match e {
+                SshError::Io(e) => e.to_string(),
+                other => panic!("{other:?}"),
+            })
+    };
+    let (bytes, size) = read(root, &rev, "art/a b.png", 32 << 20).unwrap();
+    assert!(bytes == picture && size == 3_000_000);
+    let gone = Err("it can't be read from git".to_owned());
+    assert_eq!(read(root, &rev, "none.png", 32 << 20), gone);
+    assert_eq!(read(root, "--batch", "art/a b.png", 32 << 20), gone);
+    let large = Err("it is larger than 1 MB".to_owned());
+    assert_eq!(read(root, &rev, "art/a b.png", 1 << 20), large);
+    let outside = Err("it isn't in a project's folder".to_owned());
+    assert_eq!(read("/", &rev, "art/a b.png", 32 << 20), outside);
 }
 
 /// The app opens a server's files, but only those in its projects' folders,

@@ -52,6 +52,15 @@ pub trait Forwards: Send + Sync {
         into: &mut dyn Write,
         stop: &AtomicBool,
     ) -> Result<Facts, SshError>;
+    /// Reads the file at `path` as `rev` of the server's repository at
+    /// `root` has it, as [`read_file::read_revision`] does.
+    fn read_revision(
+        &self,
+        of: (&str, &str, &str),
+        max: u64,
+        into: &mut dyn Write,
+        stop: &AtomicBool,
+    ) -> Result<Facts, SshError>;
     /// Lists the files under the server's folder `root`, as
     /// [`read_file::list_files`] does.
     fn list_files(
@@ -105,6 +114,15 @@ impl Forwards for PortForwarder {
         stop: &AtomicBool,
     ) -> Result<Facts, SshError> {
         read_file::read_file(&self.config(), path, max, cut, &mut into, stop)
+    }
+    fn read_revision(
+        &self,
+        of: (&str, &str, &str),
+        max: u64,
+        mut into: &mut dyn Write,
+        stop: &AtomicBool,
+    ) -> Result<Facts, SshError> {
+        read_file::read_revision(&self.config(), of, max, &mut into, stop)
     }
     fn list_files(
         &self,
@@ -523,6 +541,16 @@ pub mod tests {
                 size,
                 modified_ms: *modified_ms,
             })
+        }
+        /// It serves `<rev>:<root>/<path>`.
+        fn read_revision(
+            &self,
+            (root, rev, path): (&str, &str, &str),
+            max: u64,
+            into: &mut dyn Write,
+            stop: &AtomicBool,
+        ) -> Result<Facts, SshError> {
+            self.read_file(&format!("{rev}:{root}/{path}"), max, false, into, stop)
         }
         fn list_files(
             &self,

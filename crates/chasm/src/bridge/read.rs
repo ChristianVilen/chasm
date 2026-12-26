@@ -14,6 +14,7 @@ use chasm_client::bridge::{
 use chasm_client::{ctl, read_file};
 use chasm_core::channel::ChannelPaths;
 use chasm_core::project_files::{self, Folders, Refused};
+use chasm_core::revision::{self, Unread};
 use chasm_protocol::{FetchBody, FetchReq};
 
 use super::{EXIT_PEER_STALLED, next_bulk_frame, verify_endpoint, write_ready};
@@ -94,10 +95,7 @@ fn give(paths: &ChannelPaths, stall: Duration, going: &Going) -> io::Result<()> 
             let max = max.min(MAX_READ_BYTES);
             let size = meta.len();
             if size > max && !cut {
-                return Err(io::Error::other(format!(
-                    "it is larger than {} MB",
-                    max >> 20
-                )));
+                return Err(too_large(max));
             }
             let found = BulkFound {
                 bytes: size.min(max),
@@ -106,6 +104,25 @@ fn give(paths: &ChannelPaths, stall: Duration, going: &Going) -> io::Result<()> 
                 digest: None,
             };
             send(found, file, stall, going)
+        }
+        BulkRead::Revision {
+            root,
+            rev,
+            path,
+            max,
+        } => {
+            let max = max.min(MAX_READ_BYTES);
+            let root = locate(&folders, &root)?;
+            let bytes = revision::read(&root, &rev, &path, max).map_err(|e| match e {
+                Unread::Gone => io::Error::other("it can't be read from git"),
+                Unread::TooLarge => too_large(max),
+            })?;
+            let found = BulkFound {
+                bytes: bytes.len() as u64,
+                size: bytes.len() as u64,
+                ..BulkFound::default()
+            };
+            send(found, bytes.as_slice(), stall, going)
         }
         BulkRead::List { root, seen } => {
             let root = locate(&folders, &root)?;
@@ -122,6 +139,10 @@ fn give(paths: &ChannelPaths, stall: Duration, going: &Going) -> io::Result<()> 
             send(found, packed.as_slice(), stall, going)
         }
     }
+}
+
+fn too_large(max: u64) -> io::Error {
+    io::Error::other(format!("it is larger than {} MB", max >> 20))
 }
 
 fn invalid(what: &str) -> io::Error {

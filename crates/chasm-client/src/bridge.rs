@@ -397,6 +397,15 @@ pub enum BulkRead {
     /// The file at `path`. Of one larger than `max` bytes only the first
     /// `max` if `cut`, else nothing.
     File { path: String, max: u64, cut: bool },
+    /// The file at `path` as `rev`, a commit's or tree's hash, of the
+    /// repository at `root` has it, unless it is larger than `max` bytes.
+    /// Its path is relative to `root`.
+    Revision {
+        root: String,
+        rev: String,
+        path: String,
+        max: u64,
+    },
     /// The files under the folder `root`, as [`crate::read_file::Listing`],
     /// unless they are as in the one whose digest is `seen`.
     List {

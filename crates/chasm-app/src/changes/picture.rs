@@ -27,7 +27,9 @@ use super::*;
 use crate::chat::attachments::images::{Held, local};
 use crate::chat::attachments::video;
 use crate::chat::viewer::{ImageHost as _, Revision, Shot};
+use crate::hosts::HostId;
 use crate::image_stage::{MAX_FIT, PanZoomGesture, Stage, Zoom};
+use crate::server_files::{For, ServerFiles, Want};
 
 /// How a file shows as a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +230,7 @@ fn load_revision(
     svg: &SvgRenderer,
 ) -> Result<Loaded, &'static str> {
     let blob = Revision {
+        host: HostId::Local,
         root: root.to_owned(),
         rev: rev.to_owned(),
         path: path.to_owned(),
@@ -661,7 +664,7 @@ pub(super) struct DiffImage {
 pub(super) enum Side {
     /// The file isn't on this side: added, or deleted.
     Absent,
-    Failed(&'static str),
+    Failed(SharedString),
     Shown(Bitmap),
 }
 
@@ -693,9 +696,6 @@ impl ChangesView {
         index: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.hub.read(cx).host().is_local() {
-            return None;
-        }
         let file = self.files().get(index)?.clone();
         if file.lines.is_some() || kind(Path::new(&file.path)) != Some(Kind::Image) {
             return None;
@@ -723,7 +723,8 @@ impl ChangesView {
     /// The images of the diff's changed images, in the order the tree
     /// lists their files, each before and then after where it is on that
     /// side.
-    pub(super) fn diff_images(&self) -> Vec<DiffImage> {
+    pub(super) fn diff_images(&self, cx: &App) -> Vec<DiffImage> {
+        let host = self.hub.read(cx).host();
         let Listing::Ready(changes) = &self.listing else {
             return Vec::new();
         };
@@ -751,6 +752,7 @@ impl ChangesView {
             let (before, after) = sides(file.status);
             if before {
                 let revision = Revision {
+                    host: host.clone(),
                     root: root.clone(),
                     rev: from.clone(),
                     path: file.old_path.clone().unwrap_or_else(|| file.path.clone()),
@@ -759,8 +761,19 @@ impl ChangesView {
             }
             let after = match (after, changes.live, &changes.to) {
                 (false, ..) => None,
-                (true, true, _) => Some(Shot::File(vec![root.join(&file.path)])),
+                (true, true, _) => {
+                    let path = root.join(&file.path);
+                    Some(if host.is_local() {
+                        Shot::File(vec![path])
+                    } else {
+                        match ServerFiles::at_hand(host, &path.to_string_lossy(), cx) {
+                            Some(copy) => Shot::File(vec![copy]),
+                            None => Shot::There(host.clone(), path),
+                        }
+                    })
+                }
                 (true, false, Some(to)) => Some(Shot::Revision(Revision {
+                    host: host.clone(),
                     root: root.clone(),
                     rev: to.clone(),
                     path: file.path.clone(),
@@ -781,12 +794,82 @@ impl ChangesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let shot = (self.diff_images().into_iter())
+        let shot = (self.diff_images(cx).into_iter())
             .find(|image| image.file == path && image.side == label)
             .map(|image| image.shot);
         if let Some(shot) = shot {
             self.open_shot(shot, window, cx);
         }
+    }
+
+    /// What the two sides of the image at `path` say of themselves.
+    #[cfg(test)]
+    pub(super) fn compared(&self, path: &str) -> [String; 2] {
+        let says = |side: &Side| match side {
+            Side::Absent => "absent".to_owned(),
+            Side::Failed(why) => why.to_string(),
+            Side::Shown(bitmap) => bitmap.header(None),
+        };
+        match self.compares.get(path).and_then(|c| c.sides.as_ref()) {
+            Some((before, after)) => [says(before), says(after)],
+            None => ["reading", "reading"].map(str::to_owned),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_compared(
+        &mut self,
+        path: &str,
+        before: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = if before { BEFORE } else { AFTER };
+        self.view_compared(path, label, window, cx);
+    }
+
+    /// Reads the image at `path` in the worktree at `root`, as `rev` has it
+    /// or as it is now.
+    fn read_side(
+        &self,
+        root: &Path,
+        rev: Option<&str>,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Loaded, SharedString>> {
+        let svg = cx.svg_renderer();
+        let bounds = (COMPARED_SIDE, COMPARED_SIDE);
+        let host = self.hub.read(cx).host().clone();
+        if host.is_local() {
+            let (root, rev) = (root.to_owned(), rev.map(str::to_owned));
+            let path = path.to_owned();
+            return cx.background_spawn(async move {
+                let read = match rev {
+                    None => load(Kind::Image, &root.join(&path), Some(bounds), &svg),
+                    Some(rev) => load_revision(&root, &rev, &path, bounds, &svg),
+                };
+                read.map_err(SharedString::from)
+            });
+        }
+        let copy = ServerFiles::global(cx).update(cx, |files, cx| match rev {
+            None => {
+                let path = root.join(path);
+                files.fetch(
+                    &host,
+                    &path.to_string_lossy(),
+                    Want::Whole,
+                    For::Preview,
+                    cx,
+                )
+            }
+            Some(rev) => files.revision(&host, root, rev, path, For::Preview, cx),
+        });
+        cx.spawn(async move |_, cx| {
+            let copy = copy.await.map_err(|e| SharedString::from(e.why))?.path;
+            cx.background_spawn(async move { load(Kind::Image, &copy, Some(bounds), &svg) })
+                .await
+                .map_err(SharedString::from)
+        })
     }
 
     /// Reads both sides of the image at `path` that `key` compares.
@@ -797,28 +880,24 @@ impl ChangesView {
         key: CompareKey,
         cx: &mut Context<Self>,
     ) {
-        let svg = cx.svg_renderer();
         let (before, after) = sides(key.status);
-        let bounds = (COMPARED_SIDE, COMPARED_SIDE);
-        let read = cx.background_spawn({
-            let (key, path) = (key.clone(), path.clone());
-            async move {
-                let old = key.old_path.as_deref().unwrap_or(&path);
-                let before = before.then(|| load_revision(&root, &key.from, old, bounds, &svg));
-                let after = after.then(|| match &key.to {
-                    None => load(Kind::Image, &root.join(&path), Some(bounds), &svg),
-                    Some(to) => load_revision(&root, to, &path, bounds, &svg),
-                });
-                (before, after)
-            }
-        });
+        let old = key.old_path.as_deref().unwrap_or(&path);
+        let before = before.then(|| self.read_side(&root, Some(&key.from), old, cx));
+        let after = after.then(|| self.read_side(&root, key.to.as_deref(), &path, cx));
         let task = cx.spawn({
             let (key, path) = (key.clone(), path.clone());
             async move |this, cx| {
-                let (before, after) = read.await;
+                let before = match before {
+                    Some(read) => Some(read.await),
+                    None => None,
+                };
+                let after = match after {
+                    Some(read) => Some(read.await),
+                    None => None,
+                };
                 let _ = this.update(cx, |this, cx| {
                     let graveyard = this.graveyard.clone();
-                    let side = |read: Option<Result<Loaded, &'static str>>| match read {
+                    let side = |read: Option<Result<Loaded, SharedString>>| match read {
                         None => Side::Absent,
                         Some(Err(why)) => Side::Failed(why),
                         Some(Ok(loaded)) => Side::Shown(Bitmap::new(loaded, &graveyard)),
@@ -922,7 +1001,7 @@ impl ChangesView {
                 Side::Shown(bitmap) => bitmap.header(None),
                 Side::Absent if label == BEFORE => "Not there before".to_owned(),
                 Side::Absent => "Deleted".to_owned(),
-                Side::Failed(why) => (*why).to_owned(),
+                Side::Failed(why) => why.to_string(),
             };
             let picture = match side {
                 Side::Shown(bitmap) => {
@@ -1101,8 +1180,8 @@ mod tests {
             });
             window.focus(&view.focus, cx);
         });
-        let sides = view.read_with(cx, |view, _| {
-            (view.diff_images().into_iter())
+        let sides = view.read_with(cx, |view, cx| {
+            (view.diff_images(cx).into_iter())
                 .map(|image| format!("{} {}", image.file, image.side))
                 .collect::<Vec<_>>()
         });
@@ -1125,7 +1204,7 @@ mod tests {
                     Shot::File(paths) => {
                         paths[0].file_name().unwrap().to_string_lossy().into_owned()
                     }
-                    Shot::Sent(_) => unreachable!(),
+                    Shot::Sent(_) | Shot::There(..) => unreachable!(),
                 };
                 Some((what, size, place))
             })
@@ -1138,9 +1217,9 @@ mod tests {
             showing(cx),
             Some(("a.png at HEAD".into(), (30, 20), Some((0, 4))))
         );
-        view.read_with(cx, |view, _| {
+        view.read_with(cx, |view, cx| {
             let shot = view.viewer.as_ref().unwrap().showing().0;
-            assert_eq!(view.shot_tag(&shot), Some(BEFORE));
+            assert_eq!(view.shot_tag(&shot, cx), Some(BEFORE));
         });
 
         let steps = [

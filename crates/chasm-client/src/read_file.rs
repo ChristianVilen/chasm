@@ -54,6 +54,29 @@ pub fn read_file(
     })
 }
 
+/// Reads the file at `path` as `rev` of the server's repository at `root` has
+/// it into `into`, unless it is larger than `max` bytes. Blocks as
+/// [`read_file`] does.
+pub fn read_revision(
+    config: &SshConfig,
+    (root, rev, path): (&str, &str, &str),
+    max: u64,
+    into: &mut impl Write,
+    stop: &AtomicBool,
+) -> Result<Facts, SshError> {
+    let wanted = BulkRead::Revision {
+        root: root.to_owned(),
+        rev: rev.to_owned(),
+        path: path.to_owned(),
+        max,
+    };
+    let found = read(config, wanted, max, into, stop)?;
+    Ok(Facts {
+        size: found.size,
+        modified_ms: found.modified_ms,
+    })
+}
+
 /// The files under a folder, as [`chasm_core::files`] lists them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listing {
