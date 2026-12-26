@@ -142,6 +142,10 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     {
         shared.engine().rewound(session);
     }
+    // The reports queued for it are dropped with its other prompts.
+    if let Action::Archive { session, .. } = action {
+        shared.engine().look(&session.to_string());
+    }
     if fx.poke
         && let Some(session) = &session
     {

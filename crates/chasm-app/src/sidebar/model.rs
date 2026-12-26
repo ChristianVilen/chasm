@@ -588,6 +588,12 @@ impl AgentRow {
         self.disposition.is_none() && self.effective.is_some()
     }
 
+    /// Whether its latest turn finished with nothing asked of the user,
+    /// who hasn't looked at it: the agents that prompted it were told.
+    pub fn finished_for_agents(&self) -> bool {
+        self.disposition.is_none() && self.effective.is_none() && self.completed && self.unseen
+    }
+
     /// The usage limit it waits out with nothing else going on in it; an
     /// unread turn aside, nothing it needs of the user either.
     pub(crate) fn waited_limit(&self) -> Option<super::limit::Limit> {

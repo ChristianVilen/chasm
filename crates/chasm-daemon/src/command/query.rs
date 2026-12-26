@@ -24,6 +24,12 @@ pub struct Control {
     pub stash: Vec<StashedDraft>,
     /// The latest turn the user has seen.
     pub seen: Option<TurnId>,
+    /// What became of its latest finish that was other agents' to act on
+    /// ([`crate::finish`]).
+    pub finish: Option<(TurnId, crate::finish::Finish)>,
+    /// The completed turn whose report to the agents that prompted it is
+    /// still to be sent. Not durable: the session's actor works it out.
+    pub finish_due: Option<TurnId>,
     /// The runs the user asked to stop ([`crate::stop`]).
     pub stopped: Vec<chasm_model::RunSeq>,
     /// Why the last resume from the current run was blocked, while no
@@ -52,6 +58,22 @@ pub struct Control {
     /// The setup of the new worktree it was made in, once that stopped
     /// short and holds its prompts.
     pub setup_stopped: Option<SetupStopped>,
+}
+
+impl Control {
+    /// Whether the completed `turn` is other agents' to act on, not the
+    /// user's.
+    pub fn quiet(&self, turn: TurnId) -> bool {
+        match self.finish {
+            Some((at, finish)) if at == turn => finish.quiet(),
+            _ => self.finish_due == Some(turn),
+        }
+    }
+
+    /// Whether the user marked the finish of `turn` unread.
+    pub fn marked_unread(&self, turn: TurnId) -> bool {
+        self.finish == Some((turn, crate::finish::Finish::Unread))
+    }
 }
 
 /// The sessions never sent a prompt that continue no other conversation. A
@@ -298,6 +320,8 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         held: false,
         stash: stash(db, session)?,
         seen: seen(db, session)?,
+        finish: crate::finish::read(db, session)?,
+        finish_due: None,
         stopped: crate::stop::stopped_runs(db, session)?,
         resume_blocked: resume_blocked(db, session)?,
         heartbeats: crate::schedule::recent(db, session)?,
@@ -441,6 +465,13 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
         "SELECT session_id, run, turn FROM seen_marks",
         &mut |c, r| {
             c.seen = Some(turn_at(r, 1)?);
+            Ok(())
+        },
+    )?;
+    each(
+        "SELECT session_id, run, turn, state FROM reported_finishes",
+        &mut |c, r| {
+            c.finish = Some(crate::finish::finish_at(r, 1)?);
             Ok(())
         },
     )?;

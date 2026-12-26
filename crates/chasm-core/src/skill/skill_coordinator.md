@@ -65,6 +65,8 @@ reads and status checks after messages.
   context, for a missing report or before final wrap-up. Use
   `chasm agent read <agent>` only for missing details. Interrupted turns
   don't send a final reply. Keep your summary brief.
+- The user isn't notified when a worker's finish is reported to you, only when
+  you finish. End your turn with what they need to know or do.
 - Leave experiments for inspection. Only remove worktrees when authorised,
   from outside them. Inspect what `chasm agent remove <agent>` would discard
   before passing `-f`. See the Chasm skill for details.

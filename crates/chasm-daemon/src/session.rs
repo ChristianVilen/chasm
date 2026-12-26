@@ -267,8 +267,9 @@ pub struct Outlets {
     pub scheduler: Sender<Poke>,
     /// Where sessions are offered a generated title ([`crate::titles`]).
     pub titles: Sender<String>,
-    /// Where actors send the reports they owe ([`crate::report`]).
-    pub reports: Sender<crate::report::Due>,
+    /// Where actors send the reports they owe ([`crate::report`]), and
+    /// which sessions the scheduler is told to look at.
+    pub reports: Sender<crate::report::Msg>,
     /// Told the path an agent changed the repository at: the catalog reads
     /// the worktree's git state again.
     pub catalog: Sender<crate::publish::catalog::Load>,
@@ -391,6 +392,14 @@ impl Engine {
     /// Has the scheduler look at `session`'s prompts.
     pub fn poke(&self, session: &str) {
         let _ = self.out.scheduler.send(Poke::Session(session.to_owned()));
+        self.look(session);
+    }
+
+    /// Has the reports thread look at the reports on their way to `session`.
+    pub(crate) fn look(&self, session: &str) {
+        if let Ok(session) = session.parse() {
+            let _ = (self.out.reports).send(crate::report::Msg::Look(session));
+        }
     }
 
     /// Has the scheduler look at `session`'s prompts and drop `done` once
@@ -1365,7 +1374,11 @@ impl Actor {
                         Err(e) => eprintln!("chasmd: session {session}: {e}"),
                     }
                 }
-                let _ = (self.engine.out.reports).send(crate::report::Due { session, owed });
+                self.publish.finish_due = (owed.iter())
+                    .find_map(crate::report::Owed::quiet_turn)
+                    .filter(|end| finish_open(db, session, turn, *end));
+                let due = crate::report::Due { session, owed };
+                let _ = (self.engine.out.reports).send(crate::report::Msg::Due(due));
             }
             self.reported = Some(reported);
         }
@@ -2804,6 +2817,28 @@ pub(crate) fn outcome(
                 .unwrap_or_else(|| "the agent never started".to_owned()),
         },
     }
+}
+
+/// Whether the report of `end`, the latest end of `turn`, is still to be
+/// made or was recorded with what became of it ([`crate::finish`]). One made
+/// before chasmd recorded that leaves the finish as it was: unread.
+pub(crate) fn finish_open(
+    db: &Connection,
+    session: SessionId,
+    turn: &crate::report::Turn,
+    end: TurnId,
+) -> bool {
+    let open = || {
+        let recorded = crate::finish::read(db, &session.to_string())?;
+        if recorded.is_some_and(|(at, _)| at == end) {
+            return Ok(true);
+        }
+        Ok::<_, rusqlite::Error>(!crate::report::told(db, session, turn, end)?)
+    };
+    open().unwrap_or_else(|e| {
+        eprintln!("chasmd: session {session}: cannot read its reports: {e}");
+        false
+    })
 }
 
 /// Fills in the chasm action that wrote a user message or answered a

@@ -66,6 +66,11 @@
 //! so a chasmd that replays old runs doesn't report what was long since
 //! read.
 //!
+//! A completed turn that only agents prompted draws none of the user's
+//! attention while its report is held, on its way or has arrived
+//! ([`crate::finish`]): one the user prompted too ([`Turn::agents_only`]),
+//! or whose report doesn't get through, does as any other.
+//!
 //! An agent that merged the worktree it works in has it removed once it is
 //! done ([`crate::worktree::agent_done`]): when nothing more is held of its
 //! session, right behind the report. A turn no other agent prompted is
@@ -95,6 +100,7 @@ use chasm_protocol::{ActResult, Created, Rejection, SendMode};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::Shared;
+use crate::finish::{Finish, Watch};
 use crate::publish::out::Conn;
 
 /// How long after a turn ended it is still reported.
@@ -145,7 +151,20 @@ pub(crate) struct Turn {
     /// When the first turn end held for background work was.
     #[serde(default)]
     held_ms: Option<i64>,
+    /// Whether the user prompted it too, or a turn whose work it goes on
+    /// with; `None` when that isn't known, for a turn that started before
+    /// it was recorded.
+    #[serde(default)]
+    user: Option<bool>,
+    /// The latest prompts of agents in turns that the user prompted too, or
+    /// may have: a turn a wake-up carries one of them on to is the user's
+    /// as well.
+    #[serde(default)]
+    shared: Vec<ActionId>,
 }
+
+/// How many prompts [`Turn::shared`] remembers.
+const MAX_SHARED: usize = 64;
 
 /// What chasmd's database says of a turn.
 #[derive(Clone, Copy, Debug, Default)]
@@ -161,6 +180,8 @@ impl Turn {
     pub fn start(&mut self, turn: TurnId) {
         *self = Self {
             first: Some(turn),
+            user: Some(false),
+            shared: std::mem::take(&mut self.shared),
             ..Self::default()
         };
     }
@@ -200,8 +221,30 @@ impl Turn {
             first: Some(turn),
             prompts: std::mem::take(&mut self.prompts),
             held_ms: self.held_ms,
+            user: self.user,
+            shared: std::mem::take(&mut self.shared),
             ..Self::default()
         };
+    }
+
+    /// Whether agents other than `session`'s, whose turn it is, prompted it
+    /// and are owed a report of it, and the user surely didn't.
+    pub fn agents_only(&self, session: SessionId) -> bool {
+        self.user == Some(false) && self.prompts.iter().any(|(_, from)| *from != session)
+    }
+
+    /// Notes the prompts it shares with the user.
+    fn share(&mut self) {
+        if self.user == Some(false) {
+            return;
+        }
+        for (action, _) in &self.prompts {
+            if !self.shared.contains(action) {
+                self.shared.push(*action);
+            }
+        }
+        let over = self.shared.len().saturating_sub(MAX_SHARED);
+        self.shared.drain(..over);
     }
 
     pub fn prompt_count(&self) -> usize {
@@ -256,7 +299,14 @@ impl Turn {
                         no_report: false,
                     }),
                 ..
-            } => self.prompts.push((*action, *session)),
+            } => {
+                self.prompts.push((*action, *session));
+                self.share();
+            }
+            ItemBody::UserMessage { source: None, .. } => {
+                self.user = Some(true);
+                self.share();
+            }
             ItemBody::UserMessage {
                 source:
                     Some(PromptSource::Chasm {
@@ -266,10 +316,14 @@ impl Turn {
                 ..
             } => {
                 for prompt in reports {
+                    if self.shared.contains(&prompt.0) {
+                        self.user = Some(true);
+                    }
                     if !self.prompts.contains(prompt) {
                         self.prompts.push(*prompt);
                     }
                 }
+                self.share();
             }
             ItemBody::Request {
                 resolution:
@@ -314,6 +368,19 @@ pub struct Owed {
     /// sender.
     pub prompts: Vec<(ActionId, SessionId)>,
     pub wake: Wake,
+    /// It is of a completed turn that only those agents prompted, which
+    /// draws no attention if they get it ([`crate::finish`]).
+    pub agents_only: bool,
+}
+
+impl Owed {
+    /// The turn whose finish is those agents' to act on.
+    pub fn quiet_turn(&self) -> Option<TurnId> {
+        match &self.what {
+            What::Ended { turn, .. } if self.agents_only => Some(*turn),
+            _ => None,
+        }
+    }
 }
 
 /// Whether the agent may start a turn of its own that takes over a report
@@ -459,6 +526,7 @@ pub(crate) fn owed(
                 outcome: with_reset(live, &end.outcome, now_ms),
                 reply: turn.reply.as_ref().map(|(_, text)| text.clone()),
             },
+            agents_only: end.outcome == (TurnOutcome::Completed {}) && turn.agents_only(session),
             prompts,
             wake,
         }];
@@ -474,6 +542,7 @@ pub(crate) fn owed(
                 },
                 prompts: prompts.clone(),
                 wake: Wake::No,
+                agents_only: false,
             });
         }
     }
@@ -519,6 +588,23 @@ fn key(what: &What, action: ActionId) -> String {
 /// The key of the report of the end of `turn` on the prompt `action`.
 fn end_key(turn: TurnId, action: ActionId) -> String {
     format!("end:{action}:{}.{}", turn.run.0, turn.n)
+}
+
+/// Whether every prompt of agents `turn`, a turn of `session` that ended as
+/// `end`, reports on was reported on already.
+pub(crate) fn told(
+    db: &rusqlite::Connection,
+    session: SessionId,
+    turn: &Turn,
+    end: TurnId,
+) -> rusqlite::Result<bool> {
+    let mut stmt = db.prepare_cached("SELECT EXISTS (SELECT 1 FROM reports WHERE key = ?1)")?;
+    for (action, _) in turn.owes(session) {
+        if !stmt.query_row([end_key(end, action)], |r| r.get(0))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The report on `what` of the agent named `name`, whose session ID
@@ -707,7 +793,7 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
         .name("chasmd-merge-report".into())
         .spawn(move || {
             let key = format!("merge:{action}");
-            if let Err(e) = send_one(&shared, worker, parent, &[key], &text) {
+            if let Err(e) = send_one(&shared, worker, parent, &[key], &text, None) {
                 eprintln!("chasmd: session {worker}: cannot report its merge: {e}");
             }
         });
@@ -845,20 +931,63 @@ impl Held {
             .collect()
     }
 
+    /// The turn of `session`'s held report whose finish is other agents' to
+    /// act on, and those agents' sessions.
+    fn quiet(&self, session: SessionId) -> Option<(TurnId, Vec<SessionId>)> {
+        let (_, owed) = self.0.get(&session)?;
+        let to = owed.prompts.iter().map(|(_, from)| *from).collect();
+        Some((owed.quiet_turn()?, to))
+    }
+
     /// When the next held report goes out.
     pub fn next(&self) -> Option<i64> {
         self.0.values().map(|(until, _)| *until).min()
     }
 }
 
-/// Starts the thread that sends what actors find owed, sent to `rx`.
-pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<Due>) {
+/// What the reports thread is told.
+pub enum Msg {
+    Due(Due),
+    /// Something may have changed about what this session does with its
+    /// prompts.
+    Look(SessionId),
+}
+
+/// The finish of `session`'s turn alerts at once, rather than when its held
+/// report is refused, if an agent it is for is archived or gone.
+fn check_held(shared: &Shared, held: &Held, session: SessionId) {
+    let Some((turn, to)) = held.quiet(session) else {
+        return;
+    };
+    let id = session.to_string();
+    let failed = {
+        let db = shared.db();
+        (|| {
+            for to in to {
+                if crate::finish::unreachable(&db, to)? {
+                    return crate::finish::set(&db, &id, turn, Finish::Failed);
+                }
+            }
+            Ok::<_, rusqlite::Error>(false)
+        })()
+    };
+    match failed {
+        Ok(true) => shared.engine().control_changed(&id),
+        Ok(false) => {}
+        Err(e) => eprintln!("chasmd: session {session}: cannot check its held report: {e}"),
+    }
+}
+
+/// Starts the thread that sends what actors find owed, sent to `rx`, and
+/// follows what it sent ([`Watch`]).
+pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<Msg>) {
     let _ = thread::Builder::new()
         .name("chasmd-reports".into())
         .spawn(move || {
             let mut held = Held::default();
+            let mut watch = Watch::default();
             loop {
-                let received = match held.next() {
+                let received = match held.next().into_iter().chain(watch.next()).min() {
                     Some(until) => {
                         let wait = until.saturating_sub(crate::now_ms()).max(0);
                         rx.recv_timeout(Duration::from_millis(wait as u64))
@@ -866,9 +995,17 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<Due>) {
                     None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 };
                 let now = crate::now_ms();
-                let heard = received.as_ref().ok().map(|due| due.session);
+                let mut looked = None;
+                let mut heard = None;
                 let ready = match received {
-                    Ok(due) => held.offer(due, now),
+                    Ok(Msg::Due(due)) => {
+                        heard = Some(due.session);
+                        held.offer(due, now)
+                    }
+                    Ok(Msg::Look(session)) => {
+                        looked = Some(session);
+                        held.expired(now)
+                    }
                     Err(RecvTimeoutError::Timeout) => held.expired(now),
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
@@ -885,13 +1022,47 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<Due>) {
                 for owed in ready {
                     if let Err(e) = send(&shared, &owed) {
                         eprintln!("chasmd: session {}: cannot report: {e}", owed.session);
+                        failed(&shared, &owed);
+                    }
+                    if owed.agents_only {
+                        watch.follow(&shared, owed.session);
                     }
                 }
+                if let Some(session) = heard {
+                    check_held(&shared, &held, session);
+                }
+                if let Some(to) = looked {
+                    let waiting: Vec<_> = (held.0.iter())
+                        .filter(|(_, (_, owed))| owed.prompts.iter().any(|(_, from)| *from == to))
+                        .map(|(session, _)| *session)
+                        .collect();
+                    for session in waiting {
+                        check_held(&shared, &held, session);
+                    }
+                    watch.heard(&shared, to);
+                }
+                watch.pass(&shared);
                 for session in settled {
                     crate::worktree::agent_done(&shared, session);
                 }
             }
         });
+}
+
+/// The finish `owed` reports alerts, as an agent didn't get the report.
+fn failed(shared: &Shared, owed: &Owed) {
+    let Some(turn) = owed.quiet_turn() else {
+        return;
+    };
+    let id = owed.session.to_string();
+    let set = crate::finish::set(&shared.db(), &id, turn, Finish::Failed);
+    if let Err(e) = set {
+        eprintln!(
+            "chasmd: session {}: cannot record its finish: {e}",
+            owed.session
+        );
+    }
+    shared.engine().control_changed(&id);
 }
 
 /// Sends each sender `owed` names its report, unless it had it already.
@@ -927,21 +1098,27 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
     // One recipient's failure doesn't keep the others from their reports.
     let mut failed = Ok(());
     for (to, keys) in senders {
-        if let Err(e) = send_one(shared, owed.session, to, &keys, &text) {
+        let finish = owed.quiet_turn();
+        if let Err(e) = send_one(shared, owed.session, to, &keys, &text, finish) {
             failed = Err(e);
         }
+    }
+    if owed.agents_only {
+        shared.engine().control_changed(&session);
     }
     failed
 }
 
 /// Records `keys` reported to `to` and queues `text` for it, unless every
-/// key was reported already.
+/// key was reported already. `finish` is the turn it tells of, if that is
+/// for `to` to act on rather than the user ([`crate::finish`]).
 fn send_one(
     shared: &Arc<Shared>,
     session: SessionId,
     to: SessionId,
     keys: &[String],
     text: &str,
+    finish: Option<TurnId>,
 ) -> Result<(), String> {
     let sql = |e: rusqlite::Error| e.to_string();
     let to_id = to.to_string();
@@ -971,6 +1148,7 @@ fn send_one(
         let source = PromptSource::Chasm {
             reason: ChasmSource::Report { session },
         };
+        let action = ActionId(ulid::Ulid::generate());
         let queued = crate::command::queue_system_prompt(
             &tx,
             &shared.settings.config(),
@@ -979,7 +1157,7 @@ fn send_one(
             now,
             crate::command::SystemPrompt {
                 session: to,
-                action_id: ActionId(ulid::Ulid::generate()),
+                action_id: action,
                 text,
                 source: &source,
                 mode: SendMode::Steer,
@@ -990,6 +1168,15 @@ fn send_one(
             // Archived, stopping or unable to run: the report is dropped,
             // as the user's prompt would be refused.
             eprintln!("chasmd: session {session}: not reported to {to}: {reason:?}");
+        }
+        if let Some(turn) = finish {
+            match queued {
+                Ok(()) => crate::finish::sent(&tx, session, turn, action, to),
+                Err(_) => {
+                    crate::finish::set(&tx, &session.to_string(), turn, Finish::Failed).map(|_| ())
+                }
+            }
+            .map_err(sql)?;
         }
         tx.commit().map_err(sql)?;
         queued.is_ok()
@@ -1696,6 +1883,104 @@ mod tests {
         assert_eq!(worker.sent, [(60, 2), (71, 3)]);
     }
 
+    /// Whether the latest finish of `worker` is only other agents' to hear
+    /// of.
+    fn agents_only(worker: &Worker, at: i64) -> bool {
+        let owed = worker.owed(at);
+        assert_eq!(owed.len(), 1);
+        owed[0].agents_only
+    }
+
+    /// A turn is the agents' that prompted it only if the user didn't, at
+    /// its start or by a steer, and it asks to be told.
+    #[test]
+    fn a_finish_is_only_the_agents_that_prompted_it() {
+        let silent = Some(PromptSource::Agent {
+            session: BOSS.parse().unwrap(),
+            no_report: true,
+        });
+        let own = Some(PromptSource::Agent {
+            session: me(),
+            no_report: false,
+        });
+        for (prompts, wanted) in [
+            (vec![boss()], true),
+            (vec![boss(), silent.clone()], true),
+            (vec![boss(), None], false),
+            (vec![None, boss()], false),
+            (vec![None], false),
+            (vec![silent], false),
+            (vec![own], false),
+        ] {
+            let mut worker = Worker::new();
+            for from in &prompts {
+                worker.prompt(1, from.clone());
+            }
+            worker.says(2, "Done.");
+            worker.turn_ends(2);
+            assert_eq!(agents_only(&worker, 2), wanted, "{prompts:?}");
+            // The next turn is judged by its own prompts.
+            worker.prompt(3, boss());
+            worker.says(3, "Done.");
+            worker.turn_ends(3);
+            assert!(agents_only(&worker, 3), "{prompts:?}");
+        }
+    }
+
+    /// What the user prompted stays theirs in the turn its background work
+    /// starts, and in the one a wake-up carries it on to.
+    #[test]
+    fn a_finish_the_user_shares_stays_theirs_in_the_turns_that_go_on_with_it() {
+        let mut worker = Worker::left_working();
+        assert!(agents_only(&worker, 0));
+        worker.prompt(20, None);
+        worker.says(20, "Still building.");
+        worker.turn_ends(21);
+        assert!(!agents_only(&worker, 21));
+        worker.ends(30, "a", "completed");
+        worker.says(30, "Built.");
+        worker.turn_ends(31);
+        assert!(!agents_only(&worker, 31));
+
+        let wakes = |shared: bool| {
+            let mut worker = Worker::new();
+            worker.prompt(1, boss());
+            if shared {
+                worker.prompt(1, None);
+            }
+            worker.says(2, "Waiting.");
+            worker.turn_ends(2);
+            let carried = worker.p.report().owes(me());
+            // Another turn comes between.
+            worker.prompt(3, boss());
+            worker.says(3, "Yes.");
+            worker.turn_ends(3);
+            worker.prompt(4, wake(carried));
+            worker.says(4, "Done.");
+            worker.turn_ends(4);
+            agents_only(&worker, 4)
+        };
+        assert!(wakes(false));
+        assert!(!wakes(true));
+    }
+
+    /// Who prompted a turn that an earlier release was following isn't
+    /// known, so its finish alerts.
+    #[test]
+    fn a_turn_of_an_earlier_release_s_checkpoint_may_be_the_user_s() {
+        let mut worker = Worker::new();
+        worker.prompt(1, boss());
+        let mut json: serde_json::Value = serde_json::from_str(&worker.p.checkpoint()).unwrap();
+        let report = json["report"].as_object_mut().unwrap();
+        assert!(report.remove("user").is_some() && report.remove("shared").is_some());
+        let driver = crate::harness::driver(chasm_model::Harness::Claude);
+        let restore = crate::projector::Projector::restore;
+        worker.p = restore(driver, &json.to_string(), |_| Ok(Vec::new())).unwrap();
+        // Restored alone: replaying its lines would show who prompted it.
+        assert!(!worker.p.report().agents_only(me()));
+        assert_eq!(worker.p.report().prompt_count(), 1);
+    }
+
     fn due(wake: Wake, n: u32) -> Due {
         Due {
             session: me(),
@@ -1708,6 +1993,7 @@ mod tests {
                 },
                 prompts: vec![(action(1), BOSS.parse().unwrap())],
                 wake,
+                agents_only: true,
             }],
         }
     }

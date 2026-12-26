@@ -584,11 +584,12 @@ pub(crate) fn chasm_in(
             .engine()
             .live(&id)
             .map_err(|e| format!("cannot read agent {}: {e}", agent.session))?;
-        let (queued, seen) = shared
+        let (queued, seen, finish) = shared
             .with_db(|db| {
                 Ok::<_, rusqlite::Error>((
                     crate::command::queued_actions(db, &id)?,
                     crate::command::seen(db, &id)?,
+                    crate::finish::read(db, &id)?,
                 ))
             })
             .map_err(|e| format!("cannot read agent {}: {e}", agent.session))?;
@@ -615,7 +616,9 @@ pub(crate) fn chasm_in(
             state,
             tasks,
             queued: queued.len() as u32,
-            unseen: crate::publish::unseen(live.last_turn, seen),
+            // A finish other agents were told of isn't left for the user.
+            unseen: crate::publish::unseen(live.last_turn, seen)
+                && !finish.is_some_and(|(turn, f)| f.quiet() && Some(turn) == live.last_turn),
         });
         queues.push(queued);
     }
@@ -1271,6 +1274,7 @@ pub(crate) fn archive_and_close(
         shared.publish(GlobalMsg::Disposition(*session));
         // Archiving ended its heartbeats.
         shared.engine().control_changed(&session.to_string());
+        shared.engine().look(&session.to_string());
     }
     for (session, run) in &stops {
         stop::requested(shared, session, run);

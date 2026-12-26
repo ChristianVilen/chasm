@@ -98,6 +98,8 @@ pub struct SessionFacts {
     pub last_activity_ms: i64,
     /// A turn ended after the latest one the user has seen.
     pub unseen: bool,
+    /// The user marked its latest finish unread, which is no news.
+    pub marked_unread: bool,
     /// Its latest turn completed and no other has started ([`completed`]).
     pub completed: bool,
     pub last_turn_failed: bool,
@@ -227,6 +229,7 @@ impl SessionFacts {
             open_request_ids: live.open_requests.iter().map(|r| r.id.clone()).collect(),
             last_activity_ms: at_ms,
             unseen: false,
+            marked_unread: false,
             completed: completed(live),
             last_turn_failed: live
                 .last_turn_end
@@ -259,7 +262,8 @@ impl SessionFacts {
 
     /// The facts with the session's durable state beside `live`: a
     /// completion or turn error the user has seen draws no attention, nor does the
-    /// end of a run the user asked to stop.
+    /// end of a run the user asked to stop, nor a finish that is other
+    /// agents' to act on ([`crate::finish`]).
     pub fn with_control(self, session: &SessionId, live: &LiveState, control: &Control) -> Self {
         self.with_control_stopped(session, live, control, false)
     }
@@ -390,6 +394,13 @@ impl SessionFacts {
                 )
             });
         }
+        if let Some(end) = &live.last_turn_end {
+            self.marked_unread = control.marked_unread(end.turn);
+            if control.quiet(end.turn) {
+                self.causes
+                    .retain(|c| c.attention.reason != AttentionReason::TurnCompleted {});
+            }
+        }
         let open = open_questions(live, control);
         if open.len() < live.pending_questions.len() {
             let inline = format!("inline:{session}:");
@@ -506,6 +517,7 @@ impl SessionFacts {
             && self.open_request == other.open_request
             && self.open_request_ids == other.open_request_ids
             && self.unseen == other.unseen
+            && self.marked_unread == other.marked_unread
             && self.completed == other.completed
             && self.last_turn_failed == other.last_turn_failed
             && self.draft_preview == other.draft_preview

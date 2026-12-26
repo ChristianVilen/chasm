@@ -109,7 +109,11 @@ notification banners** in the same palette, to stop them.
 
 While Chasm is running, an agent that needs you or finishes an unread turn
 can send a banner. An agent visible in the focused window stays quiet, as
-do snoozed and archived agents. A banner's summary is the session's
+do snoozed and archived agents. So does a finish that is reported to the
+agent that prompted it: chasmd leaves it out of the session's attention
+(`crates/chasm-daemon/src/finish.rs`), so banners, sounds, the unread mark
+and every count agree without the app deciding anything. The sidebar shows
+such an agent with the finished mark in grey. A banner's summary is the session's
 title, and its text is the project and branch line followed by what
 happened (see Agent banner content). Shell notifications stay out of
 Linux banners. Chasm requests silent delivery and doesn't set a launcher

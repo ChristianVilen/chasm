@@ -132,7 +132,9 @@ pub struct SessionSummary {
     pub clock: Option<TurnClock>,
     /// What the session needs from the user, if anything: its most
     /// pressing outstanding cause. Independent of [`Self::status`], the
-    /// draft and the queue.
+    /// draft and the queue. A completed turn whose report goes to the
+    /// agents that prompted it is none: [`Self::completed`] and
+    /// [`Self::unseen`] alone tell of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_attention: Option<EffectiveAttention>,
     /// The usage limit the session waits out, which asks nothing of the

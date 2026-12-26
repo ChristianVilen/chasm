@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chasm_model::SessionId;
-use chasm_protocol::{AttentionRank, EffectiveAttention, ServerMsg};
+use chasm_protocol::{AttentionRank, AttentionReason, EffectiveAttention, ServerMsg};
 use rusqlite::Connection;
 
 use crate::disposition;
@@ -182,7 +182,8 @@ impl Attention {
     /// startup scan. Before that scan finished, and while the session is
     /// caught up, causes come and go silently. A `quiet` session, set
     /// aside or a side chat, shows none: they clear when it is set aside,
-    /// and are known, so none is raised when it wakes or is restored.
+    /// and are known, so none is raised when it wakes or is restored. A
+    /// finish the user marked unread is no news either.
     pub fn track(
         &mut self,
         id: SessionId,
@@ -206,7 +207,8 @@ impl Attention {
                 }
             }
             for a in &next {
-                if a.cause_ms > since && !tracked.known.contains(&a.cause_id) {
+                let marked = facts.marked_unread && a.reason == AttentionReason::TurnCompleted {};
+                if a.cause_ms > since && !marked && !tracked.known.contains(&a.cause_id) {
                     self.edges.push(ServerMsg::AttentionRaised {
                         cause_id: a.cause_id.clone(),
                         session: id,

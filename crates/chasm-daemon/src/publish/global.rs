@@ -21,13 +21,17 @@
 //! A snoozed or archived session's row shows no attention and raises no
 //! edges: what it showed clears when it is set aside, and what comes into
 //! force meanwhile is known, so waking or restoring raises nothing old.
-//! A side chat's row never shows attention, nor raises edges. The actor ends a
-//! snooze ([`crate::disposition`]) at its deadline, also one that passed
-//! while chasmd was down, and when a session actor reports an urgent cause
-//! that wasn't open when it began, which is then raised. Facts from a
-//! checkpoint short of its run's end, and those of a session being caught
-//! up, wake nothing until recovery or catching up makes them whole; what
-//! wakes a snooze then arose before chasmd started, and isn't raised.
+//! A finish that is other agents' to act on ([`crate::finish`]) is no
+//! cause at all. A side chat's row never shows attention, nor raises
+//! edges.
+//!
+//! The actor ends a snooze ([`crate::disposition`]) at its deadline, also
+//! one that passed while chasmd was down, and when a session actor reports
+//! an urgent cause that wasn't open when it began, which is then raised.
+//! Facts from a checkpoint short of its run's end, and those of a session
+//! being caught up, wake nothing until recovery or catching up makes them
+//! whole; what wakes a snooze then arose before chasmd started, and isn't
+//! raised.
 //!
 //! Project rows come from the `projects` table and
 //! their worktrees from git, read on the catalog thread, never here.
@@ -870,10 +874,12 @@ impl Actor {
             };
             // Facts of a run that is over, read to its end, are whole.
             let mut whole = true;
+            let mut finish_due = None;
             let (mut live, last_activity_ms) = match run {
                 Some(run) => {
-                    let (live, stale, last_activity_ms) =
+                    let (live, stale, last_activity_ms, due) =
                         cold_live(&db, &cache, session, harness, &run);
+                    finish_due = due;
                     if stale {
                         self.stale.push(session);
                     }
@@ -891,7 +897,13 @@ impl Actor {
                 None => crate::command::control(&db, &id),
             };
             let facts = match control {
-                Ok(control) => facts.with_control(&session, &live, &control),
+                Ok(control) => {
+                    let control = crate::command::Control {
+                        finish_due,
+                        ..control
+                    };
+                    facts.with_control(&session, &live, &control)
+                }
                 Err(e) => {
                     eprintln!("chasmd: session {id}: {e}");
                     facts
@@ -1982,13 +1994,15 @@ fn recovered(shared: &Weak<Shared>) -> impl FnOnce() -> Option<i64> + '_ {
 /// so that only an actor decoding the run's evidence knows its facts for
 /// sure. Short of the end, a turn the checkpoint shows running may have
 /// finished in the evidence after it, so it isn't taken as cut off.
+/// Last, the completed turn whose report its actor is yet to offer, while
+/// one is to come: for a run still up or a checkpoint short of its end.
 fn cold_live(
     db: &Connection,
     cache: &Connection,
     id: SessionId,
     harness: Harness,
     run: &str,
-) -> (LiveState, bool, i64) {
+) -> (LiveState, bool, i64, Option<chasm_model::TurnId>) {
     let session = &id.to_string();
     let driver = crate::harness::driver(harness);
     let restored = match cache::checkpoint(cache, session) {
@@ -1999,11 +2013,20 @@ fn cold_live(
     };
     let readable = restored.is_some();
     let mut projector = restored.unwrap_or_else(|| Projector::new(driver));
+    let due = |projector: &Projector| {
+        let (report, live) = (projector.report(), projector.live());
+        let end = live.last_turn_end.as_ref()?;
+        (crate::publish::completed(live)
+            && report.agents_only(id)
+            && crate::session::finish_open(db, id, report, end.turn))
+        .then_some(end.turn)
+    };
     let (Some(seq), Ok(Some(end))) = (parse_run(run), seal::ended(db, session, run)) else {
         return (
             projector.live().clone(),
             !readable,
             projector.last_activity_ms(),
+            due(&projector),
         );
     };
     let cursor = projector.cursor();
@@ -2012,6 +2035,7 @@ fn cold_live(
             projector.live().clone(),
             false,
             projector.last_activity_ms(),
+            None,
         );
     }
     let ended_ms = seal::ended_ms(db, session, run).ok().flatten().unwrap_or(0);
@@ -2034,5 +2058,5 @@ fn cold_live(
         *cut_turn = None;
         *cut_tasks = false;
     }
-    (live, true, projector.last_activity_ms())
+    (live, true, projector.last_activity_ms(), due(&projector))
 }

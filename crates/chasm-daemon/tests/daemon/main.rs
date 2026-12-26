@@ -26,6 +26,7 @@ mod profiles;
 mod projects;
 mod pull_requests;
 mod recovery;
+mod reported_finish;
 mod retention;
 mod side_chat;
 mod slash;

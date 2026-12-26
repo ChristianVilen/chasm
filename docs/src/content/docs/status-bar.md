@@ -42,7 +42,7 @@ Set `status_bar.usage.style` to `columns` or `stacked` to choose how the plan us
 
 The `agents` item counts the sessions you haven't archived, idle ones too, such as "22 sessions". An orange dot before it means at least one agent needs you.
 
-Rest the pointer over it to see which agents need you, which are working, and which have finished with a reply you haven't read. Each has its project, what it wants or is doing where Chasm knows, and how long it has been. Click one to open it. The last line says how many more are idle.
+Rest the pointer over it to see which agents need you, which are working, and which have finished with a reply you haven't read. Workers whose report went to another agent aren't listed as finished. Each has its project, what it wants or is doing where Chasm knows, and how long it has been. Click one to open it. The last line says how many more are idle.
 
 ## Using items in the bar
 

@@ -45,6 +45,7 @@ mod direnv;
 pub(crate) mod discard;
 pub mod disposition;
 mod failures;
+pub(crate) mod finish;
 pub mod fold;
 pub(crate) mod folder;
 pub(crate) mod fork;

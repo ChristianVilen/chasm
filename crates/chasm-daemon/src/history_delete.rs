@@ -269,6 +269,7 @@ const ROWS: &[&str] = &[
     "prompt_history",
     "prompts",
     "provider_sessions",
+    "reported_finishes",
     "reports",
     "resume_attempts",
     "rewind_files",

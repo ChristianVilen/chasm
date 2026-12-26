@@ -24,7 +24,7 @@ The composer supports a few shortcuts that work consistently across harnesses:
 - **Attachments & mentions:** drag and drop files, paste screenshots, or use the file picker to attach images and videos. Long pasted text collapses into a chip automatically; press `⇧⌘V` (macOS) or `Ctrl+Shift+V` (Linux/Windows) to paste it inline as plain text. When a prompt's text and pastes come to more than 100,000 bytes together, its largest pastes go to the agent as files with a short excerpt, and their chips say **Goes as a file**; a message longer than that by itself does too. The agent can read these files without asking. Type `@` to reference files in the current worktree.
 - **Quoting replies:** highlight any text in an agent's reply and press `>` (or click the floating quote button) to drop it into your draft as a blockquote.
 - **Slash commands:** type `/` at the start of a prompt to access harness commands, skills, and Chasm's built-in commands like `/clear`, `/new`, `/compact`, `/merge`, `/rebase`, `/pr`, `/worktree`, and `/coordinator`.
-- **Notifications:** Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input.
+- **Notifications:** Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input. A worker that reports to the agent that started it [doesn't notify you when it finishes](#multi-agent-coordination).
 
 ## Approvals
 
@@ -137,6 +137,15 @@ See [Background watches](/watches/) for schedules, managing watches, and paused 
 ## Multi-agent coordination
 
 Agents in Chasm aren't isolated to their own chat boxes. When you ask an agent to parallelize work, or invoke `/coordinator`, it can spin up worker agents in separate [worktrees](/worktrees/), send them tasks, and collect their results automatically as they finish.
+
+When a worker finishes a turn that another agent asked for, its report goes to that agent, which carries on by itself. You get no notification, sound or unread mark for it, and the sidebar shows the worker with a grey check mark. You are still notified when:
+
+- a worker needs an approval or an answer, fails or is signed out
+- a worker finishes a turn you prompted, alone or together with the agent
+- the report can't reach the agent, for example because you archived it
+- the coordinating agent itself finishes
+
+Agents started with `chasm agent new --detach` report to nobody, so they notify you as any other agent does.
 
 Agents can also open [terminals](/terminals/) for dev servers or long-running tasks and launch browser previews beside your chat on their own, so you can watch builds or inspect a running app without setting up panes by hand.
 

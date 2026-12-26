@@ -42,6 +42,10 @@ pub(super) fn decide(
             if !crate::publish::completed(live) {
                 return Ok(rejected(Rejection::AlreadyResolved {}));
             }
+            if let Some(end) = &live.last_turn_end {
+                let unread = crate::finish::Finish::Unread;
+                crate::finish::set(tx, &session.to_string(), end.turn, unread)?;
+            }
             // With no seen mark, the latest turn is unseen.
             tx.execute(
                 "DELETE FROM seen_marks WHERE session_id = ?1",

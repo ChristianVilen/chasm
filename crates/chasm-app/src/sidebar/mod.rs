@@ -2581,6 +2581,9 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
         SessionStatus::Idle {} if row.background.is_some() => {
             (Icon::StatusBackground, GlyphTone::Muted)
         }
+        // The mark of a finished turn, without the colour that asks the
+        // user to look.
+        SessionStatus::Idle {} if row.finished_for_agents() => (Icon::StatusDone, GlyphTone::Muted),
         SessionStatus::Idle {} | SessionStatus::Blocked {} => (Icon::StatusIdle, GlyphTone::Muted),
     }
 }
@@ -3502,6 +3505,12 @@ mod tests {
         idle.effective = None;
         idle.background = None;
         assert_eq!(agent_glyph(Some(&idle)), (Icon::StatusIdle, style::muted()));
+        // One reported to its lead has the same mark, without the green.
+        idle.completed = true;
+        idle.unseen = true;
+        assert_eq!(agent_glyph(Some(&idle)), (Icon::StatusDone, style::muted()));
+        idle.background = Some("make watch".into());
+        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusBackground);
         let mut archived = row(SessionStatus::Idle {});
         archived.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 0 });
         assert_eq!(status_label(Some(&archived), true, None).text, "Archived");
