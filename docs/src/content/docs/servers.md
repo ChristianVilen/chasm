@@ -49,7 +49,7 @@ The dialog says what is wrong, with what SSH or the server printed below and a c
 
 ## Open a project
 
-Right-click the server's heading in the sidebar and choose **Open project…**, or click the folder button that appears when you point at it. Type a path to browse the server's folders. If nothing exists at the path, you can create a new Git repository there.
+Right-click the server's heading in the sidebar and choose **Open project…**, or click the folder button that appears when you point at it. Type a path to browse the server's folders; `~` is your home there. If nothing exists at the path, you can create a new Git repository there.
 
 Agents, terminals, worktrees and changes then work on the server's files. Chats and their history are kept on the server too.
 
@@ -59,13 +59,19 @@ Right-click the server's heading and choose **Copy project from This Mac…**, p
 
 This copies the main branch with its history. Uncommitted changes, ignored files such as `.env`, other branches and chats stay behind. The copy keeps the address of `origin` without any password or token in it, so the server needs its own Git credentials to push. A copy can be at most 512 MB compressed.
 
-To send work in progress instead, open a new local chat, press `⌥L` (`Alt+L` on Linux and Windows) and choose **Use current files** under the server. It sends a snapshot of the worktree with your prompt, and shows which files go first. To get work back, right-click a worktree on the server and choose **Bring changes back…**, which puts them in a new worktree on your computer.
+To send work in progress instead, open a new local chat, press `⌥L` (`Alt+L` on Linux and Windows) and choose **Use current files** under the server. It sends a copy of the worktree with your prompt, and lists the uncommitted files first. Ignored files stay behind. To get work back, right-click a worktree on the server and choose **Bring changes back…**, which lists the commits and files and puts them in a new worktree on your computer.
 
 ## Set up agents
 
 Agents are installed and signed in separately on each server. If none is ready, a new chat there lists them with **Install** and **Sign in**. You can also type `/login` in a chat.
 
 Signing in runs in a terminal on the server. Codex shows a link and a one-time code to enter in any browser. For other agents, follow the link the terminal prints.
+
+## Keys, popups and scripts
+
+The keys, custom popups and scripts of your computer's [config](/configuration/) work on servers too. A popup's or script's command runs on the server, so the programs and files it uses must be there, and `~` in a popup's `dir` is your home there. A popup's result goes to the chat or terminal you opened it from, as on your computer.
+
+The server has a config file of its own for its agents and terminals. **Open config** while a server is shown opens that file in your editor.
 
 ## Files
 
