@@ -55,7 +55,10 @@ Read the full documentation at **[chasm.build](https://chasm.build)**, or point 
 
 - [Getting started](https://chasm.build/getting-started/): install, open your first project, and start a chat and terminal split
 - [Keyboard shortcuts](https://chasm.build/keyboard-shortcuts/): tmux-style prefix keys, direct shortcuts, and command palette
-- [Agents](https://chasm.build/agents/): harnesses, approvals, rewind, fork, side chats, diff comments, and browser annotations
+- [Agents](https://chasm.build/agents/): harnesses, prompts, approvals, rewind, fork, and side chats
+- [Coordinating agents](https://chasm.build/coordinating-agents/): leads and workers, and answering workers from one chat
+- [Changes](https://chasm.build/changes/): reviewing diffs, commenting on lines, and rebasing, merging, or pushing
+- [Browser preview](https://chasm.build/browser-preview/): local and server pages beside a chat, with annotations
 - [Worktrees](https://chasm.build/worktrees/): parallel branches, PR checkouts, serialized rebase/merge, cleanup, and 30-day snapshots
 - [Terminals](https://chasm.build/terminals/): GPU terminals, nested splits, overlay popups, and persistent sessions
 - [Servers](https://chasm.build/servers/): agents on a Linux server over SSH, copying projects, files, ports, and connection problems

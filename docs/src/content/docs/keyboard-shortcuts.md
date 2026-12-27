@@ -223,7 +223,7 @@ These work while the Changes panel has focus.
 
 | Action | Key |
 | --- | --- |
-| Send prompt (steer a running turn, or [answer an open request](/agents/#approvals)) | `Enter` (or `⌘↩` on macOS, `Ctrl+Enter` on Linux/Windows) |
+| Send prompt (steer a running turn, or [answer an open request](/agents/#answer-from-the-composer)) | `Enter` (or `⌘↩` on macOS, `Ctrl+Enter` on Linux/Windows) |
 | Queue follow-up while agent is running | `⌥Enter` (`Alt+Enter`) |
 | [Edit your latest queued prompt](/agents/#queued-prompts) | `⌥⇧Enter` (`Alt+Shift+Enter`) |
 | Save / cancel the edit of a queued prompt | `Enter` / `Esc` |

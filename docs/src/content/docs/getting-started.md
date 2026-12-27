@@ -85,7 +85,7 @@ A few composer tips right away:
 - Type `/` at the start of a message for slash commands and skills.
 - While an agent is running, `Enter` steers the current turn and `⌥Enter` (`Alt+Enter`) queues a follow-up. `⌥⇧Enter` (`Alt+Shift+Enter`) edits the latest one you queued.
 
-See [Agents](/agents/) for more on harnesses, approvals, rewind, fork, side chats, and handoffs.
+See [Agents](/agents/) for more on harnesses, approvals, rewind, fork, side chats, and handoffs, and [Changes](/changes/) for reviewing what an agent did.
 
 ## Open a terminal split
 

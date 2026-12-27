@@ -135,7 +135,7 @@ If the port is already in use on your computer, Chasm picks another and shows bo
 
 Right-click a port to copy its address, forward a service such as a database, or stop forwarding it. Right-click the server's heading to see all its forwarded ports and stop any of them.
 
-To open a page beside a chat and annotate it for the agent, see [Pages on a server](/agents/#pages-on-a-server).
+To open a page beside a chat and annotate it for the agent, see [Pages on a server](/browser-preview/#pages-on-a-server).
 
 ## Settings, popups and scripts
 

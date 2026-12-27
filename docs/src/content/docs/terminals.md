@@ -13,7 +13,7 @@ Out of the box, terminals support:
 
 - **Scrollback:** keeps the last 10,000 lines by default. Set `terminal.scrollback` in [Configuration](/configuration/#terminal) to keep more or fewer.
 - **Scrollback search:** search across both the live screen and scrollback history with case-sensitivity and regex toggles.
-- **Clickable links and paths:** `⌘`-click (`Ctrl`-click on Linux/Windows) a URL to open it in your browser, or a file path from a compiler error or stack trace (like `src/main.rs:12:5`) to jump straight to that file and line. Local pages, such as `http://localhost:5173`, open in [Chasm's browser](/agents/#browser-previews-and-annotations) beside an agent of the same tab or worktree; add `Shift` to open them in your system browser.
+- **Clickable links and paths:** `⌘`-click (`Ctrl`-click on Linux/Windows) a URL to open it in your browser, or a file path from a compiler error or stack trace (like `src/main.rs:12:5`) to jump straight to that file and line. Local pages, such as `http://localhost:5173`, open in [Chasm's browser](/browser-preview/) beside an agent of the same tab or worktree; add `Shift` to open them in your system browser.
 - **Copy on select:** selecting text copies it to your clipboard automatically (can be toggled in [Configuration](/configuration/)).
 - **Add output to a chat:** select text, right-click it and choose **Add to 'chat title'** to put it in that chat's draft. See [Send output to an agent](#send-output-to-an-agent).
 
@@ -23,7 +23,7 @@ Select text in a terminal, right-click and choose **Add to 'Fix login'**. The te
 
 The menu names the chat the text goes to: the one beside the terminal in its tab, or under it for a popup. If the tab has several chats, it's the one you used last. If it has none, it's the chat you used last in the terminal's worktree, and if the worktree has no chat, **Add to a new chat** opens one there.
 
-The selection can reach into the scrollback. Wrapped lines are joined and colors are left out, as when you copy. The agent gets the text marked as output of that terminal, with the terminal's name and directory, and is told that it isn't your own words. Large selections go to the agent as a file, as [long pastes](/agents/#working-in-the-composer) do.
+The selection can reach into the scrollback. Wrapped lines are joined and colors are left out, as when you copy. The agent gets the text marked as output of that terminal, with the terminal's name and directory, and is told that it isn't your own words. Large selections go to the agent as a file, as [long pastes](/agents/#files-images-and-long-text) do.
 
 To do the same without the mouse, run **Add terminal selection to chat** from the command palette, or bind a key to `terminal-add-to-chat` in [Configuration](/configuration/). It has no key by default.
 
@@ -47,6 +47,8 @@ If your `.zshrc` assigns both `precmd_functions=(…)` and `preexec_functions=(�
 To turn it off, set `terminal.shell_integration: false` in [Configuration](/configuration/), or use **Settings → Terminal → Shell integration**.
 
 ## Tabs and nested splits
+
+Agents can open terminals too, for dev servers or long-running tasks.
 
 You can freely mix terminal panes and [agent chats](/agents/) in the same layout:
 

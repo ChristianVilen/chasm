@@ -1,0 +1,52 @@
+---
+title: Changes
+description: Review what an agent changed, comment on lines, and rebase, merge or push the branch from the Changes panel.
+---
+
+Open the Changes panel (`Ctrl+F d` by default; see [Keyboard shortcuts](/keyboard-shortcuts/#changes-panel)) to review what an agent changed without leaving Chasm. It shows the changed files and a syntax-highlighted diff, unified or side by side. The diff updates as the agent works and keeps the line you're reading in place.
+
+![Changes panel beside an agent chat, showing everything changed since the base branch](../../assets/screenshots/diff-review.png)
+
+<p class="media-caption">Review a branch, one turn or a single commit beside the agent chat.</p>
+
+Drag the panel's left edge to change its width, or double-click the edge to go back to the default. Chasm remembers the width as a share of the window.
+
+## Choose what to compare
+
+The row under the branch name says what the diff covers. Click its arrow to list what else you can choose:
+
+- **Everything since** the base branch, which the panel starts on
+- **Last turn:** what changed since your latest prompt to the selected agent, without edits you made before it
+- **Uncommitted:** changes not yet committed
+- **Commits** on the branch, newest first. **By turn** groups them under the prompts they were made in
+- **The base branch**, at the bottom, which opens to show its new commits and the ones before your branch began
+
+Click a commit to see it on its own, or `⇧`-click or drag to select several in a row. `‹` and `›` step through the commits with the list closed.
+
+## Read whole files
+
+To read a changed file whole, point at its header in the diff and click the page button, press `O`, or right-click the file. A Markdown file opens rendered, with a switch to its source and its diff. The HTML that READMEs often use, such as centred images, tables and collapsible sections, is drawn too, but images from the web show only their description. `O` or `Esc` goes back to where you were in the diff. From a commit or an earlier turn, the file opens as it is now in the worktree, which may differ from the version in the diff.
+
+Clicking a file link in a chat opens that file directly in the panel's read-only viewer at the cited line, and you can toggle straight to its diff if the branch modified it.
+
+### Commits mentioned in a chat
+
+Commit hashes in an agent's reply are links too, short or full. Point at one to see the commit's subject, click it to open the commit in the panel, or right-click it to copy its hash or refer to it in your message. Any commit the repository has opens, including one that's already merged, on another branch or replaced by a rebase. The panel marks a commit it doesn't list with **Not in the commit list**. Text that only looks like a hash stays plain, as does a short hash that several commits share.
+
+## Send feedback to an agent
+
+To give targeted feedback, click any line in the diff to write an inline comment. Press `↩` or click **Add comment** to collect it. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send to** followed by the agent's name to deliver all of them as one structured prompt.
+
+To send a single comment right away, press `⌘↩` (`Ctrl+Enter` on Linux/Windows) or click **Send** in the comment box. Comments you've already collected stay unsent. Either way, the prompt is queued automatically if the agent is still busy.
+
+To ask an agent about a commit, a turn or a range, choose it and press `A`, or `⌘`-click it (`Ctrl`-click on Linux/Windows). A reference to it is added to your draft.
+
+## Change the branch
+
+- **Discard** a file, or part of one, with the button that appears when you point at it. To discard everything uncommitted, use the panel's **⋯** menu. **Undo** in the message that follows brings the changes back.
+- **Rebase** when the base branch has new commits. Uncommitted changes are set aside and put back afterwards, and you can undo the rebase. If it stops on a conflict, edit the files yourself or have the agent resolve it, then click **Continue rebase**, or **Abort** to go back to where you started.
+- **Merge** into the base branch once your branch is up to date with it. See [Worktrees](/worktrees/#serialized-rebase-and-merge) for what a merge checks.
+- **Push** the branch to its remote with the **↑** button, which counts the commits it sends. If you rewrote commits that were already pushed, it says **Replace pushed**, and the push is refused if someone else has pushed since.
+- **Create branch…** when the worktree isn't on a branch.
+
+Chasm refuses an action if the branch or files have changed since the panel last showed them.
