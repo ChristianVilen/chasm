@@ -271,6 +271,19 @@ pub(super) fn marks(prepared: &Prepared) -> HashMap<u32, Mark> {
     out
 }
 
+/// A file to show.
+struct Shown {
+    /// What it is called.
+    path: String,
+    /// Where it is, if it was opened by its own path and not a worktree's.
+    local: Option<PathBuf>,
+    absolute: PathBuf,
+    /// The line to mark.
+    line: Option<u32>,
+    /// The row it was left at.
+    top: Option<usize>,
+}
+
 impl ChangesView {
     /// The file shown whole, if one is.
     pub(super) fn whole(&self) -> Option<&Viewing> {
@@ -469,7 +482,14 @@ impl ChangesView {
                         ),
                     };
                     self.going = None;
-                    self.show_server_file(server, shown, local, path, line, top, cx);
+                    let file = Shown {
+                        path: shown,
+                        local,
+                        absolute: path,
+                        line,
+                        top,
+                    };
+                    self.show_server_file(server, file, cx);
                     self.relist();
                     self.ask_git(cx);
                     self.refind(cx);
@@ -509,7 +529,14 @@ impl ChangesView {
                     }
                 };
                 self.going = None;
-                self.show_read(shown, local, path, line, top, read, cx);
+                let file = Shown {
+                    path: shown,
+                    local,
+                    absolute: path,
+                    line,
+                    top,
+                };
+                self.show_read(file, read, cx);
                 // The changes behind it show one file's diff at most.
                 self.relist();
                 self.ask_git(cx);
@@ -521,33 +548,14 @@ impl ChangesView {
 
     /// Shows the file `read` reads, at `absolute`, as `path`, and reads it
     /// again whenever it changes.
-    #[allow(clippy::too_many_arguments)]
-    fn show_read(
-        &mut self,
-        path: String,
-        local: Option<PathBuf>,
-        absolute: PathBuf,
-        line: Option<u32>,
-        top: Option<usize>,
-        read: Reader,
-        cx: &mut Context<Self>,
-    ) {
-        let shown = path.clone();
+    fn show_read(&mut self, file: Shown, read: Reader, cx: &mut Context<Self>) {
+        let (shown, absolute) = (file.path.clone(), file.absolute.clone());
         let (read, picture) = match read {
             Reader::Text(read) => (read, None),
             Reader::Picture(kind, read) => {
                 let task = self.read_picture(read, absolute.clone(), cx);
                 let picture = picture::Picture::new(kind);
-                return self.show_viewing(
-                    path,
-                    local,
-                    absolute,
-                    line,
-                    top,
-                    task,
-                    Some(picture),
-                    cx,
-                );
+                return self.show_viewing(file, task, Some(picture), cx);
             }
         };
         let markdown = rendered::is_markdown(&absolute);
@@ -584,7 +592,7 @@ impl ChangesView {
                 cx.background_executor().timer(REREAD).await;
             }
         });
-        self.show_viewing(path, local, absolute, line, top, task, picture, cx);
+        self.show_viewing(file, task, picture, cx);
         if markdown {
             self.render_markdown(None, cx);
         }
@@ -604,20 +612,11 @@ impl ChangesView {
 
     /// [`Self::show_read`], of a file on `server`, whose copies here are
     /// read. Once it shows, it stays while the server can't be asked.
-    #[allow(clippy::too_many_arguments)]
-    fn show_server_file(
-        &mut self,
-        server: HostId,
-        path: String,
-        local: Option<PathBuf>,
-        absolute: PathBuf,
-        line: Option<u32>,
-        top: Option<usize>,
-        cx: &mut Context<Self>,
-    ) {
-        let kind = picture::kind(&absolute);
-        let markdown = rendered::is_markdown(&absolute);
-        let (shown, from) = (path.clone(), absolute.to_string_lossy().into_owned());
+    fn show_server_file(&mut self, server: HostId, file: Shown, cx: &mut Context<Self>) {
+        let kind = picture::kind(&file.absolute);
+        let markdown = rendered::is_markdown(&file.absolute);
+        let shown = file.path.clone();
+        let from = file.absolute.to_string_lossy().into_owned();
         let svg = cx.svg_renderer();
         let host = server.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -698,25 +697,27 @@ impl ChangesView {
         });
         let picture = (kind == Some(picture::Kind::Image))
             .then(|| picture::Picture::new(picture::Kind::Image));
-        self.show_viewing(path, local, absolute, line, top, task, picture, cx);
+        self.show_viewing(file, task, picture, cx);
         if markdown {
             self.render_markdown(Some(host), cx);
         }
     }
 
     /// Shows the file at `absolute` as `path`, which `task` reads.
-    #[allow(clippy::too_many_arguments)]
     fn show_viewing(
         &mut self,
-        path: String,
-        local: Option<PathBuf>,
-        absolute: PathBuf,
-        line: Option<u32>,
-        top: Option<usize>,
+        file: Shown,
         task: Task<()>,
         picture: Option<picture::Picture>,
         cx: &mut Context<Self>,
     ) {
+        let Shown {
+            path,
+            local,
+            absolute,
+            line,
+            top,
+        } = file;
         // Nothing here opens what is on a server.
         let external = match self.server(cx) {
             Some(_) => None,
