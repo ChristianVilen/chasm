@@ -116,6 +116,7 @@ mod refs_memo;
 pub mod report;
 mod script;
 pub(crate) mod slash;
+mod slim;
 pub mod source;
 mod spent;
 pub mod spool;
@@ -289,6 +290,9 @@ pub struct Shared {
     pub(crate) refs: refs_memo::Refs,
     /// Checkout sizes measured lately, by checkout.
     pub(crate) sizes: Mutex<cleanup::Sizes>,
+    /// Held while files of runs that ended are deleted ([`prune`]) or
+    /// replaced ([`slim`]).
+    pub(crate) pruning: Mutex<()>,
     /// The projects' folders, found lately.
     pub(crate) project_folders: project_files::Kept,
     /// The projects whose worktrees git can't list, and why, as logged.
@@ -503,6 +507,7 @@ impl Daemon {
             histories: Default::default(),
             refs: Default::default(),
             sizes: Mutex::default(),
+            pruning: Mutex::default(),
             project_folders: Default::default(),
             unlisted: Mutex::default(),
             listing: Default::default(),
@@ -588,6 +593,7 @@ impl Daemon {
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
         prune::spawn(Arc::downgrade(&self.shared));
+        slim::spawn(Arc::downgrade(&self.shared));
         idle_stop::spawn(Arc::downgrade(&self.shared));
         auto_continue::spawn(Arc::downgrade(&self.shared));
         merge_removal::spawn(Arc::downgrade(&self.shared));

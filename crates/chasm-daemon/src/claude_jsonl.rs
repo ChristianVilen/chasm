@@ -113,8 +113,8 @@ pub fn capture(
     let record = |state: &str, found: Option<(&Path, &Path, u64, &[u8])>| {
         db.execute(
             "INSERT OR IGNORE INTO run_jsonl (session_id, run_id, provider_session_id, state, \
-             source_path, copy_path, len, sha256, recorded_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             source_path, copy_path, len, sha256, recorded_at, clone_tried) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)",
             params![
                 session,
                 run_id,
@@ -545,27 +545,35 @@ pub(crate) fn find(config: &Path, sid: &str) -> Option<PathBuf> {
 
 /// Length and SHA-256 of the file at `path`, `None` if there is none.
 pub fn digest(path: &Path) -> io::Result<Option<(u64, Vec<u8>)>> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
+    match File::open(path) {
+        Ok(file) => copy_bytes(file, io::sink()).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Copies the rest of `src` to `to`; the length and SHA-256 of what it
+/// copied.
+fn copy_bytes(mut src: impl Read, mut to: impl Write) -> io::Result<(u64, Vec<u8>)> {
     let mut hash = Sha256::new();
     let mut len = 0;
     let mut buf = vec![0; 64 * 1024];
     loop {
-        let n = file.read(&mut buf)?;
+        let n = src.read(&mut buf)?;
         if n == 0 {
-            return Ok(Some((len, hash.finalize().to_vec())));
+            return Ok((len, hash.finalize().to_vec()));
         }
         hash.update(&buf[..n]);
+        to.write_all(&buf[..n])?;
         len += n as u64;
     }
 }
 
 /// Copies `from` to `to` through a temporary file, synced and renamed into
 /// place over whatever is there, and returns the length and SHA-256 of the
-/// bytes copied. The copy is readable by its owner alone.
+/// copy, whatever is appended to `from` meanwhile. Where the file system can,
+/// the copy shares its blocks with `from` ([`chasm_core::os::clone_file`]).
+/// It is readable by its owner alone.
 pub fn copy_file(from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
     let (tmp, len, sha) = stage(File::open(from)?, to)?;
     tmp.persist(to).map_err(|e| e.error)?;
@@ -609,36 +617,32 @@ pub fn restore(copy: &Recorded) -> io::Result<Restore> {
     }
 }
 
-/// `src` copied, synced, into a new temporary file of its own in `to`'s
-/// directory, which is made if missing; with the length and SHA-256 of
-/// the bytes copied. The file goes when dropped unless persisted.
-fn stage(mut src: File, to: &Path) -> io::Result<(tempfile::NamedTempFile, u64, Vec<u8>)> {
+/// `src` cloned or else copied, synced, into a new temporary file of its own
+/// in `to`'s directory, which is made if missing; with the length and SHA-256
+/// of the new file. The file goes when dropped unless persisted.
+fn stage(src: File, to: &Path) -> io::Result<(tempfile::NamedTempFile, u64, Vec<u8>)> {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = to.parent().ok_or_else(|| io::Error::other("no parent"))?;
     chasm_core::os::private_dir().recursive(true).create(dir)?;
     let mut builder = tempfile::Builder::new();
+    builder.suffix(".tmp");
+    // The clone is read, not `src`, which its writer may have appended to.
+    if let Ok(tmp) = builder.make_in(dir, |tmp| chasm_core::os::clone_file(&src, tmp)) {
+        let (len, sha) = copy_bytes(tmp.as_file(), io::sink())?;
+        tmp.as_file().sync_all()?;
+        return Ok((tmp, len, sha));
+    }
     #[cfg(unix)]
     builder.permissions(fs::Permissions::from_mode(0o600));
-    let mut tmp = builder.suffix(".tmp").tempfile_in(dir)?;
-    let mut hash = Sha256::new();
-    let mut len = 0;
-    let mut buf = vec![0; 64 * 1024];
-    loop {
-        let n = src.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buf[..n]);
-        tmp.write_all(&buf[..n])?;
-        len += n as u64;
-    }
+    let mut tmp = builder.tempfile_in(dir)?;
+    let (len, sha) = copy_bytes(src, &mut tmp)?;
     tmp.as_file().sync_all()?;
-    Ok((tmp, len, hash.finalize().to_vec()))
+    Ok((tmp, len, sha))
 }
 
 /// Syncs the directory holding `path`, so a rename into it lasts.
-fn sync_parent(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("no parent"))?;
     chasm_core::os::sync_dir(dir)
 }
@@ -950,6 +954,47 @@ mod tests {
         copy_file(&found, &to).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"{}\n");
         assert_eq!(names(&to), ["sid.jsonl"]);
+    }
+
+    /// What is recorded of a copy is the copy's, though Claude appends to the
+    /// transcript all the while.
+    #[test]
+    fn a_copy_is_what_was_recorded_while_the_transcript_grows() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        /// Ends the writer when dropped, so a failed assertion doesn't wait
+        /// for it.
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let exe = std::env::current_exe().unwrap();
+        // Where a clone is likely, and where it isn't.
+        for tmp in [
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir_in(exe.parent().unwrap()).unwrap(),
+        ] {
+            let from = tmp.path().join("live.jsonl");
+            fs::write(&from, "{\"line\":0}\n".repeat(50_000)).unwrap();
+            let stop = AtomicBool::new(false);
+            std::thread::scope(|threads| {
+                let _stop = Stop(&stop);
+                threads.spawn(|| {
+                    let mut live = File::options().append(true).open(&from).unwrap();
+                    while !stop.load(Ordering::Relaxed) {
+                        live.write_all(b"{\"line\":1}\n").unwrap();
+                    }
+                });
+                for i in 0..20 {
+                    let to = tmp.path().join(format!("run/{i}/sid.jsonl"));
+                    let recorded = copy_file(&from, &to).unwrap();
+                    assert_eq!(digest(&to).unwrap(), Some(recorded));
+                    let copy = fs::read(&to).unwrap();
+                    assert!(fs::read(&from).unwrap().starts_with(&copy));
+                }
+            });
+        }
     }
 
     #[cfg(unix)]

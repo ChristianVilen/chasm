@@ -377,6 +377,7 @@ fn resume_attempts(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
 /// Deletes the Claude transcript copies a later run's copy of the same
 /// provider session superseded, and forgets their paths.
 fn transcript_copies(shared: &Shared) -> io::Result<(u64, u64)> {
+    let _deleting = shared.pruning.lock().unwrap_or_else(|e| e.into_inner());
     let superseded: Vec<(String, String, PathBuf)> = shared
         .with_db(|db| {
             let mut stmt = db.prepare(

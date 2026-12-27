@@ -57,7 +57,7 @@ const MAX_LINKED: usize = 32;
 /// couldn't be read. The checkout gets `budget`, and its linked folders
 /// share another; this thread's disk access is throttled meanwhile.
 pub fn measure(path: &Path, skip: &Path, budget: Budget) -> Result<Size, String> {
-    let _throttled = Throttle::start();
+    let _throttled = chasm_core::os::ThrottledDisk::new();
     let root =
         chasm_core::os::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let skip = chasm_core::os::canonicalize(skip).unwrap_or_else(|_| skip.to_path_buf());
@@ -194,55 +194,6 @@ impl<'a> Walk<'a> {
             return 0;
         }
         meta.blocks() * 512
-    }
-}
-
-/// This thread's disk access at the throttled tier while it lives, so a
-/// walk doesn't slow what the user is doing; the tier before after.
-struct Throttle {
-    #[cfg(target_os = "macos")]
-    before: libc::c_int,
-}
-
-#[cfg(target_os = "macos")]
-mod iopolicy {
-    // From <sys/resource.h>.
-    pub const IOPOL_TYPE_DISK: libc::c_int = 0;
-    pub const IOPOL_SCOPE_THREAD: libc::c_int = 1;
-    pub const IOPOL_THROTTLE: libc::c_int = 3;
-    unsafe extern "C" {
-        pub fn setiopolicy_np(
-            iotype: libc::c_int,
-            scope: libc::c_int,
-            policy: libc::c_int,
-        ) -> libc::c_int;
-        pub fn getiopolicy_np(iotype: libc::c_int, scope: libc::c_int) -> libc::c_int;
-    }
-}
-
-impl Throttle {
-    fn start() -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            use iopolicy::*;
-            // SAFETY: no preconditions; they affect only the calling thread.
-            let before = unsafe { getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD) };
-            unsafe { setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE) };
-            Throttle { before }
-        }
-        #[cfg(not(target_os = "macos"))]
-        Throttle {}
-    }
-}
-
-impl Drop for Throttle {
-    fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
-        if self.before >= 0 {
-            use iopolicy::*;
-            // SAFETY: as in `start`.
-            unsafe { setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, self.before) };
-        }
     }
 }
 

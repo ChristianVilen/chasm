@@ -209,3 +209,160 @@ pub fn sync_dir(path: &std::path::Path) -> std::io::Result<()> {
         Ok(())
     }
 }
+
+/// Makes `to`, which must not exist, a copy of `src` as it is now that
+/// shares its blocks on disk (a clone on APFS, a reflink on Btrfs and XFS),
+/// and returns it open for reading and writing. A later write to either file
+/// leaves the other as it was. The copy is readable by its owner alone.
+///
+/// Fails with [`Unsupported`](std::io::ErrorKind::Unsupported) where the
+/// file system can't, or the two are on different ones, leaving nothing at
+/// `to`.
+pub fn clone_file(src: &fs::File, to: &std::path::Path) -> std::io::Result<fs::File> {
+    #[cfg(target_os = "macos")]
+    {
+        use rustix::fs::{CWD, CloneFlags, fclonefileat};
+        use std::os::unix::fs::PermissionsExt;
+        fclonefileat(src, CWD, to, CloneFlags::empty()).map_err(cannot_clone)?;
+        // It has the mode of `src` until now.
+        let opened = fs::set_permissions(to, fs::Permissions::from_mode(0o600))
+            .and_then(|()| fs::File::options().read(true).write(true).open(to));
+        if opened.is_err() {
+            let _ = fs::remove_file(to);
+        }
+        opened
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let file = private_file()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(to)?;
+        match rustix::fs::ioctl_ficlone(&file, src) {
+            Ok(()) => Ok(file),
+            Err(e) => {
+                let _ = fs::remove_file(to);
+                Err(cannot_clone(e))
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (src, to);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// `e` of a failed clone, as `Unsupported` if it says that the file system
+/// can't: Linux has several ways to.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn cannot_clone(e: rustix::io::Errno) -> std::io::Error {
+    use rustix::io::Errno;
+    // Two names of one number on Linux.
+    if e == Errno::NOTSUP || e == Errno::OPNOTSUPP {
+        return std::io::ErrorKind::Unsupported.into();
+    }
+    match e {
+        Errno::XDEV | Errno::INVAL | Errno::NOTTY | Errno::NOSYS => {
+            std::io::ErrorKind::Unsupported.into()
+        }
+        e => e.into(),
+    }
+}
+
+/// This thread's disk access at the lowest priority while it lives, so that
+/// reading a lot doesn't slow what the user is doing; the priority before
+/// after. Does nothing where a thread has none.
+pub struct ThrottledDisk {
+    #[cfg(target_os = "macos")]
+    before: libc::c_int,
+}
+
+#[cfg(target_os = "macos")]
+mod iopolicy {
+    // From <sys/resource.h>.
+    pub const IOPOL_TYPE_DISK: libc::c_int = 0;
+    pub const IOPOL_SCOPE_THREAD: libc::c_int = 1;
+    pub const IOPOL_THROTTLE: libc::c_int = 3;
+    unsafe extern "C" {
+        pub fn setiopolicy_np(
+            iotype: libc::c_int,
+            scope: libc::c_int,
+            policy: libc::c_int,
+        ) -> libc::c_int;
+        pub fn getiopolicy_np(iotype: libc::c_int, scope: libc::c_int) -> libc::c_int;
+    }
+}
+
+impl ThrottledDisk {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            use iopolicy::*;
+            // SAFETY: no preconditions; they affect only the calling thread.
+            let before = unsafe { getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD) };
+            unsafe { setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE) };
+            Self { before }
+        }
+        #[cfg(not(target_os = "macos"))]
+        Self {}
+    }
+}
+
+impl Drop for ThrottledDisk {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.before >= 0 {
+            use iopolicy::*;
+            // SAFETY: as in `new`.
+            unsafe { setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, self.before) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// Beside the test binary: a build directory is more often on a file
+    /// system that clones than the temporary one.
+    fn dir() -> tempfile::TempDir {
+        let exe = std::env::current_exe().unwrap();
+        tempfile::tempdir_in(exe.parent().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_clone_is_the_file_as_it_was_and_owner_only() {
+        let tmp = dir();
+        let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+        fs::write(&from, b"one\n").unwrap();
+        let src = fs::File::open(&from).unwrap();
+        let mut clone = match clone_file(&src, &to) {
+            Ok(clone) => clone,
+            Err(e) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::Unsupported, "{e}");
+                assert!(!to.exists());
+                return;
+            }
+        };
+        let mut writer = fs::File::options().append(true).open(&from).unwrap();
+        writer.write_all(b"two\n").unwrap();
+        let mut text = String::new();
+        clone.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "one\n");
+        clone.set_len(2).unwrap();
+        assert_eq!(fs::read(&from).unwrap(), b"one\ntwo\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(to.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // Never over a file.
+        let e = clone_file(&src, &to).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&to).unwrap(), b"on");
+    }
+}
