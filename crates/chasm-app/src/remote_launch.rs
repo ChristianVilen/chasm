@@ -200,6 +200,8 @@ pub struct TrackedLaunch {
     pub left: Option<LeftWorktree>,
     /// Set while it is [`RemoteLaunchPhase::Attaching`].
     unsent: Option<Unsent>,
+    /// What its agent is asked first, once it is sent by this process.
+    asked: Option<(String, Vec<Attachment>)>,
     /// The user dismissed its card in the sidebar.
     dismissed: bool,
     /// It was sent less than [`CARD_DELAY`] ago.
@@ -560,6 +562,7 @@ impl RemoteLaunchCoordinator {
                         choice: launch.choice,
                         left,
                         unsent: None,
+                        asked: None,
                         dismissed: true,
                         fresh: false,
                         action_id: None,
@@ -596,6 +599,7 @@ impl RemoteLaunchCoordinator {
                         choice: item.choice,
                         left: None,
                         unsent: None,
+                        asked: None,
                         dismissed: false,
                         fresh: false,
                         action_id: None,
@@ -842,6 +846,7 @@ impl RemoteLaunchCoordinator {
                 choice: pending.choice.clone(),
                 left: None,
                 unsent: None,
+                asked: None,
                 dismissed: false,
                 fresh: true,
                 action_id: None,
@@ -877,6 +882,9 @@ impl RemoteLaunchCoordinator {
         generation: u64,
         cx: &mut Context<Self>,
     ) {
+        if let Some(entry) = self.launches.get_mut(&request_id) {
+            entry.asked = Some((launch.prompt.clone(), launch.attachments.clone()));
+        }
         let me = cx.weak_entity();
         let hub = handle.hub().clone();
         let action_id = hub.update(cx, |hub, _| {
@@ -1274,6 +1282,15 @@ impl RemoteLaunchCoordinator {
                 worktree,
                 branch,
             } => {
+                let asked =
+                    (self.launches.get_mut(&request_id)).and_then(|entry| entry.asked.take());
+                let host = HostId::Remote(server_id.clone());
+                if let Some(asked) = asked
+                    && let Some(handle) = self.registry.read(cx).entry(&host).map(|e| e.handle())
+                {
+                    (handle.actions())
+                        .update(cx, |a, cx| a.launched_here(session, prompt, asked, cx));
+                }
                 if let Some(entry) = self.launches.get_mut(&request_id) {
                     entry.in_flight_check = None;
                     entry.needs_reconcile = false;

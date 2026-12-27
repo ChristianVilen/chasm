@@ -2225,10 +2225,14 @@ impl ChatView {
             .collect();
         self.model.set_skills(skills);
         let tail = self.tail(cx);
+        let opens = self.opening(cx).is_some();
         let hub = self.hub.clone();
         let hub_ref = hub.read(cx);
         let main = timeline_view(hub_ref, &self.main);
         let mut rows = self.model.project(main, &tail);
+        if opens {
+            rows.retain(|r| r.key != RowKey::Pending(ScopeId::Main {}));
+        }
         let live = self.live_ref(cx);
         // Notices, cards and drafts go by time among the items of the main
         // transcript, after those of their time. An ended turn's footer
@@ -2324,6 +2328,15 @@ impl ChatView {
             held: self.setup_row().is_some(),
             asking_holds: !self.harness().prompts_while_asking(),
         }
+    }
+
+    /// The prompt the session was made with, until its `Live` is in. There
+    /// is nothing before it to load.
+    fn opening<'a>(&self, cx: &'a App) -> Option<&'a Pending> {
+        if self.live_ref(cx).is_some() {
+            return None;
+        }
+        self.actions.read(cx).prompts.opening(self.session)
     }
 
     /// What ends the main transcript: the prompts on their way that it

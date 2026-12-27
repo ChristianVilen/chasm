@@ -532,9 +532,7 @@ impl ChatView {
                     && l.queued.is_empty()
                     && l.outbox.is_empty()
             }
-            None => (self.actions.read(cx).prompts)
-                .opening(self.session)
-                .is_none(),
+            None => self.opening(cx).is_none(),
         }
     }
 

@@ -145,7 +145,9 @@ impl ChatView {
                 cx.defer_in(window, |this, _, cx| this.load_pane_older_in_view(cx));
                 faint_line("Loading earlier messages…").into_any_element()
             }
-            RowKey::Pending(_) => faint_line("Loading messages…").into_any_element(),
+            RowKey::Pending(_) => faint_line("Loading messages…")
+                .debug_selector(|| "loading-messages".to_owned())
+                .into_any_element(),
             RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, ix, cx),
             // Drawn in its prompt's row.
             RowKey::Skill(..) => div().into_any_element(),

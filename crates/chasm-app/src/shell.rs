@@ -5913,6 +5913,7 @@ fn read_only() -> Div {
         .border_color(style::edge())
         .ty(style::ty::MICRO)
         .text_color(style::muted())
+        .debug_selector(|| "read-only".to_owned())
         .child("read-only")
 }
 
@@ -9299,18 +9300,21 @@ pub(crate) mod tests {
             .advance_clock(std::time::Duration::from_millis(1100));
         cx.run_until_parked();
         assert_eq!(cards(cx), 1);
-        let action_id = hub.read_with(cx, |h, _| {
+        let (action_id, text) = hub.read_with(cx, |h, _| {
             (h.acted().iter())
-                .find(|(_, a)| matches!(a, Action::LaunchRemote { .. }))
+                .find_map(|(id, a)| match a {
+                    Action::LaunchRemote { launch } => Some((*id, launch.prompt.clone())),
+                    _ => None,
+                })
                 .unwrap()
-                .0
         });
+        let prompt = chasm_client::new_action_id();
         let result = ActResult::Done {
             created: Some(Created::Launch {
                 request_id,
                 status: Box::new(LaunchStatus::Accepted {
                     session: started,
-                    prompt: chasm_client::new_action_id(),
+                    prompt,
                     worktree: chasm_protocol::WorktreeRef {
                         project: chasm_protocol::ProjectId("p".into()),
                         path: "/srv/repo".into(),
@@ -9331,6 +9335,9 @@ pub(crate) mod tests {
         });
         actions.read_with(cx, |a, _| {
             assert!(a.draft(source).is_none_or(|d| d.is_blank()));
+            // Its chat shows the prompt before the server has sent its state.
+            let opening = a.prompts.opening(started).unwrap();
+            assert_eq!((opening.id, &opening.text), (prompt, &text));
         });
     }
 

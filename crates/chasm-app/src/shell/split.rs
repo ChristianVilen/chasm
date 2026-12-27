@@ -2204,7 +2204,7 @@ impl Shell {
             )
         });
         let top = top
-            .children((!can_act).then(read_only))
+            .children(self.hub.read(cx).state().offline().then(read_only))
             .child(self.controls(at, None, terse, cx));
         div()
             .relative()
@@ -2297,7 +2297,7 @@ impl Shell {
             .whitespace_nowrap()
             .debug_selector(move || format!("side-chat-header-{id}"))
             .child(lead)
-            .children((!can_act).then(read_only))
+            .children(self.hub.read(cx).state().offline().then(read_only))
             .child(delete)
             .child(self.controls(at, None, false, cx))
     }

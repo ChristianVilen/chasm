@@ -136,6 +136,18 @@ impl Actions {
         cx.emit(Finished { id, outcome });
     }
 
+    /// Notes the prompt a launch from another machine made `session` with.
+    pub fn launched_here(
+        &mut self,
+        session: SessionId,
+        prompt: ActionId,
+        (text, attachments): (String, Vec<Attachment>),
+        cx: &mut Context<Self>,
+    ) {
+        self.prompts.opened(session, prompt, text, attachments);
+        cx.notify();
+    }
+
     /// Empties and archives the blank session `source`, whose draft a server
     /// took to start another session with. The composer is locked from the
     /// launch until then, so the draft is still what was sent.

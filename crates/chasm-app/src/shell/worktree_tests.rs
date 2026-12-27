@@ -562,10 +562,19 @@ fn first_queued(op: ActionId) -> chasm_protocol::LiveSnapshot {
     }
 }
 
+/// A chat that opens with its agent's prompt has nothing to load, and can
+/// be used once it is in.
+fn nothing_shows_loading(cx: &mut VisualTestContext) {
+    assert!(!cx.update(|_, cx| SyncHub::global(cx).read(cx).state().can_act()));
+    assert!(cx.debug_bounds("loading-messages").is_none());
+    assert!(cx.debug_bounds("read-only").is_none());
+}
+
 #[gpui::test]
 fn a_started_chat_shows_its_prompt_before_its_state_is_in(cx: &mut TestAppContext) {
     let (cx, op) = opened_before_live(cx, false);
     assert!(cx.debug_bounds("prompt-bubble").is_some());
+    nothing_shows_loading(cx);
     super::tests::serve_chats_with(cx, first_queued(op));
     assert!(cx.debug_bounds("prompt-bubble").is_some());
 }
@@ -574,6 +583,8 @@ fn a_started_chat_shows_its_prompt_before_its_state_is_in(cx: &mut TestAppContex
 fn a_prompt_that_waits_for_the_setup_isnt_shown_as_sent(cx: &mut TestAppContext) {
     let (cx, op) = opened_before_live(cx, true);
     assert!(cx.debug_bounds("prompt-bubble").is_none());
+    assert!(cx.debug_bounds("Add more while you wait").is_some());
+    nothing_shows_loading(cx);
     super::tests::serve_chats_with(cx, first_queued(op));
     assert!(cx.debug_bounds("prompt-bubble").is_none());
 }

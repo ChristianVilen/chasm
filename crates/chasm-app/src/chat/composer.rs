@@ -2592,7 +2592,10 @@ impl ChatView {
                 },
                 None if editing => self.placeholder(follow_up, cx),
                 _ if opening => {
-                    let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
+                    let waiting = match self.live_ref(cx) {
+                        Some(l) => !l.queued.is_empty(),
+                        None => self.opening(cx).is_some(),
+                    };
                     SharedString::from(if waiting {
                         "Add more while you wait"
                     } else if setup_stopped {
@@ -3087,7 +3090,7 @@ impl ChatView {
         // An agent that lists its own models has no choice until it does.
         let choosable = choosable && (!harness.caps().reported_models || !listed.is_empty());
         // Before its first run it says what it starts with, known or not.
-        let blank = self.facts.as_ref().is_some_and(|f| f.blank);
+        let blank = self.facts.as_ref().is_some_and(|f| f.blank) || self.opening(cx).is_some();
         (view.now.is_some() || listing || choosable || blank).then_some((view, choosable))
     }
 
