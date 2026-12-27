@@ -44,7 +44,9 @@ jobs:
         run: cargo install checkle --version '=0.1.2' --locked
       - name: Check dependency advisories and licenses
         run: checkle run cargo-deny
+      # Also after a new advisory, which would otherwise hide a failing test.
       - name: Run full checks
+        if: ${{ !cancelled() }}
         run: just check-ci
       - name: Show flaky tests
         if: ${{ !cancelled() }}
