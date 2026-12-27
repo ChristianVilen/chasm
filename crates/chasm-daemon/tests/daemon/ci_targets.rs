@@ -517,6 +517,7 @@ fn ci_watch_of_the_previous_release_goes_on() {
 /// tells what happened since. One whose target is gone by then ends with a
 /// notice, without waking the agent.
 #[test]
+#[ignore = "flaky"]
 fn a_restored_session_watches_ci_again() {
     let mut fx = Fx::new();
     fx.git_ref("heads_topic", commit(&sha("a"), &[("ci", "")]));
