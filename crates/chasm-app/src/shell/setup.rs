@@ -25,6 +25,7 @@ use super::Shell;
 use super::split::At;
 use crate::chat::ui::{self, Tone};
 use crate::fmt::{capitalised, thousands};
+use crate::hosts::HostRegistry;
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar;
 use crate::sidebar::model::still_to_move;
@@ -293,14 +294,21 @@ fn line(row: &WorktreeOpRow) -> AnyElement {
 }
 
 impl Shell {
-    /// Keeps saying `text` of `worktree` until dismissed.
+    /// Keeps saying `text` of `worktree` until dismissed, and on which
+    /// machine if not this one.
     pub(super) fn warn_of_setup(
         &mut self,
         worktree: WorktreeRef,
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        let text = SharedString::from(capitalised(text));
+        let mut text = capitalised(text);
+        let host = self.host.id();
+        if let Some(hosts) = HostRegistry::try_global(cx).filter(|_| !host.is_local()) {
+            let name = hosts.read(cx).host_display_name(host);
+            text = format!("{text} (on {name})");
+        }
+        let text = SharedString::from(text);
         self.setups.warnings.insert(worktree, text);
         cx.notify();
     }

@@ -192,12 +192,33 @@ pub fn retry_help(op: &WorktreeOpRow) -> String {
     help
 }
 
+/// What `warning`, to which each step adds, says beyond `said`.
+fn unsaid<'a>(said: &str, warning: &'a str) -> Option<&'a str> {
+    let more = warning.strip_prefix(said).unwrap_or(warning);
+    let more = more.strip_prefix("; ").unwrap_or(more);
+    (!more.is_empty()).then_some(more)
+}
+
+/// The warnings of a worktree operation, each printed once.
+#[derive(Default)]
+pub struct Warnings(String);
+
+impl Warnings {
+    /// Prints what `op` warns of since this was last asked.
+    pub fn print(&mut self, op: &WorktreeOpRow) {
+        if let Some(new) = op.warning.as_deref().and_then(|w| unsaid(&self.0, w)) {
+            eprintln!("warning: {new}");
+        }
+        self.0 = op.warning.clone().unwrap_or_default();
+    }
+}
+
 /// What a create tells the user on stderr of its branch.
 pub struct Told {
     root: PathBuf,
     name: String,
     note: Option<String>,
-    warned: bool,
+    warnings: Warnings,
 }
 
 impl Told {
@@ -210,18 +231,13 @@ impl Told {
             note: chasm_worktree::create::new_branch_note(&tools, root, name)
                 .ok()
                 .flatten(),
-            warned: false,
+            warnings: Warnings::default(),
         }
     }
 
-    /// Prints `op`'s warning, once.
+    /// Prints what `op` warns of since this was last asked.
     pub fn warn(&mut self, op: &WorktreeOpRow) {
-        if let Some(warning) = &op.warning
-            && !self.warned
-        {
-            self.warned = true;
-            eprintln!("warning: {warning}");
-        }
+        self.warnings.print(op);
     }
 
     /// Once created, prints what else the new branch may have been meant

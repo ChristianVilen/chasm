@@ -955,3 +955,51 @@ fn hashes_name_the_commits_of_their_own_repository() {
     assert!(ask(&feature, &["deadbeef\nHEAD".to_owned()]).is_err());
     assert!(ask(&feature, &vec![own; 257]).is_err());
 }
+
+/// A branch that started from the remote's copy of its base, ahead of the
+/// local one, has only its own commits and changes.
+#[test]
+fn the_remotes_commits_of_the_base_arent_the_branchs() {
+    let mut repo = Repo::made(&[], |root| {
+        git(root, &["init", "-q", "-b", "main"]);
+        commit(root, "shared", "one\n", "init");
+        let origin = root.with_file_name("origin.git");
+        let origin = origin.to_str().unwrap();
+        git(root, &["init", "-q", "--bare", origin]);
+        git(root, &["remote", "add", "origin", origin]);
+        commit(root, "newer", "newer\n", "the remote's");
+        git(root, &["push", "-q", "-u", "origin", "main"]);
+        git(root, &["reset", "-q", "--hard", "HEAD~1"]);
+    });
+    let start = git(&repo.root, &["rev-parse", "origin/main"]);
+    let wt = repo.dir.join("feature");
+    let at = wt.to_str().unwrap();
+    let add = ["worktree", "add", "-q", "--no-track", at, "-b", "feature"];
+    git(&repo.root, &[&add[..], &["origin/main"]].concat());
+
+    let h = repo.history(&wt);
+    assert_eq!((h.total, h.everything), (0, stat(0, 0, 0)));
+    commit(&wt, "own", "own\n", "own");
+    let h = repo.history(&wt);
+    assert_eq!(subjects(&h.commits), ["own"]);
+    assert_eq!((h.total, h.everything), (1, stat(1, 1, 0)));
+    let base = h.base.unwrap();
+    assert_eq!(base.name, "main");
+    assert_eq!(base.fork.as_deref(), Some(start.as_str()));
+    assert!(base.new.is_empty());
+
+    // The same once the local base has commits of its own.
+    commit(&repo.root, "mine", "mine\n", "mine");
+    let h = repo.history(&wt);
+    assert_eq!(subjects(&h.commits), ["own"]);
+    assert_eq!(h.everything, stat(1, 1, 0));
+    let base = h.base.unwrap();
+    assert_eq!(subjects(&base.new), ["mine"]);
+    assert_eq!(base.conflicts, Some(Vec::new()));
+
+    // And once it has caught up.
+    git(&repo.root, &["reset", "-q", "--hard", "origin/main"]);
+    let h = repo.history(&wt);
+    assert_eq!(subjects(&h.commits), ["own"]);
+    assert_eq!(h.everything, stat(1, 1, 0));
+}

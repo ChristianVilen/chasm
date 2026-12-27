@@ -215,3 +215,23 @@ fn a_remote_out_of_reach_warns_and_uses_the_copy_fetched_before() {
         text(&out)
     );
 }
+
+#[test]
+fn a_new_branch_starts_from_the_remotes_newer_base() {
+    let chasm = Chasm::start("add-behind", 2);
+    with_origin(&chasm);
+    git(&chasm.repo, &["branch", "-q", "-u", "origin/main", "main"]);
+    let origin = chasm.home.path().join("origin.git");
+    git(&origin, &["update-ref", "refs/heads/main", "topic"]);
+    let tip = git(&origin, &["rev-parse", "main"]);
+    let was = git(&chasm.repo, &["rev-parse", "main"]);
+    let out = chasm.run(&["add", "one", "--background"]);
+    assert_eq!(git(&path(&out), &["rev-parse", "HEAD"]), tip);
+    let err = stderr(&out);
+    assert!(err.contains("Fetch origin/main\n"), "{err}");
+    assert!(!err.contains("warning:"), "{err}");
+    let out = chasm.run(&["agent", "new", "--branch", "two", "done it"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(git(&chasm.repo, &["rev-parse", "two"]), tip);
+    assert_eq!(git(&chasm.repo, &["rev-parse", "main"]), was);
+}

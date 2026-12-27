@@ -2,7 +2,9 @@
 //!
 //! The base of the main checkout is its HEAD. The base of a linked worktree
 //! is its merge base with its target branch, falling back to the main
-//! checkout's HEAD when no target is known. Untracked files that
+//! checkout's HEAD when no target is known. Commits that only the remote's
+//! copy of the target has aren't the worktree's either ([`crate::upstream`]).
+//! Untracked files that
 //! aren't ignored are added as intent-to-add to a private copy of the
 //! worktree's index, and one `git diff <base>` compares that commit with the
 //! worktree. Commits since the base, staged and unstaged edits, and
@@ -17,14 +19,15 @@
 
 use crate::git_path;
 use chasm_core::os::MetadataExt;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::proc::Run;
-use crate::{Catalog, Tools, Worktree};
+use crate::{Catalog, Tools, Worktree, upstream};
 
 /// Larger diffs have no stat rather than a partial one.
 const STDOUT_CAP: usize = 16 * 1024 * 1024;
@@ -136,6 +139,7 @@ impl Catalog {
     ) -> Vec<DiffRead> {
         let next = AtomicUsize::new(0);
         let stats: Vec<_> = selected.iter().map(|_| OnceLock::new()).collect();
+        let theirs = Theirs::default();
         let workers = selected.len().min(DIFF_WORKERS);
         let work = || {
             loop {
@@ -145,7 +149,7 @@ impl Catalog {
                 };
                 let stat = Instant::now()
                     .checked_add(timeout)
-                    .and_then(|deadline| diff_stat(tools, self, request, deadline).ok());
+                    .and_then(|deadline| diff_stat(tools, self, request, &theirs, deadline).ok());
                 let _ = stats[i].set(stat);
             }
         };
@@ -192,6 +196,7 @@ fn diff_stat(
     tools: &Tools,
     catalog: &Catalog,
     request: &DiffRequest,
+    theirs: &Theirs,
     deadline: Instant,
 ) -> Result<DiffRead, String> {
     let worktree = catalog
@@ -265,9 +270,13 @@ fn diff_stat(
         .previous
         .as_ref()
         .filter(|b| b.head == head && b.target == request.target);
-    let base = match previous {
-        Some(basis) => basis.base.clone(),
-        None => catalog.diff_base(tools, request.index, request.target.as_deref(), deadline)?,
+    let (base, without) = match previous {
+        Some(basis) => (basis.base.clone(), Vec::new()),
+        None => {
+            let target = request.target.as_deref();
+            let start = catalog.diff_start(tools, request.index, target, theirs, deadline)?;
+            (start.base, start.without)
+        }
     };
     let live = Live::from_index(tools, &worktree.path, &[], deadline, index)?;
     // A checkout that never finished, or was made with `--no-checkout`,
@@ -313,13 +322,9 @@ fn diff_stat(
     } else if let Some(basis) = previous {
         (numstat(head)?, basis.commits)
     } else {
-        let count = git(
-            tools,
-            &worktree.path,
-            &["rev-list", "--count", &format!("{base}..{head}")],
-            &[],
-            deadline,
-        )?;
+        let mut args = vec!["rev-list", "--count", head, "--not", &base];
+        args.extend(without.iter().map(String::as_str));
+        let count = git(tools, &worktree.path, &args, &[], deadline)?;
         let commits = String::from_utf8_lossy(trim_newline(&count))
             .parse()
             .map_err(|_| "rev-list printed no count".to_owned())?;
@@ -359,6 +364,46 @@ fn committed_ms(tools: &Tools, dir: &Path, commit: &str, deadline: Instant) -> O
     secs.checked_mul(1000)
 }
 
+/// The commits of branches' remote copies that the branches lack
+/// ([`upstream::unmerged`]), read once for all worktrees with the same
+/// target.
+#[derive(Default)]
+pub(crate) struct Theirs(Mutex<HashMap<String, Option<String>>>);
+
+impl Theirs {
+    fn of(
+        &self,
+        tools: &Tools,
+        dir: &Path,
+        branch: &str,
+        deadline: Instant,
+    ) -> Result<Option<String>, String> {
+        let mut known = self.0.lock().unwrap();
+        if let Some(found) = known.get(branch) {
+            return Ok(found.clone());
+        }
+        let found = upstream::unmerged(tools, dir, branch, deadline)?;
+        known.insert(branch.to_owned(), found.clone());
+        Ok(found)
+    }
+}
+
+/// Where a worktree's branch changes start.
+struct Start {
+    base: String,
+    /// What else has commits that aren't the branch's own.
+    without: Vec<String>,
+}
+
+impl From<String> for Start {
+    fn from(base: String) -> Self {
+        Self {
+            base,
+            without: Vec::new(),
+        }
+    }
+}
+
 impl Catalog {
     /// The commit the worktree's branch changes are counted from.
     pub(crate) fn diff_base(
@@ -368,13 +413,25 @@ impl Catalog {
         target: Option<&str>,
         deadline: Instant,
     ) -> Result<String, String> {
+        self.diff_start(tools, at, target, &Theirs::default(), deadline)
+            .map(|start| start.base)
+    }
+
+    fn diff_start(
+        &self,
+        tools: &Tools,
+        at: usize,
+        target: Option<&str>,
+        theirs: &Theirs,
+        deadline: Instant,
+    ) -> Result<Start, String> {
         let worktree = &self.worktrees[at];
         if worktree.bare || worktree.prunable.is_some() {
             return Err("no checkout".into());
         }
         let head = commit(worktree).ok_or("unborn HEAD")?;
         if at == 0 {
-            return Ok(head.to_owned());
+            return Ok(head.to_owned().into());
         }
         // A target branch need not be checked out anywhere. Keep the
         // fast path for branches at the main checkout's HEAD.
@@ -384,20 +441,25 @@ impl Catalog {
             _ => commit(main).ok_or("unborn main HEAD")?.to_owned(),
         };
         if target_head == head {
-            return Ok(head.to_owned());
+            return Ok(head.to_owned().into());
         }
-        let out = git(
-            tools,
-            &worktree.path,
-            &["merge-base", &target_head, head],
-            &[],
-            deadline,
-        )?;
+        let theirs = match target.or(main.branch_name()) {
+            Some(name) => theirs.of(tools, &self.project.root, name, deadline)?,
+            None => None,
+        };
+        // The latest commit HEAD shares with either copy.
+        let mut args = vec!["merge-base", head, &target_head];
+        args.extend(theirs.as_deref());
+        let out = git(tools, &worktree.path, &args, &[], deadline)?;
         let base = String::from_utf8_lossy(trim_newline(&out)).into_owned();
         if !is_oid(&base) {
             return Err(format!("merge-base printed {base:?}"));
         }
-        Ok(base)
+        let without = theirs.map(|theirs| vec![target_head, theirs]);
+        Ok(Start {
+            base,
+            without: without.unwrap_or_default(),
+        })
     }
 }
 

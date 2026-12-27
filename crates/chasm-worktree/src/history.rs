@@ -163,19 +163,19 @@ pub struct Range {
     pub total: u64,
 }
 
-/// The commits of `head` by first parents that `without` lacks, at most
-/// `limit` of them listed.
+/// The commits of `head` by first parents that none of `without` has, at
+/// most `limit` of them listed.
 pub fn range(
     tools: &Tools,
     dir: &Path,
     head: &str,
-    without: Option<&str>,
+    without: &[&str],
     limit: usize,
     deadline: Option<Instant>,
 ) -> Result<Range, git::Error> {
-    let without = without.map(|w| format!("^{w}"));
+    let without: Vec<String> = without.iter().map(|w| format!("^{w}")).collect();
     let mut revs = vec!["--first-parent", head];
-    revs.extend(without.as_deref());
+    revs.extend(without.iter().map(String::as_str));
     let mut commits = commits(tools, dir, &revs, limit + 1, deadline)?;
     let total = if commits.len() > limit {
         commits.truncate(limit);
@@ -213,15 +213,41 @@ pub fn commit(
     )
 }
 
-/// The latest commit `a` and `b` both have; `None` if they share none.
+/// The latest commit `head` shares with any of `others`; `None` if it
+/// shares none.
 pub fn fork(
     tools: &Tools,
     dir: &Path,
-    a: &str,
-    b: &str,
+    head: &str,
+    others: &[&str],
     deadline: Option<Instant>,
 ) -> Result<Option<String>, git::Error> {
-    maybe(reader(tools, dir), &["merge-base", a, b], deadline)
+    let args = [&["merge-base", head], others].concat();
+    maybe(reader(tools, dir), &args, deadline)
+}
+
+/// The commit after which `head`'s own commits start, where rebasing `head`
+/// onto commit `onto` has to name it: `head` has commits of `theirs`, the
+/// remote's copy of the base, that `onto` lacks. Git would take them for
+/// `head`'s and make copies of them.
+pub fn replay_from(
+    tools: &Tools,
+    dir: &Path,
+    head: &str,
+    onto: &str,
+    theirs: Option<&str>,
+    deadline: Option<Instant>,
+) -> Result<Option<String>, git::Error> {
+    let Some(theirs) = theirs else {
+        return Ok(None);
+    };
+    if has(tools, dir, head, onto, deadline)? {
+        return Ok(None);
+    }
+    let Some(from) = fork(tools, dir, head, &[onto, theirs], deadline)? else {
+        return Ok(None);
+    };
+    Ok((!has(tools, dir, onto, &from, deadline)?).then_some(from))
 }
 
 /// Whether `tip` is `commit` or has it among its ancestors.
@@ -419,7 +445,8 @@ fn had(
 }
 
 /// The files a merge of commits `ours` and `theirs` would leave in
-/// conflict, by path. `None` if git can't tell: before Git 2.38, or for
+/// conflict, by path, with what `theirs` changed counted from `from` where
+/// given ([`replay_from`]). `None` if git can't tell: before Git 2.38, or for
 /// commits that share none. What git writes to find out goes to a
 /// directory of its own, not the repository.
 pub fn conflicts(
@@ -427,6 +454,7 @@ pub fn conflicts(
     project: &Project,
     ours: &str,
     theirs: &str,
+    from: Option<&str>,
     deadline: Option<Instant>,
 ) -> Result<Option<Vec<String>>, git::Error> {
     let io = |e: std::io::Error| git::Error::from(e.to_string());
@@ -446,9 +474,9 @@ pub fn conflicts(
         "--name-only",
         "--no-messages",
         "-z",
-        ours,
-        theirs,
     ]);
+    cmd.args(from.map(|from| format!("--merge-base={from}")));
+    cmd.args([ours, theirs]);
     let out = git::output_by(&mut cmd, deadline)?;
     match out.status.code() {
         Some(0) => Ok(Some(Vec::new())),
@@ -462,7 +490,8 @@ pub fn conflicts(
             files.dedup();
             Ok(Some(files))
         }
-        // Its usage, or that the two share no commit.
+        // Its usage, as before Git 2.40 with `from`, or that the two share
+        // no commit.
         Some(128 | 129) => Ok(None),
         _ => Err(git::Error::ended(git::failed(&cmd, &out), out.status)),
     }

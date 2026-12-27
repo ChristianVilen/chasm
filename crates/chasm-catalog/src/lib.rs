@@ -18,6 +18,7 @@ pub mod images;
 pub mod inbox;
 pub mod proc;
 pub mod pulls;
+pub mod upstream;
 
 use std::ffi::OsString;
 use std::fs::File;

@@ -42,6 +42,7 @@ pub mod checkpoint;
 pub mod config;
 mod copy;
 pub mod create;
+pub mod fetch;
 mod git;
 pub mod history;
 pub mod hooks;

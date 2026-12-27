@@ -1,15 +1,23 @@
 //! A worktree's branch merged into its base branch, by fast-forward, after
 //! a rebase if needed, and after the config's `pre_merge` hooks.
+//!
+//! A branch can start from the remote's copy of its base while the local
+//! base is behind. The remote's commits in it aren't its own: a merge that
+//! fast-forwards brings the base up to them, without counting them, and a
+//! rebase onto a base that went another way leaves them out.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use chasm_catalog::{Project, Tools, Worktree};
+use chasm_catalog::{Project, Tools, Worktree, upstream};
 
 use crate::hooks::{self, StepCtx, StepError};
-use crate::{create, git, inspect, merge};
+use crate::{create, git, history, inspect, merge};
+
+/// How long git may take to compare commits.
+const COMPARE: Duration = Duration::from_secs(60);
 
 pub struct LandRequest<'a> {
     /// The worktree whose branch is merged.
@@ -35,6 +43,9 @@ pub struct Landed {
     pub after: String,
     /// Whether the branch was rebased onto the target first.
     pub rebased: bool,
+    /// The commit of the remote's copy of the target, if that had commits
+    /// the target lacked.
+    pub theirs: Option<String>,
 }
 
 /// Asks whether agents, other than the one that asked for the merge, work in
@@ -195,6 +206,7 @@ impl PreparedLand {
                     after: before.clone(),
                     before,
                     rebased,
+                    theirs: None,
                 });
             }
             if let Some(t) = &target_dir {
@@ -215,7 +227,10 @@ impl PreparedLand {
                 if attempt == 0 {
                     (ctx.on_line)(&format!("rebasing {branch} onto {target}"));
                 }
-                rebase_onto(tools, dir, &before, Some("then merge again"))?;
+                let theirs = theirs(tools, dir, &target).map_err(fail)?;
+                let from = replay_from(tools, dir, &source, &before, theirs.as_deref())?;
+                let then = Some("then merge again");
+                rebase_onto(tools, dir, &before, from.as_deref(), then)?;
                 if target_moved {
                     let short = before.get(..7).unwrap_or(&before);
                     (ctx.on_line)(&format!(
@@ -263,6 +278,16 @@ impl PreparedLand {
             ensure_on(tools, t, &target).map_err(fail)?;
             ensure_clean(tools, t, Some(&target), &format!("{target}'s worktree")).map_err(fail)?;
         }
+        let theirs = theirs(tools, dir, &target).map_err(fail)?;
+        if let Some(theirs) = &theirs
+            && let Some(more) = commits_beyond(tools, dir, &before, theirs, None)
+            && ancestor(theirs, &after)?
+        {
+            let s = if more == 1 { "" } else { "s" };
+            (ctx.on_line)(&format!(
+                "{target} also gets the {more} commit{s} of its remote branch it was behind by"
+            ));
+        }
         // The last look at `stop`: from here the merge completes.
         ctx.check_stop()?;
         advance(
@@ -281,6 +306,7 @@ impl PreparedLand {
             before,
             after,
             rebased,
+            theirs,
         })
     }
 }
@@ -369,14 +395,15 @@ pub struct Merged {
     /// Whether `into` moved: false when it had every commit of the branch
     /// already.
     pub moved: bool,
-    /// The commits `into` gained, if git counted them.
+    /// The commits of the branch's own that `into` gained, if git counted
+    /// them: not those of the remote's copy of `into`.
     pub commits: Option<u64>,
     /// Whether the branch was rebased onto `into` first.
     pub rebased: bool,
     /// `into`'s commit after the merge.
     pub head: String,
-    /// The subject lines of the commits `into` gained, oldest first, if
-    /// git listed them.
+    /// The subject lines of those commits, oldest first, if git listed
+    /// them.
     pub subjects: Vec<String>,
 }
 
@@ -473,24 +500,16 @@ pub fn merge(
             return Err(MergeRefused::Conflict { into, conflicts });
         }
     };
-    let range = format!("{}..{}", landed.before, landed.after);
-    let commits = git::maybe(
-        tools,
-        &project.root,
-        ["rev-list", "--count", range.as_str()],
-    )
-    .ok()
-    .flatten()
-    .and_then(|n| n.trim().parse().ok());
-    let subjects = git::maybe(
-        tools,
-        &project.root,
-        ["log", "--reverse", "--format=%s", range.as_str()],
-    )
-    .ok()
-    .flatten()
-    .map(|log| log.lines().map(str::to_owned).collect())
-    .unwrap_or_default();
+    let theirs = landed.theirs.as_deref();
+    let commits = commits_beyond(tools, &project.root, &landed.before, &landed.after, theirs);
+    let mut log = vec!["log", "--reverse", "--format=%s", &landed.after];
+    log.extend(["--not", &landed.before]);
+    log.extend(theirs);
+    let subjects = git::maybe(tools, &project.root, log)
+        .ok()
+        .flatten()
+        .map(|log| log.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
     Ok(Merged {
         moved: landed.before != landed.after,
         branch: landed.branch,
@@ -764,12 +783,40 @@ pub fn operation_under_way(tools: &Tools, dir: &Path) -> Result<Option<&'static 
     Ok(None)
 }
 
-/// Rebases the branch checked out in `dir` onto `onto`. A conflict leaves
-/// the rebase stopped in `dir` for the user; `then` says what to do after
-/// resolving it.
-fn rebase_onto(tools: &Tools, dir: &Path, onto: &str, then: Option<&str>) -> Result<(), StepError> {
+/// The commit of the remote's copy of local branch `target`, if that has
+/// commits `target` lacks.
+fn theirs(tools: &Tools, dir: &Path, target: &str) -> Result<Option<String>, String> {
+    upstream::unmerged(tools, dir, target, Instant::now() + COMPARE)
+}
+
+/// [`history::replay_from`], for a rebase about to run.
+fn replay_from(
+    tools: &Tools,
+    dir: &Path,
+    head: &str,
+    onto: &str,
+    theirs: Option<&str>,
+) -> Result<Option<String>, StepError> {
+    let by = Some(Instant::now() + COMPARE);
+    history::replay_from(tools, dir, head, onto, theirs, by).map_err(|e| fail(e.message))
+}
+
+/// Rebases the branch checked out in `dir` onto `onto`, only its commits
+/// after `from` where given. A conflict leaves the rebase stopped in `dir`
+/// for the user; `then` says what to do after resolving it.
+fn rebase_onto(
+    tools: &Tools,
+    dir: &Path,
+    onto: &str,
+    from: Option<&str>,
+    then: Option<&str>,
+) -> Result<(), StepError> {
     // Changes made since the check stop it rather than being stashed.
-    let args = ["rebase", "--no-autostash", "--end-of-options", onto];
+    let mut args = vec!["rebase", "--no-autostash"];
+    match from {
+        Some(from) => args.extend(["--onto", onto, "--end-of-options", from]),
+        None => args.extend(["--end-of-options", onto]),
+    }
     git::run_leased(tools, dir, args)
         .map_err(|e| {
             let stopped = matches!(
@@ -798,7 +845,7 @@ pub struct Rebased {
     /// HEAD before and after; equal if it was on `onto` already.
     pub before: String,
     pub after: String,
-    /// The commits HEAD has beyond `onto` after it; none if git couldn't
+    /// HEAD's own commits beyond `onto` after it; none if git couldn't
     /// count them.
     pub commits: Option<u64>,
 }
@@ -882,6 +929,12 @@ pub struct RebasePlan {
     pub before: String,
     /// HEAD has `target` already.
     pub up_to_date: bool,
+    /// The commit of the remote's copy of `onto`, if that has commits
+    /// `onto` lacks.
+    pub theirs: Option<String>,
+    /// Only the commits after this one are HEAD's own to rebase
+    /// ([`history::replay_from`]).
+    pub from: Option<String>,
 }
 
 /// The rebase of the worktree's branch onto `onto`, else its base as `land`
@@ -925,19 +978,31 @@ pub fn rebase_plan(
     let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let up_to_date = merge::is_ancestor(tools, dir, &target, &before, by)
         .ok_or_else(|| fail("git couldn't tell how the two relate"))?;
+    let theirs = theirs(tools, dir, &onto).map_err(fail)?;
+    let from = replay_from(tools, dir, &before, &target, theirs.as_deref())?;
     Ok(RebasePlan {
         branch,
         onto,
         target,
         before,
         up_to_date,
+        theirs,
+        from,
     })
 }
 
-/// The commits `head` has beyond `base`, if git can count them.
-pub fn commits_beyond(tools: &Tools, dir: &Path, base: &str, head: &str) -> Option<u64> {
-    let range = format!("{base}..{head}");
-    git::maybe(tools, dir, ["rev-list", "--count", range.as_str()])
+/// The commits `head` has beyond `base` and `theirs`, the remote's copy of
+/// it, if git can count them.
+pub fn commits_beyond(
+    tools: &Tools,
+    dir: &Path,
+    base: &str,
+    head: &str,
+    theirs: Option<&str>,
+) -> Option<u64> {
+    let mut args = vec!["rev-list", "--count", head, "--not", base];
+    args.extend(theirs);
+    git::maybe(tools, dir, args)
         .ok()
         .flatten()
         .and_then(|n| n.trim().parse().ok())
@@ -959,9 +1024,11 @@ pub fn rebase(
         target,
         before,
         up_to_date,
+        theirs,
+        from,
     } = rebase_plan(tools, project, worktree, onto)?;
     ensure_clean(tools, dir, branch.as_deref(), "it").map_err(fail)?;
-    let count = |head: &str| commits_beyond(tools, dir, &target, head);
+    let count = |head: &str| commits_beyond(tools, dir, &target, head, theirs.as_deref());
     if up_to_date {
         return Ok(Rebased {
             branch,
@@ -972,7 +1039,7 @@ pub fn rebase(
         });
     }
     (ctx.on_line)(&format!("rebasing onto {onto}"));
-    rebase_onto(tools, dir, &onto, None)?;
+    rebase_onto(tools, dir, &onto, from.as_deref(), None)?;
     let after = (git::commit(tools, dir, "HEAD").map_err(fail)?)
         .ok_or_else(|| fail("HEAD names no commit"))?;
     Ok(Rebased {

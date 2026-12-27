@@ -73,7 +73,7 @@ pub fn first_remote(tools: &Tools, dir: &Path, branch: &str) -> Result<Option<St
 }
 
 /// `cmd` for git that asks a remote, failing where it would ask someone.
-fn unattended(tools: &Tools, dir: &Path) -> Result<std::process::Command, git::Error> {
+pub(crate) fn unattended(tools: &Tools, dir: &Path) -> Result<std::process::Command, git::Error> {
     let mut cmd = git::command(tools, dir);
     let env = |name: &str| {
         (tools.env.iter())

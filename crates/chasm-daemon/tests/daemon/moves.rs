@@ -1143,6 +1143,29 @@ fn uncommitted_changes_of_every_kind_come_along() {
 }
 
 #[test]
+fn only_a_move_without_changes_starts_from_the_remotes_newer_base() {
+    let fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
+    let was = git(&fx.root, &["rev-parse", "main"]);
+    git(&fx.dir, &["init", "-q", "--bare", "origin.git"]);
+    let origin = fx.dir.join("origin.git");
+    let add = ["remote", "add", "origin", origin.to_str().unwrap()];
+    git(&fx.root, &add);
+    git(&fx.root, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    git(&fx.root, &["push", "-q", "-u", "origin", "main"]);
+    let tip = git(&fx.root, &["rev-parse", "main"]);
+    git(&fx.root, &["reset", "-q", "--hard", &was]);
+    let mut app = App::new(&fx.live);
+    let id = session(&fx, &mut app);
+    fs::write(fx.root.join("loose"), "x\n").unwrap();
+    created(&app.act(with_changes(to_new(id, "with"))));
+    assert_eq!(git(&fx.path("with"), &["rev-parse", "HEAD"]), was);
+    assert!(fx.path("with").join("loose").exists());
+    let id = session(&fx, &mut app);
+    created(&app.act(to_new(id, "without")));
+    assert_eq!(git(&fx.path("without"), &["rev-parse", "HEAD"]), tip);
+}
+
+#[test]
 fn changes_are_merged_onto_another_base_and_a_conflict_leaves_everything() {
     let fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
     let mut app = App::new(&fx.live);

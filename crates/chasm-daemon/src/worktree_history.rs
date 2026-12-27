@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::changes::{self, End};
-use chasm_catalog::{Catalog, Tools};
+use chasm_catalog::{Catalog, Tools, upstream};
 use chasm_model::reducer::ItemSeq;
 use chasm_model::{ActionId, Harness, SessionId, TurnState};
 use chasm_protocol::{
@@ -43,8 +43,9 @@ const NAMED_BODY_BYTES: usize = 1 << 20;
 /// Ended turns whose end is kept.
 const ENDS: usize = 4096;
 
-/// The base's and HEAD's commits.
-type Pair = (PathBuf, String, String);
+/// The base's and HEAD's commits, and the one after which HEAD's own start
+/// where a rebase has to name it.
+type Pair = (PathBuf, String, String, Option<String>);
 
 /// What histories keep between reads: nothing in it changes.
 #[derive(Default)]
@@ -63,10 +64,13 @@ impl Cache {
         catalog: &Catalog,
         base: &str,
         head: &str,
+        theirs: Option<&str>,
         deadline: Instant,
     ) -> Option<Vec<String>> {
         let git_dir = catalog.project.git_dir.clone();
-        let pair = (git_dir, base.to_owned(), head.to_owned());
+        let root = &catalog.project.root;
+        let from = history::replay_from(tools, root, head, base, theirs, Some(deadline)).ok()?;
+        let pair = (git_dir, base.to_owned(), head.to_owned(), from.clone());
         {
             let mut kept = self.conflicts.lock().unwrap();
             if let Some(at) = kept.iter().position(|(p, _)| *p == pair) {
@@ -78,7 +82,8 @@ impl Cache {
         }
         let by = deadline.min(Instant::now() + PREDICT);
         // One cut short may do better next time.
-        let files = history::conflicts(tools, &catalog.project, base, head, Some(by)).ok()?;
+        let from = from.as_deref();
+        let files = history::conflicts(tools, &catalog.project, base, head, from, Some(by)).ok()?;
         let mut kept = self.conflicts.lock().unwrap();
         kept.push((pair, files.clone()));
         if kept.len() > PREDICTIONS {
@@ -126,6 +131,10 @@ pub(crate) fn fetch(
     .map_err(internal)?;
     let tip = base.as_ref().and_then(|b| b.tip.clone());
     let stamp = refs_memo::stamp(shared, &tools, dir);
+    let theirs = match &base {
+        Some(base) => upstream::unmerged(&tools, dir, &base.name, deadline).map_err(internal)?,
+        None => None,
+    };
 
     let sides = || -> Result<Sides, GitError> {
         let (tip, head) = (tip.as_deref(), head.as_deref());
@@ -133,11 +142,11 @@ pub(crate) fn fetch(
             // Without a base every commit is an earlier one, and a branch
             // with no commit lacks all of its base's.
             let new = match (tip, head) {
-                (Some(tip), _) => history::range(&tools, dir, tip, None, MAX_BASE_COMMITS, by)?,
+                (Some(tip), _) => history::range(&tools, dir, tip, &[], MAX_BASE_COMMITS, by)?,
                 _ => history::Range::default(),
             };
             let earlier = head
-                .map(|h| history::range(&tools, dir, h, None, MAX_EARLIER_COMMITS, by))
+                .map(|h| history::range(&tools, dir, h, &[], MAX_EARLIER_COMMITS, by))
                 .transpose()?;
             return Ok(Sides {
                 new,
@@ -145,25 +154,27 @@ pub(crate) fn fetch(
                 ..Sides::default()
             });
         };
-        let fork = history::fork(&tools, dir, tip, head, by)?;
+        // Neither's commits are the branch's own.
+        let bases: Vec<&str> = [tip].into_iter().chain(theirs.as_deref()).collect();
+        let fork = history::fork(&tools, dir, head, &bases, by)?;
         let begun = before.as_deref().unwrap_or(head);
         let begun_at = match &before {
-            Some(before) => history::fork(&tools, dir, tip, before, by)?,
+            Some(before) => history::fork(&tools, dir, before, &bases, by)?,
             None => fork.clone(),
         };
         let up_to_date = begun_at.as_deref() == Some(tip);
         std::thread::scope(|scope| {
             let own = scope.spawn(|| match fork.as_deref() == Some(head) {
                 true => Ok(history::Range::default()),
-                false => history::range(&tools, dir, head, Some(tip), MAX_HISTORY_COMMITS, by),
+                false => history::range(&tools, dir, head, &bases, MAX_HISTORY_COMMITS, by),
             });
             let new = scope.spawn(|| match up_to_date {
                 true => Ok(history::Range::default()),
-                false => history::range(&tools, dir, tip, Some(begun), MAX_BASE_COMMITS, by),
+                false => history::range(&tools, dir, tip, &[begun], MAX_BASE_COMMITS, by),
             });
             let earlier = begun_at
                 .as_deref()
-                .map(|f| history::range(&tools, dir, f, None, MAX_EARLIER_COMMITS, by))
+                .map(|f| history::range(&tools, dir, f, &[], MAX_EARLIER_COMMITS, by))
                 .transpose();
             Ok(Sides {
                 own: own.join().expect("reading commits")?,
@@ -184,6 +195,7 @@ pub(crate) fn fetch(
             let key = SidesKey {
                 dir: dir.to_owned(),
                 tip: tip.clone(),
+                theirs: theirs.clone(),
                 head: head.clone(),
                 before: before.clone(),
             };
@@ -199,7 +211,8 @@ pub(crate) fn fetch(
         let conflicts = scope.spawn(|| match (&tip, &head) {
             (Some(tip), Some(head)) if tip == head => Some(Vec::new()),
             (Some(tip), Some(head)) => {
-                (shared.histories).conflicts(&tools, &catalog, tip, head, deadline)
+                let theirs = theirs.as_deref();
+                (shared.histories).conflicts(&tools, &catalog, tip, head, theirs, deadline)
             }
             _ => None,
         });

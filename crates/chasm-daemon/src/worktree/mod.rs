@@ -474,6 +474,9 @@ impl Op {
                     Source::RemoteBranch { remote, .. } | Source::PullRequest { remote, .. } => {
                         remote.clone()
                     }
+                    Source::NewBranch {
+                        remote: Some(of), ..
+                    } => of.remote.clone(),
                     _ => String::new(),
                 },
             },

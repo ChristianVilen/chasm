@@ -420,7 +420,7 @@ impl SyncState {
     }
 
     /// Raises an edge for each worktree operation `event` brings a warning
-    /// its row didn't have.
+    /// its row didn't have, or more of one.
     fn warn_of_worktrees(&mut self, event: &Event) {
         let Event::Topic {
             handle,
@@ -438,7 +438,7 @@ impl SyncState {
             let known = match self.view(*handle) {
                 Some((View::Index(rows), _)) => matches!(
                     rows.get(&Key::WorktreeOp { id: new.id }),
-                    Some(Row::WorktreeOp(old)) if old.warning.is_some()
+                    Some(Row::WorktreeOp(old)) if old.warning == new.warning
                 ),
                 _ => false,
             };

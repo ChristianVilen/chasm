@@ -321,3 +321,21 @@ fn the_basis_carries_when_head_was_committed() {
         assert_eq!(basis.committed_ms(), Some(ms), "{}", dir.display());
     }
 }
+
+#[test]
+fn what_the_remotes_copy_of_the_base_has_isnt_the_branchs() {
+    let sandbox = Sandbox::new();
+    let (repo, feature) = diverged(&sandbox);
+    let origin = sandbox.path("origin.git");
+    let origin = origin.to_str().unwrap();
+    sandbox.git(&repo, &["init", "-q", "--bare", origin]);
+    sandbox.git(&repo, &["remote", "add", "origin", origin]);
+    sandbox.git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    // The branch starts from the remote's copy, which local main lacks.
+    sandbox.git(&feature, &["reset", "-q", "--hard", "origin/main"]);
+    sandbox.git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+    assert_eq!(stats(&sandbox.tools, &repo)[1], stat(0, 0, 0));
+    write(&feature.join("a.txt"), "one\n");
+    sandbox.git(&feature, &["commit", "-q", "-am", "own"]);
+    assert_eq!(stats(&sandbox.tools, &repo)[1], stat(1, 0, 2));
+}

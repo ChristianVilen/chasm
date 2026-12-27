@@ -2232,6 +2232,65 @@ fn a_restart_mid_fetch_keeps_the_tab_and_what_waits_in_it() {
     });
 }
 
+/// `origin`'s `main`, which the local one tracks, one commit ahead of it;
+/// that commit.
+fn main_behind(fx: &Fixture) -> String {
+    git(&fx.root, &["config", "branch.main.remote", "origin"]);
+    let merge = ["config", "branch.main.merge", "refs/heads/main"];
+    git(&fx.root, &merge);
+    let clone = ["clone", "-q", "-b", "main", "origin.git", "other"];
+    git(&fx.dir, &clone);
+    let other = fx.dir.join("other");
+    fs::write(other.join("newer"), "newer\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-q", "-m", "newer"]);
+    git(&other, &["push", "-q"]);
+    git(&other, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_new_branch_waits_for_its_base_with_its_prompt_written() {
+    let fx = Fixture::with_origin("", "main");
+    let tip = main_behind(&fx);
+    let was = git(&fx.root, &["rev-parse", "main"]);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = fx.open(&mut app, index, "fresh", true);
+    let op = op_row(&app, index, id).unwrap();
+    let origin = SetupStage::Fetch {
+        remote: "origin".into(),
+    };
+    assert_eq!(op.stage, Some(origin));
+    let session = op.session.unwrap();
+    assert_eq!(fx.queued(session), ["go"]);
+    fx.touch("answer");
+    wait_until("the prompt to start the agent", || {
+        fx.run_of(session).is_some()
+    });
+    let path = fx.path("fresh");
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), tip);
+    assert!(path.join("newer").exists());
+    assert_eq!(git(&fx.root, &["rev-parse", "main"]), was);
+}
+
+#[test]
+fn a_new_branchs_base_that_cant_be_fetched_is_warned_of() {
+    let fx = Fixture::with_origin("", "main");
+    main_behind(&fx);
+    fx.touch("answer");
+    fx.touch("refuse");
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = fx.open(&mut app, index, "fresh", false);
+    app.wait("the warning", |app| {
+        op_row(app, index, id).is_none_or(|op| {
+            op.warning.as_deref() == Some("may be out of date: couldn't fetch origin/main")
+        })
+    });
+    app.wait("the setup to end", |app| op_row(app, index, id).is_none());
+    assert!(fx.path("fresh").join("README").exists());
+}
+
 fn terminals(app: &App, index: TopicHandle) -> Vec<TerminalRow> {
     let rows = index_rows(app, index).into_iter();
     rows.filter_map(|r| match r {

@@ -68,6 +68,18 @@ Open a new worktree from a project's menu or the command palette. You can:
 - **Check out an existing branch or pull request** with [**Open branch or PR…**](#opening-a-branch-or-pull-request).
 - **Skip naming the branch:** if you create a worktree along with an initial agent prompt and leave the branch name blank, Chasm generates a short branch name from your prompt automatically.
 
+#### Where a new branch starts
+
+If the base branch tracks a remote branch, such as `main` tracking `origin/main`, Chasm fetches it first, so that new work starts from the latest commits:
+
+- **Your local base is only behind:** the new branch starts from the remote's latest commit. Your local base branch doesn't move.
+- **Your local base has commits you haven't pushed:** the new branch starts from the local base. If the remote has new commits too, Chasm says how many are missing.
+- **The fetch fails or takes longer than 15 seconds:** the new branch starts from the newest copy you have, and Chasm warns that it may be out of date. After a remote didn't answer in time, Chasm doesn't ask it again for a minute.
+
+The fetch never asks for a password or a key. A base branch that tracks no remote branch is used as it is. For a project on a server, the fetch runs on the server with the credentials there.
+
+The commits that the new branch got from the remote don't count as its own in **Changes**, ahead counts, rebases and merges.
+
 ### Opening a branch or pull request
 
 Press `⇧⌘N` on macOS or `<prefix> g` on any platform to list your project's branches and open pull requests, newest first. **Open branch or PR…** is also in the command palette and the project's menu, and behind the **+** that appears when you point at the project in the sidebar.
@@ -117,7 +129,7 @@ Choose a preset with `-a <preset>` or a harness with `--harness codex`. To check
 
 The app switches to the worktree unless you pass `--background` or an agent runs the command. Only the worktree path goes to stdout.
 
-With a plain name like `fix-login`, Chasm checks out the local branch if it exists. Otherwise it creates a branch and prints a note if you've already fetched a remote branch with the same name.
+With a plain name like `fix-login`, Chasm checks out the local branch if it exists. Otherwise it [creates a branch from the latest base](#where-a-new-branch-starts) and prints a note if you've already fetched a remote branch with the same name.
 
 For a remote branch, run `chasm add origin/search` without `--base`. The same syntax works with `chasm agent new --branch`.
 
@@ -144,6 +156,8 @@ The first argument is the agent's address, as `chasm agent list` prints it. `--w
 - Background tasks the agent started, such as a dev server, stop when it moves. The dialog names them.
 - [Rewinding](/agents/#rewind-including-files) to a prompt from before the move takes back the conversation only, not files.
 
+The new branch [starts from the latest base](#where-a-new-branch-starts), or from your local base if you bring uncommitted changes.
+
 Uncommitted changes stay in the old worktree. To take them to a new worktree, press `Tab` in the dialog or click **Bring uncommitted changes**, ask the agent to bring them, or add `--with-changes`. All staged, unstaged and untracked files move, whoever changed them, and the old worktree is left clean. Ignored files stay. If the changes can't be moved, for example because they conflict with the new branch, everything stays as it was.
 
 ### Worktree setup
@@ -152,10 +166,11 @@ By default, new worktrees are created in a sibling directory named `<project>__w
 
 As Chasm creates the worktree, it runs through your repository's setup steps in order:
 
-1. Creates the git worktree and checks out the branch.
-2. Copies or symlinks any files listed in `.chasm.yaml` (such as `.env` files or shared notes).
-3. Runs your `post_create` hooks (such as installing dependencies).
-4. Starts the commands of the project's configured panes, if you opened the worktree with an agent.
+1. Fetches the branch, or the base of a new one, if it's on a remote.
+2. Creates the git worktree and checks out the branch.
+3. Copies or symlinks any files listed in `.chasm.yaml` (such as `.env` files or shared notes).
+4. Runs your `post_create` hooks (such as installing dependencies).
+5. Starts the commands of the project's configured panes, if you opened the worktree with an agent.
 
 The header of the worktree's tab shows the step that is running and, while git fetches or checks out files, how much is done. Click the step to see its output. The worktree's line in the sidebar shows the progress too.
 
@@ -208,6 +223,8 @@ When a worktree's branch is ready to update or land, you can **Rebase** or **Mer
 - **Rebase** replays your branch onto its base branch. If a conflict occurs, the rebase pauses in that worktree, names the conflicted files, and offers to open a terminal right there so you can resolve them.
 - **Merge** rebases the branch onto its target branch (when needed), runs your repository's `pre_merge` hooks (such as tests or a merge gate), and fast-forwards the target branch. If a conflict would happen or a hook fails, nothing on the target branch changes.
 - **Merge and remove** (`<prefix> ⌃M`) runs the merge and immediately removes the worktree and its branch once the merge succeeds.
+
+If the branch [started from newer remote commits](#where-a-new-branch-starts) than your local target has, merging moves the target forward to them too. If the target has since gained commits of its own, only the branch's own commits are rebased onto it.
 
 Because multiple agents often finish work around the same time, Chasm **serializes merges targeting the same branch**. If two worktrees merge into `main` at once, they take turns cleanly: the second waits for the first to finish, rebases onto the updated `main`, runs its `pre_merge` checks, and then fast-forwards, preventing race conditions and broken merges.
 

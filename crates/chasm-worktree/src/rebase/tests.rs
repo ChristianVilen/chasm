@@ -47,7 +47,7 @@ fn diverged() -> tempfile::TempDir {
 
 fn rebase(dir: &Path) {
     let onto = git(dir, &["rev-parse", "main"]);
-    start(&tools(), dir, onto.trim()).unwrap();
+    start(&tools(), dir, onto.trim(), None).unwrap();
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn stopped() -> tempfile::TempDir {
     write(dir, "after.txt", "after\n");
     commit(dir, "after");
     let onto = git(dir, &["rev-parse", "main"]);
-    start(&tools(), dir, onto.trim()).unwrap_err();
+    start(&tools(), dir, onto.trim(), None).unwrap_err();
     tmp
 }
 
@@ -208,7 +208,7 @@ fn a_file_deleted_on_one_side_is_resolved_only_once_added() {
     commit(dir, "delete");
     git(dir, &["switch", "-q", "topic"]);
     let onto = git(dir, &["rev-parse", "main"]);
-    start(&tools(), dir, onto.trim()).unwrap_err();
+    start(&tools(), dir, onto.trim(), None).unwrap_err();
     assert_eq!(left(dir), ["a.txt"]);
     git(dir, &["add", "a.txt"]);
     assert_eq!(left(dir), Vec::<String>::new());
@@ -327,7 +327,7 @@ fn a_rebase_goes_on_where_another_git_locked_the_index() {
                 }
             });
             let ends = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let e = start(&tools(), dir, onto.trim()).unwrap_err();
+                let e = start(&tools(), dir, onto.trim(), None).unwrap_err();
                 assert_eq!(left(dir), ["a.txt"], "{e}");
                 write(dir, "a.txt", LINES.replace('1', "both"));
                 go_on(&tools(), dir, &scan(&tools(), dir).unwrap()).unwrap();
@@ -400,7 +400,7 @@ fn a_commit_git_died_on_is_made_as_it_was() {
                 fs::remove_file(&hook).unwrap();
                 go_on(&tools(), dir, &scan(&tools(), dir).unwrap()).unwrap();
             }
-            _ => start(&tools(), dir, onto.trim()).unwrap(),
+            _ => start(&tools(), dir, onto.trim(), None).unwrap(),
         }
         let met = read(dir, ".git/met").unwrap_or_default().lines().count();
         assert_eq!(under_way(&tools(), dir).unwrap(), None);

@@ -395,18 +395,18 @@ pub fn abort(tools: &Tools, top: &Path) -> Result<(), git::Error> {
     git::unlocked(|| git::run_leased(tools, top, ["rebase", "--abort"])).map(drop)
 }
 
-/// Rebases what is checked out at `top` onto commit `onto`. No other branch
-/// moves with it, whatever the config says, as undoing it moves one back.
-pub fn start(tools: &Tools, top: &Path, onto: &str) -> Result<(), git::Error> {
-    let args = [
-        "rebase",
-        "--no-autostash",
-        "--no-update-refs",
-        "--end-of-options",
-        onto,
-    ];
+/// Rebases what is checked out at `top` onto commit `onto`, only its
+/// commits after `from` where given ([`history::replay_from`]). No other
+/// branch moves with it, whatever the config says, as undoing it moves one
+/// back.
+pub fn start(tools: &Tools, top: &Path, onto: &str, from: Option<&str>) -> Result<(), git::Error> {
+    let mut args = vec!["rebase", "--no-autostash", "--no-update-refs"];
+    match from {
+        Some(from) => args.extend(["--onto", onto, "--end-of-options", from]),
+        None => args.extend(["--end-of-options", onto]),
+    }
     let ended = git::unlocked_while(
-        || git::run_leased(tools, top, args).map(drop),
+        || git::run_leased(tools, top, &args).map(drop),
         || matches!(under_way(tools, top), Ok(None)),
     );
     through(tools, top, ended)

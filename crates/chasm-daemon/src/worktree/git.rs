@@ -539,7 +539,8 @@ impl Work<'_> {
             return self.set_aside_undone(row).and(Err(e));
         }
         let target = row.rebase().expect("a rebase's").target.clone();
-        let failure = rebasing::start(&self.tools, &self.top, &target).err();
+        let from = plan.from.as_deref();
+        let failure = rebasing::start(&self.tools, &self.top, &target, from).err();
         crate::kill_point("git-rebased");
         self.rebased(row, failure.map(|e| e.message))
     }
@@ -560,12 +561,21 @@ impl Work<'_> {
         })
     }
 
+    /// The commits of the branch's own that `head` has beyond `rebase`'s
+    /// target, if git can count them.
+    fn own_commits(&self, rebase: &Rebase, head: &str) -> Option<u64> {
+        let by = Instant::now() + Duration::from_secs(60);
+        let (tools, top) = (&self.tools, &self.top);
+        let theirs = chasm_catalog::upstream::unmerged(tools, top, &rebase.onto, by).ok()?;
+        landing::commits_beyond(tools, top, &rebase.target, head, theirs.as_deref())
+    }
+
     fn rebased_as(&self, rebase: &Rebase, head: &str, set_aside: Option<Returned>) -> Created {
         Created::Rebased {
             branch: rebase.branch.clone().unwrap_or_default(),
             onto: rebase.onto.clone(),
             moved: rebase.before != head,
-            commits: landing::commits_beyond(&self.tools, &self.top, &rebase.target, head),
+            commits: self.own_commits(rebase, head),
             set_aside: set_aside.map(Box::new),
         }
     }

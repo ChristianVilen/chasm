@@ -3409,3 +3409,190 @@ fn branches_to_check_out_are_local_ones_and_what_remotes_have() {
     let local = ["main", "origin/gone", "topic"].map(str::to_owned);
     assert_eq!(names(false), (local.to_vec(), vec![]));
 }
+
+/// Commits to the remote's `main` behind the repository's back, which
+/// tracks it; the new tip.
+fn main_moves_on(sb: &Sandbox) -> String {
+    fetched_branch(sb, "origin", "topic");
+    sb.git(&sb.root, &["branch", "-q", "-u", "origin/main", "main"]);
+    push_elsewhere(sb, "origin", "main")
+}
+
+fn warnings(lines: &[String]) -> Vec<&str> {
+    (lines.iter())
+        .filter_map(|l| l.strip_prefix("chasm warns: "))
+        .collect()
+}
+
+fn commit_file(sb: &Sandbox, dir: &Path, file: &str) -> String {
+    fs::write(dir.join(file), file).unwrap();
+    sb.git(dir, &["add", "-A"]);
+    sb.git(dir, &["commit", "-q", "-m", file]);
+    sb.git(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_new_branch_starts_from_the_remotes_newer_base() {
+    let sb = Sandbox::new("");
+    let tip = main_moves_on(&sb);
+    let was = sb.git(&sb.root, &["rev-parse", "main"]);
+    for (branch, base) in [("a", None), ("b", Some("origin/main"))] {
+        let plan = plan_named(&sb, branch, base).unwrap();
+        assert_eq!(
+            plan.steps[0],
+            create::Step::FetchBranch {
+                name: "origin/main".into()
+            }
+        );
+        let (lines, result) = sb.create(&plan, 0);
+        result.unwrap();
+        assert_eq!(warnings(&lines), [""; 0]);
+        assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), tip);
+        // It tracks nothing, so that a push makes its own branch.
+        let config = sb.git(&sb.root, &["config", "--list", "--local"]);
+        assert!(!config.contains(&format!("branch.{branch}.merge")));
+        assert_eq!(sb.branch_base(&plan.path).as_deref(), Some("main"));
+        // A retry of the steps finds it as it is.
+        sb.create(&plan, 0).1.unwrap();
+    }
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), was);
+}
+
+#[test]
+fn a_new_branch_starts_from_a_local_base_with_commits_of_its_own() {
+    let sb = Sandbox::new("");
+    fetched_branch(&sb, "origin", "topic");
+    sb.git(&sb.root, &["branch", "-q", "-u", "origin/main", "main"]);
+    let mine = commit_file(&sb, &sb.root, "mine");
+    let plan = plan_named(&sb, "a", None).unwrap();
+    let (lines, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert_eq!(warnings(&lines), [""; 0]);
+    assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), mine);
+    assert_eq!(sb.branch_base(&plan.path).as_deref(), Some("main"));
+}
+
+#[test]
+fn a_new_branch_from_a_diverged_base_says_so() {
+    let sb = Sandbox::new("");
+    main_moves_on(&sb);
+    let mine = commit_file(&sb, &sb.root, "mine");
+    let plan = plan_named(&sb, "a", None).unwrap();
+    let (lines, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert_eq!(
+        warnings(&lines),
+        ["started from main, which lacks 1 commit of origin/main"]
+    );
+    assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), mine);
+}
+
+#[test]
+fn a_new_branch_with_its_remote_out_of_reach_starts_from_the_newest_copy() {
+    let sb = Sandbox::new("");
+    let tip = main_moves_on(&sb);
+    sb.git(&sb.root, &["fetch", "-q", "origin"]);
+    let gone = sb.base().join("gone.git");
+    let set = ["remote", "set-url", "origin", gone.to_str().unwrap()];
+    sb.git(&sb.root, &set);
+    let plan = plan_named(&sb, "a", None).unwrap();
+    let (lines, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert_eq!(
+        warnings(&lines),
+        ["may be out of date: couldn't fetch origin/main"]
+    );
+    assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), tip);
+}
+
+#[test]
+fn a_base_that_tracks_nothing_isnt_fetched() {
+    let sb = Sandbox::new("");
+    let plan = plan_named(&sb, "a", None).unwrap();
+    assert!(!(plan.steps.iter()).any(|s| matches!(s, create::Step::FetchBranch { .. })));
+    // As one that tracks a local branch.
+    sb.git(&sb.root, &["branch", "-q", "--track", "b", "main"]);
+    let plan = plan_named(&sb, "c", Some("b")).unwrap();
+    assert!(!(plan.steps.iter()).any(|s| matches!(s, create::Step::FetchBranch { .. })));
+    // One whose remote branch is gone starts from the local one, silently.
+    main_moves_on(&sb);
+    let origin = sb.base().join("origin.git");
+    sb.git(&origin, &["branch", "-m", "main", "trunk"]);
+    let plan = plan_named(&sb, "d", None).unwrap();
+    let (lines, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert_eq!(warnings(&lines), [""; 0]);
+}
+
+#[test]
+fn worktrees_made_at_once_share_the_fetch_of_their_base() {
+    let sb = Sandbox::new("");
+    let tip = main_moves_on(&sb);
+    std::thread::scope(|s| {
+        for n in 0..6 {
+            let (sb, tip) = (&sb, &tip);
+            s.spawn(move || {
+                let plan = plan_named(sb, &format!("w{n}"), None).unwrap();
+                let (lines, result) = sb.create(&plan, 0);
+                result.unwrap();
+                assert_eq!(warnings(&lines), [""; 0]);
+                assert_eq!(&sb.git(&plan.path, &["rev-parse", "HEAD"]), tip);
+            });
+        }
+    });
+}
+
+/// A branch with a commit of its own that started from the remote's `main`,
+/// one commit past the local one.
+fn started_ahead(sb: &Sandbox) -> PathBuf {
+    main_moves_on(sb);
+    let path = sb.created("a");
+    commit_file(sb, &path, "own");
+    path
+}
+
+#[test]
+fn the_remotes_commits_arent_counted_as_a_branchs_own() {
+    let sb = Sandbox::new("");
+    let path = started_ahead(&sb);
+    let log = log_of(&sb, &path, 10);
+    assert_eq!((log.ahead, log.behind), (Some(1), Some(0)));
+    let own: Vec<_> = log.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(own, ["own"]);
+}
+
+#[test]
+fn merging_a_branch_ahead_of_its_base_brings_the_remotes_commits() {
+    let sb = Sandbox::new("");
+    let path = started_ahead(&sb);
+    let tip = sb.git(&path, &["rev-parse", "HEAD"]);
+    let (lines, merged) = sb.merge_default(&path);
+    let merged = merged.unwrap();
+    assert_eq!(merged.commits, Some(1));
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), tip);
+    assert!(
+        (lines.iter()).any(|l| l.contains("1 commit of its remote branch")),
+        "{lines:?}"
+    );
+    // Up to date with the remote but for the branch's commit.
+    let ahead = ["rev-list", "--count", "origin/main..main"];
+    assert_eq!(sb.git(&sb.root, &ahead), "1");
+    assert_eq!(sb.git(&sb.root, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn only_a_branchs_own_commits_move_onto_a_base_that_diverged() {
+    for rebase_first in [false, true] {
+        let sb = Sandbox::new("");
+        let path = started_ahead(&sb);
+        let mine = commit_file(&sb, &sb.root, "mine");
+        if rebase_first {
+            assert_eq!(sb.rebase(&path).unwrap().commits, Some(1));
+            let onto = sb.git(&path, &["rev-parse", "HEAD~1"]);
+            assert_eq!(onto, mine);
+        }
+        assert_eq!(sb.merge_into_base(&path).unwrap().commits, Some(1));
+        let subjects = sb.git(&sb.root, &["log", "--format=%s", "-3", "main"]);
+        assert_eq!(subjects, "own\nmine\ninit");
+    }
+}

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::github::FORK_REMOTE;
-use chasm_catalog::{Project, Tools, Worktree};
+use chasm_catalog::{Project, Tools, Worktree, upstream};
 use serde::Serialize;
 
 use crate::{git, inspect, land};
@@ -269,7 +269,8 @@ pub fn list(tools: &Tools, project: &Project, worktrees: &[Worktree]) -> Vec<Ent
         .collect()
 }
 
-/// Commits `branch` has beyond `base`, and `base` beyond `branch`.
+/// Commits `branch` has beyond `base` and the remote's copy of it, and
+/// `base` beyond `branch`.
 pub(crate) fn counts(
     tools: &Tools,
     root: &std::path::Path,
@@ -287,5 +288,15 @@ pub(crate) fn counts(
     let mut n = out.split_whitespace().map(|n| n.parse::<u64>().ok());
     let behind = n.next().flatten();
     let ahead = n.next().flatten();
-    (ahead, behind)
+    let by = Instant::now() + Duration::from_secs(60);
+    match upstream::unmerged(tools, root, base, by) {
+        Ok(None) => (ahead, behind),
+        Ok(Some(theirs)) if ahead != Some(0) => {
+            let (base, branch) = (format!("refs/heads/{base}"), format!("refs/heads/{branch}"));
+            let args = ["rev-list", "--count", &branch, "--not", &base, &theirs];
+            let own = git::text(tools, root, args).ok();
+            (own.and_then(|n| n.parse().ok()), behind)
+        }
+        _ => (ahead, behind),
+    }
 }

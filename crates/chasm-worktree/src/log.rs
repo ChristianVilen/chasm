@@ -2,8 +2,9 @@
 //! what tells whether the worktree is done with.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use chasm_catalog::{Project, Tools, Worktree};
+use chasm_catalog::{Project, Tools, Worktree, upstream};
 use serde::Serialize;
 
 use crate::{git, history, inspect, land, list};
@@ -55,11 +56,18 @@ pub fn log(tools: &Tools, project: &Project, worktree: &Worktree, limit: usize) 
     let state = readable
         .then(|| inspect::light(tools, path, branch, worktree.locked.as_deref(), false).ok())
         .flatten();
-    let head = readable.then(|| commits(tools, path, "HEAD", 1)).flatten();
+    let head = readable
+        .then(|| commits(tools, path, &["HEAD"], 1))
+        .flatten();
     let head = head.and_then(|mut c| (!c.is_empty()).then(|| c.swap_remove(0)));
     let own = match (&base, readable, &head) {
         (Some(base), true, Some(_)) => {
-            commits(tools, path, &format!("refs/heads/{base}..HEAD"), limit).unwrap_or_default()
+            let by = Instant::now() + Duration::from_secs(60);
+            let theirs = upstream::unmerged(tools, path, base, by).ok().flatten();
+            let base = format!("refs/heads/{base}");
+            let mut revs = vec!["HEAD", "--not", &base];
+            revs.extend(theirs.as_deref());
+            commits(tools, path, &revs, limit).unwrap_or_default()
         }
         _ => Vec::new(),
     };
@@ -75,10 +83,10 @@ pub fn log(tools: &Tools, project: &Project, worktree: &Worktree, limit: usize) 
     }
 }
 
-/// Up to `limit` commits of `range`, newest first; none if git couldn't
+/// Up to `limit` commits that `revs` name, newest first; none if git couldn't
 /// read them.
-fn commits(tools: &Tools, dir: &Path, range: &str, limit: usize) -> Option<Vec<Commit>> {
-    let read = history::commits(tools, dir, &[range], limit, None).ok()?;
+fn commits(tools: &Tools, dir: &Path, revs: &[&str], limit: usize) -> Option<Vec<Commit>> {
+    let read = history::commits(tools, dir, revs, limit, None).ok()?;
     Some(
         read.into_iter()
             .map(|c| Commit {

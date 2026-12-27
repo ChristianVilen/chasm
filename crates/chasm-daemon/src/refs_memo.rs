@@ -52,6 +52,8 @@ pub(crate) struct BaseKey {
 pub(crate) struct SidesKey {
     pub dir: PathBuf,
     pub tip: Option<String>,
+    /// The remote's copy of the base, where it has more.
+    pub theirs: Option<String>,
     pub head: Option<String>,
     /// HEAD before the rebase under way.
     pub before: Option<String>,

@@ -329,8 +329,13 @@ pub(super) fn steps(
                         };
                     }
                 };
-                if warning.is_some() {
-                    progress.update(shared, |row| row.warning = warning);
+                if let Some(warning) = warning {
+                    progress.update(shared, |row| {
+                        row.warning = Some(match row.warning.take() {
+                            Some(before) if before != warning => format!("{before}; {warning}"),
+                            _ => warning,
+                        });
+                    });
                 }
                 if *step == chasm_worktree::Step::Worktree
                     && !moved

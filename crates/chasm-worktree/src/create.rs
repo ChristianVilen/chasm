@@ -2,13 +2,17 @@
 //! the config before anything changes, then its steps run one at a time,
 //! so a caller can record each and run a failed one again.
 //!
-//! The steps are: for a pull request or a remote's branch, fetching it;
-//! the git worktree (on a new branch from a base, on an existing branch,
-//! on a pull request's head, or restored from a snapshot), the config's
-//! files, each
-//! `post_create` hook, then, for a worktree created without a branch name,
-//! naming its branch. A failed step leaves what the earlier ones made.
-//! Running the worktree step again finds the worktree it made.
+//! The steps are: for a pull request, a remote's branch, or a new branch
+//! whose base tracks a remote's, fetching that; the git worktree (on a new
+//! branch from a base, on an existing branch, on a pull request's head, or
+//! restored from a snapshot), the config's files, each `post_create` hook,
+//! then, for a worktree created without a branch name, naming its branch. A
+//! failed step leaves what the earlier ones made. Running the worktree step
+//! again finds the worktree it made.
+//!
+//! A new branch starts from the remote's copy of its base if the local base
+//! is only behind it, which isn't moved, and else from the local one
+//! ([`CreatePlan::start`]).
 //!
 //! A worktree created without a branch name takes the name the caller
 //! generated for it ([`crate::naming`]), made free with a `-2`, `-3`…
@@ -24,6 +28,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use chasm_catalog::upstream::{self, Tracked};
 use chasm_catalog::{Project, Tools};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +36,7 @@ use crate::config::{self, Config, Files};
 #[cfg(unix)]
 use crate::copy::remove_any;
 use crate::copy::{Copier, CopyError};
+use crate::fetch;
 use crate::git;
 use crate::hooks::{self, StepCtx, StepError};
 use crate::panes::PaneLayout;
@@ -64,8 +70,15 @@ pub struct CreateRequest<'a> {
 /// Where the new worktree's contents come from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
-    /// A new branch from `base`, as named, at `commit`.
-    NewBranch { base: String, commit: String },
+    /// A new branch from `base`, as named, which was at `commit` when
+    /// planned. With `remote`, what `base` tracks or is, that is fetched
+    /// first, and where it starts is told then ([`CreatePlan::start`]).
+    NewBranch {
+        base: String,
+        commit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<Tracked>,
+    },
     /// The existing local branch.
     Existing,
     /// A new branch tracking `head_ref` of `remote`, at the commit it has
@@ -123,7 +136,8 @@ pub enum Step {
     Fetch {
         number: u64,
     },
-    /// A remote's branch, `<remote>/<branch>`, fetched.
+    /// A remote's branch, `<remote>/<branch>`, fetched: the one checked
+    /// out, or a new branch's base.
     FetchBranch {
         name: String,
     },
@@ -363,6 +377,7 @@ where
         false => remote_branch(tools, root, branch)?,
     };
     let named = branch;
+    let mut base_fetched = None;
     let branch = fetched.as_ref().map_or(branch, |f| f.head_ref.as_str());
     let source = if let Some(RemoteBranch { remote, head_ref }) = &fetched {
         if request.base.is_some() {
@@ -411,7 +426,13 @@ where
         };
         let commit = git::commit(tools, root, &base)?
             .ok_or_else(|| format!("base {base:?} names no commit"))?;
-        Source::NewBranch { base, commit }
+        let remote = base_remote(tools, root, &base)?;
+        base_fetched = remote.as_ref().map(Tracked::name);
+        Source::NewBranch {
+            base,
+            commit,
+            remote,
+        }
     };
     let handle = config.handle(branch);
     if handle.is_empty() {
@@ -429,11 +450,37 @@ where
     if temporary {
         plan.steps.push(Step::Name);
     }
-    if fetched.is_some() {
-        let name = named.to_owned();
+    if let Some(name) = fetched.map(|_| named.to_owned()).or(base_fetched) {
         plan.steps.insert(0, Step::FetchBranch { name });
     }
     Ok(plan)
+}
+
+/// How long a fetch may wait for others in the repository at most.
+const MAX_WAIT: Duration = Duration::from_secs(600);
+/// How long git may take to tell how two branches here relate.
+const COMPARE: Duration = Duration::from_secs(60);
+
+/// The remote's branch a new branch from `base` is fetched from first: what
+/// local branch `base` tracks, or `base` itself, as `origin/main`.
+fn base_remote(tools: &Tools, root: &Path, base: &str) -> Result<Option<Tracked>, String> {
+    if git::branch_exists(tools, root, base)? {
+        let by = Instant::now() + COMPARE;
+        return Ok(upstream::upstream(tools, root, base, by)?.map(|u| u.of));
+    }
+    for remote in git::text(tools, root, ["remote"])?.lines() {
+        if let Some(branch) = base.strip_prefix(remote).and_then(|b| b.strip_prefix('/'))
+            && branch != "HEAD"
+            && tracked(tools, root, remote, branch)?
+        {
+            return Ok(Some(Tracked {
+                remote: remote.to_owned(),
+                branch: branch.to_owned(),
+                reference: format!("refs/remotes/{remote}/{branch}"),
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// How long asking a remote for a branch may take.
@@ -841,6 +888,16 @@ fn unborn(worktree: &chasm_catalog::Worktree) -> bool {
 }
 
 impl CreatePlan {
+    /// Has a new branch start from the local base as it is, without
+    /// fetching: for one that takes changes made on it.
+    pub fn keep_local_base(&mut self) {
+        if let Source::NewBranch { remote, .. } = &mut self.source
+            && remote.take().is_some()
+        {
+            (self.steps).retain(|step| !matches!(step, Step::FetchBranch { .. }));
+        }
+    }
+
     /// Where files go, hooks run and an agent starts: the config's
     /// directory in the new worktree, else its root when it has no such
     /// directory or the branch's symlinks lead it outside the worktree.
@@ -984,7 +1041,7 @@ impl CreatePlan {
         self.make_room()?;
         // A branch there is can't be unborn: another name stands in.
         let stand_in;
-        let branch = if self.new_commit().is_some() {
+        let branch = if self.makes_branch() {
             self.branch.as_str()
         } else {
             stand_in = format!("{PLACED_PREFIX}{}", self.handle);
@@ -1025,10 +1082,11 @@ impl CreatePlan {
                 path,
             ],
         )?;
-        if let Some(commit) = self.new_commit()
+        if self.makes_branch()
             && !unborn(&w)
             && w.branch_name() == Some(self.branch.as_str())
-            && w.head == git::commit(tools, &self.main_root, &commit)?
+            && let Some(head) = &w.head
+            && self.as_made(tools, head)?
         {
             git::run(tools, &self.main_root, ["branch", "-D", &self.branch])?;
         }
@@ -1056,10 +1114,74 @@ impl CreatePlan {
         Ok(())
     }
 
+    /// Whether the plan makes its branch, rather than finding it there.
+    fn makes_branch(&self) -> bool {
+        !matches!(
+            self.source,
+            Source::Existing | Source::Recreate | Source::PullRequest { existing: true, .. }
+        )
+    }
+
+    /// Whether the branch the plan made, at commit `head`, has nothing of
+    /// its own. A base may have moved on since.
+    fn as_made(&self, tools: &Tools, head: &str) -> Result<bool, String> {
+        let root = &self.main_root;
+        if let Source::NewBranch {
+            base,
+            remote: Some(remote),
+            ..
+        } = &self.source
+        {
+            let by = Instant::now() + COMPARE;
+            return Ok([format!("refs/heads/{base}"), remote.reference.clone()]
+                .iter()
+                .any(|r| crate::merge::is_ancestor(tools, root, head, r, by) == Some(true)));
+        }
+        let Some(start) = self.new_commit(tools)? else {
+            return Ok(false);
+        };
+        Ok(git::commit(tools, root, &start)?.as_deref() == Some(head))
+    }
+
+    /// Where a new branch from `base`, planned at `commit`, starts now: the
+    /// commit and what has it. That is the remote's copy of the base if it
+    /// has every commit of the local one, which may have gained some since
+    /// it was planned.
+    fn start(
+        &self,
+        tools: &Tools,
+        base: &str,
+        commit: &str,
+        remote: &Tracked,
+    ) -> Result<(String, String), String> {
+        let root = &self.main_root;
+        let local = git::commit(tools, root, &format!("refs/heads/{base}"))?;
+        let local = local.unwrap_or_else(|| commit.to_owned());
+        let Some(theirs) = git::commit(tools, root, &remote.reference)? else {
+            return Ok((local, base.to_owned()));
+        };
+        let by = Instant::now() + COMPARE;
+        // A base that is the remote's own copy is never ahead of it.
+        let is_remote = base == remote.name() && !git::branch_exists(tools, root, base)?;
+        match theirs != local
+            && (is_remote
+                || crate::merge::is_ancestor(tools, root, &local, &theirs, by)
+                    .ok_or("git couldn't tell how the base and its remote branch relate")?)
+        {
+            true => Ok((theirs, remote.name())),
+            false => Ok((local, base.to_owned())),
+        }
+    }
+
     /// What a branch the plan makes starts at; `None` where the branch is
     /// there already.
-    fn new_commit(&self) -> Option<String> {
-        match &self.source {
+    fn new_commit(&self, tools: &Tools) -> Result<Option<String>, String> {
+        Ok(match &self.source {
+            Source::NewBranch {
+                base,
+                commit,
+                remote: Some(remote),
+            } => Some(self.start(tools, base, commit, remote)?.0),
             Source::NewBranch { commit, .. } => Some(commit.clone()),
             Source::Snapshot { head, .. } => Some(head.clone()),
             Source::Transfer {
@@ -1080,7 +1202,7 @@ impl CreatePlan {
                 ..
             } => Some(format!("refs/remotes/{remote}/{head_ref}")),
             Source::Existing | Source::Recreate | Source::PullRequest { .. } => None,
-        }
+        })
     }
 
     /// Writes the files of the worktree [`Self::place`] made, making it
@@ -1148,7 +1270,17 @@ impl CreatePlan {
             return Ok(self.configure(tools)?);
         }
         let mut behind = None;
+        let mut commit = None;
         let from = match &self.source {
+            Source::NewBranch {
+                base,
+                commit: planned,
+                remote: Some(remote),
+            } => {
+                let (start, name) = self.start(tools, base, planned, remote)?;
+                commit = Some(start);
+                Some(name)
+            }
             Source::NewBranch { base, .. } => Some(base.clone()),
             Source::Snapshot { reference, .. } => Some(reference.clone()),
             Source::RemoteBranch { remote, head_ref } => Some(format!("{remote}/{head_ref}")),
@@ -1171,7 +1303,9 @@ impl CreatePlan {
             Some(from) => format!("checking out {} from {from}", self.branch),
             None => format!("checking out {}", self.branch),
         });
-        let commit = self.new_commit();
+        if commit.is_none() {
+            commit = self.new_commit(tools)?;
+        }
         let placed = there.is_some();
         let mut cmd = git::leased(tools, if placed { &self.path } else { root });
         if placed {
@@ -1219,14 +1353,10 @@ impl CreatePlan {
     /// try, and be left if there is none. One a worktree or a commit of its
     /// own has stays.
     fn drop_branch(&self, tools: &Tools) {
-        let Some(from) = self.new_commit() else {
-            return;
-        };
         let root = &self.main_root;
         let unused = matches!(self.registered(tools), Ok(None));
         let at = git::commit(tools, root, &format!("refs/heads/{}", self.branch));
-        let start = git::commit(tools, root, &from);
-        if unused && matches!((at, start), (Ok(Some(at)), Ok(Some(start))) if at == start) {
+        if unused && matches!(at, Ok(Some(at)) if self.as_made(tools, &at) == Ok(true)) {
             // The step's own error is the one to show.
             let _ = git::run(tools, root, ["branch", "-D", &self.branch]);
         }
@@ -1435,6 +1565,14 @@ impl CreatePlan {
     /// Fetches the remote's branch the worktree is for. The copy fetched
     /// before stands in, with a warning, where that fails: offline, say.
     fn fetch_branch(&self, ctx: &mut StepCtx<'_>) -> Result<Option<String>, StepError> {
+        if let Source::NewBranch {
+            base,
+            remote: Some(remote),
+            ..
+        } = &self.source
+        {
+            return self.fetch_base(base, remote, ctx);
+        }
         let Source::RemoteBranch { remote, head_ref } = &self.source else {
             return Err(StepError::failed("only a remote's branch is fetched"));
         };
@@ -1450,6 +1588,49 @@ impl CreatePlan {
         )))
     }
 
+    /// Fetches the remote's copy of a new branch's base. Where that fails
+    /// the newest copy here stands in, with a warning. Says too if the local
+    /// base, which the branch then starts from, and the remote's each have
+    /// commits the other lacks.
+    fn fetch_base(
+        &self,
+        base: &str,
+        remote: &Tracked,
+        ctx: &mut StepCtx<'_>,
+    ) -> Result<Option<String>, StepError> {
+        let name = remote.name();
+        let root = &self.main_root;
+        let mut notes = Vec::new();
+        match fetch::refresh(&self.git_dir, root, remote, fetch::FOR_CREATE, ctx) {
+            Ok(()) => {}
+            Err(e) if e.kind == hooks::FailKind::Stopped => return Err(e),
+            // Gone there, it has nothing newer.
+            Err(e) if e.kind == hooks::FailKind::Missing => {
+                (ctx.on_line)(&format!(
+                    "{} has no branch {}",
+                    remote.remote, remote.branch
+                ));
+            }
+            Err(e) => {
+                (ctx.on_line)(&e.message);
+                notes.push(format!("may be out of date: couldn't fetch {name}"));
+            }
+        }
+        let by = Instant::now() + COMPARE;
+        if let Some(now) = upstream::upstream(ctx.tools, root, base, by)?
+            && now.of == *remote
+            && now.ahead > 0
+            && now.behind > 0
+        {
+            let s = if now.behind == 1 { "" } else { "s" };
+            notes.push(format!(
+                "started from {base}, which lacks {} commit{s} of {name}",
+                now.behind
+            ));
+        }
+        Ok((!notes.is_empty()).then(|| notes.join("; ")))
+    }
+
     /// Fetches `branches` of `remote` into their remote-tracking refs.
     fn fetch_from(
         &self,
@@ -1461,6 +1642,8 @@ impl CreatePlan {
             .iter()
             .map(|b| format!("+refs/heads/{b}:refs/remotes/{remote}/{b}"));
         let label = format!("git fetch {remote} {}", branches.join(" "));
+        let by = Instant::now() + ctx.timeout.min(MAX_WAIT);
+        let _turn = fetch::turn(&self.git_dir, by, ctx.stop)?;
         (ctx.on_line)(&label);
         let mut cmd = git::command(ctx.tools, &self.main_root);
         // A remote asking for credentials fails rather than waits.

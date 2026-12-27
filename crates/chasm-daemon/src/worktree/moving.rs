@@ -271,9 +271,14 @@ pub(super) fn plan(
                 base: base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
                 start: Some(&project.root),
             };
-            Plan::Create(Box::new(
-                create::plan_with_config(tools, project, &request, config).map_err(cannot)?,
-            ))
+            let mut plan =
+                create::plan_with_config(tools, project, &request, config).map_err(cannot)?;
+            if with_changes {
+                // Made on the local base, they may conflict with newer
+                // commits.
+                plan.keep_local_base();
+            }
+            Plan::Create(Box::new(plan))
         }
         MoveTarget::Worktree { path } => {
             let found = listed(tools, project, Path::new(path))?

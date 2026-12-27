@@ -68,12 +68,9 @@ pub(super) fn run(ctx: &mut Ctx<'_>, agent: Option<&str>, opts: MoveOpts) -> Res
         with_changes,
         go_on: own,
     };
-    let mut warned = false;
+    let mut warnings = crate::add::Warnings::default();
     let result = ctx.chasmd.act_worktree(id, action, |op| {
-        if let Some(warning) = op.warning.as_ref().filter(|_| !warned) {
-            warned = true;
-            eprintln!("warning: {warning}");
-        }
+        warnings.print(op);
     })?;
     match result {
         ActResult::Done {
