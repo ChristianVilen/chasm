@@ -255,6 +255,12 @@ RROUTE=0 gate "RROUTE=0 skips discovery and runs locally" 0 "local-check"
 probes ""
 RROUTE_HOST='' gate "an explicitly empty host runs locally" 0 "local-check"
 probes ""
+mkdir -p "$RROUTE_CLIENT_STATE"
+: >"$RROUTE_CLIENT_STATE/disabled"
+gate "a disabled rroute runs locally" 0 "local-check" "rroute is disabled"
+probes ""
+ROUTE_FAIL=check gate "a failing check blocks the merge with rroute disabled" 1 "local-check"
+rm "$RROUTE_CLIENT_STATE/disabled"
 (
   unset RROUTE_HOST
   BROKEN_ALIAS=cachy-remote gate "bad host discovery blocks the merge" 1 "" "bad SSH configuration"

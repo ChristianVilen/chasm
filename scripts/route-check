@@ -75,7 +75,8 @@ probe() {
   if [[ -n $diagnostic ]]; then printf '%s\n' "$diagnostic" >&2; fi
 }
 
-# Return 0 for a ready worker, 1 without a configured one, and 3 for one that
+# Return 0 for a ready worker, 1 without a configured one or after `rroute
+# disable`, which has the user's checks run here, and 3 for a worker that
 # can't be reached after an attempt to wake it, with the reason on stdout.
 # Other errors block the merge and also give their reason there.
 if [[ $action == gate-status ]]; then
@@ -85,6 +86,10 @@ if [[ $action == gate-status ]]; then
     exit "$1"
   }
   [[ ${RROUTE-} != 0 && -n ${RROUTE_HOST-} ]] || exit 1
+  if [[ ${RROUTE-} != 1 && -e ${RROUTE_CLIENT_STATE:-${HOME-}/.cache/rroute-client}/disabled ]]; then
+    echo "route-check: rroute is disabled on this machine; \`rroute enable\` turns it on" >&2
+    exit 1
+  fi
   probe status
   if [[ $status == 1 ]]; then
     discover_relay

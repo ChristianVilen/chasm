@@ -27,10 +27,11 @@
 #     toolchain, assets and check configuration are shared.
 #   - `gate`, both at once, otherwise.
 #
-# Checks run on the Linux worker, or here if none is configured or RROUTE=0. A
-# busy worker is waited for. If it can't be reached after one attempt to wake
-# it, or runs Windows (SSH refuses its changed key), the checks are skipped and
-# the merge goes through. Other worker errors and failed checks block it.
+# Checks run on the Linux worker, or here if none is configured, with RROUTE=0
+# or after the user ran `rroute disable`. A busy worker is waited for. If it
+# can't be reached after one attempt to wake it, or runs Windows (SSH refuses
+# its changed key), the checks are skipped and the merge goes through. Other
+# worker errors and failed checks block it.
 #
 # checkle keeps no result cache, so each gate runs its checks again. Logs of
 # a failure are in target/check-logs. Bypassing the gate with

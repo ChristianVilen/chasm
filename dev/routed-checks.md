@@ -58,7 +58,8 @@ The gate runs one checkle group, picked by what the branch changes:
 The gate clears `CHASM_BLESS` so checks always compare fixtures. When a branch
 needs checks, it probes the worker and, if that fails to connect, calls
 `rroute machine wake` once and waits up to one minute. Without a configured
-worker it runs the checks locally.
+worker, or after `rroute disable`, it runs the checks locally. Other checks
+still need `RROUTE=0` for that.
 
 If the worker can't be reached, the gate says why, skips the checks and lets
 the merge through. CI checks `main` when it is pushed.
