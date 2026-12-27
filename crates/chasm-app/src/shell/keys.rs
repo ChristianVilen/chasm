@@ -102,6 +102,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::OpenInEditor
         | Cmd::RemoveWorktree
         | Cmd::CleanUpWorktrees
+        | Cmd::SetUpWorktrees
         | Cmd::SetUpGit
         | Cmd::RenameProject
         | Cmd::MuteProject
@@ -460,6 +461,11 @@ impl Shell {
             Cmd::RenameProject => {
                 if let Some(worktree) = self.selected_worktree() {
                     self.start_project_rename(worktree.project, window, cx);
+                }
+            }
+            Cmd::SetUpWorktrees => {
+                if let Some(project) = self.selected_project().map(|p| p.id.clone()) {
+                    self.set_up_worktrees(project, cx);
                 }
             }
             Cmd::MuteProject => {

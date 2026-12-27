@@ -146,6 +146,9 @@ pub enum Cmd {
     /// Edits the active project's display name in the sidebar, as its
     /// menu's "Rename" does.
     RenameProject,
+    /// Opens a chat asking an agent to set up the active project's
+    /// worktrees, as its menu does.
+    SetUpWorktrees,
     /// Mutes the active project's banners and sounds, or unmutes them, as
     /// its menu does.
     MuteProject,

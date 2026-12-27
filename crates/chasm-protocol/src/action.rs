@@ -980,6 +980,10 @@ pub enum Action {
     /// ([`ProjectRow::muted`](crate::ProjectRow::muted)). Rejected as
     /// `NotFound` for an unknown project.
     MuteProject { project: ProjectId, muted: bool },
+    /// Stops telling that new worktrees of the project lack its `.env` files
+    /// ([`ProjectRow::env_hint_hidden`](crate::ProjectRow::env_hint_hidden)),
+    /// for good. Rejected as `NotFound` for an unknown project.
+    HideEnvHint { project: ProjectId },
     /// Sets which of the project's issues and pull requests count as new;
     /// `None` follows `github.show_new`.
     SetGithubLevel {

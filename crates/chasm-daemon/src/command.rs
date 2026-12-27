@@ -1705,6 +1705,16 @@ fn decide(
             }
             done()
         }
+        Action::HideEnvHint { project } => {
+            let found = tx.execute(
+                "UPDATE projects SET env_hint_hidden = 1 WHERE project_id = ?1",
+                params![project.0],
+            )?;
+            if found == 0 {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            done()
+        }
         Action::SetGithubLevel { project, level } => {
             if !crate::github_inbox::set_level(tx, project, *level)? {
                 return Ok(rejected(Rejection::NotFound {}));

@@ -854,6 +854,7 @@ pub(super) fn facts(harness: chasm_model::Harness, cwd: String) -> Facts {
         place: None,
         cwd,
         worktrees: Vec::new(),
+        env_hint_hidden: false,
         setup: None,
     }
 }

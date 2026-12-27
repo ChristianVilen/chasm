@@ -293,6 +293,10 @@ pub enum FetchReq {
         #[serde(default, skip_serializing_if = "is_false")]
         ask_remotes: bool,
     },
+    /// The `.env` files git ignores in the project's main checkout that a
+    /// new worktree starts without, as nothing in its `.chasm.yaml` or the
+    /// config's defaults copies or links them. Only their names are read.
+    MissingEnv { project: ProjectId },
     /// The repositories the user may open: the registered projects whose
     /// root is still there, and the git repositories directly under
     /// chasmd's project roots, by path.
@@ -518,6 +522,11 @@ pub enum FetchBody {
         /// fetched.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unreachable: Vec<String>,
+    },
+    /// Answers [`FetchReq::MissingEnv`]: paths relative to the main
+    /// checkout, those nearest its root first.
+    MissingEnv {
+        files: Vec<String>,
     },
     /// Answers [`FetchReq::GithubInbox`]: those the project's level counts,
     /// the new ones first.

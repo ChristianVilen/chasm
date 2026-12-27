@@ -342,6 +342,18 @@ Hooks run in `bash -c` by default (customizable via `worktree.hook_shell`) with 
 
 See [Configuration](/configuration/#project-configuration-chasmyaml) for the full list of `.chasm.yaml` options and how they combine with your `config.yaml` defaults.
 
+### Let an agent write it
+
+Choose **Set up worktrees…** from the project's menu or the command palette. It opens a new chat in the main checkout with a prompt already written. Read it, change it if you like, and send it. The agent looks at the project, writes `.chasm.yaml` or improves the one you have, tries it in a test worktree, removes that worktree and shows you the result. It is told to go by the names of `.env` files without reading them, and to commit nothing unless you ask. To give the command a key, bind `set-up-worktrees`.
+
+A new chat that starts in a new worktree tells you when the project needs this:
+
+> `.env.local` won't be copied to the new worktree. **Set up worktrees…** ✕
+
+The line shows when git ignores `.env` files in the main checkout and neither `.chasm.yaml` nor the `worktree:` defaults in `config.yaml` copy or link them. Chasm looks only at the files' names. The link opens the same chat and leaves your draft where it is. **✕** hides the line for that project for good.
+
+The line doesn't show if a `post_create` hook is configured, because the hook may bring the files itself. It also leaves out files in directories that git ignores as a whole, such as `node_modules`.
+
 ### Migrating from `.workmux.yaml`
 
 If you use `workmux add <branch>`, the Chasm equivalent is [`chasm add <branch>`](#from-the-terminal).

@@ -23,7 +23,7 @@ pub(super) fn pending_choices_sql() -> String {
 
 /// The columns of `projects` [`project_row`] reads, in its order.
 pub(crate) const PROJECT_COLUMNS: &str = "project_id, name, root, common_git_dir, last_harness, profile_id, kind, renamed, icon, \
-     muted";
+     muted, env_hint_hidden";
 
 /// The effort a session starts on: what the harness's settings name,
 /// `read`, and what the agent answered of its own, `asked`, while it
@@ -60,6 +60,7 @@ pub(crate) fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow>
         profile: r.get(5)?,
         icon: icon(r, 8)?,
         muted: r.get(9)?,
+        env_hint_hidden: r.get(10)?,
         images: Vec::new(),
         github: None,
     })

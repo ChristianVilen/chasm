@@ -1,0 +1,15 @@
+{
+  "FetchResult": {
+    "req": 15,
+    "body": {
+      "Ok": {
+        "MissingEnv": {
+          "files": [
+            ".env.local",
+            "apps/web/.env"
+          ]
+        }
+      }
+    }
+  }
+}

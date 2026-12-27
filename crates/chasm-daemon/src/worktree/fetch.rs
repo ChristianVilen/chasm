@@ -41,7 +41,8 @@ pub(crate) fn fetch(
         FetchReq::RemovedWorktrees { project, .. }
         | FetchReq::PullRequests { project }
         | FetchReq::Branches { project }
-        | FetchReq::CheckoutBranches { project, .. } => project,
+        | FetchReq::CheckoutBranches { project, .. }
+        | FetchReq::MissingEnv { project } => project,
         _ => unreachable!("only worktree fetches come here"),
     };
     let project = project_of(shared, project_id)
@@ -149,6 +150,9 @@ pub(crate) fn fetch(
                 unreachable: found.unreachable,
             })
         }
+        FetchReq::MissingEnv { .. } => Ok(FetchBody::MissingEnv {
+            files: chasm_worktree::create::missing_env(&tools, &project).map_err(internal)?,
+        }),
         FetchReq::PullRequests { .. } => {
             let (refs, remote, repo) =
                 chasm_worktree::pr::base(&tools, shared.settings.hosts(), &project)

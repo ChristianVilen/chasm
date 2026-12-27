@@ -1641,3 +1641,46 @@ fn a_muted_project_stays_muted_until_it_is_unmuted() {
     assert_eq!(app.act(mute(&id, false)), done(None));
     app.wait("unmuted", |app| !project(app, index, &id).muted);
 }
+
+/// What a new worktree lacks is told by name until the project's config
+/// brings it, and hiding that holds over a restart.
+#[test]
+fn missing_env_files_are_named_and_the_hint_stays_hidden() {
+    let mut live = Live::new(&[]);
+    let repo = live.env.home.path().join("code/app");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(repo.join(".gitignore"), ".env*\n").unwrap();
+    fs::write(repo.join(".env.local"), "KEY=hunter2\n").unwrap();
+    let (mut app, index) = app_with_index(&live);
+    let id = open(&mut app, &repo);
+    let missing = |app: &mut App| {
+        let project = id.clone();
+        match app.fetch(FetchReq::MissingEnv { project }) {
+            Ok(FetchBody::MissingEnv { files }) => files,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(missing(&mut app), [".env.local"]);
+    let config = "worktree: {files: {copy: ['.env*']}}";
+    fs::write(repo.join(".chasm.yaml"), config).unwrap();
+    assert!(missing(&mut app).is_empty());
+
+    let hide = |project: &ProjectId| Action::HideEnvHint {
+        project: project.clone(),
+    };
+    assert_eq!(
+        app.act(hide(&ProjectId("no-such-project".into()))),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    );
+    assert!(!project(&app, index, &id).env_hint_hidden);
+    assert_eq!(app.act(hide(&id)), done(None));
+    app.wait("hidden", |app| project(app, index, &id).env_hint_hidden);
+    drop(app);
+    live.kill9();
+    live.start();
+    let (app, index) = app_with_index(&live);
+    assert!(project(&app, index, &id).env_hint_hidden);
+}

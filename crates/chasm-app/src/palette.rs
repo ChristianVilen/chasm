@@ -679,6 +679,12 @@ const SPECS: &[Spec] = &[
         "clipboard git",
     ),
     spec(
+        "set-up-worktrees",
+        "Set up worktrees…",
+        Group::Worktrees,
+        "project chasm.yaml env copy files dependencies install hooks configure",
+    ),
+    spec(
         "clean-up-worktrees",
         "Clean up worktrees…",
         Group::Worktrees,

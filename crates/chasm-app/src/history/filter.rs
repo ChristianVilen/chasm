@@ -348,6 +348,7 @@ mod tests {
                 former: Vec::new(),
                 worktrees_unread: false,
                 muted: false,
+                env_hint_hidden: false,
                 images_unread: false,
                 profile: None,
                 id: ProjectId(id.into()),

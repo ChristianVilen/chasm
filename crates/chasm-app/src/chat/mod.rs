@@ -1022,6 +1022,7 @@ impl ChatView {
         }
         self.tell_model(cx);
         self.restore_worktree_form(cx);
+        self.recheck_missing_env(cx);
     }
 
     /// Emits [`ModelChanged`] if the model's name changed since it last
@@ -1233,6 +1234,7 @@ impl ChatView {
             .update(cx, |editor, cx| editor.set_read_only(locked, cx));
         self.complete(true, cx);
         self.restore_worktree_form(cx);
+        self.recheck_missing_env(cx);
         self.follow_setup(cx);
         cx.notify();
     }

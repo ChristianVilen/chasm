@@ -65,6 +65,8 @@ pub enum Pick {
     ChooseIcon(ProjectId),
     /// Opens a chat asking an agent to give the project an icon.
     AskForIcon(ProjectId),
+    /// Opens a chat asking an agent to set up the project's worktrees.
+    SetUpWorktrees(ProjectId),
     /// Copies what chasmd knows of the session for a bug report.
     CopyDebugInfo(SessionId),
     /// Shows the side chat beside its parent again.
@@ -1802,6 +1804,7 @@ pub fn project_menu(
     let worktrees = match project.kind {
         ProjectKind::Git => vec![
             entry("Open branch or PR…", None, Pick::OpenBranch(id.clone())),
+            entry("Set up worktrees…", None, Pick::SetUpWorktrees(id.clone())),
             // The sheets fetch their lists themselves and say when they
             // can't.
             item("Clean up worktrees…", None, Pick::CleanUp(id.clone())),
@@ -2816,6 +2819,7 @@ pub(crate) mod tests {
                 "New agent",
                 "New shell",
                 "Open branch or PR…",
+                "Set up worktrees…",
                 "Clean up worktrees…",
                 "Recently removed…",
                 "Focus on this project",

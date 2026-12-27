@@ -1336,10 +1336,7 @@ impl CreatePlan {
         let dest_root = self.working_dir();
         let fence = chasm_core::os::canonicalize(&self.path).map_err(|e| e.to_string())?;
         let mut copier = Copier::new(&self.path, &self.git_dir, ctx.stop);
-        let copies = self.files.copy.iter();
-        #[cfg(windows)]
-        let copies = copies.chain(&self.files.symlink);
-        for pattern in copies {
+        for pattern in copied(&self.files) {
             for source in matches(src_root, pattern)? {
                 let rel = source.strip_prefix(src_root).map_err(|e| e.to_string())?;
                 let dest = dest_root.join(rel);
@@ -1361,7 +1358,7 @@ impl CreatePlan {
             }
         }
         #[cfg(unix)]
-        for pattern in &self.files.symlink {
+        for pattern in linked(&self.files) {
             for source in matches(&link_root, pattern)? {
                 let rel = source.strip_prefix(&link_root).map_err(|e| e.to_string())?;
                 let dest = dest_root.join(rel);
@@ -1521,6 +1518,74 @@ impl CreatePlan {
         prepare(dest, fence)?;
         copy(ctx, copier, source, dest, rel, follow)
     }
+}
+
+/// The patterns whose matches the files step copies.
+fn copied(files: &Files) -> impl Iterator<Item = &String> {
+    // Windows copies what is linked elsewhere.
+    let links = files.symlink.iter().filter(|_| cfg!(windows));
+    files.copy.iter().chain(links)
+}
+
+/// The patterns whose matches the files step links.
+fn linked(files: &Files) -> impl Iterator<Item = &String> {
+    files.symlink.iter().filter(|_| cfg!(unix))
+}
+
+/// How long [`missing_env`] may look through the main checkout.
+const ENV_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Whether a file of this name holds a checkout's own environment, as
+/// `.env`, `.env.local` and `.envrc` do.
+fn is_env(name: &str) -> bool {
+    name.strip_prefix(".env")
+        .is_some_and(|rest| rest.is_empty() || rest == "rc" || rest.starts_with(['.', '-', '_']))
+}
+
+/// The ignored `.env` files of the main checkout that a new worktree of
+/// `project` starts without, relative to its root, those nearest the root
+/// first. Only their names are read. Files in a directory git ignores as a
+/// whole, such as `node_modules`, aren't looked for. None where the
+/// config has a `post_create` hook: it may bring them, which can't be told.
+pub fn missing_env(tools: &Tools, project: &Project) -> Result<Vec<String>, String> {
+    let root = &project.root;
+    let config = config(tools, project, root)?;
+    if !config.post_create.is_empty() {
+        return Ok(Vec::new());
+    }
+    let listed = git::run_with_by(
+        git::command(tools, root),
+        [
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ],
+        Some(Instant::now() + ENV_TIMEOUT),
+    )?;
+    let listed = String::from_utf8_lossy(&listed);
+    // A directory ends in `/`, as a Python environment called `.env` does.
+    let mut found: Vec<&str> = (listed.split('\0'))
+        .filter(|path| is_env(path.rsplit('/').next().unwrap_or_default()))
+        .collect();
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Both are the project's root here, as the config was looked up from it.
+    let link_root = root.join(&config.rel_dir);
+    let copied = copied(&config.files).map(|pattern| (&config.config_dir, pattern));
+    let linked = linked(&config.files).map(|pattern| (&link_root, pattern));
+    let mut brought = Vec::new();
+    for (from, pattern) in copied.chain(linked) {
+        for source in matches(from, pattern)? {
+            brought.push(source.strip_prefix(from).unwrap_or(&source).to_owned());
+        }
+    }
+    found.retain(|path| !brought.iter().any(|b| Path::new(path).starts_with(b)));
+    found.sort_by_key(|path| (path.matches('/').count(), *path));
+    Ok(found.into_iter().map(str::to_owned).collect())
 }
 
 /// `path` with the part that exists resolved as git lists worktrees,
@@ -1694,5 +1759,71 @@ mod tests {
             command: "\n  set -e\n  direnv allow\n".into(),
         };
         assert_eq!(step.label(), "set -e …");
+    }
+
+    /// The project a repository with these files is, and what of them a new
+    /// worktree would lack under `defaults`.
+    fn lacks(files: &[(&str, &str)], defaults: chasm_config::worktree::Defaults) -> Vec<String> {
+        use crate::testing::{repo, tools, write};
+        let tmp = repo(&[
+            (".gitignore", ".env*\n!.env.example\n/node_modules/\n"),
+            (".env.example", ""),
+            ("apps/web/index.js", ""),
+        ]);
+        for (path, text) in files {
+            write(tmp.path(), path, text);
+        }
+        let root = chasm_core::os::canonicalize(tmp.path()).unwrap();
+        let project = Project {
+            git_dir: root.join(".git"),
+            root,
+        };
+        let tools = Tools {
+            worktree: defaults,
+            ..tools()
+        };
+        missing_env(&tools, &project).unwrap()
+    }
+
+    #[test]
+    fn a_new_worktree_lacks_the_ignored_env_files_nothing_brings() {
+        let none = chasm_config::worktree::Defaults::default;
+        let envs = [
+            ("apps/web/.env.local", ""),
+            (".env.local", ""),
+            (".env", ""),
+            // Neither one's own.
+            ("node_modules/a/.env", ""),
+            (".envs", ""),
+        ];
+        let with = |config: &'static str| [&envs[..], &[(".chasm.yaml", config)]].concat();
+        let all = [".env", ".env.local", "apps/web/.env.local"];
+        assert_eq!(lacks(&envs, none()), all);
+        assert!(lacks(&[], none()).is_empty());
+        // A Python environment, not a file of variables.
+        assert!(lacks(&[(".env/bin/python", "")], none()).is_empty());
+
+        // The project's own config, by name, by glob and by directory.
+        let copies = "worktree: {files: {copy: [.env, .env.local]}}";
+        assert_eq!(lacks(&with(copies), none()), ["apps/web/.env.local"]);
+        let globs = "worktree: {files: {copy: ['.env*'], symlink: ['apps/*/.env*']}}";
+        assert!(lacks(&with(globs), none()).is_empty());
+        let dir = "worktree: {files: {symlink: [apps/web/]}}";
+        assert_eq!(lacks(&with(dir), none()), [".env", ".env.local"]);
+        // One that names a file there isn't brings nothing.
+        let other = "worktree: {files: {copy: [.env.production]}}";
+        assert_eq!(lacks(&with(other), none()), all);
+
+        // The defaults count until the project sets its own list.
+        let defaults = || chasm_config::worktree::Defaults {
+            copy: vec!["**/.env*".into()],
+            ..none()
+        };
+        assert!(lacks(&envs, defaults()).is_empty());
+        assert_eq!(lacks(&with(copies), defaults()), ["apps/web/.env.local"]);
+        assert!(lacks(&with("worktree: {rebase: false}"), defaults()).is_empty());
+        // A hook may bring them.
+        let hook = "worktree: {hooks: {post_create: [scripts/setup]}}";
+        assert!(lacks(&with(hook), none()).is_empty());
     }
 }

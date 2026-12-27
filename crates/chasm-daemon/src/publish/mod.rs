@@ -1580,6 +1580,7 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
         | FetchReq::PullRequests { .. }
         | FetchReq::Branches { .. }
         | FetchReq::CheckoutBranches { .. }
+        | FetchReq::MissingEnv { .. }
         | FetchReq::WorktreeLog { .. }) => {
             let job_shared = shared.clone();
             submit_fetch(

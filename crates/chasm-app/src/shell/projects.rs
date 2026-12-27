@@ -105,6 +105,9 @@ fn icon_prompt(kind: ProjectKind) -> &'static str {
     }
 }
 
+/// What a chat opened to set up a project's worktrees is filled in with.
+const WORKTREES_PROMPT: &str = include_str!("set_up_worktrees.md");
+
 /// What a chat opened to ask for a status bar item is filled in with, for
 /// the user to say what it shows.
 const STATUS_ITEM_PROMPT: &str =
@@ -143,20 +146,33 @@ impl Shell {
     /// Opens a chat in `project`'s main checkout whose prompt, left for
     /// the user to send, asks for an icon.
     pub(super) fn ask_for_icon(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        let Some(group) = self.model.projects.iter().find(|p| p.id == project) else {
+            return;
+        };
+        let prompt = icon_prompt(group.kind);
+        self.ask_in_main(project, prompt, cx);
+    }
+
+    /// Opens a chat in `project`'s main checkout whose prompt, left for
+    /// the user to send, asks to write or improve its `.chasm.yaml`.
+    pub(super) fn set_up_worktrees(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        self.ask_in_main(project, WORKTREES_PROMPT.trim_end(), cx);
+    }
+
+    /// Opens a new chat in `project`'s main checkout with `prompt` in its
+    /// composer.
+    fn ask_in_main(&mut self, project: ProjectId, prompt: &str, cx: &mut Context<Self>) {
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; no agent can start now.", cx);
         }
         let Some(main) = self.main_worktree(&project) else {
             return self.hint("The project has no main checkout to start an agent in.", cx);
         };
-        let Some(group) = self.model.projects.iter().find(|p| p.id == project) else {
-            return;
-        };
         let prefill = Prefill {
             harness: None,
             model: None,
             effort: None,
-            prompt: icon_prompt(group.kind).into(),
+            prompt: prompt.into(),
             worktree: false,
             issue: None,
             pull: None,
@@ -728,6 +744,15 @@ mod tests {
     /// The draft of the chat that asking for an icon of a project of
     /// `kind` opens.
     fn asked_for_icon(cx: &mut TestAppContext, kind: ProjectKind) -> String {
+        asked(cx, kind, Shell::ask_for_icon)
+    }
+
+    /// The draft of the chat that `ask` opens in a project of `kind`.
+    fn asked(
+        cx: &mut TestAppContext,
+        kind: ProjectKind,
+        ask: fn(&mut Shell, ProjectId, &mut Context<Shell>),
+    ) -> String {
         let (shell, cx) = shown(cx, Start::Placed);
         let mut row = project("p", "Repo", "/repo");
         if let Row::Project(p) = &mut row {
@@ -736,7 +761,7 @@ mod tests {
         let rows = [row, worktree("p", "/repo", Some("main"), true)];
         shell.update(cx, |shell, cx| {
             shell.model = Rc::new(SidebarModel::build(&rows));
-            shell.ask_for_icon(ProjectId("p".into()), cx);
+            ask(shell, ProjectId("p".into()), cx);
         });
         cx.run_until_parked();
         let launch = sent(cx, Start::Placed);
@@ -777,6 +802,16 @@ mod tests {
             asked_for_icon(cx, ProjectKind::Home),
             "Make an icon for Home in Chasm's sidebar."
         );
+    }
+
+    /// The prompt keeps the files' contents out of the chat, and what the
+    /// agent writes out of the history.
+    #[gpui::test]
+    fn setting_up_worktrees_fills_in_a_chat_in_the_main_checkout(cx: &mut TestAppContext) {
+        let draft = asked(cx, ProjectKind::Git, Shell::set_up_worktrees);
+        assert_eq!(draft, WORKTREES_PROMPT.trim_end());
+        assert!(draft.contains("Never open, print, search or diff them"));
+        assert!(draft.contains("Don't commit anything"));
     }
 
     /// The prompt waits in a chat where the user is, for them to say what

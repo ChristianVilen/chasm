@@ -187,7 +187,8 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if let (
         Action::RenameProject { project, .. }
         | Action::SetProjectIcon { project, .. }
-        | Action::MuteProject { project, .. },
+        | Action::MuteProject { project, .. }
+        | Action::HideEnvHint { project },
         ActResult::Done { .. },
     ) = (action, &result)
     {

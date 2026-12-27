@@ -629,6 +629,7 @@ impl Cmd {
             "rename-session" => RenameSession,
             "copy-session-link" => CopySessionLink,
             "rename-project" => RenameProject,
+            "set-up-worktrees" => SetUpWorktrees,
             "mute-project" => MuteProject,
             "copy-debug-info" => CopyDebugInfo,
             "copy-last-command" => CopyLastCommand,

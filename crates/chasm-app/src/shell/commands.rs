@@ -192,6 +192,11 @@ impl Shell {
                 }
                 Some(_) => None,
             },
+            Cmd::SetUpWorktrees => match self.selected_project() {
+                None => why("No project is selected to set up."),
+                Some(p) if !p.kind.is_git() => why("Worktrees need a git repository."),
+                Some(_) => None,
+            },
             Cmd::MuteProject => (self.selected_project().is_none())
                 .then(|| "No project is selected to mute.".into()),
             Cmd::ReopenSideChat => (self.side_chat_to_reopen(cx).is_none())

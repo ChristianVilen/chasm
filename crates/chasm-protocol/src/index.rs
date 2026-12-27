@@ -591,6 +591,10 @@ pub struct ProjectRow {
     /// app is as for any project.
     #[serde(default, skip_serializing_if = "is_default")]
     pub muted: bool,
+    /// The user hid the line that says which `.env` files a new worktree
+    /// lacks ([`FetchReq::MissingEnv`](crate::FetchReq::MissingEnv)).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub env_hint_hidden: bool,
     /// The icon the user chose for it, over the first of `images`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<ProjectIcon>,

@@ -14,6 +14,10 @@
 //! The branch field also takes `#123` or a pull request's URL, which start
 //! the agent on that pull request instead.
 
+mod env_hint;
+
+pub use env_hint::SetUpWorktrees;
+
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ActionId, Harness, SessionId};
 use chasm_protocol::{
@@ -169,6 +173,8 @@ pub(super) struct Launch {
     issue: Option<Issue>,
     /// A prompt to send once chasmd has taken the choices made for it.
     held: Option<Held>,
+    /// The user went from the form to set the project's worktrees up.
+    setting_up: bool,
 }
 
 /// A prompt that goes only on the model and effort chosen for it.
@@ -301,6 +307,7 @@ struct NewWorktree {
     branches: Remote<Vec<CheckoutBranch>>,
     /// What an empty base means, once chasmd said.
     default: Option<String>,
+    missing: env_hint::Missing,
 }
 
 /// What a row of the menu does when picked.
@@ -556,9 +563,11 @@ impl ChatView {
                     error: None,
                     branches: Remote::default(),
                     default: None,
+                    missing: env_hint::Missing::default(),
                 });
                 cx.emit(WorktreeFormChanged(true));
                 self.ask_branches(cx);
+                self.ask_missing_env(cx);
             }
         }
         cx.notify();
@@ -1956,6 +1965,7 @@ mod tests {
                 place: Some(Place::Main),
                 cwd: String::new(),
                 worktrees: Vec::new(),
+                env_hint_hidden: false,
                 setup: None,
             });
             assert!(chat.toggle_new_worktree(cx));

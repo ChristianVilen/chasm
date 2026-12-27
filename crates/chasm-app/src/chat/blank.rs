@@ -377,7 +377,8 @@ impl ChatView {
                         .child(agent)
                         .child(location),
                 )
-                .children(self.new_worktree_error(cx)),
+                .children(self.new_worktree_error(cx))
+                .children(self.env_hint(cx)),
         )
     }
 

@@ -68,6 +68,8 @@ pub(super) struct Facts {
     pub project: Option<ProjectId>,
     /// Its project's name, if registered.
     pub project_name: Option<String>,
+    /// The user hid what new worktrees of its project lack.
+    pub env_hint_hidden: bool,
     /// The worktree its cwd is in, the innermost, and its branch.
     pub worktree: Option<(WorktreeRef, Option<String>)>,
     /// What kind of place its cwd is, when its project and worktree are
@@ -216,6 +218,7 @@ impl Facts {
             last_harness: project.and_then(|p| p.last_harness),
             project: s.project.clone(),
             project_name: project.map(|p| p.display_name().to_owned()),
+            env_hint_hidden: project.is_some_and(|p| p.env_hint_hidden),
             worktree,
             place,
             cwd: s.cwd.clone(),

@@ -417,6 +417,13 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        cx.subscribe(
+            &chat,
+            |this, _, set_up: &chat::launch::SetUpWorktrees, cx| {
+                this.set_up_worktrees(set_up.0.clone(), cx);
+            },
+        )
+        .detach();
         // Navigation can precede the frame that drops the old chat.
         let still_selected = move |shell: &Self, chat: &Entity<ChatView>| {
             shell.selected() == Some(Selection::Agent(session))

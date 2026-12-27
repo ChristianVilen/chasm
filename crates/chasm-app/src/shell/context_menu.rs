@@ -395,6 +395,7 @@ impl Shell {
                         menu::Pick::SetIcon(project, icon) => {
                             this.set_project_icon(project, icon, cx)
                         }
+                        menu::Pick::SetUpWorktrees(project) => this.set_up_worktrees(project, cx),
                         menu::Pick::ChooseIcon(project) => this.choose_project_icon(project, cx),
                         menu::Pick::AskForIcon(project) => this.ask_for_icon(project, cx),
                         menu::Pick::CopyDebugInfo(session) => this.copy_debug_info(session, cx),

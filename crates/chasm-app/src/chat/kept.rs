@@ -59,15 +59,21 @@ impl ChatView {
     }
 
     /// Leaves the answers being written for the session's next chat, as
-    /// this one closes. The form of a new worktree goes with the chat.
+    /// this one closes.
     pub(crate) fn leave_answers(&self, cx: &mut App) {
-        let answers = self.kept_answers(cx).map(|kept| KeptAnswers {
-            worktree: None,
-            ..kept
-        });
-        if let Some(answers) = answers.filter(|a| *a != KeptAnswers::default()) {
+        if let Some(answers) = self.answers_to_leave(cx) {
             crate::kept::leave_answers(self.session, answers, cx);
         }
+    }
+
+    /// The form of a new worktree goes with the chat, unless the user left
+    /// it to set the project's worktrees up and means to come back.
+    pub(super) fn answers_to_leave(&self, cx: &App) -> Option<KeptAnswers> {
+        let mut kept = self.kept_answers(cx)?;
+        if !self.setting_up_worktrees() {
+            kept.worktree = None;
+        }
+        (kept != KeptAnswers::default()).then_some(kept)
     }
 
     /// Takes up what [`Self::kept_answers`] gave in an earlier process, or
