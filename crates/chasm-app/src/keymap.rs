@@ -175,17 +175,6 @@ impl Keymap {
                 line,
             });
         }
-        // ⌃F f is kept for the file picker until something is bound to it.
-        if config.keys.prefix_key.is_some()
-            && chasm_config::Keys::replacing(&config.keys.prefix, "f").is_none()
-        {
-            prefix.push(Entry {
-                key: "f".to_owned(),
-                strokes: strokes("f").expect("a key"),
-                cmd: Cmd::Reserved("This key isn't bound; bind it under keys.prefix."),
-                line: None,
-            });
-        }
         let direct = config
             .keys
             .direct_bindings()
@@ -628,6 +617,7 @@ impl Cmd {
             "send-prefix" => SendPrefix,
             "next-attention" => NextAttention,
             "search" => Search,
+            "open-file" => OpenFile,
             "open-in-editor" => OpenInEditor,
             "remove-worktree" => RemoveWorktree,
             "clean-up-worktrees" => CleanUpWorktrees,
@@ -922,6 +912,15 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
                 bind(cx, key, crate::chooser::ToggleProfiles, ctx);
             }
         }
+        // In the file picker, the editor's key opens the chosen file there.
+        if *cmd == Cmd::OpenInEditor
+            && let Ok(pressed) = parse_key(key)
+        {
+            for ctx in crate::file_picker::EDIT_CONTEXTS {
+                let edit = crate::file_picker::EditFile(pressed.key.clone());
+                bind(cx, key, edit, ctx);
+            }
+        }
     }
 
     crate::shell::bind_browser_keys(|key| keymap.takes(key), |key| keymap.file_binds(key), cx);
@@ -1072,14 +1071,28 @@ mod tests {
     }
 
     #[test]
-    fn f_is_kept_until_bound() {
-        assert!(matches!(
-            Keymap::default().command(&ks("f")),
-            Some(Cmd::Reserved(_))
+    fn the_files_keys_win_over_open_files() {
+        let direct = if cfg!(target_os = "macos") {
+            "cmd-e"
+        } else if cfg!(windows) {
+            "ctrl-shift-u"
+        } else {
+            "ctrl-alt-e"
+        };
+        let map = Keymap::default();
+        assert_eq!(map.command(&ks("f")), Some(Cmd::OpenFile));
+        assert_eq!(map.direct_command(&ks(direct)), Some(Cmd::OpenFile));
+        let map = configured(&format!(
+            "keys:\n  prefix:\n    f: search\n  direct:\n    {direct}: toggle-changes\n"
         ));
-        let mut config = Interaction::default();
-        config.keys.prefix.insert("f".into(), KeyBinding::None);
-        assert_eq!(Keymap::new(&config).command(&ks("f")), None);
+        assert_eq!(map.command(&ks("f")), Some(Cmd::Search));
+        assert_eq!(map.direct_command(&ks(direct)), Some(Cmd::ToggleChanges));
+        let map = configured(&format!(
+            "keys:\n  prefix:\n    f: none\n  direct:\n    {direct}: none\n    cmd-y: open-file\n"
+        ));
+        assert_eq!(map.command(&ks("f")), None);
+        assert_eq!(map.direct_command(&ks(direct)), None);
+        assert_eq!(map.direct_command(&ks("cmd-y")), Some(Cmd::OpenFile));
     }
 
     #[test]

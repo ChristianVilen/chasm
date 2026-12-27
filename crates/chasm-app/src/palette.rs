@@ -628,6 +628,12 @@ const SPECS: &[Spec] = &[
         Group::Worktrees,
         "pull request checkout check out switch remote worktree review",
     ),
+    spec(
+        "open-file",
+        "Open file…",
+        Group::Worktrees,
+        "find go to quick name path view",
+    ),
     // Not a toggle: titled by what is selected.
     toggle(
         "open-in-editor",

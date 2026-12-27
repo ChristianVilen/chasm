@@ -13,6 +13,7 @@ use chasm_core::fuzzy::{positions, score};
 use chasm_model::{AgentCommand, CommandKind, CommandSource, Harness};
 
 use super::mentions::mentionable;
+use crate::file_search::{path_hits, path_score};
 use crate::files::Listing;
 
 /// The most choices a search offers.
@@ -489,47 +490,6 @@ fn children(listing: &Listing, dir: &str, heading: Option<Heading>) -> Vec<Entry
         })
         .collect()
 }
-
-/// Which characters of `path` [`path_score`] matched `query` to.
-fn path_hits(query: &str, path: &str) -> Vec<usize> {
-    let trimmed = path.trim_end_matches('/');
-    let (dir, name) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
-    let base = if dir.is_empty() {
-        0
-    } else {
-        dir.chars().count() + 1
-    };
-    if !query.contains('/') {
-        let whole = score(query, path);
-        if let Some(s) = score(query, name)
-            && whole.is_none_or(|w| w <= s)
-        {
-            return positions(query, name)
-                .into_iter()
-                .map(|i| i + base)
-                .collect();
-        }
-    }
-    positions(query, path)
-}
-
-/// How well `query` matches `path`: its name scores higher than the rest.
-fn path_score(query: &str, path: &str) -> Option<i32> {
-    let trimmed = path.trim_end_matches('/');
-    let name = crate::paths::basename(trimmed);
-    let whole = score(query, path);
-    if query.contains('/') {
-        return whole;
-    }
-    match (score(query, name), whole) {
-        (Some(s), Some(w)) if w > s => Some(w),
-        (Some(s), _) => Some(s + NAME),
-        (None, whole) => whole,
-    }
-}
-
-/// A match on a path's name, over one anywhere in it.
-const NAME: i32 = 64;
 
 #[cfg(test)]
 mod tests {

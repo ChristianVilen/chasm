@@ -179,6 +179,8 @@ pub enum ChangesEvent {
     SetUpGit(chasm_protocol::ProjectId),
     /// Open a changed file's menu.
     FileMenu(crate::file_actions::FileMenuRequested),
+    /// The file at this path was opened, whole.
+    Viewed(std::path::PathBuf),
     /// Open the file in view in the editor.
     Edit,
     /// Put this on the clipboard, and say so.

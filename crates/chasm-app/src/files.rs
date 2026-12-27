@@ -1,11 +1,13 @@
-//! The files of the worktrees the composer completes `@` mentions in.
+//! The files of the worktrees, for the composer's `@` mentions and the file
+//! picker.
 //!
 //! Each worktree's list is read off the main thread, git's view of it
 //! where it is a git checkout (tracked files and untracked ones it doesn't
 //! ignore), and shared by every chat in it. A list in use is read again
 //! once it is [`STALE`], keeping the old one until the new one is ready, so
 //! files that come and go show up while the user goes on typing. Only the
-//! composer asks for changes from `git status`. Transcript links use names.
+//! composer and the picker ask for changes from `git status`. Transcript
+//! links use names.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ use gpui::{App, AppContext, Context, Entity, Global};
 const STALE: Duration = Duration::from_secs(5);
 /// Worktrees kept; the least recently used goes first.
 const KEPT: usize = 8;
-/// The most paths a list holds.
+/// The most files a list holds, besides their directories.
 const CAP: usize = 200_000;
 
 /// What a worktree holds.
@@ -241,8 +243,8 @@ pub fn list(root: &Path) -> Vec<String> {
             dirs.insert(&file[..end]);
         }
     }
-    let mut out: Vec<String> = dirs.into_iter().take(CAP).map(str::to_owned).collect();
-    out.extend(files.into_iter().take(CAP - out.len()));
+    let mut out: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
+    out.extend(files);
     out
 }
 

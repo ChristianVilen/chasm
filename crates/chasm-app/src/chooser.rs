@@ -2358,10 +2358,10 @@ pub(crate) fn query_style() -> EditorStyle {
     chasm_ui::theme::Palette::current().inline_editor_style(style::ty::TITLE)
 }
 
-pub(crate) fn key_hint<T: Into<SharedString> + Clone>(
+pub(crate) fn key_hint<T: Into<SharedString> + Clone, W: Into<SharedString>>(
     keys: &[T],
-    what: &'static str,
-) -> impl IntoElement + use<T> {
+    what: W,
+) -> impl IntoElement + use<T, W> {
     div()
         .flex()
         .items_center()
@@ -2383,7 +2383,7 @@ pub(crate) fn key_hint<T: Into<SharedString> + Clone>(
                 .text_color(style::muted())
                 .child(Into::<SharedString>::into(key.clone()))
         }))
-        .child(what)
+        .child(what.into())
 }
 
 impl Render for Chooser {

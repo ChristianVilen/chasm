@@ -162,11 +162,13 @@ fn align(query: &str, text: &str, trace: bool) -> Option<(i32, Vec<usize>)> {
     if q.is_empty() {
         return Some((0, Vec::new()));
     }
-    let raw: Vec<char> = text.chars().collect();
-    let t: Vec<char> = raw.iter().copied().map(lower).collect();
-    if q.len() > t.len() {
+    // Most texts of a long list don't match: they cost no allocation.
+    let mut rest = text.chars().map(lower);
+    if !q.iter().all(|c| rest.any(|t| t == *c)) {
         return None;
     }
+    let raw: Vec<char> = text.chars().collect();
+    let t: Vec<char> = raw.iter().copied().map(lower).collect();
     let bonus = |j: usize| if boundary(&raw, j) { BOUNDARY } else { 0 };
     const NONE: i32 = i32::MIN / 2;
     // `row[j]`: the best score of the query so far with its last

@@ -30,7 +30,6 @@ impl Shell {
         let why = |text: &str| Some(SharedString::from(text.to_owned()));
         match cmd {
             Cmd::Script(i) => return self.capture_script(i, cx).err().map(SharedString::from),
-            Cmd::Reserved(text) => return why(text),
             Cmd::SendPrefix
             | Cmd::Popup(_)
             | Cmd::CommandPalette
@@ -126,6 +125,10 @@ impl Shell {
             Cmd::OpenInEditor => {
                 return (self.selected_worktree().is_none() && self.file_in_view(cx).is_none())
                     .then(|| "No worktree is selected to open.".into());
+            }
+            Cmd::OpenFile => {
+                return (self.selected_worktree().is_none())
+                    .then(|| "No worktree is selected to open a file from.".into());
             }
             Cmd::OpenConfig => {
                 return self

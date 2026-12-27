@@ -58,6 +58,9 @@ mod moving;
 mod navigation;
 mod open_branch;
 mod open_close;
+mod open_file;
+#[cfg(test)]
+mod open_file_tests;
 mod open_links;
 mod popup;
 mod prefix_mode;
@@ -669,6 +672,8 @@ pub struct Shell {
     terminal_size: TerminalSize,
     /// Where the user was in each project, kept in the `ui_state`.
     visits: Visits,
+    /// The files opened lately in each worktree, kept in the `ui_state`.
+    opened_files: crate::opened_files::OpenedFiles,
     navigation: navigation::Navigation,
     /// The project the user is in, as last noted in [`Self::visits`].
     visiting: Option<ProjectId>,
@@ -692,7 +697,7 @@ pub struct Shell {
     /// The project whose heading was clicked last, and when: going to it
     /// doesn't unfold it, as showing what it resumes would.
     clicked: Option<(ProjectId, std::time::Instant)>,
-    /// Folds or a visit changed since last stored.
+    /// Folds, a visit or the files opened changed since last stored.
     ui_dirty: bool,
     /// A size changed since last stored.
     display_dirty: bool,
@@ -1173,6 +1178,7 @@ impl Shell {
             usage_meters: Default::default(),
             terminal_size: TerminalSize::default(),
             visits: Visits::default(),
+            opened_files: Default::default(),
             navigation: navigation::Navigation::default(),
             visiting: None,
             recent: None,
@@ -1697,6 +1703,8 @@ impl Shell {
             if first || (self.ui_sent.is_none() && !self.ui_dirty) {
                 self.folds = Folds::parse(view.ui_state.as_deref());
                 self.visits = Visits::parse(view.ui_state.as_deref());
+                self.opened_files =
+                    crate::opened_files::OpenedFiles::parse(view.ui_state.as_deref());
                 self.ui_dirty = false;
             }
             if reprofiled {
@@ -2669,8 +2677,9 @@ impl Shell {
         // active before chasmd stores it.
         let profile = view.profile.clone();
         self.ui_dirty = false;
-        let Some(blob) =
-            (self.folds.patch(current)).and_then(|blob| self.visits.patch(Some(&blob)))
+        let Some(blob) = (self.folds.patch(current))
+            .and_then(|blob| self.visits.patch(Some(&blob)))
+            .and_then(|blob| self.opened_files.patch(Some(&blob)))
         else {
             return;
         };

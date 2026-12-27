@@ -98,6 +98,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
     match cmd {
         Cmd::NewShellTab | Cmd::NewAgentTab | Cmd::ReopenSideChat => OverHistory::Closes,
         Cmd::ToggleFocus
+        | Cmd::OpenFile
         | Cmd::OpenInEditor
         | Cmd::RemoveWorktree
         | Cmd::CleanUpWorktrees
@@ -388,6 +389,7 @@ impl Shell {
             Cmd::RevealCrashReports => return self.reveal_crash_reports(cx),
             Cmd::CopySupportInfo => return self.copy_support_info(cx),
             Cmd::AddProjectRoot => return self.add_project_root(window, cx),
+            Cmd::OpenFile => return self.pick_file(window, cx),
             Cmd::OpenInEditor => {
                 let worktree = self.selected_worktree();
                 let in_view = self.file_in_view(cx).is_some();
@@ -1158,6 +1160,7 @@ impl Shell {
                 ChangesEvent::Maximise(max) => this.maximise_changes(Some(*max), window, cx),
                 ChangesEvent::SetUpGit(project) => this.set_up_git(project, cx),
                 ChangesEvent::FileMenu(asked) => this.open_file_menu(asked, cx),
+                ChangesEvent::Viewed(path) => this.note_opened(path, cx),
                 ChangesEvent::Edit => this.edit_in_view(cx),
                 ChangesEvent::Copy(text) | ChangesEvent::NoCommit(text) => {
                     this.copy(text.clone(), cx)

@@ -114,6 +114,8 @@ pub enum Cmd {
     NextAttention,
     /// Searches every harness's past sessions, to continue one.
     Search,
+    /// Picks a file of the selected worktree by name, to view it.
+    OpenFile,
     /// Opens the selected worktree in the user's editor.
     OpenInEditor,
     /// Asks to remove the selected worktree, as its menu's "Remove
@@ -320,8 +322,6 @@ pub enum Cmd {
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     Script(usize),
-    /// A key kept for a later feature: it only says so.
-    Reserved(&'static str),
 }
 
 /// Runs a [`Cmd`]: what prefix keys and direct shortcuts dispatch.
@@ -483,6 +483,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["toggle-changes"], &["d"], "show changes"),
             row(&["toggle-sidebar"], &["⌃S"], "show / hide sidebar"),
             row(&["maximise-changes"], &["⌃E"], "maximise changes"),
+            row(&["open-file"], &["f"], "open file…"),
             row(&["open-in-editor"], &["e"], "open in editor"),
             row(&["switch-project"], &["⌃J"], "switch project…"),
             row(&["last-project"], &["⌃L"], "last project"),
@@ -616,6 +617,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             row(&["toggle-sidebar"], &["⌃⌘S"], "show / hide sidebar"),
             row(&["maximise-changes"], &["⇧⌘B"], "maximise changes"),
             row(&["open-project"], &["⌘O"], "open project…"),
+            row(&["open-file"], &["⌘E"], "open file…"),
             row(&["open-in-editor"], &["⇧⌘O"], "open in editor"),
             row(&["switch-project"], &["⌘J"], "switch project…"),
             row(
@@ -1321,7 +1323,7 @@ fn strip_cell(text: SharedString) -> Div {
         .child(text)
 }
 
-/// A brief word in the status bar's place, as for a key kept for later.
+/// A brief word in the status bar's place, as for a command that can't run.
 pub fn hint(text: SharedString) -> Div {
     bar().child(div().text_color(style::text2()).child(text))
 }
@@ -2085,6 +2087,7 @@ mod tests {
             (typed("a", ctrl, None), ArchiveSession),
             (typed("d", none, Some("d")), ToggleChanges),
             (typed("e", none, Some("e")), OpenInEditor),
+            (typed("f", none, Some("f")), OpenFile),
             (typed(":", none, Some(":")), CommandPalette),
             // A symbol typed with a modifier on another layout matches
             // by what it types.
@@ -2100,7 +2103,6 @@ mod tests {
         for (key, cmd) in cases {
             assert_eq!(keymap.step(None, &key), Step::Run(cmd), "{key:?}");
         }
-        assert!(matches!(keymap.command(&ks("f")), Some(Reserved(_))));
         assert_eq!(keymap.step(None, &ks("ctrl-p")), Step::Run(SwitchProfile));
         assert_eq!(keymap.step(None, &ks("ctrl-o")), Step::Run(ToggleFocus));
         assert_eq!(keymap.step(None, &ks("ctrl-e")), Step::Run(MaximiseChanges));

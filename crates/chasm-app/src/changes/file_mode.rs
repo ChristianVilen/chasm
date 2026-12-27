@@ -318,6 +318,14 @@ impl ChangesView {
     /// file shown already only moves to the line.
     fn visit(&mut self, file: FileRef, line: Option<u32>, cx: &mut Context<Self>) {
         self.leave();
+        let viewed = match (&file, &self.worktree) {
+            (FileRef::Local(path), _) => Some(path.clone()),
+            (FileRef::Worktree(path), Some(at)) => Some(Path::new(&at.path).join(path)),
+            (FileRef::Worktree(_), None) => None,
+        };
+        if let Some(path) = viewed {
+            cx.emit(ChangesEvent::Viewed(path));
+        }
         let place = Place::File {
             file: file.clone(),
             line,

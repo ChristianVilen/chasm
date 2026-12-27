@@ -37,7 +37,7 @@ A few prefix keys lead a two-key sequence:
 
 If you prefer direct shortcuts only, you can disable the prefix key by setting `keys.prefix_key: none` in [Configuration](/configuration/).
 
-> **Terminal passthrough:** On macOS, direct shortcuts use `⌘` so they never conflict with terminal programs. On Linux and Windows, direct shortcuts use `Ctrl+Shift+…` (plus `Ctrl+Tab`, `Ctrl+PgUp/PgDn`, `Ctrl+±/0`, and `Ctrl+Alt+N` on Linux) so plain `Ctrl` and `Alt` chords go straight to your shell or editor. The one exception, `⌥PageUp` / `⌥PageDown` (`Alt+PageUp` / `Alt+PageDown`) for [moving between messages](#moving-between-messages), goes to the terminal while one has focus.
+> **Terminal passthrough:** On macOS, direct shortcuts use `⌘` so they never conflict with terminal programs. On Linux and Windows, direct shortcuts use `Ctrl+Shift+…` (plus `Ctrl+Tab`, `Ctrl+PgUp/PgDn`, `Ctrl+±/0`, and `Ctrl+Alt+N` and `Ctrl+Alt+E` on Linux) so plain `Ctrl` and `Alt` chords go straight to your shell or editor. The one exception, `⌥PageUp` / `⌥PageDown` (`Alt+PageUp` / `Alt+PageDown`) for [moving between messages](#moving-between-messages), goes to the terminal while one has focus.
 
 ## Panes and splits
 
@@ -97,6 +97,7 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Maximise changes panel | `⌃E` | `⇧⌘B` | - |
 | Maximise browser preview | *(bind `maximise-browser` in config)* | - | - |
 | Open project | - | `⌘O` | `Ctrl+Shift+O` |
+| [Open a file by name](#opening-a-file-by-name) | `f` | `⌘E` | `Ctrl+Alt+E` (Linux), `Ctrl+Shift+U` (Windows) |
 | Open worktree in editor | `e` | `⇧⌘O` | - |
 | Rename session | `$` | `⌃⌘R` | - |
 | Archive session | `⌃A` | `⌃⌘A` | - |
@@ -104,6 +105,18 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Remove / clean up worktrees | `⌃X` / `⌃W` | - | - |
 
 `⇧`-click or `⌥`-click (`Alt`-click on Linux and Windows) chooses several sidebar rows. Archive session and Remove worktree then act on all the rows chosen instead of the one in view, as do Snooze and Mark as read from the command palette.
+
+## Opening a file by name
+
+Press `⌘E` (`Ctrl+Alt+E` on Linux, `Ctrl+Shift+U` on Windows) or `<prefix> f` to open any file of the worktree in view. Before you type, the window lists the files you opened recently, then the ones changed since the last commit.
+
+- Type part of the name or the path. Words can come in any order: `keys config` finds `config/keys.rs`.
+- Add a line number to open the file there: `dock.rs:200`.
+- `Enter` opens the file in the Changes panel's viewer. `⌘↩` (`Ctrl+Enter` on Linux and Windows), or your shortcut for **Open worktree in editor** (`⇧⌘O` on macOS), opens it in your editor instead.
+
+The window lists tracked files and untracked ones that git doesn't ignore. In a folder without git, it lists every file that isn't hidden.
+
+To use another key, bind `open-file` in [Configuration](/configuration/).
 
 ## Popups
 

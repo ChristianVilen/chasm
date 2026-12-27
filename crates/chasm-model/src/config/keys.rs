@@ -274,6 +274,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "send-prefix",
     "next-attention",
     "search",
+    "open-file",
     "open-in-editor",
     "remove-worktree",
     "clean-up-worktrees",
@@ -483,6 +484,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("ctrl-y", "copy-last-command"),
     ("$", "rename-session"),
     ("ctrl-a", "archive-session"),
+    ("f", "open-file"),
     ("e", "open-in-editor"),
     ("d", "toggle-changes"),
     ("ctrl-e", "maximise-changes"),
@@ -516,11 +518,16 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-shift-o", "open-project"),
     ("ctrl-shift-t", "new-agent-tab"),
     ("ctrl-shift-n", "new-shell-tab"),
-    // Every Ctrl+Shift letter is taken or reserved (IBus has Ctrl+Shift+U),
-    // so the one Ctrl+Alt default lives here. Windows reads Ctrl+Alt as
-    // AltGr, which types letters on many layouts, so it has none.
+    // On Linux every Ctrl+Shift letter is taken or reserved (IBus has
+    // Ctrl+Shift+U), so the Ctrl+Alt defaults live here. Windows reads
+    // Ctrl+Alt as AltGr, which types letters on many layouts, so it has
+    // none.
     #[cfg(not(windows))]
     ("ctrl-alt-n", "new-worktree"),
+    #[cfg(not(windows))]
+    ("ctrl-alt-e", "open-file"),
+    #[cfg(windows)]
+    ("ctrl-shift-u", "open-file"),
     ("ctrl-shift-w", "close-pane"),
     ("ctrl-shift-b", "toggle-changes"),
     ("ctrl-shift-x", "toggle-sidebar"),
@@ -630,6 +637,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-k", "search"),
     ("cmd-y", "show-history"),
     ("cmd-o", "open-project"),
+    ("cmd-e", "open-file"),
     ("shift-cmd-o", "open-in-editor"),
     ("cmd-n", "new-worktree"),
     ("shift-cmd-n", "open-branch"),

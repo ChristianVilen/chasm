@@ -237,6 +237,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             cmd("Open Project…", "open-project"),
             cmd("Switch Project…", "switch-project"),
             cmd("Add Project Root…", "add-project-root"),
+            cmd("Open File…", "open-file"),
             cmd("Open in Editor", "open-in-editor"),
             cmd(crate::open_in::REVEAL, "reveal-in-finder"),
             SEP,
