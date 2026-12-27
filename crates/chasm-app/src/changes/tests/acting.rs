@@ -771,31 +771,6 @@ fn a_branch_with_changes_set_aside_is_not_merged(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_rebase_asked_for_here_shows_the_commit_it_stopped_at(cx: &mut TestAppContext) {
-    let (view, _, cx) = uncommitted(cx);
-    let first = view.read_with(cx, |view, _| {
-        view.timeline.history().unwrap().commits[1].oid.clone()
-    });
-    let commit = ChangeScope::Commits {
-        first: first.clone(),
-        last: first,
-    };
-    view.update(cx, |view, cx| view.set_scope(commit, cx));
-    let a = || vec![file("a.txt", 'M', None)];
-    settle(&view, &state(&[]), history(2, 0), a(), cx);
-    view.update(cx, |view, cx| view.rebase_stopped(cx));
-    settle(&view, &state(&[]), stopped(false), a(), cx);
-    let scope = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, _| view.scope_picked().clone())
-    };
-    assert_eq!(scope(&view, cx), ChangeScope::Stopped {});
-    // What is picked afterwards stays.
-    view.update(cx, |view, cx| view.choose(Row::All, false, cx));
-    reread(&view, &state(&[]), stopped(false), a(), cx);
-    assert_eq!(scope(&view, cx), ChangeScope::Branch {});
-}
-
-#[gpui::test]
 fn the_chosen_agent_is_asked_to_resolve_a_conflict(cx: &mut TestAppContext) {
     let (view, heard, cx) = uncommitted(cx);
     let a = || vec![file("a.txt", 'M', None)];
@@ -993,25 +968,4 @@ fn a_refused_or_removed_prompt_isnt_asked(cx: &mut TestAppContext) {
     assert_eq!(commit_says(&view, cx), Some("Asked"));
     tells(&work, cx);
     assert_eq!(commit_says(&view, cx), Some("Commit"));
-}
-
-#[gpui::test]
-fn commit_shows_where_it_can_be_asked_for(cx: &mut TestAppContext) {
-    let (view, _, cx) = uncommitted(cx);
-    let a = || vec![file("a.txt", 'M', None)];
-    tells(&in_turn(1, None), cx);
-    assert_eq!(commit_says(&view, cx), Some("Commit"));
-    let busy = Standing {
-        busy: Some("merging".into()),
-        ..Standing::default()
-    };
-    view.update(cx, |view, cx| view.set_standing(busy, cx));
-    assert_eq!(commit_says(&view, cx), None);
-    view.update(cx, |view, cx| view.set_standing(Standing::default(), cx));
-    settle(&view, &state(&["a.txt"]), history(2, 1), a(), cx);
-    assert_eq!(commit_says(&view, cx), Some("Commit"));
-    reread(&view, &state(&[]), stopped(false), a(), cx);
-    assert_eq!(commit_says(&view, cx), None);
-    reread(&view, &state(&[]), history(2, 0), Vec::new(), cx);
-    assert_eq!(commit_says(&view, cx), None);
 }

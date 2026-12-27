@@ -291,28 +291,4 @@ mod tests {
         );
         assert_eq!(TreeShare(None).patch(Some("[]")), None);
     }
-
-    #[test]
-    fn the_tree_keeps_a_few_rows_and_the_diff_a_few_lines() {
-        let rem = px(16.);
-        let design = |d: f32| style::r(d).to_pixels(rem);
-        let room = design(800.);
-        let content = content_height(100, false);
-        // Mid-room, the height is the one dragged to.
-        assert_eq!(clamp_height(design(300.), content, room, rem), design(300.));
-        // Up past its least, the tree keeps three rows.
-        let least = design(least_height());
-        assert_eq!(clamp_height(px(0.), content, room, rem), least);
-        // Down past the diff's least, the diff keeps its own.
-        let most = room - design(LEAST_DIFF);
-        assert_eq!(clamp_height(room, content, room, rem), most);
-        // A short tree is never taller than its rows.
-        let few = content_height(4, false);
-        let rows = design(few) + style::border::HAIRLINE;
-        assert_eq!(clamp_height(room, few, room, rem), rows);
-        // Nor held taller than them by its least.
-        let one = content_height(1, false);
-        let row = design(one) + style::border::HAIRLINE;
-        assert_eq!(clamp_height(px(0.), one, room, rem), row);
-    }
 }

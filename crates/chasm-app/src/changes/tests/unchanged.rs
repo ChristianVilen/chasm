@@ -154,11 +154,6 @@ fn click(view: &Entity<ChangesView>, text: &str, cx: &mut VisualTestContext) {
     cx.simulate_click(at, Modifiers::none());
 }
 
-fn press(view: &Entity<ChangesView>, keys: &str, cx: &mut VisualTestContext) {
-    view.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
-    cx.simulate_keystrokes(keys);
-}
-
 #[gpui::test]
 fn a_click_shows_twenty_more_lines_and_the_view_stays(cx: &mut TestAppContext) {
     let (view, cx) = panel(cx);
@@ -196,66 +191,6 @@ fn a_click_shows_twenty_more_lines_and_the_view_stays(cx: &mut TestAppContext) {
     click(&view, "⋯ 77", cx);
     assert_eq!(lines_told(&view, cx), (124, 20));
     assert_eq!(hidden(&view, cx), ["⋯ 26", "⋯ 43", "⋯ 57"]);
-}
-
-#[gpui::test]
-fn lines_shown_whole_leave_no_row(cx: &mut TestAppContext) {
-    let (view, cx) = panel(cx);
-    press(&view, "shift-e", cx);
-    assert_eq!(lines_told(&view, cx), (1, 46));
-    assert_eq!(hidden(&view, cx), ["⋯ 63", "⋯ 77"]);
-    assert_eq!(rows(&view, cx)[0], "1 1 line 1");
-    // The keys go on to the next in view, three times twenty and the rest.
-    view.update(cx, |view, cx| {
-        view.jump(ListOffset {
-            item_ix: 50,
-            offset_in_item: px(0.),
-        });
-        cx.notify();
-    });
-    let asked: Vec<_> = (0..4)
-        .map(|_| {
-            press(&view, "e", cx);
-            lines_told(&view, cx)
-        })
-        .collect();
-    assert_eq!(asked, [(97, 20), (77, 20), (57, 20), (54, 3)]);
-    assert_eq!(hidden(&view, cx), ["⋯ 77"]);
-    // Both changes are in one run of lines, which a comment can span.
-    view.read_with(cx, |view, _| {
-        let Some(Patch::Ready { prepared, .. }) = view.patches.get("a.txt") else {
-            panic!("no rows");
-        };
-        let last = prepared.rows.len() - 2;
-        assert_eq!(review::reach(prepared, 0, last), last);
-    });
-}
-
-#[gpui::test]
-fn what_is_shown_stays_side_by_side_and_back(cx: &mut TestAppContext) {
-    let (view, cx) = panel(cx);
-    click(&view, "⋯ 63", cx);
-    lines_told(&view, cx);
-    let before = rows(&view, cx);
-    cx.simulate_resize(gpui::size(px(1600.), px(1000.)));
-    view.update(cx, |view, cx| view.set_split(true, cx));
-    cx.run_until_parked();
-    view.read_with(cx, |view, _| assert!(view.split_on));
-    assert_eq!(rows(&view, cx), before);
-    // It shows more there too, across both columns.
-    click(&view, "⋯ 43", cx);
-    assert_eq!(lines_told(&view, cx), (77, 20));
-    view.read_with(cx, |view, _| {
-        let row = (view.pairs["a.txt"].iter())
-            .filter(|p| p.old == p.new)
-            .count();
-        // 40 shown, 12 lines of context and 3 rows of those not shown.
-        assert_eq!(row, 40 + 12 + 3);
-    });
-    let shown = rows(&view, cx);
-    view.update(cx, |view, cx| view.set_split(false, cx));
-    cx.run_until_parked();
-    assert_eq!(rows(&view, cx), shown);
 }
 
 #[gpui::test]

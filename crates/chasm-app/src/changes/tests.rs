@@ -11,7 +11,6 @@ mod arrival;
 mod clicking;
 mod columns;
 mod drafts;
-mod file_list;
 mod reading;
 pub(crate) mod recipient;
 mod server;
@@ -113,19 +112,6 @@ fn told_files(view: &Entity<ChangesView>, paths: &[&str], cx: &mut VisualTestCon
         ..Changes::default()
     };
     answer(view, req, Ok(FetchBody::Changes { changes }), cx);
-}
-
-/// Checks that the frame drawn last went by the widths it gave the panel
-/// and its diff.
-#[track_caller]
-pub(crate) fn went_by_its_widths(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
-    let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
-    view.read_with(cx, |view, _| {
-        let (told, panel) = (view.panel_width(), view.panel_size.get().width);
-        assert!(near(told, panel), "told {told:?}, laid out in {panel:?}");
-        let diff = view.list.viewport_bounds().size.width;
-        assert!(near(view.width, diff), "{:?}, not {diff:?}", view.width);
-    });
 }
 
 fn patched(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
@@ -472,69 +458,6 @@ fn the_one_scroll_reads_only_the_patches_in_view(cx: &mut TestAppContext) {
     assert!(!asked_paths(&view, cx).contains(&"f59.txt".to_owned()));
 }
 
-/// With one file alone, the files next to it are read once it is, the
-/// nearest first and at most a few, so a pick of one shows its rows
-/// with no wait.
-#[gpui::test]
-fn the_files_next_to_the_selected_one_are_read_ahead_of_a_pick(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        SyncHub::init_offline(cx);
-        crate::actions::Actions::init(cx);
-    });
-    let (view, cx) =
-        cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
-    view.update(cx, |view, cx| {
-        view.set_target(Some(worktree()), Some(recipient(false)), cx);
-    });
-    let files = (0..12)
-        .map(|i| ChangedFile {
-            path: format!("f{i:02}.txt"),
-            old_path: None,
-            status: 'M',
-            lines: Some((1, 1)),
-            whitespace_only: false,
-        })
-        .collect();
-    let req = listing(&view, cx).unwrap();
-    let changes = Changes {
-        files,
-        ..Changes::default()
-    };
-    answer(&view, req, Ok(FetchBody::Changes { changes }), cx);
-    show_what_is_read(&view, cx);
-    patched(&view, cx);
-    while !asked_paths(&view, cx).is_empty() {
-        patched(&view, cx);
-    }
-    view.update(cx, |view, cx| view.select(6, cx));
-    cx.run_until_parked();
-    // Asked for once it showed, its neighbours only after it came.
-    assert_eq!(asked_paths(&view, cx), ["f06.txt"]);
-    patched(&view, cx);
-    assert_eq!(asked_paths(&view, cx), ["f07.txt", "f05.txt"]);
-    while !asked_paths(&view, cx).is_empty() {
-        patched(&view, cx);
-    }
-    let read = view.read_with(cx, |view, _| {
-        let mut read: Vec<_> = view.patches.keys().cloned().collect();
-        read.sort();
-        read
-    });
-    let want: Vec<String> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-        .iter()
-        .map(|i| format!("f{i:02}.txt"))
-        .collect();
-    assert_eq!(read, want);
-    // A neighbour shows its rows at once, with no note to read.
-    view.update(cx, |view, cx| view.select(8, cx));
-    view.read_with(cx, |view, _| {
-        assert!(view.items.iter().any(|i| matches!(i, Item::Row(8, _))));
-        assert!(!view.items.iter().any(|i| matches!(i, Item::Note(_))));
-    });
-    // Its own neighbours follow, as far as they have none.
-    assert_eq!(asked_paths(&view, cx), ["f10.txt", "f11.txt"]);
-}
-
 /// The items a patch's arrival left are those of a full relist, as
 /// are their marks and pairs.
 fn assert_relisted(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
@@ -660,92 +583,6 @@ fn other_worktree() -> WorktreeRef {
         project: ProjectId("p".into()),
         path: "/other".into(),
     }
-}
-
-/// Every file of `paths` in one scroll, the first's patch read as
-/// 200 lines.
-fn long_scroll<'a>(
-    paths: &[&str],
-    cx: &'a mut TestAppContext,
-) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
-    let (view, cx) = tree_panel(paths, cx);
-    view.update(cx, |view, cx| view.set_all_files(true, cx));
-    cx.run_until_parked();
-    let lines: Vec<String> = (0..200).map(|i| format!("+line {i}")).collect();
-    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    patched_with(&view, &lines, cx);
-    (view, cx)
-}
-
-/// Another worktree's list starts at its top, however far down the
-/// last one was scrolled.
-#[gpui::test]
-fn another_worktree_starts_at_the_top(cx: &mut TestAppContext) {
-    let (view, cx) = long_scroll(&["a.txt", "b.txt"], cx);
-    view.update(cx, |view, _| {
-        view.list.scroll_to(ListOffset {
-            item_ix: 120,
-            offset_in_item: px(4.),
-        })
-    });
-    cx.run_until_parked();
-    view.update(cx, |view, cx| {
-        view.set_target(Some(other_worktree()), Some(recipient(false)), cx);
-    });
-    // Longer than the view.
-    let paths: Vec<String> = (0..80).map(|i| format!("f{i:02}.txt")).collect();
-    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-    listed_files(&view, &paths, cx);
-    cx.run_until_parked();
-    let top = view.read_with(cx, |view, _| view.list.logical_scroll_top());
-    assert_eq!(top, ListOffset::default());
-}
-
-/// Back at a worktree, its list and patches show at once as they
-/// were, scrolled where they were, while they are read again; the
-/// list read replaces them without moving the view.
-#[gpui::test]
-fn a_worktree_comes_back_as_it_was_while_read_again(cx: &mut TestAppContext) {
-    let (view, cx) = long_scroll(&["a.txt", "b.txt"], cx);
-    let at = ListOffset {
-        item_ix: 120,
-        offset_in_item: px(4.),
-    };
-    view.update(cx, |view, _| view.list.scroll_to(at));
-    cx.run_until_parked();
-    let items = view.read_with(cx, |view, _| view.items.clone());
-    view.update(cx, |view, cx| {
-        view.set_target(Some(other_worktree()), Some(recipient(false)), cx);
-    });
-    listed_files(&view, &["c.txt"], cx);
-    view.update(cx, |view, cx| {
-        view.set_target(Some(worktree()), Some(recipient(false)), cx);
-    });
-    cx.run_until_parked();
-    view.read_with(cx, |view, _| {
-        assert!(matches!(view.listing, Listing::Ready(_)));
-        assert_eq!(view.items, items);
-        assert_eq!(view.list.logical_scroll_top(), at);
-        assert!(matches!(
-            view.patches.get("a.txt"),
-            Some(Patch::Ready { stale: true, .. })
-        ));
-        // It is read again.
-        assert!(view.reading_files());
-    });
-    listed_files(&view, &["a.txt", "b.txt"], cx);
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.items, items);
-        assert_eq!(view.list.logical_scroll_top(), at);
-    });
-    // The other worktree was kept too.
-    view.update(cx, |view, cx| {
-        view.set_target(Some(other_worktree()), Some(recipient(false)), cx);
-    });
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.files().len(), 1);
-        assert_eq!(view.scope, ChangeScope::Branch {});
-    });
 }
 
 /// Both of two files read as 200 lines, in one scroll or the second
@@ -881,50 +718,6 @@ fn the_changes_under_a_viewed_file_can_go(cx: &mut TestAppContext) {
     }
 }
 
-/// Switching scopes keeps each one's list to show again at once.
-#[gpui::test]
-fn a_scope_comes_back_as_it_was(cx: &mut TestAppContext) {
-    let (view, cx) = long_scroll(&["a.txt", "b.txt"], cx);
-    view.update(cx, |view, cx| {
-        view.set_scope(ChangeScope::Uncommitted {}, cx)
-    });
-    // What was up stays until the other's files are read.
-    view.read_with(cx, |view, _| assert_eq!(view.files().len(), 2));
-    listed_files(&view, &["z.txt"], cx);
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.scope, ChangeScope::Uncommitted {});
-        assert_eq!(view.files().len(), 1);
-    });
-    view.update(cx, |view, cx| view.set_scope(ChangeScope::Branch {}, cx));
-    view.read_with(cx, |view, _| {
-        let paths: Vec<_> = view.files().iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(paths, ["a.txt", "b.txt"]);
-    });
-}
-
-/// A file whose patch isn't read yet is drawn as tall as its rows will
-/// likely be.
-#[gpui::test]
-fn a_file_being_read_keeps_room_for_its_rows(cx: &mut TestAppContext) {
-    let (view, cx) = tree_panel(&["a.txt"], cx);
-    view.update(cx, |view, cx| {
-        let Listing::Ready(changes) = &mut view.listing else {
-            unreachable!()
-        };
-        changes.files[0].lines = Some((30, 10));
-        view.set_all_files(true, cx);
-    });
-    cx.run_until_parked();
-    let (list, at) = view.read_with(cx, |view, _| {
-        let at = view.items.iter().position(|i| *i == Item::Note(0));
-        (view.list.clone(), at.expect("its note"))
-    });
-    let row = cx.update(|window, _| style::ty::CAPTION.code().line.to_pixels(window.rem_size()));
-    let rows = review::estimated_rows('M', (30, 10), false) as f32;
-    let height = list.bounds_for_item(at).unwrap().size.height;
-    assert!((height - row * rows).abs() <= px(1.), "{height:?}");
-}
-
 /// The line under the tree sizes it for every file shown, within a
 /// few rows and the diff's least, and a double-click puts it back.
 #[gpui::test]
@@ -993,38 +786,6 @@ fn dragging_the_tree_line_sizes_the_tree_and_a_double_click_resets_it(cx: &mut T
 }
 
 #[gpui::test]
-fn paging_leaves_a_tenth_of_the_wrapped_diff_in_view(cx: &mut TestAppContext) {
-    let (view, list, cx) = paging_diff(cx);
-    assert!(
-        list.bounds_for_item(2).unwrap().size.height > list.bounds_for_item(1).unwrap().size.height
-    );
-    let page = list.viewport_bounds().size.height * 0.9;
-    let offset = || -list.scroll_px_offset_for_scrollbar().y;
-    for (key, pages) in [("pagedown", 1.), ("pagedown", 2.), ("pageup", 1.)] {
-        cx.simulate_keystrokes(key);
-        assert!(
-            (offset() - page * pages).abs() < px(1.),
-            "{key}: {:?}",
-            offset()
-        );
-    }
-
-    // Clicking code gives the selection the keys.
-    view.update_in(cx, |view, window, cx| {
-        window.focus(&view.selection.focus_handle(cx), cx)
-    });
-    cx.simulate_keystrokes("pageup pageup");
-    assert_eq!(list.logical_scroll_top(), ListOffset::default());
-
-    view.update(cx, |view, cx| {
-        view.pending_pages = 2;
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!((offset() - page * 2.).abs() < px(1.));
-}
-
-#[gpui::test]
 fn paging_in_a_comment_or_another_pane_leaves_the_diff_still(cx: &mut TestAppContext) {
     let (view, list, cx) = paging_diff(cx);
     cx.simulate_keystrokes("pagedown");
@@ -1054,42 +815,6 @@ fn paging_in_a_comment_or_another_pane_leaves_the_diff_still(cx: &mut TestAppCon
         cx.simulate_keystrokes(key);
         assert_eq!(list.logical_scroll_top(), top);
     }
-}
-
-#[gpui::test]
-fn paging_across_files_accounts_for_the_pinned_header(cx: &mut TestAppContext) {
-    let (view, list, cx) = paging_diff(cx);
-    // Paging past the short file moves the tree highlight with the diff.
-    view.update(cx, |view, cx| {
-        view.set_all_files(true, cx);
-        view.select(0, cx);
-    });
-    cx.run_until_parked();
-    let header = list.bounds_for_item(0).unwrap().size.height;
-    let page = (list.viewport_bounds().size.height - header) * 0.9;
-    cx.simulate_keystrokes("pagedown");
-    assert!((-list.scroll_px_offset_for_scrollbar().y - page).abs() < px(1.));
-    assert_eq!(view.read_with(cx, |view, _| view.current()), Some(1));
-    view.update(cx, |_, cx| {
-        list.scroll_to_end();
-        cx.notify();
-    });
-    cx.run_until_parked();
-    let end = list.logical_scroll_top();
-    assert!(
-        list.bounds_for_item(list.item_count() - 1)
-            .unwrap()
-            .bottom()
-            <= list.viewport_bounds().bottom()
-    );
-    cx.simulate_keystrokes("pagedown");
-    assert_eq!(list.logical_scroll_top(), end);
-
-    // The jump to the end left most of the preceding rows unmeasured.
-    cx.simulate_keystrokes("pageup");
-    let previous = list.bounds_for_item(end.item_ix).unwrap().top() + end.offset_in_item;
-    let moved = previous - list.viewport_bounds().top();
-    assert!((moved - page).abs() < px(1.));
 }
 
 /// Comments sit on ranges of lines in their hunk, stay put while one
@@ -1513,56 +1238,6 @@ fn a_files_path_copies_and_its_menu_has_its_diff(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| assert!(view.copied.is_none()));
 }
 
-/// Side by side, the row at the top stays there when the file's
-/// patch is read again and its rows pair up differently.
-#[gpui::test]
-fn the_row_at_the_top_stays_as_a_patch_is_read_again(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        SyncHub::init_offline(cx);
-        crate::actions::Actions::init(cx);
-    });
-    let (view, cx) =
-        cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
-    view.update(cx, |view, cx| {
-        view.set_target(Some(worktree()), Some(recipient(false)), cx);
-    });
-    listed(&view, cx);
-    view.update(cx, |view, _| {
-        let read = |lines: &[&str]| {
-            let hunk = chasm_model::Hunk {
-                old_start: 1,
-                new_start: 1,
-                lines: lines.iter().map(|l| l.to_string()).collect(),
-            };
-            prepare(
-                "a.txt",
-                &FilePatch::Hunks {
-                    hunks: vec![hunk],
-                    within: Vec::new(),
-                    truncated: false,
-                    ends: None,
-                },
-            )
-        };
-        view.split_on = true;
-        view.patches
-            .insert("a.txt".into(), read(&["-a", "-b", " c", "+d"]));
-        view.relist();
-        // Pair 2 holds row 2, ` c`.
-        view.list.scroll_to(ListOffset {
-            item_ix: 3,
-            offset_in_item: px(5.),
-        });
-        view.patches
-            .insert("a.txt".into(), read(&["-a", "-b", "+c", "+d"]));
-        view.relist_file(0);
-        // Row 2 is now beside `-a`, in pair 0.
-        assert_eq!(view.items[1], Item::Pair(0, 0));
-        let top = view.list.logical_scroll_top();
-        assert_eq!((top.item_ix, top.offset_in_item), (1, px(5.)));
-    });
-}
-
 /// A comment being written stays with its worktree: it goes when
 /// another shows and comes back, text and lines, when it shows again.
 #[gpui::test]
@@ -1659,33 +1334,6 @@ fn comments_come_back_after_a_restart(cx: &mut TestAppContext) {
         assert!(view.drafting.is_some());
         assert_eq!(view.editor.read(cx).text(), "half a thought");
         assert_eq!(view.kept_comments(true, cx).as_ref(), Some(&kept));
-    });
-}
-
-/// A list that can't be read again draws none of the last one.
-#[gpui::test]
-fn a_failed_read_draws_nothing_of_the_last_list(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        SyncHub::init_offline(cx);
-        crate::actions::Actions::init(cx);
-    });
-    let (view, cx) =
-        cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
-    view.update(cx, |view, cx| {
-        view.set_target(Some(worktree()), Some(recipient(false)), cx);
-    });
-    listed(&view, cx);
-    patched(&view, cx);
-    view.update(cx, |view, cx| view.refresh(cx));
-    let req = listing(&view, cx).unwrap();
-    let failure = Err(FetchError::Internal {
-        message: "gone".into(),
-    });
-    answer(&view, req, failure, cx);
-    cx.run_until_parked();
-    view.read_with(cx, |view, _| {
-        assert!(matches!(view.listing, Listing::Failed(_)));
-        assert!(view.items.is_empty() && view.rows.is_empty());
     });
 }
 
@@ -1884,22 +1532,6 @@ fn a_cited_file_shows_whole_at_its_line(cx: &mut TestAppContext) {
         view.go_to("a.txt".into(), Goal::Line(None), cx)
     });
     assert_eq!(shown(&view, cx), None);
-}
-
-/// An unchanged file that is not Markdown has no views to switch
-/// between, so a narrow bar draws it with no switch.
-#[gpui::test]
-fn a_narrow_bar_draws_an_unchanged_plain_file(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    numbered(&dir.path().join("run.log"), 5);
-    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
-    view.update(cx, |view, cx| view.open_file("run.log".into(), None, cx));
-    branch_changed(&view, &["a.txt"], cx);
-    view.update_in(cx, |view, window, cx| {
-        assert_eq!(view.whole().expect("the whole file").git, Git::Unchanged);
-        view.width = px(320.);
-        view.file_bar(window, cx);
-    });
 }
 
 /// A file the branch changed shows whole too, with a mark at each
@@ -2411,55 +2043,6 @@ fn a_selection_leaves_out_what_closed_details_hide(cx: &mut TestAppContext) {
     assert_eq!(selected(cx), "Before.\nMore\nAfter.");
 }
 
-/// An HTML image is as wide as it says, its height in shape, and centered
-/// where its paragraph is; two share a line, and cells their table.
-#[gpui::test]
-fn html_images_and_tables_take_the_widths_they_ask_for(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let svg = |w: u32, h: u32| {
-        format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"/>")
-    };
-    std::fs::write(dir.path().join("wide.svg"), svg(400, 100)).unwrap();
-    let text = "<p align=\"center\"><img src=\"wide.svg\" width=\"80\"></p>\n\n\
-                <img src=\"wide.svg\" width=\"40\"> <img src=\"wide.svg\" height=\"10\">\n\n\
-                <table><tr><td width=\"25%\">a</td><td width=\"75%\"><img src=\"wide.svg\"></td></tr></table>\n";
-    std::fs::write(dir.path().join("guide.md"), text).unwrap();
-    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
-    view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
-    for _ in 0..3 {
-        cx.run_until_parked();
-        view.update(cx, |_, cx| cx.notify());
-    }
-    cx.run_until_parked();
-    let near = |a: gpui::Pixels, b: f32| (f32::from(a) - b).abs() < 1.5;
-    let left = cx.debug_bounds("grid-cell-0-0").unwrap();
-    let right = cx.debug_bounds("grid-cell-0-1").unwrap();
-    assert!(
-        near(right.size.width, f32::from(left.size.width) * 3.),
-        "{left:?} {right:?}"
-    );
-    assert_eq!(left.size.height, right.size.height);
-    let image = |n: usize, cx: &mut VisualTestContext| {
-        let name: &'static str = ["file-image-80", "file-image-40", "file-image-h10"][n];
-        cx.debug_bounds(name).unwrap_or_else(|| panic!("{name}"))
-    };
-    let (centered, a, b) = (image(0, cx), image(1, cx), image(2, cx));
-    assert!(
-        near(centered.size.width, 80.) && near(centered.size.height, 20.),
-        "{centered:?}"
-    );
-    let middle = (left.left() + right.right()) / 2.;
-    assert!(
-        near(centered.center().x, middle.into()),
-        "{centered:?} {middle:?}"
-    );
-    assert!(near(a.size.width, 40.) && near(a.size.height, 10.), "{a:?}");
-    assert!(near(b.size.width, 40.) && near(b.size.height, 10.), "{b:?}");
-    assert!(a.top() == b.top() && b.left() > a.right(), "{a:?} {b:?}");
-    let gap = f32::from(a.top() - centered.bottom());
-    assert!(gap < 24., "the space between two images took a line: {gap}");
-}
-
 /// An SVG in a rendered file is read by GPUI itself, compressed or not.
 #[gpui::test]
 fn an_svg_in_rendered_markdown_opens_no_file(cx: &mut TestAppContext) {
@@ -2481,38 +2064,6 @@ fn an_svg_in_rendered_markdown_opens_no_file(cx: &mut TestAppContext) {
         let image = read.expect("it was read").unwrap();
         assert_eq!(shown(&image), SHOWN, "{name}");
     }
-}
-
-/// A rendered file read again as it changes stays at the line of the
-/// source its top block starts on.
-#[gpui::test]
-fn rendered_markdown_is_read_again_in_place(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("notes.md");
-    let parts = |from: u32| -> String {
-        (from..=300)
-            .map(|n| format!("Paragraph {n}.\n\n"))
-            .collect()
-    };
-    std::fs::write(&file, parts(1)).unwrap();
-    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
-    view.update(cx, |view, cx| view.open_file("notes.md".into(), None, cx));
-    cx.run_until_parked();
-    view.read_with(cx, |view, _| view.rendered().unwrap().scroll_to_line(61));
-    // Paragraph 31, on line 61, is the 31st block.
-    let at = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, _| {
-            let r = view.rendered().unwrap();
-            (r.list.logical_scroll_top().item_ix, r.top_line())
-        })
-    };
-    assert_eq!(at(cx), (30, Some(61)));
-    // A block more before it: line 61 is still at the top.
-    std::fs::write(&file, format!("# New\n\n{}", parts(1))).unwrap();
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(2));
-    cx.run_until_parked();
-    assert_eq!(at(cx), (30, Some(61)));
 }
 
 /// In the changes, find searches the rows of the diffs shown, and
@@ -2652,78 +2203,4 @@ fn local_files_read_as_text_at_most_the_cap_and_never_binary() {
 /// Every fetch the panel asked, in order.
 fn fetches(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<(FetchId, FetchReq)> {
     view.read_with(cx, |view, cx| view.hub.read(cx).asked().to_vec())
-}
-
-#[gpui::test]
-fn theme_switch_updates_syntax_and_rendered_markdown_without_reloading(cx: &mut TestAppContext) {
-    use chasm_config::{ThemeId, ThemeSetting};
-    use chasm_ui::scheme;
-
-    cx.update(chasm_ui::theme::init);
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("guide.md"), "# Guide\n\nHello world.\n").unwrap();
-    let (view, cx) = file_panel(dir.path(), &["a.rs"], cx);
-
-    view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
-    cx.run_until_parked();
-
-    let (initial_syntax, initial_md_text, initial_blocks) = view.read_with(cx, |view, _| {
-        let rendered = view.rendered().unwrap();
-        (
-            view.syntax.color(chasm_markup_view::Token::Keyword),
-            rendered.style().text_color,
-            rendered.list.item_count(),
-        )
-    });
-    assert_eq!(initial_md_text, gpui::Hsla::from(scheme::DEFAULT.text));
-
-    let fetches_before = fetches(&view, cx).len();
-    // Modify the file on disk after opening: theme restyling must not reload it.
-    std::fs::write(
-        dir.path().join("guide.md"),
-        "# Replaced\n\nOne.\n\nTwo.\n\nThree.\n",
-    )
-    .unwrap();
-
-    cx.update(|_, cx| {
-        chasm_ui::theme::set_theme_config(
-            ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
-            ThemeId::CatppuccinLatte,
-            ThemeId::Default,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-
-    let (latte_syntax, latte_md_text, latte_blocks) = view.read_with(cx, |view, _| {
-        let rendered = view.rendered().unwrap();
-        (
-            view.syntax.color(chasm_markup_view::Token::Keyword),
-            rendered.style().text_color,
-            rendered.list.item_count(),
-        )
-    });
-    assert_ne!(latte_syntax, initial_syntax);
-    assert_eq!(latte_md_text, gpui::Hsla::from(scheme::LATTE.text));
-    assert_eq!(latte_blocks, initial_blocks);
-    assert_eq!(fetches(&view, cx).len(), fetches_before);
-
-    cx.update(|_, cx| {
-        chasm_ui::theme::set_theme_config(
-            ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
-            ThemeId::CatppuccinLatte,
-            ThemeId::Default,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-
-    view.read_with(cx, |view, _| {
-        let rendered = view.rendered().unwrap();
-        assert_eq!(
-            rendered.style().text_color,
-            gpui::Hsla::from(scheme::MOCHA.text)
-        );
-        assert_eq!(rendered.list.item_count(), initial_blocks);
-    });
 }

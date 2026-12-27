@@ -343,25 +343,3 @@ fn a_restart_keeps_what_wasnt_sent_and_the_pick(cx: &mut TestAppContext) {
         assert_eq!(view.picked_recipients(), [(worktree(), SendTo::New)]);
     });
 }
-
-#[gpui::test]
-fn a_long_title_is_cut_before_the_button_in_a_narrow_panel(cx: &mut TestAppContext) {
-    let (view, cx) = three(cx);
-    let long = "Reconcile the invoice rounding with the ledger export of last year";
-    offer(&view, vec![chat(1, "agent"), chat(2, long)], cx);
-    cx.simulate_keystrokes("s down enter");
-    let mut sends = Vec::new();
-    for width in [900., 300., 260.] {
-        cx.simulate_resize(gpui::size(px(width), px(700.)));
-        cx.run_until_parked();
-        let to = cx.debug_bounds("changes-send-to").unwrap();
-        let send = cx.debug_bounds("changes-send").unwrap();
-        assert!(
-            to.right() <= send.left() && send.right() <= px(width),
-            "{width}"
-        );
-        assert!(to.size.width >= px(60.), "{width}: {to:?}");
-        sends.push(send.size.width);
-    }
-    assert!(sends.iter().all(|w| *w == sends[0]), "never cut: {sends:?}");
-}

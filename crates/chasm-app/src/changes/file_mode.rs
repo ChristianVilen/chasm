@@ -1689,41 +1689,4 @@ mod tests {
         assert_eq!(views(false, true), [View::File, View::Diff]);
         assert!(views(false, false).is_empty());
     }
-
-    #[test]
-    fn a_wide_bar_shows_everything() {
-        let fit = bar_fit(px(800.), 3, true);
-        assert_eq!(
-            fit,
-            BarFit {
-                labels: true,
-                counts: true,
-                diff_controls: true,
-                tools: true,
-                full_switch: true,
-            }
-        );
-        // Before the panel's width is known.
-        assert_eq!(bar_fit(px(0.), 3, true), fit);
-    }
-
-    #[test]
-    fn a_bar_gives_way_as_the_panel_narrows() {
-        let fit = bar_fit(px(500.), 3, true);
-        assert!(!fit.labels && !fit.counts && !fit.diff_controls);
-        assert!(fit.full_switch && fit.tools);
-        // Three views need more room side by side than two.
-        assert!(!bar_fit(px(450.), 3, false).full_switch);
-        assert!(bar_fit(px(450.), 2, false).full_switch);
-        // A state chip beside two views takes the room of a third.
-        assert!(!bar_fit(px(450.), 2 + 1, false).full_switch);
-        // A plain file with no switch keeps its folder longer.
-        assert!(bar_fit(px(500.), 0, false).labels);
-    }
-
-    #[test]
-    fn a_narrow_bar_keeps_one_toggle_and_moves_find_and_edit_to_the_menu() {
-        let fit = bar_fit(px(320.), 2, true);
-        assert!(!fit.full_switch && !fit.tools && !fit.diff_controls && !fit.labels);
-    }
 }

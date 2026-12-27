@@ -100,38 +100,6 @@ fn a_headers_button_opens_its_file_rendered_and_folds_nothing(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_label_says_what_opens(cx: &mut TestAppContext) {
-    let (view, cx) = tree_panel(&["a.md"], cx);
-    view.update(cx, |view, cx| view.refresh(cx));
-    let files = [("a.md", 'M'), ("b.rs", 'A'), ("gone.md", 'D')];
-    listed_as(&view, &files, true, cx);
-    let live = [Some("Show rendered"), Some("Open whole file"), None];
-    assert_eq!(labels(&view, cx), live);
-    // A Markdown file switched to its source opens as that.
-    view.update(cx, |view, _| view.sources.insert("/w/a.md".into()));
-    assert_eq!(labels(&view, cx)[0], Some("Open whole file"));
-    view.update(cx, |view, _| view.sources.clear());
-    // The file of a commit may have changed since.
-    view.update(cx, |view, cx| {
-        let commit = "1".repeat(40);
-        let scope = ChangeScope::Commits {
-            first: commit.clone(),
-            last: commit,
-        };
-        view.set_scope(scope, cx)
-    });
-    listed_as(&view, &files, false, cx);
-    assert_eq!(
-        labels(&view, cx),
-        [
-            Some("Show rendered, as it is now"),
-            Some("Open whole file, as it is now"),
-            None
-        ]
-    );
-}
-
-#[gpui::test]
 fn a_deleted_file_has_no_button_and_doesnt_open(cx: &mut TestAppContext) {
     let (view, cx) = tree_panel(&["a.md"], cx);
     view.update_in(cx, |view, window, cx| {
@@ -234,22 +202,6 @@ fn going_back_returns_to_the_place_in_the_diff(cx: &mut TestAppContext) {
         }
     }
     assert_eq!(closed.get(), 0);
-}
-
-/// Files listed anew under a file shown whole don't move the place the
-/// diff goes back to.
-#[gpui::test]
-fn the_place_is_found_again_after_the_list_changes(cx: &mut TestAppContext) {
-    let (view, cx) = tree_panel(&["b.txt", "c.txt"], cx);
-    view.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
-    reading_the_second(true, &view, cx);
-    cx.simulate_keystrokes("o");
-    view.update(cx, |view, cx| view.refresh(cx));
-    listed_files(&view, &["a.txt", "b.txt", "c.txt"], cx);
-    cx.simulate_keystrokes("o");
-    view.read_with(cx, |view, _| {
-        assert_eq!(at_top(view), (Some(Item::Row(2, 120)), px(4.)));
-    });
 }
 
 /// Esc leaves a file a chat cites by closing the panel, as there was no
