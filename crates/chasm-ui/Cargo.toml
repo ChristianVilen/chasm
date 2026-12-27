@@ -13,7 +13,8 @@ chasm-core = { path = "../chasm-core" }
 gpui.workspace = true
 
 [features]
-# `notify::init_for_tests`, for hosts' tests.
+# `notify::init_for_tests`, for hosts' tests, and motion on whatever the
+# machine's Reduce Motion says.
 test-support = []
 
 [target.'cfg(target_os = "linux")'.dependencies]

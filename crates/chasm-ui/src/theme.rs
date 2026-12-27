@@ -181,11 +181,13 @@ pub fn hold_still() {
 
 /// Whether motion is reduced: as the system asks, or while a demo holds
 /// the clock still, so its screenshots come out the same, or asks for it
-/// with [`hold_still`].
+/// with [`hold_still`]. Tests start with motion on whatever machine they run
+/// on, and turn it off themselves.
 fn reduce_motion() -> bool {
+    let tests = cfg!(any(test, feature = "test-support"));
     chasm_core::clock::frozen()
         || STILL.load(std::sync::atomic::Ordering::Relaxed)
-        || system::reduce_motion()
+        || (!tests && system::reduce_motion())
 }
 
 /// Applies [`reduce_motion`] to GPUI and the hover fades.
