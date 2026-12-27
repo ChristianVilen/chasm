@@ -723,7 +723,7 @@ static void veil(ChasmBrowser *web) {
                    arguments:nil
                      inFrame:nil
               inContentWorld:WKContentWorld.defaultClientWorld
-           completionHandler:^(id result, NSError *error) {
+           completionHandler:^(__unused id result, __unused NSError *error) {
              lift();
            }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(),

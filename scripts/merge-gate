@@ -33,6 +33,9 @@
 # its changed key), the checks are skipped and the merge goes through. Other
 # worker errors and failed checks block it.
 #
+# On a Mac, Objective-C files of chasm-app that change, but for its tests',
+# must compile without warnings. That runs here, whatever the worker does.
+#
 # checkle keeps no result cache, so each gate runs its checks again. Logs of
 # a failure are in target/check-logs. Bypassing the gate with
 # `workmux merge --no-verify` or `--no-hooks` is not allowed; see AGENTS.md.
@@ -81,6 +84,17 @@ fi
 
 if [[ ${RROUTE-} != 0 && -n ${RROUTE_SIDE-} ]]; then
   refuse "run the merge gate outside a routed command"
+fi
+
+# The Linux worker has no macOS SDK, so only a Mac can check the app's
+# Objective-C. The flags are those of chasm-app's build script and the
+# warnings cc turns on.
+if [[ $OSTYPE == darwin* ]]; then
+  for path in "${live[@]}"; do
+    [[ $path == crates/chasm-app/*.m && $path != *Test.m && -f $path ]] || continue
+    xcrun clang -fsyntax-only -fobjc-arc -fblocks -Wall -Wextra -Werror "$path" ||
+      refuse "$path has compiler warnings or errors; fix them, then merge again"
+  done
 fi
 
 # A gate must compare fixtures even when the caller normally updates them.

@@ -240,6 +240,23 @@ done
 PROBE_STATUS=2 gate "an unexpected probe status blocks the merge" 1 "" "rroute status 2"
 probes "status host=fake relay="
 
+# The app's Objective-C is checked on a Mac alone, before anything is routed.
+cat >"$bin/xcrun" <<'FAKE'
+#!/usr/bin/env bash
+! grep -q WARNS "${!#}"
+FAKE
+chmod +x "$bin/xcrun"
+previous=$(git branch --show-current)
+branch objective-c
+echo WARNS >crates/chasm-app/src/ViewTest.m
+change crates/chasm-app/src/View.m
+OSTYPE=darwin gate "clean Objective-C goes on to the checks" 0 "gate-app"
+echo WARNS >crates/chasm-app/src/View.m
+change crates/chasm-app/src/View.m
+OSTYPE=darwin gate "a warning in Objective-C blocks the merge" 1 "" "View.m has compiler warnings"
+OSTYPE=linux-gnu gate "Objective-C isn't checked off a Mac" 0 "gate-app"
+git checkout -q "$previous"
+
 without_rroute=$work/without-rroute
 mkdir "$without_rroute"
 for tool in bash git paste grep; do
