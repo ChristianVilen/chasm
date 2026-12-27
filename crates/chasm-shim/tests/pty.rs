@@ -530,7 +530,6 @@ fn viewer_input_reaches_the_shell_and_it_survives_a_killed_client() {
 /// the shell, even if the shim finds the connection closed before it has
 /// read all of it.
 #[test]
-#[ignore = "flaky"]
 fn input_sent_just_before_a_viewer_closes_reaches_the_shell() {
     let session = Session::shell();
     let mut viewer = session.connect(Role::Viewer, true);

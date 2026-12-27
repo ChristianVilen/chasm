@@ -694,10 +694,13 @@ fn send(stream: &mut IpcStream, id: u64, features: Features, event: &Event) -> S
             debug_assert!(false, "connection {id}: {e}");
             Sent::Failed
         }
+        // macOS says `NotConnected` when the client closes during the write.
         Err(chasm_shim_protocol::Error::Io(e))
             if matches!(
                 e.kind(),
-                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::NotConnected
             ) =>
         {
             Sent::HungUp
