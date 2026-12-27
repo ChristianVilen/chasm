@@ -66,14 +66,18 @@ impl Folder {
 }
 
 impl Store {
-    /// The store of `project`, whose folder is `root`, and whether it is to
+    /// The store of `project`, whose folder on this machine is `root`, and whether it is to
     /// be cleared before use, as it holds another folder's data.
-    pub fn open(data_dir: &Path, project: &ProjectId, root: &Path) -> io::Result<(Self, bool)> {
+    pub fn open(
+        data_dir: &Path,
+        project: &ProjectId,
+        root: Option<&Path>,
+    ) -> io::Result<(Self, bool)> {
         if project.0.is_empty() || !project.0.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err(io::Error::other(format!("bad project ID {:?}", project.0)));
         }
         let dir = data_dir.join(DIR).join(&project.0);
-        let folder = Folder::at(root);
+        let folder = root.and_then(Folder::at);
         let kept: Option<Record> = match std::fs::read(dir.join(RECORD)) {
             Ok(bytes) => serde_json::from_slice(&bytes).ok(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -100,10 +104,10 @@ impl Store {
     }
 
     /// Records that what the store holds is of the folder at `root`.
-    fn record(&self, root: &Path) -> io::Result<()> {
+    fn record(&self, root: Option<&Path>) -> io::Result<()> {
         let record = Record {
             id: self.id.clone(),
-            folder: Folder::at(root),
+            folder: root.and_then(Folder::at),
         };
         let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         chasm_run::session_dir::write_atomic(&self.dir, RECORD, &bytes)
@@ -111,10 +115,10 @@ impl Store {
 }
 
 impl Shell {
-    fn project_root(&self, project: &ProjectId) -> Option<String> {
-        (self.all.projects.iter())
-            .find(|p| p.id == *project)
-            .map(|p| p.root.clone())
+    /// The folder on this machine of the project at `root`, whose data a
+    /// store has: none for a server's project.
+    fn folder_here(&self, root: &str) -> Option<PathBuf> {
+        self.host.id().is_local().then(|| PathBuf::from(root))
     }
 
     /// Gives `browser` the store of its chat's project, once that is known
@@ -138,8 +142,10 @@ impl Shell {
             return;
         }
         let project = project.clone();
-        let store = self.project_root(&project).and_then(|root| {
-            let opened = Store::open(&self.paths.data_dir, &project, Path::new(&root));
+        let root =
+            (self.all.projects.iter().find(|p| p.id == project)).map(|p| self.folder_here(&p.root));
+        let store = root.and_then(|root| {
+            let opened = Store::open(&self.paths.data_dir, &project, root.as_deref());
             let (store, stale) = opened
                 .inspect_err(|e| eprintln!("chasm-app: browser data of {}: {e}", project.0))
                 .ok()?;
@@ -162,7 +168,7 @@ impl Shell {
         &mut self,
         project: &ProjectId,
         store: Store,
-        root: String,
+        root: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let open: Vec<_> = (self.browsers.values())
@@ -182,7 +188,7 @@ impl Shell {
         }
         cx.background_spawn(async move {
             let result = match cleared.await {
-                Ok(()) => (store.record(Path::new(&root))).map_err(|e| e.to_string()),
+                Ok(()) => (store.record(root.as_deref())).map_err(|e| e.to_string()),
                 failed => failed,
             };
             result.inspect_err(|e| eprintln!("chasm-app: clear browser data: {e}"))
@@ -208,9 +214,9 @@ impl Shell {
         let (id, name, root) = (
             project.id.clone(),
             project.name.clone(),
-            project.root.clone(),
+            self.folder_here(&project.root),
         );
-        let cleared = match Store::open(&self.paths.data_dir, &id, Path::new(&root)) {
+        let cleared = match Store::open(&self.paths.data_dir, &id, root.as_deref()) {
             Ok((store, _)) => self.clear_store(&id, store, root, cx),
             Err(e) => Task::ready(Err(e.to_string())),
         };
@@ -236,7 +242,7 @@ mod tests {
     use super::*;
 
     fn open(data: &Path, project: &str, root: &Path) -> (Store, bool) {
-        Store::open(data, &ProjectId(project.into()), root).unwrap()
+        Store::open(data, &ProjectId(project.into()), Some(root)).unwrap()
     }
 
     #[test]
@@ -255,7 +261,7 @@ mod tests {
         assert!(a.dir != b.dir && a.dir != other.dir);
         let lengths: Vec<_> = a.id.split('-').map(str::len).collect();
         assert_eq!(lengths, [8, 4, 4, 4, 12]);
-        assert!(Store::open(&one, &ProjectId("../b".into()), &outer).is_err());
+        assert!(Store::open(&one, &ProjectId("../b".into()), Some(&outer)).is_err());
     }
 
     #[test]
@@ -273,8 +279,17 @@ mod tests {
         assert!(!open(tmp.path(), "a", &root).1);
         std::fs::create_dir(&root).unwrap();
         assert_eq!(open(tmp.path(), "a", &root), (store.clone(), true));
-        store.record(&root).unwrap();
+        store.record(Some(&root)).unwrap();
         assert!(!open(tmp.path(), "a", &root).1);
+    }
+
+    #[test]
+    fn a_servers_project_keeps_its_data_whatever_is_here() {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = || Store::open(tmp.path(), &ProjectId("a".into()), None).unwrap();
+        let (store, stale) = open();
+        assert!(!stale);
+        assert_eq!(open(), (store, false));
     }
 
     #[test]
