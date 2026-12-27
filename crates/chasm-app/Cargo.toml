@@ -86,6 +86,7 @@ objc2-foundation = { workspace = true, features = ["std", "NSString", "NSURL"] }
 objc2-app-kit = { workspace = true, features = [
     "std",
     "NSApplication",
+    "NSPasteboard",
     "NSResponder",
     "NSView",
     "NSWindow",

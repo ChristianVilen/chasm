@@ -13,6 +13,8 @@ mod chat;
 mod chooser;
 mod cleanup;
 mod close_project;
+#[cfg(all(target_os = "macos", any(debug_assertions, feature = "dev-control")))]
+mod demo_clipboard;
 mod dev_control;
 mod display_blob;
 mod file_actions;
@@ -111,6 +113,8 @@ fn main() -> Result<()> {
     // SAFETY: no other thread has started yet.
     unsafe { launch_env::settle() };
     chasm_core::startup("chasm-app", chasm_build::BUILD_ID);
+    #[cfg(all(target_os = "macos", any(debug_assertions, feature = "dev-control")))]
+    demo_clipboard::init(std::env::var_os(chasm_core::clock::ENV).as_deref());
     // Windowless, for installing the page helper and checking it works.
     #[cfg(target_os = "linux")]
     {

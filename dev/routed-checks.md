@@ -200,6 +200,11 @@ Use a local Mac demo (`--local`) instead for:
 - Pixel-level review and screenshots shared with the user (native 2×,
   omit `--scale`). Linux fonts and spacing differ.
 
+A Mac demo has its own clipboard: copy and paste work inside it, but it can't
+check copying to or from other apps. Pages in the browser pane, and programs
+such as `pbcopy` run in a demo's terminal, still use the user's clipboard, so
+don't copy or paste with those.
+
 ## Temporary checkouts
 
 The worker mirrors a checkout at its absolute path. For a merge preview or
