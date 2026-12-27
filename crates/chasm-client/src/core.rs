@@ -167,6 +167,10 @@ pub enum Event {
         call: u64,
         request: chasm_protocol::BrowserCall,
     },
+    /// Nobody waits for the answer to this [`Self::BrowserCall`] any more.
+    BrowserCallEnded {
+        call: u64,
+    },
     State(ConnState),
     /// A remote host's identity changed (host key, store ID, or channel).
     /// Automatic retries stop and pending actions are held until deliberate
@@ -581,6 +585,14 @@ impl ClientCore {
             ServerMsg::BrowserCall { call, request } => {
                 let call = self.browser_call(call);
                 fx.events.push(Event::BrowserCall { call, request })
+            }
+            ServerMsg::BrowserCallEnded { call: theirs } => {
+                let ours = (self.browser_calls.iter())
+                    .find_map(|(&ours, &call)| (call == theirs).then_some(ours));
+                if let Some(call) = ours {
+                    self.browser_calls.remove(&call);
+                    fx.events.push(Event::BrowserCallEnded { call })
+                }
             }
             ServerMsg::WorktreeRemoved {
                 worktree,
@@ -1265,6 +1277,13 @@ mod tests {
         let new = call(&mut c, 2);
         assert_eq!(sent(c.browser_reply(old, reply("late"))), None);
         assert_eq!(sent(c.browser_reply(new, reply("new"))), Some(2));
+        // One whose caller left is known by the same number, and not
+        // answered.
+        let left = call(&mut c, 3);
+        let ended = |c: &mut ClientCore| c.on_msg(ServerMsg::BrowserCallEnded { call: 3 }).events;
+        assert_eq!(ended(&mut c), [Event::BrowserCallEnded { call: left }]);
+        assert_eq!(sent(c.browser_reply(left, reply("late"))), None);
+        assert!(ended(&mut c).is_empty());
     }
 
     #[test]

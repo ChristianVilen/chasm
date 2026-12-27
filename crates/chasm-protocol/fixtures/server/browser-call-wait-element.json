@@ -1,0 +1,15 @@
+{
+  "BrowserCall": {
+    "call": 7,
+    "request": {
+      "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+      "command": {
+        "Wait": {
+          "what": { "Element": { "target": "#saved" } },
+          "gone": false,
+          "limit_ms": 10000
+        }
+      }
+    }
+  }
+}

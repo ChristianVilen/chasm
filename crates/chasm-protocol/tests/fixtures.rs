@@ -477,6 +477,7 @@ fn fixtures_cover_every_variant() {
             "BrowserCommand",
             variants::<chasm_protocol::BrowserCommand>(),
         ),
+        ("PageSight", variants::<chasm_protocol::PageSight>()),
         ("CtlResponse", variants::<ctl::Response>()),
         ("CtlRunState", variants::<ctl::RunState>()),
         ("Phase", variants::<ctl::Phase>()),

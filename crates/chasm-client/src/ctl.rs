@@ -120,15 +120,21 @@ impl Session {
     /// connection may be partway through a frame: it is shut down, and
     /// later requests fail.
     pub fn request(&mut self, request: &Request) -> io::Result<Response> {
-        // chasmd waits up to 30 s for a browser call's page.
-        let script = matches!(request, Request::RunScript(_) | Request::Browser(_));
-        if script {
-            self.reader
-                .get_ref()
-                .set_read_timeout(Some(Duration::from_secs(45)))?;
+        let longer = match request {
+            // chasmd waits up to 30 s for a browser call's page, and for one
+            // that waits itself, that much longer.
+            Request::Browser(call) => {
+                let waits = call.command.wait_limit().unwrap_or_default();
+                Some(Duration::from_secs(45) + waits)
+            }
+            Request::RunScript(_) => Some(Duration::from_secs(45)),
+            _ => None,
+        };
+        if longer.is_some() {
+            self.reader.get_ref().set_read_timeout(longer)?;
         }
         let result = self.exchange(request);
-        if script && result.is_ok() {
+        if longer.is_some() && result.is_ok() {
             self.reader.get_ref().set_read_timeout(Some(TIMEOUT))?;
         }
         if result.is_err() {

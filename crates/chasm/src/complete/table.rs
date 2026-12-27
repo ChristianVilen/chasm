@@ -205,7 +205,7 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
             | "target" | "ui_state",
         ) => Free,
         // What only the page, or only the agent's transcript, holds.
-        (["browser", ..], "element" | "key") => Free,
+        (["browser", ..], "element" | "key" | "expect" | "expect_gone") => Free,
         (["ctl", "act", _], "at" | "to" | "resume" | "token") => Free,
         // Actions, revisions and places that a command printed.
         (

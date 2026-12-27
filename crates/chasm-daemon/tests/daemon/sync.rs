@@ -644,6 +644,77 @@ fn browser_calls_are_answered_by_the_app() {
     );
 }
 
+/// Calls that wait for something on a page leave room for the others, and
+/// the app hears when nobody waits for one any more.
+#[test]
+fn browser_waits_hold_up_nothing_and_end_with_their_caller() {
+    let live = Live::new(&[&script(1, 1, 0)]);
+    let (session, _) = live.new_session();
+    let connect = |kind| {
+        let mut conn = Raw::hello(&live.env.paths, kind, PROTOCOL, chasm_build::BUILD_SEQ);
+        assert!(matches!(conn.recv(), Some(ServerMsg::Welcome { .. })));
+        conn
+    };
+    let mut app = connect(ClientKind::App);
+    let ask = |caller: &mut Raw, req, command| {
+        let session = sid_of(&session);
+        caller.send(&ClientMsg::Ctl {
+            req: FetchId(req),
+            request: Box::new(Ctl::Browser(chasm_protocol::BrowserCall {
+                session,
+                command,
+            })),
+        })
+    };
+    let asked = |app: &mut Raw| match app.recv() {
+        Some(ServerMsg::BrowserCall { call, .. }) => call,
+        other => panic!("expected a call, got {other:?}"),
+    };
+    let mut waiting = connect(ClientKind::Ctl);
+    // More than chasmd takes of any other browser call at once.
+    let waits: Vec<u64> = (0..12)
+        .map(|req| {
+            let what = chasm_protocol::PageSight::Text {
+                text: "Saved".into(),
+            };
+            let command = chasm_protocol::BrowserCommand::Wait {
+                what,
+                gone: false,
+                limit_ms: chasm_protocol::BrowserCommand::MAX_WAIT_MS,
+            };
+            ask(&mut waiting, req, command);
+            asked(&mut app)
+        })
+        .collect();
+
+    let mut caller = connect(ClientKind::Ctl);
+    ask(&mut caller, 1, chasm_protocol::BrowserCommand::Snapshot {});
+    let call = asked(&mut app);
+    let reply = chasm_protocol::BrowserReply {
+        text: "heading".into(),
+        log: String::new(),
+        picture: None,
+    };
+    app.send(&ClientMsg::BrowserReply {
+        call,
+        result: Ok(reply.clone()),
+    });
+    let Some(ServerMsg::CtlResult { response, .. }) = caller.recv() else {
+        panic!("expected the answer")
+    };
+    assert_eq!(*response, Response::Browser(reply));
+
+    drop(waiting);
+    let mut ended: Vec<u64> = (waits.iter())
+        .map(|_| match app.recv() {
+            Some(ServerMsg::BrowserCallEnded { call }) => call,
+            other => panic!("expected an end, got {other:?}"),
+        })
+        .collect();
+    ended.sort();
+    assert_eq!(ended, waits);
+}
+
 /// chasmd refuses to stop for an older build, welcomes an older client, and
 /// refuses a protocol it doesn't speak; an app is refused while another
 /// holds the UI lock; unknown and terminal actions are unsupported.

@@ -89,6 +89,7 @@ pub struct Acked {
 impl EventEmitter<Acked> for SyncHub {}
 impl EventEmitter<chasm_protocol::OpenBrowser> for SyncHub {}
 impl EventEmitter<super::state::BrowserCalled> for SyncHub {}
+impl EventEmitter<super::state::BrowserCallEnded> for SyncHub {}
 
 /// A fetch's result, delivered once to the view that asked, by
 /// [`SyncHub::fetch_to`] or [`SyncHub::fetch_then`]; never broadcast.
@@ -424,6 +425,9 @@ impl SyncHub {
         }
         for call in changes.browser_calls {
             cx.emit(call);
+        }
+        for ended in changes.browser_ended {
+            cx.emit(ended);
         }
     }
 

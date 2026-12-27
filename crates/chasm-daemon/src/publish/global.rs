@@ -124,9 +124,11 @@ pub enum GlobalMsg {
         reply: Sender<Result<chasm_protocol::BrowserReply, String>>,
     },
     /// Forward an agent's browser call to the channel's app; `reply`
-    /// gets the app's answer, or is dropped if the app goes first.
+    /// gets the app's answer, or is dropped if the app or the `caller`
+    /// goes first.
     BrowserCall {
         request: chasm_protocol::BrowserCall,
+        caller: Arc<Conn>,
         reply: Sender<Result<chasm_protocol::BrowserReply, String>>,
     },
     /// The app's answer to browser call `call`, on connection `conn`.
@@ -529,9 +531,8 @@ struct Actor {
     subs: Vec<(Arc<Conn>, SubId)>,
     /// `Workspace` subscriptions.
     workspace: Vec<(Arc<Conn>, SubId)>,
-    /// Browser calls the app hasn't answered, by call, with the app's
-    /// connection.
-    browser_calls: HashMap<u64, (ConnId, Sender<Result<chasm_protocol::BrowserReply, String>>)>,
+    /// Browser calls the app hasn't answered, by call.
+    browser_calls: HashMap<u64, browser::Asked>,
     next_browser_call: u64,
     sessions: BTreeMap<SessionId, SessionEntry>,
     /// Working directories handed to the catalog.
@@ -965,30 +966,27 @@ impl Actor {
                 let _ = done.send(());
             }
             GlobalMsg::OpenBrowser { mut open, reply } => {
-                self.ask_app(open.session, reply, |call| {
+                self.ask_app(open.session, None, reply, |call| {
                     open.call = Some(call);
                     ServerMsg::OpenBrowser(open)
                 });
             }
-            GlobalMsg::BrowserCall { request, reply } => {
-                self.ask_app(request.session, reply, |call| ServerMsg::BrowserCall {
-                    call,
-                    request,
+            GlobalMsg::BrowserCall {
+                request,
+                caller,
+                reply,
+            } => {
+                let session = request.session;
+                self.ask_app(session, Some(&caller), reply, |call| {
+                    ServerMsg::BrowserCall { call, request }
                 });
             }
-            GlobalMsg::BrowserReply { conn, call, result } => {
-                if let Some((app, _)) = self.browser_calls.get(&call)
-                    && *app == conn
-                    && let Some((_, reply)) = self.browser_calls.remove(&call)
-                {
-                    let _ = reply.send(result);
-                }
-            }
+            GlobalMsg::BrowserReply { conn, call, result } => self.app_answered(conn, call, result),
             GlobalMsg::Broadcast(msg) => self.broadcast(msg),
             GlobalMsg::Rearm => self.rearm(),
             GlobalMsg::Closed(id) => {
                 self.welcomed.remove(&id);
-                self.browser_calls.retain(|_, (conn, _)| *conn != id);
+                self.end_browser_calls(id);
                 self.subs.retain(|(conn, _)| conn.id != id);
                 self.workspace.retain(|(conn, _)| conn.id != id);
             }

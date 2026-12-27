@@ -189,6 +189,37 @@ pub enum BrowserCommand {
         clear: bool,
     },
     Reload {},
+    /// Waits until the page shows `what`, or no longer does if `gone`, for
+    /// `limit_ms` at most and [`Self::MAX_WAIT_MS`] whatever it says. It
+    /// ends early with [`ServerMsg::BrowserCallEnded`].
+    Wait {
+        what: PageSight,
+        #[serde(default)]
+        gone: bool,
+        limit_ms: u32,
+    },
+}
+
+impl BrowserCommand {
+    pub const MAX_WAIT_MS: u32 = 120_000;
+
+    /// How long a [`Self::Wait`] may go on; `None` for any other command.
+    pub fn wait_limit(&self) -> Option<std::time::Duration> {
+        let Self::Wait { limit_ms, .. } = self else {
+            return None;
+        };
+        let ms = (*limit_ms).min(Self::MAX_WAIT_MS);
+        Some(std::time::Duration::from_millis(ms.into()))
+    }
+}
+
+/// What a [`BrowserCommand::Wait`] looks for among what the page shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageSight {
+    /// An element, by a reference from a snapshot or a CSS selector.
+    Element { target: String },
+    /// A text, in any case and with any white space between its words.
+    Text { text: String },
 }
 
 /// What the page answered a [`BrowserCall`], as text for the agent. Its
@@ -226,6 +257,12 @@ pub enum ServerMsg {
     BrowserCall {
         call: u64,
         request: BrowserCall,
+    },
+    /// Whoever made the [`ServerMsg::BrowserCall`] `call` is gone, so a
+    /// [`BrowserCommand::Wait`] ends. Any other command runs on, and an
+    /// answer is ignored.
+    BrowserCallEnded {
+        call: u64,
     },
     /// Accepts a `Hello`.
     Welcome {

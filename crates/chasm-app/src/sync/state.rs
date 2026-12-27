@@ -47,6 +47,7 @@ pub struct SyncState {
     edges: Vec<AttentionEdge>,
     browsers: Vec<chasm_protocol::OpenBrowser>,
     browser_calls: Vec<BrowserCalled>,
+    browser_ended: Vec<BrowserCallEnded>,
     /// Counts the connections chasmd welcomed.
     connection: u64,
     /// The build of the chasmd that last welcomed the app: its ID and
@@ -114,6 +115,8 @@ pub struct Changes {
     pub browsers: Vec<chasm_protocol::OpenBrowser>,
     /// Agents' browser calls, in the order they arrived.
     pub browser_calls: Vec<BrowserCalled>,
+    /// Those whose caller left, which may be among [`Self::browser_calls`].
+    pub browser_ended: Vec<BrowserCallEnded>,
 }
 
 /// An agent's call on a chat's browser, to answer under `call`.
@@ -122,6 +125,10 @@ pub struct BrowserCalled {
     pub call: u64,
     pub request: chasm_protocol::BrowserCall,
 }
+
+/// Nobody waits for the answer to this [`BrowserCalled::call`] any more.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BrowserCallEnded(pub u64);
 
 /// How much one pump turn may do before it lets the UI run.
 #[derive(Clone, Copy, Debug)]
@@ -159,6 +166,7 @@ impl Default for SyncState {
             edges: Vec::new(),
             browsers: Vec::new(),
             browser_calls: Vec::new(),
+            browser_ended: Vec::new(),
             connection: 0,
             daemon_build: None,
             store_id: None,
@@ -282,6 +290,7 @@ impl SyncState {
             self.edges.clear();
             self.browsers.clear();
             self.browser_calls.clear();
+            self.browser_ended.clear();
             self.dirty.extend(self.store.handles().map(|h| (h, None)));
         }
         self.status_changed = true;
@@ -509,7 +518,8 @@ impl SyncState {
                 | Event::Locked
                 | Event::Attention { .. }
                 | Event::OpenBrowser(_)
-                | Event::BrowserCall { .. } => return None,
+                | Event::BrowserCall { .. }
+                | Event::BrowserCallEnded { .. } => return None,
                 Event::Ack { .. } | Event::Fetched { .. } => {}
                 _ => return None,
             }
@@ -546,6 +556,7 @@ impl SyncState {
                     self.edges.clear();
                     self.browsers.clear();
                     self.browser_calls.clear();
+                    self.browser_ended.clear();
                 }
                 self.status_changed = true;
                 // Views turn stale or current with the connection.
@@ -629,6 +640,10 @@ impl SyncState {
             }
             Event::BrowserCall { call, request } => {
                 self.browser_calls.push(BrowserCalled { call, request });
+                return None;
+            }
+            Event::BrowserCallEnded { call } => {
+                self.browser_ended.push(BrowserCallEnded(call));
                 return None;
             }
             Event::WorktreeRemoved {
@@ -748,6 +763,7 @@ impl SyncState {
             edges: std::mem::take(&mut self.edges),
             browsers: std::mem::take(&mut self.browsers),
             browser_calls: std::mem::take(&mut self.browser_calls),
+            browser_ended: std::mem::take(&mut self.browser_ended),
         }
     }
 }
@@ -927,6 +943,7 @@ pub(crate) mod tests {
                 edges: Vec::new(),
                 browsers: Vec::new(),
                 browser_calls: Vec::new(),
+                browser_ended: Vec::new(),
             }
         );
     }
@@ -1172,6 +1189,7 @@ pub(crate) mod tests {
                 edges: Vec::new(),
                 browsers: Vec::new(),
                 browser_calls: Vec::new(),
+                browser_ended: Vec::new(),
             }
         );
         assert_eq!(state.take_changes(), Changes::default());

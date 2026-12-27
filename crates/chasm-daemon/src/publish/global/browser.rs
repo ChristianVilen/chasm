@@ -1,15 +1,30 @@
 use super::*;
 
+type Answer = Result<chasm_protocol::BrowserReply, String>;
+
+/// What the app was asked and hasn't answered.
+pub(super) struct Asked {
+    app: ConnId,
+    /// Whose leaving ends it.
+    caller: Option<ConnId>,
+    reply: Sender<Answer>,
+}
+
 impl Actor {
     /// Sends the app what `msg` makes of the call's number, and has its
     /// answer go to `reply`. The app answers every call, if late; an entry
-    /// whose asker gave up waits for that answer or the app to go.
+    /// whose asker gave up waits for that answer or for either to go.
     pub(super) fn ask_app(
         &mut self,
         session: SessionId,
-        reply: Sender<Result<chasm_protocol::BrowserReply, String>>,
+        caller: Option<&Conn>,
+        reply: Sender<Answer>,
         msg: impl FnOnce(u64) -> ServerMsg,
     ) {
+        // It left before its call got here, so nothing would end it.
+        if caller.is_some_and(Conn::is_closed) {
+            return;
+        }
         self.next_browser_call += 1;
         let call = self.next_browser_call;
         let sent = self.app_for(session).and_then(|app| {
@@ -17,12 +32,37 @@ impl Actor {
         });
         match sent {
             Ok(app) => {
-                self.browser_calls.insert(call, (app, reply));
+                let caller = caller.map(|c| c.id);
+                self.browser_calls
+                    .insert(call, Asked { app, caller, reply });
             }
             Err(e) => {
                 let _ = reply.send(Err(e.into()));
             }
         }
+    }
+
+    /// Passes on what the app on `conn` answered to `call`.
+    pub(super) fn app_answered(&mut self, conn: ConnId, call: u64, result: Answer) {
+        if self.browser_calls.get(&call).is_some_and(|a| a.app == conn)
+            && let Some(asked) = self.browser_calls.remove(&call)
+        {
+            let _ = asked.reply.send(result);
+        }
+    }
+
+    /// Forgets the calls of a connection that closed: those the app on it
+    /// won't answer any more, and those nobody waits for, which the app is
+    /// told of.
+    pub(super) fn end_browser_calls(&mut self, closed: ConnId) {
+        let welcomed = &self.welcomed;
+        self.browser_calls.retain(|&call, asked| {
+            let left = asked.caller == Some(closed);
+            if left && let Some(app) = welcomed.get(&asked.app) {
+                app.push_global(ServerMsg::BrowserCallEnded { call });
+            }
+            !left && asked.app != closed
+        });
     }
 
     /// The app that shows `session`'s browser: the channel's, when the

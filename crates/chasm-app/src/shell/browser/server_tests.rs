@@ -646,6 +646,126 @@ fn an_agent_s_reload_waits_for_the_page(cx: &mut TestAppContext) {
     assert!(answered.unwrap().1.unwrap().text.starts_with("Reloaded"));
 }
 
+const SHOWS: &str = r#"{"ok":true,"shows":true,"complete":true}"#;
+const SHOWS_NOT: &str = r#"{"ok":true,"shows":false,"complete":true}"#;
+/// As of a new page that has only begun to load.
+const EMPTY: &str = r#"{"ok":true,"shows":false,"complete":false}"#;
+
+impl Fixture {
+    /// Starts to wait as call `call`.
+    fn wait(&self, call: u64, gone: bool, limit_ms: u32, cx: &mut VisualTestContext) {
+        let what = chasm_protocol::PageSight::Text {
+            text: "Saved".into(),
+        };
+        let command = chasm_protocol::BrowserCommand::Wait {
+            what,
+            gone,
+            limit_ms,
+        };
+        (self.pane).update_in(cx, |b, w, cx| b.agent_call(call, command, w, cx));
+        cx.run_until_parked();
+    }
+
+    fn sight(&self, sight: &'static str, cx: &mut VisualTestContext) {
+        self.pane.update(cx, |b, _| b.sight = Some(sight));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+
+    /// The calls answered since last asked.
+    fn answers(&self, cx: &mut VisualTestContext) -> Vec<(u64, Result<String, String>)> {
+        let replies = self
+            .hub
+            .update(cx, |h, _| std::mem::take(&mut h.browser_replies));
+        (replies.into_iter())
+            .map(|(call, answer)| (call, answer.map(|reply| reply.text)))
+            .collect()
+    }
+}
+
+#[gpui::test]
+fn an_agent_s_wait_goes_on_until_the_page_shows_it(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    f.open("localhost:5173", cx);
+    f.sight(SHOWS_NOT, cx);
+    f.wait(1, false, 60_000, cx);
+    f.wait(2, true, 60_000, cx);
+    let said = |text: &str| Ok(text.to_owned());
+    assert_eq!(
+        f.answers(cx),
+        [(2, said("Waited.\nExpected \"Saved\" gone: yes."))],
+        "it isn't there already, and the other wait doesn't hold it up"
+    );
+    // A page on its way elsewhere may still answer for the last one.
+    f.hear(Event::Status(Some(LOADING.into())), cx);
+    f.sight(SHOWS, cx);
+    assert_eq!(f.answers(cx), []);
+    f.hear(Event::Status(None), cx);
+    f.sight(SHOWS, cx);
+    assert_eq!(
+        f.answers(cx),
+        [(1, said("Waited.\nExpected \"Saved\": yes."))]
+    );
+
+    // Nor is all gone from a page that has only begun.
+    f.wait(3, true, 60_000, cx);
+    f.sight(EMPTY, cx);
+    assert_eq!(f.answers(cx), []);
+    f.sight(SHOWS_NOT, cx);
+    assert_eq!(f.answers(cx).len(), 1);
+    assert_eq!(f.pane.read_with(cx, |b, _| b.agent_calls), 0);
+}
+
+#[gpui::test]
+fn an_agent_s_wait_that_can_t_or_doesn_t_come_says_why(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    f.open("localhost:5173", cx);
+    let told = |sight, gone, limit_ms, cx: &mut VisualTestContext| {
+        f.sight(sight, cx);
+        f.wait(1, gone, limit_ms, cx);
+        let mut answers = f.answers(cx);
+        assert_eq!(answers.len(), 1, "{sight}");
+        answers.remove(0).1.unwrap_err()
+    };
+    assert_eq!(
+        told(SHOWS_NOT, false, 0, cx),
+        "It didn't come within 0 s.\nExpected \"Saved\": no."
+    );
+    assert_eq!(
+        told(SHOWS, true, 0, cx),
+        "It didn't come within 0 s.\nExpected \"Saved\" gone: no."
+    );
+    let refused = r#"{"ok":false,"error":"p[ is no selector"}"#;
+    assert_eq!(told(refused, false, 60_000, cx), "p[ is no selector");
+    let lost = r#"{"ok":true,"shows":false,"complete":true,"lost":true}"#;
+    assert!(told(lost, false, 60_000, cx).contains("not on the page any more"));
+
+    f.hear(Event::Status(Some("It refused.".into())), cx);
+    let trouble = told(SHOWS, false, 0, cx);
+    assert!(
+        trouble.contains("The page didn't load: It refused."),
+        "{trouble}"
+    );
+}
+
+#[gpui::test]
+fn an_agent_s_wait_ends_with_its_caller_or_the_pane(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(1, cx);
+    f.open("localhost:5173", cx);
+    f.sight(SHOWS_NOT, cx);
+    for call in [1, 2] {
+        f.wait(call, false, 60_000, cx);
+    }
+    f.pane.update(cx, |b, _| b.waits.remove(&1));
+    cx.run_until_parked();
+    let answered: Vec<_> = f.answers(cx).into_iter().map(|(call, _)| call).collect();
+    assert_eq!(answered, [1]);
+    // As the pane does when it closes.
+    f.pane.update(cx, |b, _| b.waits.clear());
+    cx.run_until_parked();
+    assert_eq!(f.answers(cx), [(2, Err("The browser closed.".into()))]);
+}
+
 #[gpui::test]
 fn a_pane_on_this_machine_forwards_nothing(cx: &mut TestAppContext) {
     let (f, cx) = fixture(1, cx);

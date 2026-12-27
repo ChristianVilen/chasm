@@ -8,7 +8,7 @@ use chasm_core::channel::ChannelPaths;
 use chasm_core::pictures;
 use chasm_model::SessionId;
 use chasm_protocol::{
-    BrowserCall, BrowserCommand, BrowserReply, BrowserUrl, OpenBrowser, PageSize, ctl,
+    BrowserCall, BrowserCommand, BrowserReply, BrowserUrl, OpenBrowser, PageSight, PageSize, ctl,
 };
 
 #[derive(clap::Subcommand)]
@@ -72,6 +72,44 @@ pub enum Command {
         /// The element: a snapshot reference or a CSS selector
         #[arg(long = "on", value_name = "ELEMENT")]
         element: Option<String>,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Wait until the page shows something, or no longer does. It returns
+    /// as soon as that holds, also if it does already, and goes on waiting
+    /// while the page navigates or reloads.
+    ///
+    /// Something shows if a user would see it by scrolling. It has a size,
+    /// and neither it nor what it is in is display: none, visibility:
+    /// hidden, fully transparent or folded to no height. Text matches in any
+    /// case, with any white space between words, also where it is split over
+    /// elements, and as the value or placeholder of a field. Open shadow
+    /// roots and same-origin iframes count. A selector matches within the
+    /// page, one shadow root or one iframe, never across them. Not looked
+    /// at: closed shadow roots, other origins' iframes, text in CSS, images
+    /// or a canvas, and whether something else lies on top.
+    /// Example: chasm browser wait --expect-gone "Loading" --limit 60
+    Wait {
+        /// The element that is to show: a CSS selector or a snapshot
+        /// reference
+        #[arg(
+            required_unless_present_any = ["expect", "expect_gone"],
+            conflicts_with_all = ["expect", "expect_gone"]
+        )]
+        element: Option<String>,
+        /// Wait until the element is gone, such as a spinner
+        #[arg(long, requires = "element")]
+        gone: bool,
+        /// Wait until this text is on the page
+        #[arg(long, value_name = "TEXT")]
+        expect: Option<String>,
+        /// Wait until this text is gone from the page
+        #[arg(long, value_name = "TEXT", conflicts_with = "expect")]
+        expect_gone: Option<String>,
+        /// How long to wait at most, in seconds, up to 120
+        #[arg(long, value_name = "SECONDS", default_value_t = 10,
+              value_parser = clap::value_parser!(u32).range(1..=120))]
+        limit: u32,
         #[command(flatten)]
         target: Target,
     },
@@ -165,6 +203,29 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<()> {
                 key,
             },
         ),
+        Command::Wait {
+            element,
+            gone,
+            expect,
+            expect_gone,
+            limit,
+            target,
+        } => {
+            let gone = gone || expect_gone.is_some();
+            let what = match (element, expect.or(expect_gone)) {
+                (Some(target), _) => PageSight::Element { target },
+                (None, text) => PageSight::Text {
+                    text: text.unwrap_or_default(),
+                },
+            };
+            let limit_ms = limit * 1000;
+            let wait = BrowserCommand::Wait {
+                what,
+                gone,
+                limit_ms,
+            };
+            (target, wait)
+        }
         Command::Eval { code, target } => {
             let expression = if code == "-" {
                 std::io::read_to_string(std::io::stdin()).context("cannot read stdin")?

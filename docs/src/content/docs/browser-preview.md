@@ -9,7 +9,7 @@ When you're building a web app, open the built-in browser preview beside your ch
 
 Clicking a link to a local page in a chat opens it beside that chat. `Shift`-click it to use your system browser instead, or right-click it to choose or to copy the link. Links to other sites always open in the system browser, as do local pages where Chasm's browser isn't available, such as on Windows.
 
-Your agent can open pages beside your chat too, and use the same page to check its work: read it, click through it and take screenshots, also while you are in another chat. It can take them at a phone, tablet or desktop size. That never changes a page you are looking at, and a page the agent resized takes the pane's size again when you open its chat.
+Your agent can open pages beside your chat too, and use the same page to check its work: read it, click through it, wait for something to appear or go away, and take screenshots, also while you are in another chat. It can take them at a phone, tablet or desktop size. That never changes a page you are looking at, and a page the agent resized takes the pane's size again when you open its chat.
 
 ## Size and appearance
 

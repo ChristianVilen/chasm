@@ -914,6 +914,13 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(
+            &hub,
+            |this: &mut Self, _, ended: &crate::sync::state::BrowserCallEnded, cx| {
+                this.browser_call_ended(*ended, cx);
+            },
+        )
+        .detach();
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx);
             this.settle_passing(cx);

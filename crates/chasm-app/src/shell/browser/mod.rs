@@ -817,6 +817,12 @@ pub(super) struct Browser {
     /// while an agent acts, the page's dialogs are answered for it.
     agent_calls: usize,
     agent_ended: Option<std::time::Instant>,
+    /// Those of them that wait for something on the page, by call. A wait
+    /// ends as its sender is dropped.
+    waits: std::collections::HashMap<u64, async_channel::Sender<()>>,
+    /// Stands in for what `wait.js` answers.
+    #[cfg(test)]
+    sight: Option<&'static str>,
     /// What the page asked while the agent acted, and how it was
     /// answered, to tell the agent with the call's answer: the first
     /// [`MAX_TOLD`], and how many more came.
@@ -989,6 +995,9 @@ impl Browser {
             dialog_focus: cx.focus_handle(),
             agent_calls: 0,
             agent_ended: None,
+            waits: Default::default(),
+            #[cfg(test)]
+            sight: None,
             answered: Vec::new(),
             answered_more: 0,
         };

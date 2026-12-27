@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::remote_files::ServerStore;
-use crate::sync::state::BrowserCalled;
-use chasm_protocol::{BrowserCommand, BrowserReply, PageSize};
+use crate::sync::state::{BrowserCallEnded, BrowserCalled};
+use chasm_protocol::{BrowserCommand, BrowserReply, PageSight, PageSize};
 use futures_lite::future;
 use gpui::{AsyncWindowContext, WeakEntity};
 use serde_json::json;
@@ -43,12 +43,14 @@ return JSON.stringify({ ok: true, text: lines.length ? lines.join("\n") : "No co
 /// Readies a page for its picture, in Chasm's world, unless the user can
 /// see it.
 const SETTLE: &str = include_str!("settle.js");
+/// Looks once for what a wait is for, in Chasm's world.
+const LOOK: &str = include_str!("wait.js");
 /// What a screenshot holds still while it captures: only the page's size,
 /// so a page that animates can still be captured.
 const VIEWPORT: &str = "JSON.stringify({ width: innerWidth, height: innerHeight, elements: [] })\0";
 
-/// How long a call may take in all, which ends before chasmd stops
-/// waiting for its answer.
+/// How long a call may take in all, but for one that waits by its own
+/// limit, which ends before chasmd stops waiting for its answer.
 const CALL_WAIT: Duration = Duration::from_secs(25);
 /// How long a call waits for a page that is loading.
 const LOAD_WAIT: Duration = Duration::from_secs(15);
@@ -56,6 +58,12 @@ const LOAD_WAIT: Duration = Duration::from_secs(15);
 const SCRIPT_WAIT: Duration = Duration::from_secs(10);
 /// How long after an action a navigation it started is looked for.
 const NAVIGATION_GRACE: Duration = Duration::from_millis(300);
+/// How often a wait looks at the page at most, and how much longer than a
+/// look took it leaves the page alone, so a slow page isn't kept busy.
+const LOOKS: Duration = Duration::from_millis(100);
+const LOOK_SHARE: u32 = 4;
+/// How long the look at the end of a wait's limit may take.
+const LAST_LOOK: Duration = Duration::from_secs(1);
 
 const NO_BROWSER: &str =
     "No browser is open beside this chat. Open one with `chasm browser open <port or URL>`.";
@@ -63,6 +71,8 @@ const NO_BROWSER: &str =
 pub(super) const NOT_HERE: &str = "The Chasm app on Windows has no browser. Test the page another way, such as with curl or a \
      headless browser.";
 const CLOSED: &str = "The browser closed.";
+const AWAY: &str = "The app's connection to this server's ports is down, so the page can't be \
+                    used now. Try again in a moment.";
 
 type Answer = Result<String, String>;
 type Reply = Result<BrowserReply, String>;
@@ -108,6 +118,13 @@ impl Shell {
             None => reply(&self.hub, call, Err(NO_BROWSER.into()), cx),
         }
     }
+
+    /// Ends the wait that nobody waits for any more, if `ended` is one.
+    pub(in crate::shell) fn browser_call_ended(&self, ended: BrowserCallEnded, cx: &mut App) {
+        for browser in self.browsers.values() {
+            browser.update(cx, |b, _| b.waits.remove(&ended.0));
+        }
+    }
 }
 
 impl Browser {
@@ -124,7 +141,9 @@ impl Browser {
         }
         let reads = matches!(
             command,
-            BrowserCommand::Snapshot {} | BrowserCommand::Console { .. }
+            BrowserCommand::Snapshot {}
+                | BrowserCommand::Console { .. }
+                | BrowserCommand::Wait { .. }
         );
         if !reads && matches!(self.mode, Mode::Capturing | Mode::Frozen { .. }) {
             return Err(
@@ -156,6 +175,19 @@ impl Browser {
         }
     }
 
+    /// Why the page an agent asked about isn't there to look at, if so.
+    fn not_shown(&self, cx: &App) -> Option<String> {
+        if self.away(cx).is_some() {
+            return Some(AWAY.into());
+        }
+        match self.status.as_deref() {
+            None => None,
+            Some(NOT_LOCAL) if self.loaded => None,
+            Some(LOADING) => Some("The page is still loading.".into()),
+            Some(trouble) => Some(format!("The page didn't load: {trouble}")),
+        }
+    }
+
     pub(super) fn agent_call(
         &mut self,
         call: u64,
@@ -179,11 +211,27 @@ impl Browser {
         }
         // Until it is answered, the page's dialogs are the agent's doing.
         self.agent_calls += 1;
+        // Dropped with the browser, or once the agent is gone.
+        let (waiting, ended) = async_channel::bounded::<()>(1);
+        if command.wait_limit().is_some() {
+            self.waits.insert(call, waiting);
+        }
         cx.spawn_in(window, async move |this, cx| {
             // An eval's value stays as the agent's code made it.
             let value = matches!(command, BrowserCommand::Eval { .. });
-            let mut answer = answer(&this, command, cx).await;
+            let mut answer = match (command.wait_limit(), command) {
+                (Some(limit), BrowserCommand::Wait { what, gone, .. }) => {
+                    let waited = wait(&this, &what, gone, limit, cx);
+                    future::or(waited, async {
+                        let _ = ended.recv().await;
+                        Err(CLOSED.into())
+                    })
+                    .await
+                }
+                (_, command) => answer(&this, command, cx).await,
+            };
             let answered = this.update(cx, |b, _| {
+                b.waits.remove(&call);
                 b.agent_calls -= 1;
                 b.agent_ended = Some(Instant::now());
                 match &mut answer {
@@ -275,7 +323,9 @@ async fn answer(
             })
         }
         BrowserCommand::Screenshot { size } => return screenshot(this, size, deadline, cx).await,
-        BrowserCommand::Reload {} => unreachable!("answered above"),
+        BrowserCommand::Reload {} | BrowserCommand::Wait { .. } => {
+            unreachable!("answered above")
+        }
     };
     answer.map(text)
 }
@@ -363,11 +413,7 @@ pub(super) async fn loaded(
             })
             .map_err(|_| CLOSED)?;
         if away && Instant::now() >= until {
-            return Err(
-                "The app's connection to this server's ports is down, so the page can't be used \
-                 now. Try again in a moment."
-                    .into(),
-            );
+            return Err(AWAY.into());
         }
         match status.as_deref() {
             _ if away => {}
@@ -381,6 +427,105 @@ pub(super) async fn loaded(
         cx.background_executor()
             .timer(Duration::from_millis(100))
             .await;
+    }
+}
+
+/// Waits until the loaded page shows `what`, or doesn't any more if `gone`.
+/// Only a wait that can't succeed fails before `limit`: a page that loads,
+/// fails to or doesn't answer may yet show it.
+async fn wait(
+    this: &WeakEntity<Browser>,
+    what: &PageSight,
+    gone: bool,
+    limit: Duration,
+    cx: &mut AsyncWindowContext,
+) -> Reply {
+    let deadline = Instant::now() + limit;
+    let expected = match what {
+        PageSight::Element { target } => target.trim().to_owned(),
+        PageSight::Text { text } if text.trim().is_empty() => {
+            return Err("Give the text to wait for.".into());
+        }
+        PageSight::Text { text } => format!("\"{}\"", text.replace('"', "\\\"")),
+    };
+    let expected = format!("Expected {expected}{}", if gone { " gone" } else { "" });
+    loop {
+        let began = Instant::now();
+        let last = began >= deadline;
+        let seen = look(this, what, last, deadline + LAST_LOOK, cx).await?;
+        // Read after the look: one that a new page came in between of is
+        // looked at again.
+        let trouble = this
+            .read_with(cx, |b, cx| b.not_shown(cx))
+            .map_err(|_| CLOSED)?;
+        if let Some(seen) = &seen
+            && trouble.is_none()
+        {
+            if seen["lost"] == true && !gone {
+                return Err(format!(
+                    "{expected}: no. It is not on the page any more. Take a new snapshot."
+                ));
+            }
+            let holds = match gone {
+                true => seen["shows"] == false && seen["complete"] == true,
+                false => seen["shows"] == true,
+            };
+            if holds {
+                return Ok(text(format!("Waited.\n{expected}: yes.")));
+            }
+        }
+        if last {
+            let unseen = seen.as_ref().and_then(|s| s["unseen"].as_str());
+            let why = match (trouble, unseen) {
+                (Some(trouble), _) => format!(" {trouble}"),
+                (None, _) if seen.is_none() => " The page didn't answer.".into(),
+                (None, Some(unseen)) if !gone => format!(" {unseen}"),
+                _ => String::new(),
+            };
+            return Err(format!(
+                "It didn't come within {} s.\n{expected}: no.{why}",
+                limit.as_secs_f64()
+            ));
+        }
+        let pause = LOOKS.max(began.elapsed() * LOOK_SHARE);
+        let left = deadline.saturating_duration_since(Instant::now());
+        cx.background_executor().timer(pause.min(left)).await;
+    }
+}
+
+/// What `wait.js` says of the page now, `None` if the page doesn't answer,
+/// as while it goes elsewhere, or why waiting is no use.
+async fn look(
+    this: &WeakEntity<Browser>,
+    what: &PageSight,
+    why: bool,
+    deadline: Instant,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<serde_json::Value>, String> {
+    let given = this
+        .read_with(cx, |b, _| b.refs_given)
+        .map_err(|_| CLOSED)?;
+    let args = match what {
+        PageSight::Element { target } => json!({ "target": target, "given": given, "why": why }),
+        PageSight::Text { text } => json!({ "text": text, "given": given, "why": why }),
+    };
+    let looked = run(this, &with(args, LOOK), false, deadline, cx).await;
+    #[cfg(test)]
+    let looked = match this.read_with(cx, |b, _| b.sight) {
+        Ok(Some(sight)) => Ok(sight.to_owned()),
+        _ => looked,
+    };
+    let Ok(raw) = looked else {
+        // Which is also how a closed browser answers.
+        return this
+            .read_with(cx, |_, _| None)
+            .map_err(|_| CLOSED.to_owned());
+    };
+    let seen = envelope(this, &raw, cx)?;
+    if seen["ok"] == true {
+        Ok(Some(seen))
+    } else {
+        Err(seen["error"].as_str().unwrap_or_default().to_owned())
     }
 }
 

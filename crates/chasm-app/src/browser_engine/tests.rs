@@ -493,7 +493,7 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
 <script>addEventListener("resize", () => heard.style.background = "rgb(0, 255, 0)");</script>
 </body></html>"#;
 
-    /// Serves `SCHEME` at `/scheme`, `STILL` at `/still`, `FADE` at `/fade`, `STORE` at `/store`, `FINE` at `/fine`,
+    /// Serves `wait_page.html` at `/wait`, `SCHEME` at `/scheme`, `STILL` at `/still`, `FADE` at `/fade`, `STORE` at `/store`, `FINE` at `/fine`,
     /// `LOGIN` at `/login`, whether it signed in at `/private`,
     /// `OPEN` at `/open`, `DIALOG` at `/dialog` and `PAGE` at anything else
     /// on a loopback port.
@@ -534,6 +534,8 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
             STILL
         } else if request.starts_with("GET /fade ") {
             FADE
+        } else if request.starts_with("GET /wait ") {
+            include_str!("../shell/browser/wait_page.html")
         } else if request.starts_with("GET /fine ") {
             FINE
         } else if request.starts_with("GET /open ") {
@@ -1086,6 +1088,50 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
             // It keeps the size, for what is done to it next.
             assert_eq!(run(size), Ok(format!("{w}x{h_}")));
         }
+    }
+
+    /// What `chasm browser wait` finds on a page out of view, whose frames
+    /// and animations stand still.
+    #[test]
+    fn browser_engine_tells_what_a_page_out_of_view_shows() {
+        let url = address(&format!("127.0.0.1:{}/wait", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.load(Some(&url));
+        h.wait_status(None);
+        let script = include_str!("../shell/browser/wait.js");
+        let look = |args: serde_json::Value| -> serde_json::Value {
+            let body = format!("const args = {args};\n{script}");
+            let said = futures_lite::future::block_on(h.engine.run(&body, false).recv());
+            serde_json::from_str(&said.unwrap().unwrap()).unwrap()
+        };
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../shell/browser/wait_cases.json")).unwrap();
+        let wrong: Vec<_> = (cases.iter())
+            .map(|case| (case, look(case.clone())))
+            .filter(|(case, seen)| seen["shows"] != case["shows"] || seen["ok"] != true)
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+
+        let start = Instant::now();
+        let mut seen = (false, true);
+        while seen != (true, false) {
+            assert!(start.elapsed() < WAIT, "fading: {seen:?}");
+            std::thread::sleep(Duration::from_millis(50));
+            seen = (
+                look(serde_json::json!({ "text": "faded in" }))["shows"] == true,
+                look(serde_json::json!({ "target": "#leaves" }))["shows"] == true,
+            );
+        }
+
+        let error = look(serde_json::json!({ "target": "p[", "given": 0 }));
+        assert_eq!(error["ok"], false, "{error}");
+        let error = look(serde_json::json!({ "target": "e7", "given": 3 }));
+        assert_eq!(error["ok"], false, "{error}");
+        let lost = look(serde_json::json!({ "target": "e2", "given": 3 }));
+        assert_eq!(lost["lost"], true, "{lost}");
+        let unseen = look(serde_json::json!({ "target": "#none", "why": true }));
+        assert!(unseen["unseen"].is_string(), "{unseen}");
+        assert_eq!(unseen["complete"], true, "{unseen}");
     }
 
     /// Presses keys in fields of each kind, with a caret and with a

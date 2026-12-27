@@ -357,6 +357,9 @@ pub(crate) struct Pools {
     /// `ctl_scripts` with zero queue depth so a 30s wait never queues past
     /// the client's 45s timeout.
     pub(crate) ctl_browser: Arc<Pool>,
+    /// `BrowserCommand::Wait`, up to two minutes each; isolated from
+    /// `ctl_browser` so that waits never hold up other browser calls.
+    pub(crate) ctl_browser_wait: Arc<Pool>,
     /// Essential lifecycle `chasm ctl` requests (`Status`, `StopRun`); isolated
     /// from ordinary `ctl` and reserves headroom for `StopRun` ahead of
     /// `Status` floods.
@@ -380,6 +383,7 @@ impl Default for Pools {
             ctl: Arc::new(Pool::new(8, 64, "chasmd-ctl")),
             ctl_scripts: Arc::new(Pool::new(4, 0, "chasmd-ctl-script")),
             ctl_browser: Arc::new(Pool::new(8, 0, "chasmd-ctl-browser")),
+            ctl_browser_wait: Arc::new(Pool::new(32, 0, "chasmd-ctl-page-wait")),
             ctl_lifecycle: Arc::new(Pool::new(4, 16, "chasmd-ctl-life")),
             retries: Arc::new(Pool::new(4, 64, "chasmd-retry-kick")),
         }
@@ -399,6 +403,7 @@ impl Pools {
         self.ctl.shutdown();
         self.ctl_scripts.shutdown();
         self.ctl_browser.shutdown();
+        self.ctl_browser_wait.shutdown();
         self.ctl_lifecycle.shutdown();
         self.retries.shutdown();
     }

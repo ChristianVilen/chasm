@@ -1,0 +1,29 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Only the title</title><style>
+@keyframes appear { from { opacity: 0; } }
+@keyframes leave { to { opacity: 0; } }
+</style></head><body>
+<p id="saved">Changes  <b>sav</b>ed</p><p id="next">Next line</p>
+<p id="none" style="display: none">Not displayed</p>
+<p id="hid" style="visibility: hidden">Held back <i id="unhid" style="visibility: visible">but this shows</i></p>
+<p id="clear" style="opacity: 0">Fully clear</p>
+<div id="fold" style="height: 0; overflow: hidden"><p id="folded">Folded away</p></div>
+<span id="reader" style="position: absolute; width: 1px; height: 1px; overflow: hidden">For readers</span>
+<details><summary>More</summary><p id="detail">Inside details</p></details>
+<div id="contents" style="display: contents"><i>No box of its own</i></div>
+<div id="empty"></div>
+<svg width="40" height="40"><line id="line" x1="0" y1="5" x2="40" y2="5" stroke="black"/></svg>
+<input id="field" value="Typed value"><input placeholder="Hint here"><input type="password" value="hunter2">
+<select><option>Chosen one</option><option>Another one</option></select>
+<iframe srcdoc="<p id='framed'>In a frame</p>"></iframe>
+<div id="host"><b id="slotted">Slotted in</b></div>
+<p id="fades" style="animation: appear .6s .2s both">Faded in</p>
+<p id="leaves" style="animation: leave .6s .2s both">Faded out</p>
+<p id="below" style="margin-top: 3000px">Far below</p>
+<script>
+host.attachShadow({ mode: "open" }).innerHTML = "<p id='shadowed'>In a shadow</p><slot></slot>";
+// None of which chasm's own world may see.
+Element.prototype.matches = () => true;
+Element.prototype.getClientRects = () => [{ width: 9, height: 9 }];
+JSON.stringify = () => '{"ok":true,"shows":true,"complete":true}';
+globalThis.__chasmWait = null;
+</script></body></html>

@@ -20,7 +20,7 @@ use crate::ctl::{Request, Response, TimelinePage};
 use crate::{Shared, launch, live, now_ms, resume, stop};
 
 /// How long a `chasm browser` call waits for the app, which answers each
-/// call well within this.
+/// call well within this, or within this past the limit of one that waits.
 const BROWSER_WAIT: Duration = Duration::from_secs(30);
 /// How long `chasm browser open` waits for the app to say that it took the
 /// request, which it does before it loads anything.
@@ -70,6 +70,8 @@ enum CtlLane {
     Scripts,
     /// `Browser` (waits up to 30s).
     Browser,
+    /// A `Browser` call that waits for something on the page, for minutes.
+    BrowserWait,
     /// `Status` probe on `ctl_lifecycle` with headroom reserved for `StopRun`.
     LifecycleStatus,
     /// `StopRun` on `ctl_lifecycle` with full queue access.
@@ -99,6 +101,7 @@ fn classify(request: &Request) -> CtlRoute {
         Request::Status => Pooled(LifecycleStatus, Skip),
         Request::StopRun { .. } => Pooled(LifecycleStop, Skip),
         Request::RunScript(_) => Pooled(Scripts, Skip),
+        Request::Browser(call) if call.command.wait_limit().is_some() => Pooled(BrowserWait, Skip),
         Request::Browser(_) => Pooled(Browser, Skip),
         Request::Outbox { .. }
         | Request::CallingShell { .. }
@@ -211,6 +214,7 @@ pub fn spawn(
         CtlLane::Standard => (&shared.pools.ctl, 0),
         CtlLane::Scripts => (&shared.pools.ctl_scripts, 0),
         CtlLane::Browser => (&shared.pools.ctl_browser, 0),
+        CtlLane::BrowserWait => (&shared.pools.ctl_browser_wait, 0),
         CtlLane::LifecycleStatus => (
             &shared.pools.ctl_lifecycle,
             crate::pool::LIFECYCLE_STOP_RESERVE,
@@ -218,12 +222,16 @@ pub fn spawn(
         CtlLane::LifecycleStop => (&shared.pools.ctl_lifecycle, 0),
     };
     let run_shared = shared.clone();
+    let caller = conn.clone();
     submit_reply(
         pool,
         reserve,
         &conn,
         disconnect,
-        move || answer(&run_shared, request),
+        move || match request {
+            Request::Browser(call) => browser(&run_shared, call, caller),
+            request => answer(&run_shared, request),
+        },
         move |response| ServerMsg::CtlResult {
             req,
             response: Box::new(response),
@@ -233,6 +241,23 @@ pub fn spawn(
             response: Box::new(Response::Error(message.to_owned())),
         },
     );
+}
+
+/// Has the app do `request` for `caller`, whose leaving ends the call.
+fn browser(shared: &Shared, request: chasm_protocol::BrowserCall, caller: Arc<Conn>) -> Response {
+    let limit = BROWSER_WAIT + request.command.wait_limit().unwrap_or_default();
+    let (reply, result) = std::sync::mpsc::channel();
+    shared.publish(GlobalMsg::BrowserCall {
+        request,
+        caller,
+        reply,
+    });
+    match result.recv_timeout(limit) {
+        Ok(Ok(reply)) => Response::Browser(reply),
+        Ok(Err(message)) => Response::Error(message),
+        Err(RecvTimeoutError::Disconnected) => Response::Error(APP_GONE.into()),
+        Err(RecvTimeoutError::Timeout) => Response::Error("the page didn't answer in time".into()),
+    }
 }
 
 fn answer(shared: &Arc<Shared>, request: Request) -> Response {
@@ -272,18 +297,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 Err(RecvTimeoutError::Timeout) => Response::BrowserUnconfirmed,
             }
         }
-        Request::Browser(request) => {
-            let (reply, result) = std::sync::mpsc::channel();
-            shared.publish(GlobalMsg::BrowserCall { request, reply });
-            match result.recv_timeout(BROWSER_WAIT) {
-                Ok(Ok(reply)) => Response::Browser(reply),
-                Ok(Err(message)) => Response::Error(message),
-                Err(RecvTimeoutError::Disconnected) => Response::Error(APP_GONE.into()),
-                Err(RecvTimeoutError::Timeout) => {
-                    Response::Error("the page didn't answer in time".into())
-                }
-            }
-        }
+        Request::Browser(_) => unreachable!("answered with its connection"),
         Request::Status => Response::Status(shared.status()),
         Request::Outbox { after, limit } => match shared.outbox(after, limit) {
             Ok(page) => Response::Outbox(page),
