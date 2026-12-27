@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use chasm_core::channel::ChannelPaths;
 use chasm_model::{Harness, LiveState, RunSeq, SessionId};
 use chasm_protocol::{FetchError, INFO_RUNS, RunInfo, SessionInfo};
 use memchr::memmem;
@@ -162,12 +163,45 @@ pub(crate) fn info(shared: &Shared, session: SessionId) -> Result<SessionInfo, F
         socket: (paths.socket_path(chasm_core::daemon::SOCKET))
             .unwrap_or_else(|_| paths.runtime_dir.join(chasm_core::daemon::SOCKET)),
         data_dir: paths.data_dir.clone(),
-        daemon_log: paths.data_dir.join(chasm_core::daemon::LOG_FILE),
+        daemon_log: daemon_log(paths, in_journal()),
         event_log: match latest {
             Some(run) => source.dir(&id, run).join(chasm_run::session_dir::OUT),
             None => session_dir,
         },
     })
+}
+
+/// Whether chasmd's output goes to the journal: systemd gives a service a
+/// socket for it, while `chasm ctl start` gives chasmd its log file.
+fn in_journal() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::FileTypeExt;
+        cfg!(target_os = "linux")
+            && (io::stderr().as_fd().try_clone_to_owned())
+                .and_then(|fd| std::fs::File::from(fd).metadata())
+                .is_ok_and(|m| m.file_type().is_socket())
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Where chasmd's log is: its file, or the command that shows it if it is
+/// `in_journal`.
+fn daemon_log(paths: &ChannelPaths, in_journal: bool) -> String {
+    if !in_journal {
+        let file = paths.data_dir.join(chasm_core::daemon::LOG_FILE);
+        return file.display().to_string();
+    }
+    // As scripts/install-linux names the service.
+    let unit = match paths.channel.as_str() {
+        "stable" => "chasmd.service".to_owned(),
+        channel => format!("chasmd-{channel}.service"),
+    };
+    format!("journalctl --user --user-unit={unit}")
 }
 
 /// What chasmd's database holds of a session.
@@ -397,6 +431,8 @@ fn init_version(line: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use chasm_core::channel::Channel;
+
     use super::*;
 
     #[test]
@@ -409,5 +445,24 @@ mod tests {
         assert_eq!(initialize_version(agy).as_deref(), Some("1.5.29"));
         let echoed = br#"{"jsonrpc":"2.0","method":"session/update","params":{"agentInfo":{"version":"9"}}}"#;
         assert_eq!(initialize_version(echoed), None);
+    }
+
+    #[test]
+    fn the_log_is_its_file_or_how_to_read_the_journal() {
+        let log = |channel: &str, in_journal| {
+            let paths =
+                ChannelPaths::new(Channel::parse(channel).unwrap(), Path::new("/home/u"), 1000);
+            (daemon_log(&paths, in_journal), paths.data_dir)
+        };
+        let (file, data_dir) = log("stable", false);
+        assert_eq!(Path::new(&file), data_dir.join("chasmd.log"));
+        assert_eq!(
+            log("stable", true).0,
+            "journalctl --user --user-unit=chasmd.service"
+        );
+        assert_eq!(
+            log("dev", true).0,
+            "journalctl --user --user-unit=chasmd-dev.service"
+        );
     }
 }

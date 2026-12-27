@@ -37,7 +37,9 @@ pub struct SessionInfo {
     pub build: String,
     pub socket: PathBuf,
     pub data_dir: PathBuf,
-    pub daemon_log: PathBuf,
+    /// chasmd's log file, or the command that shows its log where systemd
+    /// keeps it.
+    pub daemon_log: String,
     /// The latest run's spool of its agent's output, which chasm reads the
     /// session's events from; the session's directory before a run.
     pub event_log: PathBuf,
@@ -109,7 +111,7 @@ impl SessionInfo {
         line("chasm build", Some(&self.build));
         line("chasmd socket", Some(&self.socket.display().to_string()));
         line("data dir", Some(&self.data_dir.display().to_string()));
-        line("chasmd log", Some(&self.daemon_log.display().to_string()));
+        line("chasmd log", Some(&self.daemon_log));
         line("event log", Some(&self.event_log.display().to_string()));
         out
     }
