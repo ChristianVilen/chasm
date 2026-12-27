@@ -58,7 +58,7 @@ impl RenderOnce for Emoji {
 mod noto {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, LazyLock, Mutex};
+    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
     use gpui::{Pixels, Rems, RenderImage, SharedString, Window};
     use resvg::{tiny_skia, usvg};
@@ -69,7 +69,7 @@ mod noto {
     /// bitmaps, and scaled down from.
     const DRAWN: u32 = 128;
 
-    type Images = HashMap<(SharedString, u32), Option<Arc<RenderImage>>>;
+    pub(super) type Images = HashMap<(SharedString, u32), Option<Arc<RenderImage>>>;
 
     /// `text`'s image `side` wide, if GPUI wouldn't draw it in colour and
     /// the font can.
@@ -85,11 +85,24 @@ mod noto {
         }
         let side = f32::from(side.to_pixels(window.rem_size())) * window.scale_factor();
         let side = (side.round() as u32).clamp(1, DRAWN);
-        let mut images = IMAGES.lock().unwrap();
-        images
-            .entry((text.clone(), side))
-            .or_insert_with(|| draw(text, side))
-            .clone()
+        cached(&IMAGES, text, side, draw)
+    }
+
+    /// `text`'s image `side` wide out of `images`, from `draw` the first time.
+    pub(super) fn cached(
+        images: &Mutex<Images>,
+        text: &SharedString,
+        side: u32,
+        draw: impl FnOnce(&str, u32) -> Option<Arc<RenderImage>>,
+    ) -> Option<Arc<RenderImage>> {
+        let lock = || images.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (text.clone(), side);
+        let known = lock().get(&key).cloned();
+        known.unwrap_or_else(|| {
+            // Outside the lock, which a drawing that panics would poison.
+            let image = draw(text, side);
+            lock().entry(key).or_insert(image).clone()
+        })
     }
 
     /// Whether GPUI takes all of `text` from an emoji font.
@@ -211,5 +224,21 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn emoji_are_drawn_after_one_failed_with_a_panic() {
+        let images = std::sync::Mutex::<noto::Images>::default();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            noto::cached(&images, &"🏠".into(), 32, |_, _| panic!("can't draw"))
+        }));
+        assert!(failed.is_err());
+        let mut drawn = false;
+        noto::cached(&images, &"✂️".into(), 32, |_, _| {
+            drawn = true;
+            None
+        });
+        assert!(drawn);
     }
 }
