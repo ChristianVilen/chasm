@@ -11,11 +11,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use chasm_core::text::hex_lower;
 use sha2::{Digest, Sha256};
 
 use crate::bridge::{
     BridgeMode, BulkFile, BulkFinish, BulkFrame, FILE_CHUNK, FILE_WINDOW, StoppableStdin,
-    file_stall, hex_lower, write_bulk_frame,
+    file_stall, write_bulk_frame,
 };
 use crate::ssh::{BridgeEnds, SshConfig, SshError, open_file_bridge};
 

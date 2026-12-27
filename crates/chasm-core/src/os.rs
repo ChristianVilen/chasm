@@ -124,6 +124,18 @@ pub fn private_dir() -> fs::DirBuilder {
     builder
 }
 
+/// Creates `dir` and its parents, and lets only the user into `dir`, also if
+/// it was there.
+pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 pub fn detach(command: &mut Command) {
     use std::os::unix::process::CommandExt;

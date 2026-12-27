@@ -5,6 +5,7 @@
 //! bulk of a transcript (tool output, request dumps) is skipped by the
 //! JSON scanner without being built.
 
+use chasm_core::text::fnv1a64;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -594,15 +595,6 @@ impl<'de> Deserialize<'de> for Content {
 
 pub use chasm_model::parse_time;
 
-fn fnv(text: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in text.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
-
 // ---------------------------------------------------------------- Claude
 
 /// Claude Code: `<config>/projects/<cwd slug>/<session uuid>.jsonl`, under
@@ -816,7 +808,7 @@ impl Adapter for Claude {
                 let Some(m) = l.message else { return };
                 let content = m.content.unwrap_or_default();
                 let text = content.text(&["text"]);
-                let key = (m.id.unwrap_or_default(), fnv(&text));
+                let key = (m.id.unwrap_or_default(), fnv1a64(text.as_bytes()));
                 if !text.trim().is_empty() && state.last_reply.as_ref() != Some(&key) {
                     state.last_reply = Some(key);
                     out.push(Role::Assistant, at, &text);

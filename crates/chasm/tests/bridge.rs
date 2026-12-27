@@ -2032,7 +2032,7 @@ fn a_server_whose_shell_prints_text_works_throughout() {
     let bundle = server.dir.path().join("send.bundle");
     let bytes = vec![7u8; 300 << 10];
     std::fs::write(&bundle, &bytes).unwrap();
-    let sha256 = chasm_client::bridge::hex_lower(&Sha256::digest(&bytes));
+    let sha256 = chasm_core::text::hex_lower(&Sha256::digest(&bytes));
     let size = bytes.len() as u64;
     upload_transfer_bundle(&config, "tx-noisy", &bundle, size, &sha256, size, |_| {}).unwrap();
     let back = server.dir.path().join("back.bundle");

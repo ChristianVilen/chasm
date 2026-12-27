@@ -100,9 +100,7 @@ fn query_local_branch_divergence(
     branch: Option<&str>,
     departure_head: &str,
 ) -> BranchDivergence {
-    let is_hex = (departure_head.len() == 40 || departure_head.len() == 64)
-        && departure_head.bytes().all(|b| b.is_ascii_hexdigit());
-    if !is_hex {
+    if !chasm_core::text::is_hex_oid(departure_head) {
         return BranchDivergence::InvalidCommitId;
     }
     let git_out = |args: &[&str]| -> Option<String> {

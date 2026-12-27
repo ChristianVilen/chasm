@@ -19,6 +19,7 @@
 
 use crate::git_path;
 use chasm_core::os::MetadataExt;
+use chasm_core::text::is_hex_oid;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
@@ -253,7 +254,7 @@ fn diff_stat(
     };
     let Some(head) = commit(worktree) else {
         return Ok(
-            if !oid.is_some_and(|s| is_oid(&String::from_utf8_lossy(s))) {
+            if !oid.is_some_and(|s| is_hex_oid(&String::from_utf8_lossy(s))) {
                 DiffRead::Unavailable
             } else {
                 changed()
@@ -452,7 +453,7 @@ impl Catalog {
         args.extend(theirs.as_deref());
         let out = git(tools, &worktree.path, &args, &[], deadline)?;
         let base = String::from_utf8_lossy(trim_newline(&out)).into_owned();
-        if !is_oid(&base) {
+        if !is_hex_oid(&base) {
             return Err(format!("merge-base printed {base:?}"));
         }
         let without = theirs.map(|theirs| vec![target_head, theirs]);
@@ -560,11 +561,7 @@ pub(crate) fn commit(worktree: &Worktree) -> Option<&str> {
     worktree
         .head
         .as_deref()
-        .filter(|head| is_oid(head) && head.bytes().any(|b| b != b'0'))
-}
-
-fn is_oid(text: &str) -> bool {
-    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+        .filter(|head| is_hex_oid(head) && head.bytes().any(|b| b != b'0'))
 }
 
 /// Copies the index with its modification time, which git compares with

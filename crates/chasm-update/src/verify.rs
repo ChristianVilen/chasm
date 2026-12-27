@@ -9,10 +9,11 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use chasm_core::text::hex_lower;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::manifest::{Asset, hex};
+use crate::manifest::Asset;
 
 /// The minisign public key (the base64 line of a `.pub` file) whose
 /// signature a release manifest needs (key ID DECE366A407FFB4B). A build
@@ -127,7 +128,7 @@ pub(crate) fn copy_checked(
             asset.name, asset.size
         )));
     }
-    let sha256 = hex(&hasher.finalize());
+    let sha256 = hex_lower(&hasher.finalize());
     if sha256 != asset.sha256 {
         return Err(Error::Verification(format!(
             "{} has SHA-256 {sha256}, the manifest gives {}",
@@ -271,7 +272,7 @@ mod tests {
     fn asset(bytes: &[u8]) -> Asset {
         Asset {
             name: "a.tar.gz".into(),
-            sha256: hex(&Sha256::digest(bytes)),
+            sha256: hex_lower(&Sha256::digest(bytes)),
             size: bytes.len() as u64,
         }
     }

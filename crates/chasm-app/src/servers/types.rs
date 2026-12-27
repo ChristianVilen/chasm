@@ -1,7 +1,8 @@
 //! Data types, trait contracts, and pure helpers for server setup.
 
 use chasm_client::bridge::{BridgeStatus, DaemonState};
-use chasm_client::ssh::{SshConfig, SshFailure, SshOptions, SshTransport, shell_quote};
+use chasm_client::ssh::{SshConfig, SshFailure, SshOptions, SshTransport};
+use chasm_core::text::shell_quote;
 use chasm_update::version::Build;
 
 use crate::hosts::ServerId;

@@ -21,6 +21,7 @@ pub mod remote;
 pub mod revision;
 pub mod skill;
 pub mod spawn;
+pub mod text;
 
 /// Common binary entry point. `BINARY --version` prints `BINARY BUILD_ID`
 /// and exits, without starting a daemon, shim or window: the Linux

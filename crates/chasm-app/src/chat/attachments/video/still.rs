@@ -195,8 +195,7 @@ mod cache {
 
     /// The cache's file name for the file at `uri`.
     pub(super) fn file_name(uri: &str) -> String {
-        let digest = Md5::digest(uri.as_bytes());
-        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = chasm_core::text::hex_lower(&Md5::digest(uri.as_bytes()));
         format!("{hex}.png")
     }
 

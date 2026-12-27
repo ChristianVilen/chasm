@@ -261,7 +261,7 @@ pub fn new_run_token() -> io::Result<String> {
     if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(chasm_core::text::hex_lower(&bytes))
 }
 
 /// Exclusive `flock` on `shim.lock`. A running shim holds it for its whole

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use chasm_catalog::Tools;
+use chasm_core::text::hex_lower;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -252,7 +253,7 @@ pub fn scan(tools: &Tools, top: &Path) -> Result<Scan, git::Error> {
         hash.update(&file.version);
         hash.update([0]);
     }
-    scan.version = hex(&hash.finalize());
+    scan.version = hex_lower(&hash.finalize());
     Ok(scan)
 }
 
@@ -260,10 +261,6 @@ pub fn scan(tools: &Tools, top: &Path) -> Result<Scan, git::Error> {
 pub(crate) fn branch(tools: &Tools, top: &Path) -> Result<Option<String>, git::Error> {
     let full = git::maybe(tools, top, ["symbolic-ref", "--quiet", "HEAD"])?;
     Ok(full.and_then(|b| b.strip_prefix("refs/heads/").map(str::to_owned)))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The path a `git status --porcelain=v2` record names.
@@ -330,7 +327,7 @@ fn dirty(tools: &Tools, top: &Path, record: &[u8]) -> Result<Option<Dirty>, git:
     Ok(Some(Dirty {
         kind,
         unnamed,
-        version: hex(&hash.finalize()[..16]),
+        version: hex_lower(&hash.finalize()[..16]),
         intent: record[0] == b'1' && meta[1] == ".A",
         head,
         index,
@@ -1394,7 +1391,7 @@ fn remove_empty(dir: &Path) -> std::io::Result<()> {
 /// Where the new file of `path` is written before it takes its place: in
 /// the same directory, by a name only that path gives.
 fn beside(top: &Path, path: &str) -> PathBuf {
-    let name = format!(".chasm-{}.tmp", hex(&Sha256::digest(path)[..8]));
+    let name = format!(".chasm-{}.tmp", hex_lower(&Sha256::digest(path)[..8]));
     top.join(path).with_file_name(name)
 }
 

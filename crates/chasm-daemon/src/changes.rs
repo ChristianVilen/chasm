@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use chasm_catalog::changes::{self, Blobs, End, Patch};
 use chasm_catalog::{Catalog, Tools};
+use chasm_core::text::is_hex_oid;
 use chasm_model::{Hunk, ItemBody, ScopeId, SessionId};
 use chasm_protocol::{
     ChangeScope, ChangedFile, Changes, FetchBody, FetchError, FetchReq, FilePatch,
@@ -254,8 +255,8 @@ pub(crate) fn fetch(
         } => {
             let named = [Some(path), old_path.as_ref()];
             if !named.into_iter().flatten().all(|p| plain(p))
-                || !hash(&shown.old)
-                || !hash(&shown.new)
+                || !is_hex_oid(&shown.old)
+                || !is_hex_oid(&shown.new)
             {
                 return Err(FetchError::NotFound {});
             }
@@ -668,7 +669,7 @@ fn ends_in(
                 Ok(from) => from,
                 Err(why) => return Ok(Err(why)),
             };
-            let to = hash(last)
+            let to = is_hex_oid(last)
                 .then(|| history::commit(tools, dir, last, Some(deadline)))
                 .transpose()
                 .map_err(|e| internal(e.into()))?
@@ -700,7 +701,7 @@ fn ends_in(
             }))
         }
         ChangeScope::From { commit } => {
-            let from = hash(commit)
+            let from = is_hex_oid(commit)
                 .then(|| history::commit(tools, dir, commit, Some(deadline)))
                 .transpose()
                 .map_err(|e| internal(e.into()))?
@@ -789,11 +790,6 @@ fn ends_in(
 
 const GONE: &str = "the commit is no longer in the repository";
 
-/// Whether `text` is a commit's full hash.
-fn hash(text: &str) -> bool {
-    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// What the changes of commit `oid` start from: its first parent, or the
 /// empty tree for a root commit; or why they can't be shown.
 fn before(
@@ -808,7 +804,7 @@ fn before(
     let commit = |rev: &str| {
         history::commit(tools, dir, rev, Some(deadline)).map_err(|e| internal(e.into()))
     };
-    if !hash(oid) || commit(oid)?.is_none() {
+    if !is_hex_oid(oid) || commit(oid)?.is_none() {
         return Ok(Err(GONE.to_owned()));
     }
     if let Some(parent) = commit(&format!("{oid}^1"))? {

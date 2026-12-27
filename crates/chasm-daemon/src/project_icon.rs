@@ -61,8 +61,7 @@ pub(crate) fn lasting(
     }
     let kept = (|| {
         fs::create_dir_all(&dir)?;
-        let digest = Sha256::digest(&bytes);
-        let digest: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+        let digest = chasm_core::text::hex_lower(&Sha256::digest(&bytes)[..16]);
         let name = format!("{digest}.{extension}");
         chasm_run::session_dir::write_atomic(&dir, &name, &bytes)?;
         Ok(dir.join(name))

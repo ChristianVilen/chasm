@@ -458,7 +458,7 @@ fn dirty_submodule(record: &str) -> bool {
 
 /// The paths of `git ls-tree -r -z` or `ls-files -s -z` `out` that are
 /// gitlinks (mode 160000).
-fn gitlinks(out: &[u8]) -> Vec<String> {
+pub(crate) fn gitlinks(out: &[u8]) -> Vec<String> {
     out.split(|&b| b == 0)
         .filter(|e| e.starts_with(b"160000 "))
         .filter_map(|e| {

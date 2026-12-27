@@ -203,7 +203,7 @@ impl Asset {
         }
         Ok(Self {
             name: name.to_owned(),
-            sha256: hex(&hasher.finalize()),
+            sha256: chasm_core::text::hex_lower(&hasher.finalize()),
             size,
         })
     }
@@ -228,15 +228,6 @@ impl Asset {
         }
         Ok(())
     }
-}
-
-/// Lowercase hex of `bytes`.
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
 }
 
 /// A single, plain path component: letters, digits, `.`, `_`, `+` and `-`,

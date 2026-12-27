@@ -18,12 +18,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use chasm_core::text::hex_lower;
 use sha2::{Digest, Sha256};
 
 use super::{Installed, NotUpdatable, Target};
 use crate::archive;
 use crate::error::{Error, Result};
-use crate::manifest::{Manifest, hex};
+use crate::manifest::Manifest;
 use crate::state::StateDir;
 use crate::verify;
 use crate::version::parse_version;
@@ -246,7 +247,7 @@ pub(crate) fn check_sums(root: &Path) -> Result<()> {
     for (name, hash) in &listed {
         let path = root.join(name);
         let bytes = fs::read(&path).map_err(Error::at("read", &path))?;
-        if hex(&Sha256::digest(&bytes)) != *hash {
+        if hex_lower(&Sha256::digest(&bytes)) != *hash {
             return Err(bad(format!("{name} doesn't match")));
         }
     }
@@ -378,7 +379,7 @@ mod tests {
         let root = dir.path();
         fs::write(root.join("a"), "a").unwrap();
         fs::write(root.join("b"), "b").unwrap();
-        let sum = |s: &str| hex(&Sha256::digest(s.as_bytes()));
+        let sum = |s: &str| hex_lower(&Sha256::digest(s.as_bytes()));
         let write = |text: String| fs::write(root.join("SHA256SUMS"), text).unwrap();
         write(format!("{}  ./a\n{}  ./b\n", sum("a"), sum("b")));
         check_sums(root).unwrap();

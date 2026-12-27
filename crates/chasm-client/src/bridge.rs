@@ -459,16 +459,6 @@ pub fn validate_transfer_id(id: &str) -> Result<(), String> {
         .map_err(|reason| format!("invalid transfer_id {id:?}: {reason}"))
 }
 
-/// Formats raw bytes as lowercase hexadecimal.
-pub fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
 /// Feeds up to `max_len` bytes from `path` into `hasher`, returning the number
 /// of bytes read.
 pub fn feed_file_prefix_into_hasher(
@@ -496,7 +486,7 @@ pub fn feed_file_prefix_into_hasher(
 pub fn hash_file_prefix(path: &Path, max_len: u64) -> io::Result<String> {
     let mut hasher = Sha256::new();
     feed_file_prefix_into_hasher(path, max_len, &mut hasher)?;
-    Ok(hex_lower(&hasher.finalize()))
+    Ok(chasm_core::text::hex_lower(&hasher.finalize()))
 }
 
 /// Returns whether an inner daemon IPC payload decodes to

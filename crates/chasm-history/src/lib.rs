@@ -226,21 +226,9 @@ pub fn native_id_ok(id: &str) -> bool {
 /// `argv` as one `sh -c` argument.
 pub fn shell_command(argv: &[String]) -> String {
     argv.iter()
-        .map(|a| shell_quote(a))
+        .map(|a| chasm_core::text::shell_quote(a))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// `s` as one word of a POSIX shell command line.
-pub fn shell_quote(s: &str) -> String {
-    let plain = !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@%+,".contains(&b));
-    if plain {
-        s.to_owned()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
-    }
 }
 
 /// `dir` with its symlinks resolved, as worktrees are listed, so a session
@@ -280,6 +268,5 @@ mod tests {
     fn shell_words_are_quoted_only_when_needed() {
         let argv = ["pi", "--session", "/a b/it's.jsonl"].map(str::to_owned);
         assert_eq!(shell_command(&argv), r"pi --session '/a b/it'\''s.jsonl'");
-        assert_eq!(shell_quote(""), "''");
     }
 }

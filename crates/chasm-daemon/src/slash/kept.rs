@@ -257,10 +257,7 @@ pub(crate) fn fingerprint(profile: &Profile) -> u64 {
         text.push('=');
         text.push_str(&value);
     }
-    // FNV-1a.
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
+    chasm_core::text::fnv1a64(text.as_bytes())
 }
 
 /// Milliseconds since the Unix epoch.

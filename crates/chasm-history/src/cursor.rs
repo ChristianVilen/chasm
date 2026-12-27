@@ -81,10 +81,6 @@ pub enum Plan {
     Replace,
 }
 
-fn hex(d: impl AsRef<[u8]>) -> String {
-    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn hash_range(file: &mut File, start: u64, end: u64) -> io::Result<String> {
     file.seek(SeekFrom::Start(start))?;
     let mut h = Sha256::new();
@@ -97,7 +93,7 @@ fn hash_range(file: &mut File, start: u64, end: u64) -> io::Result<String> {
         }
         h.update(&buf[..n]);
     }
-    Ok(hex(h.finalize()))
+    Ok(chasm_core::text::hex_lower(&h.finalize()))
 }
 
 fn head_range(offset: u64) -> (u64, u64) {

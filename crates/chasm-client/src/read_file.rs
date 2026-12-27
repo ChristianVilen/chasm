@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chasm_core::files::Changed;
+use chasm_core::text::hex_lower;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::bridge::{
-    BridgeMode, BulkAck, BulkFound, BulkFrame, BulkRead, file_stall, hex_lower, write_bulk_frame,
+    BridgeMode, BulkAck, BulkFound, BulkFrame, BulkRead, file_stall, write_bulk_frame,
 };
 use crate::send_file::{read_answer, refusal};
 use crate::ssh::{BridgeEnds, SshConfig, SshError, open_file_bridge};

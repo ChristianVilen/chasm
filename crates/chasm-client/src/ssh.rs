@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use chasm_core::channel::Channel;
 use chasm_core::ipc::IpcStream;
+use chasm_core::text::{hex_lower, shell_quote};
 use chasm_model::{RunSeq, TerminalId};
 use chasm_protocol::{ClientMsg, Refusal, ServerMsg};
 use chasm_shim_protocol::framing::write_frame;
@@ -39,9 +40,9 @@ use crate::bridge::{
     BridgeReady, BridgeStatus, BridgeTiming, BulkFinish, BulkFrame, HeartbeatState,
     MAX_ATTACHMENT_BYTES, MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN,
     OUTPUT_MARKER, Outbox, QueueLimits, ShutdownMode, encode_bridge_frame, encode_ping_frame,
-    encode_pong_frame, feed_file_prefix_into_hasher, hex_lower, is_shutdown_for_upgrade,
-    run_outbox_writer, sanitize_snippet, skip_shell_noise, validate_destination,
-    validate_sha256_hex, validate_store_id, validate_transfer_id, write_bulk_frame,
+    encode_pong_frame, feed_file_prefix_into_hasher, is_shutdown_for_upgrade, run_outbox_writer,
+    sanitize_snippet, skip_shell_noise, validate_destination, validate_sha256_hex,
+    validate_store_id, validate_transfer_id, write_bulk_frame,
 };
 use crate::conn::Connector;
 use crate::core::IdentityMismatch;
@@ -1259,30 +1260,6 @@ pub fn build_ssh_command(opts: &SshOptions, remote_args: &[String]) -> Result<Co
     // Any login shell runs this, also fish and csh.
     cmd.arg(format!("echo {OUTPUT_MARKER}; {}", quoted.join(" ")));
     Ok(cmd)
-}
-
-/// `arg` as one word of a POSIX shell's command line.
-pub fn shell_quote(arg: &str) -> String {
-    // zsh looks up a word that starts with `=` as a command.
-    if !arg.is_empty()
-        && !arg.starts_with('=')
-        && arg.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b'=' | b'@' | b':')
-        })
-    {
-        return arg.to_owned();
-    }
-    let mut out = String::with_capacity(arg.len() + 2);
-    out.push('\'');
-    for ch in arg.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
 }
 
 /// What `ssh` said of the server's host key, if it isn't the known one. A

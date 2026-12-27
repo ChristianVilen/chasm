@@ -843,9 +843,7 @@ pub(crate) fn list_local_candidate_commits(repo_root: &Path, fallback_head: &str
         let oids: Vec<String> = String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(str::trim)
-            .filter(|l| {
-                (l.len() == 40 || l.len() == 64) && l.bytes().all(|b| b.is_ascii_hexdigit())
-            })
+            .filter(|l| chasm_core::text::is_hex_oid(l))
             .map(str::to_owned)
             .collect();
         if !oids.is_empty() {
@@ -853,7 +851,7 @@ pub(crate) fn list_local_candidate_commits(repo_root: &Path, fallback_head: &str
         }
     }
     let fb = fallback_head.trim();
-    if (fb.len() == 40 || fb.len() == 64) && fb.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if chasm_core::text::is_hex_oid(fb) {
         vec![fb.to_owned()]
     } else {
         Vec::new()

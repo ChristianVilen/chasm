@@ -390,13 +390,6 @@ fn fnv1a32(bytes: &[u8]) -> u32 {
     })
 }
 
-/// 64-bit FNV-1a, stable for the same reason as [`fnv1a32`].
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
-}
-
 /// Filesystem locations for one channel. Constructing it has no side effects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelPaths {
@@ -539,7 +532,7 @@ impl ChannelPaths {
         run_id: &str,
     ) -> Result<PathBuf, ChannelError> {
         let key = [session_id.as_bytes(), &[0], run_id.as_bytes()].concat();
-        let id16 = format!("{:016x}", fnv1a64(&key));
+        let id16 = format!("{:016x}", crate::text::fnv1a64(&key));
         self.socket_path(&format!("{SHIM_SOCKET_DIR}/{id16}.sock"))
     }
 

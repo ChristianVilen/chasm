@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use chasm_core::os::ensure_private_dir;
 use chasm_protocol::{
     ActResult, Created, FetchBody, FetchError, MAX_TRANSFER_BUNDLE_BYTES,
     MAX_TRANSFER_PREVIEW_FILES, ProjectId, Rejection, TransferAction, TransferCommits,
@@ -2023,16 +2024,6 @@ pub(crate) fn cleanup_abandoned_staging_at(
         }
     }
     Ok(removed)
-}
-
-fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
 }
 
 pub(super) fn err_internal(e: impl std::fmt::Display) -> Rejection {

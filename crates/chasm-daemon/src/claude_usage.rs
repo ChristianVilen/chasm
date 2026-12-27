@@ -185,7 +185,7 @@ pub fn keychain_service(claude_dir: &Path, default_dir: &Path) -> String {
         return "Claude Code-credentials".to_owned();
     }
     let digest = Sha256::digest(claude_dir.to_string_lossy().as_bytes());
-    let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    let hex = chasm_core::text::hex_lower(&digest[..4]);
     format!("Claude Code-credentials-{hex}")
 }
 

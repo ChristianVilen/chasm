@@ -86,13 +86,7 @@ pub(crate) fn canonical_digest(launch: &RemoteLaunch) -> String {
         trust_setup: launch.trust_setup,
     };
     let encoded = serde_json::to_vec(&canonical).expect("RemoteLaunch encodes canonically");
-    let hash = Sha256::digest(&encoded);
-    let mut hex = String::with_capacity(hash.len() * 2);
-    for byte in hash {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
+    chasm_core::text::hex_lower(&Sha256::digest(&encoded))
 }
 
 fn check_store(shared: &Shared, store_id: &str, channel: &str) -> Result<(), Rejection> {

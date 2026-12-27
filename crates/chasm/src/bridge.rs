@@ -42,7 +42,7 @@ use chasm_client::bridge::{
     BulkComplete, BulkError, BulkFile, BulkFinish, BulkFrame, BulkResume, BulkStored, DaemonState,
     HeartbeatState, MAX_ATTACHMENT_BYTES, MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN,
     MAX_DATA_PAYLOAD_LEN, Outbox, QueueLimits, ShutdownMode, encode_bridge_frame,
-    encode_pong_frame, feed_file_prefix_into_hasher, file_stall, hash_file_prefix, hex_lower,
+    encode_pong_frame, feed_file_prefix_into_hasher, file_stall, hash_file_prefix,
     is_shutdown_for_upgrade, read_bounded_payload, read_bulk_frame, run_outbox_writer,
     validate_sha256_hex, validate_store_id, validate_transfer_id, write_bulk_frame,
     write_handshake,
@@ -893,7 +893,7 @@ fn take_incoming(paths: &ChannelPaths, stall: Duration) -> io::Result<BulkStored
                 acknowledge(received)?;
             }
             Some(BulkFrame::Finish(end)) => {
-                let sha256 = hex_lower(&hasher.finalize());
+                let sha256 = chasm_core::text::hex_lower(&hasher.finalize());
                 if received != bytes || end.total_bytes != bytes || end.sha256 != sha256 {
                     return Err(invalid("it didn't arrive whole"));
                 }
@@ -1571,7 +1571,7 @@ fn run_transfer_upload(
     let info = endpoint.info;
 
     let staging_dir = TransferBucket::Staging.dir(paths);
-    if let Err(e) = ensure_private_dir(&staging_dir) {
+    if let Err(e) = chasm_core::os::ensure_private_dir(&staging_dir) {
         emit_error(
             BridgeErrorCode::Internal,
             format!("cannot prepare staging directory: {e}"),
@@ -1916,7 +1916,7 @@ fn run_transfer_upload(
                 total_bytes,
                 sha256,
             }) => {
-                let actual_sha = hex_lower(&hasher.finalize());
+                let actual_sha = chasm_core::text::hex_lower(&hasher.finalize());
                 let finish_sha = sha256.to_ascii_lowercase();
                 if total_bytes != expected_bytes || current_offset != expected_bytes {
                     let _ = fs::remove_file(&part_path);
@@ -1969,7 +1969,7 @@ fn run_transfer_upload(
                     );
                     return ExitCode::FAILURE;
                 }
-                sync_dir(&staging_dir);
+                let _ = chasm_core::os::sync_dir(&staging_dir);
                 let _ = write_bulk_frame(
                     &mut stdout,
                     &BulkFrame::Complete(BulkComplete {
@@ -2223,16 +2223,6 @@ fn try_lock_transfer(path: &Path) -> io::Result<Option<File>> {
     Ok(Some(file))
 }
 
-fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
 fn open_part_file(path: &Path, offset: u64) -> io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.create(true).write(true);
@@ -2248,13 +2238,7 @@ fn open_part_file(path: &Path, offset: u64) -> io::Result<File> {
 }
 
 fn empty_sha256() -> String {
-    hex_lower(&Sha256::digest([]))
-}
-
-fn sync_dir(dir: &Path) {
-    if let Ok(f) = File::open(dir) {
-        let _ = f.sync_all();
-    }
+    chasm_core::text::hex_lower(&Sha256::digest([]))
 }
 
 fn emit_error(

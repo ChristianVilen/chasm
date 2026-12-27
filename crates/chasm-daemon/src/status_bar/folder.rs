@@ -78,7 +78,7 @@ impl Reader {
                 if !script {
                     continue;
                 }
-                let path = chasm_history::shell_quote(&path.to_string_lossy());
+                let path = chasm_core::text::shell_quote(&path.to_string_lossy());
                 problem = Some(format!("not executable: run chmod +x {path}"));
             }
             items.insert(name, Found { stamp, problem });

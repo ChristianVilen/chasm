@@ -20,10 +20,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use chasm_catalog::Tools;
+use chasm_core::text::{hex_lower, is_hex_oid};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::git;
+use crate::inspect::gitlinks;
 use crate::private_index::{IndexPolicy, Scratch, conflicted, diff, text};
 
 /// Private ref namespace for prepared outgoing snapshots.
@@ -1917,14 +1919,7 @@ fn check_submodules_and_nested_repos(tools: &Tools, top: &Path) -> Result<(), Tr
     }
     // Check staged gitlinks (mode 160000).
     let staged = no_hooks_bytes(tools, top, &["ls-files", "--stage", "-z"])?;
-    let mut submodules = Vec::new();
-    for entry in String::from_utf8_lossy(&staged).split('\0') {
-        if entry.starts_with("160000 ")
-            && let Some((_, path)) = entry.split_once('\t')
-        {
-            submodules.push(path.to_owned());
-        }
-    }
+    let submodules = gitlinks(&staged);
     if !submodules.is_empty() {
         return Err(TransferError::UnsupportedSubmodule { paths: submodules });
     }
@@ -1978,15 +1973,7 @@ fn check_submodules_and_nested_repos(tools: &Tools, top: &Path) -> Result<(), Tr
 
 fn tree_gitlinks(tools: &Tools, top: &Path, tree: &str) -> Result<Vec<String>, TransferError> {
     let out = no_hooks_bytes(tools, top, &["ls-tree", "-r", "-z", tree])?;
-    let mut paths = Vec::new();
-    for entry in String::from_utf8_lossy(&out).split('\0') {
-        if entry.starts_with("160000 ")
-            && let Some((_, path)) = entry.split_once('\t')
-        {
-            paths.push(path.to_owned());
-        }
-    }
-    Ok(paths)
+    Ok(gitlinks(&out))
 }
 
 fn check_lfs_content(tools: &Tools, top: &Path, work_tree: &str) -> Result<(), TransferError> {
@@ -2191,19 +2178,6 @@ fn is_sensitive_path(path: &str) -> bool {
         || file_name.starts_with("id_ed25519")
         || file_name.contains("secret")
         || file_name.contains("credential")
-}
-
-fn is_hex_oid(s: &str) -> bool {
-    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
 }
 
 fn sync_parent_dir(path: &Path) {

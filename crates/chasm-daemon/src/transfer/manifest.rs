@@ -113,11 +113,5 @@ pub(super) fn parse_error_code(code: &str) -> Option<TransferErrorCode> {
 }
 
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    let hash = Sha256::digest(bytes);
-    let mut out = String::with_capacity(hash.len() * 2);
-    for b in hash {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    chasm_core::text::hex_lower(&Sha256::digest(bytes))
 }
