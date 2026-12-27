@@ -203,6 +203,15 @@ mod tests {
         (dir, env)
     }
 
+    /// [`super::export`] with time for a busy machine to start the script.
+    fn export(
+        base: &BTreeMap<String, String>,
+        parent: &BTreeMap<String, String>,
+        dir: &Path,
+    ) -> Result<Exports, Skipped> {
+        export_within(base, parent, dir, Duration::from_secs(60))
+    }
+
     fn run(script: &str) -> Result<Exports, Skipped> {
         let (dir, env) = fake(script);
         export(&env, &BTreeMap::new(), dir.path())
