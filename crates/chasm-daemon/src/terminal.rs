@@ -1192,6 +1192,14 @@ fn start(
     launch::managed_env(&shared.paths, &mut env, None);
     env.insert("SHELL".to_owned(), shell.clone());
     env.insert("TERM".to_owned(), "xterm-256color".to_owned());
+    #[cfg(unix)]
+    let argv = match program {
+        Program::Shell if config.terminal.shell_integration => {
+            crate::shell_integration::login(&shared.paths.data_dir, &shell, &mut env)
+        }
+        Program::Shell => vec![shell, "-l".to_owned()],
+        Program::Command(command) => vec![shell, "-c".to_owned(), command.clone()],
+    };
     let intent = Intent {
         session_id: terminal.to_owned(),
         run_id: run.to_owned(),
@@ -1209,10 +1217,7 @@ fn start(
             }
         },
         #[cfg(unix)]
-        argv: match program {
-            Program::Shell => vec![shell, "-l".to_owned()],
-            Program::Command(command) => vec![shell, "-c".to_owned(), command.clone()],
-        },
+        argv,
         cwd: Some(cwd.to_owned()),
         env: env
             .iter()

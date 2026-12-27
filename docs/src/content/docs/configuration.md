@@ -97,6 +97,7 @@ terminal:
   font_size: 13
   line_height: 1.2
   shell: /bin/zsh            # default: your login shell
+  shell_integration: true    # default: true, for zsh and bash
   scrollback: 10000          # lines kept above the screen (default: 10000)
   copy_on_select: true       # default: true
   cursor_blink: false        # default: false
@@ -109,6 +110,8 @@ terminal:
 When `terminal.theme` is set to `ghostty`, Chasm reads your Ghostty config for colours, font family, font size, line height, cursor blink, and unfocused split opacity, and stays in sync when your Ghostty config changes. Any key you set explicitly in `config.yaml` overrides Ghostty's value.
 
 `terminal.scrollback` applies to terminals started after you change it and can be up to 1,000,000 lines. Wide terminals may keep fewer, because each one holds at most 4 million character cells of scrollback: about 40,000 lines at 100 columns or 20,000 at 200. Scrolling, find, **Select All** and copying all reach the same lines.
+
+`terminal.shell_integration` lets a terminal show that a command finished while you were looking elsewhere. A change applies to terminals you open afterwards. See [Finished commands](/terminals/#finished-commands).
 
 See [Terminals](/terminals/) for more on splits, popup shells, and terminal behaviour.
 

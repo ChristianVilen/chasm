@@ -184,7 +184,7 @@ fn every_key_is_read() {
         "editor: zed --new-window\n\
          project_roots: [~/a]\n\
          retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
-         terminal:\n  shell: {}\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  padding_color: extend-always\n  remain_on_exit: true\n  copy_on_select: false\n\
+         terminal:\n  shell: {}\n  shell_integration: false\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  padding_color: extend-always\n  remain_on_exit: true\n  copy_on_select: false\n\
          worktree:\n  hook_timeout: 2m\n  cleanup:\n    idle_after: 3d\n    disposable: [target, .cache]\n\
          ui:\n  text_size: 17\n  inactive_pane_opacity: 0.8\n  window_decorations: server\n\
          status_bar:\n  usage: {{ style: stacked }}\n",
@@ -195,6 +195,8 @@ fn every_key_is_read() {
     assert_eq!(c.retention.keep, Duration::from_secs(5400));
     assert_eq!(c.retention.prune_every, Duration::from_secs(45));
     assert_eq!(c.terminal.shell.as_deref(), Some(shell.as_path()));
+    assert!(!c.terminal.shell_integration);
+    assert!(config("").terminal.shell_integration);
     assert_eq!(c.terminal.scrollback, Some(500));
     assert!(c.terminal.cursor_blink);
     assert!(c.terminal.option_as_meta);

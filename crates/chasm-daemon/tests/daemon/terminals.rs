@@ -992,6 +992,62 @@ fn the_index_follows_a_shell_across_restarts() {
     assert!(terminal_row(&app, handle, shell).is_none());
 }
 
+/// zsh and bash report how the user's commands ended without the user's
+/// files asking for it, unless `terminal.shell_integration` is off, and
+/// read those files either way.
+#[test]
+fn a_shell_reports_its_commands_ends() {
+    let shells = ["/bin/bash", "/bin/zsh"].map(Path::new);
+    for shell in shells.into_iter().filter(|s| s.exists()) {
+        for on in [true, false] {
+            let fx = Fixture::with_config(&format!(
+                "{}  shell_integration: {on}\n",
+                shell_config(shell)
+            ));
+            let home = fx.live.env.home.path();
+            fs::write(home.join(".zshrc"), "OWN=read\n").unwrap();
+            // The system's prompt can retitle the window, as Arch's does.
+            fs::write(
+                home.join(".bash_profile"),
+                "unset PROMPT_COMMAND\nOWN=read\n",
+            )
+            .unwrap();
+            let mut app = fx.app();
+            let handle = app.subscribe(Topic::Index {});
+            app.wait("the Index snapshot", |app| index(app, handle).is_some());
+            let id = terminal(&app.act(Action::CreateShell {
+                worktree: fx.worktree_ref(),
+            }));
+            wait_row(&mut app, handle, id, "Running", |t| {
+                t.lifecycle == TerminalLifecycle::Running {}
+            });
+            let mut viewer = fx.viewer(id, "1");
+            viewer.type_line("sh -c 'exit 3'");
+            if on {
+                let row = wait_row(&mut app, handle, id, "the command's end", |t| {
+                    t.last_command.is_some()
+                });
+                assert_eq!(
+                    row.last_command,
+                    Some(CommandEnd {
+                        seq: 1,
+                        status: Some(3)
+                    }),
+                    "{shell:?}"
+                );
+            }
+            // Nothing the scripts are told is left for what the shell runs.
+            viewer.type_line(
+                r#"printf '\033]2;%s-%s\007' "$OWN" "$(env | grep -cE '^(ENV|ZDOTDIR|CHASM_(ZDOTDIR|BASH_ENV))=')""#,
+            );
+            let row = wait_row(&mut app, handle, id, "the title", |t| {
+                t.title.as_deref() == Some("read-0")
+            });
+            assert_eq!(row.last_command.is_some(), on, "{shell:?}");
+        }
+    }
+}
+
 /// A program's desktop notification (OSC 9 or 777) reaches the app once,
 /// live, through chasmd, and isn't told again after a restart of chasmd.
 #[test]

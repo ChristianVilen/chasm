@@ -29,6 +29,23 @@ To do the same without the mouse, run **Add terminal selection to chat** from th
 
 If a command is still running in a popup, the popup stays open and the chip is added once it closes.
 
+## Finished commands
+
+When a command finishes in a terminal you aren't looking at, the sidebar marks that terminal until you open it. The mark is the same whether the command succeeded or failed.
+
+This works without setup in zsh (5.1 or later) and bash, including the bash 3.2 that comes with macOS. Chasm loads a small script when it opens the terminal, which reports prompts and commands with OSC 133 marks. Your own shell files aren't changed and load as usual. If your setup already sends these marks, as fish 4 does by itself, Chasm adds none.
+
+The script isn't loaded in these cases:
+
+- shells you start inside a terminal, over `ssh` or with `exec`
+- a terminal opened to run a command
+- zsh when `/etc/zshenv` sets `ZDOTDIR`, or when you have no zsh startup files yet
+- bash 3.2 when your startup files check `login_shell` or you have a `~/.bash_logout`. Bash 3.2 can only load the script when it isn't a login shell, so `logout` doesn't work there either; use `exit`.
+
+If your `.zshrc` assigns both `precmd_functions=(…)` and `preexec_functions=(…)`, use `+=` instead, or the script's hooks are dropped.
+
+To turn it off, set `terminal.shell_integration: false` in [Configuration](/configuration/), or use **Settings → Terminal → Shell integration**.
+
 ## Tabs and nested splits
 
 You can freely mix terminal panes and [agent chats](/agents/) in the same layout:

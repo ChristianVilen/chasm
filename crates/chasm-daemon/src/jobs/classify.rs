@@ -487,11 +487,18 @@ pub(crate) fn never_stray(p: &Proc, args: impl FnOnce() -> Option<Vec<String>>) 
 }
 
 /// Whether a shell's arguments start it to read commands from the user:
-/// options alone, none of them `-c`. A shell its prompt forks keeps them.
+/// options alone, none of them `-c`, or bash's `--rcfile` and its file. A
+/// shell its prompt forks keeps them.
 pub(crate) fn interactive(args: &[String]) -> bool {
-    args.iter()
-        .skip(1)
-        .all(|a| a.starts_with('-') && !is_c_flag(a) && a != "-")
+    let mut args = args.iter().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--rcfile" {
+            args.next();
+        } else if !arg.starts_with('-') || is_c_flag(arg) || arg == "-" {
+            return false;
+        }
+    }
+    true
 }
 
 /// The seeds and worktrees for [`strays`] from processes found working in
@@ -1035,6 +1042,10 @@ mod tests {
         assert_eq!(never("zsh", &["zsh", "-l"]), Some(Never::Itself));
         assert_eq!(
             never("bash", &["/bin/bash", "--login", "-i"]),
+            Some(Never::Itself)
+        );
+        assert_eq!(
+            never("bash", &["/bin/bash", "--rcfile", "/d/bash.sh"]),
             Some(Never::Itself)
         );
         // A shell running a script or a command is looked at.

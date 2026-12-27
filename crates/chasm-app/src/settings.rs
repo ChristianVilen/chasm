@@ -478,6 +478,12 @@ const TERMINAL: &[Group] = &[
                 Control::Fixed,
             ),
             row(
+                "terminal.shell_integration",
+                "Shell integration",
+                "New zsh and bash terminals report when a command finishes, so one out of view gets a mark. Your shell's files aren't changed.",
+                SWITCH,
+            ),
+            row(
                 "terminal.remain_on_exit",
                 "Keep a pane whose program exits",
                 "The pane stays, showing how it ended, instead of closing.",

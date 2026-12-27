@@ -151,6 +151,10 @@ pub struct Terminal {
     /// `terminal.shell`: the shell terminals run, an absolute path to an
     /// executable. Default: the user's login shell, else `/bin/zsh`.
     pub shell: Option<PathBuf>,
+    /// `terminal.shell_integration`: whether zsh and bash terminals load a
+    /// script that marks prompts and commands with OSC 133, so a finished
+    /// command can mark its terminal. Default true.
+    pub shell_integration: bool,
     /// `terminal.scrollback`: lines of scrollback history a terminal
     /// keeps, 0 for none, up to the terminal's limit. Default: the
     /// terminal's own, 10000.
@@ -731,6 +735,7 @@ impl Default for Config {
             },
             terminal: Terminal {
                 shell: None,
+                shell_integration: true,
                 scrollback: None,
                 cursor_blink: false,
                 option_as_meta: cfg!(target_os = "linux"),
@@ -1226,6 +1231,15 @@ const KEYS: &[Key] = &[
         },
         get: |c| c.terminal.shell.as_ref().map(|p| p.display().to_string()),
         default: "the login shell, else /bin/zsh",
+    },
+    Key {
+        path: "terminal.shell_integration",
+        set: |c, n, _| {
+            c.terminal.shell_integration = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.terminal.shell_integration.to_string()),
+        default: "",
     },
     Key {
         path: "terminal.scrollback",

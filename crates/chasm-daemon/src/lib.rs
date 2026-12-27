@@ -97,6 +97,8 @@ pub mod session;
 mod session_info;
 #[cfg(unix)]
 pub mod shell_env;
+#[cfg(unix)]
+mod shell_integration;
 pub(crate) mod side_chat;
 pub(crate) mod sidebar;
 mod signin;
