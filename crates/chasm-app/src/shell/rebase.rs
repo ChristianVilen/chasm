@@ -8,9 +8,6 @@ use chasm_protocol::SessionStatus;
 
 use super::*;
 
-/// How many conflicted files a notice names.
-const NAMED: usize = 3;
-
 /// What keeps a worktree's branch from being rebased now, or merged unless
 /// [it doesn't](Self::stops_merge).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,15 +305,7 @@ fn rebased(branch: &str, onto: &str, moved: bool, commits: Option<u64>) -> Strin
 
 /// What a rebase stopped at a conflict says.
 fn stopped(label: &str, onto: &str, conflicts: &[String]) -> String {
-    let files = match conflicts.len() {
-        0 => String::new(),
-        n if n <= NAMED => format!(" in {}", conflicts.join(", ")),
-        n => format!(
-            " in {} and {} more",
-            conflicts[..NAMED].join(", "),
-            n - NAMED
-        ),
-    };
+    let files = super::merge::in_files(conflicts);
     format!(
         "Rebasing {label} onto {onto} stopped at a conflict{files}. It is left in progress: \
          resolve it and run `git rebase --continue`, or `git rebase --abort`."

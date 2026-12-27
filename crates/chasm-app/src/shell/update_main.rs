@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::fmt::plural;
-use chasm_protocol::{BusyAgent, BusyReason, GitAct, GitDone};
+use chasm_protocol::{BusyAgent, GitAct, GitDone};
 
 /// An update chasmd is running.
 pub(super) struct Updating {
@@ -136,18 +136,11 @@ impl Shell {
                         agent: Some(BusyAgent { session, .. }),
                     },
             } => {
-                let who = match self.model.agent(*session) {
-                    Some(agent) => format!("“{}”", agent.title),
-                    None => "an agent".to_owned(),
-                };
-                let does = match reason {
-                    BusyReason::Request {} => "is waiting for your answer",
-                    _ => "is running a turn",
-                };
+                let busy = self.busy_clause(*session, reason);
                 self.notice = Some(Notice::UpdateBusy(BusyUpdate {
                     worktree,
                     label,
-                    busy: format!("{who} {does}"),
+                    busy,
                 }));
             }
             ActResult::Rejected { reason } => {
@@ -172,7 +165,7 @@ mod tests {
     use super::*;
     use crate::prefix::Cmd;
     use crate::shell::sidebar_view::tests::{index_events, mount, rows};
-    use chasm_protocol::{GitRefused, UpdateRefused, UpstreamRow};
+    use chasm_protocol::{BusyReason, GitRefused, UpdateRefused, UpstreamRow};
     use gpui::{TestAppContext, VisualTestContext};
 
     const COUNT: &str = "behind-/w/0";

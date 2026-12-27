@@ -255,18 +255,10 @@ impl Shell {
                             }),
                     },
             } => {
-                let who = match self.model.agent(*session) {
-                    Some(agent) => format!("“{}”", agent.title),
-                    None => "an agent".to_owned(),
-                };
-                let does = match reason {
-                    BusyReason::Request {} => "is waiting for your answer",
-                    _ => "is running a turn",
-                };
                 let asked = BusyMerge {
                     worktree: merging.worktree,
                     label: merging.label,
-                    busy: format!("{who} {does}"),
+                    busy: self.busy_clause(*session, reason),
                     onto: onto.clone(),
                 };
                 // The base can move while the checks run, long after the
@@ -287,6 +279,20 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// What the agent of `session`, which `reason` keeps at work, does, as a
+    /// clause.
+    pub(super) fn busy_clause(&self, session: SessionId, reason: &BusyReason) -> String {
+        let who = match self.model.agent(session) {
+            Some(agent) => format!("“{}”", agent.title),
+            None => "an agent".to_owned(),
+        };
+        let does = match reason {
+            BusyReason::Request {} => "is waiting for your answer",
+            _ => "is running a turn",
+        };
+        format!("{who} {does}")
     }
 }
 
@@ -335,9 +341,10 @@ pub(crate) fn merged(branch: &str, into: &str, commits: Option<u64>, rebased: bo
     format!("Merged {branch} into {into}{commits}{rebased}.")
 }
 
-/// What a merge refused for a conflicting rebase says.
-pub(crate) fn conflicted(label: &str, into: &str, conflicts: &[String]) -> String {
-    let files = match conflicts.len() {
+/// " in a.rs, b.rs, c.rs and 2 more", of the files in conflict; nothing if
+/// they aren't known.
+pub(super) fn in_files(conflicts: &[String]) -> String {
+    match conflicts.len() {
         0 => String::new(),
         n if n <= NAMED => format!(" in {}", conflicts.join(", ")),
         n => format!(
@@ -345,7 +352,12 @@ pub(crate) fn conflicted(label: &str, into: &str, conflicts: &[String]) -> Strin
             conflicts[..NAMED].join(", "),
             n - NAMED
         ),
-    };
+    }
+}
+
+/// What a merge refused for a conflicting rebase says.
+pub(crate) fn conflicted(label: &str, into: &str, conflicts: &[String]) -> String {
+    let files = in_files(conflicts);
     format!(
         "Couldn't merge {label}: it conflicts with {into}{files}. Nothing changed. Rebase it \
          onto {into} first and resolve the conflict there, then merge again."
