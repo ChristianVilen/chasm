@@ -9,13 +9,21 @@ When you're building a web app, open the built-in browser preview beside your ch
 
 Clicking a link to a local page in a chat opens it beside that chat. `Shift`-click it to use your system browser instead, or right-click it to choose or to copy the link. Links to other sites always open in the system browser, as do local pages where Chasm's browser isn't available, such as on Windows.
 
-Agents can open pages beside your chat too, and use them to check their work.
+Your agent can open pages beside your chat too, and use the same page to check its work: read it, click through it and take screenshots, also while you are in another chat. It can take them at a phone, tablet or desktop size. That never changes a page you are looking at, and a page the agent resized takes the pane's size again when you open its chat.
 
 ## Size and appearance
 
 Drag the divider to share the space between the chat and the page. For more room, click the maximise button beside close (or run **Maximise the local page** from the command palette): the page fills the main area while the sidebar stays. The same button puts it back beside the chat at the share it had. Selecting a chat, tab or worktree also brings the chat back, as does opening the changes panel or sending notes. To give it a key, bind `maximise-browser` in your [configuration](/configuration/).
 
 Pages see light or dark as your system is set, whatever Chasm's theme. The button beside **Annotate** switches every preview between **Auto**, **Light** and **Dark**.
+
+## Sign-ins and site data
+
+Pages in one project share their cookies and site data, across all its chats and worktrees, and keep them when you close the page or restart Chasm. Sign in to your app once and every chat in the project is signed in, including an agent checking its work. Other projects don't see any of it. Cookies don't depend on the port, so two worktrees serving on different `localhost` ports share a sign-in, and signing out in one can sign out the other.
+
+To start over, run **Clear browser data** from the command palette. It deletes the cookies and site data of the selected project only and reloads its open pages. Closing a project in Chasm keeps its data for when you open it again, so clear it first if you don't want that.
+
+The data stays on your computer, unencrypted, in files only your user account can read. On macOS, it's in `~/Library/WebKit`. On Linux, it's in `~/.local/share/chasm`, beside Chasm's other data. Before macOS 14, pages of a project share a sign-in only until you quit Chasm.
 
 ## Annotate a page
 

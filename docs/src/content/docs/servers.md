@@ -107,9 +107,9 @@ Search (`⌘K` on macOS, `Ctrl+Shift+S` on Linux and Windows) and [History](/pro
 
 ## Work with files
 
-Click a file in **Changes**, a chat or a terminal to view it in Chasm. Type `@` in a chat to find files in the server's worktree.
+Click a file in **Changes**, a chat or a terminal to view it in Chasm. Type `@` in a chat to find files in the server's worktree, or press `⌘E` to [open one by name](/keyboard-shortcuts/#opening-a-file-by-name).
 
-Chasm opens files inside the server's projects and worktrees. It shows text, Markdown and common image formats. Text files show their first 2 MB, and images can be up to 32 MB. You can't view videos, PDFs or HEIC and AVIF images from a server.
+Chasm opens files inside the server's projects and worktrees. It shows text, Markdown and common image formats. Text files show their first 2 MB, and images can be up to 32 MB. You can't view videos, PDFs or HEIC and AVIF images from a server, or [search its files' text](/keyboard-shortcuts/#searching-the-files).
 
 ### Send files from your computer
 
