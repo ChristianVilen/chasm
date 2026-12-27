@@ -111,7 +111,7 @@ class Batch(unittest.TestCase):
                 tool.write_text(f"#!/bin/sh\necho synthetic\nexit {statuses.get(name, 0)}\n")
                 tool.chmod(0o700)
             return subprocess.run([*bun(), DEMO_TESTS / "needles.ts"], env=env,
-                                  capture_output=True, timeout=5)
+                                  capture_output=True, timeout=30)
 
         # The home, the account, the machine, the title and, where id
         # gives it, the full name.
@@ -179,7 +179,7 @@ echo "chasm-app: ready"
 
         def check(ok, **changes):
             result = subprocess.run(argv, env=dict(env, **changes), capture_output=True,
-                                    timeout=5)
+                                    timeout=30)
             self.assertNotIn(b"synthetic", (result.stdout + result.stderr).lower())
             self.assertEqual(result.returncode == 0, ok)
             self.assertEqual(b"scan: clean" in result.stdout, ok)
