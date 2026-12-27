@@ -662,11 +662,26 @@ impl Shim {
         }
         if self.backend.text_focus(false).hides_targets() {
             // It may be a key that enters a secret.
-            if let StepPart::Began {
-                doing: Doing::Tap { on, .. },
-            } = &mut step.part
-            {
-                *on = None;
+            if let StepPart::Began { doing } = &mut step.part {
+                match doing {
+                    Doing::Tap { on, .. } | Doing::Pinch { on, .. } => *on = None,
+                    Doing::Drag { from, to } => (*from, *to) = (None, None),
+                    Doing::Type { .. }
+                    | Doing::Press { .. }
+                    | Doing::Scroll { .. }
+                    | Doing::Swipe { .. }
+                    | Doing::Back {}
+                    | Doing::Rotate {}
+                    | Doing::OpenUrl { .. }
+                    | Doing::Launch { .. }
+                    | Doing::Wait {}
+                    | Doing::Appearance { .. }
+                    | Doing::TextSize { .. }
+                    | Doing::Permission { .. }
+                    | Doing::Location { .. }
+                    | Doing::AddPhotos { .. }
+                    | Doing::Quit { .. } => {}
+                }
             }
         }
         self.note(Entry::Step(step));

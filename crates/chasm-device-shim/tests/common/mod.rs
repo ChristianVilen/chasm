@@ -49,6 +49,7 @@ pub fn tap(id: u128, identifier: &str) -> Act {
         action: Action::Tap {
             target: Target::Match(Selector::identifier(identifier)),
             hold_ms: None,
+            twice: false,
         },
         expect: None,
         limit_ms: None,

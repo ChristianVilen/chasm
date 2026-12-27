@@ -243,6 +243,7 @@ fn an_act_settles_and_says_what_changed() {
             ..ElementRef::default()
         }),
         hold_ms: None,
+        twice: false,
     };
     let result = daemon.act(stale);
     assert!(matches!(result.stop, Stop::Stale { .. }), "{result:?}");
@@ -373,6 +374,7 @@ fn only_a_step_that_acts_by_itself_takes_control() {
     let tap = Doing::Tap {
         on: Some("Go".into()),
         hold: false,
+        twice: false,
     };
     daemon.send(&began(tap.clone()));
     run.wait_entries(|entries| entries.iter().any(|e| matches!(e, Entry::Step(_))));
@@ -466,6 +468,9 @@ fn takeover_races_never_let_the_agent_in_after_the_user() {
                 to: Target::Point(Point::new(50.0, 50.0)),
                 duration_ms: None,
                 edge: None,
+                hold_ms: None,
+                rest_ms: None,
+                share: None,
             },
             ..tap(id, "go")
         })));
@@ -1489,4 +1494,118 @@ fn the_user_s_control_lapses_only_while_nobody_shows_the_device() {
     run.kill();
     run.restart();
     run.wait_state(|s| s.lapsed);
+}
+
+/// Whoever connects without the bits is refused at once and the device isn't
+/// touched, and what the first version knew goes on.
+#[test]
+fn a_gesture_needs_to_be_negotiated_and_within_bounds() {
+    let run = Run::start(script());
+    let hello = |epoch, features| {
+        let mut hello = run.hello(Role::Daemon, epoch);
+        hello.features = features;
+        run.dial(&Request::Hello(hello))
+    };
+    let act = |id, action| {
+        Request::Act(Box::new(Act {
+            action,
+            ..tap(id, "go")
+        }))
+    };
+    let on = |name: &str| Target::Match(Selector::identifier(name));
+    let drag = |hold_ms, rest_ms, share, edge| Action::Drag {
+        from: on("go"),
+        to: on("go"),
+        duration_ms: None,
+        edge,
+        hold_ms,
+        rest_ms,
+        share,
+    };
+    let share = |to: &str| Action::Drag {
+        from: on("go"),
+        to: on(to),
+        duration_ms: None,
+        edge: None,
+        hold_ms: None,
+        rest_ms: None,
+        share: Some(0.5),
+    };
+    let twice = |hold_ms| Action::Tap {
+        target: on("go"),
+        hold_ms,
+        twice: true,
+    };
+    let pinch = |scale| Action::Pinch {
+        target: on("go"),
+        scale,
+    };
+    let gestures = [
+        twice(None),
+        drag(Some(500), None, None, None),
+        drag(None, Some(120), None, None),
+        drag(None, None, Some(0.75), None),
+        pinch(2.0),
+    ];
+    let mut old = hello(1, Features::EMPTY);
+    assert!(matches!(old.event(), Event::Welcome(w) if w.features.is_empty()));
+    for gesture in gestures.clone() {
+        old.send(&act(1, gesture));
+        assert_eq!(old.refusal().0, Refusal::Unsupported);
+    }
+    old.send(&Request::Step(Box::new(Step {
+        id: 9,
+        actor: agent(),
+        part: StepPart::Began {
+            doing: Doing::Quit { app: "Todo".into() },
+        },
+    })));
+    assert_eq!(old.refusal().0, Refusal::Unsupported);
+    assert!(run.entries(Kinds::ACTION.or(Kinds::INPUT)).is_empty());
+    assert_eq!(old.act(tap(2, "go")).stop, Stop::Settled);
+
+    let mut new = hello(2, Features::ALL);
+    let long = Some(Action::MAX_REST_MS + 1);
+    for wrong in [
+        twice(Some(500)),
+        drag(long, None, None, None),
+        drag(None, long, None, None),
+        drag(None, None, Some(1.1), None),
+        drag(None, None, Some(f32::NAN), None),
+        drag(Some(500), None, None, Some(Edge::Left)),
+        drag(None, None, Some(0.5), Some(Edge::Left)),
+        share("other"),
+        Action::Drag {
+            from: Target::Point(Point::new(1.0, 1.0)),
+            to: Target::Point(Point::new(1.0, 1.0)),
+            duration_ms: None,
+            edge: None,
+            hold_ms: None,
+            rest_ms: None,
+            share: Some(0.5),
+        },
+        pinch(0.0),
+        pinch(11.0),
+        pinch(f64::NAN),
+        pinch(f64::INFINITY),
+    ] {
+        new.send(&act(3, wrong.clone()));
+        assert_eq!(new.refusal().0, Refusal::BadRequest, "{wrong:?}");
+    }
+    let touches = run.touches();
+    for (id, gesture) in (4..).zip(gestures) {
+        let result = retry_busy(
+            &mut new,
+            Act {
+                action: gesture,
+                ..tap(id, "go")
+            },
+        );
+        assert!(
+            matches!(result.stop, Stop::Unavailable { .. }),
+            "{result:?}"
+        );
+        assert_eq!(result.delivered, Delivered::Nothing);
+    }
+    assert_eq!(run.touches(), touches);
 }

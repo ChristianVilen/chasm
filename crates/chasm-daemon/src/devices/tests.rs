@@ -50,18 +50,18 @@ fn quick() -> Timings {
 }
 
 /// chasmd's devices over pretended simulators.
-struct World {
+pub(super) struct World {
     dir: tempfile::TempDir,
     fake: Arc<Fake>,
     t: Timings,
     limit: Option<usize>,
     /// What projects ask for.
     profile: Profile,
-    core: Arc<Core>,
+    pub(super) core: Arc<Core>,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(Some(1), |_| ())
     }
 

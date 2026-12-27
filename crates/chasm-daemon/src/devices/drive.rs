@@ -34,7 +34,7 @@ use chasm_protocol::{
 use super::core::{Core, lock};
 use super::hold::{Barred, Holder, Permit, THEIRS, session_of};
 use super::probe::Launch;
-use super::runs::{self, Answer, NoAnswer, Run};
+use super::runs::{self, Answer, NoAnswer, NotBegun, Run};
 use super::screen::{self, Found, Said, Screen, plain};
 use super::scrub::Scrub;
 use super::slim::Profile;
@@ -158,6 +158,16 @@ fn relaunch(found: &DeviceInspection) -> String {
 
 fn not_done(message: impl Into<String>, next: impl Into<String>) -> DeviceReport {
     report(DeviceOutcome::NotDone, message, next)
+}
+
+/// The answer where the shim of the open device, which stays as it was when
+/// the device was opened, doesn't know what is asked.
+fn too_old() -> DeviceReport {
+    not_done(
+        "The device was opened by an older version of Chasm, which can't do this. \
+         Nothing was done.",
+        "Close the device and open it again: `chasm device close`, then `chasm device open`",
+    )
 }
 
 pub(super) fn unusable(p: DeviceProblem) -> DeviceReport {
@@ -711,12 +721,32 @@ impl Driver<'_> {
         self.perform_while(action, None, limit_ms, self.gone)
     }
 
-    fn tell_step(&self, part: StepPart) {
-        self.run.note_step(Step {
+    fn step(&self, part: StepPart) -> Step {
+        Step {
             id: self.step,
             actor: self.actor.clone(),
             part,
-        });
+        }
+    }
+
+    fn tell_step(&self, part: StepPart) {
+        self.run.note_step(self.step(part));
+    }
+
+    /// Tells that the step begins. Nothing may be done before: one that the
+    /// open device's shim is too old for is refused here.
+    fn begin(&self, doing: Doing) -> Early<()> {
+        let step = self.step(StepPart::Began { doing });
+        self.run.begin_step(step).map_err(|why| {
+            Box::new(match why {
+                NotBegun::TooOld => too_old(),
+                NotBegun::NoShim => report(
+                    DeviceOutcome::NoDevice,
+                    "The device's viewer doesn't answer. Nothing was done.",
+                    "`chasm device list` shows its state",
+                ),
+            })
+        })
     }
 
     fn tell_awaited(&self, expect: &DeviceExpect) {
@@ -750,6 +780,7 @@ impl Driver<'_> {
             DeviceInput::Tap { on, hold_ms } => Doing::Tap {
                 on: name(on),
                 hold: hold_ms.is_some_and(|ms| ms >= HOLD_MS),
+                twice: false,
             },
             DeviceInput::Type { into, .. } => Doing::Type { into: name(into) },
             DeviceInput::Press { key } => {
@@ -825,7 +856,7 @@ impl Driver<'_> {
         let (reason, detail) = match answer {
             Ok(Answer::Acted(result)) => return Ok(*result),
             Ok(Answer::Refused(reason, detail)) => (reason, self.plain(&detail, ERROR_TEXT)),
-            Ok(other) => (Refusal::Unsupported, format!("{other:?}")),
+            Ok(other) => (Refusal::Unavailable, format!("{other:?}")),
             Err(NoAnswer { sent: true, why }) => {
                 let what = format!("No answer came, so what was done isn't known: {why}.");
                 return Err(Box::new(report(DeviceOutcome::Unsure, what, LOOK)));
@@ -839,6 +870,7 @@ impl Driver<'_> {
             }
         };
         Err(Box::new(match reason {
+            Refusal::Unsupported => too_old(),
             Refusal::Busy => not_done(
                 "Another action is still in progress, so nothing was done.",
                 "Try again in a moment",
@@ -922,13 +954,16 @@ impl Driver<'_> {
             _ => self.run.tree(false).ok().and_then(|tree| tree.app),
         };
         let earlier = self.crash();
-        self.tell_step(StepPart::Began {
-            doing: self.doing(input),
-        });
-        let mut done = self
-            .act_now(input, expect, Self::limit(limit_ms))
-            .unwrap_or_else(|early| *early);
-        self.tell_step(ended(&done));
+        let mut done = match self.begin(self.doing(input)) {
+            Ok(()) => {
+                let done = self
+                    .act_now(input, expect, Self::limit(limit_ms))
+                    .unwrap_or_else(|early| *early);
+                self.tell_step(ended(&done));
+                done
+            }
+            Err(early) => *early,
+        };
         let launched = matches!(input, DeviceInput::Launch { .. });
         if !self.app_after(&mut done, app.as_deref(), launched) {
             self.tell_crash(&mut done, earlier);
@@ -1081,6 +1116,7 @@ impl Driver<'_> {
             DeviceInput::Tap { on, hold_ms } => Action::Tap {
                 target: self.aim(on)?.0,
                 hold_ms: *hold_ms,
+                twice: false,
             },
             DeviceInput::Type {
                 into,
@@ -1107,6 +1143,7 @@ impl Driver<'_> {
                     Some(at) => Action::Tap {
                         target: Target::Element(tree.nodes[at].element.clone()),
                         hold_ms: None,
+                        twice: false,
                     },
                     // A swipe would end as a tap on what is there.
                     None if tree.nodes.iter().any(|n| n.kind == "NavigationBar") => {
@@ -1623,6 +1660,9 @@ fn stroke(area: [f32; 4], to: DeviceSide, scroll: bool) -> Action {
         to,
         duration_ms: Some(if scroll { 500 } else { 200 }),
         edge: None,
+        hold_ms: None,
+        rest_ms: None,
+        share: None,
     }
 }
 
@@ -1672,6 +1712,9 @@ fn back_stroke(size: [i32; 2]) -> Action {
         to: Target::Point(Point::new(w * 0.8, h / 2.0)),
         duration_ms: Some(250),
         edge: Some(Edge::Left),
+        hold_ms: None,
+        rest_ms: None,
+        share: None,
     }
 }
 
@@ -2219,5 +2262,206 @@ mod tests {
         told.errors = vec!["bad login hunter2!X9".into(), "bad login hunter2".into()];
         hide(&scrub, &mut told);
         assert_eq!(told.errors, ["bad login [secret]"; 2]);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod old_shim {
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+
+    use chasm_core::channel::{Channel, ChannelPaths};
+    use chasm_core::ipc::IpcListener;
+    use chasm_device_protocol::run::{self, About, BackendIntent, Intent, Limits};
+    use chasm_device_protocol::{
+        Appearance, DeviceState, Event, Features, Permission, Request, Welcome, read_msg,
+        write_gated,
+    };
+    use chasm_run::session_dir::SessionLock;
+
+    use super::super::runs::Shims;
+    use super::super::tests::World;
+    use super::*;
+
+    /// A run whose shim is of the first version: it says so, and settles
+    /// every action. With what it was sent after the handshake.
+    fn old_run(paths: &ChannelPaths) -> (Arc<Run>, mpsc::Receiver<Request>) {
+        let script = PathBuf::from("script.json");
+        let intent = Intent {
+            device_id: "d".into(),
+            run_id: "r".into(),
+            channel: paths.channel.to_string(),
+            backend: BackendIntent::Fake {
+                script: script.clone(),
+            },
+            limits: Limits::default(),
+            user_away_ms: 1000,
+            fresh: false,
+            locked: false,
+            about: About::default(),
+        };
+        let dir = run::create(paths, &intent).unwrap();
+        let lock = SessionLock::try_acquire(&dir).unwrap().unwrap();
+        let socket = run::socket_path(paths, "d", "r").unwrap();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = IpcListener::bind(&socket).unwrap();
+        let (sent, got) = mpsc::channel();
+        thread::spawn(move || {
+            let _lock = lock;
+            let (mut stream, _) = listener.accept().unwrap();
+            let Ok(Some(Request::Hello(_))) = read_msg(&mut stream) else {
+                panic!("no Hello");
+            };
+            let welcome = Event::Welcome(Box::new(Welcome {
+                protocol: 1,
+                build_id: "old".into(),
+                device_id: "d".into(),
+                run_id: "r".into(),
+                instance: 1,
+                features: Features::EMPTY,
+                next_seq: 1,
+                state: DeviceState::default(),
+            }));
+            write_gated(&mut stream, Features::EMPTY, &welcome).unwrap();
+            while let Ok(Some(request)) = read_msg::<Request>(&mut stream) {
+                if let Request::Act(act) = &request {
+                    let result = ActionResult::stopped(Stop::Settled, Delivered::All);
+                    let done = Event::ActDone {
+                        id: act.id,
+                        result: Box::new(result),
+                    };
+                    write_gated(&mut stream, Features::EMPTY, &done).unwrap();
+                }
+                let _ = sent.send(request);
+            }
+        });
+        let shims = Shims {
+            paths: paths.clone(),
+            epoch: 1,
+            bin: Err("no viewer here".into()),
+            script: Some(script),
+        };
+        let backend = shims.backend("U", Path::new("set"));
+        let about = About::default();
+        let run = Run::follow(&shims, "d", backend, "stock", false, about, || ()).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while run.state().is_none() {
+            assert!(Instant::now() < end, "not connected");
+            thread::sleep(Duration::from_millis(2));
+        }
+        (run, got)
+    }
+
+    #[test]
+    fn what_the_shim_of_an_open_device_is_too_old_for_is_refused_at_once() {
+        let w = World::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = ChannelPaths::new(Channel::parse("test-old").unwrap(), dir.path(), 0);
+        paths.data_dir = dir.path().join("data");
+        paths.runtime_dir = dir.path().join("run");
+        let (run, got) = old_run(&paths);
+        let gone = AtomicBool::new(false);
+        let driver = Driver {
+            core: &w.core,
+            run: &run,
+            udid: "U",
+            actor: &Actor::User,
+            worktree: dir.path(),
+            probe: false,
+            gone: &gone,
+            step: 1,
+        };
+        let at = || Target::Point(Point::new(1.0, 1.0));
+        let drag = |hold_ms, rest_ms, share| Action::Drag {
+            from: at(),
+            to: at(),
+            duration_ms: None,
+            edge: None,
+            hold_ms,
+            rest_ms,
+            share,
+        };
+        let tap = |twice| Action::Tap {
+            target: at(),
+            hold_ms: None,
+            twice,
+        };
+        let app = || "Todo".to_owned();
+        let doings = [
+            Doing::Tap {
+                on: None,
+                hold: false,
+                twice: true,
+            },
+            Doing::Drag {
+                from: None,
+                to: None,
+            },
+            Doing::Pinch {
+                on: None,
+                out: true,
+            },
+            Doing::Appearance {
+                to: Appearance::Dark,
+            },
+            Doing::TextSize { to: "large".into() },
+            Doing::Permission {
+                service: "photos".into(),
+                app: app(),
+                to: Permission::Allowed,
+            },
+            Doing::Location { to: None },
+            Doing::AddPhotos {
+                photos: 1,
+                videos: 0,
+            },
+            Doing::Quit { app: app() },
+        ];
+        let pinch = Action::Pinch {
+            target: at(),
+            scale: 2.0,
+        };
+        let actions = [
+            tap(true),
+            drag(Some(500), None, None),
+            drag(None, Some(120), None),
+            drag(None, None, Some(0.5)),
+            pinch,
+        ];
+        let begun = Instant::now();
+        let steps = doings.into_iter().map(|doing| driver.begin(doing));
+        let acts = (actions.into_iter()).map(|action| driver.perform(action, 60_000).map(drop));
+        for refused in steps.chain(acts) {
+            let told = refused.unwrap_err();
+            assert_eq!(told.outcome, DeviceOutcome::NotDone);
+            assert!(told.next.starts_with("Close the device and open it again"));
+        }
+        assert!(begun.elapsed() < Duration::from_secs(10));
+
+        // What it knows it does as ever, and it was sent nothing else.
+        let doing = Doing::Launch { app: app() };
+        driver.begin(doing.clone()).unwrap();
+        let done = driver.perform(tap(false), 60_000).unwrap();
+        assert_eq!(done.stop, Stop::Settled);
+        driver.perform(drag(None, None, None), 60_000).unwrap();
+        run.leave();
+        // Which shim there is isn't known now.
+        let told = driver.begin(Doing::Quit { app: app() }).unwrap_err();
+        assert_eq!(told.outcome, DeviceOutcome::NoDevice);
+        let sent: Vec<_> = (got.iter())
+            .filter_map(|request| match request {
+                Request::Act(act) => Some(Ok(act.action)),
+                Request::Step(step) => Some(Err(step.part)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                Err(StepPart::Began { doing }),
+                Ok(tap(false)),
+                Ok(drag(None, None, None)),
+            ]
+        );
     }
 }

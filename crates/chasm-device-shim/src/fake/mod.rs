@@ -163,6 +163,7 @@ impl FakeDevice {
             frame: node.map(|n| n.frame),
             at,
             hold_ms,
+            second: None,
         };
         steps.aim(aim)?;
         Ok(at)
@@ -170,7 +171,20 @@ impl FakeDevice {
 
     fn perform(&self, action: &Action, steps: &Steps) -> Result<(), Failure> {
         match action {
-            Action::Tap { target, hold_ms } => {
+            Action::Tap { twice: true, .. }
+            | Action::Drag {
+                hold_ms: Some(_), ..
+            }
+            | Action::Drag {
+                rest_ms: Some(_), ..
+            }
+            | Action::Drag { share: Some(_), .. }
+            | Action::Pinch { .. } => Err(Stop::from(BackendError::no_gesture()).into()),
+            Action::Tap {
+                target,
+                hold_ms,
+                twice: false,
+            } => {
                 let at = self.aimed(target, *hold_ms, steps)?;
                 let hold = hold_ms.map_or(TAP_MS, u64::from);
                 self.stroke(steps, (at, at), None, 1, hold)
@@ -180,6 +194,9 @@ impl FakeDevice {
                 to,
                 duration_ms,
                 edge,
+                hold_ms: None,
+                rest_ms: None,
+                share: None,
             } => {
                 let (from, to) = (self.aimed(from, None, steps)?, self.resolve(to)?);
                 let duration = duration_ms.map_or(DRAG_MS, u64::from);

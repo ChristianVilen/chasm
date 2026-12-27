@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use chasm_device_protocol::journal::{ActionNote, Entry};
 use chasm_device_protocol::{
-    ActionResult, Actor, Aim, Button, Delivered, Doing, Expected, InputEvent, Outside, Point, Rect,
-    Side, Step, StepPart, Stop, Target, TouchPhase,
+    ActionResult, Actor, Aim, Appearance, Button, Delivered, Doing, Expected, InputEvent, Outside,
+    Permission, Point, Rect, Side, Step, StepPart, Stop, Target, TouchPhase,
 };
 use gpui::SharedString;
 
@@ -69,6 +69,15 @@ enum Act {
     Open(String),
     Launch(String),
     Wait,
+    DoubleTap,
+    /// From what to what, as far as they have names.
+    Drag(Option<String>),
+    Pinch {
+        out: bool,
+    },
+    /// Something done to the device by another way than input, in each
+    /// [`Tense`], and to what.
+    Set([&'static str; 3], String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -219,7 +228,8 @@ impl Deeds {
             Entry::Aimed { action, aim } => {
                 let (id, _) = *self.parts.get(action)?;
                 let deed = self.get_mut(id)?;
-                if deed.name.is_none() {
+                // A drag has its names in what it does.
+                if deed.name.is_none() && !matches!(deed.act, Act::Drag(_)) {
                     deed.name = aim.element.clone().map(Target::Element).and_then(called);
                 }
                 deed.aims.push((t, aim.clone()));
@@ -688,12 +698,21 @@ enum Tense {
     Base,
 }
 
+const SET: [&str; 3] = ["Setting", "set", "set"];
+
 impl Act {
     /// What a step does, and to what.
     fn of(doing: &Doing) -> (Self, Option<String>) {
         match doing {
-            Doing::Tap { on, hold: false } => (Act::Tap, on.clone()),
-            Doing::Tap { on, hold: true } => (Act::Hold, on.clone()),
+            Doing::Tap {
+                on, twice: true, ..
+            } => (Act::DoubleTap, on.clone()),
+            Doing::Tap {
+                on, hold: false, ..
+            } => (Act::Tap, on.clone()),
+            Doing::Tap { on, hold: true, .. } => (Act::Hold, on.clone()),
+            Doing::Drag { from, to } => (Act::drag(from.as_deref(), to.as_deref()), None),
+            Doing::Pinch { on, out } => (Act::Pinch { out: *out }, on.clone()),
             Doing::Type { into } => (Act::Type, into.clone()),
             Doing::Press { key } => {
                 let key = key.as_deref().map(crate::fmt::capitalised);
@@ -706,7 +725,62 @@ impl Act {
             Doing::OpenUrl { url } => (Act::Open(url.clone()), None),
             Doing::Launch { app } => (Act::Launch(app.clone()), None),
             Doing::Wait {} => (Act::Wait, None),
+            Doing::Appearance { to } => {
+                let to = match to {
+                    Appearance::Light => "light",
+                    Appearance::Dark => "dark",
+                };
+                (Act::Set(SET, format!("the appearance to {to}")), None)
+            }
+            Doing::TextSize { to } => {
+                let what = format!("the text size to {}", short(to));
+                (Act::Set(SET, what), None)
+            }
+            Doing::Permission { service, app, to } => {
+                let verb = match to {
+                    Permission::Allowed => ["Allowing", "allowed", "allow"],
+                    Permission::Denied => ["Denying", "denied", "deny"],
+                    Permission::ToAsk => ["Resetting", "reset", "reset"],
+                };
+                let what = format!("{} for {}", short(service), short(app));
+                (Act::Set(verb, what), None)
+            }
+            Doing::Location { to: Some(to) } => {
+                let what = format!("the location to {}", short(to));
+                (Act::Set(SET, what), None)
+            }
+            Doing::Location { to: None } => {
+                let verb = ["Clearing", "cleared", "clear"];
+                (Act::Set(verb, "the location".to_owned()), None)
+            }
+            Doing::AddPhotos { photos, videos } => {
+                let some = |n: u32, one: &str, many: &str| {
+                    (n > 0).then(|| crate::fmt::plural(n as usize, one, many))
+                };
+                let what: Vec<_> = [
+                    some(*photos, "photo", "photos"),
+                    some(*videos, "video", "videos"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                (
+                    Act::Set(["Adding", "added", "add"], what.join(" and ")),
+                    None,
+                )
+            }
+            Doing::Quit { app } => {
+                let verb = ["Quitting", "quit", "quit"];
+                (Act::Set(verb, short(app)), None)
+            }
         }
+    }
+
+    fn drag(from: Option<&str>, to: Option<&str>) -> Self {
+        let from = from.map(short);
+        let to = to.map(|to| format!("to {}", short(to)));
+        let ends: Vec<_> = from.into_iter().chain(to).collect();
+        Act::Drag((!ends.is_empty()).then(|| ends.join(" ")))
     }
 
     /// The same of an action by itself, whose step began before anything was
@@ -714,7 +788,15 @@ impl Act {
     fn noted(action: &ActionNote) -> (Self, Option<String>) {
         let on = |target: &Option<Target>| target.clone().and_then(called);
         match action {
-            ActionNote::Tap { target } => (Act::Tap, on(target)),
+            ActionNote::Tap {
+                target,
+                twice: false,
+            } => (Act::Tap, on(target)),
+            ActionNote::Tap {
+                target,
+                twice: true,
+            } => (Act::DoubleTap, on(target)),
+            ActionNote::Pinch { target, scale } => (Act::Pinch { out: *scale > 1.0 }, on(target)),
             ActionNote::Drag { from, .. } => (Act::Swipe(None), on(from)),
             ActionNote::Type { target } => (Act::Type, on(target)),
             ActionNote::Key {} => (Act::Press(None), None),
@@ -779,6 +861,20 @@ impl Act {
                 format!(" {}", short(app)),
             ),
             Act::Wait => (of("Waiting", "waited", "wait"), String::new()),
+            Act::DoubleTap => (
+                of("Double-tapping", "double-tapped", "double-tap"),
+                if named { " " } else { " the screen" }.to_owned(),
+            ),
+            Act::Drag(ends) => {
+                let ends = ends.as_deref().unwrap_or("across the screen");
+                (of("Dragging", "dragged", "drag"), format!(" {ends}"))
+            }
+            Act::Pinch { out } => {
+                let way = if *out { " out" } else { " in" };
+                let on = if named { " on " } else { "" };
+                (of("Pinching", "pinched", "pinch"), format!("{way}{on}"))
+            }
+            Act::Set([now, past, base], what) => (of(now, past, base), format!(" {what}")),
         };
         verb + &what
     }
@@ -896,6 +992,7 @@ mod tests {
         let tap = || Doing::Tap {
             on: Some("Add".into()),
             hold: false,
+            twice: false,
         };
         let plain = |says: &str| (says.to_owned(), Tone::Plain);
         let good = |says: &str| (says.to_owned(), Tone::Good);
@@ -957,6 +1054,7 @@ mod tests {
         let tap = Doing::Tap {
             on: Some("Save".into()),
             hold: false,
+            twice: false,
         };
         let missed = last(vec![
             (0, began(1, tap.clone())),
@@ -979,7 +1077,17 @@ mod tests {
         let taken = ActionResult::stopped(Stop::TakenOver { by: Actor::User }, Delivered::Nothing);
         let taken = last(vec![
             (0, began(1, tap)),
-            (1, started(2, Some(1), ActionNote::Tap { target: None })),
+            (
+                1,
+                started(
+                    2,
+                    Some(1),
+                    ActionNote::Tap {
+                        target: None,
+                        twice: false,
+                    },
+                ),
+            ),
             (
                 2,
                 Entry::ActionFinished {

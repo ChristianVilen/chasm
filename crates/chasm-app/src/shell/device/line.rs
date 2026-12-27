@@ -203,6 +203,7 @@ mod tests {
         let doing = Doing::Tap {
             on: Some("Add".into()),
             hold: false,
+            twice: false,
         };
         following
             .deeds

@@ -164,6 +164,11 @@ fn entries(t: &[String; 4]) -> Vec<Entry> {
         },
         started(ActionNote::Tap {
             target: Some(Target::Element(element.clone())),
+            twice: true,
+        }),
+        started(ActionNote::Pinch {
+            target: Some(Target::Match(selector.clone())),
+            scale: 2.0,
         }),
         started(ActionNote::Drag {
             from: Some(Target::Match(selector.clone())),
@@ -182,12 +187,37 @@ fn entries(t: &[String; 4]) -> Vec<Entry> {
                 frame: Some(Rect::default()),
                 at: Point::new(1., 2.),
                 hold_ms: Some(500),
+                second: Some(Point::new(3., 4.)),
             },
         },
         began(Doing::Tap {
             on: some(0),
             hold: true,
+            twice: false,
         }),
+        began(Doing::Drag {
+            from: some(0),
+            to: some(1),
+        }),
+        began(Doing::Pinch {
+            on: some(2),
+            out: true,
+        }),
+        began(Doing::Appearance {
+            to: Appearance::Dark,
+        }),
+        began(Doing::TextSize { to: t[0].clone() }),
+        began(Doing::Permission {
+            service: t[1].clone(),
+            app: t[2].clone(),
+            to: Permission::ToAsk,
+        }),
+        began(Doing::Location { to: some(3) }),
+        began(Doing::AddPhotos {
+            photos: 2,
+            videos: 1,
+        }),
+        began(Doing::Quit { app: t[3].clone() }),
         began(Doing::Type { into: some(1) }),
         began(Doing::Press { key: some(2) }),
         began(Doing::Scroll {
@@ -269,7 +299,9 @@ fn shape(entry: &Entry) -> String {
             }
         }
         Entry::ActionStarted { action, .. } => match action {
-            ActionNote::Tap { target } | ActionNote::Type { target } => bare_target(target),
+            ActionNote::Tap { target, .. }
+            | ActionNote::Pinch { target, .. }
+            | ActionNote::Type { target } => bare_target(target),
             ActionNote::Drag { from, to } => [from, to].into_iter().for_each(bare_target),
             ActionNote::Wait {
                 after: Some(Outside::OpenedUrl { url }),

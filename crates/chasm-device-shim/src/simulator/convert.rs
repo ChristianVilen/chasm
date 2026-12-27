@@ -130,19 +130,33 @@ fn modifiers(mods: Mods) -> Vec<Key> {
 /// `Err` says why it can't be performed at all.
 pub fn action(action: &Action) -> Result<act::Action, Stop> {
     Ok(match action {
+        Action::Tap { twice: true, .. }
+        | Action::Drag {
+            hold_ms: Some(_), ..
+        }
+        | Action::Drag {
+            rest_ms: Some(_), ..
+        }
+        | Action::Drag { share: Some(_), .. }
+        | Action::Pinch { .. } => return Err(BackendError::no_gesture().into()),
         Action::Tap {
             target: to,
             hold_ms: None,
+            twice: false,
         } => act::Action::Tap(target(to)?),
         Action::Tap {
             target: to,
             hold_ms: Some(ms),
+            twice: false,
         } => act::Action::LongPress(target(to)?, Duration::from_millis((*ms).into())),
         Action::Drag {
             from,
             to,
             duration_ms,
             edge: None,
+            hold_ms: None,
+            rest_ms: None,
+            share: None,
         } => act::Action::Drag {
             from: target(from)?,
             to: target(to)?,
@@ -150,7 +164,11 @@ pub fn action(action: &Action) -> Result<act::Action, Stop> {
         },
         // The system's own gesture, which has its own way across the screen.
         Action::Drag {
-            edge: Some(from), ..
+            edge: Some(from),
+            hold_ms: None,
+            rest_ms: None,
+            share: None,
+            ..
         } => act::Action::EdgeSwipe(edge(*from)),
         Action::Type {
             target: field,

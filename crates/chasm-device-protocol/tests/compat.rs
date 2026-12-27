@@ -325,3 +325,288 @@ fn typed_text_isnt_printed() {
     let printed = format!("{request:?} {service:?} {:?}", Cursor::End);
     assert!(!printed.contains("hunter2") && !printed.contains("secret-name"));
 }
+
+fn act(action: Action) -> Request {
+    Request::Act(Box::new(Act {
+        id: 1,
+        actor: Actor::User,
+        action,
+        expect: None,
+        limit_ms: None,
+        step: None,
+    }))
+}
+
+fn began(doing: Doing) -> Step {
+    Step {
+        id: 2,
+        actor: Actor::User,
+        part: StepPart::Began { doing },
+    }
+}
+
+fn at(x: f32) -> Target {
+    Target::Point(Point::new(x, 0.0))
+}
+
+fn drag() -> Action {
+    Action::Drag {
+        from: at(1.0),
+        to: at(2.0),
+        duration_ms: None,
+        edge: None,
+        hold_ms: None,
+        rest_ms: None,
+        share: None,
+    }
+}
+
+/// Each gesture beyond the first version, and how it is written.
+fn gestures() -> Vec<(Action, &'static str)> {
+    let drag = |change: fn(&mut Option<u32>, &mut Option<u32>, &mut Option<f32>)| {
+        let mut drag = drag();
+        if let Action::Drag {
+            hold_ms,
+            rest_ms,
+            share,
+            ..
+        } = &mut drag
+        {
+            change(hold_ms, rest_ms, share);
+        }
+        drag
+    };
+    vec![
+        (
+            Action::Tap {
+                target: at(1.0),
+                hold_ms: None,
+                twice: true,
+            },
+            "{Tap: {target: {Point: {x: 1, y: 0}}, twice: true}}",
+        ),
+        (
+            drag(|hold, _, _| *hold = Some(500)),
+            "{Drag: {from: {Point: {x: 1, y: 0}}, to: {Point: {x: 2, y: 0}}, hold_ms: 500}}",
+        ),
+        (
+            drag(|_, rest, _| *rest = Some(120)),
+            "{Drag: {from: {Point: {x: 1, y: 0}}, to: {Point: {x: 2, y: 0}}, rest_ms: 120}}",
+        ),
+        (
+            drag(|_, _, share| *share = Some(0.75)),
+            "{Drag: {from: {Point: {x: 1, y: 0}}, to: {Point: {x: 2, y: 0}}, share: 0.75}}",
+        ),
+        (
+            Action::Pinch {
+                target: at(1.0),
+                scale: 2.5,
+            },
+            "{Pinch: {target: {Point: {x: 1, y: 0}}, scale: 2.5}}",
+        ),
+    ]
+}
+
+/// Each thing a step tells of beyond the first version.
+fn doings() -> Vec<(Doing, Features, &'static str)> {
+    let some = |text: &str| Some(text.to_owned());
+    let (gestures, settings) = (Features::GESTURES, Features::SETTINGS);
+    vec![
+        (
+            Doing::Tap {
+                on: some("A"),
+                hold: false,
+                twice: true,
+            },
+            gestures,
+            "{Tap: {on: A, twice: true}}",
+        ),
+        (
+            Doing::Drag {
+                from: some("A"),
+                to: some("B"),
+            },
+            gestures,
+            "{Drag: {from: A, to: B}}",
+        ),
+        (
+            Doing::Pinch {
+                on: some("A"),
+                out: true,
+            },
+            gestures,
+            "{Pinch: {on: A, out: true}}",
+        ),
+        (
+            Doing::Appearance {
+                to: Appearance::Dark,
+            },
+            settings,
+            "{Appearance: {to: Dark}}",
+        ),
+        (
+            Doing::TextSize { to: "large".into() },
+            settings,
+            "{TextSize: {to: large}}",
+        ),
+        (
+            Doing::Permission {
+                service: "photos".into(),
+                app: "Todo".into(),
+                to: Permission::ToAsk,
+            },
+            settings,
+            "{Permission: {service: photos, app: Todo, to: ToAsk}}",
+        ),
+        (
+            Doing::Location { to: some("60,24") },
+            settings,
+            "{Location: {to: 60,24}}",
+        ),
+        (Doing::Location { to: None }, settings, "{Location: {}}"),
+        (
+            Doing::AddPhotos {
+                photos: 2,
+                videos: 0,
+            },
+            settings,
+            "{AddPhotos: {photos: 2}}",
+        ),
+        (
+            Doing::Quit { app: "Todo".into() },
+            settings,
+            "{Quit: {app: Todo}}",
+        ),
+    ]
+}
+
+#[test]
+fn a_shim_of_the_first_version_is_never_sent_what_it_doesnt_know() {
+    let actions = gestures().into_iter().map(|(action, written)| {
+        (
+            diagnostic(&action),
+            written,
+            act(action),
+            Features::GESTURES,
+        )
+    });
+    let steps = doings().into_iter().map(|(doing, needs, written)| {
+        let step = Request::Step(Box::new(began(doing.clone())));
+        (diagnostic(&doing), written, step, needs)
+    });
+    for (shown, written, request, needs) in actions.chain(steps) {
+        assert_eq!(shown, written);
+        let mut out = Vec::new();
+        for lacking in [Features::EMPTY, Features(!needs.0)] {
+            let refused = write_gated(&mut out, lacking, &request).unwrap_err();
+            assert!(matches!(refused, Error::NotNegotiated(f) if f == needs));
+            assert!(out.is_empty());
+        }
+        write_gated(&mut out, needs, &request).unwrap();
+        assert_eq!(read_msg(&mut out.as_slice()).unwrap(), Some(request));
+    }
+    // What it does know goes to it as ever.
+    let tap = Action::Tap {
+        target: at(1.0),
+        hold_ms: Some(500),
+        twice: false,
+    };
+    assert_eq!(
+        diagnostic(&tap),
+        "{Tap: {target: {Point: {x: 1, y: 0}}, hold_ms: 500}}"
+    );
+    let launch = Doing::Launch { app: "Todo".into() };
+    for request in [
+        act(tap),
+        act(drag()),
+        Request::Step(Box::new(began(launch))),
+    ] {
+        write_gated(&mut Vec::new(), Features::EMPTY, &request).unwrap();
+    }
+}
+
+/// What the first version's reader makes of a newer journal: a tap done twice
+/// is a tap, and other new things are records of which it knows the time.
+#[test]
+fn the_first_version_reads_a_newer_journal_as_far_as_it_goes() {
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    enum OldDoing {
+        Tap {
+            on: Option<String>,
+            #[serde(default)]
+            hold: bool,
+        },
+    }
+    for (doing, ..) in doings() {
+        let old: Result<OldDoing, _> = framing::decode_msg(&payload(&doing));
+        match doing {
+            Doing::Tap { on, hold, .. } => assert_eq!(old.unwrap(), OldDoing::Tap { on, hold }),
+            _ => assert!(old.is_err()),
+        }
+    }
+    /// A step as one from a later build still.
+    #[derive(Serialize)]
+    enum NewDoing {
+        Fold {},
+    }
+    #[derive(Serialize)]
+    enum NewPart {
+        Began { doing: NewDoing },
+    }
+    #[derive(Serialize)]
+    struct NewStep {
+        id: u128,
+        actor: Actor,
+        part: NewPart,
+    }
+    #[derive(Serialize)]
+    enum NewEntry {
+        Step(NewStep),
+    }
+    #[derive(Serialize)]
+    struct NewRecord {
+        seq: u64,
+        t: u64,
+        kind: Kinds,
+        entry: NewEntry,
+    }
+    let step = NewStep {
+        id: 2,
+        actor: Actor::User,
+        part: NewPart::Began {
+            doing: NewDoing::Fold {},
+        },
+    };
+    let read = Record::decode(&payload(&NewRecord {
+        seq: 5,
+        t: 6,
+        kind: Kinds::ACTION,
+        entry: NewEntry::Step(step),
+    }))
+    .unwrap();
+    assert_eq!((read.seq, read.t, read.entry), (5, 6, Entry::Unknown));
+}
+
+#[test]
+fn both_names_of_a_step_are_cut() {
+    let long = || "x".repeat(MAX_DETAIL * 2);
+    let drag = Doing::Drag {
+        from: Some(long()),
+        to: Some(long()),
+    };
+    let permission = Doing::Permission {
+        service: long(),
+        app: long(),
+        to: Permission::Denied,
+    };
+    for doing in [drag, permission] {
+        let mut part = StepPart::Began { doing };
+        part.clip();
+        let lengths: Vec<_> = part.texts().map(|t| t.len()).collect();
+        assert_eq!(lengths.len(), 2);
+        assert!(
+            lengths.iter().all(|len| *len <= MAX_DETAIL + 3),
+            "{lengths:?}"
+        );
+    }
+}

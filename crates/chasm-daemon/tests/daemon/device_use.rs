@@ -786,6 +786,7 @@ fn each_command_is_a_step_that_people_can_follow() {
         began(Doing::Tap {
             on: Some(on.into()),
             hold: false,
+            twice: false,
         })
     };
     // Whoever watches takes nothing from an action's time or its answer.

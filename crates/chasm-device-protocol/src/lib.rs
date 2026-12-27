@@ -60,7 +60,9 @@
 //!   with defaults, and never renamed, removed or retyped. Decoders ignore
 //!   fields they don't know.
 //! - A new variant of an enum in a message needs a [`Features`] bit, which
-//!   [`Gated`] states and [`write_gated`] enforces.
+//!   [`Gated`] states and [`write_gated`] enforces. So does a new field that
+//!   changes what a request does, as an older shim would leave it out and
+//!   say that all was done.
 //! - A new kind of journal record needs nothing: a reader that doesn't know
 //!   it gets [`journal::Entry::Unknown`] with its time and number.
 //!

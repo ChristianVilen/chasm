@@ -110,6 +110,9 @@ differs:
 - A run doesn't outlive a restart of the machine, which stops the device and
   the clock the journal counts on. The shim refuses it, and chasmd ends it
   with `run::end_dead` and starts another run.
+- chasmd checks what it is about to do against the features its shim answered
+  with, before it touches the device by any way. What the shim lacks is
+  refused with the advice to close the device and open it again.
 - An action has an ID and is performed at most once. A chasmd that lost its
   connection sends it again to get the result.
 

@@ -1305,6 +1305,7 @@ pub(super) mod tests {
             actor: agent(),
             action: ActionNote::Tap {
                 target: Some(Target::Match(Selector::text("Sign in"))),
+                twice: false,
             },
             step: None,
         };

@@ -16,6 +16,9 @@ pub enum Action {
         /// How long the finger stays down; a plain tap's time if absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hold_ms: Option<u32>,
+        /// Once more right after, as one double tap. Not with `hold_ms`.
+        #[serde(default, skip_serializing_if = "is_default")]
+        twice: bool,
     },
     Drag {
         from: Target,
@@ -25,6 +28,26 @@ pub enum Action {
         /// The screen edge a system gesture starts from.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edge: Option<Edge>,
+        /// How long the finger rests on `from` before it goes, at most
+        /// [`Action::MAX_REST_MS`]. Not with `edge`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hold_ms: Option<u32>,
+        /// How long it rests where it arrives before it is lifted, at most
+        /// [`Action::MAX_REST_MS`], so that nothing flies on. Not with
+        /// `edge`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_ms: Option<u32>,
+        /// Go to this share of the track of `from`, a slider, from 0 to 1.
+        /// `to` is `from` again then, and isn't gone to. Not with `edge`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        share: Option<f32>,
+    },
+    /// Two fingers on `target` that part or meet.
+    Pinch {
+        target: Target,
+        /// How much larger what is there is to get, or below 1 smaller:
+        /// within [`Action::SCALES`].
+        scale: f64,
     },
     /// Enters text exactly as given, into `target` or, without one, the
     /// focused field.
@@ -61,6 +84,11 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<Outside>,
     },
+}
+
+impl Action {
+    pub const MAX_REST_MS: u32 = 10_000;
+    pub const SCALES: std::ops::RangeInclusive<f64> = 0.1..=10.0;
 }
 
 /// What is done to a device without input.

@@ -46,6 +46,22 @@ pub enum Doing {
         /// The finger stays down for longer than in a plain tap.
         #[serde(default, skip_serializing_if = "is_default")]
         hold: bool,
+        /// A double tap.
+        #[serde(default, skip_serializing_if = "is_default")]
+        twice: bool,
+    },
+    Drag {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+    },
+    Pinch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<String>,
+        /// The fingers part, which makes things larger.
+        #[serde(default, skip_serializing_if = "is_default")]
+        out: bool,
     },
     /// What is typed is in the [`crate::journal::Entry::Input`] of its
     /// action, if it may be known.
@@ -81,6 +97,49 @@ pub enum Doing {
         app: String,
     },
     Wait {},
+    Appearance {
+        to: Appearance,
+    },
+    TextSize {
+        /// The system's name of it.
+        to: String,
+    },
+    Permission {
+        /// What it is for, by the system's name.
+        service: String,
+        /// The app's name.
+        app: String,
+        to: Permission,
+    },
+    Location {
+        /// The place, or none for one that isn't pretended anymore.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+    },
+    AddPhotos {
+        #[serde(default, skip_serializing_if = "is_default")]
+        photos: u32,
+        #[serde(default, skip_serializing_if = "is_default")]
+        videos: u32,
+    },
+    Quit {
+        /// The app's name.
+        app: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Appearance {
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Permission {
+    Allowed,
+    Denied,
+    /// The app is to ask for it, as if it never had.
+    ToAsk,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,20 +161,42 @@ pub struct Expected {
 impl StepPart {
     /// Every text in it.
     pub fn texts(&mut self) -> impl Iterator<Item = &mut String> {
+        let mut second = None;
         let text = match self {
             StepPart::Began { doing } => match doing {
+                Doing::Drag { from, to } => {
+                    second = to.as_mut();
+                    from.as_mut()
+                }
+                Doing::Permission {
+                    service,
+                    app,
+                    to: _,
+                } => {
+                    second = Some(app);
+                    Some(service)
+                }
                 Doing::Tap { on: text, .. }
                 | Doing::Type { into: text }
                 | Doing::Press { key: text }
                 | Doing::Scroll { until: text, .. }
-                | Doing::Swipe { on: text, .. } => text.as_mut(),
-                Doing::OpenUrl { url: text } | Doing::Launch { app: text } => Some(text),
-                Doing::Back {} | Doing::Rotate {} | Doing::Wait {} => None,
+                | Doing::Swipe { on: text, .. }
+                | Doing::Pinch { on: text, .. }
+                | Doing::Location { to: text } => text.as_mut(),
+                Doing::OpenUrl { url: text }
+                | Doing::Launch { app: text }
+                | Doing::TextSize { to: text }
+                | Doing::Quit { app: text } => Some(text),
+                Doing::Back {}
+                | Doing::Rotate {}
+                | Doing::Wait {}
+                | Doing::Appearance { .. }
+                | Doing::AddPhotos { .. } => None,
             },
             StepPart::Awaits { expected } => Some(&mut expected.text),
             StepPart::Ended { met: _, not_done } => not_done.as_mut(),
         };
-        text.into_iter()
+        text.into_iter().chain(second)
     }
 
     pub fn clip(&mut self) {
@@ -138,4 +219,7 @@ pub struct Aim {
     /// plain tap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_ms: Option<u32>,
+    /// Where the second finger of a pinch is about to go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<Point>,
 }
