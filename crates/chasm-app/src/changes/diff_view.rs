@@ -137,14 +137,13 @@ impl ChangesView {
         self.land(window);
     }
 
-    /// Lists the files as a tree beside the diff, or flat over it, as the
-    /// panel now has them.
+    /// Puts the files' tree beside the diff, or over it, as the panel now
+    /// has room.
     pub(super) fn settle_wide(&mut self) {
         let wide = self.wide();
         if wide != self.laid_wide {
             self.laid_wide = wide;
-            self.show_rows();
-            // The rows are others: the file marked stays in sight.
+            // The tree's height is another: the file marked stays in sight.
             self.reveal_row(self.current());
         }
     }

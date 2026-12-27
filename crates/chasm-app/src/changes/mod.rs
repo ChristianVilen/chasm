@@ -1,6 +1,5 @@
-//! The changes panel: a worktree's changed files, flat beside the chat and
-//! as a tree when maximised, their diff, and comments on its lines sent to
-//! an agent as one prompt.
+//! The changes panel: a worktree's changed files as a tree, their diff,
+//! and comments on its lines sent to an agent as one prompt.
 //!
 //! What it shows ([`ChangeScope`]) is chosen in the branch's [`timeline`]:
 //! everything since its base (uncommitted changes included, as the

@@ -1,5 +1,5 @@
-//! The changed files over the diff: a flat list beside the chat, each file's
-//! name before its folder, and a tree when the panel is maximised.
+//! The tree of changed files: over the diff beside the chat, and beside the
+//! diff when the panel is maximised.
 
 use super::conflict::Version;
 use super::*;
@@ -37,17 +37,10 @@ impl ChangesView {
         self.show_rows();
     }
 
-    /// Picks the rows drawn: the tree's when maximised, less those under a
-    /// collapsed directory, and beside the chat every file in one flat
-    /// list, in the same order.
+    /// Picks the rows drawn: the tree's, less those under a collapsed
+    /// directory.
     pub(super) fn show_rows(&mut self) {
-        self.tree_shown = match self.laid_wide {
-            true => tree::visible(&self.rows, &self.collapsed),
-            false => (self.rows.iter().enumerate())
-                .filter(|(_, row)| matches!(row, TreeRow::File { .. }))
-                .map(|(at, _)| at)
-                .collect(),
-        };
+        self.tree_shown = tree::visible(&self.rows, &self.collapsed);
     }
 
     /// The row drawn for the file at `index`, unless its directory is
@@ -83,6 +76,8 @@ impl ChangesView {
             self.collapsed.insert(path.to_owned());
         }
         self.show_rows();
+        // A height held for other rows would leave a gap or hide some.
+        self.tree_held = None;
         cx.notify();
     }
 
@@ -286,21 +281,14 @@ impl ChangesView {
                 let whitespace_only = self.ignore_whitespace && file.whitespace_only;
                 let conflict = self.conflicted(&file.path);
                 let (letter, color) = self.status_mark(file);
-                let flat = !self.laid_wide;
-                let depth = if flat { 0 } else { *depth };
-                let folder = folder(&file.path).filter(|_| flat);
                 let name = match &file.old_path {
-                    // The folder after it is the old one's too.
-                    Some(old) if flat && self::folder(old) == folder => {
-                        format!("{} ← {}", basename(&file.path), basename(old))
-                    }
                     Some(old) => format!("{} ← {}", basename(&file.path), old),
                     None => basename(&file.path).to_owned(),
                 };
                 let group: SharedString = format!("changes-row-{}-{i}", cx.entity_id()).into();
                 base.relative()
                     .debug_selector(|| format!("changes-row-{}", file.path))
-                    .pl(indent(depth))
+                    .pl(indent(*depth))
                     .group(group.clone())
                     .child(Hover::probe(group.clone()))
                     .on_mouse_down(MouseButton::Right, self.file_menu_listener(index, cx))
@@ -318,34 +306,14 @@ impl ChangesView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(style::space::S8)
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_color(match (whitespace_only, on) {
-                                        (true, _) => style::faint(),
-                                        (false, true) => style::strong(),
-                                        (false, false) => style::text(),
-                                    })
-                                    .child(one_line(&name).into_owned()),
-                            )
-                            .children(folder.map(|folder| {
-                                // Gives way before the name does, from its
-                                // start, as the nearest folders tell most.
-                                let mut dimmed = div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis_start()
-                                    .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
-                                    .text_color(style::faint())
-                                    .child(SharedString::from(one_line(folder).into_owned()));
-                                dimmed.style().flex_shrink = Some(1000.);
-                                dimmed
-                            })),
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(match (whitespace_only, on) {
+                                (true, _) => style::faint(),
+                                (false, true) => style::strong(),
+                                (false, false) => style::text(),
+                            })
+                            .child(one_line(&name).into_owned()),
                     )
                     .children(self.discard_file_button("row", index, &group, cx))
                     .child(self.copy_path_button(index, &group, cx))
@@ -460,11 +428,6 @@ impl ConflictLabels {
             Version::Commit => ("This commit".to_owned(), self.commit.clone()),
         }
     }
-}
-
-/// The folder of the file at `path`; none at the top.
-fn folder(path: &str) -> Option<&str> {
-    path.rsplit_once('/').map(|(folder, _)| folder)
 }
 
 /// Copying a changed file's path, and its menu.

@@ -547,22 +547,18 @@ mod tests {
     enum Layout {
         /// The files' tree beside the diff.
         Wide,
-        /// A flat list of the files over the diff.
+        /// The files' tree over the diff.
         Narrow,
     }
 
-    /// The layout of the frame drawn last. The tree's rows and the column
-    /// it is in must agree.
+    /// The layout of the frame drawn last.
     #[track_caller]
     fn layout(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) -> Layout {
         let view = shell.read_with(cx, |s, _| s.shown_changes().cloned().unwrap());
         crate::changes::tests::went_by_its_widths(&view, cx);
         let files = cx.debug_bounds("changes-tree").expect("the files");
         let whole = cx.debug_bounds("changes-diff-area").expect("the diff");
-        let tree = cx.debug_bounds("changes-dir-src").is_some();
-        let beside = files.right() <= whole.left() + px(1.);
-        assert_eq!(tree, beside, "the rows aren't the layout's");
-        match beside {
+        match files.right() <= whole.left() + px(1.) {
             true => Layout::Wide,
             false => Layout::Narrow,
         }
