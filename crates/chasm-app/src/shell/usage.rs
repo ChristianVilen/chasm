@@ -5,9 +5,10 @@ use chasm_protocol::{FetchBody, FetchId, FetchReq, Harness};
 use gpui::{Context, Entity, Focusable as _, Subscription, Window, prelude::*};
 
 use super::Shell;
+use crate::hosts::HostRegistry;
 use crate::search::SearchResults;
 use crate::sync::Fetched;
-use crate::usage::{UsageEvent, UsagePage, figures::ChatKey};
+use crate::usage::{Machine, UsageEvent, UsagePage, figures::ChatKey};
 
 pub(super) struct Open {
     pub view: Entity<UsagePage>,
@@ -42,7 +43,12 @@ impl Shell {
         self.archive = None;
         let (hub, model) = (self.hub.clone(), self.all.clone());
         let profile = self.usage_profile();
-        let view = cx.new(|cx| UsagePage::new(hub, model, profile, tab, cx));
+        let machine = self.usage_machine(cx);
+        let view = cx.new(|cx| {
+            let mut page = UsagePage::new(hub, model, profile, tab, cx);
+            page.set_machine(machine, cx);
+            page
+        });
         let events = cx.subscribe_in(
             &view,
             window,
@@ -64,6 +70,28 @@ impl Shell {
     /// The profile whose use the page shows; `None` without profiles.
     fn usage_profile(&self) -> Option<String> {
         self.profile.clone().filter(|_| self.all.multi())
+    }
+
+    /// This shell's machine, whose use the page shows; `None` while the
+    /// window has no other.
+    fn usage_machine(&self, cx: &gpui::App) -> Option<Machine> {
+        let host = self.host.id();
+        if self.peers.others(host).is_empty() {
+            return None;
+        }
+        let registry = HostRegistry::try_global(cx)?.read(cx);
+        Some(Machine {
+            name: registry.host_display_name(host).to_owned().into(),
+            connected: self.hub.read(cx).state().connected(),
+        })
+    }
+
+    /// Has the page tell its machine from the window's others.
+    pub(super) fn usage_machine_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.usage {
+            let machine = self.usage_machine(cx);
+            (open.view).update(cx, |page, cx| page.set_machine(machine, cx));
+        }
     }
 
     /// Has the page follow the index and the profile shown.

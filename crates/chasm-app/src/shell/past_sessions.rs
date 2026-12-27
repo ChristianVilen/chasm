@@ -50,12 +50,14 @@ impl Shell {
         machines
     }
 
-    /// Has History, if open, follow the machines as they are now.
+    /// Has History or the usage page, if open, follow the machines as they
+    /// are now.
     pub(super) fn follow_machines(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = &self.history {
             let machines = self.history_machines(cx);
             (open.view).update(cx, |view, cx| view.set_machines(machines, cx));
         }
+        self.usage_machine_changed(cx);
     }
 
     /// The hub of `host`, this shell's or another's.

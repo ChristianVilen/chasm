@@ -999,3 +999,39 @@ fn a_side_chat_on_a_server_takes_the_attachments(cx: &mut TestAppContext) {
     assert_eq!(attached(side, cx), [image]);
     assert_eq!(attached(parent, cx), []);
 }
+
+#[gpui::test]
+fn the_usage_page_is_of_the_machine_in_view(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let (here, build) = (HostId::Local, server("build"));
+    m.connect(&here, chats(&[1]), 1, cx);
+    m.connect(&build, chats(&[2]), 1, cx);
+    let host = build.clone();
+    m.root
+        .update_in(cx, |root, window, cx| root.activate_host(host, window, cx));
+    let shell = m.shell(&build, cx);
+    shell.update_in(cx, |s, window, cx| s.open_usage(None, window, cx));
+    cx.run_until_parked();
+    let asked = |host: &HostId, kind: fn(&FetchReq) -> bool, cx: &mut VisualTestContext| {
+        (m.hub(host, cx)).read_with(cx, |hub, _| hub.asked().iter().any(|(_, what)| kind(what)))
+    };
+    let usage: fn(&FetchReq) -> bool = |what| matches!(what, FetchReq::Usage { .. });
+    assert_eq!(
+        (asked(&build, usage, cx), asked(&here, usage, cx)),
+        (true, false)
+    );
+    assert!(cx.debug_bounds("usage-machine").is_some());
+    // A session outside chasm is looked for, and shown, on that machine.
+    let view = shell.read_with(cx, |s, _| s.usage.as_ref().unwrap().view.clone());
+    view.update(cx, |_, cx| {
+        cx.emit(crate::usage::UsageEvent::Open(
+            crate::usage::figures::ChatKey::Outside(chasm_protocol::Harness::Claude, "s1".into()),
+        ))
+    });
+    cx.run_until_parked();
+    let session: fn(&FetchReq) -> bool = |what| matches!(what, FetchReq::HistorySession { .. });
+    assert!(!asked(&here, session, cx));
+    let hit = Box::new(past(1));
+    m.answer(&build, session, Ok(FetchBody::HistorySession { hit }), cx);
+    shell.read_with(cx, |s, _| assert!(s.usage.is_none() && s.history.is_some()));
+}

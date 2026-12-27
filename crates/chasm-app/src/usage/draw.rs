@@ -12,7 +12,9 @@ use gpui::{
 
 use super::figures::{Chat, ChatKey, Figures, Led, Opens, Series, Split, Sum, counted, scale};
 use super::tip::{Figure, Section, UsageTip, figure};
-use super::{Asked, Bar, Drawn, KEY_CONTEXT, Line, Menu, Range, UsageEvent, UsagePage, midnight};
+use super::{
+    Asked, Bar, Drawn, KEY_CONTEXT, Line, Machine, Menu, Range, UsageEvent, UsagePage, midnight,
+};
 use super::{Expand, FocusNext, FocusPrevious, NextTab, PreviousTab, WORKERS};
 use crate::chat::{cost_amount, cost_in_words, ktok, usage_rows};
 use crate::chooser::{Confirm, Dismiss, Next, Previous, key_hint};
@@ -457,13 +459,18 @@ impl UsagePage {
                             .text_color(style::strong())
                             .child("Usage"),
                     )
-                    .child(
+                    .children(self.machine.as_ref().map(|machine| {
                         div()
-                            .flex_1()
+                            .relative()
+                            .debug_selector(|| "usage-machine".to_owned())
                             .min_w_0()
-                            .flex()
-                            .child(segments().children(tabs)),
-                    )
+                            .truncate()
+                            .ty(style::ty::LABEL)
+                            .text_color(style::faint())
+                            .child(machine.name.clone())
+                    }))
+                    .child(div().flex_none().flex().child(segments().children(tabs)))
+                    .child(div().flex_1())
                     .child(
                         div()
                             .id("usage-close")
@@ -1732,7 +1739,13 @@ impl Render for UsagePage {
                 .child(scroll_edges("usage-edges", &self.scroll))
                 .into_any_element(),
             (None, Some(why)) => plain(None, format!("Usage couldn't be read: {why}").into()),
-            (None, None) => plain(None, "Adding up…".into()),
+            (None, None) => match &self.machine {
+                Some(Machine {
+                    name,
+                    connected: false,
+                }) => plain(None, format!("{name} isn't connected.").into()),
+                _ => plain(None, "Adding up…".into()),
+            },
         };
         div()
             .key_context(KEY_CONTEXT)

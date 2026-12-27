@@ -23,8 +23,8 @@ use chasm_protocol::{
 };
 use chrono::{Datelike as _, Local};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, ScrollHandle, Task,
-    Window, actions,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, ScrollHandle,
+    SharedString, Task, Window, actions,
 };
 
 use crate::chooser::{Confirm, Dismiss, Next, Previous};
@@ -226,7 +226,15 @@ fn agent_slot(harness: Harness) -> usize {
     }
 }
 
+/// The machine whose usage the page shows, where the window has several.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Machine {
+    pub name: SharedString,
+    pub connected: bool,
+}
+
 pub struct UsagePage {
+    machine: Option<Machine>,
     fetch: FetchFn,
     model: Rc<SidebarModel>,
     /// The plans' limits, as the status bar has them.
@@ -298,6 +306,7 @@ impl UsagePage {
                 .find(|h| limits.iter().any(|u| u.harness == *h))
         });
         let mut page = Self {
+            machine: None,
             fetch,
             model,
             limits,
@@ -346,6 +355,13 @@ impl UsagePage {
             self.work_out();
         }
         cx.notify();
+    }
+
+    pub fn set_machine(&mut self, machine: Option<Machine>, cx: &mut Context<Self>) {
+        if self.machine != machine {
+            self.machine = machine;
+            cx.notify();
+        }
     }
 
     /// Shows `harness`'s use since its limit last reset.
