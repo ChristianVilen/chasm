@@ -1,132 +1,178 @@
 ---
 title: Servers
-description: Run agents and terminals on a Linux server over SSH, and use its projects, files and web pages from the Chasm app.
+description: Run agents and terminals on a Linux server over SSH, send work there from your computer and bring the changes back.
 ---
 
-Chasm can run agents and terminals on a Linux server that you reach over SSH. They keep running there when you disconnect, close Chasm or put your computer to sleep. Each server has its own section in the sidebar, beside the projects of your own machine.
+You can start an agent on a Linux server from a new chat on your computer. The agent keeps working if you close Chasm, put your computer to sleep or lose your connection.
 
-The examples use a server called `build-box`. Chasm calls your own computer **This Mac** on macOS and **This machine** elsewhere.
+Each server has its own section in the sidebar, alongside your local projects. You can open projects there, create worktrees, run terminals and review changes. The files and chat history stay on the server.
 
-## What a server needs
-
-- Linux on x86-64 or arm64, with glibc 2.35 or later, as in Ubuntu 22.04 or Debian 12. Alpine and others that use musl don't work.
-- Git 2.36 or later. Ubuntu 22.04 comes with 2.34, so install a newer one there first, for example from the `ppa:git-core/ppa` repository.
-- Python 3.8 or later, for the installer.
-- A home folder and `~/.local` that only you can write to. If `~/.local` was made so that your group can write to it too, run `chmod go-w ~/.local` on the server.
-- systemd user services, with lingering on for your account so that agents outlive your login. To turn it on, run this on the server:
-
-  ```sh
-  sudo loginctl enable-linger "$USER"
-  ```
-
-- SSH login with a key. Chasm uses your computer's `ssh` and its config, and never asks for a password or a key's passphrase. If your key has a passphrase, unlock it with `ssh-add` first.
-
-Chasm checks these before it installs anything, and says what is missing.
-
-Connect once with `ssh build-box` in a terminal before adding a server you've never used, so that you can check and accept its host key.
+Only one Chasm window can be connected to a given server at a time. To switch computers, disconnect the server in the first window and reconnect it in the other.
 
 ## Add a server
 
-1. Open **Settings → Servers** and click **Add server…**, or run **Add server…** from the command palette.
-2. Pick a host from your SSH config, or type its name or `user@host`. For a different port or a jump host, set it up in `~/.ssh/config` and use the host's name.
-3. Click **Connect**. If the server doesn't have Chasm, click **Install**, then **Done** once the checks pass.
+Chasm uses your computer's `ssh` and `~/.ssh/config`. If you use a jump host or a different SSH port, set it up there first.
 
-Chasm is installed for your account only, in `~/.local/lib/chasm`, and runs as a user service. **Installation details** lists the paths. To do it by hand, open **Install it yourself** in the same dialog, run its command on the server, then connect again.
+Try connecting from a terminal, replacing `build-box` with your server's name:
 
-### If it can't be added
+```sh
+ssh build-box
+```
 
-The dialog says what is wrong, with what SSH or the server printed below and a command to copy where one helps. Fix the cause and click **Retry**.
+Check and accept the host key on your first connection. Chasm needs to log in without prompting for a password or passphrase. If your SSH key has a passphrase, unlock it with `ssh-add`.
 
-| Problem | What to do |
-| --- | --- |
-| This computer doesn't know the server's key | Run `ssh build-box` once and accept the key. |
-| The server has a different host key than before | Find out why before you replace the old key. A reinstalled server gets a new one. |
-| The server didn't accept your SSH key | Unlock the key with `ssh-add`, or add its public half to `~/.ssh/authorized_keys` on the server. |
-| The server only accepts a password | Turn on key login on the server. |
-| The server can't be reached | Check the address, your network or VPN, and that the server is on. |
-| glibc, Python or Git is missing or too old | Install or upgrade it on the server. For glibc, that means a newer release of its Linux distribution. |
-| Other users could change a folder that Chasm needs | Run the `chmod` command shown below the message on the server. |
-| Agents would stop when you disconnect | Turn on lingering with the command above. If systemd user services aren't available, the server can't be used. |
-| Chasm's background service isn't running | Run `systemctl --user start chasmd.service` on the server. |
+### Server requirements
 
-## Open a project
+- Linux on x86-64 or arm64 with glibc 2.35 or later, such as Ubuntu 22.04 or Debian 12. Distributions that use musl, including Alpine, won't work.
+- Git 2.36 or later. Ubuntu 22.04 ships Git 2.34, so upgrade Git first.
+- Python 3.8 or later for the installer.
+- A home directory and `~/.local` that only you can write to. If your group can write to `~/.local`, run `chmod go-w ~/.local` on the server.
+- systemd user services with lingering enabled for your account.
 
-Right-click the server's heading in the sidebar and choose **Open project…**, or click the folder button that appears when you point at it. Type a path to browse the server's folders; `~` is your home there. If nothing exists at the path, you can create a new Git repository there.
+Lingering keeps your agents and terminals running after you log out. To enable it, run this on the server:
 
-Agents, terminals, worktrees and changes then work on the server's files. Chats and their history are kept on the server too. Search (`⌘K`, or `Ctrl+Shift+S` on Linux and Windows) and [History](/profiles-and-history/) list the past sessions of every machine you're connected to, with the machine's name on each, and continue one on the machine it ran on.
+```sh
+sudo loginctl enable-linger "$USER"
+```
+
+### Connect and install Chasm
+
+1. Open **Settings → Servers** and click **Add server…**, or choose **Add server…** from the command palette.
+2. Pick a host from your SSH config or enter a hostname or `user@host`.
+3. Click **Connect**. If Chasm isn't installed on the server, click **Install**, then **Done** once the checks pass.
+
+Chasm installs a background service for your account in `~/.local/lib/chasm`.
+
+**Installation details** shows which files Chasm will install and where. To install it yourself, expand **Install it yourself**, run the command on the server and connect again.
+
+If a check fails, the dialog shows what went wrong, the output from SSH or the server, and a command to fix it where available. Make the change and click **Retry**.
+
+## Start an agent on a server
+
+Open a new chat on your computer. Before sending your first message, click the location in the composer or press `⌥L` (`Alt+L` on Linux and Windows). The list groups projects and worktrees by machine.
+
+Under the server's name, choose where the agent should work:
+
+- Pick an existing worktree to work on the files already there.
+- Pick **From main** to create a new worktree from `main`. The name follows the project's main branch.
+- Pick **Use current files** to [send a copy of the worktree on your computer](#send-work-in-progress).
+
+With an existing or new worktree selected, type your prompt and press `Enter`. The agent starts on the server.
+
+You can also open a project under the server's heading in the sidebar and start a chat there as usual.
+
+### Install and sign in to agents
+
+Each server needs its own installation and login for the agents you use. If none is ready, open a new chat on the server and use **Install** and **Sign in**. You can also type `/login` in a chat.
+
+Sign-in runs in a terminal on the server. For Codex, open the link in any browser and enter the one-time code from the terminal. For other agents, follow the instructions in the terminal.
+
+## Open a project on the server
+
+Right-click the server's heading in the sidebar and choose **Open project…**, or point at the heading and click the folder button.
+
+Type a path to browse folders on the server. `~` is your home directory there. If the path doesn't exist, you can create a Git repository there.
 
 ### Copy a project from your computer
 
-Right-click the server's heading and choose **Copy project from This Mac…**, pick a project and a destination folder, then click **Copy to build-box**.
+1. Right-click the server's heading and choose **Copy project from this Mac…** (**Copy project from this machine…** on Linux and Windows).
+2. Pick a local Git project and a destination folder on the server.
+3. Review the branch and commit, then click **Copy to build-box**.
 
-This copies the main branch with its history. Uncommitted changes, ignored files such as `.env`, other branches and chats stay behind. The copy keeps the address of `origin` without any password or token in it, so the server needs its own Git credentials to push. A copy can be at most 512 MB compressed.
+Chasm copies the main branch and its history, up to 512 MB compressed. Other branches, uncommitted changes, ignored files such as `.env`, and chats stay on your computer.
 
-To send work in progress instead, open a new local chat, press `⌥L` (`Alt+L` on Linux and Windows) and choose **Use current files** under the server. It sends a copy of the worktree with your prompt, and lists the uncommitted files first. Ignored files stay behind. To get work back, right-click a worktree on the server and choose **Bring changes back…**, which lists the commits and files and puts them in a new worktree on your computer.
+Chasm copies the address of `origin` if it can be used on another machine, stripping any password or token. The server needs its own Git credentials to push.
 
-## Set up agents
+### Send work in progress
 
-Agents are installed and signed in separately on each server. If none is ready, a new chat there lists them with **Install** and **Sign in**. You can also type `/login` in a chat.
+To have an agent work on your current edits without committing or pushing them first, open a new chat in the local worktree, press `⌥L` (`Alt+L` on Linux and Windows) and choose **Use current files** under the server.
 
-Signing in runs in a terminal on the server. Codex shows a link and a one-time code to enter in any browser. For other agents, follow the link the terminal prints.
+If the server doesn't have a copy of the project, choose **Create a copy on build-box…** first.
 
-## Keys, popups and scripts
+Chasm lists the files it will send. The copy includes your current commit, uncommitted edits and untracked files. Ignored files stay behind. Check **Committed files only** to leave out uncommitted work, or **Run the project's setup hooks** to run them on the server.
 
-The keys, custom popups and scripts of your computer's [config](/configuration/) work on servers too. A popup's or script's command runs on the server, so the programs and files it uses must be there, and `~` in a popup's `dir` is your home there. A popup's result goes to the chat or terminal you opened it from, as on your computer.
+Enter your prompt and click **Send to build-box**. The agent works in a new worktree on the server. Your local branch and files stay as they are.
 
-The server has a config file of its own for its agents and terminals. **Open config file** while a server is shown opens that file in your editor.
+The new branch includes any commits you hadn't pushed. If you send uncommitted files, Chasm puts them in a commit on the new branch. Pushing that branch publishes those commits too.
 
-## Files
+### Bring changes back
 
-Click a file in **Changes**, in a chat or in a terminal to view it in Chasm. `@` in a chat completes files of the worktree on the server.
+Right-click a worktree on the server and choose **Bring changes back…**. Review the commits and files, choose whether to **Include uncommitted files**, then click **Create worktree**.
 
-- Chasm shows text, Markdown and common image formats up to 32 MB, and only the start of a long text file. Videos, PDFs and HEIC images on a server can't be viewed.
-- Only files inside the server's projects and worktrees open.
+Chasm puts the changes in a new worktree on your computer. You can review or [merge them](/worktrees/#serialized-rebase-and-merge) there.
 
-### Send files and images
+## Find a past chat
 
-Paste, drop or attach files in a chat to copy them to the server for the agent. Images can be up to 32 MB. Videos and other files have no size limit, but the server must keep 512 MB of its disk free.
+Search (`⌘K` on macOS, `Ctrl+Shift+S` on Linux and Windows) and [History](/profiles-and-history/#history-browser) include sessions from every connected machine. Each result names the machine it ran on. Continue a session to pick up where you left off on that machine.
 
-Files dropped or pasted into a terminal are copied too, and their paths on the server are typed for you. Folders can't be sent either way. The server deletes copies after a week by default, unless an unsent prompt still uses them.
+## Work with files
 
-To use an image from your computer as the icon of a project on a server, right-click the project and choose **Change icon…**. Chasm copies the file to the server, which keeps it as long as the project uses it.
+Click a file in **Changes**, a chat or a terminal to view it in Chasm. Type `@` in a chat to find files in the server's worktree.
 
-### Open in an editor
+Chasm opens files inside the server's projects and worktrees. It shows text, Markdown and common image formats. Text files show their first 2 MB, and images can be up to 32 MB. You can't view videos, PDFs or HEIC and AVIF images from a server.
 
-**Open in Editor** opens a worktree or file from the server in the editor on your computer. It works with VS Code, Cursor and Zed, which connect to the server over SSH themselves. VS Code and Cursor need their Remote - SSH extension. If the editor's command-line tool, such as `code`, isn't installed, the menu item is disabled and says so.
+### Send files from your computer
 
-## Ports and web pages
+Paste, drop or attach a file in a chat to copy it to the server for the agent. Paste or drop files into a terminal to copy them and insert their paths on the server. You can't send folders.
 
-Click a port in the sidebar, or a `localhost` link in a chat or terminal, to open the server's page in your own browser. Chasm forwards the port to your computer. If something on your computer already uses the number, it picks another and shows both, as in **localhost:5174 → build-box :5173**.
+Images can be up to 32 MB. Videos and other files have no size limit, but the transfer must leave at least 512 MB free on the server.
 
-Right-click a port to copy its address, forward one that isn't a web page, such as a database, or choose **Stop forwarding**. The server heading's menu also lists forwarded ports.
+By default, the server deletes these copies after a week, except for files still attached to an unsent prompt.
 
-The browser pane beside a chat opens the server's pages as well. See [Pages on a server](/agents/#pages-on-a-server).
+To use a local image as a project's icon, right-click the project on the server and choose **Change icon…**. The server keeps a copy for as long as the project uses it.
 
-## Notifications
+### Open files in your editor
 
-Agents on a connected server notify you as local ones do, under the same settings, and the notification names the server. You aren't notified of what happens while you're disconnected. When you reconnect, **While away** in the sidebar sums it up.
+Choose **Open in Editor** to open a file or worktree in VS Code, Cursor or Zed on your computer. The editor connects to the server over SSH. VS Code and Cursor need their Remote - SSH extension.
 
-## Updates
+If the editor's command-line tool, such as `code`, isn't installed, the menu item is disabled and tells you what's missing.
 
-When your app is a newer release than the server's Chasm, it updates the server over SSH. Agents and terminals there keep running. If that fails, **Settings → Servers** says why and offers **Retry update**.
+## Open a web page or forward a port
 
-Two cases are left to you:
+Click a web port in the sidebar or a `localhost` link in a server's chat or terminal. Chasm forwards the port to your computer and opens the page in your system browser.
 
-- If the server has a newer Chasm than your computer, update the app on your computer.
-- If the server runs the Chasm desktop app, update it there.
+If the port is already in use on your computer, Chasm picks another and shows both numbers. For example, **localhost:5174 → build-box :5173** means you can open `localhost:5174` on your computer to reach port 5173 on `build-box`.
 
-## Disconnect or remove a server
+Right-click a port to copy its address, forward a service such as a database, or stop forwarding it. Right-click the server's heading to see all its forwarded ports and stop any of them.
 
-**Disconnect** ends the connection, and agents keep working. **Reconnect** brings it back.
+To open a page beside a chat and annotate it for the agent, see [Pages on a server](/agents/#pages-on-a-server).
 
-If you quit Chasm while a server's chat is shown, it opens there again, along with the page beside the chat. While the server can't be reached, you see your own computer's chats, and Chasm goes back to the server once it connects unless you've clicked or typed something by then.
+## Settings, popups and scripts
 
-To remove a server, click **Forget…** in **Settings → Servers**. This removes only the saved connection. Chasm and its agents keep running on the server unless you also check **Also uninstall Chasm from the server**, which stops the agents and closes the terminals there. Projects, chat history and settings stay on the server either way, so you can add it again later.
+Your [keyboard shortcuts, popups and scripts](/configuration/) work on connected servers. Popup and script commands run on the server, so the programs and files they use need to be installed there. In a popup's `dir`, `~` is your home directory on the server.
+
+A popup sends its result back to the chat or terminal you opened it from.
+
+Each server has its own config file for agents and terminals. While viewing a project on the server, choose **Open config file** from the command palette to edit it.
+
+## Disconnect and reconnect
+
+Right-click the server's heading and choose **Disconnect**. Agents and terminals keep running. Choose **Reconnect** to return.
+
+While connected, you get the same notifications as for local agents, with the server's name included. While disconnected, you won't get notifications from that server. When you reconnect, **While away** in the sidebar summarizes what happened.
+
+If you quit Chasm with a server's chat open, Chasm restores the chat and its browser preview when you return. While it reconnects, you can see your local chats. If you start typing or click something, Chasm leaves you where you are when the server connects.
+
+## Update Chasm on a server
+
+When you have a newer release on your computer, Chasm updates the server over SSH. Running agents and terminals continue through the update. If it fails, open **Settings → Servers** to see why and click **Retry update**.
+
+If the server has a newer release, update Chasm on your computer. If the server runs the Chasm desktop app, update it through that app.
+
+## Remove a server
+
+In **Settings → Servers**, click **Forget…** to remove the saved connection. Chasm and its agents keep running on the server.
+
+To remove Chasm from the server too, check **Also uninstall Chasm from the server**. This stops running agents and closes terminals. The option isn't there if the server runs the Chasm desktop app.
+
+Either way, your projects, chat history and settings stay on the server, so you can add it again later.
 
 ## Connection problems
 
-- **Offline:** the server can't be reached. Chasm reconnects by itself once it can. Until then you can read what was already loaded. If it stays offline, check that `ssh build-box` works without asking for anything.
-- **In use elsewhere:** a server takes one Chasm window at a time, and one on another computer, or another one on yours, is connected to it. Disconnect the server there, then click **Reconnect**.
-- **Identity changed:** the server isn't the one you added. If you rebuilt or replaced it, click **Re-pair…**. If not, check the address first.
-- **Chasm on the server is too old:** a feature needs a newer Chasm there. Update Chasm on your computer, which then updates the server.
-- **A port doesn't open:** check that the program is still listening on the server.
+| Problem | What to do |
+| --- | --- |
+| **Offline** | Chasm reconnects automatically. You can still read what's already loaded. If it stays offline, check your network or VPN and try `ssh build-box` in a terminal. It should connect without prompting. |
+| **In use elsewhere** | Disconnect the server in the other Chasm window, then click **Reconnect** here. |
+| **Identity changed**, or **Identity mismatch** in Settings | Check that the address points to the right server. If you rebuilt or replaced it, choose **Re-pair…** in **Settings → Servers**. |
+| Chasm on the server is too old | [Update Chasm](#update-chasm-on-a-server). |
+| A port won't open | Check that the program is still listening on that port on the server. |
