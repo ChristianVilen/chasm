@@ -443,12 +443,7 @@ pub(crate) fn ready(
     {
         return Ok(false);
     }
-    let current: Option<String> = tx
-        .query_row(
-            "SELECT current_run FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
+    let current: Option<String> = crate::session_row::current_run(tx, session)
         .optional()?
         .flatten();
     let st = shared.state();

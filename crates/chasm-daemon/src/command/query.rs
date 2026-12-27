@@ -576,13 +576,7 @@ pub(super) fn current_run(
     db: &Connection,
     session: &str,
 ) -> rusqlite::Result<Option<chasm_model::RunSeq>> {
-    let run: Option<Option<String>> = db
-        .query_row(
-            "SELECT current_run FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let run: Option<Option<String>> = crate::session_row::current_run(db, session).optional()?;
     Ok(run.flatten().as_deref().and_then(crate::source::parse_run))
 }
 

@@ -417,13 +417,7 @@ fn replan(shared: &Shared, op: &mut Op) -> Result<Option<String>, Rejection> {
         return Ok(None);
     }
     let run: Option<String> = shared
-        .with_db(|db| {
-            db.query_row(
-                "SELECT current_run FROM sessions WHERE session_id = ?1",
-                [&id],
-                |r| r.get(0),
-            )
-        })
+        .with_db(|db| crate::session_row::current_run(db, &id))
         .map_err(|e: rusqlite::Error| internal(e.to_string()))?;
     // A prompt on its way starts a turn, whose end is the one to wait for.
     if let Some(run) = &run
@@ -699,7 +693,8 @@ pub(super) fn land(
             // Whoever is resuming it finds its prompts held, and lets go.
             Rest::Ready(last) => {
                 if let Some(permit) = crate::resume::Permit::try_begin(shared, &session)
-                    && current_run(&shared.db(), &session).map_err(|e| failed(e.to_string()))?
+                    && crate::session_row::current_run(&shared.db(), &session)
+                        .map_err(|e| failed(e.to_string()))?
                         == last
                 {
                     let brought = match moving.with_changes {
@@ -757,27 +752,13 @@ pub(super) fn land(
     Ok(())
 }
 
-fn current_run(db: &Connection, session: &str) -> rusqlite::Result<Option<String>> {
-    db.query_row(
-        "SELECT current_run FROM sessions WHERE session_id = ?1",
-        [session],
-        |r| r.get(0),
-    )
-}
-
 /// Where the session's run stands, asking an idle one to stop as the idle
 /// stop does: it shows in no row, and its end not in the timeline.
 fn rest(shared: &Arc<Shared>, session: &str) -> Result<Rest, String> {
     let sql = |e: rusqlite::Error| e.to_string();
     let run = {
         let db = shared.db();
-        let run: Option<String> = db
-            .query_row(
-                "SELECT current_run FROM sessions WHERE session_id = ?1",
-                [session],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
+        let run: Option<String> = crate::session_row::current_run(&db, session).map_err(sql)?;
         let Some(run) = run else {
             return Ok(Rest::Ready(None));
         };
@@ -879,7 +860,7 @@ fn settle(
     let landed = (|| -> rusqlite::Result<bool> {
         let mut db = shared.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if current_run(&tx, &session)?.as_deref() != last {
+        if crate::session_row::current_run(&tx, &session)?.as_deref() != last {
             return Ok(false);
         }
         tx.execute(
@@ -895,11 +876,7 @@ fn settle(
             if let Ok(side) = side.parse() {
                 layout::move_side_chat(&tx, &owner, id, side)?;
             }
-            let run: Option<String> = tx.query_row(
-                "SELECT current_run FROM sessions WHERE session_id = ?1",
-                [side],
-                |r| r.get(0),
-            )?;
+            let run: Option<String> = crate::session_row::current_run(&tx, side)?;
             // One at work finishes its turn where it is.
             if let Some(run) = run.filter(|_| *idle)
                 && let Ok(stops::Requested::Accepted) = stops::request_idle(&tx, side, &run, now)

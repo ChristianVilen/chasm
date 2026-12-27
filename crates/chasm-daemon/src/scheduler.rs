@@ -580,13 +580,8 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
 /// Sends the running turn of `session` the next prompt meant to join it:
 /// whether it did, or things changed meanwhile, so that there may be more.
 fn steer(shared: &Shared, session: &str) -> Result<bool, String> {
-    let run: Option<String> = (shared.db())
-        .query_row(
-            "SELECT current_run FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+    let run: Option<String> =
+        crate::session_row::current_run(&shared.db(), session).map_err(|e| e.to_string())?;
     let Some(run) = run else {
         return Ok(false);
     };
@@ -860,12 +855,7 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
     let sql = |e: rusqlite::Error| e.to_string();
     let run = {
         let db = shared.db();
-        let run: Option<Option<String>> = db
-            .query_row(
-                "SELECT current_run FROM sessions WHERE session_id = ?1",
-                [session],
-                |r| r.get(0),
-            )
+        let run: Option<Option<String>> = crate::session_row::current_run(&db, session)
             .optional()
             .map_err(sql)?;
         let Some(Some(run)) = run else {
@@ -1240,13 +1230,7 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     if !shared.state().session_blockers(session).is_empty() {
         return Ok(());
     }
-    let run_id: Option<String> = shared
-        .db()
-        .query_row(
-            "SELECT current_run FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
+    let run_id: Option<String> = crate::session_row::current_run(&shared.db(), session)
         .optional()
         .map_err(|e| e.to_string())?
         .flatten();
@@ -2234,12 +2218,7 @@ fn commit(
     // branch: a merge that found no turn running rebases without asking.
     // A turn that runs already goes on, and what is sent to it waits too.
     // Releasing the hold pokes the session. A merge into its checkout doesn't wait for its turns.
-    if let Some(cwd) = tx
-        .query_row(
-            "SELECT cwd FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get::<_, String>(0),
-        )
+    if let Some(cwd) = crate::session_row::cwd(&tx, session)
         .optional()
         .map_err(|e| e.to_string())?
         && crate::worktree::landing_in(shared, Path::new(&cwd))

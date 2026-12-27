@@ -534,13 +534,9 @@ fn resolve_inherited_parent(
         {
             return Ok(None);
         }
-        db.query_row(
-            "SELECT cwd FROM sessions WHERE session_id = ?1",
-            [from.to_string()],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?
+        crate::session_row::cwd(&db, &from.to_string())
+            .optional()
+            .map_err(|e| e.to_string())?
     };
     let Some(parent_cwd) = parent_cwd.filter(|c| !c.trim().is_empty()) else {
         return Err(

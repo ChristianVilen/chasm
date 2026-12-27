@@ -361,11 +361,7 @@ pub(super) fn agent_at_work_or_starting(
         let last_turn = shared.engine().live(&id)?.last_turn;
         let starting = shared
             .with_db(|db| {
-                let run: Option<String> = db.query_row(
-                    "SELECT current_run FROM sessions WHERE session_id = ?1",
-                    [&id],
-                    |r| r.get(0),
-                )?;
+                let run: Option<String> = crate::session_row::current_run(db, &id)?;
                 match run {
                     Some(run) => crate::scheduler::in_flight(db, &id, &run, last_turn),
                     None => Ok(false),

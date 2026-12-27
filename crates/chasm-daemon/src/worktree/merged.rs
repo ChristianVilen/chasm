@@ -79,11 +79,7 @@ fn store(
 
 fn works_in(shared: &Shared, session: SessionId, path: &Path) -> bool {
     let real = |path: &Path| chasm_core::os::canonicalize(path).unwrap_or_else(|_| path.into());
-    let cwd: rusqlite::Result<String> = shared.db().query_row(
-        "SELECT cwd FROM sessions WHERE session_id = ?1",
-        [session.to_string()],
-        |r| r.get(0),
-    );
+    let cwd: rusqlite::Result<String> = crate::session_row::cwd(&shared.db(), &session.to_string());
     cwd.is_ok_and(|cwd| real(Path::new(&cwd)).starts_with(real(path)))
 }
 

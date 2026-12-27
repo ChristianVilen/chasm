@@ -469,12 +469,7 @@ pub fn command(shared: &Arc<Shared>, session: SessionId, cmd: CiCommand) -> Resu
     {
         return Err("expected a full 40-digit SHA".into());
     }
-    let cwd: String = shared
-        .db()
-        .query_row("SELECT cwd FROM sessions WHERE session_id=?", [&id], |r| {
-            r.get(0)
-        })
-        .map_err(sql)?;
+    let cwd = crate::session_row::cwd(&shared.db(), &id).map_err(sql)?;
     let initial = load(&shared.db(), &id)
         .map_err(sql)?
         .map(|w| (w.generation, w.revision));

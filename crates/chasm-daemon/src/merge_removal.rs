@@ -713,14 +713,7 @@ fn shown(shared: &Shared, path: &str, now: &WorktreeInspection) -> Option<String
         }
     }
     for session in sessions {
-        let cwd = shared.with_db(|db| {
-            db.query_row(
-                "SELECT cwd FROM sessions WHERE session_id = ?1",
-                [&session],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-        });
+        let cwd = shared.with_db(|db| crate::session_row::cwd(db, &session).optional());
         match cwd {
             Ok(Some(cwd)) if Path::new(&cwd).starts_with(path) => return Some(SHOWN.into()),
             Ok(_) => {}

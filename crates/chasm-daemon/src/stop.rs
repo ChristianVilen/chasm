@@ -146,12 +146,7 @@ fn request_as(
             completed: completed.is_some(),
         });
     }
-    let current: Option<Option<String>> = tx
-        .query_row(
-            "SELECT current_run FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
+    let current: Option<Option<String>> = crate::session_row::current_run(tx, session)
         .optional()
         .map_err(sql)?;
     match current {

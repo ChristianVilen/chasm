@@ -81,13 +81,7 @@ pub(crate) fn fenced(tx: &Connection, dir: &Path) -> rusqlite::Result<bool> {
 /// the directory of `session` ([`fenced`]).
 pub(crate) fn holds_session(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     use rusqlite::OptionalExtension;
-    let cwd: Option<String> = tx
-        .query_row(
-            "SELECT cwd FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let cwd: Option<String> = crate::session_row::cwd(tx, session).optional()?;
     match cwd {
         Some(cwd) => fenced(tx, Path::new(&cwd)),
         None => Ok(false),
@@ -109,13 +103,9 @@ pub(crate) fn starts_in(
 ) -> rusqlite::Result<Vec<PathBuf>> {
     let session_dir = |session: &SessionId| -> rusqlite::Result<Option<PathBuf>> {
         use rusqlite::OptionalExtension;
-        tx.query_row(
-            "SELECT cwd FROM sessions WHERE session_id = ?1",
-            [session.to_string()],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
-        .map(|cwd| cwd.map(PathBuf::from))
+        crate::session_row::cwd(tx, &session.to_string())
+            .optional()
+            .map(|cwd| cwd.map(PathBuf::from))
     };
     Ok(match action {
         Action::NewSession { .. }

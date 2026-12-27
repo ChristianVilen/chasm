@@ -350,11 +350,7 @@ fn takes_prompt(
         }
         RunState::Ended { run, .. } => {
             let run = run.to_string();
-            let current: Option<String> = tx.query_row(
-                "SELECT current_run FROM sessions WHERE session_id = ?1",
-                [session],
-                |r| r.get(0),
-            )?;
+            let current: Option<String> = crate::session_row::current_run(tx, session)?;
             Ok(current.as_ref() == Some(&run)
                 && crate::seal::ended(tx, session, &run)?.is_some()
                 && !crate::stop::unfinished(tx, session, &run)?

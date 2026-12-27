@@ -242,13 +242,7 @@ pub fn restore(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<Opt
     if !restored {
         return Ok(None);
     }
-    let cwd: Option<String> = tx
-        .query_row(
-            "SELECT cwd FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let cwd: Option<String> = crate::session_row::cwd(tx, session).optional()?;
     let gone = cwd.is_some_and(|cwd| !Path::new(&cwd).is_dir());
     crate::ci::restore_session(tx, session, gone)?;
     crate::watches::store::restore_session(tx, session, gone, now)?;

@@ -2773,12 +2773,7 @@ impl Actor {
             };
             let cwd = cwd.or_else(|| {
                 let db = self.db().ok()?;
-                db.query_row(
-                    "SELECT cwd FROM sessions WHERE session_id = ?1",
-                    [&session],
-                    |r| r.get::<_, String>(0),
-                )
-                .ok()
+                crate::session_row::cwd(db, &session).ok()
             });
             if let Some(cwd) = cwd {
                 engine.repo_changed(Path::new(&cwd));

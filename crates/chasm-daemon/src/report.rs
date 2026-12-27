@@ -1279,13 +1279,7 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
         }
     }
     let session = owed.session.to_string();
-    let cwd: Option<String> = shared
-        .db()
-        .query_row(
-            "SELECT cwd FROM sessions WHERE session_id = ?1",
-            [&session],
-            |r| r.get(0),
-        )
+    let cwd: Option<String> = crate::session_row::cwd(&shared.db(), &session)
         .optional()
         .map_err(|e| e.to_string())?;
     let Some(cwd) = cwd else {

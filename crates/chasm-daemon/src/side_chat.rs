@@ -904,12 +904,7 @@ fn stop_run(
     session: &str,
     now: i64,
 ) -> rusqlite::Result<Option<(String, String)>> {
-    let current: Option<String> = tx
-        .query_row(
-            "SELECT current_run FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
+    let current: Option<String> = crate::session_row::current_run(tx, session)
         .optional()?
         .flatten();
     let Some(run) = current else {

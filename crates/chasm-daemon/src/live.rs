@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use chasm_run::lines::Record;
 use chasm_run::session_dir::{self, INTENT, Intent, OUT};
 use chasm_shim_protocol::{Features, Request, ShimKind, write_gated};
+use rusqlite::OptionalExtension;
 
 use crate::ctl::{RunState, TailLine, TailSkipped, TailSnapshot};
 use crate::outbox::{self, EnqueueError, IntentId};
@@ -482,18 +483,9 @@ pub(crate) fn finish(
 /// last, or for a session it didn't start, its attached agent run, or else
 /// its last agent run chasmd knows.
 fn current_run(shared: &Shared, session: &str) -> Result<String, String> {
-    let recorded = shared
-        .db()
-        .query_row(
-            "SELECT current_run FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get::<_, Option<String>>(0),
-        )
-        .map(Some)
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            e => Err(e.to_string()),
-        })?;
+    let recorded = crate::session_row::current_run(&shared.db(), session)
+        .optional()
+        .map_err(|e| e.to_string())?;
     match recorded {
         Some(Some(run)) => return Ok(run),
         Some(None) => return Err(format!("session {session} has no run yet")),

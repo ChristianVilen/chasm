@@ -469,12 +469,7 @@ fn fate_at(shared: &Shared, action: ActionId, to: SessionId) -> Result<Fate, Str
                     },
                 )
                 .optional()?;
-            let current: Option<String> = db
-                .query_row(
-                    "SELECT current_run FROM sessions WHERE session_id = ?1",
-                    [&id],
-                    |r| r.get(0),
-                )
+            let current: Option<String> = crate::session_row::current_run(&db, &id)
                 .optional()?
                 .flatten();
             Ok::<_, rusqlite::Error>((

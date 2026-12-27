@@ -109,6 +109,7 @@ pub mod seal;
 mod secrets;
 pub mod session;
 mod session_info;
+mod session_row;
 #[cfg(unix)]
 pub mod shell_env;
 #[cfg(unix)]

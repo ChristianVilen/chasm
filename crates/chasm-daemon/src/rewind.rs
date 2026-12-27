@@ -1458,12 +1458,7 @@ fn undoable(
     {
         return cannot("the session moved to another worktree since");
     }
-    let current: Option<String> = tx
-        .query_row(
-            "SELECT current_run FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
+    let current: Option<String> = crate::session_row::current_run(tx, session)
         .optional()?
         .flatten();
     if current != Some(latest.after_run.to_string()) {

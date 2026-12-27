@@ -162,11 +162,7 @@ pub(crate) fn prepare(
 /// Whether a prompt of `session`'s is queued, on its way, or written but
 /// not yet a turn `live` shows.
 pub(crate) fn waiting(db: &Connection, session: &str, live: &LiveState) -> rusqlite::Result<bool> {
-    let run: Option<String> = db.query_row(
-        "SELECT current_run FROM sessions WHERE session_id = ?1",
-        [session],
-        |r| r.get(0),
-    )?;
+    let run: Option<String> = crate::session_row::current_run(db, session)?;
     let in_flight = match &run {
         Some(run) => crate::scheduler::in_flight(db, session, run, live.last_turn)?,
         None => false,
