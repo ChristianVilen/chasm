@@ -90,7 +90,7 @@ impl Default for Timings {
             lapse: secs(u64::from(DEVICE_UNUSED_MINS) * 60),
             first_boot: secs(900),
             boot: secs(300),
-            shows: secs(20),
+            shows: crate::test_time::or_env("CHASM_TEST_DEVICE_SHOWS_MS", secs(20)),
             listing: secs(60),
             late: secs(600),
             backoff: [secs(5), secs(30), secs(120), secs(600)],
