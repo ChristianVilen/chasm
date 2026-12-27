@@ -5,7 +5,7 @@ use std::time::Duration;
 
 /// `default`, unless the environment variable `var` holds a positive
 /// number of milliseconds to use instead.
-pub(crate) fn or_env(var: &str, default: Duration) -> Duration {
+pub fn or_env(var: &str, default: Duration) -> Duration {
     std::env::var(var)
         .ok()
         .and_then(|ms| ms.parse::<u64>().ok())

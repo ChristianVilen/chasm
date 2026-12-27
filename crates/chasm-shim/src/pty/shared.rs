@@ -70,7 +70,7 @@ use windows::Master;
 #[cfg(unix)]
 type Master = OwnedFd;
 #[cfg(unix)]
-use crate::common::{DRAIN_GRACE, signal_group, wait_exited};
+use crate::common::{drain_grace, signal_group, wait_exited};
 #[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -234,7 +234,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         shim.master.close();
-        let _ = read_done.recv_timeout(common::DRAIN_GRACE);
+        let _ = read_done.recv_timeout(common::drain_grace());
     }
     #[cfg(unix)]
     let status = {
@@ -243,7 +243,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         let status = child
             .wait()
             .map_err(|e| format!("cannot reap the child: {e}"))?;
-        drain_reader(read_done, &shim.stop_reading, stop, DRAIN_GRACE);
+        drain_reader(read_done, &shim.stop_reading, stop, drain_grace());
         status
     };
     shim.finish(status, ran)?;

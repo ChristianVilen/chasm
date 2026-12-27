@@ -32,6 +32,8 @@ const CLIENT_ENV: &str = "CHASM_SHIM_TEST_CLIENT";
 const KIND: ShimKind = ShimKind::Agent;
 /// The shim's test hook for holding its child before recording it.
 const HOLD_ENV: &str = "CHASM_SHIM_TEST_HOLD_CHILD";
+/// How long output may take after the child's end, on a disk that is full.
+const DRAIN_GRACE: (&str, &str) = ("CHASM_TEST_DRAIN_GRACE_MS", "1500");
 
 /// A shim running in a fresh session directory on its own channel.
 struct Session {
@@ -897,7 +899,10 @@ impl FullDisk {
         let tmp = tempfile::tempdir().unwrap();
         // SAFETY: each test is a process of its own, and has no other thread
         // yet.
-        unsafe { std::env::set_var("CHASM_SHIM_TEST_FULL", tmp.path().join("full")) };
+        unsafe {
+            std::env::set_var("CHASM_SHIM_TEST_FULL", tmp.path().join("full"));
+            std::env::set_var(DRAIN_GRACE.0, DRAIN_GRACE.1);
+        }
         Self { tmp }
     }
 
@@ -986,7 +991,7 @@ fn output_lost_by_a_failed_sync_is_written_again() {
     }
     assert!(numbered(500).starts_with(&data), "{data:?}");
     disk.go_on();
-    std::thread::sleep(Duration::from_millis(1500));
+    std::thread::sleep(Duration::from_millis(700));
     disk.free();
     wait_until("room", || !session_dir::output_held(&s.dir()));
     drop(c);
@@ -1007,8 +1012,8 @@ fn a_shim_waits_for_room_after_its_child_ended() {
     let child = s.child().pid;
     wait_until("the child to end", || !alive(child));
     // Past the time that output may take after the child's end.
-    for _ in 0..7 {
-        std::thread::sleep(Duration::from_secs(1));
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(500));
         assert!(s.shim.try_wait().unwrap().is_none(), "{}", s.stderr());
     }
     assert!(!s.dir().join(EXIT).exists() && !s.dir().join(SPOOL_BROKEN).exists());
@@ -1833,7 +1838,10 @@ impl SmallDisk {
         let path = PathBuf::from(format!("/proc/{}/root{}", holder.id(), at.path().display()));
         // SAFETY: nextest runs each test in a process of its own, and no
         // other thread reads the environment yet.
-        unsafe { std::env::set_var("TMPDIR", path) };
+        unsafe {
+            std::env::set_var("TMPDIR", path);
+            std::env::set_var(DRAIN_GRACE.0, DRAIN_GRACE.1);
+        }
         Self { holder, _at: at }
     }
 }
@@ -1875,7 +1883,7 @@ fn output_of_an_agent_that_ends_on_a_full_disk_is_saved() {
     fill(&filler);
     File::create(&go).unwrap();
     // Longer than output may take after an agent's end otherwise.
-    std::thread::sleep(Duration::from_secs(7));
+    std::thread::sleep(Duration::from_millis(2500));
     assert!(s.shim.try_wait().unwrap().is_none(), "{}", s.stderr());
     assert!(session_dir::output_held(&s.dir()));
     assert!(!s.dir().join(EXIT).exists(), "the disk wasn't full");
@@ -1911,7 +1919,7 @@ fn output_partly_saved_as_the_wait_for_room_ends_is_recorded() {
         File::create(&go).unwrap();
         // SAFETY: signal zero only checks for the process.
         wait_until("the agent to end", || unsafe { libc::kill(pid, 0) } != 0);
-        std::thread::sleep(Duration::from_millis(4850));
+        std::thread::sleep(Duration::from_millis(1350));
         fs::remove_file(&filler).unwrap();
         let exit = s.wait_exit();
         let saved = s.out().len();
@@ -1943,7 +1951,8 @@ fn an_agent_goes_on_once_a_full_disk_has_room() {
     let s = Session::start(argv, BTreeMap::new());
     fill(&filler);
     File::create(&go).unwrap();
-    std::thread::sleep(Duration::from_secs(3));
+    wait_until("output to be held", || session_dir::output_held(&s.dir()));
+    std::thread::sleep(Duration::from_millis(700));
     assert!(s.out().len() < 200_000, "the disk wasn't full");
     fs::remove_file(&filler).unwrap();
     let all: Vec<u8> = (1..=200_000)

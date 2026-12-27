@@ -138,7 +138,6 @@ pub(crate) mod stop_job;
 pub mod terminal;
 #[cfg(test)]
 mod test_daemon;
-mod test_time;
 pub mod titles;
 mod transcripts;
 pub(crate) mod transfer;
@@ -153,6 +152,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use chasm_core::channel::ChannelPaths;
+use chasm_core::test_time;
 use chasm_protocol::DaemonPhase;
 use rusqlite::Connection;
 

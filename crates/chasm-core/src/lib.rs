@@ -21,6 +21,7 @@ pub mod remote;
 pub mod revision;
 pub mod skill;
 pub mod spawn;
+pub mod test_time;
 pub mod text;
 
 /// Common binary entry point. `BINARY --version` prints `BINARY BUILD_ID`

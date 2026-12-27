@@ -64,8 +64,8 @@ use chasm_shim_protocol::{
 use memchr::memmem;
 
 use crate::common::{
-    self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, SOCKET_WRITE_TIMEOUT, Service,
-    Startup, close_behind, now_us, refused,
+    self, BUILD_ID, CLIENT_GRACE, Hello, MAX_EVENTS, SOCKET_WRITE_TIMEOUT, Service, Startup,
+    close_behind, drain_grace, now_us, refused,
 };
 #[cfg(unix)]
 use crate::common::{signal_group, wait_exited};
@@ -1758,7 +1758,7 @@ impl Shim {
         let strays = std::mem::take(&mut *self.strays.lock().unwrap());
         #[cfg(unix)]
         common::end_leftovers(&self.info, unsafe { libc::getsid(0) }, &strays);
-        let mut deadline = Instant::now() + DRAIN_GRACE;
+        let mut deadline = Instant::now() + drain_grace();
         let mut open = 3;
         while open > 0 {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1766,11 +1766,11 @@ impl Shim {
                 Ok(()) => open -= 1,
                 // More may be in the pipe behind what waits for the disk.
                 Err(_) if self.spool.lock().unwrap().waits() => {
-                    deadline = Instant::now() + DRAIN_GRACE;
+                    deadline = Instant::now() + drain_grace();
                 }
                 // A slow disk took the time.
                 Err(_) if left.is_zero() && self.drain_saves.load(Ordering::Acquire) => {
-                    deadline = Instant::now() + DRAIN_GRACE;
+                    deadline = Instant::now() + drain_grace();
                 }
                 Err(_) if left.is_zero() => {
                     log!("output or input still open after the child exited; closing the spool");

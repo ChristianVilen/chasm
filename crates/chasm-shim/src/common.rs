@@ -47,11 +47,13 @@ pub(crate) use crate::handshake::{Hello, admit, check_hello, fenced, refused};
 pub(crate) use chasm_build::BUILD_ID;
 /// How long, after the child exits, to wait for output it may still have
 /// in flight, which a leftover descendant may hold open.
-pub(crate) const DRAIN_GRACE: Duration = Duration::from_secs(5);
+pub(crate) fn drain_grace() -> Duration {
+    chasm_core::test_time::or_env("CHASM_TEST_DRAIN_GRACE_MS", Duration::from_secs(5))
+}
 /// How long to let attached clients receive the last output and `Exited`.
 pub(crate) const CLIENT_GRACE: Duration = Duration::from_secs(2);
 /// How long leftovers of an agent get to end after SIGTERM, within
-/// [`DRAIN_GRACE`].
+/// [`drain_grace`].
 #[cfg(unix)]
 const LEFTOVER_GRACE: Duration = Duration::from_secs(1);
 #[cfg(unix)]
