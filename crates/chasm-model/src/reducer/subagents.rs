@@ -660,6 +660,7 @@ fn end_as(item: &mut Item, outcome: SubagentOutcome, report: &ItemId, at_ms: i64
             full: None,
             exit_code: None,
             patch: Vec::new(),
+            images: Vec::new(),
         });
         agent.report = Some(report.clone());
         *ended_ms = Some(at_ms);

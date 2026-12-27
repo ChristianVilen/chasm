@@ -135,6 +135,10 @@ impl HarnessDriver for Agy {
         Box::new(chasm_agy::mapper(run))
     }
 
+    fn tool_image(&self, line: &[u8], id: &str, index: usize) -> Option<Vec<u8>> {
+        chasm_acp::tool_image(line, id, index)
+    }
+
     fn tool_output(&self, line: &[u8], id: &str) -> Option<String> {
         chasm_acp::tool_output(line, id)
     }

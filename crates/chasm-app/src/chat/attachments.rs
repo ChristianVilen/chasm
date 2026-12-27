@@ -635,22 +635,7 @@ fn picture(
         _ => (images::thumbnail(a, window, cx), Icon::Image),
     };
     match shown {
-        // The box clips the picture: an image's own aspect ratio must not
-        // size it, so it fills a box of the given size and is cropped to it.
-        Some(source) => div()
-            .w(style::r(w))
-            .h(style::r(h))
-            .flex_none()
-            .overflow_hidden()
-            .rounded(radius)
-            .child(
-                img(source)
-                    .size_full()
-                    .aspect_ratio(w / h)
-                    .rounded(radius)
-                    .object_fit(ObjectFit::Cover),
-            )
-            .into_any_element(),
+        Some(source) => cropped(source, w, h, radius).into_any_element(),
         None => div()
             .w(style::r(w))
             .h(style::r(h))
@@ -662,6 +647,26 @@ fn picture(
             .child(icon(glyph, style::r((w.min(h) * 0.6).min(16.))).text_color(style::faint()))
             .into_any_element(),
     }
+}
+
+/// `image` filling a box of `w`×`h` design pixels with corners of
+/// `radius`, cropped to it.
+pub(super) fn cropped(image: impl Into<gpui::ImageSource>, w: f32, h: f32, radius: Pixels) -> Div {
+    // The box clips the picture: an image's own aspect ratio must not
+    // size it, so it fills a box of the given size and is cropped to it.
+    div()
+        .w(style::r(w))
+        .h(style::r(h))
+        .flex_none()
+        .overflow_hidden()
+        .rounded(radius)
+        .child(
+            img(image)
+                .size_full()
+                .aspect_ratio(w / h)
+                .rounded(radius)
+                .object_fit(ObjectFit::Cover),
+        )
 }
 
 /// The decoded image bytes chats keep in memory: see
@@ -1083,7 +1088,7 @@ pub fn attaching() -> Div {
         .child("Attaching…")
 }
 
-fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {
+pub(super) fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {
     let (w, h) = (width.max(1) as f32, height.max(1) as f32);
     let scale = (240. / w).min(160. / h).min(1.);
     ((w * scale).max(24.), (h * scale).max(24.))

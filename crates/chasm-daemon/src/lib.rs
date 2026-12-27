@@ -62,6 +62,7 @@ mod history_owners;
 mod history_watch;
 mod idle;
 pub mod idle_stop;
+mod images;
 pub(crate) mod import;
 mod jobs;
 mod last_pick;

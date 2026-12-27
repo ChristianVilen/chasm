@@ -176,12 +176,23 @@ pub fn applied_model(answer: &serde_json::Value) -> Option<&str> {
 /// carrying its `tool_result` block. A tool's result item points at that
 /// line when its preview is cut short.
 pub fn tool_output(line: &[u8], tool_use_id: &str) -> Option<String> {
-    let json: serde_json::Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
-    let blocks = json["message"]["content"].as_array()?;
+    result_content(line, tool_use_id).map(|content| content_text(&content))
+}
+
+/// Image `index` of those in the output [`tool_output`] reads.
+pub fn tool_image(line: &[u8], tool_use_id: &str, index: usize) -> Option<Vec<u8>> {
+    chasm_model::encoded_images(&result_content(line, tool_use_id)?)
+        .get(index)?
+        .bytes()
+}
+
+fn result_content(line: &[u8], tool_use_id: &str) -> Option<serde_json::Value> {
+    let mut json: serde_json::Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
+    let blocks = json["message"]["content"].as_array_mut()?;
     let block = blocks
-        .iter()
+        .iter_mut()
         .find(|b| b["type"] == "tool_result" && b["tool_use_id"] == tool_use_id)?;
-    Some(content_text(&block["content"]))
+    Some(block["content"].take())
 }
 
 #[cfg(test)]

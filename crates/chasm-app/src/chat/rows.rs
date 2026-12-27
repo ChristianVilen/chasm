@@ -323,6 +323,15 @@ impl ChatView {
                 }
             }
         };
+        let content = match self.image_strip(&row, ix, cx) {
+            Some(strip) => div()
+                .flex()
+                .flex_col()
+                .child(content)
+                .child(strip)
+                .into_any_element(),
+            None => content,
+        };
         frame(&row, content)
     }
 

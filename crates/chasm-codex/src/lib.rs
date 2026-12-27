@@ -30,6 +30,17 @@ pub fn tool_output(line: &[u8], item_id: &str) -> Option<String> {
         .then(|| tools::outcome(item, "").output)
 }
 
+/// Image `index` of those in the result `line` completes item `item_id`
+/// with.
+pub fn tool_image(line: &[u8], item_id: &str, index: usize) -> Option<Vec<u8>> {
+    let msg: serde_json::Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
+    let item = &msg["params"]["item"];
+    if msg["method"] != "item/completed" || item["id"] != item_id {
+        return None;
+    }
+    tools::encoded_images(item).get(index)?.bytes()
+}
+
 /// The mapper of one Codex run.
 pub fn mapper(run: RunSeq) -> CodexMapper {
     CodexMapper::new(run)

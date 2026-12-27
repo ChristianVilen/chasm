@@ -191,6 +191,9 @@ struct Effects {
     undone: Option<crate::rewind::Undone>,
     /// Sessions discarded ([`crate::discard`]).
     discarded: Vec<SessionId>,
+    /// A session begun from an earlier conversation, and that conversation,
+    /// whose images are written out.
+    earlier: Option<(SessionId, Vec<chasm_model::Item>)>,
     /// The moves that sessions archived meanwhile waited for.
     withdrawn: Vec<ActionId>,
 }

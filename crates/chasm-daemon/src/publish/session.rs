@@ -42,6 +42,7 @@ use super::out::{Conn, ConnId};
 use crate::cache;
 use crate::command::{self, Control};
 use crate::harness::HarnessDriver;
+use crate::images::Images;
 use crate::source::RunSource;
 
 /// Minimum spacing for reports that only advance the activity time.
@@ -423,6 +424,10 @@ pub(crate) enum SessionRead {
         offset: u64,
         max: u32,
     },
+    ToolImage {
+        item: ItemId,
+        index: u32,
+    },
     SessionPrompts {
         before: TimelinePos,
     },
@@ -470,6 +475,7 @@ pub struct SessionPub {
     pub(crate) secret: Option<chasm_protocol::secret::Pending>,
     pub(crate) mcp: Option<(chasm_model::RunSeq, Vec<chasm_protocol::McpServer>)>,
     outputs: Outputs,
+    images: Images,
     /// Each [`Observed`] scope as last published.
     observed_sent: HashMap<ScopeId, Vec<Item>>,
 }
@@ -523,7 +529,7 @@ impl Outputs {
 }
 
 impl SessionPub {
-    pub fn new(session: SessionId, epoch: u64) -> Self {
+    pub(crate) fn new(session: SessionId, epoch: u64, images: Images) -> Self {
         let base = chasm_core::clock::system_us();
         Self {
             session,
@@ -549,6 +555,7 @@ impl SessionPub {
             secret: None,
             mcp: None,
             outputs: Outputs::default(),
+            images,
             observed_sent: HashMap::new(),
         }
     }
@@ -567,7 +574,8 @@ impl SessionPub {
         }
     }
 
-    fn row(&self, (seq, item, text_total): Clipped) -> TimelineRow {
+    fn row(&self, (seq, mut item, text_total): Clipped) -> TimelineRow {
+        self.images.settle(&self.session.to_string(), &mut item);
         TimelineRow {
             pos: TimelinePos(seq.0),
             rev: self.rev(&item.id),
@@ -961,7 +969,8 @@ impl SessionPub {
             for (change, rev) in changes.iter().zip(&revs) {
                 match change {
                     ItemChange::Upsert { seq, item } if item.scope == *scope && *seq >= low => {
-                        let (item, text_total) = clip(item.clone());
+                        let (mut item, text_total) = clip(item.clone());
+                        self.images.settle(items.session, &mut item);
                         ops.push(Op::Upsert(Box::new(Row::Item(TimelineRow {
                             pos: TimelinePos(seq.0),
                             rev: *rev,
@@ -1067,7 +1076,8 @@ impl SessionPub {
                 let mut ops: Vec<Op> = (revs.iter())
                     .filter(|(at, _)| *at >= low)
                     .map(|&(at, rev)| {
-                        let (item, text_total) = clip(now[at].clone());
+                        let (mut item, text_total) = clip(now[at].clone());
+                        self.images.settle(items.session, &mut item);
                         Op::Upsert(Box::new(Row::Item(TimelineRow {
                             pos: TimelinePos(at as u64),
                             rev,
@@ -1330,6 +1340,17 @@ impl SessionPub {
             SessionRead::ItemContent { item, offset, max } => {
                 item_content(&mut self.outputs, items, spool, &item, offset, max)
             }
+            SessionRead::ToolImage { item, index } => match items.item(&item) {
+                Ok(Some(item)) => {
+                    let (session, index) = (items.session, index as usize);
+                    (self.images)
+                        .path(spool.source, spool.driver, session, &item, index)
+                        .map(|path| FetchBody::ToolImage { path })
+                        .ok_or(FetchError::NotFound {})
+                }
+                Ok(None) => Err(FetchError::NotFound {}),
+                Err(message) => Err(FetchError::Internal { message }),
+            },
             SessionRead::SessionPrompts { before } => super::prompts::before(items, before)
                 .map(|prompts| FetchBody::SessionPrompts { prompts })
                 .map_err(|message| FetchError::Internal { message }),
@@ -1531,6 +1552,7 @@ impl Drop for SessionPub {
 mod tests {
     use super::*;
     use crate::publish::peek::tests::{SESSION, cache as cached, said};
+    use std::path::Path;
 
     const MAIN: ScopeId = ScopeId::Main {};
 
@@ -1790,7 +1812,7 @@ mod tests {
         let writer = conn.clone();
         std::thread::spawn(move || writer.run_writer());
 
-        let mut publish = SessionPub::new(session, 1);
+        let mut publish = SessionPub::new(session, 1, Images::new(Path::new("/nonexistent")));
         let topic = Topic::Timeline {
             session,
             scope: ScopeId::Main {},
@@ -1865,7 +1887,7 @@ mod tests {
         let conn = Arc::new(Conn::new(stream, Limits::default()));
         let writer = conn.clone();
         std::thread::spawn(move || writer.run_writer());
-        let mut publish = SessionPub::new(session, 1);
+        let mut publish = SessionPub::new(session, 1, Images::new(Path::new("/nonexistent")));
         let topic = Topic::Timeline {
             session,
             scope: ScopeId::Main {},
@@ -1958,6 +1980,7 @@ mod tests {
                     new_start: 1,
                     lines: vec!["+x".repeat(1 << 20)],
                 }],
+                images: Vec::new(),
             }),
             ended_ms: None,
         };
@@ -2098,7 +2121,7 @@ mod tests {
             ..LiveState::default()
         };
         let topic = Topic::Live { session };
-        let mut publish = SessionPub::new(session, 1);
+        let mut publish = SessionPub::new(session, 1, Images::new(Path::new("/nonexistent")));
         publish.subscribe(conn(a), SubId(0), topic.clone(), &items, &before, &db);
         publish.subscribe(conn(b), SubId(0), topic, &items, &after, &db);
         publish.live_changed(&after, &db);
@@ -2156,7 +2179,7 @@ mod tests {
         std::thread::spawn(move || writer.run_writer());
 
         let live = LiveState::default();
-        let mut publish = SessionPub::new(session, 1);
+        let mut publish = SessionPub::new(session, 1, Images::new(Path::new("/nonexistent")));
         // The connection dropped the subscription before the actor got to
         // the subscribe.
         conn.unsubscribe(SubId(0));
@@ -2225,7 +2248,7 @@ mod tests {
             observed: None,
         };
         let live = LiveState::default();
-        let mut publish = SessionPub::new(session, 1);
+        let mut publish = SessionPub::new(session, 1, Images::new(Path::new("/nonexistent")));
 
         // Never read: no facts, and a live subscription is refused.
         let broken = Connection::open_in_memory().unwrap();
@@ -2284,7 +2307,7 @@ mod tests {
         let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
         let broken = Connection::open_in_memory().unwrap();
         let session = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
-        let mut publish = SessionPub::new(session, 1);
+        let mut publish = SessionPub::new(session, 1, Images::new(Path::new("/nonexistent")));
         let live = LiveState::default();
         let start = Instant::now();
         let initial_retry = start + ACTIVITY_INTERVAL;

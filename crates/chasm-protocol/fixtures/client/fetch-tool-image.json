@@ -1,0 +1,12 @@
+{
+  "Fetch": {
+    "req": 13,
+    "what": {
+      "ToolImage": {
+        "session": "01JEB6R2A1B2C3D4E5F6G7H8J9",
+        "item": "tool:1:toolu_1",
+        "index": 0
+      }
+    }
+  }
+}

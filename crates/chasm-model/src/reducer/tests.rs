@@ -252,6 +252,7 @@ fn ok(preview: &str) -> ToolResult {
         full: None,
         patch: Vec::new(),
         exit_code: None,
+        images: Vec::new(),
     }
 }
 

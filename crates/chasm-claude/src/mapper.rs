@@ -1416,6 +1416,10 @@ impl Mapper {
         if cut {
             result.full = Some(at.position(self.run.seq));
         }
+        result.images = chasm_model::output_images(
+            &chasm_model::encoded_images(&block["content"]),
+            &at.position(self.run.seq),
+        );
         if result.outcome == ToolOutcome::Success {
             result.patch = tools::patch(applied);
             if frame["parent_tool_use_id"].is_null() && self.skill_calls.contains(tool_id) {

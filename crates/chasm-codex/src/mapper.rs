@@ -1570,6 +1570,7 @@ impl CodexMapper {
             full: (cut && whole).then(|| at.position(self.run.seq)),
             patch: ended.patch,
             exit_code: ended.exit_code,
+            images: tools::images(item, ended.outcome, &at.position(self.run.seq)),
         }
     }
 

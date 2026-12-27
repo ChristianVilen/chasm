@@ -1798,6 +1798,16 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 SessionFetch::Read(SessionRead::ItemContent { item, offset, max }),
             );
         }
+        FetchReq::ToolImage {
+            session,
+            item,
+            index,
+        } => {
+            session_fetch(
+                session,
+                SessionFetch::Read(SessionRead::ToolImage { item, index }),
+            );
+        }
         FetchReq::Peek {
             session,
             tail,

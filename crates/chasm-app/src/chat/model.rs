@@ -23,8 +23,8 @@ use std::ops::Range;
 
 use chasm_client::TimelineView;
 use chasm_model::{
-    ItemBody, ItemId, ItemStatus, LiveState, Notice, Resolution, ScopeId, ToolKind, ToolOutcome,
-    ToolResult, TurnId, TurnOutcome, TurnState, WorkClock,
+    ItemBody, ItemId, ItemStatus, LiveState, Notice, Resolution, ScopeId, ToolImage, ToolKind,
+    ToolOutcome, ToolResult, TurnId, TurnOutcome, TurnState, WorkClock,
 };
 use chasm_protocol::{TimelinePos, TimelineRow};
 
@@ -89,6 +89,10 @@ pub struct Row {
     /// one; a skill's instructions or a rewind's restart with kept rules;
     /// or the reply whose actions the status row offers.
     pub members: Vec<ItemId>,
+    /// The calls whose images show under the row, oldest first: its own
+    /// call, and those right before it that showed the agent images too,
+    /// whose rows leave them to this one.
+    pub images: Vec<ItemId>,
     /// A run row with a live row below it: its header sums up its members
     /// even when there is only one.
     pub held: bool,
@@ -735,7 +739,9 @@ impl ChatModel {
             let line = RowKey::Skill(scope.clone(), item.item.id.clone());
             ver = rehash(ver, (true, self.is_open(&line)));
         }
-        out.push((row(key, depth, ver), kind));
+        let mut row = row(key, depth, ver);
+        row.images = own_images(item);
+        out.push((row, kind));
     }
 
     /// The row of reads and searches `group`, in an open run, and when
@@ -767,7 +773,9 @@ impl ChatModel {
             for member in group {
                 let key = RowKey::Item(scope.clone(), member.item.id.clone());
                 let ver = rev_ver(member, self.is_open(&key));
-                out.push((row(key, depth + 1, ver), Kind::Step));
+                let mut row = row(key, depth + 1, ver);
+                row.images = own_images(member);
+                out.push((row, Kind::Step));
             }
         }
     }
@@ -807,6 +815,9 @@ impl ChatModel {
             header.members = head.iter().map(|m| m.item.id.clone()).collect();
             header.held = held;
             header.fold = fold;
+            if header.inline_card() {
+                header.images = own_images(head[0]);
+            }
             out.push((header, Kind::Step));
             // Open, a run of thoughts shows their text and a lone call its
             // card on the run's own row; a longer run or a fold lists what
@@ -861,9 +872,74 @@ impl ChatModel {
                 .chain(thought)
                 .map(|m| m.item.id.clone())
                 .collect();
+            // The run above lists the calls before it only when open. A
+            // read still running keeps the images before it on screen.
+            let listed = match &live.key {
+                RowKey::Live(scope, id) => self.is_open(&RowKey::Run(scope.clone(), id.clone())),
+                _ => false,
+            };
+            if !listed && (!images(call).is_empty() || reading(call)) {
+                let before = (head.iter().rev())
+                    .filter(|m| !is_thought(m))
+                    .take_while(|m| !images(m).is_empty());
+                live.images = before.map(|m| m.item.id.clone()).collect();
+                live.images.reverse();
+            }
+            live.images.extend(own_images(call));
+            live.ver = rehash(live.ver, &live.images);
             out.push((live, Kind::Step));
         }
         run.clear();
+    }
+}
+
+/// The images `row`'s call showed the agent.
+pub(super) fn images(row: &TimelineRow) -> &[ToolImage] {
+    match &row.item.body {
+        ItemBody::ToolCall {
+            tool: ToolKind::Read,
+            result: Some(result),
+            ..
+        } => &result.images,
+        _ => &[],
+    }
+}
+
+/// `row`'s item, if its call showed the agent images.
+fn own_images(row: &TimelineRow) -> Vec<ItemId> {
+    let id = (!images(row).is_empty()).then(|| row.item.id.clone());
+    id.into_iter().collect()
+}
+
+/// Whether `row` is a read still running.
+fn reading(row: &TimelineRow) -> bool {
+    matches!(
+        row.item.body,
+        ItemBody::ToolCall {
+            tool: ToolKind::Read,
+            result: None,
+            ..
+        }
+    )
+}
+
+/// Moves the images of calls listed one after another under the last of
+/// them, where they sit side by side.
+fn gather_images(out: &mut [(Row, Kind)]) {
+    for at in 1..out.len() {
+        let (before, [(row, _), ..]) = out.split_at_mut(at) else {
+            continue;
+        };
+        let (prev, _) = &mut before[at - 1];
+        let listed = |row: &Row| matches!(row.key, RowKey::Item(..)) && !row.images.is_empty();
+        if !listed(prev) || !listed(row) || prev.depth != row.depth {
+            continue;
+        }
+        let mut images = std::mem::take(&mut prev.images);
+        row.ver = rehash(row.ver, (&images, prev.ver));
+        prev.ver = rehash(prev.ver, "images below");
+        images.append(&mut row.images);
+        row.images = images;
     }
 }
 
@@ -871,15 +947,17 @@ impl ChatModel {
 const EXPLORED_MIN: usize = 3;
 
 /// Whether `row` is a call that looks rather than changes: a read, or a
-/// search for files or text.
+/// search for files or text. One that showed the agent an image doesn't
+/// count, as the row of several would hide it.
 fn explores(row: &&TimelineRow) -> bool {
-    matches!(
-        row.item.body,
-        ItemBody::ToolCall {
-            tool: ToolKind::Read | ToolKind::Glob | ToolKind::Grep,
-            ..
-        }
-    )
+    images(row).is_empty()
+        && matches!(
+            row.item.body,
+            ItemBody::ToolCall {
+                tool: ToolKind::Read | ToolKind::Glob | ToolKind::Grep,
+                ..
+            }
+        )
 }
 
 fn is_rewind(row: &TimelineRow) -> bool {
@@ -1115,6 +1193,7 @@ fn row(key: RowKey, depth: u8, ver: u64) -> Row {
     Row {
         key,
         members: Vec::new(),
+        images: Vec::new(),
         held: false,
         fold: None,
         worked: None,
@@ -1228,6 +1307,7 @@ impl Patch {
 /// `out`'s rows with the gaps between them, each row's version covering
 /// its gap.
 fn spaced(mut out: Vec<(Row, Kind)>) -> Vec<Row> {
+    gather_images(&mut out);
     let mut prev: Option<(Kind, u8)> = None;
     for (row, kind) in out.iter_mut() {
         row.gap = match prev {
@@ -1899,6 +1979,112 @@ mod tests {
         let rows = feed.project(&mut model);
         assert_eq!(rows.len(), 4);
         assert!(!rows.iter().any(|r| matches!(r.key, RowKey::Explored(..))));
+    }
+
+    /// A finished read that showed the agent an image.
+    fn image_read(pos: u64) -> TimelineRow {
+        let mut row = read(pos);
+        let ItemBody::ToolCall { result, .. } = &mut row.item.body else {
+            unreachable!()
+        };
+        *result = Some(ToolResult {
+            outcome: ToolOutcome::Success,
+            preview: String::new(),
+            full: None,
+            patch: Vec::new(),
+            exit_code: None,
+            images: vec![ToolImage {
+                from: chasm_model::ImageFrom::File {
+                    path: format!("/w/{pos}.png"),
+                },
+                size: Some((800, 600)),
+                of: None,
+            }],
+        });
+        row
+    }
+
+    fn shown_images(rows: &[Row]) -> Vec<(RowKey, Vec<ItemId>)> {
+        (rows.iter().filter(|r| !r.images.is_empty()))
+            .map(|r| (r.key.clone(), r.images.clone()))
+            .collect()
+    }
+
+    /// However many reads in a row showed images, an open run lists each.
+    #[test]
+    fn image_reads_share_no_explored_row() {
+        let key = |n: &str| ItemId::user(n);
+        let mut model = ChatModel::default();
+        let reads = [1, 2, 3, 4].map(image_read);
+        let feed = Feed::new([vec![tool(0)], reads.to_vec()].concat(), 5, None);
+        model.toggle(RowKey::Run(ScopeId::Main {}, key("i0")));
+        let rows = feed.project(&mut model);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[5].images, ["i1", "i2", "i3", "i4"].map(key));
+    }
+
+    /// Images read one after another sit under the last of their calls, in
+    /// a run only once it is open.
+    #[test]
+    fn images_read_in_a_row_show_together_once_their_run_opens() {
+        let main = || ScopeId::Main {};
+        let key = |n: &str| ItemId::user(n);
+        let mut model = ChatModel::default();
+        let mut feed = Feed::new(
+            vec![
+                text(0),
+                image_read(1),
+                image_read(2),
+                tool(3),
+                image_read(4),
+                text(5),
+                image_read(6),
+            ],
+            7,
+            None,
+        );
+        let run = RowKey::Run(main(), key("i1"));
+        let lone = (RowKey::Run(main(), key("i6")), vec![key("i6")]);
+        let closed = feed.project(&mut model);
+        assert_eq!(shown_images(&closed), std::slice::from_ref(&lone));
+
+        model.toggle(run);
+        let open = feed.project(&mut model);
+        assert_eq!(
+            shown_images(&open),
+            [
+                (RowKey::Item(main(), key("i2")), vec![key("i1"), key("i2")]),
+                (RowKey::Item(main(), key("i4")), vec![key("i4")]),
+                lone,
+            ]
+        );
+
+        // Any of them changing measures the row that shows it again.
+        let ver = |rows: &[Row]| {
+            let row = |id| rows.iter().find(|r| r.key == RowKey::Item(main(), key(id)));
+            row("i2").unwrap().ver
+        };
+        let mut first = image_read(1);
+        first.rev.n += 1;
+        feed.delta(vec![upsert(first)]);
+        assert_ne!(ver(&feed.project(&mut model)), ver(&open));
+    }
+
+    /// The running turn's latest call keeps the images read right before it
+    /// beside its own, and while its own read still runs.
+    #[test]
+    fn a_live_read_shows_the_images_read_before_it() {
+        let key = |n: &str| ItemId::user(n);
+        let mut model = ChatModel::default();
+        model.set_running(Some(turn(1)));
+        let rows = [image_read(0), image_read(1)].map(|row| in_turn(1, row));
+        let mut feed = Feed::new(rows.to_vec(), 2, None);
+        let images = |rows: &[Row]| rows.last().unwrap().images.clone();
+        assert_eq!(images(&feed.project(&mut model)), [key("i0"), key("i1")]);
+        feed.delta(vec![upsert(in_turn(1, read(2))), Op::Len { len: 3 }]);
+        assert_eq!(images(&feed.project(&mut model)), [key("i0"), key("i1")]);
+        feed.delta(vec![upsert(in_turn(1, tool(3))), Op::Len { len: 4 }]);
+        assert!(images(&feed.project(&mut model)).is_empty());
     }
 
     #[test]
@@ -2841,6 +3027,7 @@ mod tests {
                     full: None,
                     patch: Vec::new(),
                     exit_code: None,
+                    images: Vec::new(),
                 }),
                 ended_ms: None,
                 live_tail: None,

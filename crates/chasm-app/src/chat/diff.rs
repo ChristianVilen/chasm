@@ -1307,6 +1307,7 @@ mod tests {
             full: None,
             patch,
             exit_code: None,
+            images: Vec::new(),
         }
     }
 

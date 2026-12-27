@@ -98,6 +98,7 @@ pub(super) fn decide(
                     )?;
                     if let Some(items) = &earlier {
                         crate::import::record(tx, session, *harness, items)?;
+                        fx.earlier = Some((session, items.clone()));
                     }
                 }
                 if let Some(owner) = &owner {

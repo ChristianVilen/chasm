@@ -461,6 +461,7 @@ impl CodexMapper {
                 full: None,
                 exit_code: None,
                 patch: Vec::new(),
+                images: Vec::new(),
             },
         });
         out.push(CanonicalEvent::TaskUpdated {

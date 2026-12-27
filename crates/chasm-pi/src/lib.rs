@@ -31,6 +31,17 @@ pub fn tool_output(line: &[u8], call_id: &str) -> Option<String> {
         .then(|| mapper::content_text(&msg["result"]["content"]))
 }
 
+/// Image `index` of those in the output [`tool_output`] reads.
+pub fn tool_image(line: &[u8], call_id: &str, index: usize) -> Option<Vec<u8>> {
+    let msg: serde_json::Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
+    if msg["type"] != "tool_execution_end" || msg["toolCallId"] != call_id {
+        return None;
+    }
+    chasm_model::encoded_images(&msg["result"]["content"])
+        .get(index)?
+        .bytes()
+}
+
 /// The mapper of one Pi run.
 pub fn mapper(run: RunSeq) -> PiMapper {
     PiMapper::new(run)

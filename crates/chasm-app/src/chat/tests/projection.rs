@@ -332,6 +332,7 @@ fn an_edit_is_prepared_and_highlighted_once(cx: &mut TestAppContext) {
                     .to_vec(),
             }],
             exit_code: None,
+            images: Vec::new(),
         }),
         ended_ms: None,
         live_tail: None,

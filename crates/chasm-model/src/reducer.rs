@@ -1656,6 +1656,7 @@ impl State {
                         full: None,
                         exit_code: None,
                         patch: Vec::new(),
+                        images: Vec::new(),
                     },
                 );
             } else if let ItemBody::Subagent {

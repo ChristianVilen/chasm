@@ -112,6 +112,14 @@ pub enum FetchReq {
         offset: u64,
         max: u32,
     },
+    /// Image `index` of those the tool call `item` showed the agent
+    /// ([`chasm_model::ToolResult::images`]), as a file; `NotFound` when
+    /// chasmd no longer has it.
+    ToolImage {
+        session: SessionId,
+        item: ItemId,
+        index: u32,
+    },
     /// The last `tail` main-scope rows of a session, those before
     /// `before` if given, and with `preview` a [`PeekPreview`] of it. A
     /// preview needs no rows: send `tail: 0`.
@@ -416,6 +424,11 @@ pub enum FetchBody {
         offset: u64,
         /// The whole content's length in bytes.
         total: u64,
+    },
+    /// The file holding the image, which chasmd never writes again. It
+    /// may delete it later to make room: ask again then.
+    ToolImage {
+        path: std::path::PathBuf,
     },
     Peek {
         rows: Vec<TimelineRow>,

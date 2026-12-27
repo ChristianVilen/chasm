@@ -191,6 +191,7 @@ pub(crate) fn launch(n: &str, title: &str, model: Option<&str>, state: State) ->
                 full: None,
                 exit_code: None,
                 patch: Vec::new(),
+                images: Vec::new(),
             }),
             ended_ms: ended.then_some(STARTED_MS + 120_000),
             agent,
@@ -370,6 +371,7 @@ pub(crate) fn detached(status: chasm_model::ChildStatus, messages: &[&str]) -> S
         full: None,
         exit_code: None,
         patch: Vec::new(),
+        images: Vec::new(),
     });
     let working = status == chasm_model::ChildStatus::Working;
     let steps = {

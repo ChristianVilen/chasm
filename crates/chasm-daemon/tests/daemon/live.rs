@@ -764,3 +764,62 @@ fn a_long_tool_output_is_read_whole_in_chunks() {
     }
     assert_eq!(read, whole);
 }
+
+/// An image in a tool's result is read back from the run's evidence into a
+/// file of the session's.
+#[test]
+fn an_image_a_tool_returned_is_read_back() {
+    use base64::Engine as _;
+    const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a917";
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x20\0\0\0\x10".to_vec();
+    png.extend([7; 5000]);
+    let image = serde_json::json!({"type": "image", "source": {
+        "type": "base64", "media_type": "image/png",
+        "data": base64::engine::general_purpose::STANDARD.encode(&png)}});
+    let records = [
+        serde_json::json!({"type": "system", "subtype": "init", "cwd": "/tmp", "session_id": SID,
+            "tools": [], "model": "m", "permissionMode": "default", "uuid": "init-u"}),
+        serde_json::json!({"type": "assistant", "message": {"model": "m", "id": "msg_1",
+            "type": "message", "role": "assistant", "content": [{"type": "tool_use", "id": "tu_1",
+            "name": "Read", "input": {"file_path": "/tmp/a/shot.png"}}]},
+            "parent_tool_use_id": null, "session_id": SID, "uuid": "msg_1-u"}),
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "tu_1", "content": [image]}]},
+            "parent_tool_use_id": null, "session_id": SID, "uuid": "tr-u"}),
+        serde_json::json!({"type": "result", "subtype": "success", "is_error": false,
+            "result": "ok", "stop_reason": "end_turn", "num_turns": 1, "session_id": SID}),
+    ];
+    let script: String = std::iter::once(format!(">>> {}\n", user_line("Look.")))
+        .chain(records.iter().map(|r| format!("{r}\n")))
+        .chain(["### eof\n".to_owned()])
+        .collect();
+    let live = Live::new(&[&script]);
+    let (session, _) = live.new_session();
+    live.sent(&session, &user_line("Look."));
+    let mut item = None;
+    wait_until("the tool's result", || {
+        item = (live.timeline(&session).into_iter()).find_map(|(_, i)| match &i.body {
+            ItemBody::ToolCall {
+                result: Some(r), ..
+            } => Some((i.id.clone(), r.images.clone())),
+            _ => None,
+        });
+        item.is_some()
+    });
+    let (item, images) = item.unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].size, Some((32, 16)));
+    let mut app = support::app::App::new(&live);
+    let got = app.fetch(chasm_protocol::FetchReq::ToolImage {
+        session: session.parse().unwrap(),
+        item,
+        index: 0,
+    });
+    let Ok(chasm_protocol::FetchBody::ToolImage { path }) = got else {
+        panic!("{got:?}\n{}", live.log());
+    };
+    assert_eq!(std::fs::read(&path).unwrap(), png);
+    assert_eq!(path.file_name().unwrap(), "shot.png");
+    let dir = live.env.paths.data_dir.join("sessions").join(&session);
+    assert!(path.starts_with(dir), "{path:?}");
+}

@@ -7,6 +7,7 @@ license.workspace = true
 
 # Types and the pure reducer: no I/O, no clocks, no ID generation.
 [dependencies]
+base64 = "0.22"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 shlex.workspace = true

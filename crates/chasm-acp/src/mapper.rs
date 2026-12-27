@@ -1194,6 +1194,17 @@ impl<D: Dialect> AcpMapper<D> {
         let readable = !own.is_empty();
         let output = if readable { own } else { tool_output(&call) };
         let (preview, cut) = preview(&output);
+        let mut images = chasm_model::output_images(
+            &chasm_model::encoded_images(&update["content"]),
+            &at.position(self.run.seq),
+        );
+        // agy names the file it showed the model and sends no image.
+        if images.is_empty()
+            && let Some(ItemBody::ToolCall { tool, input, .. }) =
+                (call["toolCallId"].as_str()).and_then(|id| Some(&self.tools.get(id)?.body))
+        {
+            images = chasm_model::read_image(*tool, input, outcome);
+        }
         out.push(CanonicalEvent::ItemResult {
             id: id.clone(),
             result: ToolResult {
@@ -1202,6 +1213,7 @@ impl<D: Dialect> AcpMapper<D> {
                 full: (cut && readable).then(|| at.position(self.run.seq)),
                 patch: Vec::new(),
                 exit_code,
+                images,
             },
         });
         Some(id)
@@ -1463,6 +1475,18 @@ pub fn tool_output(update: &Value) -> String {
         .filter_map(|c| c["path"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Image `index` of those in the update `line` ending tool call `call_id`.
+pub fn tool_image(line: &[u8], call_id: &str, index: usize) -> Option<Vec<u8>> {
+    let msg: Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
+    let update = &msg["params"]["update"];
+    if update["toolCallId"] != call_id {
+        return None;
+    }
+    chasm_model::encoded_images(&update["content"])
+        .get(index)?
+        .bytes()
 }
 
 /// The whole output of tool call `call_id`, if `line` is the update

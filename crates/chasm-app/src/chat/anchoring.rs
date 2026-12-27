@@ -456,6 +456,7 @@ fn live_tail_does_not_flash_when_output_arrives_just_before_completion(cx: &mut 
             full: None,
             patch: Vec::new(),
             exit_code: Some(0),
+            images: Vec::new(),
         });
     }
     upsert(cx, vec![done], 1, 2);

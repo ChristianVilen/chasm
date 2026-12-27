@@ -315,6 +315,7 @@ impl Child {
             full: None,
             exit_code: step.exit_code.and_then(|c| i32::try_from(c).ok()),
             patch: Vec::new(),
+            images: Vec::new(),
         };
         self.finish(&call, result, at);
     }
@@ -335,12 +336,18 @@ impl Child {
                 full: None,
                 exit_code: None,
                 patch: Vec::new(),
+                images: Vec::new(),
             };
             self.finish(&call, result, at);
         }
     }
 
-    fn finish(&mut self, call: &Pending, outcome: ToolResult, at: Option<i64>) {
+    fn finish(&mut self, call: &Pending, mut outcome: ToolResult, at: Option<i64>) {
+        if let Some(ItemBody::ToolCall { tool, input, .. }) =
+            self.items.get(call.item).map(|item| &item.body)
+        {
+            outcome.images = chasm_model::read_image(*tool, input, outcome.outcome);
+        }
         let state = match outcome.outcome {
             ToolOutcome::Success => StepState::Done,
             _ => StepState::Failed,

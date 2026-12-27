@@ -114,6 +114,10 @@ pub(crate) trait HarnessDriver: Sync {
     /// [`full`](chasm_model::ToolResult::full) points at.
     fn tool_output(&self, line: &[u8], id: &str) -> Option<String>;
 
+    /// Image `index` of those in the result of tool call `id` that `line`
+    /// holds.
+    fn tool_image(&self, line: &[u8], id: &str, index: usize) -> Option<Vec<u8>>;
+
     /// Whether `id` can name one of the harness's sessions, to resume.
     fn valid_native_id(&self, id: &str) -> bool;
 

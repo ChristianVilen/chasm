@@ -122,6 +122,10 @@ impl HarnessDriver for Claude {
         Box::new(chasm_claude::Mapper::new(run))
     }
 
+    fn tool_image(&self, line: &[u8], id: &str, index: usize) -> Option<Vec<u8>> {
+        chasm_claude::tool_image(line, id, index)
+    }
+
     fn tool_output(&self, line: &[u8], id: &str) -> Option<String> {
         chasm_claude::tool_output(line, id)
     }

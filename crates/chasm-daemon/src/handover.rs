@@ -130,7 +130,7 @@ pub(crate) fn prepare(
             agent: None,
         });
     }
-    let mut items = crate::fork::copied(&crate::fork::timeline(shared, &session)?);
+    let mut items = crate::fork::copied(&crate::fork::timeline(shared, &session)?, Some(source));
     if !crate::carry::has_conversation(&items) {
         return Err(cannot("it has no conversation yet".into()));
     }

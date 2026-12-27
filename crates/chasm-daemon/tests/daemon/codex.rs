@@ -3322,3 +3322,68 @@ fn codex_modes_are_each_turn_s_approvals_and_sandbox() {
         }
     );
 }
+
+/// An image codex viewed shows as it was then, though its file was written
+/// again, the cache lost and chasmd restarted since. A file written after
+/// its view shows nothing.
+#[test]
+fn an_image_codex_viewed_stays_as_it_was() {
+    use chasm_protocol::{FetchBody, FetchError, FetchReq};
+    let png = |width: u32| {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        bytes.extend(width.to_be_bytes());
+        bytes.extend(9u32.to_be_bytes());
+        bytes
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (shot, late) = (dir.path().join("shot.png"), dir.path().join("late.png"));
+    fs::write(&shot, png(40)).unwrap();
+    let base = scripts("unsupported").remove(0);
+    let views: String = [("view_1", &shot), ("view_2", &late)]
+        .iter()
+        .flat_map(|(id, path)| {
+            ["item/started", "item/completed"].map(|method| {
+                let msg = serde_json::json!({"dir": "out", "msg": {"method": method, "params": {
+                    "threadId": "01a24def-bd19-7ba1-b239-cfdfe316bbf7",
+                    "turnId": "01a24e00-0000-7000-8000-000000000001",
+                    "item": {"type": "imageView", "id": id, "path": path}}}});
+                format!("{msg}\n")
+            })
+        })
+        .collect();
+    let end = base.find(r#"{"t_ms": 1000, "dir": "out", "msg": {"method": "turn/completed""#);
+    let mut script = base;
+    script.insert_str(end.expect("the turn ends"), &views);
+    let mut live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    send(&mut app, session, "Ask me which colour.");
+    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
+    fs::write(&shot, png(50)).unwrap();
+    fs::write(&late, png(60)).unwrap();
+    let items = live.timeline(&session.to_string());
+    let views: Vec<_> = (items.iter())
+        .filter(|(_, item)| matches!(&item.body, ItemBody::ToolCall { name, .. } if name == "Read"))
+        .map(|(_, item)| item.id.clone())
+        .collect();
+    assert_eq!(views.len(), 2, "{items:#?}");
+    let check = |app: &mut App| {
+        let [seen, unseen] = [0, 1].map(|n: usize| {
+            app.fetch(FetchReq::ToolImage {
+                session,
+                item: views[n].clone(),
+                index: 0,
+            })
+        });
+        let Ok(FetchBody::ToolImage { path }) = seen else {
+            panic!("{seen:?}");
+        };
+        assert_eq!(fs::read(path).unwrap(), png(40));
+        assert_eq!(unseen, Err(FetchError::NotFound {}));
+    };
+    check(&mut app);
+    live.kill9();
+    fs::remove_file(live.env.paths.data_dir.join("cache.sqlite")).unwrap();
+    live.start();
+    check(&mut App::new(&live));
+}

@@ -360,6 +360,7 @@ fn a_background_launch_outlives_its_lead_turn_and_reports_once_it_ends() {
             full: None,
             exit_code: None,
             patch: Vec::new(),
+            images: Vec::new(),
         })
     );
     assert_eq!(ended_ms(item), Some(at_ms));

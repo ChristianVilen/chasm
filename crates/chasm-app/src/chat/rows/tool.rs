@@ -141,6 +141,10 @@ impl ChatView {
                     d.child(text(format!("−{removed}"), style::fail()))
                 }),
             ToolState::Done if patch.is_some() => div(),
+            ToolState::Done if let Some(n) = shown_images(row) => text(
+                format!("{n} image{}", if n == 1 { "" } else { "s" }),
+                style::faint(),
+            ),
             ToolState::Done if still => text(took("No output".to_owned()), style::faint()),
             // A tool search says what it found.
             ToolState::Done if name == TOOL_SEARCH => {
@@ -407,6 +411,12 @@ impl ChatView {
             )
             .into_any_element()
     }
+}
+
+/// How many images a call showed the agent.
+fn shown_images(row: &TimelineRow) -> Option<usize> {
+    let images = crate::chat::model::images(row);
+    (!images.is_empty()).then_some(images.len())
 }
 
 /// The lines of `output` that print something, as a terminal shows them:

@@ -473,18 +473,25 @@ impl ChatView {
 
     /// The images in the transcript, in order and each once: a prompt's
     /// attached images, then those its text shows or links to, and those
-    /// a reply shows, links to or cites in inline code or a word.
+    /// a reply shows, links to or cites in inline code or a word. A tool
+    /// call's are among them once its row was drawn.
     fn transcript_images(&mut self, cx: &App) -> Vec<Shot> {
         enum Source {
             Sent(Attachment),
             Prompt(String),
             Reply(chasm_model::ItemId, String),
+            File(PathBuf),
         }
         // Only Markdown with an image or a link can name an image file.
         let named = |text: &str| text.contains("](");
         let hub = self.hub.read(cx);
         let mut sources = Vec::new();
         for row in &self.rows {
+            for id in &row.images {
+                let files = (0..chasm_model::MAX_TOOL_IMAGES)
+                    .filter_map(|index| self.tool_images.file(id, index));
+                sources.extend(files.map(|path| Source::File(path.to_owned())));
+            }
             let RowKey::Item(scope, id) = &row.key else {
                 continue;
             };
@@ -524,6 +531,10 @@ impl ChatView {
             let docs = match source {
                 Source::Sent(image) => {
                     add(Shot::Sent(image));
+                    continue;
+                }
+                Source::File(path) => {
+                    add(Shot::File(vec![path]));
                     continue;
                 }
                 Source::Prompt(text) => vec![self.prompt_docs.get(&text)],

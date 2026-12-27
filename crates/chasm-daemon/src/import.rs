@@ -34,8 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use chasm_model::{
-    CanonicalEvent, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, RunOutcome, RunSeq,
-    ScopeId, SessionId,
+    CanonicalEvent, Harness, ImageFrom, Item, ItemBody, ItemId, ItemStatus, Notice, RunOutcome,
+    RunSeq, ScopeId, SessionId,
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -56,7 +56,7 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 2500;
 
 /// A line longer than this is skipped, as a live run's is.
-const MAX_LINE: usize = 1024 * 1024;
+const MAX_LINE: usize = chasm_run::lines::MAX_LINE;
 
 /// The earlier conversation of `harness`'s session `native`, as found for
 /// a session of `profile`; `None` if there is none to show, or it can't be
@@ -225,7 +225,7 @@ fn cap<T>(mut messages: Vec<T>, is_prompt: impl Fn(&T) -> bool) -> (Vec<T>, u32)
 /// `harness`, ending with the note saying `omitted` prompts are left out;
 /// `None` if there is nothing to show.
 fn finish(harness: Harness, items: Vec<Item>, omitted: u32) -> Option<Vec<Item>> {
-    let mut items = crate::fork::copied(&items);
+    let mut items = crate::fork::copied(&items, None);
     if items.is_empty() {
         return None;
     }
@@ -258,10 +258,14 @@ enum Wire {
 fn replay(harness: Harness, frames: Vec<(Wire, Option<i64>)>) -> Vec<Item> {
     let mut projector = Projector::new(crate::harness::driver(harness));
     projector.begin_run(RunSeq(1));
+    let driver = crate::harness::driver(harness);
     let mut items: std::collections::BTreeMap<u64, Item> = Default::default();
-    let mut keep = |changes: Vec<chasm_model::reducer::ItemChange>| {
+    // These lines are in no run to read an image back from.
+    let mut keep = |changes: Vec<chasm_model::reducer::ItemChange>, line: &[u8]| {
         for change in changes {
-            if let chasm_model::reducer::ItemChange::Upsert { seq, item } = change {
+            if let chasm_model::reducer::ItemChange::Upsert { seq, mut item } = change {
+                let was = items.get(&seq.0);
+                hold_images(&mut item, was, driver, line);
                 items.insert(seq.0, item);
             }
         }
@@ -278,23 +282,55 @@ fn replay(harness: Harness, frames: Vec<(Wire, Option<i64>)>) -> Vec<Item> {
         match wire {
             Wire::Out(_) => {
                 let len = bytes.len() as u64;
-                keep(projector.line(offset, &bytes, at_ms, None, attribute));
+                let changes = projector.line(offset, &bytes, at_ms, None, attribute);
+                keep(changes, &bytes);
                 offset += len;
             }
             Wire::In(_) => {
                 writes += 1;
-                keep(projector.input(u128::from(writes), &bytes, at_ms, writes, attribute));
+                let changes = projector.input(u128::from(writes), &bytes, at_ms, writes, attribute);
+                keep(changes, &[]);
             }
         }
     }
-    keep(projector.end(
+    let ended = projector.end(
         RunOutcome::Exited {
             status: None,
             signal: None,
         },
         at_ms,
-    ));
+    );
+    keep(ended, &[]);
     items.into_values().collect()
+}
+
+/// Makes `item` hold the bytes of the images in its call's result, which
+/// `line` has, or `was`, the item before, holds.
+fn hold_images(
+    item: &mut Item,
+    was: Option<&Item>,
+    driver: &dyn crate::harness::HarnessDriver,
+    line: &[u8],
+) {
+    let call = item.id.tool_use_id().map(str::to_owned);
+    let Some(images) = crate::images::of_mut(item) else {
+        return;
+    };
+    let was = was.map_or(&[][..], crate::images::of);
+    for (nth, image) in images.iter_mut().enumerate() {
+        let ImageFrom::Output { index, .. } = &image.from else {
+            continue;
+        };
+        let bytes = (call.as_deref())
+            .and_then(|call| driver.tool_image(line, call, *index as usize))
+            .or_else(|| match &was.get(nth)?.from {
+                ImageFrom::Kept { bytes } => Some(bytes.clone()),
+                _ => None,
+            });
+        image.from = ImageFrom::Kept {
+            bytes: bytes.unwrap_or_default(),
+        };
+    }
 }
 
 /// A message of the conversation: not a subagent's, a summary's or a

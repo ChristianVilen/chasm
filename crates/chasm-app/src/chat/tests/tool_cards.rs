@@ -28,6 +28,7 @@ fn copy_buttons_copy_the_command_and_the_whole_output(cx: &mut TestAppContext) {
                 full: Some(full.clone()),
                 patch: Vec::new(),
                 exit_code: None,
+                images: Vec::new(),
             }),
             ended_ms: None,
             live_tail: None,
@@ -231,6 +232,7 @@ fn clicking_an_edit_line_opens_its_file_at_the_line(cx: &mut TestAppContext) {
                 lines: vec!["-gone".into(), "+kept".into(), " same".into()],
             }],
             exit_code: None,
+            images: Vec::new(),
         }),
         ended_ms: None,
         live_tail: None,
@@ -309,6 +311,7 @@ fn a_long_edit_line_scrolls_sideways(cx: &mut TestAppContext) {
                         .collect(),
                 }],
                 exit_code: None,
+                images: Vec::new(),
             }),
             ended_ms: None,
             live_tail: None,
@@ -424,6 +427,7 @@ fn a_long_command_scrolls_in_its_well(cx: &mut TestAppContext) {
                 full: None,
                 patch: Vec::new(),
                 exit_code: Some(0),
+                images: Vec::new(),
             }),
             ended_ms: None,
             live_tail: None,
@@ -503,6 +507,7 @@ fn tool_cards_draw_the_paragraphs_find_searches(cx: &mut TestAppContext) {
             full: None,
             patch: Vec::new(),
             exit_code: None,
+            images: Vec::new(),
         })
     };
     let ok = |preview: &str| result(ToolOutcome::Success, preview);
@@ -726,4 +731,92 @@ fn tool_cards_draw_the_paragraphs_find_searches(cx: &mut TestAppContext) {
             }
         }
     }
+}
+
+/// A read's images take their room at once, are asked for once their row
+/// is drawn, never from a closed run, and open in the viewer. One whose
+/// file can't be had keeps its box.
+#[gpui::test]
+fn images_a_call_read_show_under_it(cx: &mut TestAppContext) {
+    use chasm_model::{ImageFrom, ToolImage, ToolKind, ToolOutcome, ToolResult};
+    use chasm_protocol::{FetchBody, FetchError, FetchReq};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("shot.png");
+    image::RgbaImage::new(480, 320).save(&file).unwrap();
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+    let chat = chats[0].clone();
+    let read = |n: u64| {
+        let mut row = reply(n, "", ItemStatus::Complete);
+        row.item.body = ItemBody::ToolCall {
+            tool: ToolKind::Read,
+            name: "Read".into(),
+            input: serde_json::json!({"file_path": "/w/shot.png"}),
+            result: Some(ToolResult {
+                outcome: ToolOutcome::Success,
+                preview: "[image]".into(),
+                full: None,
+                patch: Vec::new(),
+                exit_code: None,
+                images: vec![ToolImage {
+                    from: ImageFrom::File {
+                        path: "/w/shot.png".into(),
+                    },
+                    size: Some((480, 320)),
+                    of: None,
+                }],
+            }),
+            ended_ms: None,
+            live_tail: None,
+        };
+        row
+    };
+    let rows = vec![read(1), read(2), reply(3, "After", ItemStatus::Complete)];
+    let run = RowKey::Run(ScopeId::Main {}, rows[0].item.id.clone());
+    serve_timeline(cx, 1, rows);
+    find::tests::frames(cx);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let asked = |cx: &mut VisualTestContext| -> Vec<chasm_protocol::FetchId> {
+        hub.read_with(cx, |hub, _| {
+            (hub.asked().iter())
+                .filter(|(_, req)| matches!(req, FetchReq::ToolImage { .. }))
+                .map(|(id, _)| *id)
+                .collect()
+        })
+    };
+    assert!(cx.debug_bounds("tool-images").is_none());
+    assert!(asked(cx).is_empty(), "a closed run asked for its images");
+
+    chat.update(cx, |chat, cx| chat.toggle(run, cx));
+    find::tests::frames(cx);
+    let boxes = |cx: &mut VisualTestContext| {
+        ["tool-images", "tool-image-0", "tool-image-1"].map(|s| cx.debug_bounds(s).expect(s))
+    };
+    let before = boxes(cx);
+    assert_eq!(before[1].top(), before[2].top());
+    assert!(before[1].right() < before[2].left());
+    let asks = asked(cx);
+    assert_eq!(asks.len(), 2);
+    let none = gpui::Modifiers::none();
+    cx.simulate_click(before[1].center(), none);
+    find::tests::frames(cx);
+    assert!(
+        cx.debug_bounds("image-picture").is_none(),
+        "nothing to open"
+    );
+
+    hub.update(cx, |hub, cx| {
+        let body = FetchBody::ToolImage { path: file.clone() };
+        hub.answer(asks[0], Ok(body), cx);
+        hub.answer(asks[1], Err(FetchError::NotFound {}), cx);
+    });
+    find::tests::frames(cx);
+    assert_eq!(boxes(cx), before, "a preview moved as it loaded");
+    assert_eq!(asked(cx).len(), 2);
+    cx.simulate_click(before[2].center(), none);
+    find::tests::frames(cx);
+    assert!(cx.debug_bounds("image-picture").is_none(), "it is gone");
+    cx.simulate_click(before[1].center(), none);
+    find::tests::frames(cx);
+    assert!(cx.debug_bounds("image-picture").is_some());
 }

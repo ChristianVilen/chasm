@@ -10606,3 +10606,73 @@ fn flagged_command_across_restarts(vars: &[(&'static str, &'static str)]) {
     assert_eq!(answers(&live), 1);
     assert!(went_back(&requests(&live, session)[0].1));
 }
+
+/// Continuing a Claude session that chasm didn't start brings the images
+/// its transcript holds, into the session's own directory.
+#[test]
+fn a_resumed_session_brings_the_images_of_its_transcript() {
+    use base64::Engine as _;
+    let live = Live::with_vars(&["### hang\n"], &[HISTORY_TICK]);
+    let cwd = project(&live);
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x20\0\0\0\x10".to_vec();
+    // Longer than a line of text a transcript has.
+    png.extend(vec![7; 1_500_000]);
+    let data = base64::engine::general_purpose::STANDARD.encode(&png);
+    let records = [
+        serde_json::json!({"type": "user", "uuid": "e1", "parentUuid": null, "sessionId": SID,
+            "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z",
+            "message": {"role": "user", "content": "inspect the walrus picture"}}),
+        serde_json::json!({"type": "assistant", "uuid": "e2", "parentUuid": "e1",
+            "timestamp": "2026-01-01T00:00:05Z", "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "tool_use", "id": "tu_1", "name": "Read",
+                "input": {"file_path": "/gone/walrus.png"}}]}}),
+        serde_json::json!({"type": "user", "uuid": "e3", "parentUuid": "e2",
+            "timestamp": "2026-01-01T00:00:06Z", "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                    "data": data}}]}]}}),
+        serde_json::json!({"type": "assistant", "uuid": "e4", "parentUuid": "e3",
+            "timestamp": "2026-01-01T00:00:09Z", "message": {"id": "m2", "role": "assistant",
+            "content": [{"type": "text", "text": "A walrus."}]}}),
+    ];
+    let transcript = (live.fake.path().join("projects/-p")).join(format!("{SID}.jsonl"));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let lines: String = records.iter().map(|r| format!("{r}\n")).collect();
+    fs::write(&transcript, lines).unwrap();
+    let mut app = App::new(&live);
+    search_history(&mut app, "walrus", 1);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        resume: Some(SID.to_owned()),
+        fork: false,
+        ask_approvals: false,
+        last_picked: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let mut call = None;
+    wait_until("the earlier read", || {
+        call = (live.timeline(&session.to_string()).into_iter())
+            .find(|(_, item)| matches!(item.body, ItemBody::ToolCall { .. }))
+            .map(|(_, item)| item.id);
+        call.is_some()
+    });
+    let got = app.fetch(FetchReq::ToolImage {
+        session,
+        item: call.unwrap(),
+        index: 0,
+    });
+    let Ok(FetchBody::ToolImage { path }) = got else {
+        panic!("{got:?}\n{}", live.log());
+    };
+    assert_eq!(path.file_name().unwrap(), "walrus.png");
+    assert!(fs::read(&path).unwrap() == png);
+    let dir = live.env.paths.data_dir.join("sessions");
+    assert!(path.starts_with(dir.join(session.to_string())), "{path:?}");
+}

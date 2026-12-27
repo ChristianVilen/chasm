@@ -7,6 +7,7 @@ use crate::event::{Request, Resolution};
 use crate::id::{ActionId, ItemId, RequestId, ScopeId, SessionId, TaskId, TurnId};
 use crate::live::{ChildStatus, LiveState, StepTape, TaskStatus};
 use crate::spool::SpoolPos;
+use crate::tool_image::ToolImage;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AsyncQuestion {
@@ -729,6 +730,9 @@ pub struct ToolResult {
     /// with their positions; empty for other tools and harnesses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub patch: Vec<Hunk>,
+    /// The images it showed the agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ToolImage>,
 }
 
 /// Part of a file edit, as a unified diff shows it.
@@ -983,6 +987,7 @@ mod subagent_tests {
                     full: None,
                     exit_code: None,
                     patch: Vec::new(),
+                    images: Vec::new(),
                 }),
                 ended_ms: None,
                 agent: AgentInfo::default(),

@@ -306,6 +306,7 @@ mod tests {
             full: None,
             exit_code: None,
             patch: Vec::new(),
+            images: Vec::new(),
         })
     }
 

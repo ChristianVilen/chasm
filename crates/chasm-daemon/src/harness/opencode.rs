@@ -153,6 +153,10 @@ impl HarnessDriver for OpenCode {
         ))
     }
 
+    fn tool_image(&self, line: &[u8], id: &str, index: usize) -> Option<Vec<u8>> {
+        chasm_acp::tool_image(line, id, index)
+    }
+
     fn tool_output(&self, line: &[u8], id: &str) -> Option<String> {
         chasm_acp::tool_output(line, id).or_else(|| {
             let msg: Value = serde_json::from_slice(line).ok()?;

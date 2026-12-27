@@ -140,6 +140,10 @@ impl HarnessDriver for Codex {
         Box::new(chasm_codex::mapper(run))
     }
 
+    fn tool_image(&self, line: &[u8], id: &str, index: usize) -> Option<Vec<u8>> {
+        chasm_codex::tool_image(line, id, index)
+    }
+
     fn tool_output(&self, line: &[u8], id: &str) -> Option<String> {
         chasm_codex::tool_output(line, id)
     }

@@ -116,7 +116,7 @@ pub(crate) fn prepare(
         .fork_check(shared, &profile, &session, &provider, point)
         .map_err(cannot)?;
     let title = crate::command::shown_title(&shared.db(), &session, &live);
-    let mut seed = copied(shown);
+    let mut seed = copied(shown, Some(source));
     seed.push(Item {
         id: ItemId::fork_note(),
         scope: ScopeId::Main {},
@@ -164,8 +164,9 @@ pub(crate) fn timeline(shared: &Shared, session: &str) -> Result<Vec<Item>, Reje
 /// (other requests, notices, unrecognized frames, unfinished items),
 /// under IDs of their own. They belong to no
 /// turn of the fork, and none is a reply to fork again from or a prompt
-/// chasm sent the fork.
-pub(crate) fn copied(items: &[Item]) -> Vec<Item> {
+/// chasm sent the fork. The images they show stay those of session `from`,
+/// if they are of one.
+pub(crate) fn copied(items: &[Item], from: Option<SessionId>) -> Vec<Item> {
     let mut kept: HashSet<ItemId> = HashSet::new();
     let mut out = Vec::new();
     for item in items {
@@ -187,6 +188,9 @@ pub(crate) fn copied(items: &[Item]) -> Vec<Item> {
         }
         kept.insert(item.id.clone());
         let mut item = item.clone();
+        if let Some(from) = from {
+            crate::images::owned_by(&mut item, from);
+        }
         item.id = item.id.forked();
         item.parent = item.parent.as_ref().map(ItemId::forked);
         item.turn = None;
@@ -559,6 +563,7 @@ mod tests {
                     full: None,
                     exit_code: None,
                     patch: Vec::new(),
+                    images: Vec::new(),
                 }),
                 ended_ms: Some(9),
                 agent: AgentInfo {
@@ -569,20 +574,20 @@ mod tests {
         );
         // A fork that ends before the report shows the subagent
         // without it.
-        let copies = copied(std::slice::from_ref(&subagent));
+        let copies = copied(std::slice::from_ref(&subagent), None);
         assert!(matches!(
             &copies[..],
             [Item { body: ItemBody::Subagent { agent, .. }, .. }] if agent.report.is_none()
         ));
         // A report that came before its launch item names it too.
-        let copies = copied(&[first.clone(), subagent.clone()]);
+        let copies = copied(&[first.clone(), subagent.clone()], None);
         assert!(matches!(
             &copies[..],
             [Item { body: ItemBody::SubagentReport { launch: Some(l), .. }, .. }, sub]
                 if *l == sub.id
         ));
 
-        let copies = copied(&[subagent, first.clone(), orphan]);
+        let copies = copied(&[subagent, first.clone(), orphan], None);
         let [subagent, report, orphan] = &copies[..] else {
             panic!("{copies:#?}");
         };

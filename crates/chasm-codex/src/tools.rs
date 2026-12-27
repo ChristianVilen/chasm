@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use chasm_model::{Hunk, ToolKind, ToolOutcome};
+use chasm_model::{Encoded, Hunk, SpoolPos, ToolImage, ToolKind, ToolOutcome};
 use serde_json::{Value, json};
 
 /// A tool call as chasm renders it.
@@ -167,6 +167,27 @@ pub fn outcome(item: &Value, streamed: &str) -> Outcome {
         output,
         patch,
         exit_code,
+    }
+}
+
+/// The images completed `item` holds.
+pub(crate) fn encoded_images(item: &Value) -> Vec<Encoded<'_>> {
+    match item["type"].as_str() {
+        Some("mcpToolCall") => chasm_model::encoded_images(&item["result"]["content"]),
+        Some("dynamicToolCall") => chasm_model::encoded_images(&item["contentItems"]),
+        _ => Vec::new(),
+    }
+}
+
+/// The images `item`, completed as `outcome` in the line at `at`, showed
+/// the agent. An image view names its file alone.
+pub(crate) fn images(item: &Value, outcome: ToolOutcome, at: &SpoolPos) -> Vec<ToolImage> {
+    match item["type"].as_str() {
+        Some("imageView") => {
+            let input = json!({"file_path": item["path"]});
+            chasm_model::read_image(ToolKind::Read, &input, outcome)
+        }
+        _ => chasm_model::output_images(&encoded_images(item), at),
     }
 }
 

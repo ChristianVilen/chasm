@@ -122,11 +122,12 @@ impl Drop for Held {
 }
 
 /// The decoded image bytes kept in memory: cached thumbnails and
-/// previews, the transcript's Markdown images and the viewer's full-size
+/// previews, the transcript's Markdown images and tool images, and the viewer's full-size
 /// bitmaps. Their copies on the GPU are its own.
 pub(in crate::chat) fn decoded_bytes(cx: &App) -> usize {
     cx.try_global::<Images>().map_or(0, |i| i.cost)
         + local::decoded_bytes(cx)
+        + crate::chat::tool_images::decoded_bytes(cx)
         + HELD.load(Ordering::Relaxed)
 }
 

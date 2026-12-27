@@ -92,6 +92,7 @@ mod subagent_tests;
 mod subagent_type;
 mod tasks;
 mod to_composer;
+mod tool_images;
 pub mod ui;
 pub mod viewer;
 pub(crate) mod watches;
@@ -280,6 +281,7 @@ pub struct ChatView {
     /// Running calls that have printed something. The timer is gone once
     /// the collapsed card may show its tail.
     live_tails: HashMap<ItemId, Option<gpui::Task<()>>>,
+    tool_images: tool_images::ToolImages,
     /// The last copy a tool card's button made, while it says how it went.
     copy: Option<(output::CopyOf, output::Copying)>,
     copy_timer: Option<gpui::Task<()>>,
@@ -885,6 +887,7 @@ impl ChatView {
             reply_hovered: None,
             outputs: output::Outputs::default(),
             live_tails: HashMap::new(),
+            tool_images: tool_images::ToolImages::default(),
             copy: None,
             copy_timer: None,
             copy_edge: None,
@@ -2003,6 +2006,8 @@ impl ChatView {
             })
             .collect();
         self.outputs.retain(|id| items.contains(id));
+        let images: HashSet<&chasm_model::ItemId> = all_rows().flat_map(|r| &r.images).collect();
+        self.tool_images.retain(|id| images.contains(id));
         if let Some(key) = self.revealing.take()
             && let Some(ix) = self.rows.iter().position(|r| r.key == key)
         {

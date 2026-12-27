@@ -1028,6 +1028,9 @@ mod tests {
             fn tool_output(&self, _: &[u8], _: &str) -> Option<String> {
                 unimplemented!()
             }
+            fn tool_image(&self, _: &[u8], _: &str, _: usize) -> Option<Vec<u8>> {
+                unimplemented!()
+            }
             fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper> {
                 Box::new(OrderMapper {
                     run: run.0,

@@ -1156,7 +1156,11 @@ impl Drop for Actor {
 
 impl Actor {
     fn new(engine: Arc<Engine>, id: SessionId, session: String, backlog: Arc<Backlog>) -> Self {
-        let publish = SessionPub::new(id, engine.projection_epoch);
+        let publish = SessionPub::new(
+            id,
+            engine.projection_epoch,
+            crate::images::Images::new(&engine.paths.data_dir),
+        );
         Self {
             engine,
             session,
@@ -2758,6 +2762,10 @@ impl Actor {
                 if item.status == ItemStatus::Streaming {
                     self.pending.remove(seq);
                 } else {
+                    if !crate::images::of(item).is_empty() {
+                        crate::images::Images::new(&self.engine.paths.data_dir)
+                            .keep(&self.session, item);
+                    }
                     self.pending.insert(*seq, item.clone());
                 }
             }

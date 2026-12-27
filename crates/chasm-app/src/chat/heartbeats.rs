@@ -725,6 +725,7 @@ mod tests {
                 full: None,
                 patch: Vec::new(),
                 exit_code: None,
+                images: Vec::new(),
             }),
             ended_ms: None,
             live_tail: None,

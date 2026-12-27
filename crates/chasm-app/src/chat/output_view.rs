@@ -1146,6 +1146,7 @@ mod tests {
                 full: cut.then_some(whole()),
                 patch: Vec::new(),
                 exit_code: Some(0),
+                images: Vec::new(),
             }),
             ended_ms: (!running).then_some(2000),
             live_tail: running.then(|| output.to_owned()),

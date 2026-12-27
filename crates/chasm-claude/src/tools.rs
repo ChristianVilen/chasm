@@ -374,6 +374,7 @@ pub fn result(block: &Value) -> (ToolResult, bool) {
             full: None,
             patch: Vec::new(),
             exit_code,
+            images: Vec::new(),
         },
         cut || partial,
     )

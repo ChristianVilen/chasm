@@ -347,6 +347,7 @@ impl Interp {
                     full: None,
                     patch: Vec::new(),
                     exit_code: None,
+                    images: Vec::new(),
                 };
                 self.push(CanonicalEvent::ItemResult {
                     id: k.id.clone(),

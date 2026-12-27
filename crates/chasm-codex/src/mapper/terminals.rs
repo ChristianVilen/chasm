@@ -301,6 +301,7 @@ fn interrupt(run: RunSeq, native: &str, preview: String) -> CanonicalEvent {
             full: None,
             patch: Vec::new(),
             exit_code: None,
+            images: Vec::new(),
         },
     }
 }

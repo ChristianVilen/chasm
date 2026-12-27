@@ -3907,6 +3907,7 @@ mod asked_tests {
                 full: None,
                 exit_code: None,
                 patch: Vec::new(),
+                images: Vec::new(),
             });
             call.item.status = ItemStatus::Complete;
             call.rev.n += 1;

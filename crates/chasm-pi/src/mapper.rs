@@ -866,6 +866,10 @@ impl PiMapper {
                 full: cut.then(|| at.position(self.run.seq)),
                 patch: Vec::new(),
                 exit_code,
+                images: chasm_model::output_images(
+                    &chasm_model::encoded_images(&msg["result"]["content"]),
+                    &at.position(self.run.seq),
+                ),
             },
         });
     }
@@ -1159,6 +1163,7 @@ impl PiMapper {
                     full: None,
                     patch: Vec::new(),
                     exit_code: None,
+                    images: Vec::new(),
                 },
             });
         }

@@ -86,6 +86,7 @@ mod spool;
 pub mod status_bar;
 mod time;
 mod title;
+mod tool_image;
 mod worktree_mention;
 
 pub use attachment::*;
@@ -106,4 +107,5 @@ pub use session_mention::*;
 pub use spool::*;
 pub use time::*;
 pub use title::*;
+pub use tool_image::*;
 pub use worktree_mention::*;

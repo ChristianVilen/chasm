@@ -1171,6 +1171,7 @@ mod tests {
             full: None,
             patch: Vec::new(),
             exit_code: None,
+            images: Vec::new(),
         });
         let body = ItemBody::ToolCall {
             tool: ToolKind::Bash,
