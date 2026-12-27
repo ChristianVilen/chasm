@@ -399,10 +399,13 @@ impl Shell {
             fork: false,
             ask_approvals: false,
             parent: None,
+            model: None,
+            effort: None,
+            mode: None,
             last_picked: false,
         };
         let agent = crate::harness::short_name(harness);
-        let started = Actions::global(cx).update(cx, |actions, cx| {
+        let started = self.actions.clone().update(cx, |actions, cx| {
             actions.start_to_commit(worktree, agent, action, cx)
         });
         let Some(id) = started else {

@@ -95,11 +95,14 @@ impl ChatView {
         }));
     }
 
-    /// The files to tell of: none while a create is on its way, nor once
-    /// the user hid the line for the project.
+    /// The files to tell of: none where the prompt starts no new worktree
+    /// of this project, while a create is on its way, nor once the user hid
+    /// the line for the project.
     fn missing_env(&self) -> &[String] {
         match (&self.launch.new, &self.facts) {
-            (Some(new), Some(facts)) if new.op.is_none() && !facts.env_hint_hidden => {
+            (Some(new), Some(facts))
+                if !new.listed && new.op.is_none() && !facts.env_hint_hidden =>
+            {
                 &new.missing.files
             }
             _ => &[],
@@ -108,7 +111,7 @@ impl ChatView {
 
     /// Whether the user went from the open form to set worktrees up.
     pub(in crate::chat) fn setting_up_worktrees(&self) -> bool {
-        self.launch.setting_up && self.launch.new.is_some()
+        self.launch.setting_up && self.starts_worktree()
     }
 
     fn hide_env_hint(&mut self, cx: &mut Context<Self>) {
