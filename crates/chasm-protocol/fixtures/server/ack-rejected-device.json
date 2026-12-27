@@ -1,0 +1,15 @@
+{
+  "Ack": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "result": {
+      "Rejected": {
+        "reason": {
+          "Device": {
+            "message": "this worktree has no running device",
+            "hint": "Open one with `chasm device open`"
+          }
+        }
+      }
+    }
+  }
+}

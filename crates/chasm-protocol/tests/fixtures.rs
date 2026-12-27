@@ -453,6 +453,16 @@ fn fixtures_cover_every_variant() {
         ("JobOwner", variants::<JobOwner>()),
         ("JobRole", variants::<JobRole>()),
         ("MemoryPressure", variants::<MemoryPressure>()),
+        ("DevicePhase", variants::<chasm_protocol::DevicePhase>()),
+        ("DeviceWait", variants::<chasm_protocol::DeviceWait>()),
+        ("DeviceStep", variants::<chasm_protocol::DeviceStep>()),
+        ("DeviceLink", variants::<chasm_protocol::DeviceLink>()),
+        ("DeviceControl", variants::<chasm_protocol::DeviceControl>()),
+        (
+            "DeviceBaseState",
+            variants::<chasm_protocol::DeviceBaseState>(),
+        ),
+        ("DeviceCommand", variants::<chasm_protocol::DeviceCommand>()),
         ("RunawayKind", variants::<RunawayKind>()),
         (
             "StatusItemState",

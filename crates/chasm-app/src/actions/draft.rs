@@ -773,6 +773,7 @@ pub fn describe(reason: &Rejection) -> String {
         }
         Rejection::CreateProjectFailed { message, .. } => message.clone(),
         Rejection::WorktreeFailed(f) => f.message.clone(),
+        Rejection::Device(problem) => problem.message.clone(),
         Rejection::WorktreeChanged { changes, .. } => {
             format!("the worktree changed: {}", changes.join("; "))
         }

@@ -369,6 +369,7 @@ fn check(client: &Client, publisher: &Publisher, ctx: &str) {
             View::Empty => panic!("{ctx}: {handle:?} has no view"),
             View::Jobs(_) => unreachable!("the oracle publishes no jobs"),
             View::StatusBar(_) => unreachable!("the oracle publishes no status bar items"),
+            View::Devices(_) => unreachable!("the oracle publishes no devices"),
         }
     }
 }

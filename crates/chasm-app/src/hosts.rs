@@ -3096,6 +3096,9 @@ mod tests {
                                 older: None,
                             },
                             Topic::StatusBar {} => TopicSnapshot::StatusBar { rows: Vec::new() },
+                            Topic::Devices {} => TopicSnapshot::Devices {
+                                snapshot: Default::default(),
+                            },
                         };
                         events.push(chasm_client::Event::Resubscribed { handle, sub });
                         events.push(chasm_client::Event::Topic {

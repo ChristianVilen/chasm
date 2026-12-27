@@ -41,7 +41,10 @@ fn act_timeout(action: &Action) -> Duration {
         | Action::ContinueWorktreeOp { .. }
         | Action::RebaseWorktree { .. }
         | Action::Git { .. }
-        | Action::MergeWorktree { .. } => WORKTREE_TIMEOUT,
+        | Action::MergeWorktree { .. }
+        // An install or a base's first look at Xcode takes a while on a
+        // busy Mac.
+        | Action::Device(_) => WORKTREE_TIMEOUT,
         _ => TIMEOUT,
     }
 }

@@ -1,0 +1,90 @@
+{
+  "Snapshot": {
+    "sub": 6,
+    "seq": 4,
+    "body": {
+      "Devices": {
+        "snapshot": {
+          "enabled": true,
+          "pool": {
+            "limit": 1,
+            "total": 2,
+            "booted": 0,
+            "elsewhere": 0
+          },
+          "devices": [
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D1",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/login"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "lease": {
+                "since_ms": 1796731320000
+              },
+              "phase": {
+                "Queued": {
+                  "position": 1,
+                  "wait": {
+                    "Outage": {
+                      "retry_ms": 1796731350000
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D2",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w2"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "phase": {
+                "Queued": {
+                  "position": 2,
+                  "wait": {
+                    "Elsewhere": {}
+                  }
+                }
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D3",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w3"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "phase": {
+                "Queued": {
+                  "position": 3,
+                  "wait": {
+                    "Memory": {}
+                  }
+                }
+              }
+            }
+          ],
+          "outage": {
+            "over": true,
+            "problem": {
+              "message": "macOS's simulator service failed, and every simulator stopped"
+            }
+          },
+          "problem": {
+            "message": "Chasm can't use Xcode's simulators",
+            "hint": "Install Xcode"
+          }
+        }
+      }
+    }
+  }
+}

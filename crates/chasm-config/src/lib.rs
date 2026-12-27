@@ -118,6 +118,7 @@ pub struct Config {
     pub history: History,
     pub titles: Titles,
     pub updates: Updates,
+    pub devices: Devices,
     /// `keys`: key bindings over the built-in ones.
     pub keys: Keys,
     /// `popups`: named commands a key can run over the window.
@@ -652,6 +653,25 @@ impl Default for Updates {
     }
 }
 
+/// `devices`: the iOS Simulators Chasm gives worktrees.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Devices {
+    /// `devices.enabled`: whether worktrees can have an iOS Simulator
+    /// of their own. While off, chasmd looks at no simulator, and turning
+    /// it off shuts down those it booted. Default `false`.
+    pub enabled: bool,
+    /// `devices.max`: how many of Chasm's simulators may be
+    /// booted at once. Default `auto`, `None` here: as many as the memory
+    /// that is free has room for.
+    pub max: Option<u8>,
+}
+
+impl Devices {
+    /// How many simulators may be booted on the machine at once, whatever
+    /// is set.
+    pub const LIMIT: u8 = 4;
+}
+
 /// `power`: what chasmd asks of the machine's power management.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Power {
@@ -781,6 +801,7 @@ impl Default for Config {
             history: History::default(),
             titles: Titles::default(),
             updates: Updates::default(),
+            devices: Devices::default(),
             keys: Keys::default(),
             popups: BTreeMap::new(),
             scripts: BTreeMap::new(),
@@ -1636,6 +1657,33 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.updates.check.to_string()),
+        default: "",
+    },
+    Key {
+        path: "devices.enabled",
+        set: |c, n, _| {
+            c.devices.enabled = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.devices.enabled.to_string()),
+        default: "",
+    },
+    Key {
+        path: "devices.max",
+        set: |c, n, _| {
+            let max = Devices::LIMIT;
+            let auto = scalar(n, "auto or a number of devices")?.trim() == "auto";
+            c.devices.max = if auto {
+                None
+            } else {
+                Some(whole(n, "auto or a number of devices", 1, max)?)
+            };
+            Ok(())
+        },
+        get: |c| {
+            let max = c.devices.max;
+            Some(max.map_or("auto".to_owned(), |n| n.to_string()))
+        },
         default: "",
     },
     Key {

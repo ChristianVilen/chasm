@@ -1,0 +1,296 @@
+{
+  "Snapshot": {
+    "sub": 6,
+    "seq": 4,
+    "body": {
+      "Devices": {
+        "snapshot": {
+          "enabled": true,
+          "device_set": "/Users/x/Library/Developer/Chasm/stable/Devices",
+          "pool": {
+            "limit": 1,
+            "fixed": true,
+            "next_bytes": 2791728742,
+            "total": 2,
+            "booted": 1,
+            "elsewhere": 1
+          },
+          "devices": [
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D1",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/login"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "udid": "9C1B7C1E-0000-4000-8000-000000000001",
+              "memory_bytes": 2791728742,
+              "lease": {
+                "since_ms": 1796731320000,
+                "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0"
+              },
+              "run": {
+                "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8R1",
+                "link": {
+                  "Connected": {}
+                },
+                "control": {
+                  "Agent": {
+                    "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0"
+                  }
+                }
+              },
+              "phase": {
+                "Ready": {}
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D2",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w2"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "udid": "9C1B7C1E-0000-4000-8000-000000000002",
+              "run": {
+                "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8R2",
+                "link": {
+                  "Connecting": {}
+                },
+                "control": {
+                  "User": {}
+                }
+              },
+              "phase": {
+                "Ready": {}
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D3",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w3"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "run": {
+                "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8R3",
+                "link": {
+                  "Unavailable": {
+                    "why": "this build can't drive simulators"
+                  }
+                }
+              },
+              "phase": {
+                "Ready": {}
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D4",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w4"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "lease": {
+                "since_ms": 1796731320000
+              },
+              "phase": {
+                "Starting": {
+                  "step": {
+                    "Base": {}
+                  },
+                  "since_ms": 1796731320000
+                }
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D5",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w5"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "phase": {
+                "Starting": {
+                  "step": {
+                    "Clone": {}
+                  },
+                  "since_ms": 1796731320000
+                }
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D6",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w6"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "phase": {
+                "Starting": {
+                  "step": {
+                    "Boot": {}
+                  },
+                  "since_ms": 1796731320000,
+                  "detail": "Waiting on System App"
+                }
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D7",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w7"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "phase": {
+                "Starting": {
+                  "step": {
+                    "Check": {}
+                  },
+                  "since_ms": 1796731320000
+                }
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D8",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w8"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "phase": {
+                "Starting": {
+                  "step": {
+                    "Connect": {}
+                  },
+                  "since_ms": 1796731320000
+                }
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D9",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w9"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "phase": {
+                "Stopping": {}
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D0",
+              "worktree": {
+                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+                "path": "/code/app__worktrees/w0"
+              },
+              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "phase": {
+                "Off": {}
+              },
+              "problem": {
+                "message": "the simulator was shut down outside Chasm",
+                "hint": "Open the device again to go on"
+              }
+            }
+          ],
+          "bases": [
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
+              "model": "iPhone 18",
+              "system": "iOS 27.3",
+              "apps": [
+                "/tmp/build/App.app"
+              ],
+              "state": {
+                "Ready": {
+                  "prepared_ms": 1796731320000
+                }
+              },
+              "clones": 2
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8B2",
+              "model": "iPhone 17",
+              "system": "iOS 26.5",
+              "state": {
+                "Unprepared": {}
+              },
+              "clones": 0,
+              "problem": {
+                "message": "the simulator didn't boot in time"
+              }
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8B3",
+              "model": "iPhone 17",
+              "system": "iOS 26.5",
+              "state": {
+                "Preparing": {
+                  "since_ms": 1796731320000
+                }
+              },
+              "clones": 0
+            },
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8B4",
+              "model": "iPhone 17",
+              "system": "iOS 26.5",
+              "state": {
+                "Queued": {
+                  "position": 3,
+                  "wait": {
+                    "Slot": {}
+                  }
+                }
+              },
+              "clones": 0
+            }
+          ],
+          "installed": [
+            {
+              "system": "iOS 26.5",
+              "models": [
+                "iPhone 17"
+              ]
+            },
+            {
+              "system": "iOS 27.3",
+              "models": [
+                "iPhone 18",
+                "iPhone 17"
+              ]
+            }
+          ],
+          "unrecorded": [
+            {
+              "udid": "9C1B7C1E-0000-4000-8000-000000000009",
+              "name": "Mine"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "Device": {
+        "worktree": {
+          "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+          "path": "/code/app__worktrees/login"
+        },
+        "command": {
+          "Open": {
+            "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1"
+          }
+        }
+      }
+    }
+  }
+}

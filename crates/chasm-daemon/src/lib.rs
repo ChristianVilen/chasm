@@ -46,6 +46,7 @@ mod patch_cache;
 pub use chasm_protocol::ctl;
 mod ci;
 pub mod db;
+mod devices;
 mod direnv;
 pub(crate) mod discard;
 mod disk;
@@ -317,6 +318,8 @@ pub struct Shared {
     pub(crate) launches: remote_launch::LaunchGuard,
     /// Per-transfer serialization and cancellation for durable file transfers.
     pub(crate) transfers: transfer::TransferGuard,
+    /// The simulators worktrees have.
+    pub(crate) devices: devices::Devices,
 }
 
 #[derive(Default)]
@@ -480,6 +483,7 @@ impl Daemon {
         let engine = Engine::start(paths.clone(), source, outlets, settings.clone())
             .map_err(|e| other("cannot start the session engine", &e))?;
         let history = history::History::start(&paths, settings.clone());
+        let devices = devices::Devices::new(&paths, epoch).map_err(StartError::Other)?;
         let shared = Arc::new(Shared {
             router: Mutex::default(),
             scripts: Default::default(),
@@ -525,6 +529,7 @@ impl Daemon {
             logins: Arc::default(),
             launches: remote_launch::LaunchGuard::default(),
             transfers: transfer::TransferGuard::default(),
+            devices,
         });
         shared.engine.secrets.start(Arc::downgrade(&shared));
         inboxes
@@ -601,6 +606,8 @@ impl Daemon {
         report::reconcile_obligations(&self.shared);
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
+        let config = self.shared.settings.config();
+        self.shared.devices.start(&config.devices);
         prune::spawn(Arc::downgrade(&self.shared));
         slim::spawn(Arc::downgrade(&self.shared));
         disk::spawn(Arc::downgrade(&self.shared));
@@ -681,6 +688,7 @@ impl Drop for Daemon {
         watches::sched::stop(&*self.shared);
         self.shared.pools.shutdown();
         self.shared.scripts.shutdown();
+        self.shared.devices.leave();
         self.shared.engine.secrets.shutdown();
         let links: Vec<Arc<Link>> = {
             let mut st = self.shared.state();

@@ -750,6 +750,7 @@ pub(super) fn land(
             moves.moved = true;
         }
     });
+    shared.devices.session_left(&moving.from_path, id);
     shared.publish(GlobalMsg::Session(id));
     shared.publish(GlobalMsg::Workspace);
     shared.engine().moved(&session);

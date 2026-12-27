@@ -3026,3 +3026,18 @@ fn a_theme_file_can_be_chosen_wherever_a_theme_can() {
     assert_eq!(broken.diagnostics.len(), 4);
     assert_eq!(broken.config.unwrap().ui.theme, ThemeSetting::default());
 }
+
+#[test]
+fn devices_are_off_by_default_and_as_many_as_fit() {
+    let c = Config::default();
+    assert!(!c.devices.enabled);
+    assert_eq!(c.devices.max, None);
+    let c = config("devices: { enabled: true, max: 2 }\n");
+    assert!(c.devices.enabled);
+    assert_eq!(c.devices.max, Some(2));
+    let c = config("devices: { max: auto }\n");
+    assert_eq!(c.devices.max, None);
+    let parsed = parse("devices: { max: 5 }\n");
+    assert_eq!(parsed.config.unwrap().devices.max, None);
+    assert_eq!(parsed.diagnostics.len(), 1);
+}

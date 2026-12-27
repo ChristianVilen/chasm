@@ -1,0 +1,1303 @@
+use std::io::BufReader;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chasm_core::channel::{Channel, ChannelPaths};
+use chasm_core::ipc::IpcStream;
+use chasm_device_protocol::Actor;
+use chasm_model::SessionId;
+use chasm_protocol::{
+    DeviceBaseState, DeviceCall, DeviceCommand, DeviceLink, DevicePhase, DeviceProblem, DeviceRow,
+    DeviceWait, DevicesSnapshot, ProjectId, WorktreeRef,
+};
+use chasm_protocol::{ServerMsg, SubId, TopicSnapshot, queue::Limits, wire};
+use chasm_run::sample::Pressure;
+
+use super::core::{Core, Timings};
+use super::fake::{Fake, Fault};
+use super::runs::Shims;
+use super::sim::SimError;
+use super::{agent_may, carry_out, pick, reached};
+use crate::publish::out::Conn;
+
+const HOUR: Duration = Duration::from_secs(3600);
+const APP: &str = "test.App";
+
+fn quick() -> Timings {
+    let ms = Duration::from_millis;
+    Timings {
+        tick: ms(5),
+        settle: ms(150),
+        idle: HOUR,
+        lapse: HOUR,
+        first_boot: HOUR,
+        boot: HOUR,
+        listing: ms(200),
+        late: HOUR,
+        backoff: [ms(20), ms(400), ms(400), ms(400)],
+        quiet: HOUR,
+        housekeeping: ms(20),
+        measure: ms(20),
+        known: ms(100),
+    }
+}
+
+/// chasmd's devices over pretended simulators.
+struct World {
+    dir: tempfile::TempDir,
+    fake: Arc<Fake>,
+    t: Timings,
+    limit: Option<usize>,
+    core: Arc<Core>,
+}
+
+impl World {
+    fn new() -> Self {
+        Self::with(Some(1), |_| ())
+    }
+
+    fn with(limit: Option<usize>, timings: impl FnOnce(&mut Timings)) -> Self {
+        let mut t = quick();
+        timings(&mut t);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new();
+        let core = core(&dir, &fake, &t, "boot-1");
+        let world = Self {
+            dir,
+            fake,
+            t,
+            limit,
+            core,
+        };
+        world.start(true);
+        world
+    }
+
+    fn start(&self, enabled: bool) {
+        self.core.configure(enabled, self.limit);
+        let core = self.core.clone();
+        thread::spawn(move || core.manage());
+    }
+
+    /// chasmd dies and another starts, in the same boot of the machine.
+    fn restart(&mut self) {
+        self.restart_in("boot-1", true);
+    }
+
+    fn restart_in(&mut self, boot: &str, enabled: bool) {
+        self.core.leave();
+        self.core = core(&self.dir, &self.fake, &self.t, boot);
+        self.start(enabled);
+    }
+
+    /// A worktree, which exists.
+    fn worktree(&self, name: &str) -> WorktreeRef {
+        let path = self.dir.path().join("worktrees").join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: path.to_str().unwrap().into(),
+        }
+    }
+
+    fn ask(&self, name: &str, command: DeviceCommand) -> Result<String, DeviceProblem> {
+        let call = DeviceCall {
+            worktree: None,
+            from: None,
+            command,
+        };
+        let done = carry_out(&self.core, &call, Some(self.worktree(name)))?;
+        Ok(done.id)
+    }
+
+    /// As [`ask`](Self::ask), by an agent.
+    fn by(&self, agent: SessionId, command: DeviceCommand) -> Result<String, DeviceProblem> {
+        let call = DeviceCall {
+            worktree: None,
+            from: Some(agent),
+            command,
+        };
+        let at = Some(self.worktree("a"));
+        carry_out(&self.core, &call, at).map(|done| done.id)
+    }
+
+    fn open(&self, name: &str) -> String {
+        self.ask(name, DeviceCommand::Open { base: None }).unwrap()
+    }
+
+    fn close(&self, name: &str) {
+        self.ask(name, DeviceCommand::Close { delete: false })
+            .unwrap();
+    }
+
+    fn install(&self, name: &str) -> Result<String, DeviceProblem> {
+        let app = "/build/App.app".into();
+        self.ask(name, DeviceCommand::Install { app })
+    }
+
+    fn wait(&self, what: &str, ready: impl Fn(&DevicesSnapshot) -> bool) -> DevicesSnapshot {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let now = self.core.snapshot();
+            if ready(&now) {
+                return now;
+            }
+            assert!(
+                Instant::now() < end,
+                "not {what}: {now:#?}\n{:#?}",
+                self.fake.calls()
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn row(&self, name: &str) -> Option<DeviceRow> {
+        let worktree = self.worktree(name);
+        row(&self.core.snapshot(), &worktree)
+    }
+
+    fn wait_row(&self, name: &str, what: &str, ready: impl Fn(&DeviceRow) -> bool) -> DeviceRow {
+        let worktree = self.worktree(name);
+        let found = |s: &DevicesSnapshot| row(s, &worktree);
+        let now = self.wait(what, |s| found(s).is_some_and(|r| ready(&r)));
+        found(&now).unwrap()
+    }
+
+    fn ready(&self, name: &str) -> DeviceRow {
+        self.wait_row(name, "ready", |r| r.phase == DevicePhase::Ready {})
+    }
+
+    fn off(&self, name: &str) -> DeviceRow {
+        self.wait_row(name, "off", |r| r.phase == DevicePhase::Off {})
+    }
+
+    fn opened(&self, name: &str) -> String {
+        self.open(name);
+        self.ready(name).udid.unwrap()
+    }
+
+    fn exists(&self, udid: &str) -> bool {
+        self.fake.sims().iter().any(|s| s.udid == udid)
+    }
+
+    fn wait_for(&self, what: &str, done: impl Fn() -> bool) {
+        self.wait(what, |_| done());
+    }
+
+    fn booted(&self) -> usize {
+        self.fake.sims().iter().filter(|s| s.boot.is_some()).count()
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        self.core.leave();
+        if !thread::panicking() {
+            // What is being copied was left alone.
+            assert_eq!(self.fake.broken(), [""; 0]);
+        }
+    }
+}
+
+fn row(s: &DevicesSnapshot, worktree: &WorktreeRef) -> Option<DeviceRow> {
+    s.devices.iter().find(|d| d.worktree == *worktree).cloned()
+}
+
+fn core(dir: &tempfile::TempDir, fake: &Arc<Fake>, t: &Timings, boot: &str) -> Arc<Core> {
+    let channel = Channel::parse("test-devices").unwrap();
+    let mut paths = ChannelPaths::new(channel, dir.path(), 0);
+    paths.data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&paths.data_dir).unwrap();
+    let db = crate::db::open(&paths.data_dir.join(crate::db::DB_FILE)).unwrap();
+    let shims = Shims {
+        paths,
+        epoch: 1,
+        bin: Err("no viewer here".into()),
+        script: None,
+    };
+    Core::new(fake.clone(), shims, boot.into(), db, t.clone())
+}
+
+#[test]
+fn a_worktree_gets_a_clone_of_a_base_made_once() {
+    let w = World::with(Some(2), |_| ());
+    let a = w.opened("a");
+    let b = w.opened("b");
+    assert_ne!(a, b);
+    let s = w.core.snapshot();
+    let [base] = &s.bases[..] else {
+        panic!("{s:#?}")
+    };
+    assert_eq!(
+        (base.model.as_str(), base.system.as_str()),
+        ("iPhone 18", "iOS 27.3")
+    );
+    assert_eq!(base.clones, 2);
+    assert!(matches!(base.state, DeviceBaseState::Ready { .. }));
+    let creates = (w.fake.calls().iter())
+        .filter(|c| c.starts_with("create"))
+        .count();
+    assert_eq!(creates, 1);
+    // It can be used though its viewer can't start, and says why.
+    let run = w.wait_row("a", "unavailable", |r| {
+        r.run
+            .as_ref()
+            .is_some_and(|r| r.link != DeviceLink::Connecting {})
+    });
+    assert_eq!(
+        run.run.unwrap().link,
+        DeviceLink::Unavailable {
+            why: "no viewer here".into()
+        }
+    );
+    w.install("a").unwrap();
+}
+
+#[test]
+fn what_an_app_writes_stays_on_its_worktrees_device() {
+    let w = World::with(Some(2), |_| ());
+    let base = w
+        .ask(
+            "a",
+            DeviceCommand::AddBase {
+                model: None,
+                system: None,
+                apps: vec!["/build/App.app".into()],
+            },
+        )
+        .unwrap();
+    w.wait("prepared", |s| {
+        matches!(s.bases[0].state, DeviceBaseState::Ready { .. })
+    });
+    let (a, b) = (w.opened("a"), w.opened("b"));
+    let from = (w.fake.sims().iter())
+        .find(|s| s.udid != a && s.udid != b)
+        .unwrap()
+        .udid
+        .clone();
+    w.fake.app_writes(&a, APP, "a");
+    w.fake.app_writes(&b, APP, "b");
+    let written = |udid: &str| {
+        let sims = w.fake.sims();
+        sims.iter()
+            .find(|s| s.udid == udid)
+            .unwrap()
+            .written
+            .clone()
+    };
+    assert_eq!(written(&a), ["a"]);
+    assert_eq!(written(&b), ["b"]);
+    assert_eq!(written(&from), [""; 0]);
+    assert_eq!(w.core.snapshot().bases[0].id, base);
+}
+
+#[test]
+fn a_clone_that_reaches_into_its_base_is_refused_and_deleted() {
+    let w = World::new();
+    w.fake.set_leaky();
+    let apps = vec!["/build/App.app".to_owned()];
+    let (model, system) = (None, None);
+    w.ask(
+        "a",
+        DeviceCommand::AddBase {
+            model,
+            system,
+            apps,
+        },
+    )
+    .unwrap();
+    w.wait("prepared", |s| {
+        matches!(s.bases[0].state, DeviceBaseState::Ready { .. })
+    });
+    w.open("a");
+    let row = w.wait_row("a", "refused", |r| {
+        r.problem.is_some() && r.phase == DevicePhase::Off {}
+    });
+    assert!(row.lease.is_none());
+    let problem = row.problem.unwrap();
+    assert!(problem.message.contains("shared files"), "{problem:?}");
+    assert!(problem.detail.contains(APP), "{problem:?}");
+    assert!(!problem.hint.is_empty());
+    assert!(w.install("a").is_err());
+    let base = &w.core.snapshot().bases[0];
+    assert_eq!(base.state, DeviceBaseState::Unprepared {});
+    w.wait_for("deleted", || w.fake.sims().len() == 1);
+}
+
+#[test]
+fn a_second_worktree_waits_its_turn_and_can_give_up() {
+    let w = World::new();
+    w.opened("a");
+    w.open("b");
+    w.open("c");
+    let queued = |position| DevicePhase::Queued {
+        position,
+        wait: DeviceWait::Slot {},
+    };
+    assert_eq!(w.row("b").unwrap().phase, queued(1));
+    assert_eq!(w.row("c").unwrap().phase, queued(2));
+    w.close("b");
+    assert_eq!(w.row("b").unwrap().phase, DevicePhase::Off {});
+    assert_eq!(w.row("c").unwrap().phase, queued(1));
+    w.close("a");
+    w.ready("c");
+    assert_eq!(w.booted(), 1);
+}
+
+#[test]
+fn worktrees_racing_for_the_last_place_never_exceed_it() {
+    let w = World::with(Some(2), |_| ());
+    w.opened("first");
+    let names = ["a", "b", "c", "d", "e"];
+    thread::scope(|s| {
+        for name in names {
+            s.spawn(|| w.open(name));
+        }
+    });
+    let mut left: Vec<&str> = names.to_vec();
+    while !left.is_empty() {
+        let s = w.wait("one more ready", |s| {
+            left.iter()
+                .any(|n| row(s, &w.worktree(n)).is_some_and(|r| r.phase == DevicePhase::Ready {}))
+        });
+        assert!(s.pool.booted <= 2, "{s:#?}");
+        left.retain(|n| {
+            let ready = row(&s, &w.worktree(n)).unwrap().phase == DevicePhase::Ready {};
+            if ready {
+                w.close(n);
+            }
+            !ready
+        });
+    }
+    assert_eq!(w.fake.most_booted(), 2);
+}
+
+#[test]
+fn a_crash_between_making_a_clone_and_recording_it_leaks_nothing() {
+    for op in ["clone", "create"] {
+        let mut w = World::new();
+        let stranger = w.fake.stranger("Aven iPhone");
+        let core: Weak<Core> = Arc::downgrade(&w.core);
+        w.fake.after(op, move |_| {
+            core.upgrade().unwrap().leave();
+            Ok(())
+        });
+        w.open("a");
+        w.wait_for("made", || w.fake.calls().iter().any(|c| c.starts_with(op)));
+        thread::sleep(Duration::from_millis(30));
+        let orphan = w.fake.sims().last().unwrap().udid.clone();
+        assert_ne!(orphan, stranger);
+        w.restart();
+        // The lease survived, and gets a clone that is recorded.
+        let udid = w.ready("a").udid.unwrap();
+        assert_ne!(udid, orphan);
+        w.wait_for("orphan deleted", || !w.exists(&orphan));
+        assert!(w.exists(&stranger));
+        assert_eq!(w.fake.sims().len(), 3, "{op}: base, clone and stranger");
+    }
+}
+
+#[test]
+fn a_clone_that_turns_up_after_its_making_failed_is_deleted() {
+    let w = World::new();
+    w.fake
+        .after("clone", |_| Err(SimError::TimedOut("be cloned")));
+    w.open("a");
+    let row = w.wait_row("a", "failed", |r| r.problem.is_some());
+    assert!(row.problem.unwrap().message.contains("in time"));
+    w.wait_for("deleted", || w.fake.sims().len() == 1);
+}
+
+#[test]
+fn a_boot_that_hangs_is_given_up() {
+    let w = World::with(Some(1), |t| t.boot = Duration::from_millis(50));
+    w.opened("a");
+    w.close("a");
+    w.off("a");
+    w.fake.fault("boot", Fault::Hang);
+    w.open("a");
+    let row = w.wait_row("a", "given up", |r| {
+        r.problem.is_some() && r.phase == DevicePhase::Off {}
+    });
+    assert!(row.lease.is_none());
+    // The next try works.
+    w.opened("a");
+}
+
+#[test]
+fn closing_calls_off_a_boot() {
+    let w = World::new();
+    w.fake.fault("boot", Fault::Hang);
+    w.open("a");
+    w.wait_row("a", "booting", |r| {
+        matches!(r.phase, DevicePhase::Starting { .. })
+    });
+    w.close("a");
+    assert_eq!(w.off("a").problem, None);
+    assert_eq!(w.booted(), 0);
+}
+
+#[test]
+fn a_device_that_doesnt_shut_down_is_tried_until_it_does() {
+    let w = World::new();
+    w.opened("a");
+    let fail = |n| {
+        for _ in 0..n {
+            let why = SimError::Failed("busy".into());
+            w.fake.fault("shutdown", Fault::Fail(why));
+        }
+    };
+    fail(7);
+    w.close("a");
+    let row = w.wait_row("a", "told of", |r| r.problem.is_some());
+    assert_eq!(row.phase, DevicePhase::Stopping {});
+    assert_eq!(w.booted(), 1);
+    assert_eq!(w.off("a").problem, None);
+    assert_eq!(w.booted(), 0);
+
+    // One that is wanted again needn't be off first.
+    w.opened("a");
+    fail(1000);
+    w.close("a");
+    w.wait_row("a", "told of", |r| r.problem.is_some());
+    assert_eq!(w.booted(), 1);
+    w.open("a");
+    assert_eq!(w.ready("a").problem, None);
+    assert_eq!(w.booted(), 1);
+}
+
+#[test]
+fn a_clone_deleted_outside_is_made_again() {
+    let w = World::new();
+    let old = w.opened("a");
+    w.close("a");
+    w.off("a");
+    w.fake.delete_outside(&old);
+    w.open("a");
+    let row = w.ready("a");
+    assert_ne!(row.udid.unwrap(), old);
+    assert!(row.problem.unwrap().hint.contains("outside Chasm"));
+}
+
+#[test]
+fn a_full_disk_is_told_and_leaves_nothing() {
+    let w = World::new();
+    w.opened("a");
+    w.close("a");
+    w.off("a");
+    w.fake.fault("clone", Fault::Fail(SimError::DiskFull));
+    w.open("b");
+    let row = w.wait_row("b", "failed", |r| r.problem.is_some());
+    assert!(row.problem.unwrap().hint.contains("Free some space"));
+    assert_eq!(w.booted(), 0);
+    w.fake.set_free(1 << 30);
+    w.open("c");
+    w.wait_row("c", "failed", |r| r.problem.is_some());
+    assert!(!w.fake.sims().iter().any(|s| s.boot.is_some()));
+}
+
+#[test]
+fn a_shutdown_outside_ends_only_that_lease() {
+    let w = World::with(Some(2), |_| ());
+    let a = w.opened("a");
+    w.opened("b");
+    w.fake.shut_down_outside(&a);
+    let lost = w.wait_row("a", "noticed", |r| r.lost);
+    assert_eq!((lost.phase, lost.problem), (DevicePhase::Stopping {}, None));
+    let row = w.wait_row("a", "told", |r| r.problem.is_some());
+    assert!(row.lease.is_none());
+    let problem = row.problem.unwrap();
+    assert!(problem.message.starts_with("iPhone 1"), "{problem:?}");
+    assert!(problem.message.ends_with(" stopped unexpectedly"));
+    assert_eq!(w.row("b").unwrap().phase, DevicePhase::Ready {});
+    assert!(w.core.snapshot().outage.is_none());
+}
+
+#[test]
+fn a_deletion_under_a_running_device_is_told_as_one() {
+    let w = World::new();
+    let a = w.opened("a");
+    w.fake.delete_outside(&a);
+    let row = w.wait_row("a", "told", |r| {
+        (r.problem.as_ref()).is_some_and(|p| p.message.contains("deleted outside"))
+    });
+    assert!(row.lease.is_none());
+    w.open("a");
+    assert_ne!(w.ready("a").udid.unwrap(), a);
+}
+
+#[test]
+fn an_outage_keeps_leases_and_brings_devices_back_one_by_one() {
+    let w = World::with(Some(2), |_| ());
+    let (a, b) = (w.opened("a"), w.opened("b"));
+    let checks = |udid: &str| {
+        let call = format!("containment {udid}");
+        w.fake.calls().iter().filter(|c| **c == call).count()
+    };
+    // No report, but both stopped together.
+    w.fake.crash(false);
+    w.wait("over", |s| s.outage.as_ref().is_some_and(|o| o.over));
+    for (name, udid) in [("a", &a), ("b", &b)] {
+        let row = w.ready(name);
+        assert!(row.lease.is_some());
+        assert_eq!(row.udid.as_ref(), Some(udid));
+        assert_eq!(checks(udid), 2, "checked again after the boot");
+    }
+}
+
+#[test]
+fn an_outage_of_one_device_is_known_by_its_report_and_backs_off() {
+    let w = World::with(Some(1), |t| t.settle = Duration::from_millis(50));
+    w.opened("a");
+    w.fake.crash(true);
+    w.wait("over", |s| s.outage.as_ref().is_some_and(|o| o.over));
+    w.ready("a");
+    thread::sleep(Duration::from_millis(60));
+    w.fake.crash(true);
+    let row = w.wait_row("a", "waiting", |r| {
+        matches!(
+            r.phase,
+            DevicePhase::Queued {
+                wait: DeviceWait::Outage { .. },
+                ..
+            }
+        )
+    });
+    assert!(row.lease.is_some());
+    let outage = w.core.snapshot().outage.unwrap();
+    let message = outage.problem.message;
+    assert!(message.contains("2 times in a row"), "{message}");
+    w.ready("a");
+}
+
+#[test]
+fn a_boot_cut_off_by_an_outage_is_tried_again() {
+    let w = World::new();
+    w.opened("a");
+    w.close("a");
+    w.off("a");
+    w.fake.after("boot", |fake| {
+        fake.crash(true);
+        Err(SimError::Failed("the service went away".into()))
+    });
+    w.open("a");
+    w.wait("an outage", |s| s.outage.is_some());
+    let row = w.ready("a");
+    assert!(row.lease.is_some());
+    assert_eq!(row.problem, None);
+}
+
+#[test]
+fn simulators_chasm_didnt_boot_take_room() {
+    let w = World::with(Some(2), |_| ());
+    w.fake.boot_elsewhere(&["V", "W", "X", "Y"]);
+    w.wait("counted", |s| s.pool.elsewhere == 4);
+    w.open("a");
+    let row = w.row("a").unwrap();
+    let wait = DeviceWait::Elsewhere {};
+    assert_eq!(row.phase, DevicePhase::Queued { position: 1, wait });
+    w.fake.boot_elsewhere(&["V", "W", "X"]);
+    w.ready("a");
+    w.open("b");
+    thread::sleep(Duration::from_millis(30));
+    let phase = w.row("b").unwrap().phase;
+    assert_eq!(phase, DevicePhase::Queued { position: 1, wait });
+}
+
+#[test]
+fn what_a_device_is_made_from_is_not_ahead_of_it_in_the_queue() {
+    let w = World::with(Some(2), |_| ());
+    w.fake.boot_elsewhere(&["V", "W", "X", "Y"]);
+    w.wait("counted", |s| s.pool.elsewhere == 4);
+    // As the picker does: first what it is made from, then the device.
+    let add = DeviceCommand::AddBase {
+        model: Some("iPad Air".into()),
+        system: Some("iOS 26.5".into()),
+        apps: Vec::new(),
+    };
+    let base = Some(w.ask("a", add).unwrap());
+    thread::sleep(Duration::from_millis(2));
+    w.ask("a", DeviceCommand::Open { base }).unwrap();
+    thread::sleep(Duration::from_millis(2));
+    w.open("b");
+    let base = w.core.snapshot().bases[0].clone();
+    assert!(matches!(base.state, DeviceBaseState::Queued { .. }));
+    let wait = DeviceWait::Elsewhere {};
+    for (name, position) in [("a", 1), ("b", 2)] {
+        let phase = w.row(name).unwrap().phase;
+        assert_eq!(phase, DevicePhase::Queued { position, wait }, "{name}");
+    }
+}
+
+/// Has the next simulator that shuts down take until the flag is set.
+fn shuts_slowly(w: &World) -> Arc<AtomicBool> {
+    let done = Arc::new(AtomicBool::new(false));
+    let until = done.clone();
+    w.fake.after("shutdown", move |_| {
+        while !until.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    });
+    done
+}
+
+#[test]
+fn a_device_waits_for_the_one_it_replaces_and_not_for_others_simulators() {
+    let w = World::with(Some(2), |_| ());
+    w.fake.boot_elsewhere(&["V", "W", "X"]);
+    w.wait("counted", |s| s.pool.elsewhere == 3);
+    let old = w.opened("a");
+    let done = shuts_slowly(&w);
+    w.ask("a", DeviceCommand::Close { delete: true }).unwrap();
+    w.open("a");
+    w.wait_for("shutting down", || {
+        w.fake
+            .calls()
+            .iter()
+            .any(|c| *c == format!("shutdown {old}"))
+    });
+    let wait = DeviceWait::Slot {};
+    let phase = w.row("a").unwrap().phase;
+    assert_eq!(phase, DevicePhase::Queued { position: 1, wait });
+    done.store(true, Ordering::SeqCst);
+    assert_ne!(w.ready("a").udid.unwrap(), old);
+}
+
+const GB: u64 = 1 << 30;
+
+fn waits_for_memory(r: &DeviceRow) -> bool {
+    let wait = DeviceWait::Memory {};
+    r.phase == DevicePhase::Queued { position: 1, wait }
+}
+
+#[test]
+fn a_mac_short_of_memory_starts_no_second_device() {
+    let w = World::with(None, |_| ());
+    w.fake.set_memory(64 * GB, 0, GB);
+    w.fake.set_pressure(Pressure::Warning);
+    w.opened("a");
+    w.open("b");
+    w.wait_row("b", "waiting", waits_for_memory);
+    w.fake.set_pressure(Pressure::Normal);
+    w.ready("b");
+}
+
+#[test]
+fn as_many_devices_run_as_the_measured_memory_has_room_for() {
+    let w = World::with(None, |_| ());
+    // 28 GB are for use. The first runs even if there is no room for it.
+    w.fake.set_memory(32 * GB, 30 * GB, 6 * GB);
+    w.opened("a");
+    w.wait("measured", |s| s.pool.next_bytes == Some(6 * GB));
+    w.wait_row("a", "measured", |r| {
+        r.memory_bytes.is_some_and(|b| b.abs_diff(6 * GB) < GB / 5)
+    });
+    w.open("b");
+    w.wait_row("b", "waiting", waits_for_memory);
+    assert_eq!(w.core.snapshot().pool.limit, 1);
+    // Room for one more, and not for two.
+    w.fake.set_memory(32 * GB, 14 * GB, 6 * GB);
+    w.ready("b");
+    w.open("c");
+    w.wait_row("c", "waiting", waits_for_memory);
+    let pool = w.core.snapshot().pool;
+    assert_eq!((pool.limit, pool.fixed), (2, false));
+    // Memory for many, but only so many at once.
+    w.fake.set_memory(512 * GB, 0, GB);
+    w.ready("c");
+    w.wait("at the ceiling", |s| s.pool.limit == 4);
+}
+
+#[test]
+fn the_users_number_of_devices_wins_over_what_is_measured() {
+    let w = World::with(Some(2), |_| ());
+    w.fake.set_memory(32 * GB, 31 * GB, 6 * GB);
+    w.fake.set_pressure(Pressure::Warning);
+    w.opened("a");
+    w.opened("b");
+    let pool = w.core.snapshot().pool;
+    assert_eq!((pool.limit, pool.fixed), (2, true));
+    w.close("b");
+    w.off("b");
+    // Another would have the system end apps.
+    w.fake.set_pressure(Pressure::Critical);
+    thread::sleep(Duration::from_millis(50));
+    w.open("b");
+    w.wait_row("b", "waiting", waits_for_memory);
+}
+
+#[test]
+fn a_device_nobody_uses_is_given_up_and_shut_down() {
+    let w = World::with(Some(1), |t| {
+        t.lapse = Duration::from_millis(60);
+        t.idle = Duration::from_millis(60);
+    });
+    let udid = w.opened("a");
+    // An install that takes longer keeps it.
+    w.fake.after("install", |_| {
+        thread::sleep(Duration::from_millis(200));
+        Ok(())
+    });
+    w.install("a").unwrap();
+    let row = w.off("a");
+    assert!(row.lease.is_none());
+    assert!(row.unused);
+    assert!(w.exists(&udid), "its simulator is kept");
+    // Closed by the user it is off for another reason.
+    w.close("a");
+    assert!(!w.row("a").unwrap().unused);
+}
+
+#[test]
+fn a_restarted_chasmd_takes_devices_up_and_checks_them() {
+    let mut w = World::new();
+    let udid = w.opened("a");
+    let before = w.fake.calls().len();
+    w.restart();
+    let row = w.ready("a");
+    assert_eq!(row.udid.as_ref(), Some(&udid));
+    assert!(row.lease.is_some());
+    let calls = w.fake.calls()[before..].to_vec();
+    assert!(calls.contains(&format!("containment {udid}")));
+    assert!(!calls.iter().any(|c| c.starts_with("shutdown")));
+}
+
+/// The app shows what it heard last until it is told otherwise.
+#[test]
+fn a_new_chasmd_says_nothing_of_devices_until_it_knows_them() {
+    let mut w = World::new();
+    w.opened("a");
+    w.core.leave();
+    w.core = core(&w.dir, &w.fake, &w.t, "boot-1");
+    let (stream, peer) = IpcStream::pair().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut peer = BufReader::new(peer);
+    let conn = Arc::new(Conn::new(stream, Limits::default()));
+    let writer = conn.clone();
+    thread::spawn(move || writer.run_writer());
+    // One that leaves meanwhile is told nothing.
+    w.core.subscribe(conn.clone(), SubId(1));
+    w.core.subscribe(conn.clone(), SubId(2));
+    w.core.unsubscribe(conn.id, SubId(1));
+    w.core.changed();
+    w.start(true);
+    let msg = wire::read::<ServerMsg>(&mut peer).unwrap();
+    let Some(ServerMsg::Snapshot {
+        sub: SubId(2),
+        body: TopicSnapshot::Devices { snapshot },
+        ..
+    }) = msg
+    else {
+        panic!("{msg:?}");
+    };
+    assert!(snapshot.enabled);
+    let phase = &snapshot.devices[0].phase;
+    assert!(
+        matches!(phase, DevicePhase::Starting { .. } | DevicePhase::Ready {}),
+        "{phase:?}"
+    );
+}
+
+#[test]
+fn a_request_that_waits_keeps_its_place_over_a_restart() {
+    let mut w = World::with(Some(1), |t| t.lapse = Duration::from_millis(1));
+    w.fake.boot_elsewhere(&["V", "W", "X", "Y"]);
+    w.wait("counted", |s| s.pool.elsewhere == 4);
+    w.open("a");
+    thread::sleep(Duration::from_millis(20));
+    w.restart();
+    w.wait("counted", |s| s.pool.elsewhere == 4);
+    let queued = |r: &DeviceRow| matches!(r.phase, DevicePhase::Queued { .. });
+    w.wait_row("a", "waiting", queued);
+}
+
+#[test]
+fn a_restarted_mac_leaves_no_lease() {
+    let mut w = World::new();
+    let udid = w.opened("a");
+    w.fake.crash(false);
+    w.restart_in("boot-2", true);
+    let row = w.off("a");
+    assert!(row.lease.is_none());
+    assert_eq!(row.udid, Some(udid));
+}
+
+#[test]
+fn a_device_booted_again_outside_is_checked_again() {
+    let w = World::new();
+    let udid = w.opened("a");
+    w.fake.reboot_outside(&udid);
+    let check = format!("containment {udid}");
+    w.wait_for("checked again", || {
+        w.fake.calls().iter().filter(|c| **c == check).count() == 2
+    });
+    w.ready("a");
+}
+
+#[test]
+fn a_lost_database_deletes_nothing() {
+    let mut w = World::new();
+    w.opened("a");
+    w.close("a");
+    w.off("a");
+    let before = w.fake.sims().len();
+    w.core.leave();
+    std::fs::remove_dir_all(w.dir.path().join("data")).unwrap();
+    w.restart();
+    let s = w.wait("listed", |s| s.unrecorded.len() == before);
+    assert!(s.devices.is_empty());
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(w.fake.sims().len(), before);
+}
+
+#[test]
+fn while_off_no_simulator_is_looked_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let core = core(&dir, &fake, &quick(), "boot-1");
+    core.configure(false, Some(1));
+    let managing = core.clone();
+    thread::spawn(move || managing.manage());
+    let open = DeviceCall {
+        worktree: None,
+        from: None,
+        command: DeviceCommand::Open { base: None },
+    };
+    let refused = carry_out(&core, &open, None).unwrap_err();
+    assert!(refused.hint.contains("devices.enabled"));
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(fake.calls(), [""; 0]);
+    assert_eq!(core.snapshot(), DevicesSnapshot::default());
+    core.leave();
+}
+
+#[test]
+fn turning_devices_off_shuts_them_down_and_then_looks_no_more() {
+    let mut w = World::new();
+    let udid = w.opened("a");
+    w.core.configure(false, Some(1));
+    w.wait_for("shut down", || w.booted() == 0);
+    assert!(w.exists(&udid));
+    // Also when it was turned off while no chasmd ran.
+    w.core.configure(true, Some(1));
+    w.opened("a");
+    w.restart_in("boot-1", false);
+    w.wait_for("shut down", || w.booted() == 0);
+    thread::sleep(Duration::from_millis(100));
+    let calls = w.fake.calls().len();
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(w.fake.calls().len(), calls);
+}
+
+#[test]
+fn while_off_what_chasm_made_can_be_deleted_and_nothing_starts() {
+    let mut w = World::new();
+    for name in ["a", "b", "c"] {
+        w.opened(name);
+        w.close(name);
+        w.off(name);
+    }
+    let base = w.core.snapshot().bases[0].id.clone();
+    w.core.configure(false, Some(1));
+    let quiet = |w: &World| {
+        thread::sleep(Duration::from_millis(100));
+        let calls = w.fake.calls().len();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(w.fake.calls().len(), calls);
+        calls
+    };
+    let before = quiet(&w);
+    // They are still listed, for whoever wants to delete them.
+    let listed = w.core.snapshot();
+    assert!(!listed.enabled);
+    assert_eq!((listed.devices.len(), listed.bases.len()), (3, 1));
+
+    let delete = || DeviceCommand::Close { delete: true };
+    for refused in [
+        DeviceCommand::Open { base: None },
+        DeviceCommand::RefreshBase { base: base.clone() },
+        DeviceCommand::Close { delete: false },
+    ] {
+        let refused = w.ask("a", refused).unwrap_err();
+        assert!(refused.hint.contains("devices.enabled"));
+    }
+    w.ask("a", delete()).unwrap();
+    w.wait_for("deleted", || w.fake.sims().len() == 3);
+    quiet(&w);
+    // A worktree that is removed takes its device along.
+    let path = w.worktree("b").path;
+    w.core.forget_worktree(&path);
+    w.core.wind_down();
+    w.wait_for("deleted", || w.fake.sims().len() == 2);
+    // chasmd may stop before it is done.
+    w.core.leave();
+    w.ask("c", delete()).unwrap();
+    w.ask("c", DeviceCommand::DeleteBase { base }).unwrap();
+    w.restart_in("boot-1", false);
+    w.wait_for("deleted", || w.fake.sims().is_empty());
+    assert_eq!(w.core.snapshot(), DevicesSnapshot::default());
+    quiet(&w);
+    let calls = w.fake.calls();
+    let starts = |c: &&String| {
+        ["boot ", "clone ", "create "]
+            .iter()
+            .any(|s| c.starts_with(s))
+    };
+    assert_eq!(calls[before..].iter().find(starts), None);
+}
+
+#[test]
+fn a_removed_worktrees_device_goes_with_it() {
+    let w = World::new();
+    let udid = w.opened("a");
+    let path: PathBuf = w.worktree("a").path.into();
+    w.core.forget_worktree(path.to_str().unwrap());
+    assert_eq!(w.row("a"), None);
+    w.wait_for("deleted", || !w.exists(&udid));
+    // One removed outside Chasm is noticed.
+    let udid = w.opened("a");
+    std::fs::remove_dir_all(&path).unwrap();
+    w.wait_for("deleted", || !w.exists(&udid));
+    // One restored starts afresh.
+    assert_ne!(w.opened("a"), udid);
+}
+
+#[test]
+fn a_session_that_moves_away_gives_up_the_device_it_took() {
+    let w = World::new();
+    let agent = SessionId(ulid::Ulid::generate());
+    let call = DeviceCall {
+        worktree: None,
+        from: Some(agent),
+        command: DeviceCommand::Open { base: None },
+    };
+    carry_out(&w.core, &call, Some(w.worktree("a"))).unwrap();
+    let udid = w.ready("a").udid.unwrap();
+    w.open("b");
+    let a = w.worktree("a").path;
+    // Another's leaving changes nothing.
+    let other = ulid::Ulid::generate().to_string();
+    w.core.session_left(&a, &other);
+    assert!(w.row("a").unwrap().lease.is_some());
+
+    w.core.session_left(&a, &agent.to_string());
+    w.ready("b");
+    assert!(w.off("a").lease.is_none());
+    assert!(w.exists(&udid), "what is on it is kept");
+    // The user's stays.
+    w.core
+        .session_left(&w.worktree("b").path, &agent.to_string());
+    assert!(w.row("b").unwrap().lease.is_some());
+}
+
+#[test]
+fn a_base_can_be_made_anew_and_deleted() {
+    let w = World::new();
+    w.opened("a");
+    let base = w.core.snapshot().bases[0].id.clone();
+    let refresh = || DeviceCommand::RefreshBase { base: base.clone() };
+    w.ask("a", refresh()).unwrap();
+    // It waits for a place as a device does.
+    let state = w.core.snapshot().bases[0].state.clone();
+    assert!(matches!(state, DeviceBaseState::Queued { .. }), "{state:?}");
+    w.close("a");
+    w.wait("ready", |s| {
+        matches!(s.bases[0].state, DeviceBaseState::Ready { .. })
+    });
+    let delete = DeviceCommand::DeleteBase { base: base.clone() };
+    w.ask("a", delete).unwrap();
+    // A device made from it doesn't need it.
+    w.opened("a");
+    w.wait_for("deleted", || w.fake.sims().len() == 1);
+}
+
+#[test]
+fn an_agent_reaches_only_its_own_worktree() {
+    let at = |path: &str| WorktreeRef {
+        project: ProjectId("p".into()),
+        path: path.into(),
+    };
+    let own = Some(at("/w/own"));
+    assert_eq!(reached(None, own.clone()), Ok(at("/w/own")));
+    assert_eq!(reached(own.as_ref(), own.clone()), Ok(at("/w/own")));
+    assert!(reached(Some(&at("/w/other")), own).is_err());
+    assert!(reached(None, None).is_err());
+    assert!(agent_may(&DeviceCommand::Open { base: None }).is_ok());
+    let command = DeviceCommand::DeleteBase { base: "b".into() };
+    assert!(agent_may(&command).is_err(), "{command:?}");
+}
+
+#[test]
+fn a_model_and_system_are_found_by_name() {
+    use super::sim::Simulators;
+    let runtimes = Fake::new().runtimes().unwrap();
+    let names = |model, system| {
+        let (model, system) = pick(&runtimes, model, system)?;
+        Ok::<_, DeviceProblem>((model.name.clone(), system.name.clone()))
+    };
+    let is = |m: &str, s: &str| Ok((m.to_owned(), s.to_owned()));
+    assert_eq!(names(None, None), is("iPhone 18", "iOS 27.3"));
+    assert_eq!(names(None, Some("26.5")), is("iPhone 17", "iOS 26.5"));
+    assert_eq!(names(Some("iphone 16"), None), is("iPhone 16", "iOS 26.5"));
+    assert!(names(Some("iPhone 3"), None).is_err());
+    assert!(
+        names(None, Some("9"))
+            .unwrap_err()
+            .hint
+            .contains("iOS 27.3")
+    );
+    assert!(pick(&[], None, None).is_err());
+}
+
+#[test]
+fn what_is_installed_is_published_to_choose_from() {
+    let w = World::new();
+    let now = w.wait("looked for", |s| !s.installed.is_empty());
+    let newest = now.installed.last().unwrap();
+    assert_eq!(newest.system, "iOS 27.3");
+    // Each can be asked for by the names published.
+    let model = newest.models[0].clone();
+    let base = w.ask(
+        "one",
+        DeviceCommand::AddBase {
+            model: Some(model.clone()),
+            system: Some(newest.system.clone()),
+            apps: Vec::new(),
+        },
+    );
+    let base = base.unwrap();
+    let made = w.wait("recorded", |s| s.bases.iter().any(|b| b.id == base));
+    assert_eq!(made.bases[0].model, model);
+}
+
+/// Has the next copy wait: the first tells that it has begun, the second
+/// ends it.
+fn slow_copy(w: &World) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (begun, begins) = std::sync::mpsc::channel();
+    let (end, ends) = std::sync::mpsc::channel();
+    let ends = std::sync::Mutex::new(ends);
+    w.fake.after("clone", move |_| {
+        let _ = begun.send(());
+        let _ = ends.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        Ok(())
+    });
+    (begins, end)
+}
+
+#[test]
+fn a_base_is_deleted_only_once_nothing_is_copied_from_it() {
+    for delete in [true, false] {
+        let w = World::with(Some(2), |_| ());
+        w.opened("a");
+        let base = w.core.snapshot().bases[0].id.clone();
+        let from = {
+            let db = w.core.db();
+            let base = super::store::base(&db, &base).unwrap().unwrap();
+            base.sim.udid.unwrap()
+        };
+        let (begun, end) = slow_copy(&w);
+        w.open("b");
+        begun.recv().unwrap();
+        let command = match delete {
+            true => DeviceCommand::DeleteBase { base },
+            false => DeviceCommand::RefreshBase { base },
+        };
+        w.ask("b", command).unwrap();
+        thread::sleep(Duration::from_millis(80));
+        assert!(w.exists(&from), "delete: {delete}");
+        end.send(()).unwrap();
+        let row = w.ready("b");
+        assert_eq!(row.problem, None, "delete: {delete}");
+        w.wait_for("deleted", || !w.exists(&from));
+    }
+}
+
+#[test]
+fn a_copy_that_outlives_its_chasmd_keeps_its_source() {
+    let mut w = World::new();
+    let core = Arc::downgrade(&w.core);
+    w.fake.after("clone", move |fake| {
+        fake.linger();
+        core.upgrade().unwrap().leave();
+        Ok(())
+    });
+    w.open("a");
+    w.wait_for("half made", || w.fake.sims().len() == 2);
+    thread::sleep(Duration::from_millis(20));
+    let [from, copy] = [0, 1].map(|n| w.fake.sims()[n].udid.clone());
+    w.restart();
+    w.close("a");
+    let base = w.wait("a base", |s| !s.bases.is_empty()).bases[0]
+        .id
+        .clone();
+    w.ask("a", DeviceCommand::DeleteBase { base }).unwrap();
+    thread::sleep(w.t.settle * 2);
+    assert!(w.exists(&from));
+    w.fake.end_copies();
+    // The device may have been copied anew before it was closed, and keeps that.
+    let gone = || !w.exists(&from) && !w.exists(&copy);
+    w.wait_for("both deleted", gone);
+}
+
+/// Who has control of a device.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    ByNobody,
+    ByUser,
+    ByItself,
+    ByAnother,
+    ByAnotherIdle,
+    /// Its shim isn't connected yet.
+    Unknown,
+}
+
+/// What can be done to a device.
+#[derive(Clone, Copy, Debug)]
+enum Doing {
+    Close,
+    Delete,
+    Install,
+    Reset,
+}
+
+fn agent() -> SessionId {
+    SessionId(ulid::Ulid::generate())
+}
+
+/// Whether `who`, or the user, gets to do it.
+fn gets_to(doing: Doing, held: Held, by_user: bool) -> bool {
+    let w = World::new();
+    w.opened("a");
+    w.install("a").unwrap();
+    let path = w.worktree("a").path;
+    w.wait_row("a", "without a viewer", |r| {
+        let link = r.run.as_ref().map(|r| &r.link);
+        matches!(link, Some(DeviceLink::Unavailable { .. }))
+    });
+    let me = agent();
+    let other = |session: String| {
+        Some(Some(Actor::Agent {
+            session,
+            turn: None,
+        }))
+    };
+    let another = || other(agent().to_string());
+    let control = match held {
+        Held::ByNobody => Some(None),
+        Held::ByUser => Some(Some(Actor::User)),
+        Held::ByItself => other(me.to_string()),
+        Held::ByAnother | Held::ByAnotherIdle => another(),
+        Held::Unknown => None,
+    };
+    let ago = Duration::from_secs(if held == Held::ByAnotherIdle { 121 } else { 5 });
+    w.core.run_of(&path).unwrap().1.pretend(control, ago);
+
+    let before = w.fake.calls().len();
+    let did = |op: &str| w.fake.calls()[before..].iter().any(|c| c.starts_with(op));
+    let bundle = APP.to_owned();
+    let from = (!by_user).then_some(me);
+    let command = |command: DeviceCommand, op: &str| {
+        let done = match from {
+            None => w.ask("a", command),
+            Some(me) => w.by(me, command),
+        };
+        if done.is_err() {
+            assert!(!did(op), "refused, and done all the same");
+            assert!(w.row("a").unwrap().lease.is_some());
+        }
+        done.is_ok()
+    };
+    match doing {
+        Doing::Close => command(DeviceCommand::Close { delete: false }, "shutdown"),
+        Doing::Delete => command(DeviceCommand::Close { delete: true }, "shutdown"),
+        Doing::Install => {
+            let app = "/build/App.app".into();
+            command(DeviceCommand::Install { app }, "install")
+        }
+        Doing::Reset => command(DeviceCommand::ResetApp { bundle }, "reset"),
+    }
+}
+
+#[test]
+fn what_an_agent_may_do_to_a_device_depends_only_on_who_holds_it() {
+    let doing = [Doing::Close, Doing::Delete, Doing::Install, Doing::Reset];
+    let holders = [
+        (Held::ByNobody, true),
+        (Held::ByUser, false),
+        (Held::ByItself, true),
+        (Held::ByAnother, false),
+        (Held::ByAnotherIdle, true),
+        (Held::Unknown, false),
+    ];
+    let wrong = std::sync::Mutex::new(Vec::new());
+    thread::scope(|s| {
+        for doing in doing {
+            let wrong = &wrong;
+            s.spawn(move || {
+                for (held, may) in holders {
+                    if gets_to(doing, held, false) != may {
+                        wrong.lock().unwrap().push(format!("{doing:?} {held:?}"));
+                    }
+                    // The user always does.
+                    if !gets_to(doing, held, true) {
+                        wrong
+                            .lock()
+                            .unwrap()
+                            .push(format!("{doing:?} {held:?} by user"));
+                    }
+                }
+            });
+        }
+    });
+    let mut wrong = wrong.into_inner().unwrap();
+    wrong.sort();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_agent_that_opens_the_users_device_doesnt_take_it() {
+    let w = World::new();
+    w.opened("a");
+    let a = w.worktree("a").path;
+    let (one, two) = (agent(), agent());
+    let open = || DeviceCommand::Open { base: None };
+    w.by(one, open()).unwrap();
+    w.core.session_left(&a, &one.to_string());
+    assert!(w.row("a").unwrap().lease.is_some(), "it is the user's");
+
+    // Of two agents, the last has it.
+    w.close("a");
+    w.off("a");
+    w.by(one, open()).unwrap();
+    w.by(two, open()).unwrap();
+    w.core.session_left(&a, &one.to_string());
+    assert!(w.row("a").unwrap().lease.is_some());
+    w.core.session_left(&a, &two.to_string());
+    assert!(w.row("a").unwrap().lease.is_none());
+}
+
+#[test]
+fn a_mac_without_a_system_is_known_to_have_none() {
+    let w = World::new();
+    assert!(w.wait("looked for", |s| s.looked).installed.len() > 1);
+}
+
+#[test]
+fn a_missing_xcode_is_told_until_there_is_one() {
+    let w = World::with(None, |t| t.housekeeping = Duration::from_millis(1));
+    w.fake.fault(
+        "list",
+        Fault::Fail(SimError::NoXcode(
+            "xcrun: error: unable to find utility".into(),
+        )),
+    );
+    let told = w.wait("told", |s| s.problem.is_some()).problem.unwrap();
+    assert_eq!(told.message, "Chasm needs Xcode for its devices");
+    assert!(!told.hint.contains("xcrun"), "{told:?}");
+    w.wait("over", |s| s.problem.is_none());
+}

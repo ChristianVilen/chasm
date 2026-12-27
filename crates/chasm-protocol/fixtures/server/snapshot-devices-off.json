@@ -1,0 +1,19 @@
+{
+  "Snapshot": {
+    "sub": 6,
+    "seq": 4,
+    "body": {
+      "Devices": {
+        "snapshot": {
+          "enabled": false,
+          "pool": {
+            "limit": 0,
+            "total": 0,
+            "booted": 0,
+            "elsewhere": 0
+          }
+        }
+      }
+    }
+  }
+}

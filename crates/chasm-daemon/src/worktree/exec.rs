@@ -57,6 +57,7 @@ pub(super) fn run(
         && matches!(concluded.result, ActResult::Done { .. })
     {
         board::gone(shared, &plan.path);
+        shared.devices.worktree_gone(&plan.path);
     }
     let Concluded {
         result,
@@ -977,6 +978,7 @@ fn undo(
         .map_err(|e| e.message)?;
     plan.unplace(ctx.tools)?;
     bring::given_up(op, ctx.tools);
+    shared.devices.worktree_gone(&plan.path);
     if let Err(e) = shared.with_db(|db| {
         db.execute(
             "UPDATE checkout_history SET removed = 1 WHERE project_id = ?1 AND path = ?2",

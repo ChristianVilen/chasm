@@ -11,18 +11,22 @@ use chasm_protocol::layout::{
     WorktreeLayout,
 };
 use chasm_protocol::{
-    ActResult, Action, Created, DraftRev, FetchBody, FetchReq, MoveOptions, MoveTarget, Rejection,
-    SendMode, SetupStage, Topic, WorktreeOpKind, WorktreeOpState, WorktreeRef, WorktreeStage,
+    ActResult, Action, Created, DeviceCall, DeviceCommand, DevicePhase, DeviceRow, DraftRev,
+    FetchBody, FetchReq, MoveOptions, MoveTarget, Rejection, SendMode, SetupStage, Topic,
+    WorktreeOpKind, WorktreeOpState, WorktreeRef, WorktreeStage,
 };
 
+use crate::devices::{BLANK, pretend};
 use crate::support::app::App;
 use crate::support::wait_until;
-use crate::worktrees::{Fixture, alive, created, done, failure, git, op_row, told, wait_for_pid};
+use crate::worktrees::{
+    Fixture, alive, begin_manual_removal, created, done, failure, git, op_row, told, wait_for_pid,
+};
 
 const RESPOND: &str = "### respond";
 
 /// A session in the main checkout.
-fn session(fx: &Fixture, app: &mut App) -> SessionId {
+pub(crate) fn session(fx: &Fixture, app: &mut App) -> SessionId {
     match app.act(Action::NewSession {
         parent: None,
         harness: Harness::Claude,
@@ -58,7 +62,7 @@ fn once_stopped(app: &mut App, action: &Action) -> ActResult {
     result
 }
 
-fn send(app: &mut App, session: SessionId, text: &str) {
+pub(crate) fn send(app: &mut App, session: SessionId, text: &str) {
     let sent = once_stopped(
         app,
         &Action::Send {
@@ -98,7 +102,7 @@ fn dirs(fx: &Fixture) -> Vec<String> {
     .collect()
 }
 
-fn idle(fx: &Fixture, session: SessionId) {
+pub(crate) fn idle(fx: &Fixture, session: SessionId) {
     let id = session.to_string();
     wait_until("the turn to end", || {
         let state = fx.live.live_state(&id);
@@ -130,7 +134,7 @@ fn to_new(session: SessionId, name: &str) -> Action {
     }
 }
 
-fn to_path(session: SessionId, path: &Path) -> Action {
+pub(crate) fn to_path(session: SessionId, path: &Path) -> Action {
     Action::MoveSession {
         session,
         to: MoveTarget::Worktree {
@@ -157,6 +161,22 @@ fn refused(result: ActResult) -> String {
     }
 }
 
+/// Starts chasmd anew with `devices` in its config, over pretended
+/// simulators.
+pub(crate) fn with_devices(fx: &mut Fixture, devices: &str) {
+    pretend(&mut fx.live, Some(devices), BLANK);
+}
+
+/// What `worktree` has of a device.
+pub(crate) fn device(app: &App, devices: TopicHandle, worktree: &WorktreeRef) -> Option<DeviceRow> {
+    match &app.store.get(devices)?.view {
+        View::Devices(d) => (d.devices.iter())
+            .find(|d| d.worktree == *worktree)
+            .cloned(),
+        _ => None,
+    }
+}
+
 fn cwd(fx: &Fixture, session: SessionId) -> String {
     (fx.live.env.db())
         .query_row(
@@ -168,7 +188,7 @@ fn cwd(fx: &Fixture, session: SessionId) -> String {
 }
 
 /// What the timeline shows of its prompts and moves.
-fn story(fx: &Fixture, session: SessionId) -> Vec<String> {
+pub(crate) fn story(fx: &Fixture, session: SessionId) -> Vec<String> {
     let said = |item: Item| match item.body {
         ItemBody::UserMessage { text, .. } => Some(text),
         ItemBody::Notice {
@@ -712,6 +732,66 @@ fn a_side_chat_follows_its_chat() {
         })
     });
     assert_eq!(note_dir(&fx, &mut app, side), path);
+}
+
+#[test]
+fn a_moved_session_gives_up_its_device_and_may_use_the_new_worktrees() {
+    let mut fx = Fixture::with_scripts(30_000, &[]);
+    with_devices(&mut fx, "enabled: true");
+    let mut app = App::new(&fx.live);
+    let devices = app.subscribe(Topic::Devices {});
+    let (old, new) = (fx.worktree("old"), fx.worktree("new"));
+    created(&app.act(fx.create("old", false)));
+    created(&app.act(fx.create("new", false)));
+    let id = session(&fx, &mut app);
+    created(&app.act(to_path(id, &fx.path("old"))));
+    let open = |worktree: Option<&WorktreeRef>| {
+        Action::Device(DeviceCall {
+            worktree: worktree.cloned(),
+            from: Some(id),
+            command: DeviceCommand::Open { base: None },
+        })
+    };
+    let ready = |d: DeviceRow| d.phase == DevicePhase::Ready {};
+    done(&app.act(open(None)));
+    app.wait("the old worktree's device", |app| {
+        device(app, devices, &old).is_some_and(ready)
+    });
+
+    created(&app.act(to_path(id, &fx.path("new"))));
+    app.wait("the device to be given up", |app| {
+        device(app, devices, &old).is_some_and(|d| d.lease.is_none())
+    });
+    let refused = app.act(open(Some(&old)));
+    assert!(
+        matches!(
+            refused,
+            ActResult::Rejected {
+                reason: Rejection::Device(_)
+            }
+        ),
+        "{refused:?}"
+    );
+    // One device runs at a time, so this one has the other's place.
+    done(&app.act(open(None)));
+    app.wait("the new worktree's device", |app| {
+        device(app, devices, &new).is_some_and(ready)
+    });
+    assert!(device(&app, devices, &old).is_some(), "it is kept");
+
+    // Removing the old worktree takes its device, and only that.
+    let op = begin_manual_removal(&mut app, old.clone());
+    let removed = app.ack(op);
+    assert!(matches!(removed, ActResult::Done { .. }), "{removed:?}");
+    app.wait("its device to go", |app| {
+        device(app, devices, &old).is_none()
+    });
+    assert!(device(&app, devices, &new).is_some_and(ready));
+    done(&app.act(Action::Device(DeviceCall {
+        worktree: None,
+        from: Some(id),
+        command: DeviceCommand::Close { delete: true },
+    })));
 }
 
 #[test]

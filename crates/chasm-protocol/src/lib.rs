@@ -64,6 +64,7 @@
 
 mod action;
 pub mod ctl;
+mod device;
 mod fetch;
 mod git;
 mod impact;
@@ -91,6 +92,7 @@ pub use chasm_model::{
     self as model, ActionId, DividerId, Harness, InstanceId, PaneId, RunSeq, SessionId, TerminalId,
     WindowId,
 };
+pub use device::*;
 pub use fetch::*;
 pub use git::*;
 pub use impact::*;
@@ -114,4 +116,4 @@ pub use watch::*;
 /// and refuses a `Hello` whose range lacks it, so a client built for
 /// another version is stopped at the handshake instead of failing on rows
 /// it can't decode.
-pub const PROTOCOL: u16 = 160;
+pub const PROTOCOL: u16 = 161;

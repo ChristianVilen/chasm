@@ -78,6 +78,8 @@ pub fn rejection(reason: &Rejection) -> String {
         Rejection::CreateProjectFailed { path, message } => {
             format!("could not create project at {path}: {message}")
         }
+        Rejection::Device(problem) if problem.hint.is_empty() => problem.message.clone(),
+        Rejection::Device(problem) => format!("{}. {}", problem.message, problem.hint),
         Rejection::WorktreeFailed(failure) => {
             let mut message = failure.message.clone();
             if !failure.output.trim().is_empty() {

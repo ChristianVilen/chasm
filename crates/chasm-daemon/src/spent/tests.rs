@@ -234,21 +234,16 @@ fn pi_counts_compactions_tools_and_usage_entries_and_no_unknown_price() {
 fn an_upgrade_counts_pi_s_chats_again() {
     for (harness, left) in [(Harness::Pi, 0), (Harness::Codex, 1)] {
         let chat = Chat::new(harness, None);
-        let path = (chat.source.dir(SESSION, RunSeq(1)).ancestors())
-            .find_map(|dir| Some(dir.join(crate::db::DB_FILE)).filter(|p| p.exists()))
-            .unwrap();
         chat.db
             .execute_batch(&format!(
                 "INSERT INTO chat_usage VALUES ('{SESSION}', 1, 0, '', 0, 0, 1, 1, 1, 1, 0);
                  INSERT INTO chat_usage_read VALUES ('{SESSION}', 1, 9, '{{}}');
-                 DROP TABLE deleted_sessions;
-                 ALTER TABLE run_jsonl DROP COLUMN clone_tried;
-                 ALTER TABLE runs DROP COLUMN packed;
-                 PRAGMA user_version = 49;",
+                 {}",
+                include_str!("../../migrations/0050_pi_usage.sql"),
             ))
             .unwrap();
-        let db = crate::db::open(&path).unwrap();
-        let rows: i64 = db
+        let rows: i64 = chat
+            .db
             .query_row(
                 "SELECT (SELECT count(*) FROM chat_usage) + (SELECT count(*) FROM chat_usage_read)",
                 [],

@@ -1080,6 +1080,7 @@ enum Route {
     Session(String),
     Jobs,
     StatusBar,
+    Devices,
     /// Unsubscribed. The owning actor drops the subscription from the
     /// connection's queue later, so the ID stays taken: a new subscription
     /// under it could be dropped by that late unsubscribe.
@@ -1184,12 +1185,13 @@ fn serve_conn(shared: &Arc<Shared>, stream: IpcStream, slot: Arc<ConnSlot>, shut
     if routes.values().any(|r| matches!(r, Route::StatusBar)) {
         shared.status_bar().tell(StatusBarMsg::Closed(conn.id));
     }
+    shared.devices.closed(conn.id);
     crate::merge_removal::closed(shared, conn.id);
     let sessions: std::collections::HashSet<String> = routes
         .into_values()
         .filter_map(|r| match r {
             Route::Session(session) => Some(session),
-            Route::Global | Route::Jobs | Route::StatusBar | Route::Gone => None,
+            Route::Global | Route::Jobs | Route::StatusBar | Route::Devices | Route::Gone => None,
         })
         .collect();
     for session in sessions {
@@ -1239,6 +1241,10 @@ fn handle(
                     sub,
                 });
             }
+            Topic::Devices {} => {
+                routes.insert(sub, Route::Devices);
+                shared.devices.subscribe(conn.clone(), sub);
+            }
             Topic::Live { session } | Topic::Timeline { session, .. } => {
                 let session = session.to_string();
                 routes.insert(sub, Route::Session(session.clone()));
@@ -1255,6 +1261,7 @@ fn handle(
                 let conn = conn.id;
                 (shared.status_bar()).tell(StatusBarMsg::Unsubscribe { conn, sub });
             }
+            Some(Route::Devices) => shared.devices.unsubscribe(conn.id, sub),
             Some(Route::Gone) => {}
             None => {
                 routes.remove(&sub);

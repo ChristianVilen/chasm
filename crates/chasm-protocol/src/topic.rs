@@ -3,6 +3,7 @@
 use chasm_model::{ActionId, Item, ItemId, ScopeId, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
+use crate::device::DevicesSnapshot;
 use crate::index::{
     DaemonRow, ProjectId, ProjectRow, SessionSummary, TerminalRow, WorktreeOpRow, WorktreeRef,
     WorktreeRow,
@@ -46,6 +47,9 @@ pub enum Topic {
     /// program in the `statusbar` folder. The programs run while some
     /// connection holds this subscription.
     StatusBar {},
+    /// The simulators chasmd owns: a whole [`DevicesSnapshot`] on every
+    /// change. No `Delta` comes.
+    Devices {},
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -104,6 +108,9 @@ pub enum TopicSnapshot {
     /// [`Row::StatusItem`]s, changed by `Upsert` and `Remove`.
     StatusBar {
         rows: Vec<Row>,
+    },
+    Devices {
+        snapshot: Box<DevicesSnapshot>,
     },
 }
 

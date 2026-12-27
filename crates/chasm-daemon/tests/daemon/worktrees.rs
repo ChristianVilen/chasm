@@ -2,6 +2,7 @@
 //! restoring worktrees of a disposable repository whose `.chasm.yaml`
 //! runs its hooks through a recording `hook_shell`.
 
+use crate::moves::{device, with_devices};
 use crate::support;
 
 use std::fs;
@@ -14,10 +15,10 @@ use chasm_client::{TopicHandle, View};
 use chasm_daemon::worktree::NAMING_BIN_ENV;
 use chasm_model::{ActionId, SessionId, TerminalId};
 use chasm_protocol::{
-    ActResult, Action, CleanupReason, ClientKind, Created, FetchBody, FetchReq, Hold, ProjectId,
-    Rejection, RemovalPolicy, RemovedBranch, Row, SendMode, SetupStage, TerminalLifecycle,
-    TerminalRow, Topic, WorktreeAgentState, WorktreeFailure, WorktreeOpKind, WorktreeOpRow,
-    WorktreeOpState, WorktreeRef, WorktreeStage,
+    ActResult, Action, CleanupReason, ClientKind, Created, DeviceCall, DeviceCommand, DevicePhase,
+    FetchBody, FetchReq, Hold, ProjectId, Rejection, RemovalPolicy, RemovedBranch, Row, SendMode,
+    SetupStage, TerminalLifecycle, TerminalRow, Topic, WorktreeAgentState, WorktreeFailure,
+    WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeRef, WorktreeStage,
 };
 use support::app::App;
 use support::live::{Live, link_script};
@@ -331,7 +332,7 @@ fn indexed(app: &App, index: TopicHandle, path: &str) -> bool {
         .any(|r| matches!(r, Row::Worktree(w) if w.path == path))
 }
 
-fn inspect(app: &mut App, worktree: WorktreeRef) -> chasm_protocol::WorktreeInspection {
+pub(crate) fn inspect(app: &mut App, worktree: WorktreeRef) -> chasm_protocol::WorktreeInspection {
     match app.fetch(FetchReq::InspectWorktree { worktree }) {
         Ok(FetchBody::InspectWorktree { inspection }) => *inspection,
         other => panic!("{other:?}"),
@@ -4684,7 +4685,7 @@ fn a_queued_merge_beside_a_working_agent_asks_at_its_turn() {
     assert_eq!(git(&fx.path("own"), &["rev-parse", "HEAD"]), own);
 }
 
-fn begin_manual_removal(app: &mut App, worktree: WorktreeRef) -> ActionId {
+pub(crate) fn begin_manual_removal(app: &mut App, worktree: WorktreeRef) -> ActionId {
     let token = inspect(app, worktree.clone()).token.unwrap();
     let op = chasm_client::new_action_id();
     app.client
@@ -4783,6 +4784,54 @@ pre_remove:
     };
     assert_eq!(restore(&mut app, "on-c"), stacked);
     assert_eq!(restore(&mut app, "apart"), apart);
+}
+
+/// Worktrees removed at the same time each take their own device with them,
+/// and leave the others'.
+#[test]
+fn worktrees_removed_together_take_their_devices() {
+    // Neither removal goes on until both are in their hooks.
+    const HOOKS: &str = r#"
+pre_remove:
+  - |
+    touch "$CHASM_PROJECT_ROOT/../$CHASM_HANDLE.in"
+    while [ ! -e "$CHASM_PROJECT_ROOT/../one.in" ] || [ ! -e "$CHASM_PROJECT_ROOT/../two.in" ]
+    do sleep 0.05; done
+"#;
+    let mut fx = Fixture::with_hooks(30_000, HOOKS, "", &[]);
+    with_devices(&mut fx, "enabled: true, max: 3");
+    let mut app = App::new(&fx.live);
+    let devices = app.subscribe(Topic::Devices {});
+    let command = |worktree: &WorktreeRef, command| {
+        Action::Device(DeviceCall {
+            worktree: Some(worktree.clone()),
+            from: None,
+            command,
+        })
+    };
+    let trees = ["one", "two", "kept"].map(|name| {
+        created(&app.act(fx.create(name, false)));
+        let worktree = fx.worktree(name);
+        done(&app.act(command(&worktree, DeviceCommand::Open { base: None })));
+        worktree
+    });
+    let ready = |app: &App, of: &WorktreeRef| {
+        device(app, devices, of).is_some_and(|d| d.phase == DevicePhase::Ready {})
+    };
+    app.wait("three devices", |app| trees.iter().all(|w| ready(app, w)));
+
+    let [one, two, kept] = trees;
+    let ops = [&one, &two].map(|w| begin_manual_removal(&mut app, w.clone()));
+    for result in app.acks(ops) {
+        assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+    }
+    app.wait("their devices to go", |app| {
+        [&one, &two]
+            .iter()
+            .all(|w| device(app, devices, w).is_none())
+    });
+    assert!(ready(&app, &kept));
+    done(&app.act(command(&kept, DeviceCommand::Close { delete: true })));
 }
 
 #[test]

@@ -37,6 +37,7 @@ use chasm_model::{ActionId, Harness, SessionId};
 use chasm_protocol::{ActResult, Action, HistoryDeletion, Rejection, ServerMsg};
 use rusqlite::{Connection, params};
 
+use crate::devices::with_side_chats;
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
 use crate::source::RunSource;
@@ -567,13 +568,6 @@ fn delete(
     Ok(())
 }
 
-/// The side chats of chasm session `session`.
-fn side_chats(db: &Connection, session: &str) -> rusqlite::Result<Vec<String>> {
-    db.prepare("SELECT session_id FROM sessions WHERE side_chat_of = ?1")?
-        .query_map([session], |r| r.get(0))?
-        .collect()
-}
-
 /// Deletes `harness`'s session `native_id` as planned now, if that is
 /// what was `confirmed`; the chasm sessions it deleted with it.
 fn delete_now(
@@ -595,8 +589,7 @@ fn delete_now(
         let mut sessions = Vec::new();
         for session in &plan.archived {
             let id = session.to_string();
-            sessions.extend(side_chats(db, &id)?);
-            sessions.push(id);
+            sessions.extend(with_side_chats(db, &id)?);
         }
         Ok(Some((plan.behind, sessions)))
     });
@@ -645,7 +638,9 @@ fn delete_now(
         let id = session.to_string();
         // Found before its rows go: its side chats are deleted with it,
         // as DeleteSideChat would.
-        let sides = side_chats(&tx, &id).map_err(|e| internal(e.to_string()))?;
+        let mut sides = with_side_chats(&tx, &id).map_err(|e| internal(e.to_string()))?;
+        // The session itself, which is last.
+        sides.pop();
         if !purge(&tx, shared.engine().source(), &id).map_err(|e| internal(e.to_string()))? {
             continue;
         }

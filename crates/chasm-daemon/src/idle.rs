@@ -44,6 +44,7 @@ pub(crate) fn watch(shared: Arc<Shared>, after: Duration, shutdown: Sender<()>) 
                 if stop_if_idle(&shared) {
                     eprintln!("chasmd: idle for {}s; exiting", after.as_secs());
                     end_runs(&shared);
+                    shared.devices.end();
                     let _ = shutdown.send(());
                     return;
                 }

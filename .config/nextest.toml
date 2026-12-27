@@ -37,7 +37,7 @@ command = "scripts/build-test-fixture chasm chasm CHASM_TEST_CHASM_BIN"
 
 [[profile.default.scripts]]
 filter = "package(chasm-daemon) & kind(test)"
-setup = ["fake-claude", "fake-agy", "fake-pi", "fake-codex", "chasm-shim", "chasmd"]
+setup = ["fake-claude", "fake-agy", "fake-pi", "fake-codex", "chasm-shim", "chasm-device-shim", "chasmd"]
 
 [[profile.default.scripts]]
 filter = "package(chasm-shim) & binary(agent)"

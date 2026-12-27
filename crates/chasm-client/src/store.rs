@@ -22,8 +22,9 @@ use std::fmt;
 use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use chasm_protocol::layout::{LayoutRev, WorkspaceSelection, WorktreeLayout, validate_workspace};
 use chasm_protocol::{
-    AppConfig, ItemRev, JobsSnapshot, Key, LiveSnapshot, Op, PageCursor, ProjectId, Row, ServerMsg,
-    StatusItemRow, SubId, TimelinePos, TimelineRow, Topic, TopicSnapshot, WorktreeRef,
+    AppConfig, DevicesSnapshot, ItemRev, JobsSnapshot, Key, LiveSnapshot, Op, PageCursor,
+    ProjectId, Row, ServerMsg, StatusItemRow, SubId, TimelinePos, TimelineRow, Topic,
+    TopicSnapshot, WorktreeRef,
 };
 
 use crate::core::{ConnState, Event, TopicHandle};
@@ -73,6 +74,8 @@ pub enum View {
     /// The user's status bar items by file name. The config has the order
     /// they show in.
     StatusBar(BTreeMap<String, StatusItemRow>),
+    /// Replaced whole by each snapshot.
+    Devices(Box<DevicesSnapshot>),
 }
 
 /// The `Workspace` topic's state. A delta applies whole or not at all, and
@@ -518,6 +521,7 @@ fn snapshot_view(
             }
             Ok(View::StatusBar(items))
         }
+        (Topic::Devices {}, TopicSnapshot::Devices { snapshot }) => Ok(View::Devices(snapshot)),
         (
             Topic::Workspace {},
             TopicSnapshot::Workspace {

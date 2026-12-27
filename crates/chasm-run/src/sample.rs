@@ -199,6 +199,16 @@ pub fn memory_used() -> Option<u64> {
     os::memory_used()
 }
 
+/// How many bytes of memory the system holds in one, where it compresses
+/// what isn't used: 1 or more, `None` if nothing is compressed or it can't
+/// be read. macOS only.
+pub fn compression_ratio() -> Option<f64> {
+    #[cfg(target_os = "macos")]
+    return os::compression_ratio();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 /// The host's logical CPUs.
 pub fn logical_cpus() -> Option<u32> {
     os::logical_cpus()

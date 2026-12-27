@@ -1540,6 +1540,7 @@ fn decide(
         | Action::DismissRunaway { .. }
         | Action::StopProcesses { .. }
         | Action::StopJob { .. }
+        | Action::Device(_)
         | Action::SetDefaultMode { .. }
         | Action::SetConfig { .. }
         | Action::AddProjectRoot { .. }

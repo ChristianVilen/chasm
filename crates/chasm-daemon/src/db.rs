@@ -69,6 +69,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0051_deleted_sessions.sql"),
     include_str!("../migrations/0052_transcript_clones.sql"),
     include_str!("../migrations/0053_packed_output.sql"),
+    include_str!("../migrations/0054_devices.sql"),
 ];
 
 #[derive(Debug)]
@@ -279,6 +280,12 @@ mod tests {
                 "claude_configs",
                 "daemon",
                 "deleted_sessions",
+                "device_bases",
+                "device_copies",
+                "device_costs",
+                "device_leases",
+                "device_trash",
+                "devices",
                 "display_state",
                 "dispositions",
                 "draft_stash",
@@ -1023,6 +1030,22 @@ mod tests {
                 Null,
             ]
         );
+    }
+
+    #[test]
+    fn a_worktree_has_one_device() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = open(&tmp.path().join(DB_FILE)).unwrap();
+        let add = |id: &str, worktree: &str| {
+            conn.execute(
+                "INSERT INTO devices (device_id, project_id, worktree, base_id, model, system, \
+                 used_ms) VALUES (?1, 'p', ?2, 'b', 'm', 's', 1)",
+                [id, worktree],
+            )
+        };
+        add("one", "/w").unwrap();
+        assert!(add("second", "/w").is_err());
+        add("other", "/x").unwrap();
     }
 
     /// Watches from when the user started each: those never started go,

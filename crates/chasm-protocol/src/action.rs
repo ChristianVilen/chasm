@@ -355,6 +355,9 @@ pub enum Action {
         session: SessionId,
         change: GoalChange,
     },
+    /// Asks something of a worktree's device or of a base. Done with
+    /// [`Created::Device`]; rejected as [`Rejection::Device`].
+    Device(crate::DeviceCall),
     /// Stops flagging the job named by the process `pid` that started at
     /// `start_us` as running away, until that process ends. Kept until
     /// chasmd exits; succeeds even if there is no such job.
@@ -1465,6 +1468,7 @@ pub enum Created {
     MoveWaits {
         op: ActionId,
     },
+    Device(crate::DeviceDone),
     /// The project an `OpenProject` registered or found, and its main
     /// worktree.
     Project {
@@ -1667,6 +1671,7 @@ pub enum Rejection {
         message: String,
     },
     WorktreeFailed(WorktreeFailure),
+    Device(crate::DeviceProblem),
     /// The worktree changed since the inspection the removal named, so
     /// nothing was deleted: `changes` says how, and `inspection` is a new
     /// one to show, if chasmd could make it. `snapshot` is the ref of a

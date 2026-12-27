@@ -550,10 +550,7 @@ pub fn memory_size() -> Option<u64> {
     sysctl_int::<u64>(c"hw.memsize")
 }
 
-/// The host's memory in use, in bytes, as Activity Monitor's Memory Used
-/// counts it: app memory (anonymous pages less purgeable ones), wired
-/// memory and what the compressor holds.
-pub fn memory_used() -> Option<u64> {
+fn vm_stats() -> Option<libc::vm_statistics64> {
     static HOST: OnceLock<libc::mach_port_t> = OnceLock::new();
     // One send right for the process's life: each call would add one.
     // SAFETY: no preconditions.
@@ -569,11 +566,15 @@ pub fn memory_used() -> Option<u64> {
             &mut count,
         )
     };
-    if rc != libc::KERN_SUCCESS {
-        return None;
-    }
     // SAFETY: zeroed, then filled as far as the kernel knows the flavor.
-    let stats = unsafe { stats.assume_init() };
+    (rc == libc::KERN_SUCCESS).then(|| unsafe { stats.assume_init() })
+}
+
+/// The host's memory in use, in bytes, as Activity Monitor's Memory Used
+/// counts it: app memory (anonymous pages less purgeable ones), wired
+/// memory and what the compressor holds.
+pub fn memory_used() -> Option<u64> {
+    let stats = vm_stats()?;
     // SAFETY: a constant the kernel sets before the process runs.
     let page = unsafe { libc::vm_page_size } as u64;
     let pages = u64::from(
@@ -583,6 +584,14 @@ pub fn memory_used() -> Option<u64> {
     ) + u64::from(stats.wire_count)
         + u64::from(stats.compressor_page_count);
     Some(pages * page)
+}
+
+/// Pages in the compressor per page it takes.
+pub fn compression_ratio() -> Option<f64> {
+    let stats = vm_stats()?;
+    let held = stats.total_uncompressed_pages_in_compressor;
+    let taken = u64::from(stats.compressor_page_count);
+    (taken > 0).then(|| (held as f64 / taken as f64).max(1.0))
 }
 
 /// The host's logical CPUs (`hw.logicalcpu`).
