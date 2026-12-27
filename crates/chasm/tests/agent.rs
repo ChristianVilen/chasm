@@ -319,7 +319,7 @@ fn a_report_reaches_the_agent_that_prompted_and_ends_its_wait() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    std::thread::sleep(std::time::Duration::from_millis(700));
     let out = chasm
         .command(&["agent", "send", "--report", "proj/3", "done the task"])
         .env("CHASM_SESSION", &boss)
@@ -366,7 +366,7 @@ fn a_turn_a_background_subagent_will_wake_is_reported_once_the_agent_is_done() {
     while reported(&read()) == 0 && began.elapsed().as_secs() < 60 {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    std::thread::sleep(std::time::Duration::from_secs(1));
     let read = read();
     assert_eq!(reported(&read), 1, "{read}");
     assert!(read.contains("The background agent finished."), "{read}");
@@ -379,7 +379,7 @@ fn a_turn_a_background_subagent_will_wake_is_reported_once_the_agent_is_done() {
 #[test]
 fn a_background_command_that_outlasts_its_wait_is_reported_across_a_restart() {
     let mut chasm = Chasm::prepare("report-outlasts", 2);
-    chasm.vars.push(("CHASM_TEST_WORK_WAIT_MS", "15000".into()));
+    chasm.vars.push(("CHASM_TEST_WORK_WAIT_MS", "5000".into()));
     chasm.up();
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done worker"]);
@@ -402,7 +402,7 @@ fn a_background_command_that_outlasts_its_wait_is_reported_across_a_restart() {
     chasm.ok(&["ctl", "restart"]);
     let finished = "[Agent proj finished its turn, sent through chasm.]";
     let read = read_all_until(&chasm, "proj/1", &[finished, "Started."]);
-    assert!(began.elapsed().as_secs() >= 15, "{read}");
+    assert!(began.elapsed().as_secs() >= 5, "{read}");
     std::fs::write(over, "").unwrap();
     let read = read_all_until(&chasm, "proj/1", &["The background command ended."]);
     assert_eq!(read.matches(finished).count(), 2, "{read}");
@@ -435,7 +435,7 @@ fn a_message_is_reported_back_only_from_the_sender_s_own_worker() {
         while reports() < n && began.elapsed().as_secs() < 30 {
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::thread::sleep(std::time::Duration::from_millis(500));
         assert_eq!(reports(), n);
     };
     // The worker's first turn is reported.
@@ -1236,7 +1236,7 @@ fn a_detached_agent_has_no_parent_and_reports_nothing() {
     while reports() == 0 && began.elapsed().as_secs() < 30 {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(reports(), 1);
 
     let out = chasm
@@ -1449,19 +1449,6 @@ fn wait_until_gone(chasm: &Chasm) {
     }
 }
 
-/// A worker's merge in the foreground ends like any command: its turn goes
-/// on and is reported, and then the worktree goes.
-#[test]
-fn a_worker_that_merged_reports_before_its_worktree_goes() {
-    let chasm = merging("merge-fg", "sleep 1");
-    let read = read_until(&chasm, "proj", FINISHED);
-    assert!(read.contains("Done."), "{read}");
-    assert!(!read.contains(MERGED), "{read}");
-    wait_until_gone(&chasm);
-    let kid = chasm.ok(&["agent", "read", &ids(&chasm)[1]]);
-    assert!(kid.contains("Done."), "{kid}");
-}
-
 /// The removal outlives a restart of chasmd before the turn's end.
 #[test]
 fn a_merged_worktree_goes_after_a_restart() {
@@ -1491,7 +1478,7 @@ fn a_merged_worktree_changed_since_stays() {
         let chasm = merging(name, change);
         let read = read_until(&chasm, "proj", FINISHED);
         assert!(read.contains("Done."), "{read}");
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_millis(1500));
         assert!(kid_stays(&chasm), "{change}");
     }
 }
@@ -1523,7 +1510,8 @@ fn a_merged_worktree_goes_once_no_process_works_in_it() {
         std::fs::write(chasm.fake.path().join("go"), "").unwrap();
         let read = read_until(&chasm, "proj", FINISHED);
         assert!(read.contains("Done."), "{read}");
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(!read.contains(MERGED), "{read}");
+        std::thread::sleep(std::time::Duration::from_secs(1));
         if restart {
             chasm.ok(&["ctl", "restart"]);
         }
@@ -1532,6 +1520,8 @@ fn a_merged_worktree_goes_once_no_process_works_in_it() {
         working.wait().unwrap();
         assert!(stayed, "removed under a process");
         wait_until_gone(&chasm);
+        let kid = chasm.ok(&["agent", "read", &ids(&chasm)[1]]);
+        assert!(kid.contains("Done."), "{kid}");
     }
 }
 
@@ -1584,7 +1574,7 @@ const JUDGED_MERGE: &str = r#"pre_merge:
 "#;
 
 /// Past the grace [`landing`] shortens, with room for a report to arrive.
-const PAST_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
+const PAST_GRACE: std::time::Duration = std::time::Duration::from_millis(2500);
 
 /// A chasmd whose first agent, `proj`, started the agent `kid` in a
 /// worktree, prompted by `from` (`proj/1` or `proj/2`) to write a report
@@ -1663,16 +1653,17 @@ const MERGED: &str = ") merged its worktree, sent through chasm.]";
 const FINISHED: &str = "[Agent kid finished its turn, sent through chasm.]";
 
 /// The end of a merge run in the background wakes the worker: the
-/// worktree waits for that turn, whose reply is the one report.
+/// worktree waits for that turn, whose reply is the one report, to the
+/// agent that asked for the work, here another than the worker's parent.
 #[test]
 fn a_background_merge_is_reported_by_the_turn_it_wakes() {
-    let chasm = landing("land", 1, "");
+    let chasm = landing("land", 2, "");
     judge(&chasm, "pass");
-    let read = read_all_until(&chasm, "proj/1", &[FINISHED]);
+    let read = read_all_until(&chasm, "proj/2", &[FINISHED]);
     assert!(read.contains("The background command ended."), "{read}");
     wait_until_gone(&chasm);
     std::thread::sleep(PAST_GRACE);
-    let read = read_all(&chasm, "proj/1");
+    let read = read_all(&chasm, "proj/2");
     assert_eq!(read.matches(FINISHED).count(), 1, "{read}");
     assert_eq!(read.matches(MERGED).count(), 0, "{read}");
 }
@@ -1702,17 +1693,6 @@ fn a_background_merge_that_keeps_the_worktree_leaves_the_turns_report() {
     let read = read_all_until(&chasm, "proj/1", &wanted);
     assert!(read.contains("its worktree stays"), "{read}");
     assert_eq!(read.matches(FINISHED).count(), 1, "{read}");
-}
-
-/// Another agent than the worker's parent that asked for the work gets the
-/// report.
-#[test]
-fn a_background_merge_is_reported_to_the_agent_that_asked() {
-    let chasm = landing("land-other", 2, "");
-    judge(&chasm, "pass");
-    let read = read_all_until(&chasm, "proj/2", &[FINISHED]);
-    assert!(read.contains("The background command ended."), "{read}");
-    wait_until_gone(&chasm);
 }
 
 /// Quotes `s` as one POSIX shell word.

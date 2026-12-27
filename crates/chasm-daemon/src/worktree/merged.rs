@@ -15,7 +15,9 @@ use super::*;
 
 /// How long a removal put off waits before it is tried again, doubled each
 /// time up to [`PAUSE_MAX`]: its hooks run again with it.
-const PAUSE: Duration = Duration::from_secs(1);
+fn first_pause() -> Duration {
+    crate::test_time::or_env("CHASM_TEST_MERGED_PAUSE_MS", Duration::from_secs(1))
+}
 const PAUSE_MAX: Duration = Duration::from_secs(10 * 60);
 /// How often what put a removal off is looked at.
 const POLL: Duration = Duration::from_secs(1);
@@ -113,7 +115,7 @@ fn done(shared: &Shared, session: SessionId) -> bool {
 /// Removes the worktree `session`'s agent merged, if it did and is done:
 /// called whenever nothing more is held of its session's reports.
 pub(crate) fn agent_done(shared: &Arc<Shared>, session: SessionId) {
-    try_removal(shared, session, PAUSE);
+    try_removal(shared, session, first_pause());
 }
 
 /// [`agent_done`], a removal put off being tried again after `pause` at the
@@ -227,7 +229,7 @@ fn wait_until_free(
             return Some(shared);
         }
         drop(shared);
-        thread::sleep(POLL);
+        thread::sleep(POLL.min(first_pause()));
     }
 }
 

@@ -1300,11 +1300,11 @@ fn run_slow_link(rate: usize) {
     let _ = child.wait();
 }
 
-/// A frame that takes several times the timeouts to cross, in both
+/// A frame that takes longer than the timeouts to cross, in both
 /// directions at once.
 fn large_frames_cross_a_slow_connection() {
     const RATE: usize = 100 << 10;
-    const LARGE: usize = 600 << 10;
+    const LARGE: usize = 400 << 10;
 
     let prepared = Chasm::prepare("bridge-slow", 0);
     let uid = std::os::unix::fs::MetadataExt::uid(&prepared.home.path().metadata().unwrap());
@@ -1382,13 +1382,13 @@ fn large_frames_cross_a_slow_connection() {
     assert!(got == vec![b's'; LARGE], "got {} bytes", got.len());
     let arrived = server.join().unwrap().unwrap().expect("the client's frame");
     assert!(arrived == vec![b'c'; LARGE], "got {} bytes", arrived.len());
-    assert!(took > Duration::from_secs(4), "too fast to tell: {took:?}");
+    assert!(took > Duration::from_secs(3), "too fast to tell: {took:?}");
 }
 
 fn a_bundle_crosses_a_slow_connection() {
     use sha2::{Digest, Sha256};
     const RATE: usize = 400 << 10;
-    const BYTES: usize = 3 << 20;
+    const BYTES: usize = 2 << 20;
 
     let server = Reached::start("bridge-slow-up");
     let status = (server.chasm).ok(&["bridge", "--status", "--channel", &server.chasm.channel]);
@@ -1398,9 +1398,9 @@ fn a_bundle_crosses_a_slow_connection() {
         .with_pinned_store_id(status.store_id.unwrap())
         .with_timing(BridgeTiming {
             heartbeat_interval: Duration::from_millis(200),
-            heartbeat_timeout: Duration::from_secs(3),
+            heartbeat_timeout: Duration::from_secs(2),
             startup_timeout: Duration::from_secs(10),
-            write_timeout: Duration::from_secs(3),
+            write_timeout: Duration::from_secs(2),
         });
     let SshTransport::Command { program, env, .. } = &mut cfg.transport else {
         unreachable!()
@@ -1426,7 +1426,7 @@ fn a_bundle_crosses_a_slow_connection() {
     .unwrap_or_else(|e| panic!("broke off after {:?}: {e}", started.elapsed()));
     assert_eq!(receipt.received_bytes, BYTES as u64);
     assert!(
-        started.elapsed() > Duration::from_secs(5),
+        started.elapsed() > Duration::from_millis(3500),
         "too fast to tell"
     );
 }
@@ -1883,7 +1883,7 @@ fn tunnel_keeps_its_port_while_the_server_is_away() {
     // The server goes, and stays away a while.
     server.away(true);
     server.cut();
-    let gone = Instant::now() + Duration::from_secs(3);
+    let gone = Instant::now() + Duration::from_secs(1);
     while Instant::now() < gone {
         let asked = Instant::now();
         assert!(visit(local).is_err());

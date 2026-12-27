@@ -119,6 +119,9 @@ impl Chasm {
                 // outlives chasmd, writing to `home`.
                 ("CHASM_TITLE_BIN", "".into()),
                 ("CHASM_CLAUDE_BIN", claude.into()),
+                // What puts off the removal of a merged worktree is looked
+                // at again sooner.
+                ("CHASM_TEST_MERGED_PAUSE_MS", "100".into()),
             ],
             repo,
         }
