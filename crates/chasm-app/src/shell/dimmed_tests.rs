@@ -62,7 +62,11 @@ fn dimmed<'a>(
     last: &[Row],
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let (shell, cx) = mount_launching(cx);
-    cx.update(|_, cx| chasm_ui::menu::init(cx));
+    cx.update(|_, cx| {
+        chasm_ui::menu::init(cx);
+        // Not the machine's setting, which mounting took up.
+        cx.set_reduce_motion(false);
+    });
     shell.update(cx, |shell, cx| {
         shell.dim_for_test(last, cx);
         shell.sidebar_rev += 1;
