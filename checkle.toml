@@ -1,3 +1,6 @@
+# Checks behind scripts/script-test are skipped by the merge gate when the
+# branch changes nothing outside crates/ and docs/.
+
 [[check]]
 name = "format-check"
 mode = "rustfmt"
@@ -18,7 +21,7 @@ command = ["scripts/check-bundle", "--locked"]
 
 [[check]]
 name = "linux-install"
-command = ["python3", "-I", "scripts/test-linux-install"]
+command = ["scripts/script-test", "python3", "-I", "scripts/test-linux-install"]
 
 [[check]]
 name = "text-roles"
@@ -31,23 +34,23 @@ command = ["scripts/check-harness-dirs"]
 # Skips itself when fd or fzf isn't installed.
 [[check]]
 name = "file-picker"
-command = ["scripts/test-chasm-file-picker"]
+command = ["scripts/script-test", "scripts/test-chasm-file-picker"]
 
 [[check]]
 name = "install-sh"
-command = ["scripts/test-install-sh"]
+command = ["scripts/script-test", "scripts/test-install-sh"]
 
 [[check]]
 name = "agent-visible-guard"
-command = ["scripts/test-agent-visible-guard"]
+command = ["scripts/script-test", "scripts/test-agent-visible-guard"]
 
 [[check]]
 name = "bench"
-command = ["python3", "-I", "scripts/test-bench"]
+command = ["scripts/script-test", "python3", "-I", "scripts/test-bench"]
 
 [[check]]
 name = "test-procs"
-command = ["scripts/test-test-procs"]
+command = ["scripts/script-test", "scripts/test-test-procs"]
 
 # Without --workspace, clippy and tests cover the default members only, so
 # they never build gpui. `just check-app` lints and tests the packages in
@@ -73,34 +76,34 @@ command = ["scripts/check-windows", "--message-format=json", "--locked"]
 # with a broken windows-cc.
 [[check]]
 name = "windows-cc"
-command = ["scripts/test-windows-cc"]
+command = ["scripts/script-test", "scripts/test-windows-cc"]
 
 [[check]]
 name = "prepare-check"
-command = ["scripts/test-prepare-check"]
+command = ["scripts/script-test", "scripts/test-prepare-check"]
 
 # demo-app's code, which Bun runs.
 [[check]]
 name = "demo-types"
-command = ["scripts/check-demo-types"]
+command = ["scripts/script-test", "scripts/check-demo-types"]
 
 [[check]]
 name = "demo-code"
-command = ["scripts/test-demo-code"]
+command = ["scripts/script-test", "scripts/test-demo-code"]
 
 # `just ui` and demo-app's commands, without a worker or a demo.
 [[check]]
 name = "ui-test"
-command = ["python3", "scripts/ui_test.py"]
+command = ["scripts/script-test", "python3", "scripts/ui_test.py"]
 
 [[check]]
 name = "local-check-route"
-command = ["scripts/test-route-check"]
+command = ["scripts/script-test", "scripts/test-route-check"]
 
 # scripts/merge-gate against a fake SSH host and rroute.
 [[check]]
 name = "merge-gate"
-command = ["scripts/test-merge-gate"]
+command = ["scripts/script-test", "scripts/test-merge-gate"]
 
 # The release workflows' scripts against a stand-in gh. Only `ci` runs this
 # and release-checks: they are slow, and few changes concern them.
@@ -116,7 +119,7 @@ command = ["python3", "-I", "scripts/test-release-checks"]
 # scripts/flaky-tests on recorded nextest reports.
 [[check]]
 name = "flaky-tests"
-command = ["python3", "-I", "scripts/test-flaky-tests"]
+command = ["scripts/script-test", "python3", "-I", "scripts/test-flaky-tests"]
 
 # Tests only the packages this checkout changes; see scripts/test-changed.
 [[check]]
@@ -152,11 +155,11 @@ command = ["scripts/with-gpui-packages", "scripts/clippy-darwin", "--message-for
 # groups do, where the version is pinned.
 [[check]]
 name = "shellcheck"
-command = ["just", "shellcheck"]
+command = ["scripts/script-test", "just", "shellcheck"]
 
 [[check]]
 name = "claude-cargo-guard"
-command = ["python3", "-I", "scripts/test-claude-cargo-guard"]
+command = ["scripts/script-test", "python3", "-I", "scripts/test-claude-cargo-guard"]
 
 # The cheap read-only checks every gate runs first.
 [[group]]

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Usage: scripts/script-test COMMAND...
+#
+# Runs a test of the repository's own scripts, unless CHASM_SCRIPTS_UNCHANGED
+# is set: the merge gate sets it for a branch that changes nothing outside
+# crates/ and docs/. The tests in checkle.toml that use this read nothing in
+# those two, so their result can't change.
+set -euo pipefail
+if [[ -n ${CHASM_SCRIPTS_UNCHANGED-} ]]; then
+  echo "skipped: no script changes"
+  exit 0
+fi
+exec "$@"

@@ -27,6 +27,9 @@
 #     toolchain, assets and check configuration are shared.
 #   - `gate`, both at once, otherwise.
 #
+# The tests of the scripts themselves run only when something outside crates/
+# and docs/ changes; see scripts/script-test.
+#
 # Checks run on the Linux worker, or here if none is configured, with RROUTE=0
 # or after the user ran `rroute disable`. A busy worker is waited for. If it
 # can't be reached after one attempt to wake it, or runs Windows (SSH refuses
@@ -179,5 +182,9 @@ else
   group=gate
 fi
 say "${#live[@]} of ${#changed[@]} changed files need checks: $why"
+unset CHASM_SCRIPTS_UNCHANGED
+if ! grep -qvE '^(crates|docs)/' < <(printf '%s\n' "${changed[@]}"); then
+  export CHASM_SCRIPTS_UNCHANGED=1
+fi
 run scripts/route-check run --no-wake "$group"
 say "passed"

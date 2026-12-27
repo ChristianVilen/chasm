@@ -29,6 +29,7 @@ case "$*" in
     ;;
   'run --no-wake check' | 'run --no-wake gate' | 'run --no-wake gate-app')
     [[ ! ${CHASM_BLESS+x} ]] || exit 2
+    [[ -z ${CHASM_SCRIPTS_UNCHANGED-} ]] || echo "scripts unchanged"
     if [[ -n ${ROUTE_LOST-} && $3 == "$ROUTE_LOST" ]]; then
       echo "rroute: cannot upload checkout: rsync failed: exit status: 23" >&2
       exit 125
@@ -97,6 +98,7 @@ gate() {
   : >"$log"
   : >"$PROBE_LOG"
   out=$(WM_TARGET_BRANCH=main WM_WORKTREE_PATH="$repo" scripts/merge-gate 2>&1) || status=$?
+  said=$out
   if ((status != want)) || [[ $(paste -sd, - <"$log") != "$want_log" ]] ||
     ! grep -q -- "$pattern" <<<"$out"; then
     echo "FAIL: $name (status $status, ran '$(paste -sd, "$log")')" >&2
@@ -152,7 +154,7 @@ gate "markdown inside crates is checked" 0 "check"
 
 branch app
 change crates/chasm-app/src/lib.rs
-gate "an app change skips the other crates' lints and tests" 0 "gate-app" "only GPUI crates change"
+gate "an app change skips the other crates' lints and tests" 0 "gate-app" "scripts unchanged"
 
 branch daemon
 change crates/chasm-daemon/src/lib.rs
@@ -179,6 +181,15 @@ change .github/workflow.yml
 gate "scripts and workflows are checked without the app" 0 "check"
 change scripts/with-gpui-packages
 gate "a script of the app's checks runs both" 0 "gate"
+
+branch app-and-script
+change crates/chasm-app/src/lib.rs
+change scripts/other
+CHASM_SCRIPTS_UNCHANGED=1 gate "a script change runs the scripts' tests" 0 "gate"
+if grep -q "scripts unchanged" <<<"$said"; then
+  echo "FAIL: the scripts' tests were skipped" >&2
+  failures=$((failures + 1))
+fi
 
 branch shared
 change assets/icon
