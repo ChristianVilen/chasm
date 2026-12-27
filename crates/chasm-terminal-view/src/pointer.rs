@@ -42,7 +42,7 @@ use gpui::{
 };
 
 use crate::geometry::CellGeometry;
-use crate::keyboard::{KEY_CONTEXT, mods};
+use crate::keyboard::{KEY_CONTEXT, Scroll, mods};
 use crate::links::{self, Link, Target};
 use crate::pane::TerminalSettings;
 use crate::selection::{Mode, Point as SelectionPoint, Selection};
@@ -711,6 +711,30 @@ impl TerminalView {
                 }
             }
         }
+    }
+
+    /// Scrolls as `scroll` says. False if there is no scrollback to scroll,
+    /// on the alternate screen or before the first screen: the key is the
+    /// program's.
+    pub(crate) fn scroll_by_key(&mut self, scroll: Scroll, cx: &mut Context<Self>) -> bool {
+        let Some(screen) = self.screen().filter(|s| !s.alt_screen) else {
+            return false;
+        };
+        // A row stays in view, to read on from.
+        let page = (screen.rows.len() as i64 - 1).max(1);
+        let lines = match scroll {
+            Scroll::PageUp => page,
+            Scroll::PageDown => -page,
+            Scroll::Top => i64::MAX,
+            Scroll::Bottom => -i64::MAX,
+        };
+        if self.scroll_by(lines, cx)
+            && matches!(self.pointer.gesture, Gesture::Select)
+            && let Some(g) = self.geometry()
+        {
+            self.extend_selection(self.pointer.last_position, &g);
+        }
+        true
     }
 
     /// Scrolls `lines` towards history. Returns whether the view moved.

@@ -46,6 +46,21 @@ actions!(
     ]
 );
 
+/// Scrolls through the primary screen's scrollback. On the alternate
+/// screen, which has none, the key goes on to the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = terminal, no_json)]
+pub enum Scroll {
+    /// A page up, less a row.
+    PageUp,
+    /// A page down, less a row.
+    PageDown,
+    /// To the oldest line.
+    Top,
+    /// To the live screen.
+    Bottom,
+}
+
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 actions!(
     terminal,

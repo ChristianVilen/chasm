@@ -1128,6 +1128,20 @@ fn a_direct_ctrl_or_alt_key_without_cmd_warns() {
     );
 }
 
+/// The keys that scroll a terminal work in one alone, whatever their
+/// modifiers, and leave the composer its own.
+#[test]
+fn keys_that_scroll_a_terminal_are_a_terminals_alone() {
+    let parsed = parse(
+        "keys:\n  direct:\n    alt-x: terminal-page-up\n    ctrl-u: terminal-top\n  composer:\n    shift-home: send\n    cmd-home: send\n    alt-x: send\n",
+    );
+    assert_eq!(rendered(&parsed), Vec::<String>::new());
+    let bound = parsed.config.unwrap().keys.composer_bindings();
+    for key in ["shift-home", "cmd-home", "alt-x"] {
+        assert!(bound.iter().any(|(k, _)| k == key), "{key}");
+    }
+}
+
 #[test]
 fn one_key_written_two_ways_warns_and_the_later_wins() {
     let parsed = parse(

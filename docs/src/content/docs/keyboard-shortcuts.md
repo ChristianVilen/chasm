@@ -186,6 +186,23 @@ Press `⌥PageUp` (`Alt+PageUp` on Linux and Windows) to put the message above a
 
 To use other keys, bind `previous-message` and `next-message` in [Configuration](/configuration/).
 
+## Scrolling a terminal
+
+These move through the output of the terminal that has focus.
+
+| Action | macOS | Linux / Windows |
+| --- | --- | --- |
+| Page up / down | `⌘PageUp` / `⌘PageDown` | `Shift+PageUp` / `Shift+PageDown` |
+| Top / bottom | `⌘Home` / `⌘End` | `Shift+Home` / `Shift+End` |
+
+- On a MacBook keyboard, press `⌘Fn↑` and `⌘Fn↓` for a page, and `⌘Fn←` and `⌘Fn→` for the top and the bottom.
+- A page keeps one line of the last one in view, so you can read on from it.
+- New output doesn't move the lines you're reading. Typing takes you back to the bottom.
+- `PageUp`, `PageDown`, `Home` and `End` on their own go to the program.
+- Full-screen programs such as `vim` and `less` have no scrollback, so these keys don't scroll there. On Linux and Windows the program gets them instead.
+
+To use other keys, bind `terminal-page-up`, `terminal-page-down`, `terminal-top` and `terminal-bottom` under `keys.direct` in [Configuration](/configuration/). They work only while a terminal has focus, so the same keys keep their meaning elsewhere.
+
 ## Copying the agent's last command
 
 Press `<prefix> ⌃Y` to copy the last shell command the agent wrote in its replies, however far up the chat it is, then paste it where you want to run it. The cursor stays where it is.

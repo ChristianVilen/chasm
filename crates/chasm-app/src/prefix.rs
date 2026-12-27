@@ -249,6 +249,8 @@ pub enum Cmd {
     /// Drops the focused terminal's scrollback and the rows above its
     /// cursor.
     TerminalClear,
+    /// Scrolls the focused terminal through its scrollback.
+    TerminalScroll(chasm_terminal_view::Scroll),
     /// Adds the text selected in the terminal on screen to the draft of
     /// the chat beside it.
     TerminalAddToChat,
@@ -671,6 +673,16 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
                 &["find-next", "find-prev"],
                 &["⌘G", "⇧⌘G"],
                 "next / previous match",
+            ),
+            row(
+                &["terminal-page-up", "terminal-page-down"],
+                &["⌘PageUp", "⌘PageDown"],
+                "scroll terminal a page",
+            ),
+            row(
+                &["terminal-top", "terminal-bottom"],
+                &["⌘Home", "⌘End"],
+                "top / bottom of terminal",
             ),
             row(
                 &["text-larger", "text-smaller"],

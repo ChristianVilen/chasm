@@ -48,7 +48,9 @@ use crate::geometry::CellGeometry;
 use crate::ime::{Preedit, ime_layer};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::keyboard::PastePrimary;
-use crate::keyboard::{Clear, KEY_CONTEXT, KeyDown, Keyboard, Paste, SelectAll, key_events};
+use crate::keyboard::{
+    Clear, KEY_CONTEXT, KeyDown, Keyboard, Paste, Scroll, SelectAll, key_events,
+};
 use crate::pointer;
 use crate::theme::TerminalTheme;
 use crate::trace;
@@ -1376,6 +1378,13 @@ impl TerminalPane {
         }
     }
 
+    fn scroll_action(&mut self, scroll: &Scroll, _: &mut Window, cx: &mut Context<Self>) {
+        let taken = (self.view).update(cx, |view, cx| view.scroll_by_key(*scroll, cx));
+        if !taken {
+            cx.propagate();
+        }
+    }
+
     fn clear_action(&mut self, _: &Clear, _: &mut Window, cx: &mut Context<Self>) {
         self.clear(cx);
     }
@@ -1625,7 +1634,8 @@ impl TerminalPane {
             .on_key_up(cx.listener(Self::key_up))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all_action))
-            .on_action(cx.listener(Self::clear_action));
+            .on_action(cx.listener(Self::clear_action))
+            .on_action(cx.listener(Self::scroll_action));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let el = el.on_action(cx.listener(Self::paste_primary));
         el

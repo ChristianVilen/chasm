@@ -366,6 +366,9 @@ impl Shell {
             Cmd::TerminalClear => {
                 return self.dispatch_terminal(Box::new(chasm_terminal_view::Clear), window, cx);
             }
+            Cmd::TerminalScroll(scroll) => {
+                return self.dispatch_terminal(Box::new(scroll), window, cx);
+            }
             // The popup's terminal has a selection of its own.
             Cmd::TerminalAddToChat if self.popup.is_some() => return self.add_shown_selection(cx),
             Cmd::ShowKeys => return self.toggle_keys(window, cx),

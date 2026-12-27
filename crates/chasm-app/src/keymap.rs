@@ -12,6 +12,7 @@ pub use chasm_config::display_key;
 use chasm_config::{KeyBinding, canonical, parse_key};
 use chasm_protocol::layout::{Axis, Direction};
 use chasm_protocol::{Interaction, SendMode};
+use chasm_terminal_view::Scroll;
 use gpui::{
     Action, App, Global, KeyBinding as GpuiBinding, KeyBindingContextPredicate,
     KeybindingKeystroke, Keystroke, NoAction, OperatingSystem, SharedString,
@@ -132,8 +133,9 @@ impl Keymap {
     pub fn for_hints(&self, terminal: bool) -> Self {
         let mut map = self.clone();
         if terminal {
-            map.direct
-                .retain(|(key, _, _)| chasm_config::terminal_direct(key));
+            map.direct.retain(|(key, cmd, _)| {
+                matches!(cmd, Cmd::TerminalScroll(_)) || chasm_config::terminal_direct(key)
+            });
         }
         map
     }
@@ -675,6 +677,10 @@ impl Cmd {
             "find-prev" => FindPrev,
             "terminal-select-all" => TerminalSelectAll,
             "terminal-clear" => TerminalClear,
+            "terminal-page-up" => TerminalScroll(Scroll::PageUp),
+            "terminal-page-down" => TerminalScroll(Scroll::PageDown),
+            "terminal-top" => TerminalScroll(Scroll::Top),
+            "terminal-bottom" => TerminalScroll(Scroll::Bottom),
             "terminal-add-to-chat" => TerminalAddToChat,
             "text-larger" => TextLarger,
             "text-smaller" => TextSmaller,
@@ -912,6 +918,12 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
         }
     };
     for (key, cmd, _) in &keymap.direct {
+        // The terminal's own action, so a key it doesn't take goes on to
+        // the program.
+        if let Cmd::TerminalScroll(scroll) = cmd {
+            bind(cx, key, *scroll, chasm_terminal_view::KEY_CONTEXT);
+            continue;
+        }
         let reach = if chasm_config::terminal_direct(key) {
             Reach::Everywhere
         } else {
@@ -988,7 +1000,11 @@ mod tests {
     #[test]
     fn linux_bindings_respect_shell_and_editor_keys() {
         let map = Keymap::default();
-        for (key, _) in map.direct_keys() {
+        for (key, cmd) in map.direct_keys() {
+            // Bound in a terminal alone, so an editor keeps them.
+            if matches!(cmd, Cmd::TerminalScroll(_)) {
+                continue;
+            }
             // Alt chords are the running program's.
             let alt = parse_key(key).is_ok_and(|k| k.alt && !k.ctrl);
             assert_eq!(chasm_config::terminal_direct(key), !alt, "{key}");
@@ -1683,6 +1699,61 @@ mod tests {
                     "pageup", "pagedown"
                 ]
             );
+        });
+    }
+
+    /// The keys that scroll a terminal are bound there alone, reach its
+    /// program when the terminal lets them, and give way to the file's.
+    #[gpui::test]
+    fn terminal_scroll_keys_are_the_terminals_until_rebound(cx: &mut gpui::TestAppContext) {
+        const KEYS: [&str; 4] = by_platform!(
+            ["cmd-pageup", "cmd-pagedown", "cmd-home", "cmd-end"],
+            ["shift-pageup", "shift-pagedown", "shift-home", "shift-end"]
+        );
+        let bound = |cx: &mut gpui::TestAppContext| -> Vec<(String, String)> {
+            cx.update(|cx| {
+                (cx.key_bindings().borrow().bindings())
+                    .filter(|b| b.action().as_any().is::<Scroll>())
+                    .map(|b| {
+                        let context = b.predicate().map(|p| p.to_string());
+                        let key = b.keystrokes()[0].inner().unparse(KEY_OS);
+                        (canonical(&key), context.unwrap_or_default())
+                    })
+                    .collect()
+            })
+        };
+        let in_terminal = |key: &str| (canonical(key), chasm_terminal_view::KEY_CONTEXT.to_owned());
+        cx.update(|cx| apply(&Keymap::default(), cx));
+        assert_eq!(bound(cx), KEYS.map(in_terminal));
+
+        let map = configured(&format!(
+            "keys:\n  direct:\n    {}: search\n    {}: none\n    alt-x: terminal-page-up\n",
+            KEYS[2], KEYS[3]
+        ));
+        assert!(
+            map.for_hints(true)
+                .bound_to(Cmd::TerminalScroll(Scroll::PageUp))
+                .len()
+                == 2
+        );
+        cx.update(|cx| apply(&map, cx));
+        assert_eq!(bound(cx), [KEYS[0], KEYS[1], "alt-x"].map(in_terminal));
+
+        // This terminal scrolls nothing, as on the alternate screen.
+        let (view, vcx) = cx.add_window_view(|_, cx| ShellOverTerminal {
+            focus: cx.focus_handle(),
+            ran: Vec::new(),
+            typed: Vec::new(),
+        });
+        vcx.update(|window, cx| {
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        vcx.simulate_keystrokes(&KEYS.join(" "));
+        vcx.simulate_keystrokes("alt-x");
+        view.read_with(vcx, |view, _| {
+            assert_eq!(view.ran, [Cmd::Search]);
+            assert_eq!(view.typed, ["pageup", "pagedown", "end", "x"]);
         });
     }
 }

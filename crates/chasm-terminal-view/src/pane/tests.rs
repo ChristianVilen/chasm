@@ -1037,3 +1037,115 @@ fn typing_while_cut_off_goes_to_the_next_connection(cx: &mut TestAppContext) {
         ["3 two", "4 Up Release", "5 three", "6 four"]
     );
 }
+
+/// The scroll keys in a server's terminal: a page keeps a row in view,
+/// output leaves the rows being read, typing goes back to the live screen,
+/// and the program gets the keys on the alternate screen alone.
+#[gpui::test]
+fn scroll_keys_move_through_the_scrollback_or_go_to_the_program(cx: &mut TestAppContext) {
+    use crate::viewport::Position;
+    use chasm_shim_protocol::Mods;
+    use gpui::KeyBinding;
+
+    cx.update(chasm_ui::theme::init);
+    cx.update(crate::bind_keys);
+    cx.update(|cx| {
+        let key = |key, scroll| KeyBinding::new(key, scroll, Some(KEY_CONTEXT));
+        cx.bind_keys([
+            key("shift-pageup", Scroll::PageUp),
+            key("shift-pagedown", Scroll::PageDown),
+            key("shift-home", Scroll::Top),
+            key("shift-end", Scroll::Bottom),
+        ]);
+    });
+    let config = SshConfig::new(
+        chasm_client::ssh::SshTransport::Command {
+            program: "/bin/false".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+        },
+        "stable",
+    )
+    .with_pinned_store_id("store");
+    let endpoint = TerminalEndpoint::remote(config).unwrap();
+    let id = format!("{:026}", 7).parse().unwrap();
+    let (viewer, mut socket) = attach(Target::for_channel("stable", id, RunSeq(1)));
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        let pump = gpui::Task::ready(());
+        TerminalPane::with_viewer(endpoint, id, RunSeq(1), Some(viewer), pump, window, cx)
+    });
+    pane.update(cx, TerminalPane::pump);
+    cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
+    cx.run_until_parked();
+
+    let view = pane.read_with(cx, |pane, _| pane.view.clone());
+    let mut core = Core::new(20, 5);
+    let mut rev = 0;
+    let mut feed = |bytes: &[u8], cx: &mut VisualTestContext| {
+        core.feed(bytes, &mut Vec::new());
+        rev += 1;
+        let frame = ClientFrames::new(Features::EMPTY)
+            .frame(&Snapshot::of(&mut core), || rev)
+            .unwrap();
+        view.update(cx, |view, cx| view.apply_frame(&frame, cx).unwrap());
+        cx.run_until_parked();
+    };
+    let at = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.scroll.position);
+    // The keys the program got until `x`, typed to mark the end.
+    let sent = |socket: &mut IpcStream, cx: &mut VisualTestContext| {
+        pane.update(cx, |pane, cx| pane.type_text("x", cx));
+        let mut got = Vec::new();
+        loop {
+            match read_msg(socket).unwrap().unwrap() {
+                Request::Input(InputEvent::Key {
+                    key,
+                    mods,
+                    kind: chasm_shim_protocol::KeyKind::Press,
+                    ..
+                }) => {
+                    if key == chasm_shim_protocol::Key::Char("x".into()) {
+                        return got;
+                    }
+                    got.push((format!("{key:?}"), mods));
+                }
+                Request::Input(InputEvent::ImeCommit { text }) if text == "x" => return got,
+                _ => {}
+            }
+        }
+    };
+
+    // 20 lines of history above the screen's 5 rows.
+    feed(&b"line\r\n".repeat(24), cx);
+    cx.simulate_keystrokes("shift-pageup");
+    assert_eq!(at(cx), Position::At(16));
+    cx.simulate_keystrokes("shift-pageup");
+    assert_eq!(at(cx), Position::At(12));
+    feed(&b"more\r\n".repeat(3), cx);
+    assert_eq!(at(cx), Position::At(12), "output leaves the rows");
+    cx.simulate_keystrokes("shift-pagedown");
+    assert_eq!(at(cx), Position::At(16));
+    cx.simulate_keystrokes("shift-home shift-pageup");
+    assert_eq!(at(cx), Position::At(0));
+    cx.simulate_keystrokes("shift-end shift-pagedown");
+    assert_eq!(at(cx), Position::Live);
+    cx.simulate_keystrokes("shift-home");
+    assert_eq!(sent(&mut socket, cx), [], "the keys were the terminal's");
+    assert_eq!(at(cx), Position::Live, "typing goes back");
+
+    cx.simulate_keystrokes("shift-home pageup");
+    assert_eq!(at(cx), Position::Live, "a key for the program is typing");
+    cx.simulate_keystrokes("pagedown home end");
+    let plain = ["PageUp", "PageDown", "Home", "End"].map(|k| (k.to_owned(), Mods(0)));
+    assert_eq!(sent(&mut socket, cx), plain);
+
+    for key in ["pageup", "pagedown", "home", "end"] {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    feed(b"\x1b[?1049h", cx);
+    cx.simulate_keystrokes("shift-pageup shift-pagedown shift-home shift-end");
+    let shifted = plain.map(|(k, _)| (k, Mods(Mods::SHIFT)));
+    assert_eq!(sent(&mut socket, cx), shifted);
+    assert_eq!(at(cx), Position::Live);
+}

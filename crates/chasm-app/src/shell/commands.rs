@@ -105,6 +105,7 @@ impl Shell {
             | Cmd::FindPrev
             | Cmd::TerminalSelectAll
             | Cmd::TerminalClear
+            | Cmd::TerminalScroll(_)
             | Cmd::TextLarger
             | Cmd::TextSmaller
             | Cmd::TextReset

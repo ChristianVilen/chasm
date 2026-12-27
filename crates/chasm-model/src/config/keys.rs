@@ -155,6 +155,7 @@ impl Keys {
         let taken: std::collections::BTreeSet<_> = self
             .direct_bindings()
             .into_iter()
+            .filter(|(_, b)| !matches!(b, KeyBinding::Command(name) if scrolls_terminal(name)))
             .map(|(key, _)| canonical(&key))
             .chain(self.prefix_key.as_deref().map(canonical))
             .collect();
@@ -332,6 +333,10 @@ pub const COMMAND_NAMES: &[&str] = &[
     "find-prev",
     "terminal-select-all",
     "terminal-clear",
+    "terminal-page-up",
+    "terminal-page-down",
+    "terminal-top",
+    "terminal-bottom",
     "terminal-add-to-chat",
     "text-larger",
     "text-smaller",
@@ -372,6 +377,16 @@ pub const COMMAND_NAMES: &[&str] = &[
     "inspect-device",
     "choose-device",
 ];
+
+/// Whether the command `name` scrolls the terminal that has the keys. Its
+/// direct keys work there, whatever their modifiers, and nowhere else, so
+/// elsewhere they keep what they do, as Shift+Home selects in a text field.
+pub fn scrolls_terminal(name: &str) -> bool {
+    matches!(
+        name,
+        "terminal-page-up" | "terminal-page-down" | "terminal-top" | "terminal-bottom"
+    )
+}
 
 /// The commands a key of `keys.composer` can name.
 pub const COMPOSER_COMMAND_NAMES: &[&str] = &[
@@ -558,6 +573,10 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-shift-f", "find"),
     ("ctrl-shift-g", "find-next"),
     ("ctrl-shift-r", "find-prev"),
+    ("shift-pageup", "terminal-page-up"),
+    ("shift-pagedown", "terminal-page-down"),
+    ("shift-home", "terminal-top"),
+    ("shift-end", "terminal-bottom"),
     ("ctrl-=", "text-larger"),
     ("ctrl-+", "text-larger"),
     ("ctrl--", "text-smaller"),
@@ -667,6 +686,10 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-f", "find"),
     ("cmd-g", "find-next"),
     ("shift-cmd-g", "find-prev"),
+    ("cmd-pageup", "terminal-page-up"),
+    ("cmd-pagedown", "terminal-page-down"),
+    ("cmd-home", "terminal-top"),
+    ("cmd-end", "terminal-bottom"),
     ("cmd-=", "text-larger"),
     ("cmd-+", "text-larger"),
     ("cmd--", "text-smaller"),
@@ -1013,6 +1036,8 @@ pub fn display_key(key: &str) -> String {
         }
         "pageup" => "PageUp".to_owned(),
         "pagedown" => "PageDown".to_owned(),
+        "home" => "Home".to_owned(),
+        "end" => "End".to_owned(),
         "backspace" if text_labels => "Backspace".to_owned(),
         "tab" if text_labels => "Tab".to_owned(),
         "space" => "Space".to_owned(),

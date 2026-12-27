@@ -986,6 +986,30 @@ const SPECS: &[Spec] = &[
         "scrollback history erase reset screen cls",
     ),
     spec(
+        "terminal-page-up",
+        "Scroll terminal up a page",
+        Group::View,
+        "scrollback history output older back",
+    ),
+    spec(
+        "terminal-page-down",
+        "Scroll terminal down a page",
+        Group::View,
+        "scrollback history output newer forward",
+    ),
+    spec(
+        "terminal-top",
+        "Scroll terminal to top",
+        Group::View,
+        "scrollback history output oldest start beginning home",
+    ),
+    spec(
+        "terminal-bottom",
+        "Scroll terminal to bottom",
+        Group::View,
+        "scrollback history output latest live end",
+    ),
+    spec(
         "terminal-add-to-chat",
         "Add terminal selection to chat",
         Group::View,

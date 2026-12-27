@@ -164,7 +164,7 @@ impl Merge<'_> {
             return self.error(entry.line, &shown, message);
         }
         if table == Table::Direct && binding != KeyBinding::None {
-            self.check_direct(entry, &shown, &canonical);
+            self.check_direct(entry, &shown, &canonical, &binding);
         }
         let keys = &mut self.config.keys;
         let (map, lines) = match table {
@@ -231,7 +231,7 @@ impl Merge<'_> {
     }
 
     /// Warns of a direct key a terminal or the composer would lose.
-    fn check_direct(&mut self, entry: &Entry, shown: &str, canonical: &str) {
+    fn check_direct(&mut self, entry: &Entry, shown: &str, canonical: &str, binding: &KeyBinding) {
         let line = entry.line;
         if cfg!(target_os = "macos") && keys::PANE_KEYS.contains(&canonical) {
             self.warning(
@@ -244,7 +244,8 @@ impl Merge<'_> {
         let Ok(key) = keys::parse_key(&entry.key) else {
             return;
         };
-        if keys::terminal_direct(canonical) {
+        let scrolls = matches!(binding, KeyBinding::Command(name) if keys::scrolls_terminal(name));
+        if scrolls || keys::terminal_direct(canonical) {
             return;
         }
         if cfg!(not(target_os = "macos")) {
