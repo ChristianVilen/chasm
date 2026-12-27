@@ -276,3 +276,38 @@ fn the_command_says_why_it_cant_run(cx: &mut TestAppContext) {
     select(cx, 1, 1, false);
     assert_eq!(why(&shell, cx).as_deref(), Some("No terminal is selected."));
 }
+
+#[gpui::test]
+fn a_copy_that_lacks_lines_says_so_as_adding_does(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 3, &[]);
+    for (missing, done, toast) in [
+        (
+            Missing::Ended,
+            "added",
+            "The terminal ended: only its last lines were added.",
+        ),
+        (
+            Missing::Ended,
+            "copied",
+            "The terminal ended: only its last lines were copied.",
+        ),
+        (
+            Missing::Scrolled,
+            "copied",
+            "Older lines left the scrollback: only the last ones were copied.",
+        ),
+    ] {
+        shell.update(cx, |shell, cx| shell.say_missing(missing, done, cx));
+        shell.read_with(cx, |shell, _| {
+            let last = shell.toasts.toasts.iter().last();
+            assert_eq!(last.map(|t| t.text.as_ref()), Some(toast));
+            assert!(shell.hint.is_none());
+        });
+    }
+    shell.update(cx, |shell, cx| {
+        shell.say_missing(Missing::All, "copied", cx)
+    });
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.hint.as_ref().map(|h| h.0.as_ref()), Some(GONE));
+    });
+}

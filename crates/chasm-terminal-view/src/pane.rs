@@ -48,7 +48,7 @@ use crate::keyboard::{Clear, KEY_CONTEXT, KeyDown, Keyboard, Paste, SelectAll, f
 use crate::pointer;
 use crate::theme::TerminalTheme;
 use crate::trace;
-use crate::view::{SelectedText, TerminalFont, TerminalView, ViewRequest};
+use crate::view::{Missing, SelectedText, TerminalFont, TerminalView, ViewRequest};
 
 mod paste;
 
@@ -89,6 +89,9 @@ pub enum TerminalPaneEvent {
         selection: bool,
         at: Point<Pixels>,
     },
+    /// A copy lacks lines of its selection: the host says so. With
+    /// [`Missing::All`] the clipboard is as it was.
+    CopyMissing(Missing),
 }
 
 /// The terminal size asked for: columns, rows, and the cell's size in
@@ -428,6 +431,9 @@ impl TerminalPane {
                 selection: *selection,
                 at: *at,
             }),
+            ViewRequest::CopyMissing(missing) => {
+                cx.emit(TerminalPaneEvent::CopyMissing(*missing));
+            }
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             ViewRequest::PastePrimary => self.paste_primary_selection(cx),
         }
@@ -523,9 +529,6 @@ impl TerminalPane {
         if updates.status != self.status {
             reattached = matches!(updates.status, Status::Ready(_));
             self.status = updates.status;
-            if !self.takes_input() {
-                self.view.update(cx, |view, _| view.finish_selected_text());
-            }
             cx.notify();
         }
         self.find_updates(updates.found.take(), reattached, cx);
@@ -777,14 +780,7 @@ impl TerminalPane {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<async_channel::Receiver<SelectedText>> {
-        let ended = !self.takes_input();
-        self.view.update(cx, |view, cx| {
-            let text = view.selected_text(cx);
-            if ended {
-                view.finish_selected_text();
-            }
-            text
-        })
+        self.view.update(cx, |view, cx| view.selected_text(cx))
     }
 
     /// Selects the scrollback and the screen.

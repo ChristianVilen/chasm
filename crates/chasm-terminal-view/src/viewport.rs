@@ -389,6 +389,22 @@ impl Scrollback {
         }
     }
 
+    /// Forgets the lines above the rows held without a gap up from the
+    /// view, once the terminal has exited and sends no more: scrolling would
+    /// show them blank.
+    pub fn exited(&mut self, screen: &Screen) {
+        let live = live_top(screen);
+        let mut first = match self.position {
+            Position::At(top) => self.rows.range(top..).next().map_or(live, |(l, _)| *l),
+            Position::Live => live,
+        };
+        while first > 0 && self.rows.contains_key(&(first - 1)) {
+            first -= 1;
+        }
+        self.evict_below(first);
+        self.clamp(screen);
+    }
+
     /// Whether the shim may still have `line`.
     pub fn exists(&self, screen: &Screen, line: LineId) -> bool {
         match line {
@@ -905,6 +921,35 @@ mod tests {
         assert_eq!(sb.position, Position::Live);
         assert!(sb.reveal(&alt, 29, 29));
         assert_eq!(sb.position, Position::At(27));
+    }
+
+    #[test]
+    fn an_exited_terminal_scrolls_only_over_the_rows_it_holds() {
+        // Following live, no history is held: there is nowhere to scroll.
+        let s = screen(10, false, 1);
+        let mut sb = Scrollback::default();
+        sb.sync(&s, Vec::new(), true, None);
+        sb.exited(&s);
+        assert!(!sb.scroll(&s, 5));
+
+        // Scrolled back, the rows on view stay and end the scrolling.
+        let mut sb = Scrollback::default();
+        sb.sync(&s, Vec::new(), true, None);
+        sb.scroll(&s, 5);
+        sb.sync(&s, vec![page(13, 7, 1)], false, None);
+        sb.exited(&s);
+        assert_eq!(sb.position, Position::At(15));
+        sb.scroll(&s, 100);
+        assert_eq!(sb.position, Position::At(13));
+
+        // Rows left from an earlier look further up don't count: there is
+        // a gap below them.
+        let mut sb = Scrollback::default();
+        sb.sync(&s, Vec::new(), true, None);
+        sb.sync(&s, vec![page(10, 3, 1), page(18, 2, 1)], false, None);
+        sb.exited(&s);
+        sb.scroll(&s, 100);
+        assert_eq!(sb.position, Position::At(18));
     }
 
     #[test]

@@ -73,4 +73,4 @@ Every terminal runs inside an independent background process managed separately 
 - **Closing the window** never kills your shells, dev servers, or running builds.
 - **Restarting or updating Chasm** reconnects cleanly to every live terminal with its screen and scrollback intact.
 
-When a shell or command exits on its own, its pane closes by default. If you'd rather keep exited panes visible so you can read their output and press `Enter` to restart them, enable `terminal.remain_on_exit: true` in [Configuration](/configuration/).
+When a shell or command exits on its own, its pane closes by default. If you'd rather keep exited panes visible so you can read their output and press `Enter` to restart them, enable `terminal.remain_on_exit: true` in [Configuration](/configuration/). An exited pane keeps its last screen but not its scrollback, so copy or search longer output while the command still runs.

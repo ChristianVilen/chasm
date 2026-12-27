@@ -40,4 +40,4 @@ pub use pane::{START_GRACE, TerminalPane, TerminalPaneEvent, TerminalSettings};
 pub use pointer::Copy;
 pub use theme::TerminalTheme;
 pub use trace::ENV as TRACE_ENV;
-pub use view::{LinkRouter, SelectedText, TerminalFont, TerminalView, ViewRequest};
+pub use view::{LinkRouter, Missing, SelectedText, TerminalFont, TerminalView, ViewRequest};

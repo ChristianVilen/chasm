@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use chasm_model::{SessionId, TerminalId, TerminalSource};
 use chasm_protocol::layout::Node;
+use chasm_terminal_view::Missing;
 use gpui::{App, Context, Task, Window};
 
 use super::{AgentIntent, Shell};
@@ -19,7 +20,7 @@ use crate::sidebar::model::AgentRow;
 use crate::workspace::{self, Selection};
 
 const NOT_SELECTED: &str = "No text is selected in the terminal.";
-const PARTIAL: &str = "The terminal ended: only its last lines were added.";
+const GONE: &str = "The selected text is no longer in the scrollback.";
 
 /// Texts on their way to chats' drafts.
 #[derive(Default)]
@@ -141,16 +142,28 @@ impl Shell {
             let text = text.recv().await;
             let _ = this.update(cx, |this, cx| match text {
                 Ok(taken) => {
-                    let text = taken.text;
-                    // The rows a terminal didn't hand over go as it ends.
-                    if !taken.whole && !text.trim().is_empty() {
-                        this.toast(PARTIAL, None, cx);
+                    if let Some(missing) = taken.missing {
+                        this.say_missing(missing, "added", cx);
                     }
-                    this.add_text(id, SelectedText { text, from }, to, cx);
+                    if taken.missing != Some(Missing::All) {
+                        let text = taken.text;
+                        this.add_text(id, SelectedText { text, from }, to, cx);
+                    }
                 }
-                Err(_) => this.hint("The selected text is no longer in the scrollback.", cx),
+                Err(_) => this.say_missing(Missing::All, "added", cx),
             });
         }));
+    }
+
+    /// Says which lines of a terminal's selection weren't `done` ("added",
+    /// "copied"), as they are gone.
+    pub(super) fn say_missing(&mut self, missing: Missing, done: &str, cx: &mut Context<Self>) {
+        let why = match missing {
+            Missing::All => return self.hint(GONE, cx),
+            Missing::Ended => "The terminal ended: only its last lines were",
+            Missing::Scrolled => "Older lines left the scrollback: only the last ones were",
+        };
+        self.toast(format!("{why} {done}."), None, cx);
     }
 
     /// Terminal `id` as its output names it: by its command popup's

@@ -531,6 +531,7 @@ impl TerminalView {
                 if m.shift
                     && mode == Mode::Cells
                     && !selection.is_empty()
+                    && scroll.exists(screen, selection.end.line)
                     && selection.start.line.same_screen(line) =>
             {
                 selection.extend(at, hit.col, cols, rows);

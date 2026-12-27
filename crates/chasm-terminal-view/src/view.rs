@@ -51,6 +51,9 @@ pub enum ViewRequest {
         selection: bool,
         at: Point<Pixels>,
     },
+    /// A copy lacks lines of its selection. With [`Missing::All`] nothing
+    /// was written.
+    CopyMissing(Missing),
     /// Middle click in local mode: paste the primary selection.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     PastePrimary,
@@ -116,9 +119,37 @@ struct PendingText {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectedText {
     pub text: String,
-    /// Whether it is all of the selection. A terminal that ended has only
-    /// the rows its view holds.
-    pub whole: bool,
+    /// What of the selection it lacks, if anything.
+    pub missing: Option<Missing>,
+}
+
+/// The lines of a selection that could no longer be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// The older ones, which left the scrollback.
+    Scrolled,
+    /// Those the view didn't hold when the terminal ended.
+    Ended,
+    /// All that had text.
+    All,
+}
+
+impl SelectedText {
+    /// What `copy` took from a terminal that has `ended` or not.
+    fn new(copy: CopyText, ended: bool) -> Self {
+        let whole = copy.whole();
+        let text = copy.into_text();
+        let missing = (!whole).then(|| {
+            if text.trim().is_empty() {
+                Missing::All
+            } else if ended {
+                Missing::Ended
+            } else {
+                Missing::Scrolled
+            }
+        });
+        Self { text, missing }
+    }
 }
 
 /// Pending copies waiting for history rows, tracked independently per target
@@ -172,15 +203,13 @@ impl PendingCopies {
             .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
     }
 
-    fn drop_evicted(&mut self, scroll: &Scrollback, screen: &Screen) {
-        let gone = |text: &CopyText| {
-            (text.lines_left())
-                .is_some_and(|left| !scroll.exists(screen, LineId::Primary(left.start)))
-        };
-        self.clipboard.take_if(|text| gone(text));
+    /// Whether a copy to the clipboard or PRIMARY is waiting.
+    fn copying(&self) -> bool {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        self.primary.take_if(|p| gone(&p.text));
-        self.asked.take_if(|p| gone(&p.text));
+        if self.primary.is_some() {
+            return true;
+        }
+        self.clipboard.is_some()
     }
 }
 
@@ -300,6 +329,8 @@ pub struct TerminalView {
     /// Whether the program can take input: it hasn't exited and the
     /// connection hasn't failed. Otherwise the mouse stays local.
     pub(crate) takes_input: bool,
+    /// Whether the program has exited, after which no more rows come.
+    exited: bool,
     /// The find bar's matches, highlighted.
     pub(crate) hits: Option<Hits>,
     pub(crate) link_router: Option<LinkRouter>,
@@ -347,6 +378,7 @@ impl TerminalView {
             prepared: None,
             shaped: 0,
             takes_input: true,
+            exited: false,
             hits: None,
         }
     }
@@ -403,6 +435,7 @@ impl TerminalView {
             }
             cx.notify();
         }
+        self.exited = matches!(updates.status, Status::Exited { .. });
         let pages = std::mem::take(&mut updates.pages);
         self.sync_scroll(pages, updates.screen_changed, cx);
         // Scrolled back into history, output below the view changes
@@ -472,23 +505,18 @@ impl TerminalView {
         // holds none, its rows being fetched again to copy.
         let pin = self.copy.pinned_lines();
         let synced = self.scroll.sync(screen, pages, changed, pin);
-        // A selection starting on a row the shim no longer has can't be
-        // copied; a copy goes on while the rows it has yet to take are
-        // there.
-        let gone = self
-            .selection
-            .as_ref()
-            .is_some_and(|s| !self.scroll.exists(screen, s.start.line));
-        self.copy.drop_evicted(&self.scroll, screen);
+        if self.exited {
+            self.scroll.exited(screen);
+        }
         if synced.renumbered {
             self.cancel_pointer(cx);
+            if self.copy.copying() {
+                cx.emit(ViewRequest::CopyMissing(Missing::All));
+            }
             self.clear_selection();
             self.copy.clear();
         }
-        if gone {
-            self.selection = None;
-        }
-        if synced.rows_arrived || synced.renumbered || gone {
+        if synced.rows_arrived || synced.renumbered {
             cx.notify();
         }
         // The rows the copy has taken go.
@@ -537,6 +565,8 @@ impl TerminalView {
     }
 
     /// Copies the selection to the clipboard, once its rows are fetched.
+    /// Lines that are gone are left out, which [`ViewRequest::CopyMissing`]
+    /// tells of.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
         self.copy_to(CopyTargets::CLIPBOARD, cx);
     }
@@ -567,7 +597,7 @@ impl TerminalView {
 
     /// The selection's text as [`Self::copy`] copies it, once its rows are
     /// fetched; `None` when nothing is selected. The channel closes empty
-    /// if the rows go before they are read, or another text is asked for.
+    /// if the lines are renumbered first, or another text is asked for.
     pub fn selected_text(
         &mut self,
         cx: &mut Context<Self>,
@@ -584,57 +614,54 @@ impl TerminalView {
         Some(text)
     }
 
-    /// Gives who asked for the selection's text what the view holds of it,
-    /// for a terminal that sends no more rows.
-    pub(crate) fn finish_selected_text(&mut self) {
-        let Some(mut pending) = self.copy.asked.take() else {
-            return;
-        };
-        let Some(screen) = &self.screen else {
-            return;
-        };
-        let cols = usize::from(screen.size.0);
-        let scroll = &self.scroll;
-        let whole = (pending.text).finish(cols, |line| scroll.row(screen, line).map(|(r, _)| r));
-        let text = pending.text.into_text();
-        pending.to.try_send(SelectedText { text, whole }).ok();
-    }
-
-    /// Takes the rows each pending copy can, and writes it once it has them
-    /// all. Returns whether no pending copies remain.
+    /// Takes the rows each pending copy can, and writes it once it has all
+    /// that are left: those the shim still has or, from a terminal that
+    /// sends no more, those the view holds. Returns whether no pending
+    /// copies remain.
     fn finish_copy(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(screen) = &self.screen else {
             self.copy.clear();
             return true;
         };
+        let ended = !self.takes_input;
         let cols = usize::from(screen.size.0);
         let scroll = &self.scroll;
-        let clip_done = self.copy.clipboard.as_mut().is_some_and(|copy| {
-            copy.advance(cols, |line| scroll.row(screen, line).map(|(r, _)| r))
-        });
+        let oldest = scroll.oldest(screen);
+        let take = |copy: &mut CopyText| {
+            let row = |line| scroll.row(screen, line).map(|(row, _)| row);
+            copy.skip_gone(oldest);
+            if ended {
+                copy.finish(cols, row);
+            }
+            copy.advance(cols, row)
+        };
+        let clipboard = self.copy.clipboard.take_if(take);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        let primary_done = self.copy.primary.as_mut().is_some_and(|pending| {
-            pending
-                .text
-                .advance(cols, |line| scroll.row(screen, line).map(|(r, _)| r))
-        });
-        let asked_done = self.copy.asked.as_mut().is_some_and(|pending| {
-            (pending.text).advance(cols, |line| scroll.row(screen, line).map(|(r, _)| r))
-        });
-        if asked_done && let Some(pending) = self.copy.asked.take() {
-            let text = pending.text.into_text();
-            pending.to.try_send(SelectedText { text, whole: true }).ok();
+        let primary = self.copy.primary.take_if(|p| take(&mut p.text));
+        let asked = self.copy.asked.take_if(|p| take(&mut p.text));
+        if let Some(pending) = asked {
+            let text = SelectedText::new(pending.text, ended);
+            pending.to.try_send(text).ok();
         }
-        if clip_done && let Some(copy) = self.copy.clipboard.take() {
-            cx.write_to_clipboard(ClipboardItem::new_string(copy.into_text()));
+        // Both copies may be of one selection, whose loss is told once.
+        let mut missing = None;
+        if let Some(copy) = clipboard {
+            let copied = SelectedText::new(copy, ended);
+            if copied.missing != Some(Missing::All) {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.text));
+            }
+            missing = copied.missing;
         }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        if primary_done && let Some(pending) = self.copy.primary.take() {
-            chasm_editor::write_primary_text_if_current(
-                cx,
-                pending.generation,
-                pending.text.into_text(),
-            );
+        if let Some(pending) = primary {
+            let copied = SelectedText::new(pending.text, ended);
+            if copied.missing != Some(Missing::All) {
+                chasm_editor::write_primary_text_if_current(cx, pending.generation, copied.text);
+            }
+            missing = missing.or(copied.missing);
+        }
+        if let Some(missing) = missing {
+            cx.emit(ViewRequest::CopyMissing(missing));
         }
         self.copy.is_empty()
     }
@@ -735,10 +762,14 @@ impl TerminalView {
             )
         } else {
             let top = screen.history_start + screen.history_len;
-            (
-                LineId::Primary(self.scroll.oldest(screen)),
-                LineId::Primary(top + last as u64),
-            )
+            // Once exited, the lines it had too, so that a copy tells that
+            // they are gone.
+            let oldest = if self.exited {
+                screen.history_start
+            } else {
+                self.scroll.oldest(screen)
+            };
+            (LineId::Primary(oldest), LineId::Primary(top + last as u64))
         };
         let point = |line, col| SelectionPoint { line, col };
         let cols = usize::from(screen.size.0);
@@ -1236,7 +1267,7 @@ mod tests {
         view.update(cx, |v, cx| v.sync_scroll(vec![page(&["hist1"])], false, cx));
         let whole = |text: &str| SelectedText {
             text: text.into(),
-            whole: true,
+            missing: None,
         };
         assert_eq!(text.try_recv().unwrap(), whole("hist1\nline2"));
         assert!(cx.read_from_clipboard().is_none());
@@ -1258,14 +1289,146 @@ mod tests {
             v.selection = Some(select_range(first_live - 2, first_live, 5));
             let text = v.selected_text(cx).unwrap();
             assert!(text.try_recv().is_err());
-            v.finish_selected_text();
+            end(v, cx);
             text
         });
         let held = SelectedText {
             text: "line2".into(),
-            whole: false,
+            missing: Some(Missing::Ended),
         };
         assert_eq!(text.try_recv().unwrap(), held);
+    }
+
+    /// Takes the terminal's exit, as [`TerminalView::take_updates`] does.
+    fn end(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
+        view.takes_input = false;
+        view.exited = true;
+        view.sync_scroll(Vec::new(), false, cx);
+    }
+
+    fn set_clipboard(cx: &mut TestAppContext, text: &str) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    }
+
+    fn clipboard(cx: &mut TestAppContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    /// What copies said they lack since last asked.
+    fn missing(next: impl FnMut() -> Option<ViewRequest>) -> Vec<Missing> {
+        std::iter::from_fn(next)
+            .filter_map(|request| match request {
+                ViewRequest::CopyMissing(missing) => Some(missing),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the terminal ends before the copy or while it waits.
+    #[gpui::test]
+    fn a_copy_from_an_ended_terminal_takes_the_rows_it_holds(cx: &mut TestAppContext) {
+        for ends_first in [true, false] {
+            let (view, first_live, ..) = view_with_scrollback(cx);
+            let mut requests = cx.events(&view);
+            set_clipboard(cx, "before");
+            view.update(cx, |v, cx| {
+                v.selection = Some(select_range(first_live - 2, first_live, 5));
+                if ends_first {
+                    end(v, cx);
+                    v.copy(cx);
+                } else {
+                    v.copy(cx);
+                    end(v, cx);
+                }
+                assert!(v.copy.is_empty());
+            });
+            assert_eq!(clipboard(cx).as_deref(), Some("line2"));
+            assert_eq!(missing(|| requests.try_recv().ok()), [Missing::Ended]);
+        }
+    }
+
+    #[gpui::test]
+    fn select_all_in_an_ended_terminal_tells_of_the_lines_it_had(cx: &mut TestAppContext) {
+        let (view, ..) = view_with_scrollback(cx);
+        let mut requests = cx.events(&view);
+        view.update(cx, |v, cx| {
+            end(v, cx);
+            v.select_all(cx);
+            v.copy(cx);
+        });
+        assert_eq!(clipboard(cx).as_deref(), Some("line2\nline3\nline4\nline5"));
+        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::Ended]);
+    }
+
+    #[gpui::test]
+    fn a_copy_with_nothing_left_says_so_and_leaves_the_clipboard(cx: &mut TestAppContext) {
+        let (view, first_live, ..) = view_with_scrollback(cx);
+        let mut requests = cx.events(&view);
+        set_clipboard(cx, "before");
+        view.update(cx, |v, cx| {
+            end(v, cx);
+            v.selection = Some(select_range(first_live - 2, first_live - 1, 5));
+            v.copy_to(CopyTargets::selection(true), cx);
+        });
+        assert_eq!(clipboard(cx).as_deref(), Some("before"));
+        // Once, though it was for PRIMARY too where there is one.
+        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::All]);
+    }
+
+    #[gpui::test]
+    fn a_selection_outlives_its_lines_leaving_the_scrollback(cx: &mut TestAppContext) {
+        let (view, first_live, evicted_before, history_gen) = view_with_scrollback(cx);
+        let mut requests = cx.events(&view);
+        let last = first_live - 1;
+        let page = |oldest: u64, rows: Vec<Row>| HistoryPage {
+            from_abs_line: last,
+            evicted_before: oldest,
+            rows,
+            history_gen,
+            links: Vec::new(),
+        };
+        view.update(cx, |v, cx| {
+            v.selection = Some(select_range(evicted_before, first_live, 5));
+            v.copy(cx);
+            // The first lines go while the copy waits for them.
+            v.sync_scroll(vec![page(last, vec![make_row("line1")])], false, cx);
+        });
+        assert_eq!(clipboard(cx).as_deref(), Some("line1\nline2"));
+        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::Scrolled]);
+
+        // The selection is there to copy again, until none of it is left.
+        view.update(cx, |v, cx| v.copy(cx));
+        assert_eq!(clipboard(cx).as_deref(), Some("line1\nline2"));
+        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::Scrolled]);
+        set_clipboard(cx, "before");
+        view.update(cx, |v, cx| {
+            v.selection = Some(select_range(evicted_before, last, 5));
+            v.sync_scroll(vec![page(first_live, Vec::new())], false, cx);
+            assert!(v.has_selection());
+            v.copy(cx);
+        });
+        assert_eq!(clipboard(cx).as_deref(), Some("before"));
+        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::All]);
+    }
+
+    #[gpui::test]
+    fn a_waiting_copy_whose_lines_are_renumbered_says_so(cx: &mut TestAppContext) {
+        let (view, first_live, ..) = view_with_scrollback(cx);
+        let mut requests = cx.events(&view);
+        set_clipboard(cx, "before");
+        let mut core = Core::new(30, 4);
+        core.feed(b"resized", &mut Vec::new());
+        let frame = ClientFrames::new(Features::EMPTY)
+            .frame(&Snapshot::of(&mut core), || 1)
+            .unwrap();
+        view.update(cx, |v, cx| {
+            v.selection = Some(select_range(first_live - 1, first_live, 5));
+            v.copy(cx);
+            v.apply_frame(&frame, cx).unwrap();
+            assert!(!v.has_selection());
+        });
+        assert_eq!(clipboard(cx).as_deref(), Some("before"));
+        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::All]);
     }
 
     #[gpui::test]

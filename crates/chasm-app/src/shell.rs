@@ -3819,6 +3819,9 @@ impl Shell {
                 // The `Index` row's counters mark the shell, whether or not
                 // a view hears the bell.
                 TerminalPaneEvent::Bell | TerminalPaneEvent::Notify { .. } => {}
+                TerminalPaneEvent::CopyMissing(missing) => {
+                    this.say_missing(*missing, "copied", cx);
+                }
                 TerminalPaneEvent::OpenLink { target, inverted } => {
                     this.open_terminal_link(id, target, *inverted, window, cx);
                 }

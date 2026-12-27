@@ -161,6 +161,8 @@ pub struct CopyText {
     /// The first line not yet copied; `None` once all are.
     next: Option<LineId>,
     text: String,
+    /// Whether no line was left out.
+    whole: bool,
 }
 
 impl CopyText {
@@ -170,7 +172,20 @@ impl CopyText {
             selection,
             next,
             text: String::new(),
+            whole: true,
         }
+    }
+
+    /// Leaves out the primary lines before `oldest`, which are gone, with
+    /// the text copied before them: lines on both sides of a gap would read
+    /// as one text.
+    pub fn skip_gone(&mut self, oldest: u64) {
+        let Some(left) = self.lines_left().filter(|left| left.start < oldest) else {
+            return;
+        };
+        self.whole = false;
+        self.text.clear();
+        self.next = (oldest < left.end).then_some(LineId::Primary(oldest));
     }
 
     /// The primary lines still to copy.
@@ -197,11 +212,10 @@ impl CopyText {
     }
 
     /// Copies the lines `rows` has when no more will come: the last of them
-    /// that follow one another. Returns whether every line is copied.
-    pub fn finish<'a>(&mut self, cols: usize, rows: impl Fn(LineId) -> Option<&'a Row>) -> bool {
-        let mut whole = true;
+    /// that follow one another.
+    pub fn finish<'a>(&mut self, cols: usize, rows: impl Fn(LineId) -> Option<&'a Row>) {
         while !self.advance(cols, &rows) {
-            whole = false;
+            self.whole = false;
             while let Some(line) = self.next.filter(|line| rows(*line).is_none()) {
                 self.next = (line != self.selection.end.line)
                     .then(|| line.next())
@@ -212,7 +226,11 @@ impl CopyText {
                 self.text.clear();
             }
         }
-        whole
+    }
+
+    /// Whether the text has every line of the selection, once copied.
+    pub fn whole(&self) -> bool {
+        self.whole
     }
 
     /// The text, once [`CopyText::advance`] returned true.
@@ -500,6 +518,28 @@ mod tests {
         assert!(copy.advance(8, |l| rows.get(&l)));
         assert_eq!(copy.lines_left(), None);
         assert_eq!(copy.into_text(), "ne\ntwotwotwthree\nfo");
+    }
+
+    #[test]
+    fn lines_gone_before_or_during_a_copy_are_left_out() {
+        let rows = lines(&[("one", false), ("two", false), ("three", false)]);
+        let get = |l| rows.get(&l);
+        let all = Selection::between(p(100, 0), p(102, 8));
+        let mut copy = CopyText::new(all.clone());
+        copy.skip_gone(100);
+        assert!(copy.whole());
+        // `one` was copied; `two` goes before it is.
+        assert!(!copy.advance(8, |l| get(l).filter(|_| l == LineId::Primary(100))));
+        copy.skip_gone(102);
+        assert!(copy.advance(8, get));
+        assert!(!copy.whole());
+        assert_eq!(copy.into_text(), "three");
+
+        let mut copy = CopyText::new(all);
+        copy.skip_gone(103);
+        assert!(copy.advance(8, get));
+        assert!(!copy.whole());
+        assert_eq!(copy.into_text(), "");
     }
 
     #[test]
