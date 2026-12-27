@@ -61,6 +61,7 @@ ui:
   inactive_pane_opacity: 0.62 # 0 to 1 (default: 0.62); 1 disables dimming on split panes
   project_icons: true        # false hides the projects' icons in the sidebar
   window_decorations: client # Linux and Windows: client (default) or server
+  keep_running: false        # Linux: true keeps Chasm running when its window is closed
 
 sidebar:
   sort: manual               # manual or activity
@@ -218,6 +219,14 @@ Turn banners on or off with **Notification banners** in Settings → Notificatio
 Sounds don't follow this setting: with `needs_you`, a sound set for finished turns still plays.
 
 To silence one project, [mute it](/worktrees/#mute-a-project).
+
+### Notifications without a window
+
+On macOS, Chasm keeps running when you close its window. On Linux, closing the window quits it, so banners and sounds stop while your agents work on. To keep them coming, turn on **Keep running when the window is closed** in Settings → Notifications, or set `ui.keep_running: true`.
+
+Chasm then has an icon in the system tray, with a dot while an agent needs you. Click it to open the window, or right-click it for **Open Chasm** and **Quit**. Clicking a banner or starting Chasm again opens the window too. Quitting from the menu or with its shortcut still quits.
+
+GNOME shows tray icons only with an extension such as AppIndicator. Without one, start Chasm again to open its window.
 
 ### Notification sounds
 

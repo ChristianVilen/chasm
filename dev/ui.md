@@ -144,8 +144,16 @@ only request attention, especially on Wayland without an activation token.
 If the agent is gone or archived, Chasm says so. After Chasm quits, clicks
 on old banners in desktop history can't launch it or select an agent.
 
-The Linux notification test requires `dbus-daemon`. It starts a private
-bus without service activation and runs a fake notification service there.
+With `ui.keep_running` on, the app outlives its last window
+(`background.rs`) and has a tray icon (`tray.rs`), a StatusNotifierItem
+served over zbus. Desktops without a watcher or host for these show none,
+so a second launch must always reach the app: without its socket, closing
+the window quits. A second launch that finds the app without a window and
+replaced on disk starts the installed one in its place. An app under dev
+control has no icon.
+
+The Linux notification and tray tests require `dbus-daemon`. They start a private
+bus without service activation and run a fake notification service there.
 
 ## Notification sounds
 

@@ -1957,6 +1957,7 @@ impl HostRegistry {
                     .update(cx, |a, cx| a.set_close_hold(Some(msg.clone()), cx));
             }
         }
+        crate::app_window::held(cx);
         false
     }
 

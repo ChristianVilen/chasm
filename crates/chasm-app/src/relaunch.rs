@@ -496,6 +496,40 @@ fn installed() -> Result<String> {
     }
 }
 
+/// Whether the app at this one's path is no longer the file this process
+/// runs, as after a package manager's update.
+#[cfg(target_os = "linux")]
+pub fn replaced() -> bool {
+    chasm_core::executable()
+        .is_ok_and(|installed| other_file(Path::new("/proc/self/exe"), &installed))
+}
+
+/// Whether both files are there and aren't the same one.
+#[cfg(target_os = "linux")]
+fn other_file(running: &Path, installed: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let id = |path: &Path| std::fs::metadata(path).map(|m| (m.dev(), m.ino()));
+    matches!((id(running), id(installed)), (Ok(a), Ok(b)) if a != b)
+}
+
+/// Lets the app installed over this one take its place while no window is
+/// open, for a user who starts Chasm again. The new one opens its window;
+/// if it doesn't start, `otherwise` runs here.
+#[cfg(target_os = "linux")]
+pub fn yield_to_installed(otherwise: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let started = cx.background_spawn(async { spawn(true) }).await;
+        cx.update(|cx| match started {
+            Ok(()) => dev_control::quit(cx),
+            Err(err) => {
+                eprintln!("chasm-app: the installed app didn't start: {err:#}");
+                otherwise(cx);
+            }
+        });
+    })
+    .detach();
+}
+
 /// Starts a new process of the app at this one's path, which after an
 /// install holds the new build, and returns once it runs. A bundle opens
 /// through LaunchServices as a new instance (`open -n`), which returns
@@ -611,6 +645,25 @@ pub(crate) mod controller_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_replaced_on_disk_is_another_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, new) = (dir.path().join("app"), dir.path().join("new"));
+        std::fs::write(&app, "old").unwrap();
+        let open = std::fs::File::open(&app).unwrap();
+        let running = PathBuf::from(format!(
+            "/proc/self/fd/{}",
+            std::os::fd::AsRawFd::as_raw_fd(&open)
+        ));
+        assert!(!other_file(&running, &app));
+        std::fs::write(&new, "new").unwrap();
+        std::fs::rename(&new, &app).unwrap();
+        assert!(other_file(&running, &app));
+        // Taken away, or an install half done: nothing to start.
+        std::fs::remove_file(&app).unwrap();
+        assert!(!other_file(&running, &app));
+    }
 
     #[test]
     fn restart_after_linux_tree_replacement() {

@@ -53,7 +53,9 @@ fn drive(app: &mut HeadlessAppContext, leaving: impl Fn() -> bool) {
     // TestPlatform::quit is a no-op. Leave the loop on the last close or
     // demo teardown so dropping the context runs GPUI's shutdown handlers.
     let mut last = Instant::now();
-    while !leaving() && app.update(|cx| !cx.windows().is_empty()) {
+    while !leaving()
+        && app.update(|cx| !cx.windows().is_empty() || crate::app_window::keeps_running(cx))
+    {
         // advance_clock drains ready tasks and visits every intervening timer.
         // Include time spent doing work, but bound catch-up after a stall.
         let now = Instant::now();

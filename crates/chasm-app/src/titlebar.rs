@@ -315,17 +315,14 @@ pub fn decorations_setting(channel: &str) -> chasm_config::WindowDecorations {
             }
             parsed
         })
-        .or_else(|| configured_decorations(channel))
+        .or_else(|| {
+            Some(
+                crate::app_window::configured(channel)?
+                    .ui
+                    .window_decorations,
+            )
+        })
         .unwrap_or_default()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn configured_decorations(channel: &str) -> Option<chasm_config::WindowDecorations> {
-    let home = chasm_core::os::home_dir()?;
-    let path = chasm_config::path(|name| std::env::var_os(name), std::path::Path::new(&home));
-    let text = std::fs::read_to_string(path).ok()?;
-    let parsed = chasm_config::parse(&text, channel, std::path::Path::new(&home));
-    Some(parsed.config?.ui.window_decorations)
 }
 
 #[cfg(target_os = "windows")]

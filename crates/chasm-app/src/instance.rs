@@ -56,6 +56,17 @@ pub fn launch(paths: &ChannelPaths, first: Request) -> Result<Option<Receiver<Re
     Ok(Some(requests))
 }
 
+/// Whether another launch reaches this app, or the one taking over from it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn reachable() -> bool {
+    match INSTANCE.try_lock() {
+        Ok(instance) => instance.as_ref().is_some_and(|i| i.listener.is_some()),
+        // Held while [`hand_over`] starts another.
+        Err(std::sync::TryLockError::WouldBlock) => true,
+        Err(std::sync::TryLockError::Poisoned(_)) => false,
+    }
+}
+
 /// Passes each request on, the links only if the queue has room for them;
 /// links turned away still show the window, which says so.
 fn handler(requests: Sender<Request>) -> impl Fn(Request) -> Admission + Send + Sync + 'static {
@@ -86,8 +97,19 @@ pub fn listen(requests: Receiver<Request>, cx: &mut App) {
                             .collect();
                         queue.update(cx, |queue, cx| queue.push(targets, cx));
                     }
-                    // What was turned away is told.
-                    Request::Show => queue.update(cx, |_, cx| cx.notify()),
+                    Request::Show => {
+                        // Nobody looks at this app, so the one the user just
+                        // started from disk can be the one that opens.
+                        #[cfg(target_os = "linux")]
+                        if app_window::current(cx).is_none()
+                            && !crate::dev_control::enabled()
+                            && crate::relaunch::replaced()
+                        {
+                            return crate::relaunch::yield_to_installed(show, cx);
+                        }
+                        // What was turned away is told.
+                        queue.update(cx, |_, cx| cx.notify());
+                    }
                 }
                 show(cx);
             });

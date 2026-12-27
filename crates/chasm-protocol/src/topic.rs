@@ -285,6 +285,9 @@ pub struct AppConfig {
     /// `sidebar.compact_worktrees`: a worktree with one agent is one row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compact_worktrees: bool,
+    /// `ui.keep_running`: the app outlives its last window on Linux.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_running: bool,
     /// `notifications.banners`: which alerts show a banner.
     #[serde(
         default,
@@ -538,6 +541,7 @@ mod tests {
             sidebar_sort: Default::default(),
             hide_project_chevrons: false,
             compact_worktrees: false,
+            keep_running: false,
             banners: Default::default(),
             notification_sounds: Default::default(),
             default_modes: Default::default(),

@@ -5,6 +5,8 @@
 mod actions;
 mod afterimage;
 mod app_window;
+#[cfg(target_os = "linux")]
+mod background;
 mod branch_picker;
 #[cfg(target_os = "linux")]
 mod browser_engine;
@@ -87,6 +89,8 @@ mod titlebar;
 mod toast;
 mod tooltip;
 mod transfer;
+#[cfg(target_os = "linux")]
+mod tray;
 mod updates;
 mod usage;
 mod visits;
@@ -242,7 +246,9 @@ fn run_shell(links: Vec<String>) -> Result<()> {
     let controlled = dev_control::enabled();
     let launch = relaunch::take_launch(&paths.data_dir);
     let background = launch.is_some_and(|l| !l.front);
-    let windowed = controlled || !app_window::KEEPS_RUNNING || launch.is_none_or(|l| l.window);
+    let windowed = controlled
+        || launch.is_none_or(|l| l.window)
+        || !app_window::may_start_windowless(&paths.channel);
     let open_shell = move |cx: &mut App| -> Result<_> {
         // First, so a banner click that launched the app reaches it.
         chasm_ui::notify::init(cx);
@@ -269,6 +275,8 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         updates::Updates::init(&paths.data_dir, cx);
         relaunch::Relaunch::init(relaunch::Setup::for_process(&paths.data_dir), cx);
         notifications::Notifier::init(&paths, cx);
+        #[cfg(target_os = "linux")]
+        background::init(&paths, (!controlled).then(|| title.to_string()), cx);
         window_state::init(&paths.data_dir, cx);
         last_place::init(&paths.data_dir, cx);
         instance::listen(show_requests.clone(), cx);

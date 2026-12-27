@@ -397,7 +397,7 @@ impl Notifier {
     }
 
     /// The count last put on the Dock.
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "linux"))]
     pub(crate) fn badge(cx: &App) -> Option<usize> {
         Self::global(cx).read(cx).badge
     }
@@ -530,6 +530,8 @@ impl Notifier {
         if self.badge != Some(count) {
             self.badge = Some(count);
             notify::set_badge(cx, count);
+            #[cfg(target_os = "linux")]
+            crate::background::set_needs(count, cx);
         }
         self.dismiss_stale(cx);
     }
@@ -887,6 +889,18 @@ impl Notifier {
             target,
             awaited: false,
         });
+        self.forward(token, cx);
+        self.route_click(cx);
+    }
+
+    /// Brings the window forward with the desktop's activation token,
+    /// opening one if none is open.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn bring_forward(token: Option<String>, cx: &mut App) {
+        Self::global(cx).update(cx, |this, cx| this.forward(token, cx));
+    }
+
+    fn forward(&mut self, token: Option<String>, cx: &mut Context<Self>) {
         if let Some(shell) = self.shell {
             Self::raise_window(shell, token, cx);
         } else {
@@ -897,7 +911,6 @@ impl Notifier {
                 crate::app_window::show(cx);
             });
         }
-        self.route_click(cx);
     }
 
     /// Opens the clicked banner's agent once the window is there and its

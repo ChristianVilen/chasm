@@ -296,6 +296,10 @@ pub struct Ui {
     /// and resize edges on Linux, and its title bar on Windows. Read when
     /// the app starts. Default `client`.
     pub window_decorations: WindowDecorations,
+    /// `ui.keep_running`: whether the app goes on on Linux once its last
+    /// window closes, to notify the user, with an icon in the system tray.
+    /// It always does on macOS and never on Windows. Default `false`.
+    pub keep_running: bool,
 }
 
 /// The values of `ui.window_decorations`.
@@ -795,6 +799,7 @@ impl Default for Config {
                 spinner_color: SpinnerColor::default(),
                 inactive_pane_opacity: Ui::DEFAULT_INACTIVE_PANE_OPACITY,
                 window_decorations: WindowDecorations::default(),
+                keep_running: false,
             },
             sidebar: Sidebar::default(),
             status_bar: StatusBar::default(),
@@ -1540,6 +1545,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.ui.window_decorations.as_str().to_owned()),
+        default: "",
+    },
+    Key {
+        path: "ui.keep_running",
+        set: |c, n, _| {
+            c.ui.keep_running = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.keep_running.to_string()),
         default: "",
     },
     Key {

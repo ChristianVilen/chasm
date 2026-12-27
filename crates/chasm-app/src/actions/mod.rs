@@ -1335,6 +1335,7 @@ impl Actions {
         self.close_held = Some(format!(
             "{drafts} {why}. Close again to discard, or wait for chasmd."
         ));
+        crate::app_window::held(cx);
         cx.notify();
         false
     }

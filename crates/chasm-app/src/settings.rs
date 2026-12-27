@@ -266,6 +266,9 @@ fn sound_rows(value: &str) -> Vec<MenuItem<Option<String>>> {
     rows
 }
 
+#[cfg(target_os = "linux")]
+const KEEP_RUNNING: &str = "ui.keep_running";
+
 const NOTIFICATIONS: &[Group] = &[
     Group {
         title: None,
@@ -277,6 +280,16 @@ const NOTIFICATIONS: &[Group] = &[
                 ("everything", "Everything"),
                 ("needs_you", "Only when an agent needs you"),
             ]),
+        )],
+    },
+    #[cfg(target_os = "linux")]
+    Group {
+        title: Some("Without a window"),
+        rows: &[row(
+            KEEP_RUNNING,
+            "Keep running when the window is closed",
+            "Banners and sounds go on. Open the window again from the tray icon, from a banner or by starting Chasm again. Quit in the menu or the tray still quits.",
+            SWITCH,
         )],
     },
     Group {
@@ -859,6 +872,10 @@ impl SettingsPage {
         ];
         if let Some(notifier) = Notifier::try_global(cx) {
             observe.push(cx.observe(&notifier, |_, _, cx| cx.notify()));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(background) = crate::background::try_global(cx) {
+            observe.push(cx.observe(&background, |_, _, cx| cx.notify()));
         }
         if let Some(reg) = HostRegistry::try_global(cx) {
             observe.push(cx.observe(&reg, |_, _, cx| cx.notify()));
@@ -1892,7 +1909,12 @@ impl SettingsPage {
                             .then(|| config.ghostty.as_deref().map(ghostty_found))
                             .flatten()
                             .map(|found| note(style::muted(), found)),
-                    ),
+                    )
+                    .children(aside(key, cx).map(|text| {
+                        note(style::wait(), text.to_owned())
+                            .relative()
+                            .children(target(|| format!("settings-note-{key}")))
+                    })),
             )
             .child(
                 div()
@@ -3492,6 +3514,18 @@ fn toggle(name: &str, on: bool, locked: bool) -> Stateful<Div> {
         .child(track)
 }
 
+/// What to know about a setting on this desktop.
+fn aside(key: &str, cx: &App) -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    if key == KEEP_RUNNING && crate::background::unseen(cx) {
+        return Some(
+            "This desktop shows no tray icons; GNOME needs an extension for them. Start Chasm again to open its window, and quit from there.",
+        );
+    }
+    let _ = (key, cx);
+    None
+}
+
 /// Whether banners show: kept for the channel rather than in the file,
 /// and refused or impossible where the system says so.
 fn banners_row(banners: Banners, cx: &Context<SettingsPage>) -> Div {
@@ -3781,6 +3815,7 @@ mod tests {
             sidebar_sort: cfg.sidebar.sort,
             hide_project_chevrons: cfg.sidebar.hide_project_chevrons,
             compact_worktrees: cfg.sidebar.compact_worktrees,
+            keep_running: cfg.ui.keep_running,
             banners: cfg.banners,
             notification_sounds: cfg.notification_sounds,
             default_modes: cfg.agents.default_mode,

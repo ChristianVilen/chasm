@@ -8643,6 +8643,7 @@ pub(crate) mod tests {
             sidebar_sort: Default::default(),
             hide_project_chevrons: false,
             compact_worktrees: false,
+            keep_running: false,
             banners: Default::default(),
             notification_sounds: Default::default(),
             default_modes: Default::default(),
