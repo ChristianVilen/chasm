@@ -141,6 +141,41 @@ fn held_lock_attaches_with_a_new_epoch() {
     assert!(alive(shim.child().pid));
 }
 
+// A shim held up for longer than chasmd waits for its HelloAck still serves
+// the Hello chasmd gave up on, maybe after the one that followed it.
+#[test]
+fn a_run_fenced_by_an_abandoned_hello_is_attached_again() {
+    let env = Env::new();
+    let run = env.run("r1");
+    let shim = env.shim("s1", &run, "### hang\n");
+    // Takes chasmd's first Hello and never answers.
+    let socket = env.paths.shim_socket_path("s1", &run).unwrap();
+    let aside = socket.with_extension("aside");
+    fs::rename(&socket, &aside).unwrap();
+    let silent = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let daemon = env.daemon();
+    fs::remove_file(&socket).unwrap();
+    fs::rename(&aside, &socket).unwrap();
+    drop(silent);
+    let attached = || {
+        matches!(
+            run_state(&daemon.status(), &run).state,
+            RunState::Attached { .. }
+        )
+    };
+    wait_until("the run to be attached", attached);
+
+    // The shim serves the abandoned Hello.
+    let mut late = shim.controller(daemon.epoch());
+    loop {
+        if let Event::Refused { reason, .. } = next(&mut late) {
+            assert_eq!(reason, chasm_shim_protocol::Refusal::Fenced);
+            break;
+        }
+    }
+    wait_until("the run to be attached again", attached);
+}
+
 // A shim that can't bind its socket fails before spawning, so the run
 // reads as a failed spawn, not a crash with a child to clean up.
 #[test]

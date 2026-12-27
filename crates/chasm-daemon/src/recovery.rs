@@ -425,7 +425,11 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
             }
             Ok(Some(event)) => return Err(Fatal(format!("expected HelloAck, got {event:?}"))),
             Ok(None) => return Err(Retry("shim closed the connection".into())),
-            Err(e) => return Err(Retry(format!("no HelloAck: {e}"))),
+            Err(e) => {
+                let key = (session.to_owned(), run.to_owned());
+                *shared.state().abandoned.entry(key).or_default() += 1;
+                return Err(Retry(format!("no HelloAck: {e}")));
+            }
         };
     // The socket is the run's own; a shim that serves another run, another
     // kind or another child means a hash collision or damaged files.
@@ -576,9 +580,9 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, link: Arc<
                 }
                 live::answered(shared, &key, req_id);
             }
-            // A controller with an epoch at least ours took over. A shim
-            // refuses a Hello meant for another run, so that is another
-            // chasmd: this one leaves the run to it rather than fence back.
+            // A controller with an epoch at least ours took over: a
+            // connection this chasmd gave up on, or another chasmd, as a
+            // shim refuses a Hello meant for another run.
             Ok(Some(Event::Refused {
                 reason: Refusal::Fenced,
                 detail,
@@ -722,7 +726,12 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, link: Arc<
         shared.engine().secrets.sync(session, None);
         shared.engine().control_changed(session);
     }
-    if let Some(detail) = fenced {
+    // Each abandoned Hello fences once at most. Past those it is another
+    // chasmd, and this one leaves the run to it rather than fence back.
+    let by_abandoned = fenced.is_some()
+        && (shared.state().abandoned.get_mut(&key))
+            .is_some_and(|n| n.checked_sub(1).map(|left| *n = left).is_some());
+    if let Some(detail) = fenced.filter(|_| !by_abandoned) {
         return shared.set_run(blocked(session, run, format!("fenced: {detail}")));
     }
     // Until the run is attached again or recorded as ended, its rows can't

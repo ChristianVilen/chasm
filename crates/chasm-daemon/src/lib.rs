@@ -314,6 +314,10 @@ struct State {
     /// Per run, the write sent on its current connection that the shim
     /// hasn't answered; no other row goes out meanwhile.
     unaccepted: HashMap<RunKey, u128>,
+    /// Per run, how many `Hello`s this chasmd sent and gave up on before
+    /// the shim answered. A shim that was held up may still serve each of
+    /// them, which fences the connection that came after.
+    abandoned: HashMap<RunKey, u32>,
     /// Controller connections by `(session_id, run_id)`, closed when the
     /// daemon stops.
     conns: HashMap<RunKey, Arc<Link>>,
