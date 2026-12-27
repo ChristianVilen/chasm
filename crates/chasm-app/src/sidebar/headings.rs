@@ -1248,7 +1248,10 @@ fn snooze_words(row: &AgentRow, now: &chrono::DateTime<chrono::Local>) -> (Strin
     let (until, tip) = match &row.disposition {
         Some(Disposition::Snoozed { until, .. }) => (
             match until {
-                SnoozeUntil::Deadline { at_ms } => wakes_in(*at_ms, now_ms),
+                SnoozeUntil::Deadline { at_ms } => match menu::far_date(*at_ms, now) {
+                    Some(date) => format!("wakes {date}"),
+                    None => wakes_in(*at_ms, now_ms),
+                },
                 SnoozeUntil::UntilNeeded {} => "until needed".to_owned(),
                 SnoozeUntil::UntilWoken {} => "until woken".to_owned(),
             },
@@ -1424,6 +1427,39 @@ mod tests {
             assert_eq!(slot, clock::slot(&idle, now_ms));
             let words = format!("{} · last active 2d ago", menu::snoozed_until(&until, &now));
             assert_eq!(snooze_words(&row, &now), (brief.to_owned(), words));
+        }
+    }
+
+    #[test]
+    fn a_snooze_past_the_coming_week_shows_its_date() {
+        use chrono::{Local, NaiveDate, TimeZone};
+
+        let at = |year, month, day| {
+            let wall = (NaiveDate::from_ymd_opt(year, month, day).unwrap()).and_hms_opt(9, 0, 0);
+            Local.from_local_datetime(&wall.unwrap()).unwrap()
+        };
+        let now = at(2026, 12, 27);
+        for (until, brief, words) in [
+            (at(2027, 1, 2), "wakes in 6d", "Snoozed until Sat 9:00"),
+            (at(2027, 1, 3), "wakes Jan 3", "Snoozed until Jan 3 9:00"),
+            (
+                at(2027, 12, 26),
+                "wakes Dec 26",
+                "Snoozed until Dec 26 9:00",
+            ),
+            (
+                at(2028, 2, 29),
+                "wakes Feb 29, 2028",
+                "Snoozed until Feb 29, 2028 9:00",
+            ),
+        ] {
+            let until = SnoozeUntil::Deadline {
+                at_ms: until.timestamp_millis(),
+            };
+            let row = snoozed(row(SessionStatus::Idle {}), until, now.timestamp_millis());
+            let (row, tip) = snooze_words(&row, &now);
+            assert_eq!(row, brief);
+            assert!(tip.starts_with(words), "{tip}");
         }
     }
 

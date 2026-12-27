@@ -117,6 +117,22 @@ A session found by one of its messages opens at that message, with find open and
 
 <p class="media-caption">Search past sessions across harnesses with matching snippets as you type.</p>
 
+### Snoozing sessions
+
+Snoozing sets a session aside under **Snoozed** at the bottom of the sidebar until a time you choose, until it needs you or until you wake it. Right-click the session, click the alarm clock on its row, or run **Snooze session…** from the command palette. With several sessions chosen, all of them are snoozed.
+
+**Another time…** takes a time you type. The line under the field shows the date and time Chasm understood. Press `Enter` to snooze until then, or `Esc` to go back.
+
+| Type | Snoozes until |
+| --- | --- |
+| `30m`, `2h`, `3d` | That long from now |
+| `14:00`, `14.00`, `2pm` | That time today, or tomorrow if it has passed |
+| `tomorrow`, `tomorrow 14` | Tomorrow |
+| `thu`, `thu 14` | The next Thursday, which is today if it's Thursday and the time hasn't passed |
+| `5 jan`, `5 jan 10:00`, `31.12.`, `31/12` | That date, next year if it has passed |
+
+A day without a time means 9:00. Chasm doesn't guess at text that could mean two things: for `5.1.` or `1/5` it asks which date you meant, so type `5 jan` or `1 may`. Times are in your computer's time zone, also for sessions on [servers](/servers/).
+
 ### Restoring archived sessions
 
 Click **Archived** at the bottom of the sidebar, or run **Restore an archived session…** from the command palette, to list the 20 sessions you archived last, each with its project and how long ago you archived it. Choose one with the mouse, or with the arrow keys and `Enter`, to restore it.

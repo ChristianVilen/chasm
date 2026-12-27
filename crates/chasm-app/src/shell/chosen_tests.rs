@@ -454,3 +454,258 @@ fn hiding_the_sidebar_lets_go_of_the_rows(cx: &mut TestAppContext) {
     run(&shell, Cmd::ToggleSidebar, cx);
     assert!(!anything_chosen(&shell, cx));
 }
+
+type Snoozes = Vec<(
+    chasm_protocol::ActionId,
+    SessionId,
+    chrono::DateTime<chrono::Local>,
+)>;
+
+/// What was snoozed until a time, in the order asked.
+fn snoozes(cx: &mut VisualTestContext) -> Snoozes {
+    (acted(cx).into_iter())
+        .filter_map(|(action, a)| match a {
+            Action::Snooze {
+                session,
+                until: chasm_protocol::SnoozeUntil::Deadline { at_ms },
+            } => {
+                let at = chrono::DateTime::from_timestamp_millis(at_ms).unwrap();
+                Some((action, session, at.with_timezone(&chrono::Local)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Goes to the field from the snooze menu, by the keys: the row up from the
+/// two untimed snoozes.
+fn to_field(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let row = shell.update(cx, |s, cx| {
+        let items = s.menu_items(s.menu.as_ref().unwrap(), cx).unwrap();
+        let picks = |i: &chasm_ui::menu::MenuItem<menu::Pick>| i.enabled && i.action.is_some();
+        let at = (items.iter()).position(|i| i.action == Some(menu::Pick::AnotherTime));
+        let at = at.expect("the menu offers another time");
+        assert_eq!(items[at + 1].label.as_ref(), "Until it needs you");
+        items[..=at].iter().filter(|i| picks(i)).count()
+    });
+    for _ in 0..row {
+        cx.simulate_keystrokes("down");
+    }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(asks(shell, cx));
+}
+
+fn asks(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, _| {
+        (s.menu.as_ref()).is_some_and(|m| matches!(m.target, MenuTarget::SnoozeTime(_)))
+    })
+}
+
+/// The line under the field, and whether Enter takes it.
+fn said(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (String, bool) {
+    shell.update(cx, |s, cx| {
+        let items = s.menu_items(s.menu.as_ref().unwrap(), cx).unwrap();
+        (items[0].label.to_string(), items[0].enabled)
+    })
+}
+
+fn no(text: &str) -> (String, bool) {
+    (text.to_owned(), false)
+}
+
+#[gpui::test]
+fn a_snooze_takes_a_typed_time_and_can_be_undone(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx);
+    // A worker's row offers it as any other.
+    right_click(&shell, agent_row(2), cx);
+    to_field(&shell, cx);
+    assert_eq!(said(&shell, cx), no("Type a time"));
+    cx.simulate_keystrokes("enter");
+    assert!(asks(&shell, cx), "Enter on an empty field does nothing");
+
+    let before = crate::sidebar::now_ms();
+    cx.simulate_keystrokes("9 0 space m");
+    cx.run_until_parked();
+    assert!(said(&shell, cx).1);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.menu.is_none()));
+    let asked = snoozes(cx);
+    let [(action, session, at)] = asked[..] else {
+        panic!("{asked:?}")
+    };
+    assert_eq!(session, id(2));
+    let took = at.timestamp_millis() - before - 90 * 60_000;
+    assert!((0..60_000).contains(&took), "{took}");
+
+    let done = ActResult::Done {
+        created: Default::default(),
+        draft_rev: None,
+    };
+    ack(cx, action, done);
+    let offer = cx.update(|_, cx| {
+        let actions = Actions::global(cx).read(cx);
+        actions.focus().undo_offer().unwrap().token()
+    });
+    shell.update(cx, |s, cx| s.undo_focus(session, offer, cx));
+    cx.run_until_parked();
+    let undone = |a: &Action| matches!(a, Action::UndoSnooze { snooze, .. } if *snooze == action);
+    assert!(acted(cx).iter().any(|(_, a)| undone(a)));
+}
+
+#[gpui::test]
+fn a_typed_time_snoozes_every_session_chosen(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx);
+    choose(&shell, &[2, 3, 4], cx);
+    run(&shell, Cmd::SnoozeSession, cx);
+    cx.run_until_parked();
+    to_field(&shell, cx);
+    cx.simulate_keystrokes("t o m o r r o w space 1 4 enter");
+    cx.run_until_parked();
+    let asked = snoozes(cx);
+    let mut ids: Vec<_> = asked.iter().map(|(_, id, _)| *id).collect();
+    ids.sort();
+    assert_eq!(ids, [id(2), id(3), id(4)]);
+    for (_, _, at) in &asked {
+        assert_eq!(at.format("%H:%M").to_string(), "14:00");
+    }
+}
+
+#[gpui::test]
+fn the_field_waits_for_a_word_before_it_refuses_it(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx);
+    right_click(&shell, agent_row(4), cx);
+    to_field(&shell, cx);
+    let panel = |cx: &mut VisualTestContext| cx.debug_bounds("menu-panel").unwrap();
+    let empty = panel(cx);
+    let rest = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+    cx.simulate_keystrokes("t o m o");
+    cx.run_until_parked();
+    assert_eq!(said(&shell, cx), no("…"));
+    assert_eq!(panel(cx), empty);
+    rest(cx);
+    assert_eq!(said(&shell, cx), no("Not a time Chasm understands"));
+    assert_eq!(panel(cx), empty);
+    cx.simulate_keystrokes("enter");
+    assert!(asks(&shell, cx) && snoozes(cx).is_empty());
+    // The rest of the word makes it one.
+    cx.simulate_keystrokes("r r o w");
+    cx.run_until_parked();
+    let (words, takes) = said(&shell, cx);
+    assert!(takes && words.ends_with(", 9:00"), "{words}");
+    assert_eq!(panel(cx), empty);
+    for _ in 0.."tomorrow".len() {
+        cx.simulate_keystrokes("backspace");
+    }
+    rest(cx);
+    assert_eq!(said(&shell, cx), no("Type a time"));
+    cx.simulate_keystrokes("1 / 5");
+    rest(cx);
+    assert_eq!(said(&shell, cx), no("Did you mean 1 may or 5 jan?"));
+    cx.simulate_keystrokes("enter");
+    assert!(asks(&shell, cx) && snoozes(cx).is_empty());
+}
+
+#[gpui::test]
+fn a_time_that_passes_before_enter_is_not_taken(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx);
+    right_click(&shell, agent_row(4), cx);
+    to_field(&shell, cx);
+    cx.simulate_keystrokes("5 m");
+    cx.run_until_parked();
+    // Typed ten minutes ago.
+    shell.update(cx, |s, cx| {
+        let open = s.menu.as_mut().unwrap();
+        open.time.typed_ago(chrono::Duration::minutes(10));
+        open.picks = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(asks(&shell, cx) && snoozes(cx).is_empty());
+    assert_eq!(said(&shell, cx), no("That time has passed"));
+    // The field still has the keys, and what is typed next counts from now.
+    cx.simulate_keystrokes("backspace h enter");
+    cx.run_until_parked();
+    assert_eq!(snoozes(cx).len(), 1);
+}
+
+#[gpui::test]
+fn leaving_the_field_gives_the_keys_back(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx);
+    let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
+    let before = focused(cx);
+    let open = |cx: &mut VisualTestContext| {
+        right_click(&shell, agent_row(4), cx);
+        to_field(&shell, cx);
+    };
+    // Esc goes back to the item that led here, whatever is typed; Left
+    // only from an empty field.
+    open(cx);
+    cx.simulate_keystrokes("2 left");
+    assert!(asks(&shell, cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let target = shell.read_with(cx, |s, _| s.menu.as_ref().unwrap().target.clone());
+    assert_eq!(target, MenuTarget::Session(id(4)));
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert!(asks(&shell, cx), "it is back on that item");
+    assert_eq!(said(&shell, cx), no("Type a time"));
+    cx.simulate_keystrokes("left");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.menu.is_none()));
+    assert_eq!(focused(cx), before);
+
+    open(cx);
+    let size = cx.update(|window, _| window.viewport_size());
+    let corner = Point::new(size.width - px(5.), size.height - px(5.));
+    cx.simulate_click(corner, Modifiers::none());
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.menu.is_none()));
+    assert_eq!(snoozes(cx).len(), 0);
+
+    open(cx);
+    cx.simulate_keystrokes("2 h enter");
+    cx.run_until_parked();
+    assert_eq!(snoozes(cx).len(), 1);
+    assert_eq!(focused(cx), before);
+}
+
+#[gpui::test]
+fn the_field_stays_while_its_session_is_there(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx);
+    right_click(&shell, agent_row(7), cx);
+    to_field(&shell, cx);
+    cx.simulate_keystrokes("2 h");
+    cx.run_until_parked();
+    let line = said(&shell, cx);
+    // Its turn ends, then it needs the user: the text stays.
+    let idle = agent(7, "/busy", SessionStatus::Idle {}, None);
+    let blocked = agent(7, "/busy", SessionStatus::Blocked {}, None);
+    for (n, row) in [idle, unread(blocked)].into_iter().enumerate() {
+        index_delta(
+            cx,
+            n as u64 + 1,
+            vec![chasm_protocol::Op::Upsert(Box::new(row))],
+        );
+        cx.run_until_parked();
+        assert_eq!(said(&shell, cx), line);
+    }
+    let mut gone = agent(7, "/busy", SessionStatus::Idle {}, None);
+    if let Row::Session(s) = &mut gone {
+        s.disposition = Some(Disposition::Archived { since_ms: 1 });
+    }
+    index_delta(cx, 3, vec![chasm_protocol::Op::Upsert(Box::new(gone))]);
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.menu.is_none()));
+    cx.simulate_keystrokes("enter");
+    assert!(snoozes(cx).is_empty());
+}

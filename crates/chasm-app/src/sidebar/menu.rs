@@ -21,6 +21,7 @@ use gpui::{AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Windo
 
 use super::model::{AgentRow, ProjectGroup};
 use super::project_icon::Automatic;
+use super::snooze_time::Unread;
 use crate::actions::focus::{FocusOp, UndoOffer};
 use crate::hosts::Hosted;
 use crate::icons::Icon;
@@ -50,6 +51,10 @@ pub enum Pick {
     Act(SessionId, FocusOp),
     /// Does that to each session, as one batch that one undo undoes.
     ActAll(Vec<SessionId>, FocusOp),
+    /// Asks for a time to snooze until, a level deeper in the menu.
+    AnotherTime,
+    /// Goes back from that.
+    BackToSnoozes,
     /// Orders the sidebar so.
     Sort(chasm_model::config::SidebarSort),
     /// Discards the uncommitted changes of the worktree's file at that
@@ -270,6 +275,9 @@ pub enum MenuTarget {
     Session(SessionId),
     /// The lines of sessions chosen together, in the sidebar's order.
     Sessions(Vec<SessionId>),
+    /// The field a snooze's time is typed in, a level deeper in the menu of
+    /// a session or of those chosen together.
+    SnoozeTime(Box<MenuTarget>),
     /// The archived sessions.
     Archived,
     /// The agents of a folded project that need the user.
@@ -461,6 +469,68 @@ pub fn presets<Tz: TimeZone>(now: &DateTime<Tz>) -> Vec<Preset> {
     out
 }
 
+/// What the field a snooze's time is typed in says under it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TimeLine {
+    Empty,
+    /// Not a time so far, with more perhaps to come.
+    Typing,
+    /// The time understood, and its words.
+    Until(i64, String),
+    Refused(Unread),
+}
+
+/// The line under the field, then the way back to the menu it is in, which
+/// names what is snoozed. `unavailable` says why nothing can be now.
+pub fn time_menu(
+    line: TimeLine,
+    back: String,
+    unavailable: Option<&'static str>,
+    snooze: impl FnOnce(FocusOp) -> Pick,
+) -> Vec<MenuItem<Pick>> {
+    let said = |text: &str| disabled(text.to_owned(), None, Pick::AnotherTime);
+    let line = match line {
+        TimeLine::Empty => said("Type a time"),
+        TimeLine::Typing => said("…"),
+        TimeLine::Until(at_ms, words) => {
+            let pick = snooze(FocusOp::Snooze(SnoozeUntil::Deadline { at_ms }));
+            match unavailable {
+                None => item(words, None, pick),
+                Some(why) => disabled(words, Some(why.into()), pick),
+            }
+        }
+        TimeLine::Refused(Unread::Unknown) => said("Not a time Chasm understands"),
+        TimeLine::Refused(Unread::Either(a, b)) => said(&format!("Did you mean {a} or {b}?")),
+        TimeLine::Refused(Unread::Past) => said("That time has passed"),
+    };
+    let back = item(back, None, Pick::BackToSnoozes);
+    vec![
+        line,
+        separator(),
+        marked(back, Icon::ChevronLeft).leads(Leads::Back),
+    ]
+}
+
+/// The item after the timed snoozes that leads to the [`time_menu`].
+fn another_time(enabled: bool) -> MenuItem<Pick> {
+    MenuItem::action("Another time…", Pick::AnotherTime)
+        .enabled(enabled)
+        .leads(Leads::In)
+}
+
+/// What the snoozes of `row`'s menu are under.
+pub fn snooze_heading(row: &AgentRow) -> &'static str {
+    match row.snoozed() {
+        true => "Snooze again until",
+        false => "Snooze until",
+    }
+}
+
+/// What the snoozes of `n` sessions chosen together are under.
+pub fn snooze_all_heading(n: usize) -> String {
+    format!("Snooze {n} until")
+}
+
 /// Why chasmd would refuse to archive the session now.
 pub fn archive_blocker(row: &AgentRow, sending: bool) -> Option<&'static str> {
     if row.open_request.is_some() || row.status == (SessionStatus::Blocked {}) {
@@ -633,15 +703,12 @@ pub fn session_menu<Tz: TimeZone>(
         ),
     });
     items.push(separator());
-    items.push(heading(if row.snoozed() {
-        "Snooze again until"
-    } else {
-        "Snooze until"
-    }));
+    items.push(heading(snooze_heading(row)));
     items.extend(presets(now).into_iter().map(|p| {
         let until = SnoozeUntil::Deadline { at_ms: p.at_ms };
         entry(p.label, Some(p.when), FocusOp::Snooze(until))
     }));
+    items.push(another_time(unavailable.is_none()));
     items.push(entry(
         "Until it needs you",
         None,
@@ -887,11 +954,12 @@ pub fn chosen_menu<Tz: TimeZone>(
         items.push(item(label, None, Pick::ActAll(unread, FocusOp::MarkRead)));
         items.push(separator());
     }
-    items.push(heading(format!("Snooze {n} until")));
+    items.push(heading(snooze_all_heading(n)));
     items.extend(presets(now).into_iter().map(|p| {
         let until = SnoozeUntil::Deadline { at_ms: p.at_ms };
         entry(p.label.into(), Some(p.when), FocusOp::Snooze(until))
     }));
+    items.push(another_time(!ready.is_empty()));
     items.push(entry(
         "Until it needs you".into(),
         None,
@@ -2357,18 +2425,32 @@ pub fn snoozed_until<Tz: TimeZone>(until: &SnoozeUntil, now: &DateTime<Tz>) -> S
         return "Snoozed".to_owned();
     };
     let days = (at.date_naive() - now.date_naive()).num_days();
+    if let Some(date) = far_date(at_ms, now) {
+        return format!("Snoozed until {date} {}", at.naive_local().format("%-H:%M"));
+    }
     let format = match days {
         0 => "%-H:%M",
-        1..=6 => "%a %-H:%M",
-        _ => "%b %-d %-H:%M",
+        _ => "%a %-H:%M",
     };
     format!("Snoozed until {}", at.naive_local().format(format))
 }
 
+/// The date of a time past the coming week, with its year once the date
+/// alone could be the coming one.
+pub fn far_date<Tz: TimeZone>(at_ms: i64, now: &DateTime<Tz>) -> Option<String> {
+    let at = now.timezone().timestamp_millis_opt(at_ms).single()?;
+    let format = match (at.date_naive() - now.date_naive()).num_days() {
+        ..7 => return None,
+        7..365 => "%b %-d",
+        _ => "%b %-d, %Y",
+    };
+    Some(at.naive_local().format(format).to_string())
+}
+
 /// `target`'s menu over everything at `at`, in window coordinates, the
 /// `key`th opened, on the item that does `start` if there is one. The
-/// archived sessions' menu shows what `query` found and tells `on_query` of
-/// each change to it.
+/// archived sessions' menu shows what `query` found, and a snooze's field the
+/// time it means; they tell `on_query` of each change to it.
 pub fn overlay(
     (key, start): (usize, Option<&Pick>),
     target: &MenuTarget,
@@ -2379,12 +2461,23 @@ pub fn overlay(
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let start = start.and_then(|pick| items.iter().position(|i| i.action.as_ref() == Some(pick)));
+    let owner = match target {
+        // The control that opened the menu it is a level of.
+        MenuTarget::SnoozeTime(from) => from,
+        target => target,
+    };
     let panel = menu_panel(&items, on_pick, on_dismiss)
-        .owner(target)
+        .owner(owner)
         .start(start);
     let panel = match target {
         MenuTarget::Base(_) => panel.filterable("Filter branches"),
         MenuTarget::Archived => panel.searching("Filter archived sessions", query, on_query),
+        MenuTarget::SnoozeTime(_) => panel.asking(
+            "30m, 14:00, thu 14, 5 jan 10:00",
+            Icon::Alarm.path(),
+            query,
+            on_query,
+        ),
         MenuTarget::Emoji(_) => panel.filterable("Filter emoji"),
         _ => panel,
     };
@@ -3637,6 +3730,7 @@ pub(crate) mod tests {
                 "This evening (19:00)",
                 "Tomorrow (Fri 9:00)",
                 "Next week (Mon 9:00)",
+                "Another time…",
                 "Until it needs you",
                 "Until I wake it",
                 "Stop turn",
@@ -3951,7 +4045,7 @@ pub(crate) mod tests {
             assert!(link.enabled);
             assert_eq!(link.action, Some(Pick::CopySessionLink(idle.id)));
             // Disabled items stay items, not separators.
-            assert_eq!(shown(&items).len(), 16);
+            assert_eq!(shown(&items).len(), 17);
         }
     }
 

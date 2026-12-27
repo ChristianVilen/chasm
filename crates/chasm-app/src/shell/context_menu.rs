@@ -87,6 +87,7 @@ impl Shell {
                 };
                 (!rows.is_empty()).then(|| menu::chosen_menu(&rows, workers, ctx, &menu.opened))
             }
+            MenuTarget::SnoozeTime(from) => self.snooze_time_menu(from, &menu.time, ctx),
             MenuTarget::Process { pid, start_us } => {
                 let jobs = crate::resources::Latest::get_for(self.host.id(), cx)?;
                 let job = jobs
@@ -404,10 +405,13 @@ impl Shell {
             &menu.target,
             items,
             menu.at,
-            (menu.search.query(), move |query, cx| {
+            (menu.typed(), move |query, cx| {
                 let _ = search.update(cx, |this, cx| {
                     if let Some(open) = &mut this.menu {
-                        open.search.ask(query);
+                        match open.target {
+                            MenuTarget::SnoozeTime(_) => open.time.typed(query, cx),
+                            _ => open.search.ask(query),
+                        }
                         // Its rows change with what is typed.
                         open.picks = None;
                         cx.notify();
@@ -416,6 +420,9 @@ impl Shell {
             }),
             move |pick_, window, cx| {
                 let _ = pick.update(cx, |this, cx| {
+                    if this.snooze_time_passed(&pick_, cx) {
+                        return;
+                    }
                     let (target, at) = this.menu.take().map(|m| (m.target, m.at)).unzip();
                     this.refocus_github();
                     match pick_ {
@@ -424,6 +431,20 @@ impl Shell {
                         menu::Pick::RestoreOn(session) => {
                             let act = session.map(HistoryAct::Restore);
                             this.act_on_past(act, window, cx)
+                        }
+                        menu::Pick::AnotherTime => {
+                            if let (Some(from), Some(at)) = (target, at) {
+                                let field = MenuTarget::SnoozeTime(Box::new(from));
+                                this.open_menu_at(field, at, cx);
+                            }
+                        }
+                        menu::Pick::BackToSnoozes => {
+                            if let (Some(MenuTarget::SnoozeTime(from)), Some(at)) = (target, at) {
+                                this.open_menu_at(*from, at, cx);
+                                if let Some(menu) = &mut this.menu {
+                                    menu.start = Some(menu::Pick::AnotherTime);
+                                }
+                            }
                         }
                         menu::Pick::BrowseArchived => this.open_archived_history(window, cx),
                         menu::Pick::PastSessions(worktree) => {
@@ -861,6 +882,7 @@ mod tests {
                     picks: None,
                     start: None,
                     search: Default::default(),
+                    time: Default::default(),
                 };
                 shell
                     .menu_items(&menu, cx)
@@ -1844,6 +1866,7 @@ mod tests {
                     picks: None,
                     start: None,
                     search: Default::default(),
+                    time: Default::default(),
                 });
                 cx.notify();
             });
@@ -1993,6 +2016,7 @@ mod tests {
                 picks: None,
                 start: None,
                 search: Default::default(),
+                time: Default::default(),
             };
 
             let folder = shell.menu_items(&menu("folder"), cx).unwrap();

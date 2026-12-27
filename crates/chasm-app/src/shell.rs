@@ -103,6 +103,7 @@ mod sidebar_toggle;
 mod sidebar_view;
 #[cfg(test)]
 pub(crate) mod sidebar_view;
+mod snooze_time;
 mod split;
 #[cfg(test)]
 mod stats_tip_tests;
@@ -440,6 +441,8 @@ struct OpenMenu {
     start: Option<menu::Pick>,
     /// What is typed in the archived sessions' menu, and what it found.
     search: sidebar::archived::Search,
+    /// What is typed as a snooze's time.
+    time: snooze_time::Typed,
 }
 
 /// How soon what the app knows of a server is written after it changed.
@@ -2973,6 +2976,7 @@ impl Shell {
                     picks: None,
                     start: None,
                     search: Default::default(),
+                    time: Default::default(),
                 });
                 cx.notify();
             }
@@ -4690,6 +4694,7 @@ impl Shell {
                         picks: None,
                         start: None,
                         search: Default::default(),
+                        time: Default::default(),
                     });
                     cx.notify();
                 }

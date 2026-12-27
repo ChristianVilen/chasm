@@ -659,6 +659,8 @@ type Search = Rc<dyn Fn(String, &mut App)>;
 
 /// How wide a searching menu is, in design px, whatever rows it has.
 pub const SEARCH_WIDTH: f32 = 440.;
+/// How wide a menu that asks for a text is, in design px.
+pub const ASK_WIDTH: f32 = 300.;
 /// The widest an aside grows, leaving its label the most of the row.
 const ASIDE_MAX: f32 = 140.;
 
@@ -678,6 +680,8 @@ pub struct MenuPanel<A: Clone + 'static> {
     filter: Option<SharedString>,
     /// The text its caller found the rows for, and what tells it of more.
     search: Option<(String, Search)>,
+    /// The icon of a field that asks for a text rather than finds rows.
+    asks: Option<SharedString>,
     /// The row it opens on, whatever is checked.
     start: Option<usize>,
 }
@@ -698,6 +702,20 @@ impl<A: Clone + 'static> MenuPanel<A> {
         self.filter = Some(placeholder.into());
         self.search = Some((query.into(), Rc::new(on_query)));
         self
+    }
+
+    /// Like [`Self::searching`], for a field whose text means something
+    /// instead of finding rows: it has `icon`, an asset path, and the menu
+    /// is [`ASK_WIDTH`] wide.
+    pub fn asking(
+        mut self,
+        placeholder: impl Into<SharedString>,
+        icon: impl Into<SharedString>,
+        text: impl Into<String>,
+        on_text: impl Fn(String, &mut App) + 'static,
+    ) -> Self {
+        self.asks = Some(icon.into());
+        self.searching(placeholder, text, on_text)
     }
 
     /// Opens the menu with row `ix` selected and in view, for one come back
@@ -789,6 +807,7 @@ pub fn menu_panel<A: Clone + 'static>(
         owner: None,
         filter: None,
         search: None,
+        asks: None,
         start: None,
     }
 }
@@ -1059,7 +1078,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .when(searching, |panel| {
                 let margins = WINDOW_MARGIN * 2.;
                 let room = f32::from(window.viewport_size().width - margins) / zoom;
-                let width = r(SEARCH_WIDTH.min(room));
+                let width = match self.asks {
+                    Some(_) => ASK_WIDTH,
+                    None => SEARCH_WIDTH,
+                };
+                let width = r(width.min(room));
                 panel.min_w(width).max_w(width)
             })
             .max_h(r(height))
@@ -1093,6 +1116,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             })
             .on_action({
                 let pick = pick.clone();
+                // Left would lose what is typed: Escape still goes back.
+                let back = back.filter(|_| query.is_empty());
                 move |_: &GoBack, window, cx| {
                     if let Some(action) = &back {
                         pick(action.clone(), window, cx);
@@ -1463,7 +1488,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .child(
                         svg()
                             .flex_none()
-                            .path("app/icons/search.svg")
+                            .path((self.asks.clone()).unwrap_or("app/icons/search.svg".into()))
                             .size(r(12.))
                             .text_color(color::faint()),
                     )

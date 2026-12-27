@@ -20,6 +20,7 @@ pub mod peek;
 pub mod pr_card;
 pub mod project_icon;
 pub(crate) mod sample;
+pub mod snooze_time;
 pub(crate) mod stats;
 pub mod traversal;
 mod workers;
@@ -2015,7 +2016,8 @@ pub fn ago(ms: i64, now_ms: i64) -> String {
     }
 }
 
-/// When a snooze ends, briefly: wakes in 5m, wakes in 3h, wakes in 2d.
+/// When a snooze of the coming week ends, briefly: wakes in 5m, wakes in
+/// 3h, wakes in 2d.
 pub fn wakes_in(at_ms: i64, now_ms: i64) -> String {
     if at_ms <= now_ms {
         return "waking".to_owned();

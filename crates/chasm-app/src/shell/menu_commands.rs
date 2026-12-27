@@ -67,6 +67,7 @@ impl Shell {
             picks: None,
             start: None,
             search: Default::default(),
+            time: Default::default(),
         });
         cx.notify();
     }
