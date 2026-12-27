@@ -9288,10 +9288,17 @@ pub(crate) mod tests {
                 cx,
             )
             .unwrap();
-            assert_eq!(c.launches_for(&sid).len(), 1);
         });
         let _win = cx.add_window(|window, cx| super::Root::new(paths, window, cx));
         cx.run_until_parked();
+        // Its card waits: a launch is usually over before it would show.
+        let cards =
+            |cx: &mut gpui::TestAppContext| coord.read_with(cx, |c, _| c.launches_for(&sid).len());
+        assert_eq!(cards(cx), 0);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1100));
+        cx.run_until_parked();
+        assert_eq!(cards(cx), 1);
         let action_id = hub.read_with(cx, |h, _| {
             (h.acted().iter())
                 .find(|(_, a)| matches!(a, Action::LaunchRemote { .. }))

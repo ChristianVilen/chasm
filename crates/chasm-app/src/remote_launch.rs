@@ -178,6 +178,9 @@ impl RemoteLaunchPhase {
     }
 }
 
+/// How long a launch goes on before the sidebar shows a card of it.
+const CARD_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// One tracked remote launch owned by [`RemoteLaunchCoordinator`].
 #[derive(Clone, Debug)]
 pub struct TrackedLaunch {
@@ -199,6 +202,8 @@ pub struct TrackedLaunch {
     unsent: Option<Unsent>,
     /// The user dismissed its card in the sidebar.
     dismissed: bool,
+    /// It was sent less than [`CARD_DELAY`] ago.
+    fresh: bool,
     action_id: Option<ActionId>,
     in_flight_check: Option<FetchId>,
     /// True after disconnect, cold restore, or readiness transition until a
@@ -329,12 +334,15 @@ impl RemoteLaunchCoordinator {
         self.launches.get(&id)
     }
 
-    /// The active, uncertain and recently settled launches of `server`,
-    /// without those the user dismissed.
+    /// The launches of `server` with a card in the sidebar: the active,
+    /// uncertain and recently settled ones, without those the user
+    /// dismissed. One that goes as it should gets its card only once it
+    /// takes [`CARD_DELAY`]: most are over sooner, and the card would flash.
     pub fn launches_for(&self, server: &ServerId) -> Vec<&TrackedLaunch> {
+        let well = |l: &TrackedLaunch| l.phase.detail().is_none() && !l.phase.failed();
         self.launches
             .values()
-            .filter(|l| &l.server_id == server && !l.dismissed)
+            .filter(|l| &l.server_id == server && !l.dismissed && !(l.fresh && well(l)))
             .collect()
     }
 
@@ -553,6 +561,7 @@ impl RemoteLaunchCoordinator {
                         left,
                         unsent: None,
                         dismissed: true,
+                        fresh: false,
                         action_id: None,
                         in_flight_check: None,
                         needs_reconcile: false,
@@ -588,6 +597,7 @@ impl RemoteLaunchCoordinator {
                         left: None,
                         unsent: None,
                         dismissed: false,
+                        fresh: false,
                         action_id: None,
                         in_flight_check: None,
                         needs_reconcile: true,
@@ -833,12 +843,26 @@ impl RemoteLaunchCoordinator {
                 left: None,
                 unsent: None,
                 dismissed: false,
+                fresh: true,
                 action_id: None,
                 in_flight_check: None,
                 needs_reconcile: false,
                 generation,
             },
         );
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CARD_DELAY).await;
+            let _ = this.update(cx, |coord, cx| {
+                if let Some(launch) =
+                    (coord.launches.get_mut(&request_id)).filter(|l| l.generation == generation)
+                {
+                    launch.fresh = false;
+                    coord.bump_rev();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         self.bump_rev();
         cx.emit(LaunchEvent::Updated(request_id));
         cx.notify();
