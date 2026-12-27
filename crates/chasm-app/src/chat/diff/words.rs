@@ -1,5 +1,5 @@
 //! Which words changed between the lines a diff removed and those it added
-//! in their place.
+//! in their place, and which of those lines go beside each other.
 //!
 //! A block's lines are paired in order, so that the pairs have the most in
 //! common in total, and a line with no other line enough like it is left
@@ -20,6 +20,11 @@ const WORK: usize = 200_000;
 /// Tokens that differ between two lines at most, past which they are taken
 /// for different.
 const EDITS: usize = 256;
+
+/// What a row with one side empty costs, in the letters two lines must have
+/// in common to be worth it. A bracket or a short word alike by chance
+/// doesn't push the lines around it apart.
+const BLANK: f32 = 3.;
 
 /// The parts of a line that changed, as byte ranges in order.
 pub(super) type Marks = Vec<Range<usize>>;
@@ -234,20 +239,89 @@ fn ranges(line: &Line, changed: &[bool]) -> Marks {
     out
 }
 
-/// The changed words of lines `old` replaced by `new`, line by line.
-pub(super) fn changed(old: &[&str], new: &[&str]) -> [Vec<Marks>; 2] {
+/// A removed line and the added one it goes with.
+pub(super) struct Match {
+    old: usize,
+    new: usize,
+    marks: [Marks; 2],
+    /// How much they have in common, about in letters.
+    common: f32,
+}
+
+/// Lines beside each other, by their index among the removed and the added:
+/// either may be missing.
+pub(super) type Beside = (Option<usize>, Option<usize>);
+
+/// Lines `old` replaced by `new`: the changed words of each line, and the
+/// lines side by side.
+pub(super) fn changed(old: &[&str], new: &[&str]) -> ([Vec<Marks>; 2], Vec<Beside>) {
     let mut out = [vec![Marks::new(); old.len()], vec![Marks::new(); new.len()]];
-    for (i, j, marks) in paired(old, new) {
+    let matches = paired(old, new);
+    let rows = beside(&matches, old.len(), new.len());
+    for Match {
+        old, new, marks, ..
+    } in matches
+    {
         let [a, b] = marks;
-        out[0][i] = a;
-        out[1][j] = b;
+        out[0][old] = a;
+        out[1][new] = b;
     }
+    (out, rows)
+}
+
+/// `old` lines beside `new` ones: those of `matches` in one row, where that
+/// is worth the blanks it takes, and the lines between them beside each
+/// other from the top, so that what one side has more of is in one piece.
+fn beside(matches: &[Match], old: usize, new: usize) -> Vec<Beside> {
+    // How far down the added side is moved against the removed one: each
+    // step of it is a blank.
+    let shift = |m: &Match| m.new as f32 - m.old as f32;
+    let end = new as f32 - old as f32;
+    // The best that can be had up to each match with it in a row, and the
+    // one in a row before it.
+    let mut best: Vec<(f32, Option<usize>)> = Vec::with_capacity(matches.len());
+    for (k, m) in matches.iter().enumerate() {
+        let mut most = (-BLANK * shift(m).abs(), None);
+        for (before, (so_far, _)) in best.iter().enumerate() {
+            let worth = so_far - BLANK * (shift(m) - shift(&matches[before])).abs();
+            if worth > most.0 {
+                most = (worth, Some(before));
+            }
+        }
+        best.push((most.0 + matches[k].common, most.1));
+    }
+    let mut most = (-BLANK * end.abs(), None);
+    for (k, (so_far, _)) in best.iter().enumerate() {
+        let worth = so_far - BLANK * (end - shift(&matches[k])).abs();
+        if worth > most.0 {
+            most = (worth, Some(k));
+        }
+    }
+    let mut kept = Vec::new();
+    let mut at = most.1;
+    while let Some(k) = at {
+        kept.push((matches[k].old, matches[k].new));
+        at = best[k].1;
+    }
+    let mut out = Vec::with_capacity(old.max(new));
+    let (mut i, mut j) = (0, 0);
+    let mut between = |a: usize, b: usize, then: Option<Beside>| {
+        out.extend((0..(a - i).max(b - j)).map(|k| {
+            let at = |from: usize, to: usize| (from + k < to).then_some(from + k);
+            (at(i, a), at(j, b))
+        }));
+        out.extend(then);
+        (i, j) = (a + 1, b + 1);
+    };
+    for (a, b) in kept.into_iter().rev() {
+        between(a, b, Some((Some(a), Some(b))));
+    }
+    between(old, new, None);
     out
 }
 
-/// The lines of `old` and `new` that go together, in order, and what
-/// changed in each.
-pub(super) fn paired(old: &[&str], new: &[&str]) -> Vec<(usize, usize, [Marks; 2])> {
+/// The lines of `old` and `new` that go together, in order.
+fn paired(old: &[&str], new: &[&str]) -> Vec<Match> {
     let bytes: usize = old.iter().chain(new).map(|l| l.len()).sum();
     let cells = old.len() * new.len();
     if cells == 0 || bytes > WORK || cells > WORK / 20 {
@@ -287,14 +361,15 @@ pub(super) fn paired(old: &[&str], new: &[&str]) -> Vec<(usize, usize, [Marks; 2
         if let Some(c) = &compared[i * new.len() + j]
             && c.alike + best[(i + 1) * wide + j + 1] >= here
         {
-            out.push((
-                i,
-                j,
-                [
+            out.push(Match {
+                old: i,
+                new: j,
+                marks: [
                     ranges(&old[i], &c.changed[0]),
                     ranges(&new[j], &c.changed[1]),
                 ],
-            ));
+                common: c.alike * (old[i].weight + new[j].weight) as f32 / 2.,
+            });
             (i, j) = (i + 1, j + 1);
         } else if best[(i + 1) * wide + j] >= here {
             i += 1;
@@ -323,7 +398,7 @@ mod tests {
                 })
                 .collect()
         };
-        let [a, b] = changed(old, new);
+        let ([a, b], _) = changed(old, new);
         [show(old, &a), show(new, &b)]
     }
 
@@ -402,11 +477,58 @@ mod tests {
         let long: Vec<String> = (0..10_000).map(|i| format!("w{i}")).collect();
         let old = long.join(" ");
         let new = old.replace("w5000 ", "other ");
-        let [a, b] = changed(&[&old], &[&new]);
+        let ([a, b], _) = changed(&[&old], &[&new]);
         assert_eq!(&old[a[0][0].clone()], "w5000");
         assert_eq!(&new[b[0][0].clone()], "other");
 
         let many: Vec<&str> = long.iter().map(String::as_str).collect();
         assert!(paired(&many, &many).is_empty());
+        let (_, rows) = changed(&many, &many);
+        assert!((rows.iter().enumerate()).all(|(k, row)| *row == (Some(k), Some(k))));
+    }
+
+    /// `old` beside `new`, a row a line.
+    fn rows(old: &[&str], new: &[&str]) -> Vec<String> {
+        let (_, rows) = changed(old, new);
+        // Each line is in one row, in order.
+        assert!(rows.iter().filter_map(|r| r.0).eq(0..old.len()));
+        assert!(rows.iter().filter_map(|r| r.1).eq(0..new.len()));
+        (rows.iter())
+            .map(|(a, b)| {
+                let text =
+                    |at: &Option<usize>, of: &[&str]| at.map_or("-".into(), |k| of[k].to_string());
+                format!("{} | {}", text(a, old), text(b, new))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lines_alike_are_beside_each_other_and_blanks_between_them_in_one_piece() {
+        assert_eq!(
+            rows(
+                &["first(one);", "removed();", "last_of_them(1);"],
+                &["first(two);", "a", "b", "c", "last_of_them(2);", "d"],
+            ),
+            [
+                "first(one); | first(two);",
+                "removed(); | a",
+                "- | b",
+                "- | c",
+                "last_of_them(1); | last_of_them(2);",
+                "- | d",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_match_not_worth_its_blanks_is_not_lined_up() {
+        // The bracket alone would take three blanks on either side.
+        assert_eq!(
+            rows(
+                &["}", "one", "two", "three"],
+                &["four", "five", "six", "},"]
+            ),
+            ["} | four", "one | five", "two | six", "three | },"]
+        );
     }
 }

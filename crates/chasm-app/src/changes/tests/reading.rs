@@ -309,6 +309,41 @@ fn side_by_side_and_comments_keep_the_line_too(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, _| top(view)), before);
 }
 
+/// Lines alike share a row side by side. A comment on one is under that row,
+/// and the line at the top stays there as side by side turns on and off.
+#[gpui::test]
+fn a_line_beside_the_one_like_it_keeps_its_comment_and_its_place(cx: &mut TestAppContext) {
+    let (view, cx) = reading_at(&["a.txt"], "a.txt", 100, cx);
+    let mut now: Vec<String> = (0..60).map(|i| format!(" above {i}")).collect();
+    now.extend(["-wait(limit, 30);", "-the end"].map(str::to_owned));
+    now.extend(["+one", "+two", "+three", "+wait(limit, 60);", "+last"].map(str::to_owned));
+    now.extend((0..60).map(|i| format!(" below {i}")));
+    read_again(&view, &["a.txt"], cx);
+    patched_at(&view, "a.txt", &now, cx);
+    write(&view, 60, "why 30?", cx);
+    view.update_in(cx, |view, window, cx| view.add_comment(window, cx));
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        let at = view.item_of(0, "a.txt", 65).unwrap();
+        view.jump(ListOffset {
+            item_ix: at,
+            offset_in_item: px(4.),
+        });
+        view.split_on = true;
+        view.relist();
+        let row = view.item_of(0, "a.txt", 65).unwrap();
+        assert_eq!(view.item_of(0, "a.txt", 60), Some(row));
+        assert!(matches!(view.items[row + 1], Item::Card(..)));
+        let top = view.list.logical_scroll_top();
+        assert_eq!((top.item_ix, top.offset_in_item), (row, px(4.)));
+
+        view.split_on = false;
+        view.relist();
+        let top = view.list.logical_scroll_top();
+        assert_eq!(Some(top.item_ix), view.item_of(0, "a.txt", 65));
+    });
+}
+
 /// The file clicked near the end can't reach the top. It stays marked as
 /// the changes are read again around it, and is the one opened.
 #[gpui::test]

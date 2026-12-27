@@ -19,10 +19,11 @@
 //!
 //! Where removed lines are followed by added ones, the words that changed
 //! have a stronger background ([`words`]). A block's are worked out when the
-//! first of its rows is drawn.
+//! first of its rows is drawn, or when its rows are laid side by side.
 
 mod words;
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -201,8 +202,14 @@ struct Block {
     removed: usize,
     added: usize,
     end: usize,
-    /// Each row's changed words, once worked out.
-    words: Option<Vec<Words>>,
+    compared: OnceCell<Compared>,
+}
+
+/// What comparing a block's lines told.
+struct Compared {
+    /// Each row's changed words.
+    words: Vec<Words>,
+    beside: Vec<words::Beside>,
 }
 
 /// The changed parts of a row's text, in order.
@@ -225,7 +232,7 @@ fn blocks(rows: &[Row]) -> Vec<Block> {
                 removed: at,
                 added,
                 end,
-                words: None,
+                compared: OnceCell::new(),
             });
         }
         at = end.max(at + 1);
@@ -399,20 +406,46 @@ impl Prepared {
 
     /// The changed words of row `row`, where its line was replaced by one
     /// like it or replaced one.
-    pub(crate) fn words(&mut self, row: usize) -> Option<Words> {
+    pub(crate) fn words(&self, row: usize) -> Option<Words> {
+        let block = self.block(row)?;
+        let words = self.compared(block).words.get(row - block.removed)?;
+        (!words.is_empty()).then(|| words.clone())
+    }
+
+    /// The rows of the block that starts at `row` side by side, removed
+    /// ones and added ones, either missing; `None` if none starts there.
+    pub(crate) fn beside(
+        &self,
+        row: usize,
+    ) -> Option<impl Iterator<Item = (Option<usize>, Option<usize>)>> {
+        let block = self.block(row).filter(|b| b.removed == row)?;
+        let (removed, added) = (block.removed, block.added);
+        Some(
+            (self.compared(block).beside.iter())
+                .map(move |(old, new)| (old.map(|k| removed + k), new.map(|k| added + k))),
+        )
+    }
+
+    /// The block row `row` is in.
+    fn block(&self, row: usize) -> Option<&Block> {
         let ix = self.blocks.partition_point(|b| b.end <= row);
-        let block = self.blocks.get(ix).filter(|b| b.removed <= row)?;
-        let (removed, added, end) = (block.removed, block.added, block.end);
-        if block.words.is_none() {
+        self.blocks.get(ix).filter(|b| b.removed <= row)
+    }
+
+    fn compared<'a>(&'a self, block: &'a Block) -> &'a Compared {
+        block.compared.get_or_init(|| {
             let lines = |rows: Range<usize>| -> Vec<&str> {
                 rows.map(|row| self.text(row).unwrap_or("")).collect()
             };
-            let changed = words::changed(&lines(removed..added), &lines(added..end));
-            let words = changed.into_iter().flatten().map(Rc::from).collect();
-            self.blocks[ix].words = Some(words);
-        }
-        let words = self.blocks[ix].words.as_ref()?.get(row - removed)?;
-        (!words.is_empty()).then(|| words.clone())
+            let (words, beside) = words::changed(
+                &lines(block.removed..block.added),
+                &lines(block.added..block.end),
+            );
+            Compared {
+                words: words.into_iter().flatten().map(Rc::from).collect(),
+                beside,
+            }
+        })
     }
 
     /// Releases the styled copies of the rows. Their text and syntax tokens
@@ -1228,7 +1261,7 @@ mod tests {
     fn a_line_only_added_or_removed_has_no_words_marked() {
         let line = |sign, text: &str| (sign, text.to_owned());
         let hunk = |lines| super::Hunk { start: None, lines };
-        let mut prepared = Prepared::new(
+        let prepared = Prepared::new(
             "a.rs",
             &[
                 hunk(vec![

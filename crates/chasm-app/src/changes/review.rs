@@ -246,28 +246,37 @@ pub struct Pair {
 }
 
 /// `rows` side by side: each run of removed lines beside the added run
-/// after it, a line on both sides in both, a gap as a pair of nothing.
+/// after it, lines alike in one row, a line on both sides in both, a gap as
+/// a pair of nothing.
 pub fn pairs(rows: &Prepared) -> Vec<Pair> {
     let mut out = Vec::new();
     let mut row = 0;
     let sign = |row: usize| line(rows, row).map(|l| l.sign);
     while row < rows.rows.len() {
         match sign(row) {
-            Some(Sign::Removed | Sign::Added) => {
-                let removed = row;
-                while sign(row) == Some(Sign::Removed) {
+            Some(sign @ (Sign::Removed | Sign::Added)) => match rows.beside(row) {
+                Some(block) => {
+                    let from = out.len();
+                    out.extend(block.map(|(old, new)| Pair { old, new }));
+                    row += (out[from..].iter())
+                        .map(|p| usize::from(p.old.is_some()) + usize::from(p.new.is_some()))
+                        .sum::<usize>();
+                }
+                // Lines only one side has.
+                None => {
+                    out.push(match sign {
+                        Sign::Removed => Pair {
+                            old: Some(row),
+                            new: None,
+                        },
+                        _ => Pair {
+                            old: None,
+                            new: Some(row),
+                        },
+                    });
                     row += 1;
                 }
-                let added = row;
-                while sign(row) == Some(Sign::Added) {
-                    row += 1;
-                }
-                let (olds, news) = (added - removed, row - added);
-                out.extend((0..olds.max(news)).map(|k| Pair {
-                    old: (k < olds).then_some(removed + k),
-                    new: (k < news).then_some(added + k),
-                }));
-            }
+            },
             Some(Sign::Same) => {
                 out.push(Pair {
                     old: Some(row),
