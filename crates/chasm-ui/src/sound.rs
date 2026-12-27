@@ -96,7 +96,8 @@ fn import_into(source: &Path, dir: &Path, platform: SoundPlatform) -> Result<Str
         std::fs::read(source).map_err(|e| format!("can't read {}: {e}", source.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
-    for n in 1.. {
+    let mut n = 1;
+    loop {
         let candidate = match n {
             1 => name.to_owned(),
             n => format!("{stem} {n}.{ext}"),
@@ -121,8 +122,8 @@ fn import_into(source: &Path, dir: &Path, platform: SoundPlatform) -> Result<Str
             }
             Err(e) => return Err(format!("can't write {}: {e}", path.display())),
         }
+        n += 1;
     }
-    unreachable!()
 }
 
 /// Where a configured sound's file is, if it exists. A Windows built-in

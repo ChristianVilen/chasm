@@ -498,7 +498,7 @@ pub mod font {
     }
 
     /// Figures of one width, for counts and times that change in place.
-    pub fn tabular() -> gpui::FontFeatures {
+    pub(super) fn tabular() -> gpui::FontFeatures {
         gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
     }
 

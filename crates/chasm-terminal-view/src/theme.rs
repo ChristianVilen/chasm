@@ -86,7 +86,7 @@ impl TerminalTheme {
     }
 
     /// Builds a terminal theme from a terminal palette.
-    pub fn from_terminal(t: &TerminalScheme) -> Self {
+    fn from_terminal(t: &TerminalScheme) -> Self {
         Self {
             foreground: rgb_from_bytes(t.foreground),
             background: rgb_from_bytes(t.background),

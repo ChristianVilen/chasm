@@ -674,7 +674,7 @@ type Search = Rc<dyn Fn(String, &mut App)>;
 /// How wide a searching menu is, in design px, whatever rows it has.
 pub const SEARCH_WIDTH: f32 = 440.;
 /// How wide a menu that asks for a text is, in design px.
-pub const ASK_WIDTH: f32 = 300.;
+const ASK_WIDTH: f32 = 300.;
 /// The widest an aside grows, leaving its label the most of the row.
 const ASIDE_MAX: f32 = 140.;
 

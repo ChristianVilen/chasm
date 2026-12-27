@@ -110,7 +110,7 @@ impl CellGeometry {
     }
 
     /// Top-left corner of the cell at `(col, row)`.
-    pub fn cell_origin(&self, col: usize, row: usize) -> Point<Pixels> {
+    fn cell_origin(&self, col: usize, row: usize) -> Point<Pixels> {
         point(self.col_x(col), self.row_y(row))
     }
 

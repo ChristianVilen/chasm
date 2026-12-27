@@ -19,8 +19,6 @@ use gpui::{AnyElement, App, Context, Global, Hsla, IntoElement, Window};
 pub struct Theme {
     /// Whether the OS appearance is dark.
     pub system_dark: bool,
-    /// Legacy alias for [`Self::system_dark`].
-    pub dark: bool,
     /// The themes of the user's theme files.
     pub custom_themes: Vec<ThemeId>,
     /// Configured theme mode: `system`, or a fixed theme.
@@ -213,7 +211,6 @@ pub fn init(cx: &mut App) {
     let active = scheme::get(resolved);
     cx.set_global(Theme {
         system_dark,
-        dark: system_dark,
         custom_themes: Vec::new(),
         setting,
         light_theme,
@@ -342,7 +339,6 @@ fn apply_resolved(
         theme.light_theme = light_theme;
         theme.dark_theme = dark_theme;
         theme.system_dark = system_dark;
-        theme.dark = system_dark;
     }
     re_resolve(cx);
 }
@@ -604,6 +600,7 @@ impl Palette {
     }
 
     /// The built-in default dark palette.
+    #[cfg(test)]
     pub fn dark() -> Self {
         Self::from_scheme(&scheme::DEFAULT)
     }
@@ -935,12 +932,11 @@ mod tests {
             );
             assert_eq!(color_revision(cx), 1);
 
-            // OS appearance changes under a fixed theme update system_dark/dark
+            // OS appearance changes under a fixed theme update system_dark
             // without changing resolved, TLS, or color_revision.
             let before_sys = get(cx).system_dark;
             update_system_dark(!before_sys, cx);
             assert_eq!(get(cx).system_dark, !before_sys);
-            assert_eq!(get(cx).dark, !before_sys);
             assert_eq!(resolved(cx), ThemeId::CatppuccinLatte);
             assert_eq!(color_revision(cx), 1);
         });

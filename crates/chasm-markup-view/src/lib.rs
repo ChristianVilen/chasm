@@ -6,6 +6,7 @@
 mod highlight;
 pub mod table;
 
+use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -663,14 +664,15 @@ pub fn render_part(
     let mut renderer = Renderer::new(style, select);
     let id = id.into();
     renderer.body_key = body_key(&id);
+    let texts = LazyCell::new(|| part_texts(block, part));
     if trailing.is_some() && ends_in_text(block, part) {
-        renderer.trail_at = Some(part_texts(block, part).len());
+        renderer.trail_at = Some(texts.len());
         renderer.trailing = trailing;
     }
     if let Some(fade) = fade {
         // Each text fades by the characters after it.
         let mut after = 0;
-        let mut fades: Vec<Option<Fade>> = (part_texts(block, part).iter().rev())
+        let mut fades: Vec<Option<Fade>> = (texts.iter().rev())
             .map(|text| {
                 let fade = fade.before(after);
                 after += text.chars().count();

@@ -62,7 +62,7 @@ mod paste;
 const NOTICE_FOR: Duration = Duration::from_secs(4);
 /// How long a pane stays attached once its host hides it, so switching
 /// back and forth keeps the connection.
-pub const PARK_AFTER: Duration = Duration::from_secs(2);
+const PARK_AFTER: Duration = Duration::from_secs(2);
 /// How long a starting terminal shows only its background before saying
 /// it is still connecting. Most programs draw their first screen well
 /// within it, so opening a terminal doesn't flash a label; a slow start
@@ -355,18 +355,6 @@ impl TerminalPane {
             window,
             cx,
         )
-    }
-
-    /// Attaches to run `run` of `terminal` on a verified remote server.
-    pub fn open_remote(
-        config: SshConfig,
-        terminal: TerminalId,
-        run: RunSeq,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Self, String> {
-        let endpoint = TerminalEndpoint::remote(config)?;
-        Self::open_with_endpoint(endpoint, terminal, run, window, cx)
     }
 
     /// Attaches to run `run` of `terminal` through `endpoint`.

@@ -48,7 +48,7 @@ pub trait RowGeometry {
     }
 }
 
-pub fn prev_grapheme(text: &str, offset: usize) -> usize {
+fn prev_grapheme(text: &str, offset: usize) -> usize {
     GraphemeCursor::new(offset, text.len(), true)
         .prev_boundary(text, 0)
         .ok()
@@ -56,7 +56,7 @@ pub fn prev_grapheme(text: &str, offset: usize) -> usize {
         .unwrap_or(0)
 }
 
-pub fn next_grapheme(text: &str, offset: usize) -> usize {
+fn next_grapheme(text: &str, offset: usize) -> usize {
     GraphemeCursor::new(offset, text.len(), true)
         .next_boundary(text, 0)
         .ok()
@@ -64,12 +64,12 @@ pub fn next_grapheme(text: &str, offset: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-pub fn is_word(segment: &str) -> bool {
+pub(crate) fn is_word(segment: &str) -> bool {
     segment.chars().any(char::is_alphanumeric)
 }
 
 /// The start of the word before `offset`, skipping whitespace and punctuation.
-pub fn prev_word(text: &str, offset: usize) -> usize {
+fn prev_word(text: &str, offset: usize) -> usize {
     text.split_word_bound_indices()
         .take_while(|(ix, _)| *ix < offset)
         .filter(|(_, s)| is_word(s))
@@ -78,14 +78,14 @@ pub fn prev_word(text: &str, offset: usize) -> usize {
 }
 
 /// The end of the word after `offset`, skipping whitespace and punctuation.
-pub fn next_word(text: &str, offset: usize) -> usize {
+fn next_word(text: &str, offset: usize) -> usize {
     text.split_word_bound_indices()
         .find(|(ix, s)| ix + s.len() > offset && is_word(s))
         .map_or(text.len(), |(ix, s)| ix + s.len())
 }
 
 /// The word (or run of whitespace or punctuation) containing `offset`.
-pub fn word_range(text: &str, offset: usize) -> Range<usize> {
+fn word_range(text: &str, offset: usize) -> Range<usize> {
     text.split_word_bound_indices()
         .map(|(ix, s)| ix..ix + s.len())
         .find(|r| r.contains(&offset))
@@ -99,7 +99,7 @@ pub fn word_range(text: &str, offset: usize) -> Range<usize> {
 }
 
 /// The logical line containing `offset`, including its `\n`.
-pub fn line_range(text: &str, offset: usize) -> Range<usize> {
+fn line_range(text: &str, offset: usize) -> Range<usize> {
     let start = text[..offset].rfind('\n').map_or(0, |ix| ix + 1);
     let end = text[offset..]
         .find('\n')

@@ -424,7 +424,7 @@ impl Hover {
 
 /// How far a swap that began at `since` has gone, from 0 to 1, eased out,
 /// over [`motion::GLYPH`]. Reduced motion is at the end at once.
-pub fn glyph_progress(since: Option<Instant>) -> f32 {
+fn glyph_progress(since: Option<Instant>) -> f32 {
     let Some(since) = since.filter(|_| !REDUCED.get()) else {
         return 1.;
     };

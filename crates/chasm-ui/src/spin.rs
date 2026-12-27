@@ -284,21 +284,6 @@ fn paint_spinner_style(
         }
     };
 
-    if matches!(style, SpinnerStyle::Spinner) {
-        let turn = phase(motion::SPIN, 0., cx);
-        // As `Svg` turns its glyph: about its center.
-        let scale = window.scale_factor();
-        let center = bounds.center();
-        let matrix = TransformationMatrix::unit()
-            .translate(center.scale(scale))
-            .rotate(percentage(turn).into())
-            .translate(center.scale(-scale));
-        let path = SharedString::new_static(path);
-        let color = Hsla::from(color).opacity(opacity);
-        let _ = window.paint_svg(bounds, path, None, matrix, color, cx);
-        return;
-    }
-
     let base = Hsla::from(color);
     let side = bounds.size.width.min(bounds.size.height);
     let unit = f32::from(side) / 16.;
@@ -322,7 +307,19 @@ fn paint_spinner_style(
     };
 
     match style {
-        SpinnerStyle::Spinner => unreachable!(),
+        SpinnerStyle::Spinner => {
+            let turn = phase(motion::SPIN, 0., cx);
+            // As `Svg` turns its glyph: about its center.
+            let scale = window.scale_factor();
+            let center = bounds.center();
+            let matrix = TransformationMatrix::unit()
+                .translate(center.scale(scale))
+                .rotate(percentage(turn).into())
+                .translate(center.scale(-scale));
+            let path = SharedString::new_static(path);
+            let color = Hsla::from(color).opacity(opacity);
+            let _ = window.paint_svg(bounds, path, None, matrix, color, cx);
+        }
         SpinnerStyle::PulseBars => {
             let t = phase(Duration::from_millis(1100), 0.18, cx);
             const XS: [f32; 3] = [3.6, 8.0, 12.4];
