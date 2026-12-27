@@ -189,18 +189,12 @@ Chasm covers most of the day-to-day local workflow of [Orca](https://github.com/
 </table>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: light)" srcset="docs/src/assets/screenshots/status-bar-loop-light.webp" />
-    <img src="docs/src/assets/screenshots/status-bar-loop.webp" width="620" alt="Four rows of custom status bar items, including CPU graphs, disk space, network traffic, battery, timers, world clocks, deploy steps, music, and weather" />
-  </picture>
+  <img src="docs/src/assets/screenshots/status-bar-loop.webp" width="620" alt="Four rows of custom status bar items, including CPU graphs, disk space, network traffic, battery, timers, world clocks, deploy steps, music, and weather" />
   <br /><sub><strong>Custom status bar.</strong> Put anything you want to keep an eye on in the status bar: a build server's CPU, deploys, disk space, the weather. Agents can write the widgets for you. <a href="https://chasm.build/status-bar/">See how.</a></sub>
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: light)" srcset="docs/src/assets/screenshots/status-bar-server-light.webp" />
-    <img src="docs/src/assets/screenshots/status-bar-server.webp" width="332" alt="Custom status bar widget for a build server with its hover card open, showing its CPU history, the load of each thread, temperatures, memory, swap and GPU, and the jobs running on it" />
-  </picture>
+  <img src="docs/src/assets/screenshots/status-bar-server.webp" width="332" alt="Custom status bar widget for a build server with its hover card open, showing its CPU history, the load of each thread, temperatures, memory, swap and GPU, and the jobs running on it" />
   <br /><sub><strong>Example of a custom widget.</strong> A build server's CPU and job slots in the status bar, with temperatures, memory and each job's CPU use in the hover card.</sub>
 </p>
 
