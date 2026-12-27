@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chasm_client::ctl::{Request as Ctl, Response};
-use chasm_model::{ChasmSource, ItemBody, PromptSource, SessionId};
+use chasm_model::{ChasmSource, ItemBody, PromptSource, SessionId, TurnState};
 use chasm_protocol::{
     ActResult, Action, CiCommand, CiTarget, Created, FetchBody, FetchError, FetchReq, SendMode,
     Topic,
@@ -517,7 +517,6 @@ fn ci_watch_of_the_previous_release_goes_on() {
 /// tells what happened since. One whose target is gone by then ends with a
 /// notice, without waking the agent.
 #[test]
-#[ignore = "flaky"]
 fn a_restored_session_watches_ci_again() {
     let mut fx = Fx::new();
     fx.git_ref("heads_topic", commit(&sha("a"), &[("ci", "")]));
@@ -540,8 +539,15 @@ fn a_restored_session_watches_ci_again() {
     fx.app.replace(Some(app));
     fx.git_ref("heads_topic", commit(&sha("a"), &[("ci", "FAILURE")]));
     assert!(fx.wakes().is_empty());
+    let before = fx.live.live_state(&fx.id).last_turn;
     fx.restore();
     assert!(fx.woken(1).contains("ci · Failing"));
+    // The wake-up shows before its turn ends, and a session at work isn't
+    // archived.
+    wait_until("the turn it was woken for to end", || {
+        let live = fx.live.live_state(&fx.id);
+        live.last_turn != before && live.turn == TurnState::Idle {}
+    });
 
     assert!(fx.archive());
     fs::remove_file(fx.stub.path().join("heads_topic")).unwrap();
