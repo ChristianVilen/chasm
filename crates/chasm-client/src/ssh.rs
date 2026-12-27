@@ -1501,7 +1501,7 @@ fn put_file(config: &SshConfig, mode: BridgeMode, bytes: &[u8]) -> Result<(), Ss
     }
     config.validate().map_err(SshError::InvalidConfig)?;
     let (proc, _) = start_bridge(config, mode, None, None)?;
-    let (child, mut stdin, stdout) = proc.into_proxy_parts()?;
+    let (child, stdin, stdout) = proc.into_proxy_parts()?;
     let sha256 = hex_lower(&Sha256::digest(bytes));
     let mut frames = Vec::new();
     for (i, data) in bytes.chunks(MAX_BULK_CHUNK_LEN).enumerate() {
@@ -1514,12 +1514,14 @@ fn put_file(config: &SshConfig, mode: BridgeMode, bytes: &[u8]) -> Result<(), Ss
         total_bytes: bytes.len() as u64,
         sha256: sha256.clone(),
     }));
-    // On a thread of its own, as a server that stops reading would hold it
-    // until the process below ends.
+    // On a thread of its own, as a server that stops reading would hold it.
+    let over = Arc::new(AtomicBool::new(false));
+    let mut stdin = crate::bridge::StoppableStdin::new(stdin, over.clone())?;
     let writing = thread::Builder::new()
         .name("chasm-attachment".into())
         .spawn(move || (frames.iter()).try_for_each(|frame| write_bulk_frame(&mut stdin, frame)))?;
     let answer = read_bulk_answer(&stdout);
+    over.store(true, Ordering::Release);
     drop(child);
     let _ = writing.join();
     match answer? {

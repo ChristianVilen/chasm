@@ -14,8 +14,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::bridge::{
-    BridgeMode, BulkFile, BulkFinish, BulkFrame, FILE_CHUNK, FILE_WINDOW, file_stall, hex_lower,
-    write_bulk_frame,
+    BridgeMode, BulkFile, BulkFinish, BulkFrame, FILE_CHUNK, FILE_WINDOW, StoppableStdin,
+    file_stall, hex_lower, write_bulk_frame,
 };
 use crate::ssh::{BridgeEnds, SshConfig, SshError, open_file_bridge};
 
@@ -78,6 +78,7 @@ pub fn send_file(
     }
 
     let over = AtomicBool::new(false);
+    let stdin = StoppableStdin::new(stdin, &over)?;
     thread::scope(|scope| {
         let sending = scope.spawn(|| {
             // Ends the server's input when this ends, whatever the reason.
@@ -136,9 +137,8 @@ pub fn send_file(
                 Err(e) => break Err(e),
             }
         };
+        // Also ends a write that a server that stopped reading holds.
         over.store(true, Ordering::Release);
-        // Before the thread is waited for, which a server that stopped
-        // reading would hold.
         child.terminate();
         let sent = (sending.join()).unwrap_or_else(|_| Err(io::Error::other("sending it failed")));
         match (answer, sent) {

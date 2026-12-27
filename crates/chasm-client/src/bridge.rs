@@ -1341,6 +1341,71 @@ pub fn sanitize_snippet(bytes: &[u8]) -> String {
     out
 }
 
+/// Input of a bridge process whose writes fail once `stop` is set, even while
+/// nobody reads them. The process's end doesn't free a write by itself, as
+/// one that it started can hold the pipe open.
+pub(crate) struct StoppableStdin<S> {
+    stdin: std::process::ChildStdin,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    stop: S,
+}
+
+impl<S: std::ops::Deref<Target = AtomicBool>> StoppableStdin<S> {
+    pub fn new(stdin: std::process::ChildStdin, stop: S) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let fd = stdin.as_raw_fd();
+            // SAFETY: `fd` is open for as long as `stdin`. The flag is on this
+            // end of the pipe only, which no other process has.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(Self { stdin, stop })
+    }
+}
+
+impl<S: std::ops::Deref<Target = AtomicBool>> Write for StoppableStdin<S> {
+    #[cfg(unix)]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        use std::os::unix::io::AsRawFd;
+        loop {
+            if self.stop.load(Ordering::Acquire) {
+                // Not `Interrupted`, which `write_all` tries again.
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            match self.stdin.write(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                done => return done,
+            }
+            let mut pfd = libc::pollfd {
+                fd: self.stdin.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: `pfd` points to one valid `pollfd` for the duration of the call.
+            if unsafe { libc::poll(&mut pfd, 1, 100) } < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stdin.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stdin.flush()
+    }
+}
+
 /// Reads from a Unix file descriptor using `poll()` so reads time out or abort
 /// cleanly without mutating `O_NONBLOCK` on inherited pipes or over-reading
 /// past frame boundaries.
@@ -1794,6 +1859,28 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(400) + silence);
         let (_theirs, quiet) = sender.join().unwrap();
         assert!(quiet.elapsed() < silence + Duration::from_millis(500));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_nobody_reads_ends_once_stopped() {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("60").stdin(std::process::Stdio::piped());
+        let mut child = chasm_core::spawn::spawn(&mut cmd).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut stdin = StoppableStdin::new(child.stdin.take().unwrap(), &stop).unwrap();
+        std::thread::scope(|scope| {
+            let writing = scope.spawn(|| stdin.write_all(&vec![7; 4 << 20]));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!writing.is_finished());
+            stop.store(true, Ordering::Release);
+            let stopped = Instant::now();
+            let ended = writing.join().unwrap().unwrap_err();
+            assert_eq!(ended.kind(), io::ErrorKind::BrokenPipe);
+            assert!(stopped.elapsed() < Duration::from_secs(30));
+        });
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

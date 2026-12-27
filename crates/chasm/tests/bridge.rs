@@ -2181,7 +2181,8 @@ fn a_file_that_stalls_is_given_up() {
     let here = tempfile::tempdir().unwrap();
     let path = here.path().join("demo.mov");
     std::fs::write(&path, vec![7u8; 1 << 20]).unwrap();
-    // A server that takes the file's name and then says nothing.
+    // A server that takes the file's name and then says nothing. `dd` passes
+    // the name on as it comes, where some `head`s wait for all they may take.
     let mut config = server.config();
     config.timing.heartbeat_timeout = Duration::from_millis(300);
     let SshTransport::Command { program, .. } = &mut config.transport else {
@@ -2191,7 +2192,7 @@ fn a_file_that_stalls_is_given_up() {
     std::fs::write(
         &quiet,
         format!(
-            "#!/bin/sh\n(head -c 1000; exec sleep 20) | '{}' \"$@\"\n",
+            "#!/bin/sh\n(dd bs=1000 count=1 2>/dev/null; exec sleep 20) | '{}' \"$@\"\n",
             program.display()
         ),
     )
