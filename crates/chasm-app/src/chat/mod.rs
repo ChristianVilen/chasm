@@ -60,6 +60,7 @@ mod mcp;
 mod mentions;
 mod message_link;
 mod meta;
+mod run_command;
 pub(crate) use meta::{cost_amount, cost_in_words, ktok, usage_rows};
 pub mod minimap;
 pub mod model;
@@ -146,6 +147,7 @@ pub(crate) use rows::{
     Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble,
     selectable_tool_summary, tool_name,
 };
+pub use run_command::RunInTerminal;
 
 /// Items of a scope subscribed at first; older ones load as the list
 /// scrolls up to them.
@@ -162,6 +164,8 @@ pub struct ChatView {
     /// drops, and nothing that acts on the session.
     archived: bool,
     checkout_missing: bool,
+    /// Its host runs commands from it in a terminal.
+    offers_to_run: bool,
     /// The branch it was opened on, as it was picked.
     about: Option<crate::branch_picker::About>,
     /// Files chosen in the file picker while the chat wasn't active, taken
@@ -921,6 +925,7 @@ impl ChatView {
             mode,
             archived: false,
             checkout_missing: false,
+            offers_to_run: false,
             about: None,
             picked: Vec::new(),
             hub,

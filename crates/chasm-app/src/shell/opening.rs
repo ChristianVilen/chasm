@@ -12,6 +12,7 @@
 use chasm_protocol::SendMode;
 use chasm_protocol::layout::{Axis, Side};
 
+use super::run_command::Command;
 use super::*;
 use crate::chat::new_chat::{NewChat, Typed};
 use crate::workspace::OpensId;
@@ -28,6 +29,8 @@ pub(super) struct Opening {
     worktree: Option<WorktreeRef>,
     ahead: Ahead,
     spot: Spot,
+    /// What it runs first, of a terminal opened for that.
+    runs: Option<Command>,
     /// The tabs of its worktree when it was asked for.
     tabs: Vec<WindowId>,
     keys: Keys,
@@ -427,6 +430,7 @@ impl Shell {
             worktree,
             ahead,
             spot,
+            runs: None,
             tabs,
             keys: Keys::Unseen,
             refused: false,
@@ -435,7 +439,7 @@ impl Shell {
         id
     }
 
-    fn layout_of<'a>(
+    pub(super) fn layout_of<'a>(
         &self,
         worktree: &WorktreeRef,
         cx: &'a App,
@@ -634,6 +638,16 @@ impl Shell {
     pub(super) fn opened(&mut self, id: OpensId, what: Selection) {
         if let Some(opening) = self.openings.iter_mut().find(|o| o.id == id) {
             opening.ahead.name(what);
+            if let (Some(command), Selection::Terminal(terminal)) = (&opening.runs, what) {
+                self.run_splits.opened(terminal, command.clone());
+            }
+        }
+    }
+
+    /// The terminal asked for just now runs `command` first.
+    pub(super) fn opens_to_run(&mut self, command: Command) {
+        if let Some(opening) = self.openings.last_mut() {
+            opening.runs = Some(command);
         }
     }
 
@@ -792,6 +806,9 @@ impl Shell {
             } = &mut opening.ahead
             {
                 *pane = self.awaiting_pane(window, cx);
+                if let (Some(pane), Some(command)) = (pane, &opening.runs) {
+                    pane.update(cx, |pane, _| pane.run_first(command.text.clone()));
+                }
             }
             if opening.refused {
                 match opening.has_keys() {
@@ -980,7 +997,9 @@ impl Shell {
         let (id, pane, after) = (*id, pane.clone(), *after);
         let focused = (pane.as_ref()).is_some_and(|p| p.focus_handle(cx).is_focused(window));
         let shows = visible.contains(&id);
-        let used = |pane: &Entity<TerminalPane>| shows || focused || pane.read(cx).has_ahead();
+        let runs = opening.runs.is_some();
+        let used =
+            |pane: &Entity<TerminalPane>| shows || focused || runs || pane.read(cx).has_ahead();
         let Some(pane) = pane.filter(used) else {
             // Its tab opens a view as any other's does.
             cx.defer_in(window, |_, _, cx| cx.notify());
@@ -1003,7 +1022,7 @@ impl Shell {
                 }
                 // It starts once its worktree has its files: its own pane
                 // shows what is typed until then.
-                Some((_, TerminalLifecycle::Waiting {})) if selected || !focused => {
+                Some((_, TerminalLifecycle::Waiting {})) if !runs && (selected || !focused) => {
                     self.typed.insert(id, pane.read(cx).text_ahead());
                     self.focus_selected |= focused;
                     return true;

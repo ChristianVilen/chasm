@@ -3,6 +3,7 @@
 //! the parent module holds it behind one mutex.
 
 use std::mem;
+use std::time::Duration;
 
 use chasm_shim_protocol::{
     Effect, Event, Features, FindQuery, Frame, Gated, Hyperlink, InputEvent, PROTOCOL, Request,
@@ -11,7 +12,7 @@ use chasm_shim_protocol::{
 
 use super::input::Input;
 use super::{
-    Attached, Damage, Failure, HistoryPage, MAX_EFFECTS, Refused, SendError, Status, Target,
+    Attached, Damage, Failure, HistoryPage, MAX_EFFECTS, Ran, Refused, SendError, Status, Target,
     Updates,
 };
 
@@ -28,7 +29,8 @@ pub(super) const OFFERED: Features = Features(
         | Features::PAUSE_FRAMES.0
         | Features::FIND.0
         | Features::CLEAR.0
-        | Features::NUMBERED_INPUT.0,
+        | Features::NUMBERED_INPUT.0
+        | Features::RUN.0,
 );
 
 /// The most shifts [`Updates::shifts`] holds; more come as
@@ -122,6 +124,7 @@ fn event_name(event: &Event) -> &'static str {
         Event::Found(_) => "Found",
         Event::InputResumed { .. } => "InputResumed",
         Event::InputTaken { .. } => "InputTaken",
+        Event::Ran { .. } => "Ran",
     }
 }
 
@@ -156,6 +159,8 @@ pub(super) struct Outbox {
     find: Option<Request>,
     /// Clear the scrollback and the rows above the cursor (`Clear`).
     clear: bool,
+    /// The command to run, not yet sent (`Run`).
+    run: Option<Request>,
 }
 
 impl Outbox {
@@ -193,6 +198,11 @@ pub(super) struct State {
     /// Frames are paused, on each new connection too.
     paused: bool,
     rows: Option<PendingRows>,
+    /// The command the shim was asked to run and hasn't answered for, by
+    /// its ID, and whether it was sent.
+    running: Option<(u64, bool)>,
+    /// How many commands it was asked to run.
+    runs: u64,
     /// Waiting for the consumer.
     updates: Updates,
     /// The screen's `(stream_gen, rev)` when `take_updates_into` last
@@ -220,6 +230,8 @@ impl State {
             focused: false,
             paused: false,
             rows: None,
+            running: None,
+            runs: 0,
             updates: Updates::default(),
             copied: None,
             dirty: false,
@@ -358,6 +370,9 @@ impl State {
         self.rows = None;
         self.updates.pages.clear();
         self.updates.found = None;
+        if let Some((_, sent)) = self.running.take() {
+            self.updates.ran = Some(if sent { Ran::Unknown } else { Ran::NotTyped });
+        }
         if !live {
             // Effects are live: those the consumer didn't take before the
             // drop aren't shown late.
@@ -528,6 +543,25 @@ impl State {
         Ok(())
     }
 
+    /// Asks the shim to run `command` once its shell is surely at its prompt,
+    /// waiting `wait` for that. [`Updates::ran`] answers.
+    pub fn run(&mut self, command: String, wait: Duration) -> Result<(), SendError> {
+        if !self.attached()?.features.contains(Features::RUN) {
+            return Err(SendError::NotNegotiated(Features::RUN));
+        }
+        if self.running.is_some() {
+            return Err(SendError::Busy);
+        }
+        self.runs += 1;
+        self.running = Some((self.runs, false));
+        self.out.run = Some(Request::Run {
+            id: self.runs,
+            command,
+            wait_ms: wait.as_millis().try_into().unwrap_or(u32::MAX),
+        });
+        Ok(())
+    }
+
     /// The next request for connection `conn`'s writer.
     pub fn next_request(&mut self, conn: u64) -> Option<Request> {
         if self.conn != conn {
@@ -561,7 +595,14 @@ impl State {
         if mem::take(&mut out.clear) {
             return Some(Request::Clear);
         }
-        self.input.next()
+        // After what was typed before it, which decides whether it runs.
+        self.input.next().or_else(|| {
+            let run = self.out.run.take()?;
+            if let Some((_, sent)) = &mut self.running {
+                *sent = true;
+            }
+            Some(run)
+        })
     }
 
     /// Applies an event from connection `conn`. Returns whether to wake
@@ -584,6 +625,14 @@ impl State {
                 self.updates.found = Some(found);
                 self.changed()
             }
+            Event::Ran { id, typed } => match self.running {
+                Some((asked, _)) if asked == id => {
+                    self.running = None;
+                    self.updates.ran = Some(if typed { Ran::Typed } else { Ran::NotTyped });
+                    self.changed()
+                }
+                _ => false,
+            },
             Event::InputResumed { taken } => {
                 self.input.resumed(taken);
                 false
@@ -1503,6 +1552,34 @@ mod tests {
             state.clear(),
             Err(SendError::NotNegotiated(Features::CLEAR))
         );
+    }
+
+    #[test]
+    fn a_command_is_sent_once_and_its_answer_told() {
+        let mut state = ready();
+        let wait = Duration::from_millis(5);
+        state.run("ls".into(), wait).unwrap();
+        assert_eq!(state.run("ls".into(), wait), Err(SendError::Busy));
+        let sent = Request::Run {
+            id: 1,
+            command: "ls".into(),
+            wait_ms: 5,
+        };
+        assert_eq!(drain(&mut state), vec![sent]);
+        assert_eq!(state.take_updates().ran, None);
+        state.apply(state.conn, Event::Ran { id: 1, typed: true });
+        assert_eq!(state.take_updates().ran, Some(Ran::Typed));
+        // Without an answer there is no telling, and it isn't sent again.
+        state.run("pwd".into(), wait).unwrap();
+        drain(&mut state);
+        drop_connection(&mut state);
+        assert_eq!(state.take_updates().ran, Some(Ran::Unknown));
+        connect(&mut state, None);
+        assert!((drain(&mut state).iter()).all(|r| !matches!(r, Request::Run { .. })));
+        // One that wasn't sent wasn't typed.
+        state.run("id".into(), wait).unwrap();
+        drop_connection(&mut state);
+        assert_eq!(state.take_updates().ran, Some(Ran::NotTyped));
     }
 
     #[test]

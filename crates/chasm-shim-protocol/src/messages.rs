@@ -115,6 +115,18 @@ pub enum Request {
     /// Acknowledged by [`Event::InputTaken`]. Needs
     /// [`Features::NUMBERED_INPUT`].
     NumberedInput { seq: u64, input: InputEvent },
+    /// PTY: type `command` and Enter at the prompt of the shell the shim
+    /// runs, once at most, and only while the shell surely waits there with
+    /// nothing typed. Its lines run as one paste of them would. A shell that
+    /// isn't there now is waited for for `wait_ms`, unless someone starts to
+    /// type at its prompt first. Answered by [`Event::Ran`]. Needs
+    /// [`Features::RUN`].
+    Run {
+        id: u64,
+        command: String,
+        #[serde(default, skip_serializing_if = "is_default")]
+        wait_ms: u32,
+    },
 }
 
 /// The most text one input event may carry, as a paste or a key's text, in
@@ -377,6 +389,12 @@ pub enum Event {
     InputTaken {
         seq: u64,
         resend: bool,
+    },
+    /// PTY: whether the command of [`Request::Run`] `id` was typed. If it
+    /// wasn't, it never will be.
+    Ran {
+        id: u64,
+        typed: bool,
     },
 }
 

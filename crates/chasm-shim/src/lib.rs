@@ -13,6 +13,7 @@ pub mod find;
 pub mod frames;
 #[cfg_attr(windows, allow(dead_code))]
 mod handshake;
+mod prompt;
 pub mod pty;
 mod pty_writer;
 mod redact;

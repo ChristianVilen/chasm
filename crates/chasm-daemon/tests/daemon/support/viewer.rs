@@ -4,7 +4,7 @@ use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chasm_shim_protocol::{
     Event, Features, InputEvent, Key, Mods, PROTOCOL, Request, Role, Screen, ShimKind, read_msg,
@@ -21,6 +21,8 @@ struct View {
     /// A frame that isn't a full screen first, or doesn't follow the last
     /// one: it ends the connection, and no screen counts after it.
     broken: bool,
+    /// Whether the last command it was asked to run was typed.
+    ran: Option<bool>,
 }
 
 /// A direct viewer connection. A thread applies frames as they arrive, so
@@ -39,7 +41,7 @@ impl Viewer {
             epoch: 0,
             role: Role::Viewer,
             frames: true,
-            features: Features::EMPTY,
+            features: Features::RUN,
             session_id: Some(session.into()),
             run_id: Some(run.into()),
         };
@@ -57,6 +59,11 @@ impl Viewer {
                         }
                         Ok(Some(Event::Refused { reason, detail, .. })) => {
                             break format!("refused: {reason:?} {detail}");
+                        }
+                        Ok(Some(Event::Ran { typed, .. })) => {
+                            view.0.lock().unwrap().ran = Some(typed);
+                            view.1.notify_all();
+                            continue;
                         }
                         Ok(Some(_)) => continue,
                         Ok(None) => break "closed".to_owned(),
@@ -101,6 +108,22 @@ impl Viewer {
             shifted_key: None,
             base_layout_key: None,
         }));
+    }
+
+    /// Asks the shim to run `command` at the shell's prompt within `wait`;
+    /// whether it did.
+    pub fn run(&mut self, command: &str, wait: Duration) -> bool {
+        self.view.0.lock().unwrap().ran = None;
+        self.send(&Request::Run {
+            id: 1,
+            command: command.to_owned(),
+            wait_ms: wait.as_millis() as u32,
+        });
+        let v = self.view.0.lock().unwrap();
+        let (v, _) = (self.view.1)
+            .wait_timeout_while(v, wait + TIMEOUT, |v| v.ran.is_none() && v.ended.is_none())
+            .unwrap();
+        v.ran.expect("an answer")
     }
 
     /// Waits until the screen satisfies `cond`, and returns it. Panics if

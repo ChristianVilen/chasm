@@ -82,6 +82,7 @@ pub(super) fn parse(lines: &[String]) -> Parsed {
         filename: None,
         text: lines[1..close].join("\n"),
         trailing_blank_lines: String::new(),
+        closed: true,
     };
     let after = close + 1;
     let body = markup::github::parse_file_lines(&lines[after..].join("\n"));

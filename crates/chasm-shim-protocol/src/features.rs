@@ -59,6 +59,9 @@ impl Features {
     /// them: input that reaches the program once however often the viewer's
     /// connection drops.
     pub const NUMBERED_INPUT: Self = Self(1 << 13);
+    /// `Request::Run` and `Event::Ran`: a command that is typed only at a
+    /// shell's prompt.
+    pub const RUN: Self = Self(1 << 14);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -74,7 +77,8 @@ impl Features {
             | Self::INTERACTIONS.0
             | Self::SIGNALS.0
             | Self::CLEAR.0
-            | Self::NUMBERED_INPUT.0,
+            | Self::NUMBERED_INPUT.0
+            | Self::RUN.0,
     );
 
     pub const fn is_empty(&self) -> bool {
@@ -134,6 +138,7 @@ impl Gated for Request {
                 Features(Features::NUMBERED_INPUT.0 | input.required_features().0)
             }
             Request::SignalForeground { .. } => Features::SIGNAL_FOREGROUND,
+            Request::Run { .. } => Features::RUN,
         }
     }
 }
@@ -214,6 +219,7 @@ impl Gated for Event {
             Event::Ownership { .. } => Features::OWNERSHIP,
             Event::Found(_) => Features::FIND,
             Event::InputResumed { .. } | Event::InputTaken { .. } => Features::NUMBERED_INPUT,
+            Event::Ran { .. } => Features::RUN,
             Event::Effect(effect) => match effect {
                 Effect::Bell | Effect::Clipboard(_) | Effect::Notify { .. } => Features::EMPTY,
             },

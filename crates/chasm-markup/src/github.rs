@@ -468,6 +468,7 @@ impl<'s> Walk<'s> {
                     filename: fence_filename(meta).map(str::to_owned),
                     text: shown.to_owned(),
                     trailing_blank_lines: text[shown.len()..].to_owned(),
+                    closed: code.fenced && code.closed,
                 }
             }
             NodeValue::Table(table) => {

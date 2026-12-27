@@ -66,6 +66,19 @@ You can only edit your own prompts, not those queued by other agents or by Chasm
 
 Hover over the context meter beside the send button to see how full the context window is and how many tokens the chat has used over all its turns. With agents that report a cost, it also shows their estimate at API prices, which isn't what a subscription charges.
 
+### Run a command from a reply
+
+When a reply has a code block of shell commands, click **Run in terminal** (▷) at its top right. A terminal opens to the right of the chat, in the chat's directory, and runs the commands in your usual shell. The keyboard goes to the terminal, so you can answer if a command asks for something, such as a password. The shell stays open afterwards, with the commands in its history.
+
+- The next command you run from the same chat goes to the same terminal if its shell is waiting at an empty prompt. Otherwise, a new terminal opens below it, so nothing is typed into a program that's still running.
+- If the block shows `$ ` prompts and output, only the commands run. Comments are left out too.
+- Several commands run in order, as if you'd pasted them.
+- In a chat on a server, the commands run on that server.
+
+The button is on blocks marked as a POSIX-style shell or fish, such as `sh`, `bash`, `zsh`, `fish` or `console`, once the block is complete. It's missing when Chasm can't tell commands from output, when a command isn't finished, such as an open quote, and when the block has something you might not see, such as invisible characters or a very long line. It's also missing when the chat's worktree is gone.
+
+To run a command somewhere else, [copy it](/keyboard-shortcuts/#copying-the-agents-last-command) instead.
+
 ## Approvals and questions
 
 When an agent wants to run a shell command or edit files outside its current permission mode, Chasm pauses the turn and shows an inline approval card right above the composer. You can approve or deny the action directly from the card, or with `<prefix> y` and `<prefix> u` (see [Keyboard shortcuts](/keyboard-shortcuts/#answering-approval-requests)). You can also adjust the session's permission mode in the composer footer to grant more autonomy.

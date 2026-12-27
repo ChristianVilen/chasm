@@ -1052,6 +1052,96 @@ fn a_shell_reports_its_commands_ends() {
     }
 }
 
+/// A command run for the user is typed once its shell is at the prompt,
+/// all of it at once, so what it runs can't read the rest of it.
+fn runs_at_the_prompt(shell: &str, marks: bool) {
+    let shell = Path::new(shell);
+    if !shell.exists() {
+        return;
+    }
+    let fx = Fixture::with_config(&format!(
+        "{}  shell_integration: {marks}\n",
+        shell_config(shell)
+    ));
+    let home = fx.live.env.home.path();
+    // It starts slowly, and reads what is typed ahead.
+    let slow = "sleep 0.3; printf 'starting\\n'; sleep 0.3\n";
+    for name in [".zshrc", ".bash_profile"] {
+        fs::write(home.join(name), slow).unwrap();
+    }
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
+    app.wait("the Index snapshot", |app| index(app, handle).is_some());
+    let id = terminal(&app.act(Action::CreateShell {
+        worktree: fx.worktree_ref(),
+    }));
+    wait_row(&mut app, handle, id, "Running", |t| {
+        t.lifecycle == TerminalLifecycle::Running {}
+    });
+    let mut viewer = fx.viewer(id, "1");
+    let command =
+        "echo sta''rt \\\n  of-it\nhead -n 1 >/dev/null\necho \"a\n\tb\" | wc -l\necho fi''n";
+    assert!(viewer.run(command, TIMEOUT), "{shell:?}");
+    viewer.wait_row("start of-it");
+    assert!(!viewer.run("echo early", Duration::ZERO), "{shell:?}");
+    viewer.type_line("read by head");
+    viewer.wait_row("fin");
+    let count = |viewer: &Viewer, text: &str| {
+        let rows = viewer.screen().unwrap().text();
+        rows.iter().filter(|r| r.trim() == text).count()
+    };
+    assert_eq!(count(&viewer, "2"), 1, "{:?}", viewer.screen());
+    // The shell shows its next prompt a little later.
+    let mut again = |command: &str| {
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            match viewer.run(command, Duration::ZERO) {
+                false if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                typed => return typed,
+            }
+        }
+    };
+    let marked = again("echo sec''ond");
+    // fish sends the marks itself.
+    let own = shell.ends_with("fish");
+    assert_eq!(marked, marks || own, "{shell:?}");
+    if !marked {
+        return;
+    }
+    // A builtin that reads runs in the shell's own group.
+    assert!(again("read line"));
+    assert!(!again("echo into-read"), "{shell:?}");
+    viewer.type_line("x");
+    // Something is typed at the prompt, and the cursor put before it.
+    viewer.wait_row("second");
+    std::thread::sleep(Duration::from_millis(300));
+    viewer.send(&Request::Input(InputEvent::Paste("rm ".into())));
+    viewer.send(&Request::Input(InputEvent::Paste("\u{1}".into())));
+    assert!(!viewer.run("echo onto-rm", Duration::ZERO), "{shell:?}");
+    let rows = viewer.screen().unwrap().text().join("\n");
+    assert!(
+        !rows.contains("early") && !rows.contains("into-read"),
+        "{rows}"
+    );
+}
+
+#[test]
+fn a_command_runs_at_zshs_prompt() {
+    runs_at_the_prompt("/bin/zsh", true);
+    runs_at_the_prompt("/bin/zsh", false);
+}
+
+#[test]
+fn a_command_runs_at_bashs_prompt() {
+    runs_at_the_prompt("/bin/bash", true);
+    runs_at_the_prompt("/bin/bash", false);
+}
+
+#[test]
+fn a_command_runs_at_fishs_prompt() {
+    runs_at_the_prompt("/usr/bin/fish", true);
+}
+
 /// A program's desktop notification (OSC 9 or 777) reaches the app once,
 /// live, through chasmd, and isn't told again after a restart of chasmd.
 #[test]

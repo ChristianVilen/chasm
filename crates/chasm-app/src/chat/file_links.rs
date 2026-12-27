@@ -288,6 +288,8 @@ pub(super) struct LinkContext {
     folder: bool,
     /// Address of the file listing held by the citation resolver.
     listing: Option<usize>,
+    /// Whether its commands offer to run.
+    runs: bool,
 }
 
 /// Links explicit Markdown link targets to local documents and, given the
@@ -892,6 +894,7 @@ impl ChatView {
                 workspace,
                 folder,
                 listing: paths.as_ref().map(|p| Arc::as_ptr(p) as usize),
+                runs: self.can_run(),
             });
         if !restyle && key == self.links_for && self.markup.image.is_some() {
             return false;
@@ -990,7 +993,11 @@ impl ChatView {
             markup.tables = Some(tables.clone());
             styled(markup)
         };
-        self.markup = reply(style::chat_markup(true, self.zoom));
+        // Not in `markup_plain`, which draws what may still change.
+        self.markup = reply(MarkupStyle {
+            code_run: self.code_run(cx),
+            ..style::chat_markup(true, self.zoom)
+        });
         self.markup_plain = reply(style::chat_markup(false, self.zoom));
         self.markup_plan = Rc::new(MarkupStyle {
             tables: Some(tables.clone()),

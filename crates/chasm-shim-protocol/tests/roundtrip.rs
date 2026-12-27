@@ -22,6 +22,7 @@ fn request_variant(r: &Request) -> usize {
         Request::Clear => 13,
         Request::ResumeInput { .. } => 14,
         Request::NumberedInput { .. } => 15,
+        Request::Run { .. } => 16,
     }
 }
 
@@ -52,6 +53,7 @@ fn event_variant(e: &Event) -> usize {
         Event::Private(_) => 11,
         Event::InputResumed { .. } => 12,
         Event::InputTaken { .. } => 13,
+        Event::Ran { .. } => 14,
     }
 }
 
@@ -122,7 +124,7 @@ fn covers(seen: impl IntoIterator<Item = usize>, count: usize) -> bool {
 fn samples_cover_every_variant() {
     let requests = requests();
     let events = events();
-    assert!(covers(requests.iter().map(request_variant), 16));
+    assert!(covers(requests.iter().map(request_variant), 17));
     assert!(covers(
         requests.iter().filter_map(|r| match r {
             Request::Input(i) => Some(input_variant(i)),
@@ -130,7 +132,7 @@ fn samples_cover_every_variant() {
         }),
         6
     ));
-    assert!(covers(events.iter().map(event_variant), 14));
+    assert!(covers(events.iter().map(event_variant), 15));
     let nested: Vec<_> = events.iter().filter_map(nested_event_variant).collect();
     for (group, count) in [(0, 3), (1, 6), (2, 3), (3, 10)] {
         assert!(covers(

@@ -25,6 +25,7 @@ mod trace;
 mod view;
 mod viewport;
 
+pub use chasm_client::terminal::Ran;
 pub use chasm_shim_protocol::Rgb;
 pub use element::{TerminalElement, font_metrics};
 pub use find::{

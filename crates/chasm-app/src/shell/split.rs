@@ -310,6 +310,7 @@ impl Shell {
         let chat = cx.new(|cx| {
             let mut chat = ChatView::new_for_host(host, session, mode, window, cx);
             chat.set_web_links(links);
+            chat.offer_to_run();
             chat.resume_transcript(departure, unread);
             chat
         });
@@ -321,6 +322,10 @@ impl Shell {
             .detach();
         cx.subscribe(&chat, |this, _, sought: &chat::CommandSought, cx| {
             this.command_sought(sought, cx);
+        })
+        .detach();
+        cx.subscribe(&chat, move |this, _, run: &chat::RunInTerminal, cx| {
+            this.run_in_terminal(session, run, cx);
         })
         .detach();
         cx.subscribe(&chat, |this, _, missing: &chat::TurnMissing, cx| {

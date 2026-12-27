@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use chasm_client::ssh::{RemoteTerminalConnector, SshConfig};
 use chasm_client::terminal::{
-    SendError, ShimSocket, Status, Target as TerminalTarget, Viewer, fit,
+    Ran, SendError, ShimSocket, Status, Target as TerminalTarget, Viewer, fit,
 };
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
@@ -68,6 +68,9 @@ pub const PARK_AFTER: Duration = Duration::from_secs(2);
 /// within it, so opening a terminal doesn't flash a label; a slow start
 /// still says so before it feels stuck.
 pub const START_GRACE: Duration = Duration::from_millis(400);
+/// How long a new shell may take to get to its prompt before the command it
+/// was opened for isn't typed any more.
+const RUN_FIRST_WITHIN: Duration = Duration::from_secs(60);
 
 /// Something the program did that isn't on its screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +101,8 @@ pub enum TerminalPaneEvent {
     /// A copy lacks lines of its selection: the host says so. With
     /// [`Missing::All`] the clipboard is as it was.
     CopyMissing(Missing),
+    /// What came of [`TerminalPane::run`] or [`TerminalPane::run_first`].
+    Ran(Ran),
 }
 
 /// The terminal size asked for: columns, rows, and the cell's size in
@@ -298,6 +303,10 @@ pub struct TerminalPane {
     /// from when it was asked for, for one on a server from when it is
     /// opened here. The viewer keeps what comes after.
     ahead: Option<paste::Ahead>,
+    /// The command its new shell runs once it is attached.
+    runs_first: Option<String>,
+    /// The shim was asked to run a command and hasn't answered.
+    running: bool,
     /// It takes the keys without being on screen, so it has no size.
     offstage: bool,
     /// Why files didn't get to the server, until dismissed.
@@ -460,6 +469,34 @@ impl TerminalPane {
         self.set_host_ended(true, cx);
     }
 
+    /// Types `command` and Enter at the shell's prompt if the shell is there
+    /// now with nothing typed; [`TerminalPaneEvent::Ran`] says whether it
+    /// was. False if the shim can't be asked.
+    pub fn run(&mut self, command: String, wait: Duration, cx: &mut Context<Self>) -> bool {
+        let asks = !self.suspended && !self.host_ended && self.ahead.is_none();
+        let Some(viewer) = self.viewer.as_ref().filter(|_| asks && !self.running) else {
+            return false;
+        };
+        if viewer.run(command, wait).is_err() {
+            return false;
+        }
+        self.running = true;
+        self.view.update(cx, |view, cx| view.follow_live(cx));
+        true
+    }
+
+    /// Has the new shell this pane is for run `command` once it is at its
+    /// first prompt.
+    pub fn run_first(&mut self, command: String) {
+        self.runs_first = Some(command);
+    }
+
+    fn ran(&mut self, ran: Ran, cx: &mut Context<Self>) {
+        self.running = false;
+        self.runs_first = None;
+        cx.emit(TerminalPaneEvent::Ran(ran));
+    }
+
     /// Has the pane only take the keys, or be on screen.
     pub fn set_offstage(&mut self, offstage: bool, cx: &mut Context<Self>) {
         if self.offstage != offstage {
@@ -595,6 +632,8 @@ impl TerminalPane {
             keyboard,
             pending_paste: None,
             ahead: None,
+            runs_first: None,
+            running: false,
             offstage: false,
             paste_failed: None,
             preedit: None,
@@ -663,6 +702,9 @@ impl TerminalPane {
                 self.waiting_for_host = false;
                 self.pending_paste = None;
                 self.ahead = None;
+                if self.runs_first.is_some() {
+                    self.ran(Ran::NotTyped, cx);
+                }
             }
             self.sync_mouse(cx);
             if !self.takes_input() {
@@ -787,6 +829,9 @@ impl TerminalPane {
                 return;
             }
         };
+        if self.running {
+            self.ran(Ran::Unknown, cx);
+        }
         // Dropping the old viewer closes its connection.
         self.viewer = Some(viewer);
         self._pump = pump;
@@ -1034,6 +1079,9 @@ impl TerminalPane {
             };
             if ended {
                 self.ahead = None;
+                if self.runs_first.is_some() {
+                    self.ran(Ran::NotTyped, cx);
+                }
             }
             if !self.takes_input() {
                 self.pending_paste = None;
@@ -1042,6 +1090,15 @@ impl TerminalPane {
         }
         if matches!(self.status, Status::Ready(_)) && !self.suspended {
             self.send_ahead(cx);
+            if self.ahead.is_none()
+                && let Some(command) = self.runs_first.take()
+                && !self.run(command, RUN_FIRST_WITHIN, cx)
+            {
+                self.ran(Ran::NotTyped, cx);
+            }
+        }
+        if let Some(ran) = updates.ran {
+            self.ran(ran, cx);
         }
         self.sync_mouse(cx);
         self.find_updates(updates.found.take(), reattached, cx);

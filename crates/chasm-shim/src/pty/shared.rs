@@ -80,7 +80,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -94,9 +94,10 @@ use crate::common::{
     self, BUILD_ID, CLIENT_GRACE, Hello, MAX_EVENTS, SOCKET_WRITE_TIMEOUT, Service, Startup,
     close_behind, refused,
 };
-use crate::encode::encode;
+use crate::encode::{self, encode};
 use crate::find;
 use crate::frames::{ClientFrames, Snapshot, get_rows};
+use crate::prompt::{At, Prompt};
 use crate::pty_writer::{Class, Rejected, WriteQueue};
 use crate::vt::{Core, HISTORY, MAX_HISTORY, Output, Theme};
 use chasm_run::fence::Fence;
@@ -128,6 +129,17 @@ const REPLY_RESERVE: usize = 64 * 1024;
 /// read is parsed as it comes, which leaves the program time to write the
 /// next: a PTY holds little.
 const MAX_LOCKED_READ: usize = 64 * 1024;
+
+/// How often a shell that [`Request::Run`] waits for is looked at.
+const RUN_POLL: Duration = Duration::from_millis(20);
+/// The longest it is waited for.
+const MAX_RUN_WAIT: Duration = Duration::from_secs(120);
+/// How long a shell just started has to stay at its prompt before a command
+/// is typed: a line editor turns on whole pastes just after the prompt, if
+/// it has them...
+const RUN_SETTLE: Duration = Duration::from_millis(100);
+/// ...and one whose line editor is on but that sent no mark may be about to.
+const RUN_SETTLE_UNMARKED: Duration = Duration::from_millis(400);
 
 /// What a batch of reads from the PTY found.
 #[cfg(unix)]
@@ -186,7 +198,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let child_pid = info.pid;
 
     let core = Core::with_history(cols, rows, history);
-    let shim = Arc::new(Shim::new(dir, startup.intent, info, master, core));
+    let shim = Shim::new(dir, startup.intent, info, master, core);
 
     let (read_done_tx, read_done) = mpsc::channel();
     thread::spawn({
@@ -510,6 +522,8 @@ struct Shim {
     /// The terminal's modes as of the last output published, which input
     /// is encoded for without waiting for the terminal's lock.
     mode: AtomicU32,
+    /// Itself, for the threads that wait to run a command.
+    me: Weak<Self>,
 }
 
 struct Terminal {
@@ -544,6 +558,9 @@ struct State {
     last_input: Option<Instant>,
     /// Someone sent the program input. Focus reports aren't theirs.
     typed: bool,
+    prompt: Prompt,
+    /// Since when a shell to run a command in was seen ready for it.
+    settling: Option<Instant>,
     /// Input was queued and no output published since: the next output
     /// may be its echo, sent without waiting for the frame interval.
     input_unanswered: bool,
@@ -776,9 +793,9 @@ fn not_queued(why: Rejected, len: usize) -> Event {
 }
 
 impl Shim {
-    fn new(dir: &Path, intent: Intent, info: ChildInfo, master: Master, core: Core) -> Self {
+    fn new(dir: &Path, intent: Intent, info: ChildInfo, master: Master, core: Core) -> Arc<Self> {
         let mode = AtomicU32::new(core.mode().bits());
-        Self {
+        Arc::new_cyclic(|me| Self {
             dir: dir.to_owned(),
             intent,
             info,
@@ -796,7 +813,8 @@ impl Shim {
             #[cfg(unix)]
             stop_reading: AtomicBool::new(false),
             mode,
-        }
+            me: me.clone(),
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -990,14 +1008,19 @@ impl Shim {
             self.mode.store(term.core.mode().bits(), Ordering::Relaxed);
         }
         let mut events = Vec::new();
+        let mut marks = Vec::new();
         for output in out {
             match output {
+                Output::Mark(mark, at) => marks.push((mark, at)),
                 Output::Reply(bytes) => self.send_reply(bytes),
                 Output::Effect(effect) => events.push(Event::Effect(effect)),
                 Output::Meta(meta) => events.push(Event::Meta(meta)),
             }
         }
         let mut st = self.state();
+        for (mark, at) in marks {
+            st.prompt.mark(mark, at);
+        }
         // Writers that already have a frame to send wait for its time and
         // need no wake-up for a newer revision, which that frame will
         // show; under a flood that is every batch.
@@ -1391,11 +1414,112 @@ impl Shim {
         }
         // Marked before the state is unlocked, so the echo can't be
         // published first. The queue's lock never takes the state's.
+        let mut prompt = st.prompt;
+        if typed {
+            prompt.input(&bytes);
+        }
         self.writes.push(bytes, Class::Input)?;
+        st.prompt = prompt;
         st.last_input = Some(Instant::now());
         st.input_unanswered = true;
         st.typed |= typed;
         Ok(())
+    }
+
+    /// Types `command` at the shell's prompt, now or once it is there within
+    /// `wait`, and tells connection `id`.
+    fn run_command(&self, id: u64, request: u64, command: String, wait: Duration) {
+        if let Err(refusal) = check_text(&InputEvent::Paste(command.clone())) {
+            self.reply(id, refusal);
+            return self.ran(id, request, false);
+        }
+        if wait.is_zero() {
+            let typed = self.try_run(&command, false) == Some(At::Prompt);
+            return self.ran(id, request, typed);
+        }
+        let Some(me) = self.me.upgrade() else {
+            return;
+        };
+        let until = Instant::now() + wait.min(MAX_RUN_WAIT);
+        thread::spawn(move || {
+            // The command is for who asked: not typed once they are gone.
+            let typed = loop {
+                if !me.live(id) || Instant::now() >= until {
+                    break false;
+                }
+                match me.try_run(&command, true) {
+                    Some(At::Prompt) => break true,
+                    // The user goes on by hand.
+                    Some(At::Typed) => break false,
+                    _ => thread::sleep(RUN_POLL),
+                }
+            };
+            me.ran(id, request, typed);
+        });
+    }
+
+    fn ran(&self, id: u64, request: u64, typed: bool) {
+        self.reply(id, Event::Ran { id: request, typed });
+    }
+
+    /// Types `command` if the shell is surely at its prompt with nothing
+    /// typed, and says where it was; `None` if the command wasn't typed
+    /// though it may be there. A `new` shell has to stay there a moment,
+    /// and needs no mark. Looked at and typed with the terminal and the
+    /// state held, so no output is parsed and nothing else typed between.
+    fn try_run(&self, command: &str, new: bool) -> Option<At> {
+        let term = self.term();
+        let mut st = self.state();
+        let mode = term.core.mode();
+        let whole_pastes = mode.contains(TermMode::BRACKETED_PASTE);
+        let at = st.prompt.at(term.core.cursor(), whole_pastes);
+        let settle = match at {
+            At::Prompt if !new || whole_pastes => Duration::ZERO,
+            At::Prompt => RUN_SETTLE,
+            At::Unmarked if new && whole_pastes && !st.typed => RUN_SETTLE_UNMARKED,
+            _ => {
+                st.settling = None;
+                return Some(at);
+            }
+        };
+        let reads = !st.child_exited
+            && !mode.contains(TermMode::ALT_SCREEN)
+            && term.core.sync_deadline().is_none()
+            && self.reads_line();
+        if !reads {
+            st.settling = None;
+            return None;
+        }
+        let since = *st.settling.get_or_insert_with(Instant::now);
+        if since.elapsed() < settle {
+            return None;
+        }
+        st.settling = None;
+        let bytes = encode::command(command, mode);
+        self.push_locked(&mut st, bytes, true).ok()?;
+        st.prompt.ran();
+        Some(At::Prompt)
+    }
+
+    /// Whether the shell itself reads the terminal, a key at a time as its
+    /// line editor does: programs run in groups of their own, and it gives
+    /// the terminal back its line mode for what it runs.
+    #[cfg(unix)]
+    fn reads_line(&self) -> bool {
+        let fd = self.master.as_raw_fd();
+        // SAFETY: the master is open, and `termios` is plain data that is
+        // read only once filled in.
+        unsafe {
+            let mut termios = std::mem::zeroed::<libc::termios>();
+            libc::tcgetpgrp(fd) == self.info.pgid
+                && libc::tcgetattr(fd, &mut termios) == 0
+                && termios.c_lflag & libc::ICANON == 0
+        }
+    }
+
+    #[cfg(windows)]
+    fn reads_line(&self) -> bool {
+        false
     }
 
     /// Handles a focus report from `id`. Gaining focus makes a viewer that
@@ -1728,6 +1852,9 @@ impl Service for Shim {
         // Any connection may type.
         let mut features =
             Features::KEY_EVENTS.0 | Features::IME_COMMIT.0 | Features::NUMBERED_INPUT.0;
+        if cfg!(unix) {
+            features |= Features::RUN.0;
+        }
         if hello.frames {
             features |= Features::PALETTE_RESETS.0
                 | Features::PACKED_FRAMES.0
@@ -1908,6 +2035,11 @@ impl Service for Shim {
                 self.changed.notify_all();
             }
             Request::Find(query) => self.submit_find(id, query),
+            Request::Run {
+                id: request,
+                command,
+                wait_ms,
+            } => self.run_command(id, request, command, Duration::from_millis(wait_ms.into())),
             Request::Clear => {
                 let mut term = self.term();
                 let mut out = Vec::new();
@@ -2112,7 +2244,7 @@ mod tests {
         }
     }
 
-    fn search_shim(pty: &File) -> Shim {
+    fn search_shim(pty: &File) -> Arc<Shim> {
         let intent = serde_json::from_value(serde_json::json!({
             "session_id":"test", "run_id":"test", "channel":"test", "argv":[]
         }))

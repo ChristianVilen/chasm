@@ -339,6 +339,17 @@ impl Damage {
     }
 }
 
+/// What came of a command the shim was asked to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ran {
+    /// It was typed at the shell's prompt.
+    Typed,
+    /// It wasn't, and won't be.
+    NotTyped,
+    /// The connection went before the shim said.
+    Unknown,
+}
+
 /// What happened since the consumer last took updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Updates {
@@ -354,6 +365,8 @@ pub struct Updates {
     pub shifts: Vec<RowShift>,
     pub effects: Vec<Effect>,
     pub pages: Vec<HistoryPage>,
+    /// What came of [`Viewer::run`], once.
+    pub ran: Option<Ran>,
     /// The answer to the latest [`Viewer::find`] that came, if one did.
     pub found: Option<Found>,
     /// Requests the shim refused on a live connection. A PTY request has
@@ -622,7 +635,14 @@ impl Viewer {
     /// leaving the cursor's row at the top; the alternate screen stays.
     /// Refused if the shim predates it.
     pub fn clear(&self) -> Result<(), SendError> {
-        self.shared.request(|s| s.clear())
+        self.shared.request(State::clear)
+    }
+
+    /// Types `command` and Enter at the shell's prompt, once at most, and
+    /// only while the shell surely waits there with nothing typed: now, or
+    /// within `wait`. [`Updates::ran`] says whether it did. One at a time.
+    pub fn run(&self, command: String, wait: Duration) -> Result<(), SendError> {
+        self.shared.request(|s| s.run(command, wait))
     }
 }
 

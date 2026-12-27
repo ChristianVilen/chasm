@@ -1503,6 +1503,7 @@ impl<'w, 's> Builder<'w, 's> {
                         filename: None,
                         text: text.to_owned(),
                         trailing_blank_lines: String::new(),
+                        closed: true,
                     };
                     self.push(line, block);
                 }

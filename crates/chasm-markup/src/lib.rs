@@ -47,6 +47,9 @@ pub enum Block {
         text: String,
         /// Blank lines hidden at the end of a prompt's code, retained for copying.
         trailing_blank_lines: String,
+        /// Its closing fence is there: without one, the end of the code may
+        /// be missing.
+        closed: bool,
     },
     Table(Table),
     Rule,

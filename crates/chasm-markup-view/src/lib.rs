@@ -96,6 +96,9 @@ pub struct MarkupStyle {
     /// Wrap and Copy controls in the header or, for a headerless block,
     /// revealed on hover in a reserved column at the right edge.
     pub code_copy: Option<CodeCopy>,
+    /// A button beside those, in `code_copy`'s look, on each block of
+    /// commands that [`markup::commands::to_run`] finds can run.
+    pub code_run: Option<CodeRun>,
     /// A Copy button, in `code_copy`'s look, on each quote not inside
     /// another, that copies its markdown without the `>` markers. It sits
     /// at the quote's top right, in a column of its own, shown while the
@@ -237,6 +240,17 @@ pub struct TableTools {
     pub color: Hsla,
     pub hover_color: Hsla,
     pub hover_background: Hsla,
+}
+
+/// Runs the commands it is given.
+pub type RunCode = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// The "Run in terminal" button on commands.
+#[derive(Clone)]
+pub struct CodeRun {
+    pub icon: SharedString,
+    /// Runs the command it is given, as the user clicked for.
+    pub run: RunCode,
 }
 
 /// The look of [`MarkupStyle::code_copy`]'s button: a square icon button
@@ -445,6 +459,7 @@ impl MarkupStyle {
                 text_size: h.text_size * zoom,
                 color: h.color,
             }),
+            code_run: self.code_run,
             code_copy: self.code_copy.map(|c| CodeCopy {
                 icon_size: c.icon_size * zoom,
                 height: c.height * zoom,
@@ -528,6 +543,7 @@ impl MarkupStyle {
             code_inset: None,
             code_header: None,
             code_copy: None,
+            code_run: None,
             quote_copy: false,
             code_border: None,
             code_wraps: false,
@@ -987,7 +1003,12 @@ impl<'a> Renderer<'a> {
                 filename,
                 text,
                 trailing_blank_lines,
+                closed,
             } => {
+                let run = (style.code_run.as_ref().filter(|_| *closed)).and_then(|run| {
+                    let command = markup::commands::to_run(lang.as_deref()?, text)?;
+                    Some((run.clone(), SharedString::from(command)))
+                });
                 let code = self.code(lang.as_deref(), text);
                 let content = div()
                     .font_family(style.mono_family.clone())
@@ -1035,6 +1056,7 @@ impl<'a> Renderer<'a> {
                     id: self.id(),
                     text: SharedString::from(format!("{text}{trailing_blank_lines}")),
                     copy: style.code_copy.clone(),
+                    run,
                     frame: self.code_box().flex().flex_col().overflow_hidden(),
                     header,
                     content,
@@ -1885,6 +1907,8 @@ struct CodeBlock {
     id: ElementId,
     text: SharedString,
     copy: Option<CodeCopy>,
+    /// What runs its commands, and those.
+    run: Option<(CodeRun, SharedString)>,
     frame: Div,
     header: Option<Div>,
     content: Div,
@@ -1934,10 +1958,14 @@ impl RenderOnce for CodeBlock {
             (state.at.is_some(), state.edge)
         };
         let one_line = !self.text.trim_end().contains('\n');
+        let count = if self.run.is_some() { 3. } else { 2. };
+        // The first, so the others are where they are on every block.
+        let run = (self.run).map(|(run, command)| run_button(&look, run, command));
         let buttons = div()
             .id(group.clone())
             .flex()
             .flex_none()
+            .children(run)
             .child(wrap_button(&look, wrapped, choice))
             .child(copy_button(
                 &look, "code", shown, since, copied, self.text, &group,
@@ -1953,7 +1981,7 @@ impl RenderOnce for CodeBlock {
                 };
                 let column = div()
                     .flex_none()
-                    .w(look.height * 2. + look.inset)
+                    .w(look.height * count + look.inset)
                     .flex()
                     .justify_start()
                     .when(one_line, |d| d.items_center())
@@ -1977,6 +2005,39 @@ impl RenderOnce for CodeBlock {
             }
         }
     }
+}
+
+fn run_button(look: &CodeCopy, run: CodeRun, command: SharedString) -> gpui::Stateful<Div> {
+    let (hover, hover_color) = (look.hover_background, look.hover_color);
+    div()
+        .id("run-code")
+        .debug_selector(|| "run-code".to_owned())
+        .group("run-code")
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(look.height)
+        .rounded(look.radius)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(
+            svg()
+                .path(run.icon)
+                .size(look.icon_size)
+                .text_color(look.color)
+                .group_hover("run-code", move |s| s.text_color(hover_color)),
+        )
+        .tooltip_beside(|_, cx| {
+            chasm_ui::tip::labelled("Run in terminal", None::<SharedString>, cx)
+        })
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            // A double click runs it once.
+            if event.click_count() < 2 {
+                (run.run)(&command, window, cx);
+            }
+        })
 }
 
 fn wrap_button(
@@ -2600,9 +2661,36 @@ mod tests {
     use super::Numbering::{Alpha, Decimal, Roman};
     use super::{Run, is_openable, ordered_marker, runs};
 
-    /// A body of `markdown` in the chat's look, with a Copy button.
     use gpui::{ParentElement as _, Styled as _};
 
+    /// The chat's look, with the buttons on code but Run.
+    fn look() -> super::MarkupStyle {
+        let mut style = super::MarkupStyle::github(true);
+        style.code_header = Some(super::CodeHeader {
+            height: gpui::px(26.),
+            padding_x: gpui::px(14.),
+            text_size: gpui::px(11.),
+            color: gpui::black(),
+        });
+        style.code_copy = Some(super::CodeCopy {
+            icon: "copy.svg".into(),
+            wrap_icon: "wrap.svg".into(),
+            copied_icon: "check.svg".into(),
+            icon_size: gpui::px(12.),
+            height: gpui::px(20.),
+            radius: gpui::px(5.),
+            inset: gpui::px(5.),
+            color: gpui::black(),
+            hover_color: gpui::black(),
+            hover_background: gpui::white(),
+            copied_color: gpui::black(),
+            copied_for: std::time::Duration::from_millis(1500),
+        });
+        style.quote_copy = true;
+        style
+    }
+
+    /// A body of `markdown` in the chat's look, with a Copy button.
     struct Body(markup::Document, gpui::Pixels);
 
     impl gpui::Render for Body {
@@ -2611,28 +2699,7 @@ mod tests {
             _: &mut gpui::Window,
             _: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
-            let mut style = super::MarkupStyle::github(true);
-            style.code_header = Some(super::CodeHeader {
-                height: gpui::px(26.),
-                padding_x: gpui::px(14.),
-                text_size: gpui::px(11.),
-                color: gpui::black(),
-            });
-            style.code_copy = Some(super::CodeCopy {
-                icon: "copy.svg".into(),
-                wrap_icon: "wrap.svg".into(),
-                copied_icon: "check.svg".into(),
-                icon_size: gpui::px(12.),
-                height: gpui::px(20.),
-                radius: gpui::px(5.),
-                inset: gpui::px(5.),
-                color: gpui::black(),
-                hover_color: gpui::black(),
-                hover_background: gpui::white(),
-                copied_color: gpui::black(),
-                copied_for: std::time::Duration::from_millis(1500),
-            });
-            style.quote_copy = true;
+            let style = look();
             gpui::div()
                 .w(self.1)
                 .child(super::render(&self.0, &style, "body", None))
@@ -2703,6 +2770,43 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("copy-code").is_some());
         assert!(cx.debug_bounds("code-copied").is_none());
+    }
+
+    /// Its buttons fit in a narrow body, Copy and Wrap where they are on
+    /// other blocks, and a click runs the commands alone.
+    #[gpui::test]
+    fn a_block_of_commands_runs_at_a_click(cx: &mut gpui::TestAppContext) {
+        struct Commands(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+        impl gpui::Render for Commands {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let ran = self.0.clone();
+                let mut style = look();
+                style.code_run = Some(super::CodeRun {
+                    icon: "play.svg".into(),
+                    run: std::rc::Rc::new(move |command, _, _| {
+                        ran.borrow_mut().push(command.to_owned())
+                    }),
+                });
+                let doc = markup::github::parse_reply("```shell-session\n$ ls  # all\na b\n```");
+                gpui::div()
+                    .w(gpui::px(130.))
+                    .child(super::render(&doc, &style, "body", None))
+            }
+        }
+        let ran = std::rc::Rc::default();
+        let (_, cx) = cx.add_window_view(|_, _| Commands(std::rc::Rc::clone(&ran)));
+        cx.run_until_parked();
+        let run = cx.debug_bounds("run-code").unwrap();
+        let wrap = cx.debug_bounds("wrap-code").unwrap();
+        let copy = cx.debug_bounds("copy-code").unwrap();
+        assert!(run.right() <= wrap.left() && wrap.right() <= copy.left());
+        assert!(run.left() >= gpui::px(0.) && copy.right() <= gpui::px(130.));
+        cx.simulate_click(run.center(), gpui::Modifiers::none());
+        assert_eq!(*ran.borrow(), ["ls"]);
     }
 
     #[gpui::test]
@@ -3036,6 +3140,7 @@ mod tests {
             lang: None,
             text: String::new(),
             trailing_blank_lines: String::new(),
+            closed: true,
         };
         let gap = |block, prev| style.gap_before(block, prev, px(16.));
         assert_eq!(gap(&para, None), px(0.));

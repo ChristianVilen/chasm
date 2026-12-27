@@ -82,6 +82,7 @@ impl Live {
             } => cx.open_url(uri),
             TerminalPaneEvent::OpenLink { .. } => {}
             TerminalPaneEvent::ContextMenu { .. } => {}
+            TerminalPaneEvent::Ran(_) => {}
             TerminalPaneEvent::CopyMissing(missing) => eprintln!("live: copy lacks {missing:?}"),
         })
         .detach();

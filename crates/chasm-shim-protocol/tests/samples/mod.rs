@@ -165,6 +165,11 @@ pub fn requests() -> Vec<Request> {
         Request::Ack { out_offset: 99 },
         Request::Frames { on: false },
         Request::Clear,
+        Request::Run {
+            id: 3,
+            command: "ls\npwd".into(),
+            wait_ms: 500,
+        },
         Request::ResumeInput { viewer: u128::MAX },
         Request::NumberedInput {
             seq: u64::MAX,
@@ -391,6 +396,7 @@ pub fn events() -> Vec<Event> {
         Event::Ownership { owned: true },
         Event::Ownership { owned: false },
         Event::Private(PrivateLine(vec![1])),
+        Event::Ran { id: 3, typed: true },
         Event::InputResumed { taken: None },
         Event::InputResumed { taken: Some(7) },
         Event::InputTaken {

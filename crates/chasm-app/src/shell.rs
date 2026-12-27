@@ -106,6 +106,9 @@ mod setup;
 mod step_message_tests;
 mod update_main;
 pub(crate) use setup::moves_to;
+mod run_command;
+#[cfg(test)]
+mod run_command_tests;
 mod side_chat;
 mod sidebar_toggle;
 #[cfg(not(test))]
@@ -587,6 +590,7 @@ pub struct Shell {
     pending_prefills: HashMap<SessionId, Rc<Prefill>>,
     /// Terminals' output on its way to chats' drafts.
     to_chat: terminal_to_chat::ToChat,
+    run_splits: run_command::RunSplits,
     /// A session's subagent to open once that session's chat is the
     /// selected one; showing anything else drops it.
     pending_subagent: Option<crate::subagents::OpenSubagent>,
@@ -1263,6 +1267,7 @@ impl Shell {
             pending_worktree_forms: HashSet::new(),
             pending_prefills: HashMap::new(),
             to_chat: Default::default(),
+            run_splits: Default::default(),
             pending_subagent: None,
             pending_turn: None,
             pending_message: None,
@@ -1746,6 +1751,7 @@ impl Shell {
                     .is_some_and(|run| *run == mounted.run || Some(*id) == selected)
             });
             self.seen.retain(|id, _| runs.contains_key(id));
+            self.run_splits.retain(|id| runs.contains_key(&id));
             self.cwd_gone
                 .retain(|id, gone| runs.get(id) == Some(&gone.run));
             // A shell outside every worktree that is gone, or an agent
@@ -4737,6 +4743,7 @@ impl Shell {
                 // The `Index` row's counters mark the shell, whether or not
                 // a view hears the bell.
                 TerminalPaneEvent::Bell | TerminalPaneEvent::Notify { .. } => {}
+                TerminalPaneEvent::Ran(ran) => this.command_ran(id, *ran, cx),
                 TerminalPaneEvent::CopyMissing(missing) => {
                     this.say_missing(*missing, "copied", cx);
                 }

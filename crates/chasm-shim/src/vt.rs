@@ -25,6 +25,9 @@ use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor, Timeout as _};
 use chasm_shim_protocol::{Effect, Meta, Rgb};
+use memchr::memmem;
+
+use crate::prompt::{Mark, Place};
 
 use crate::frames::Renderer;
 
@@ -83,6 +86,8 @@ pub enum Output {
     Reply(Vec<u8>),
     Effect(Effect),
     Meta(Meta),
+    /// The shell marked its prompt or a command, the cursor being there.
+    Mark(Mark, Place),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -244,6 +249,14 @@ impl Core {
         self.history_start
     }
 
+    /// Where the cursor is on the primary screen.
+    pub fn cursor(&self) -> Place {
+        let grid = self.term.primary_grid();
+        let point = grid.cursor.point;
+        let line = grid.history_size() as u64 + u64::try_from(point.line.0).unwrap_or(0);
+        (self.history_start + line, point.column.0)
+    }
+
     pub fn history_gen(&self) -> u64 {
         self.history_gen
     }
@@ -270,7 +283,7 @@ impl Core {
             return;
         }
         let dispatched = self.parser.dispatched();
-        self.parse(bytes);
+        self.parse(bytes, out);
         self.settle(out);
         // Output a synchronized update holds back, or that only begins
         // one, changed nothing yet.
@@ -282,7 +295,9 @@ impl Core {
     /// Parses `bytes`, holding back a UTF-8 sequence they end inside of
     /// until the rest arrives: the parser loses the character after one
     /// that is split across calls.
-    fn parse(&mut self, bytes: &[u8]) {
+    ///
+    /// It settles after each OSC 133, for the cursor's place at it.
+    fn parse(&mut self, bytes: &[u8], out: &mut Vec<Output>) {
         let joined;
         let bytes = if self.utf8_tail.is_empty() {
             bytes
@@ -293,7 +308,17 @@ impl Core {
             &joined
         };
         let end = complete_utf8_len(bytes);
-        self.parser.advance(&mut self.term, &bytes[..end]);
+        let mut from = 0;
+        while let Some(at) = memmem::find(&bytes[from..end], b"\x1b]133;") {
+            let Some(len) = memchr::memchr2(0x07, b'\\', &bytes[from + at..end]) else {
+                break;
+            };
+            let to = from + at + len + 1;
+            self.parser.advance(&mut self.term, &bytes[from..to]);
+            self.settle(out);
+            from = to;
+        }
+        self.parser.advance(&mut self.term, &bytes[from..end]);
         self.utf8_tail.extend_from_slice(&bytes[end..]);
     }
 
@@ -418,6 +443,11 @@ impl Core {
                 TermEvent::ResetTitle => self.set_title(String::new(), out),
                 TermEvent::UnhandledOsc(params) => {
                     let params: Vec<&[u8]> = params.iter().map(Vec::as_slice).collect();
+                    if let [b"133", kind, ..] = params[..]
+                        && let Some(mark) = Mark::of(kind)
+                    {
+                        out.push(Output::Mark(mark, self.cursor()));
+                    }
                     osc(&params, out);
                 }
                 _ => {}
@@ -777,6 +807,7 @@ mod tests {
                     title: "T".into(),
                     body: "B;C".into()
                 }),
+                Output::Mark(Mark::End, (0, 0)),
                 Output::Meta(Meta::CommandFinished { status: Some(2) }),
             ]
         );

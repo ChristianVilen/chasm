@@ -53,6 +53,26 @@ pub fn encode(event: &InputEvent, mode: TermMode) -> Vec<u8> {
     }
 }
 
+/// The bytes that run `command` from a shell's empty line: pasted whole,
+/// then Enter. A line editor that doesn't take pastes gets each line break
+/// and tab quoted (`^V`), so that it keeps them too.
+pub fn command(command: &str, mode: TermMode) -> Vec<u8> {
+    let mut bytes = if mode.contains(TermMode::BRACKETED_PASTE) {
+        paste(command, mode)
+    } else {
+        let mut bytes = Vec::with_capacity(command.len() + 1);
+        for b in command.bytes() {
+            if b < b' ' || b == 0x7f {
+                bytes.push(0x16);
+            }
+            bytes.push(b);
+        }
+        bytes
+    };
+    bytes.push(b'\r');
+    bytes
+}
+
 struct KeyEvent<'a> {
     key: &'a Key,
     mods: Mods,
@@ -715,6 +735,14 @@ mod tests {
         for mode in [NONE, TermMode::BRACKETED_PASTE, ALL] {
             assert_eq!(encode(&ime, mode), "日本\n\x1b".as_bytes());
         }
+    }
+
+    #[test]
+    fn a_command_is_one_line_of_input() {
+        let run = |mode| String::from_utf8(command("a\n\tb", mode)).unwrap();
+        assert_eq!(run(NONE), "a\x16\n\x16\tb\r");
+        let pasted = "\x1b[200~a\n\tb\x1b[201~\r";
+        assert_eq!(run(TermMode::BRACKETED_PASTE), pasted);
     }
 
     #[test]

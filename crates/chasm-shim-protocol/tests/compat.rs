@@ -356,6 +356,14 @@ fn each_gated_message_needs_its_own_feature() {
         ),
         (Request::Find(FindQuery::default()), Features::FIND),
         (Request::Clear, Features::CLEAR),
+        (
+            Request::Run {
+                id: 1,
+                command: "ls".into(),
+                wait_ms: 0,
+            },
+            Features::RUN,
+        ),
         (Request::ResumeInput { viewer: 1 }, Features::NUMBERED_INPUT),
         (
             Request::NumberedInput {
@@ -380,6 +388,7 @@ fn each_gated_message_needs_its_own_feature() {
         (Event::Ownership { owned: true }, Features::OWNERSHIP),
         (Event::Private(PrivateLine(vec![])), Features::PRIVATE_RPC),
         (Event::Found(Found::default()), Features::FIND),
+        (Event::Ran { id: 1, typed: true }, Features::RUN),
         (
             Event::InputResumed { taken: None },
             Features::NUMBERED_INPUT,
