@@ -45,6 +45,7 @@ pub struct BarState {
     pub usage_meters: UsageMeters,
     /// Why agents start without Chasm's Claude plugin.
     pub plugin_problem: Option<String>,
+    pub disk_full: bool,
     /// What Chasm's processes use, once sampled.
     pub resources: Option<crate::resources::StatusItem>,
     /// The Processes popover is open, so the item's tooltip doesn't show.
@@ -62,10 +63,16 @@ pub enum Own {
     Part(BarPart),
     /// Agents start without Chasm's skill.
     NoSkill,
+    /// The disk is full.
+    DiskFull,
 }
 
+/// What a full disk means for the user.
+pub(crate) const DISK_FULL: &str = "The disk is full. Agents wait until there is space to save \
+     their work, then go on.";
+
 impl Own {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Part(BarPart::Connection),
         Self::Part(BarPart::Agents),
         Self::Part(BarPart::Memory),
@@ -73,19 +80,21 @@ impl Own {
         Self::Part(BarPart::Update),
         Self::Part(BarPart::Usage),
         Self::NoSkill,
+        Self::DiskFull,
     ];
 
     fn name(self) -> &'static str {
         match self {
             Self::Part(part) => part.as_str(),
             Self::NoSkill => "no-skill",
+            Self::DiskFull => "disk-full",
         }
     }
 
     fn part(self) -> Option<BarPart> {
         match self {
             Self::Part(part) => Some(part),
-            Self::NoSkill => None,
+            Self::NoSkill | Self::DiskFull => None,
         }
     }
 
@@ -130,6 +139,7 @@ enum Shown {
     Memory(crate::resources::StatusItem, bool),
     PullRequest(Box<PullRequest>),
     NoSkill(String),
+    DiskFull,
     Update(crate::updates::Item),
     Usage(Vec<Meter>, UsageMeters),
 }
@@ -160,6 +170,7 @@ impl BarState {
             Own::Part(BarPart::Usage) => (!self.meters.is_empty())
                 .then(|| Shown::Usage(self.meters.clone(), self.usage_meters)),
             Own::NoSkill => self.plugin_problem.clone().map(Shown::NoSkill),
+            Own::DiskFull => self.disk_full.then_some(Shown::DiskFull),
         }
     }
 
@@ -175,7 +186,7 @@ impl BarState {
         let left = (unlisted.then_some(&connection).into_iter())
             .chain(self.layout.side(BarSide::Left))
             .map(of)
-            .chain([Slot::Own(Own::NoSkill)]);
+            .chain([Slot::Own(Own::NoSkill), Slot::Own(Own::DiskFull)]);
         let right = self.layout.side(BarSide::Right).iter().map(of);
         [left.collect(), right.collect()]
     }
@@ -370,6 +381,8 @@ pub struct Inputs<'a> {
     pub usage: &'a [HarnessUsage],
     /// Why agents start without Chasm's Claude plugin, as chasmd says.
     pub plugin_problem: Option<&'a str>,
+    /// The disk is full, as chasmd says.
+    pub disk_full: bool,
     pub resources: Option<crate::resources::StatusItem>,
     pub processes_open: bool,
     /// `status_bar.usage.style`.
@@ -399,6 +412,7 @@ pub fn derive(i: &Inputs) -> BarState {
         meters: meters(i.usage, i.now_ms),
         usage_meters: i.usage_meters,
         plugin_problem: i.plugin_problem.map(str::to_owned),
+        disk_full: i.disk_full,
         resources: i.resources.clone(),
         processes_open: i.processes_open,
         layout: i.layout.clone(),
@@ -519,6 +533,13 @@ impl Render for PartView {
                         .child("No chasm skill"),
                 )
             }
+            Shown::DiskFull => part.child(
+                div()
+                    .id("disk-full")
+                    .text_color(style::fail())
+                    .tooltip_beside(|_, cx| crate::tooltip::text(DISK_FULL, cx))
+                    .child("Disk full"),
+            ),
             Shown::Update(item) => part.child(update_item(item, cx)),
             Shown::Usage(meters, bars) => {
                 let meters: Vec<_> = (meters.iter())
@@ -1292,6 +1313,7 @@ pub(crate) mod tests {
                 worktree: None,
                 usage: &[],
                 plugin_problem: None,
+                disk_full: false,
                 resources: None,
                 processes_open: false,
                 usage_meters: Default::default(),
@@ -1306,6 +1328,34 @@ pub(crate) mod tests {
         // Nothing of the index is known before it loads.
         assert_eq!(state("stable").agents, None);
         assert_eq!(state("stable").pr, None);
+    }
+
+    #[test]
+    fn a_full_disk_has_a_place_whatever_the_layout() {
+        let sync = SyncState::default();
+        let state = |disk_full| {
+            derive(&Inputs {
+                sync: &sync,
+                launching: false,
+                channel: "stable",
+                model: None,
+                machines: &[],
+                worktree: None,
+                usage: &[],
+                plugin_problem: None,
+                disk_full,
+                resources: None,
+                processes_open: false,
+                usage_meters: Default::default(),
+                update: None,
+                layout: &BarLayout::default(),
+                now_ms: 0,
+            })
+        };
+        let full = state(true);
+        assert_eq!(full.shown(Own::DiskFull), Some(Shown::DiskFull));
+        assert!(full.slots()[0].contains(&Slot::Own(Own::DiskFull)));
+        assert_eq!(state(false).shown(Own::DiskFull), None);
     }
 
     #[test]
@@ -1357,6 +1407,7 @@ pub(crate) mod tests {
                 worktree: worktree.as_ref(),
                 usage: &[],
                 plugin_problem: None,
+                disk_full: false,
                 resources: None,
                 processes_open: false,
                 usage_meters: Default::default(),

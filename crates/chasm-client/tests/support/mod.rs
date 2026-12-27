@@ -128,6 +128,7 @@ impl Publisher {
             harnesses: Vec::new(),
             usage: Vec::new(),
             plugin_problem: None,
+            disk_full: false,
             profiles: Vec::new(),
         });
         index.insert(daemon.key(), daemon);

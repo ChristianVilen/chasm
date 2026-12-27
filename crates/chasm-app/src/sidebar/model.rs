@@ -1590,6 +1590,7 @@ pub(crate) mod tests {
                 harnesses: Vec::new(),
                 usage: Vec::new(),
                 plugin_problem: None,
+                disk_full: false,
             }),
             of("home", project("p1", "alpha", "/a")),
             worktree("p1", "/a", Some("main"), true),
@@ -1950,6 +1951,7 @@ pub(crate) mod tests {
                 harnesses: Vec::new(),
                 usage: Vec::new(),
                 plugin_problem: None,
+                disk_full: false,
             }),
         ];
         let model = SidebarModel::build_placed(&rows);

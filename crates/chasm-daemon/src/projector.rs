@@ -414,6 +414,12 @@ impl Projector {
     /// Ends the current run as `outcome`, after its last line; `at_ms` is
     /// the time of its last evidence.
     pub fn end(&mut self, outcome: RunOutcome, at_ms: i64) -> Vec<ItemChange> {
+        self.end_with(outcome, false, at_ms)
+    }
+
+    /// As [`Self::end`]; `missing` says that the agent printed more than
+    /// could be saved.
+    pub fn end_with(&mut self, outcome: RunOutcome, missing: bool, at_ms: i64) -> Vec<ItemChange> {
         let run = self.saved.run.expect("a run");
         if !matches!(outcome, RunOutcome::IdleStopped {}) {
             self.saved.last_activity_ms = self.saved.last_activity_ms.max(at_ms);
@@ -427,16 +433,30 @@ impl Projector {
         if self.saved.cut && self.live().run == (chasm_model::RunState::Running { run }) {
             events.retain(|e| !matches!(e, CanonicalEvent::RunStarted { .. }));
         }
-        let ev = Evidence {
+        let at = |file| Evidence {
             pos: SpoolPos {
                 run,
-                file: SpoolFile::Out,
+                file,
                 offset: self.saved.offset,
                 len: 0,
             },
             at_ms,
         };
-        let changes = self.apply(run, &ev, events, None, &mut |_, _| {});
+        // Of a file of its own, as two notices at one position are one.
+        let (lost, ev) = (at(SpoolFile::Life), at(SpoolFile::Out));
+        let mut changes = Vec::new();
+        if missing {
+            let notice = Notice::Note {
+                text: "What the agent did after this is missing: Chasm couldn't save it. \
+                       The disk may have been full"
+                    .to_owned(),
+                warn: true,
+                detail: None,
+            };
+            let noted = vec![CanonicalEvent::Noted { notice }];
+            changes = self.apply(run, &lost, noted, None, &mut |_, _| {});
+        }
+        changes.extend(self.apply(run, &ev, events, None, &mut |_, _| {}));
         self.saved.ended = true;
         self.saved.cut = false;
         self.mapper = None;
@@ -613,6 +633,35 @@ mod tests {
         projector.input(1, init, 100, 1, &mut |_, _| {});
         projector.end(RunOutcome::IdleStopped {}, 200);
         assert_eq!(projector.last_activity_ms(), 0);
+    }
+
+    #[test]
+    fn what_could_not_be_saved_is_told_before_the_end() {
+        for missing in [false, true] {
+            let mut projector = Projector::new(&Claude);
+            projector.begin_run(RunSeq(1));
+            let init = "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"m\"}\n";
+            projector.line(0, init.as_bytes(), 1, None, &mut |_, _| {});
+            let outcome = RunOutcome::Exited {
+                status: Some(0),
+                signal: None,
+            };
+            let changes = projector.end_with(outcome.clone(), missing, 9);
+            let mut items = Items::new();
+            collect(&mut items, changes);
+            let notices: Vec<_> = (items.into_values())
+                .filter_map(|item| match item.body {
+                    ItemBody::Notice { notice } => Some(notice),
+                    _ => None,
+                })
+                .collect();
+            let (end, before) = notices.split_last().unwrap();
+            assert_eq!(*end, Notice::RunEnded { outcome });
+            assert_eq!(before.len(), usize::from(missing));
+            for notice in before {
+                assert!(matches!(notice, Notice::Note { warn: true, .. }));
+            }
+        }
     }
 
     #[test]

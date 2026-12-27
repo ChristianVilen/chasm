@@ -4990,6 +4990,34 @@ fn a_new_session_starts_its_run_on_its_first_send() {
     assert_eq!(user_texts(&live.timeline(&session_id)), ["first", "steer"]);
 }
 
+/// The Index's daemon row says that the disk is full while it is.
+#[test]
+fn a_full_disk_shows_in_the_daemon_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mark = tmp.path().join("full");
+    fs::write(&mark, "").unwrap();
+    let path: &'static str = mark.to_str().unwrap().to_owned().leak();
+    let vars = [
+        ("CHASM_TEST_DISK_FULL", path),
+        ("CHASM_TEST_DISK_TICK_MS", "20"),
+    ];
+    let live = Live::with_vars(&[], &vars);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let full = |app: &App| -> Option<bool> {
+        let View::Index(rows) = &app.store.get(index)?.view else {
+            return None;
+        };
+        match rows.get(&chasm_protocol::Key::Daemon {}) {
+            Some(chasm_protocol::Row::Daemon(d)) => Some(d.disk_full),
+            _ => None,
+        }
+    };
+    app.wait("the full disk", |app| full(app) == Some(true));
+    fs::remove_file(&mark).unwrap();
+    app.wait("room on the disk", |app| full(app) == Some(false));
+}
+
 /// A Claude agent chasmd can't give its plugin to starts without it, and
 /// the Index's daemon row says why until an agent gets it again.
 #[test]

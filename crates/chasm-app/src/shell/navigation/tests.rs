@@ -313,6 +313,7 @@ fn two_profiles(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestConte
             harnesses: vec![],
             usage: vec![],
             plugin_problem: None,
+            disk_full: false,
         }),
         of("home", project("p", "One", "/p")),
         worktree("p", "/p", Some("main"), true),

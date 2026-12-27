@@ -23,6 +23,10 @@
 // Children start through chasm_core::spawn (see clippy.toml), except in tests.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+// Before every other module, so that all of them log through it.
+#[macro_use]
+mod stderr;
+
 pub mod account;
 pub mod agy_usage;
 mod asks;
@@ -44,6 +48,7 @@ mod ci;
 pub mod db;
 mod direnv;
 pub(crate) mod discard;
+mod disk;
 pub mod disposition;
 mod failures;
 pub(crate) mod finish;
@@ -294,6 +299,8 @@ pub struct Shared {
     /// Held while files of runs that ended are deleted ([`prune`]) or
     /// replaced ([`slim`]).
     pub(crate) pruning: Mutex<()>,
+    /// The disk the data is on is full ([`disk`]).
+    pub(crate) disk_full: std::sync::atomic::AtomicBool,
     /// The projects' folders, found lately.
     pub(crate) project_folders: project_files::Kept,
     /// The projects whose worktrees git can't list, and why, as logged.
@@ -509,6 +516,7 @@ impl Daemon {
             refs: Default::default(),
             sizes: Mutex::default(),
             pruning: Mutex::default(),
+            disk_full: Default::default(),
             project_folders: Default::default(),
             unlisted: Mutex::default(),
             listing: Default::default(),
@@ -595,6 +603,7 @@ impl Daemon {
         self.shared.wake_stop(stop::Wake::All);
         prune::spawn(Arc::downgrade(&self.shared));
         slim::spawn(Arc::downgrade(&self.shared));
+        disk::spawn(Arc::downgrade(&self.shared));
         idle_stop::spawn(Arc::downgrade(&self.shared));
         auto_continue::spawn(Arc::downgrade(&self.shared));
         merge_removal::spawn(Arc::downgrade(&self.shared));

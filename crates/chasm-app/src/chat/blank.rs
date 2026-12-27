@@ -472,6 +472,18 @@ impl ChatView {
         )
     }
 
+    /// Says that nothing more is saved, over the chat of an agent that
+    /// waits for it.
+    pub(super) fn disk_full_banner(&self) -> Option<AnyElement> {
+        (self.facts.as_ref()?.disk_full).then(|| {
+            note_row()
+                .debug_selector(|| "disk-full".into())
+                .border_b_1()
+                .child(div().flex_1().min_w_0().child(crate::status_bar::DISK_FULL))
+                .into_any_element()
+        })
+    }
+
     /// Says the session runs with another profile's accounts than its
     /// project's, which a message resumes it with.
     pub(super) fn other_account_banner(&self) -> Option<AnyElement> {

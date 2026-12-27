@@ -207,6 +207,7 @@ fn fixture() {
                             harnesses: vec![],
                             usage: vec![],
                             plugin_problem: None,
+                            disk_full: false,
                             profiles: vec![ProfileRow {
                                 id: "private-id".into(),
                                 label: "private-label".into(),

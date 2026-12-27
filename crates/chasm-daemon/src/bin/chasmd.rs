@@ -8,6 +8,10 @@
 //! connected and no real agent has run for ten minutes, or
 //! [`DEMO_IDLE_ENV`] seconds.
 
+#[macro_use]
+#[path = "../stderr.rs"]
+mod stderr;
+
 use std::process::ExitCode;
 use std::sync::mpsc;
 #[cfg(unix)]
@@ -162,7 +166,7 @@ fn main() -> ExitCode {
     } else {
         eprintln!("chasmd: recovered; the scheduler stays off until chasmd restarts");
     }
-    eprint!("{}", daemon.status().to_lines());
+    eprintln!("{}", daemon.status().to_lines().trim_end());
     // Once recovery has found the runs it may have to wait for.
     if channel.as_str().starts_with("demo-") {
         daemon.exit_when_idle(demo_idle_timeout(), stop_tx);

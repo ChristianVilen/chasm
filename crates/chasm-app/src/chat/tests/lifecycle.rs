@@ -59,6 +59,7 @@ fn a_new_model_name_is_told_once(cx: &mut TestAppContext) {
                 worktrees: Vec::new(),
                 env_hint_hidden: false,
                 setup: None,
+                disk_full: false,
             });
             chat.tell_model(cx);
         })

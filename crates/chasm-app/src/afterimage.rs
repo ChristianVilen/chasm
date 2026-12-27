@@ -314,6 +314,7 @@ fn neutral(row: &Row, archived: &mut bool) -> Option<Row> {
             harnesses: Vec::new(),
             usage: Vec::new(),
             plugin_problem: None,
+            disk_full: false,
             profiles: (d.profiles.iter())
                 .map(|p| ProfileRow {
                     roots: Vec::new(),

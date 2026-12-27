@@ -3673,6 +3673,7 @@ mod tests {
                 worktrees: Vec::new(),
                 env_hint_hidden: false,
                 setup: None,
+                disk_full: false,
             });
             assert!(chat.toggle_new_worktree(cx));
             let session = chat.session;
@@ -4058,6 +4059,7 @@ mod tests {
             cwd: "/local/demo-repo".into(),
             worktrees: Vec::new(),
             setup: None,
+            disk_full: false,
             limit: None,
         };
         let issues = cx.update(|cx| validate_destination_for_host(&dest, &facts, cx));
@@ -4108,6 +4110,7 @@ mod tests {
                 }],
                 usage: Vec::new(),
                 plugin_problem: None,
+                disk_full: false,
                 profiles: Vec::new(),
             });
             let project_row = chasm_protocol::Row::Project(chasm_protocol::ProjectRow {
@@ -4202,6 +4205,7 @@ mod tests {
             cwd: "/srv/ledger".into(),
             worktrees: Vec::new(),
             setup: None,
+            disk_full: false,
             limit: None,
         };
         let existing_dest = || CrossHostDestination {
@@ -4675,6 +4679,7 @@ mod tests {
                         }],
                         usage: Vec::new(),
                         plugin_problem: None,
+                        disk_full: false,
                         profiles: Vec::new(),
                     }),
                     Row::Project(chasm_protocol::ProjectRow {

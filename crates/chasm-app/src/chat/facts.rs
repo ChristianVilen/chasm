@@ -84,6 +84,8 @@ pub(super) struct Facts {
     /// The setup of the new worktree it was made in, while its prompts
     /// wait on it.
     pub setup: Option<Box<WorktreeOpRow>>,
+    /// Its agent waits for room on the disk ([`chasm_protocol::DaemonRow::disk_full`]).
+    pub disk_full: bool,
 }
 
 pub(super) fn sender_name(rows: &HashMap<Key, Row>, id: SessionId) -> Option<String> {
@@ -151,6 +153,7 @@ impl Facts {
         let mut worktrees = Vec::new();
         let mut main = false;
         let mut setup = None;
+        let mut disk_full = false;
         for row in rows.values() {
             match row {
                 Row::WorktreeOp(op) if op.session == Some(session) => setup = Some(op.clone()),
@@ -160,6 +163,7 @@ impl Facts {
                         .find(|p| p.id == s.profile)
                         .map_or_else(|| d.harnesses.clone(), |p| p.harnesses.clone());
                     profiles = d.profiles.clone();
+                    disk_full = d.disk_full;
                 }
                 Row::Project(p) if Some(&p.id) == s.project.as_ref() => project = Some(p),
                 Row::Worktree(w) if Some(&w.project) == s.project.as_ref() => {
@@ -228,6 +232,7 @@ impl Facts {
             cwd: s.cwd.clone(),
             worktrees,
             setup,
+            disk_full,
         })
     }
 
@@ -307,6 +312,7 @@ mod tests {
             harnesses: Vec::new(),
             usage: Vec::new(),
             plugin_problem: None,
+            disk_full: false,
         });
         rows.insert(daemon.key(), daemon);
         let Some(Row::Session(s)) = rows.values().find(|r| matches!(r, Row::Session(_))) else {

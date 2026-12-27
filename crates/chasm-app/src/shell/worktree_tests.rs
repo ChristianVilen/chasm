@@ -53,6 +53,7 @@ pub(super) fn shown(
             harnesses: vec![],
             usage: vec![],
             plugin_problem: None,
+            disk_full: false,
         }),
         of("work", on_github(project("p", "Repo", "/repo"))),
         worktree("p", "/repo", Some("main"), true),
@@ -1273,6 +1274,7 @@ fn header_stats_open_their_scope_in_the_changes_panel(cx: &mut TestAppContext) {
             harnesses: vec![],
             usage: vec![],
             plugin_problem: None,
+            disk_full: false,
         }),
         of("work", project("p", "Repo", "/repo")),
         with_stats(

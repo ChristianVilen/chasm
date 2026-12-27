@@ -838,6 +838,7 @@ mod shell_tests {
                 harnesses: vec![],
                 usage: vec![],
                 plugin_problem: None,
+                disk_full: false,
             }),
             of("work", project("p", "Repo", repo)),
             worktree("p", repo, Some("main"), true),

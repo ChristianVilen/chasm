@@ -418,6 +418,8 @@ struct Index {
     usage: Vec<HarnessUsage>,
     /// Why the last agent started without chasm's plugin, as published.
     plugin_problem: Option<String>,
+    /// Whether the disk is full, as published.
+    disk_full: bool,
     /// The profiles config.yaml sets, whose rows are shown; the rows of
     /// others are kept but not published.
     known: BTreeSet<String>,
@@ -435,6 +437,7 @@ impl Index {
             harnesses: harnesses(&config, &self.logins),
             usage: self.usage.clone(),
             plugin_problem: self.plugin_problem.clone(),
+            disk_full: self.disk_full,
             profiles: profiles(&config, &self.logins),
         })
     }
@@ -1154,10 +1157,13 @@ impl Actor {
             GlobalMsg::Profiles => self.reprofile(),
             GlobalMsg::Harnesses => self.push_daemon(),
             GlobalMsg::Daemon => {
-                let problem = (self.setup.shared.upgrade())
-                    .and_then(|shared| shared.engine().plugins().problem());
-                if problem != self.index.plugin_problem {
+                let shared = self.setup.shared.upgrade();
+                let problem = (shared.as_ref()).and_then(|s| s.engine().plugins().problem());
+                let full =
+                    shared.is_some_and(|s| s.disk_full.load(std::sync::atomic::Ordering::Relaxed));
+                if problem != self.index.plugin_problem || full != self.index.disk_full {
                     self.index.plugin_problem = problem;
+                    self.index.disk_full = full;
                     self.push_daemon();
                 }
             }

@@ -3854,6 +3854,7 @@ mod tests {
                 harnesses: vec![],
                 usage: vec![],
                 plugin_problem: None,
+                disk_full: false,
             }),
             of("work", project("w", "Job", "/w")),
             worktree("w", "/w", Some("main"), true),
@@ -3900,6 +3901,7 @@ mod tests {
             harnesses: vec![],
             usage: vec![],
             plugin_problem: None,
+            disk_full: false,
         })];
         for (profile, id, worktrees) in projects {
             rows.push(of(profile, project(id, id, &format!("/{id}/main"))));

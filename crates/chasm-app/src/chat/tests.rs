@@ -368,6 +368,24 @@ pub(super) fn reply(
     }
 }
 
+/// A chat says that the disk is full while it is.
+#[gpui::test]
+fn a_full_disk_shows_over_the_chat(cx: &mut TestAppContext) {
+    let (host, cx) = mount(cx);
+    let chat = host.read_with(cx, |host, _| host.left.clone());
+    serve_live(cx, vec![(1, live(1, "")), (2, live(1, ""))], 0);
+    for full in [true, false] {
+        chat.update(cx, |chat, cx| {
+            let mut facts = facts(chasm_model::Harness::Claude, String::new());
+            facts.disk_full = full;
+            chat.facts = Some(facts);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("disk-full").is_some(), full);
+    }
+}
+
 #[gpui::test]
 fn opencode_session_fork_does_not_need_a_forkable_reply(cx: &mut TestAppContext) {
     let (host, cx) = mount(cx);
@@ -883,6 +901,7 @@ pub(super) fn facts(harness: chasm_model::Harness, cwd: String) -> Facts {
         worktrees: Vec::new(),
         env_hint_hidden: false,
         setup: None,
+        disk_full: false,
     }
 }
 

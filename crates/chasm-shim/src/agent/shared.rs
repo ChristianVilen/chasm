@@ -65,6 +65,8 @@ use chasm_run::session_dir::{
 
 const CHUNK: usize = 64 * 1024;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/// How long until output a full disk didn't take is tried again.
+const FULL_RETRY: Duration = Duration::from_millis(500);
 /// Bytes of accepted writes that may wait for the child to read them. A
 /// write that would go over is refused as `Unavailable`, for the sender to
 /// try again later, unless nothing waits.
@@ -252,6 +254,9 @@ impl SpoolFiles {
                 synced_out: 0,
                 err_end: 0,
                 synced_err: 0,
+                unwritten: Vec::new(),
+                #[cfg(test)]
+                room: None,
                 broken: None,
                 broken_recorded: false,
                 closed: false,
@@ -341,7 +346,14 @@ struct Spool {
     /// to be on disk.
     err_end: u64,
     synced_err: u64,
-    /// `out.bin` or `out.idx` failed to take a write or a sync. Later stdout is read
+    /// Stdout the full disk didn't take, which goes in before any later. No
+    /// more is read meanwhile, so the child waits once its pipe is full.
+    unwritten: Vec<u8>,
+    /// How much of a write the disk takes, in a test of a full one.
+    #[cfg(test)]
+    room: Option<usize>,
+    /// `out.bin` or `out.idx` failed to take a write, other than for a full
+    /// disk, or a sync. Later stdout is read
     /// and dropped, so the child never blocks on a full pipe, and writes
     /// are refused: the sender couldn't see their effect.
     broken: Option<SpoolBroken>,
@@ -359,11 +371,20 @@ impl Spool {
 
     /// Appends stdout bytes and an index record per completed line. Returns
     /// whether a line with a sync marker completed, which calls for a sync. On a
-    /// failed write, cuts both files back to their last complete state.
+    /// failed write, cuts both files back to their last complete state, and
+    /// keeps the bytes as [`Self::unwritten`] if the disk is full.
     fn append_out(&mut self, bytes: &[u8]) -> bool {
         if self.broken.is_some() {
             return false;
         }
+        let mut kept = std::mem::take(&mut self.unwritten);
+        let bytes = match kept.is_empty() {
+            true => bytes,
+            false => {
+                kept.extend_from_slice(bytes);
+                &kept
+            }
+        };
         let (wall_ms, mono_ns) = (now_us() / 1000, mono_ns());
         let mut idx = Vec::new();
         let mut result = false;
@@ -385,14 +406,14 @@ impl Spool {
             }
         }
         scan.feed(&bytes[line_start..]);
-        let written = self
-            .out
-            .write_all(bytes)
-            .and_then(|()| self.idx.write_all(&idx));
-        if let Err(e) = written {
+        if let Err(e) = self.write_out(bytes, &idx) {
+            let cut = self.out.set_len(self.out_end);
+            let cut = cut.and(self.idx.set_len(self.idx_len));
+            if cut.is_ok() && is_full(&e) {
+                self.unwritten = bytes.to_vec();
+                return false;
+            }
             log!("cannot append stdout, dropping further output: {e}");
-            let _ = self.out.set_len(self.out_end);
-            let _ = self.idx.set_len(self.idx_len);
             self.broken = Some(SpoolBroken {
                 out_offset: self.out_end,
                 error: e.to_string(),
@@ -405,6 +426,36 @@ impl Spool {
         self.idx_len += idx.len() as u64;
         self.dirty = true;
         result
+    }
+
+    fn write_out(&mut self, bytes: &[u8], idx: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(room) = self.room
+            && room < bytes.len()
+        {
+            self.out.write_all(&bytes[..room])?;
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.out.write_all(bytes)?;
+        self.idx.write_all(idx)
+    }
+
+    /// Whether output waits for room on the disk.
+    fn waits(&self) -> bool {
+        !self.unwritten.is_empty() && self.broken.is_none() && !self.closed
+    }
+
+    /// Takes no more output. What still waits for room is lost, which is
+    /// recorded.
+    fn close(&mut self) {
+        self.append_out(&[]);
+        if self.waits() {
+            self.broken = Some(SpoolBroken {
+                out_offset: self.out_end,
+                error: io::Error::from(io::ErrorKind::StorageFull).to_string(),
+            });
+        }
+        self.closed = true;
     }
 
     fn append_err(&mut self, bytes: &[u8]) {
@@ -426,6 +477,14 @@ impl Spool {
     fn err_synced(&self) -> bool {
         self.synced_err == self.err_end
     }
+}
+
+/// Whether a write failed for want of room, which may come back.
+fn is_full(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    )
 }
 
 /// Finds any of the intent's sync markers (see
@@ -837,8 +896,14 @@ impl Shim {
             match stream {
                 Stream::Err => spool.append_err(&data),
                 Stream::Out => {
-                    let result = spool.append_out(&data);
+                    let mut result = spool.append_out(&data);
                     drop(guard);
+                    while spool.waits() {
+                        drop(spool);
+                        thread::sleep(FULL_RETRY);
+                        spool = self.spool.lock().unwrap();
+                        result |= spool.append_out(&[]);
+                    }
                     let end = spool.out_end;
                     if result {
                         spool.dirty = false;
@@ -1485,7 +1550,7 @@ impl Shim {
         self.log_outcomes(&mut self.in_log.lock().unwrap());
         let final_offset = {
             let mut spool = self.spool.lock().unwrap();
-            spool.closed = true;
+            spool.close();
             spool.out_end
         };
         self.sync_spool();
@@ -1730,6 +1795,41 @@ mod tests {
             error: String::new(),
         });
         assert!(!spool.out_synced());
+    }
+
+    /// Output a full disk doesn't take is kept, in order, and written with
+    /// its index once there is room. What still waits at the end is recorded
+    /// as missing.
+    #[test]
+    fn output_waits_for_room_on_a_full_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut spool = SpoolFiles::open(tmp.path(), &["mark".to_owned()])
+            .unwrap()
+            .spool;
+        let read = |name| std::fs::read(tmp.path().join(name)).unwrap();
+        assert!(!spool.append_out(b"one\ntw"));
+        let idx = read(OUT_IDX).len();
+        spool.room = Some(3);
+        assert!(!spool.append_out(b"o mark\n"));
+        assert!(!spool.append_out(b"three\n"));
+        assert!(spool.waits() && spool.broken.is_none());
+        assert_eq!((spool.out_end, spool.obs_seq), (6, 1));
+        assert_eq!(read(OUT), b"one\ntw");
+        assert_eq!(read(OUT_IDX).len(), idx);
+
+        spool.room = None;
+        assert!(spool.append_out(b""), "the marked line is in, to be synced");
+        assert!(!spool.waits());
+        assert_eq!(read(OUT), b"one\ntwo mark\nthree\n");
+        assert_eq!((spool.out_end, spool.obs_seq), (19, 3));
+        assert_eq!(read(OUT_IDX).len(), 3 * idx);
+
+        spool.room = Some(2);
+        spool.append_out(b"four\n");
+        spool.close();
+        assert!(!spool.waits());
+        assert_eq!(spool.broken.as_ref().unwrap().out_offset, 19);
+        assert_eq!(read(OUT).len(), 19);
     }
 
     fn lines(chunks: &[&[u8]]) -> Vec<bool> {

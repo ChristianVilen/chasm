@@ -1164,3 +1164,13 @@ fn a_dropped_env_ends_a_child_its_shim_left() {
         "the child outlived the test"
     );
 }
+
+/// chasmd goes on when its log can't be written.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_log_on_a_full_disk_stops_nothing() {
+    let env = Env::new();
+    std::os::unix::fs::symlink("/dev/full", env.chasmd_log()).unwrap();
+    let status = env.daemon().status();
+    assert!(status.scheduler_enabled, "{:?}", status.blockers);
+}

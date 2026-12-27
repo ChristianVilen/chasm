@@ -2016,6 +2016,7 @@ pub(super) mod tests {
                 .to_vec(),
             usage: Vec::new(),
             plugin_problem: None,
+            disk_full: false,
             profiles: Vec::new(),
         });
         serve_rows(cx, 1, vec![daemon, blank(Harness::Claude)], Vec::new());
@@ -2153,6 +2154,7 @@ pub(super) mod tests {
                 .to_vec(),
             usage: Vec::new(),
             plugin_problem: None,
+            disk_full: false,
             profiles: Vec::new(),
         });
         // The blank session's row says what Pi would start with, before

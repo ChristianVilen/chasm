@@ -1773,6 +1773,7 @@ struct LocalStatusOverride {
     launching: bool,
     channel: Option<String>,
     plugin_problem: Option<String>,
+    disk_full: bool,
     layout: chasm_config::BarLayout,
 }
 
@@ -1878,6 +1879,7 @@ impl Shell {
             worktree: worktree.as_ref(),
             usage,
             plugin_problem: daemon.and_then(|d| d.plugin_problem.as_deref()),
+            disk_full: daemon.is_some_and(|d| d.disk_full),
             resources: self.memory_item(cx),
             processes_open: self.processes.is_some(),
             usage_meters: self.usage_meters,
@@ -1890,6 +1892,7 @@ impl Shell {
             state.launching = ov.launching;
             state.channel = ov.channel;
             state.plugin_problem = ov.plugin_problem;
+            state.disk_full |= ov.disk_full;
             state.layout = ov.layout;
             state.update = crate::updates::Updates::try_global(cx)
                 .and_then(|u| u.read(cx).item())
@@ -7346,6 +7349,7 @@ impl Render for Root {
                 launching: local_shell.unloaded(),
                 plugin_problem: local_daemon
                     .and_then(|d| d.plugin_problem.as_deref().map(str::to_owned)),
+                disk_full: local_daemon.is_some_and(|d| d.disk_full),
                 layout: local_shell.bar_layout.clone(),
             }
         });

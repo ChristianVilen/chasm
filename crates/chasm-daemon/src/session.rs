@@ -2437,9 +2437,13 @@ impl Actor {
             seal::detail(self.db()?, &session, &run.to_string()).map_err(|e| e.to_string())?;
         let harness =
             crate::harness::session_harness(self.db()?, &session).map_err(|e| e.to_string())?;
+        let missing = seal::spool_broken_at(self.db()?, &session, &run.to_string())
+            .map_err(|e| e.to_string())?
+            .is_some();
         self.end_as(
             run,
             outcome(end, by_chasm, detail, harness),
+            missing,
             last_ms.max(ended_ms),
         )
     }
@@ -2450,15 +2454,23 @@ impl Actor {
         let cut = self.cuts.cut(run).cloned().ok_or("no rewind cut the run")?;
         // By what is kept alone, so it is the same whenever it is decoded.
         let at_ms = cut.at_ms.max(self.projector().last_activity_ms());
-        self.end_as(run, cut.outcome, at_ms)
+        self.end_as(run, cut.outcome, false, at_ms)
     }
 
-    fn end_as(&mut self, run: RunSeq, outcome: RunOutcome, at_ms: i64) -> Result<(), String> {
+    /// Ends `run`; `missing` as for [`Projector::end_with`].
+    fn end_as(
+        &mut self,
+        run: RunSeq,
+        outcome: RunOutcome,
+        missing: bool,
+        at_ms: i64,
+    ) -> Result<(), String> {
         if self.observer.is_some() {
             self.settle_until = Some(Instant::now() + SETTLE);
         }
         self.waiting = false;
-        let changes = self.projector.as_mut().expect("loaded").end(outcome, at_ms);
+        let projector = self.projector.as_mut().expect("loaded");
+        let changes = projector.end_with(outcome, missing, at_ms);
         self.collect(&changes);
         self.dirty = true;
         self.show_moves()?;

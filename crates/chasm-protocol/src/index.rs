@@ -1147,6 +1147,10 @@ pub struct DaemonRow {
     /// the skill that teaches it `chasm terminal`: chasmd couldn't write it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_problem: Option<String>,
+    /// The disk chasmd's data is on is full: agents wait until what they
+    /// print can be saved.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub disk_full: bool,
     /// The profiles config.yaml sets, in its order; none when it sets
     /// none, everything being the one implicit profile's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

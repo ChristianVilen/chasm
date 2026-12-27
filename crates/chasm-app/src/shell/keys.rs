@@ -2206,6 +2206,7 @@ mod tests {
             harnesses: Vec::new(),
             usage: Vec::new(),
             plugin_problem: None,
+            disk_full: false,
         }));
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = workspace_events_for_profile(cx, 0, vec![], Some("home".into()));

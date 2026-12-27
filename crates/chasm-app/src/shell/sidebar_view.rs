@@ -1524,6 +1524,7 @@ pub(crate) mod tests {
                     account: None,
                 }],
                 plugin_problem: None,
+                disk_full: false,
             })
         };
         let (shell, cx) = mount(cx);
