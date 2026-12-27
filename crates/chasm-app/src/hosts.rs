@@ -3131,6 +3131,7 @@ mod tests {
                             request: req_id,
                             mode: None,
                             from: None,
+                            chat: None,
                         },
                         cx,
                     )

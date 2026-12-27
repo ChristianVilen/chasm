@@ -222,6 +222,54 @@ fn what_is_sent_to_a_new_chat_goes_in_order(cx: &mut TestAppContext) {
     assert_eq!(draft(&shell, cx, OLD), "");
 }
 
+/// A terminal's output added to a new chat goes with what is sent to that
+/// chat before it is there.
+#[gpui::test]
+fn added_output_goes_with_what_is_sent_ahead(cx: &mut TestAppContext) {
+    let (shell, cx) = on_server(cx);
+    let home = tempfile::tempdir().unwrap();
+    let channel = chasm_core::channel::Channel::parse("dev-ahead").unwrap();
+    let paths = chasm_core::channel::ChannelPaths::new(channel, home.path(), 501);
+    cx.update(|_, cx| crate::chat::attachments::init(paths, cx));
+    let output = crate::chat::attachments::SelectedText {
+        text: "error".into(),
+        from: chasm_model::TerminalSource::new("just dev", "/repo"),
+    };
+    shell.update(cx, |s, cx| {
+        s.new_agent_with_intent(AgentIntent::Attach(Rc::new(output)), cx)
+    });
+    cx.simulate_input("why?");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("next");
+    let action = last(cx, is_place);
+    arrives(cx, false);
+    ack(cx, action, placed());
+    cx.run_until_parked();
+    serve_chats(cx);
+    super::approval_tests::settle(cx);
+    // It goes once the draft with the output is saved.
+    let save = last(cx, |a| matches!(a, Action::SetDraft { .. }));
+    let saved = ActResult::Done {
+        created: None,
+        draft_rev: Some(chasm_protocol::DraftRev(2)),
+    };
+    ack(cx, save, saved);
+    cx.run_until_parked();
+    let is_send = |a: &Action| matches!(a, Action::Send { .. });
+    let (_, sent) = last_acted(cx, is_send).expect("sent");
+    let Action::Send {
+        text, attachments, ..
+    } = sent
+    else {
+        unreachable!()
+    };
+    assert_eq!(text, "why?");
+    assert_eq!(attachments.len(), 1);
+    assert!(attachments[0].terminal().is_some());
+    new_chat_has_keys(&shell, cx);
+    assert_eq!(draft(&shell, cx, NEW), "next");
+}
+
 /// A fork, a hand-over and a side chat are made by an action of their own,
 /// and shown once chasmd names them.
 #[gpui::test]

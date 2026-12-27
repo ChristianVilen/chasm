@@ -544,6 +544,8 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             harness,
             resume,
             fork,
+            model,
+            effort,
             last_picked,
             ..
         } => {
@@ -623,6 +625,8 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             if let Ok((_, cwd, _)) = &allocated
                 && *last_picked
                 && resume.is_none()
+                && model.is_none()
+                && effort.is_none()
             {
                 prepared.start =
                     crate::last_pick::starting(shared, *harness, Path::new(cwd), &profile);

@@ -69,6 +69,7 @@ fn sample_action() -> (ActionId, Action) {
         issue: None,
         issue_title: None,
         mode: None,
+        last_picked: false,
     };
     (id, action)
 }

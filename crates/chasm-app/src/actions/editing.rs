@@ -228,7 +228,7 @@ impl Actions {
         let Some(id) = self.editing(session).filter(|_| self.can_act(cx)) else {
             return false;
         };
-        self.imports.remove(&(session, Some(id)));
+        self.drop_imports(session, id);
         self.notices.remove(&session);
         let action = Action::CancelQueuedEdit { session, edit: id };
         let sent = self.hub.update(cx, |hub, _| hub.act(action));

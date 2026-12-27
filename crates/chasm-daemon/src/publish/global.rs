@@ -84,7 +84,7 @@ use self::db::{
     Chosen, approvals, chosen, harnesses, pending_choices_sql, profiles, run_approvals,
     session_profile,
 };
-pub(crate) use self::db::{PROJECT_COLUMNS, last_harness, project_row, start_effort};
+pub(crate) use self::db::{PROJECT_COLUMNS, last_harness, project_row};
 pub use self::terminals::MetaInbox;
 use self::workspace::WorkspaceState;
 

@@ -209,6 +209,7 @@ fn a_default_mode_is_written_and_new_sessions_start_in_it() {
         model: Some(model.to_owned()),
         effort: Some("low".to_owned()),
         mode: Some(AgentMode::Auto),
+        last_picked: false,
     };
     let ActResult::Done {
         created: Some(chasm_protocol::Created::Session { session }),

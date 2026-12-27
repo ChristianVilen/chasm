@@ -9,6 +9,7 @@ use chasm_protocol::{Action, HistoryHit, SessionId};
 use gpui::{Context, Entity};
 
 use super::Shell;
+use super::opening::{ChatAhead, Spot};
 use crate::actions::focus::FocusOp;
 use crate::chat::{ChatView, FoundMessage};
 use crate::search::{self, Continue};
@@ -50,6 +51,7 @@ impl Shell {
                     found,
                     fresh: true,
                 });
+                self.stop_typing_ahead(cx);
                 self.focus_act(session, FocusOp::Restore, cx);
             }
             Continue::Session {
@@ -66,6 +68,9 @@ impl Shell {
                         *was = intent;
                     } else if *was == AgentIntent::Behind {
                         self.next_hit = Some(hit.clone());
+                        // It starts once the one before it is there.
+                        let chat = ChatAhead::of("Starting a chat…");
+                        self.await_chat(None, chat, Spot::Tab, cx);
                     }
                     return;
                 }
@@ -76,6 +81,9 @@ impl Shell {
                     resume: Some(native_id),
                     fork: false,
                     ask_approvals: false,
+                    model: None,
+                    effort: None,
+                    mode: None,
                     last_picked: false,
                 };
                 self.notice = None;

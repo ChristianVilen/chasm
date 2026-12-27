@@ -204,7 +204,7 @@ impl Shell {
                 chat.update(cx, |chat, cx| chat.reopen_markup(cx)).ok();
             }
             Some(ToastAction::RestoreQueued { session, prompt }) => {
-                Actions::global(cx).update(cx, |a, cx| {
+                self.actions.update(cx, |a, cx| {
                     let what = crate::actions::Busy::Queued(session, prompt);
                     a.act(what, Action::RestoreQueued { session, prompt }, cx)
                 });

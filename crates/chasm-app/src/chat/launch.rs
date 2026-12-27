@@ -1497,6 +1497,7 @@ impl ChatView {
             model: facts.model.clone(),
             effort: facts.effort.clone(),
             mode: chosen_mode(facts),
+            last_picked: false,
         };
         let local_hub = local_handle.hub().clone();
         let me = cx.weak_entity();
@@ -1657,6 +1658,7 @@ impl ChatView {
                     issue: None,
                     issue_title: None,
                     mode: chosen_mode(&facts),
+                    last_picked: false,
                 };
                 let id = local_handle
                     .actions()
@@ -1697,6 +1699,7 @@ impl ChatView {
                     issue: None,
                     issue_title: None,
                     mode: chosen_mode(&facts),
+                    last_picked: false,
                 };
                 self.execute_local_switch_worktree(local_handle, project, action, prompt, cx);
             }
@@ -4159,6 +4162,7 @@ mod tests {
                 github: None,
                 worktrees_unread: false,
                 images_unread: false,
+                muted: false,
             });
             local_hub.update(cx, |h, cx| {
                 h.apply_events(
@@ -4725,6 +4729,7 @@ mod tests {
                         github: None,
                         worktrees_unread: false,
                         images_unread: false,
+                        muted: false,
                     }),
                 ];
                 let events = vec![

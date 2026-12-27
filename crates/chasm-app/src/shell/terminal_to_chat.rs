@@ -36,6 +36,11 @@ impl ToChat {
         self.waiting.push((session, text.clone()));
     }
 
+    /// Whether a text waits for `session`.
+    pub(super) fn waits_for(&self, session: SessionId) -> bool {
+        self.waiting.iter().any(|(id, _)| *id == session)
+    }
+
     /// Drops what waits for chats not in `keep`.
     pub(super) fn retain(&mut self, keep: impl Fn(SessionId) -> bool) {
         self.waiting.retain(|(id, _)| keep(*id));
@@ -68,7 +73,8 @@ impl Shell {
             .filter_map(|(_, binding)| Selection::from(binding).agent())
             .chain(under)
             .filter_map(|id| self.model.agent(id));
-        let used = |id| self.navigation.used(id);
+        let history = self.peers.navigation.borrow();
+        let used = |id| history.used(self.host.id(), id);
         let own = (self.model.any_shell(id)).map(|shell| shell.worktree.clone());
         let worktree = own
             .filter(|w| workspace::listed(&self.model, w))
@@ -244,8 +250,14 @@ impl Shell {
         match chat.update(cx, |chat, cx| chat.take_terminal_texts(&texts, cx)) {
             Ok(false) => return,
             Ok(true) => {
-                chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
-                self.focus_selected = false;
+                // What is typed for it on its way goes in after the text, and
+                // hands over the keys then.
+                if self.typing_ahead() {
+                    cx.notify();
+                } else {
+                    chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
+                    self.focus_selected = false;
+                }
             }
             Err(why) => self.toast(why.why(), None, cx),
         }

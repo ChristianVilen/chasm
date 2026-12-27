@@ -72,7 +72,11 @@ pub(crate) fn of_new(
 /// listed its commands. Claude's answer counts everything its settings
 /// say and more, its organization's limits and its model's default, so
 /// it leads; another agent's only gives the model's default.
-fn start_effort(harness: Harness, read: Option<Preset>, asked: Option<String>) -> Option<Preset> {
+pub(crate) fn start_effort(
+    harness: Harness,
+    read: Option<Preset>,
+    asked: Option<String>,
+) -> Option<Preset> {
     match (read, asked) {
         (Some(Preset::Set { .. }), Some(value)) if harness == Harness::Claude => {
             Some(Preset::Set { value })

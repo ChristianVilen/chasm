@@ -2655,6 +2655,7 @@ mod tests {
             blob: txt_blob.clone(),
             bytes: 18,
             lines: 1,
+            terminal: None,
         };
         let vid_att = Attachment::Video {
             path: vid_path.to_string_lossy().into_owned(),

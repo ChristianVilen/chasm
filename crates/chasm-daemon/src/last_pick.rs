@@ -313,7 +313,7 @@ impl Picking {
                 .start_settings(harness, cwd, &profile, Some(on))
                 .effort;
             let (_, asked) = engine.slash().start_model(harness, cwd, &profile, Some(on));
-            crate::publish::global::start_effort(harness, read, asked)
+            crate::harness::defaults::start_effort(harness, read, asked)
                 .map(|e| Preset::value(&e).to_owned())
         });
         Ok(Some(Self {

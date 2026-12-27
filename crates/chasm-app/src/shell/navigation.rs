@@ -47,7 +47,7 @@ pub(super) struct Navigation {
     /// up. Only landing on it commits the cursor.
     pending: Option<usize>,
     /// The agents that were selected, the latest last.
-    agents: Vec<SessionId>,
+    agents: Vec<(HostId, SessionId)>,
 }
 
 impl Navigation {
@@ -61,6 +61,7 @@ impl Navigation {
         let before = self.entries.iter().take(self.cursor + 1);
         self.cursor = (before.filter(|v| v.host != *host).count()).saturating_sub(1);
         self.entries.retain(|v| v.host != *host);
+        self.agents.retain(|(of, _)| of != host);
     }
 
     fn observe(
@@ -73,10 +74,11 @@ impl Navigation {
         let pending = self.pending.take();
         let Some(shows) = shown else { return };
         if let Selection::Agent(id) = shows
-            && self.agents.last() != Some(&id)
+            && self.agents.last() != Some(&(host.clone(), id))
         {
-            self.agents.retain(|a| *a != id);
-            self.agents.push(id);
+            let agent = (host.clone(), id);
+            self.agents.retain(|a| *a != agent);
+            self.agents.push(agent);
         }
         if let Some(at) = pending
             && self.entries[at].shows(host, shows)
@@ -106,10 +108,10 @@ impl Navigation {
 }
 
 impl Navigation {
-    /// How late `agent` was last selected, against others; `None` if it
-    /// wasn't since the window opened.
-    pub(super) fn used(&self, agent: SessionId) -> Option<usize> {
-        self.agents.iter().position(|a| *a == agent)
+    /// How late `agent` of `host` was last selected, against others; `None`
+    /// if it wasn't since the window opened.
+    pub(super) fn used(&self, host: &HostId, agent: SessionId) -> Option<usize> {
+        (self.agents.iter()).position(|(of, id)| of == host && *id == agent)
     }
 }
 

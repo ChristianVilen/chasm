@@ -29,6 +29,9 @@ fn new(live: &Live, app: &mut App, harness: Harness, cwd: &Path, last_picked: bo
         resume: None,
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked,
     }) {
         ActResult::Done {

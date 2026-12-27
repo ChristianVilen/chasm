@@ -3389,7 +3389,7 @@ pub(crate) mod tests {
     #[test]
     fn a_servers_web_links_open_and_its_files_are_copied() {
         let first = |uri: &str| {
-            terminal_menu(Some(uri), false, true, true)[0]
+            terminal_menu(Some(uri), None, false, true, true)[0]
                 .action
                 .clone()
         };
@@ -3397,7 +3397,7 @@ pub(crate) mod tests {
         assert_eq!(first(&public), Some(Pick::OpenUrl(public.clone())));
         let own = "http://localhost:3000/".to_owned();
         assert_eq!(first(&own), Some(Pick::OpenUrl(own.clone())));
-        let copied = &terminal_menu(Some(&own), false, true, true)[1];
+        let copied = &terminal_menu(Some(&own), None, false, true, true)[1];
         assert_eq!(copied.label, "Copy remote URL");
         assert_eq!(copied.action, Some(Pick::Copy(own)));
         assert_eq!(
@@ -3482,7 +3482,7 @@ pub(crate) mod tests {
                 session: format!("{:026}", 1).parse().unwrap(),
                 title: title.into(),
             };
-            let items = terminal_menu(None, Some(&to), addable, true);
+            let items = terminal_menu(None, Some(&to), addable, true, false);
             let add = Some(Pick::Terminal(TerminalPick::AddToChat));
             let item = items.iter().find(|i| i.action == add).unwrap();
             (item.label.to_string(), item.enabled)

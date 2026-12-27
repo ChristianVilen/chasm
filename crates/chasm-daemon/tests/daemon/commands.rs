@@ -1396,6 +1396,9 @@ fn a_found_message_leads_to_its_item_in_the_session_resumed() {
         resume: Some(A.to_owned()),
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {

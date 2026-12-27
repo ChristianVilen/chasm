@@ -779,9 +779,10 @@ fn a_workers_other_changes_draw_nothing(cx: &mut TestAppContext) {
 fn another_pane_with_the_chat_follows(cx: &mut TestAppContext) {
     let mut lead = lead(cx);
     lead.waits(11, "a", runs("ls"));
-    let other = lead
-        .cx
-        .update(|_, cx| cx.new(|cx| Workers::new(session(1), cx)));
+    let other = lead.cx.update(|_, cx| {
+        let (hub, actions) = (SyncHub::global(cx), Actions::global(cx));
+        cx.new(|cx| Workers::new(session(1), hub, actions, cx))
+    });
     lead.reply();
     let says = |lead: &mut Lead| {
         other.read_with(lead.cx, |w, _| match &w.rows[..] {

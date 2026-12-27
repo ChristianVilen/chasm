@@ -183,7 +183,7 @@ impl HistoryBrowser {
     /// Follows what the selected session is found by now, where the
     /// preview stays: another query may match another message in it.
     pub(super) fn aim_again(&mut self, cx: &mut Context<Self>) {
-        let aim = self.selected_hit().and_then(Aim::of);
+        let aim = (self.selected_hit()).and_then(|hit| Aim::of(&hit.value));
         let Some(p) = &mut self.preview else { return };
         if p.finding.aim == aim || p.finding.bar_open() {
             return;
@@ -203,7 +203,7 @@ impl HistoryBrowser {
     /// at while that is still one.
     fn search(&mut self, query: String, cx: &mut Context<Self>) {
         let dirs = self.dirs();
-        let zoom = self.zoom;
+        let (home, zoom) = (self.home(), self.zoom);
         let Some(p) = &mut self.preview else { return };
         let was = (p.finding.current.and_then(|i| p.finding.hits.get(i)))
             .filter(|_| p.finding.query == query)
@@ -212,7 +212,7 @@ impl HistoryBrowser {
         let mut found = Vec::new();
         if !query.is_empty() {
             for at in 0..p.messages.len() {
-                for (key, text) in p.paragraphs(at, &dirs, zoom, cx) {
+                for (key, text) in p.paragraphs(at, &dirs, home.as_deref(), zoom, cx) {
                     let ranges = matches(&text, &query);
                     if ranges.is_empty() {
                         continue;
@@ -268,7 +268,7 @@ impl HistoryBrowser {
     /// Opens what hides the current match and scrolls to it.
     fn show_match(&mut self, cx: &mut Context<Self>) {
         let dirs = self.dirs();
-        let zoom = self.zoom;
+        let (home, zoom) = (self.home(), self.zoom);
         let Some(p) = &mut self.preview else { return };
         let Some(hit) = p.finding.current.and_then(|i| p.finding.hits.get(i)) else {
             return;
@@ -286,8 +286,8 @@ impl HistoryBrowser {
                 let m = p.messages[*at].clone();
                 (folded_prompt(&m.text).filter(|_| m.user && !p.open.contains(&m.id)))
                     .filter(|folded| {
-                        let shown = p.prompt_texts(folded, &dirs, zoom, cx);
-                        let whole = p.prompt_texts(&m.text, &dirs, zoom, cx);
+                        let shown = p.prompt_texts(folded, &dirs, home.as_deref(), zoom, cx);
+                        let whole = p.prompt_texts(&m.text, &dirs, home.as_deref(), zoom, cx);
                         // Markup cut by the fold can read otherwise.
                         let same = |n: usize| shown.get(n) == whole.get(n);
                         !(same(key.1 - 1)
@@ -541,12 +541,14 @@ impl Preview {
         &mut self,
         text: &str,
         dirs: &[String],
+        home: Option<&std::path::Path>,
         zoom: f32,
         cx: &mut App,
     ) -> Vec<String> {
         let doc = self.prompt_docs.get(text);
         let cwd = dirs.first().map(std::path::Path::new);
-        let chips: HashMap<_, _> = crate::chat::file_mention::prompt_chips(&doc, cwd, zoom, cx);
+        let chips: HashMap<_, _> =
+            crate::chat::file_mention::prompt_chips(&doc, cwd, home, zoom, cx);
         if chips.is_empty() {
             return chasm_markup_view::doc_texts(&doc);
         }
@@ -563,6 +565,7 @@ impl Preview {
         &mut self,
         at: usize,
         dirs: &[String],
+        home: Option<&std::path::Path>,
         zoom: f32,
         cx: &mut App,
     ) -> Vec<((usize, usize), String)> {
@@ -577,7 +580,7 @@ impl Preview {
         }
         let texts = if m.user {
             let text = m.text.clone();
-            self.prompt_texts(&text, dirs, zoom, cx)
+            self.prompt_texts(&text, dirs, home, zoom, cx)
         } else {
             let doc = (self.docs.entry(m.id))
                 .or_insert_with(|| Rc::new(markup::github::parse_reply(&m.text)));

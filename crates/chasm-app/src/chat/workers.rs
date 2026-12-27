@@ -185,9 +185,14 @@ impl EventEmitter<Changed> for Workers {}
 impl EventEmitter<super::ShowSession> for Workers {}
 
 impl Workers {
-    pub fn new(lead: SessionId, cx: &mut Context<Self>) -> Self {
-        let hub = SyncHub::global(cx);
-        let actions = Actions::global(cx);
+    /// The strip of a chat whose agent and workers are on the machine of
+    /// `hub` and `actions`.
+    pub fn new(
+        lead: SessionId,
+        hub: Entity<SyncHub>,
+        actions: Entity<Actions>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
         let mut could_act = hub.read(cx).state().can_act();
         let observed = [
