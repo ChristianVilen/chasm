@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Usage: scripts/check-windows [CARGO_CHECK_ARG]...
+#
+# `cargo check` of the workspace for Windows on the Linux worker, as CI's
+# "Windows workspace" job runs it on Windows. The C libraries aren't really
+# compiled; see windows-cc.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export CHASM_BUILD_ID=${CHASM_BUILD_ID:-check} CHASM_BUILD_SEQ=${CHASM_BUILD_SEQ:-1}
+CARGO_TARGET_DIR="$(dirname "$here")/target/windows"
+export CARGO_TARGET_DIR
+export CC_x86_64_pc_windows_msvc="$here/windows-cc" CXX_x86_64_pc_windows_msvc="$here/windows-cc" \
+  AR_x86_64_pc_windows_msvc="$here/windows-cc"
+exec cargo check --workspace --all-targets --target x86_64-pc-windows-msvc "$@"

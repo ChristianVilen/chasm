@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# The C compiler and librarian of scripts/check-windows: makes each file
+# asked for, empty. `cargo check` never links, so what is in the C libraries
+# doesn't matter, and compiling them needs Microsoft's headers.
+set -euo pipefail
+for arg in "$@"; do
+  case $arg in
+    # cc asks which compiler this is by what it preprocesses.
+    -E) exec clang --target=x86_64-pc-windows-msvc "$@" ;;
+  esac
+done
+next=
+for arg in "$@"; do
+  if [[ -n $next ]]; then
+    : >"$arg"
+    next=
+    continue
+  fi
+  case $arg in
+    -o) next=1 ;;
+    -Fo* | /Fo*) : >"${arg:3}" ;;
+    -out:* | /out:* | -OUT:* | /OUT:*) : >"${arg:5}" ;;
+  esac
+done

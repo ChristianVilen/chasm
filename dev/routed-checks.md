@@ -42,6 +42,10 @@ Run doctests with
 builds of binaries the Mac needs, such as `just install`, `just dev-app`
 and the benchmark, soak, upgrade and update tests.
 
+Every gate also type-checks the workspace for Windows on the worker. To run
+that alone:
+`scripts/route-check exec --exclude history -- scripts/check-windows --locked`.
+
 Commands from one checkout take turns on the worker, so clippy waits while
 that checkout's tests run there.
 
