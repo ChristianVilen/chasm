@@ -1509,14 +1509,8 @@ impl Shell {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn host_id(&self) -> &HostId {
         self.host.id()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn host_handle(&self) -> HostHandle {
-        self.host.clone()
     }
 
     fn set_window_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -4491,13 +4485,14 @@ impl Shell {
         let Some(cfg) = HostRegistry::try_global(cx)
             .and_then(|reg| reg.read(cx).remote_terminal_config(server_id, cx))
         else {
-            return RemoteTerminalState::Unavailable(
-                "Remote host is not ready to reattach.".to_owned(),
-            );
+            return RemoteTerminalState::Unavailable;
         };
         match chasm_terminal_view::TerminalEndpoint::remote(cfg) {
             Ok(endpoint) => RemoteTerminalState::Ready(endpoint),
-            Err(err) => RemoteTerminalState::Unavailable(err),
+            Err(err) => {
+                eprintln!("chasm-app: couldn't reattach the terminals of {server_id}: {err}");
+                RemoteTerminalState::Unavailable
+            }
         }
     }
 
@@ -4551,7 +4546,7 @@ impl Shell {
                     pane.set_host_ended(false, cx);
                     pane.reconnect_with_endpoint(ep, cx);
                 }
-                RemoteTerminalState::Unavailable(_) => {
+                RemoteTerminalState::Unavailable => {
                     pane.set_host_ended(false, cx);
                     pane.set_suspended(true, cx);
                     pane.set_waiting_for_host(false, cx);
@@ -6230,20 +6225,13 @@ pub(crate) enum WindowEvent {
 
 impl gpui::EventEmitter<WindowEvent> for Shell {}
 
-/// The window's root view: the [`Shell`]'s frame, which holds its own
-/// pane as a cached view. GPUI renders the root on every frame, so a frame
-/// drawn for something outside the pane, as a spinner's tick or the
-/// sidebar's scroll, renders this and the frame but not the pane.
 /// Connectivity decision for one remote terminal pane.
 #[derive(Clone)]
 enum RemoteTerminalState {
     Ended,
-    Suspended {
-        reconnecting: bool,
-    },
+    Suspended { reconnecting: bool },
     Ready(chasm_terminal_view::TerminalEndpoint),
-    #[allow(dead_code)]
-    Unavailable(String),
+    Unavailable,
 }
 
 /// One mounted host shell paired with its window-event subscription.
@@ -6252,6 +6240,10 @@ struct MountedHost {
     _subs: [Subscription; 2],
 }
 
+/// The window's root view: the [`Shell`]'s frame, which holds its own
+/// pane as a cached view. GPUI renders the root on every frame, so a frame
+/// drawn for something outside the pane, as a spinner's tick or the
+/// sidebar's scroll, renders this and the frame but not the pane.
 pub struct Root {
     shells: std::collections::BTreeMap<HostId, MountedHost>,
     active_host: HostId,
@@ -7319,7 +7311,6 @@ impl Root {
     }
 
     /// Returns the shell bound to `host`, if attached.
-    #[allow(dead_code)]
     pub fn shell_for(&self, host: &HostId) -> Option<&Entity<Shell>> {
         self.shells.get(host).map(|m| &m.shell)
     }
@@ -7332,7 +7323,6 @@ impl Root {
     /// Switches to `target.host` and shows `target.value` on that host's shell.
     /// When opening an agent chat explicitly, clears remote reconnect read-ack
     /// suppression for that chat so intentional navigation marks it seen.
-    #[allow(dead_code)]
     pub fn open_selection(
         &mut self,
         target: Hosted<Selection>,
@@ -7357,7 +7347,6 @@ impl Root {
     }
 
     /// Returns the currently displayed host.
-    #[allow(dead_code)]
     pub fn active_host(&self) -> &HostId {
         &self.active_host
     }
@@ -7373,7 +7362,6 @@ impl Root {
     /// Switches the displayed host without tearing down other hosts' shells,
     /// drafts, or in-flight actions. Syncs `Showing` and `JobsWatch` on both
     /// hosts immediately.
-    #[allow(dead_code)]
     pub fn activate_host(
         &mut self,
         host: HostId,

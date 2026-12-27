@@ -167,7 +167,7 @@ enum Stop {
 }
 
 impl Relaunch {
-    /// Makes the controller the app global: after [`SyncHub::init`].
+    /// Makes the controller the app global: after [`HostRegistry::init`].
     pub fn init(setup: Setup, cx: &mut App) -> Entity<Self> {
         let hub = SyncHub::global(cx);
         let this = cx.new(|cx| Self {

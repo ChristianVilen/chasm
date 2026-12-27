@@ -259,7 +259,6 @@ impl SyncState {
         }
     }
 
-    #[allow(dead_code)]
     pub fn store_id(&self) -> Option<&str> {
         self.store_id.as_deref()
     }
@@ -295,17 +294,6 @@ impl SyncState {
         }
         self.status_changed = true;
         true
-    }
-
-    /// Clears a recorded identity mismatch after explicit re-pairing.
-    #[allow(dead_code)]
-    pub fn clear_identity_mismatch(&mut self) -> bool {
-        if self.identity_mismatch.take().is_some() {
-            self.status_changed = true;
-            true
-        } else {
-            false
-        }
     }
 
     /// Whether actions may be sent: connected, every view but jobs and devices

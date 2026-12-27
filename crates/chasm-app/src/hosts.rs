@@ -28,9 +28,7 @@ use chasm_client::{ConnState, Connector, IdentityMismatch, Incompatible};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
 use chasm_protocol::{LaunchRequestId, Refusal};
-use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task, Window,
-};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Window};
 use serde_json::{Value, json};
 
 use crate::actions::Actions;
@@ -58,7 +56,6 @@ const CLOSE_WAIT: Duration = Duration::from_secs(3);
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ServerId(String);
 
-#[allow(dead_code)]
 impl ServerId {
     /// Generates a new stable server registration identifier.
     pub fn generate() -> Self {
@@ -92,7 +89,6 @@ pub enum HostId {
     Remote(ServerId),
 }
 
-#[allow(dead_code)]
 impl HostId {
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Local)
@@ -130,7 +126,6 @@ pub struct Hosted<T> {
     pub value: T,
 }
 
-#[allow(dead_code)]
 impl<T> Hosted<T> {
     pub fn new(host: HostId, value: T) -> Self {
         Self { host, value }
@@ -334,7 +329,6 @@ pub struct ServerRecord {
     pub failed_launches: Vec<FailedLaunch>,
 }
 
-#[allow(dead_code)]
 impl ServerRecord {
     pub fn new(
         id: ServerId,
@@ -359,6 +353,7 @@ impl ServerRecord {
         }
     }
 
+    #[cfg(test)]
     pub fn host_id(&self) -> HostId {
         HostId::Remote(self.id.clone())
     }
@@ -706,7 +701,6 @@ impl HostStatus {
 /// One registered host daemon and all application-lifetime resources it owns.
 pub struct HostEntry {
     handle: HostHandle,
-    #[allow(dead_code)]
     channel: String,
     record: Option<ServerRecord>,
     ssh: Option<SshHandle>,
@@ -738,32 +732,12 @@ impl HostEntry {
         self.handle.clone()
     }
 
-    #[allow(dead_code)]
-    pub fn id(&self) -> &HostId {
-        &self.handle.id
-    }
-
     pub fn hub(&self) -> &Entity<SyncHub> {
         &self.handle.hub
     }
 
-    #[allow(dead_code)]
-    pub fn actions(&self) -> &Entity<Actions> {
-        &self.handle.actions
-    }
-
-    #[allow(dead_code)]
-    pub fn channel(&self) -> &str {
-        &self.channel
-    }
-
     pub fn record(&self) -> Option<&ServerRecord> {
         self.record.as_ref()
-    }
-
-    #[allow(dead_code)]
-    pub fn ssh_handle(&self) -> Option<&SshHandle> {
-        self.ssh.as_ref()
     }
 
     /// Why the server can't be connected to while its status is
@@ -1037,11 +1011,6 @@ impl HostRegistry {
         self.local.handle()
     }
 
-    #[allow(dead_code)]
-    pub fn local_entry(&self) -> &HostEntry {
-        &self.local
-    }
-
     pub fn get(&self, id: &HostId) -> Option<HostHandle> {
         self.entry(id).map(HostEntry::handle)
     }
@@ -1062,7 +1031,6 @@ impl HostRegistry {
     }
 
     /// Returns all host IDs with [`HostId::Local`] first.
-    #[allow(dead_code)]
     pub fn host_ids(&self) -> Vec<HostId> {
         let mut out = Vec::with_capacity(1 + self.remotes.len());
         out.push(HostId::Local);
@@ -1070,12 +1038,11 @@ impl HostRegistry {
         out
     }
 
-    #[allow(dead_code)]
     pub fn remotes(&self) -> impl Iterator<Item = (&ServerId, &HostEntry)> {
         self.remotes.iter()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn remote_count(&self) -> usize {
         self.remotes.len()
     }
@@ -1146,7 +1113,6 @@ impl HostRegistry {
 
     /// Returns `Some("on <host>")` when multi-host mode is active or `id` is
     /// remote, and `None` in local-only mode so zero-remote UI stays unchanged.
-    #[allow(dead_code)]
     pub fn host_suffix(&self, id: &HostId) -> Option<String> {
         if self.is_multi_host() || !id.is_local() {
             Some(format!("on {}", self.host_display_name(id)))
@@ -1155,7 +1121,7 @@ impl HostRegistry {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn pending_launches_for(&self, id: &ServerId) -> &[PendingLaunch] {
         self.remotes
             .get(id)
@@ -1219,7 +1185,6 @@ impl HostRegistry {
     /// Registers and attaches a new remote server via [`SshConnector`],
     /// rejecting duplicate IDs, unpinned identities, or duplicate pinned
     /// `(store_id, channel)` identities.
-    #[allow(dead_code)]
     pub fn attach_remote_ssh(
         &mut self,
         record: ServerRecord,
@@ -1231,20 +1196,6 @@ impl HostRegistry {
         let connector = SshConnector::new(record.ssh_config())?;
         let ssh = connector.handle();
         self.insert_remote(record, Some(ssh), connector, cx)
-    }
-
-    /// Registers and attaches a remote server using a caller-supplied
-    /// [`Connector`] (used by tests and custom transports).
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub fn attach_remote_with_connector(
-        &mut self,
-        record: ServerRecord,
-        connector: impl Connector,
-        cx: &mut Context<Self>,
-    ) -> Result<HostHandle, String> {
-        self.check_unique(&record)?;
-        self.insert_remote(record, None, connector, cx)
     }
 
     /// Attaches an offline remote server entry with no background thread, for
@@ -1817,26 +1768,6 @@ impl HostRegistry {
                 forwards.probe();
             }
         }
-    }
-
-    /// Flushes and waits for drafts across every registered host.
-    #[allow(dead_code)]
-    pub fn save_all_drafts(cx: &mut App) -> Task<usize> {
-        let Some(registry) = Self::try_global(cx) else {
-            return Task::ready(0);
-        };
-        let handles = registry.read(cx).handles();
-        let tasks: Vec<Task<usize>> = handles
-            .into_iter()
-            .map(|h| h.actions.update(cx, |a, cx| a.save_own_drafts(cx)))
-            .collect();
-        cx.spawn(async move |_| {
-            let mut total = 0;
-            for task in tasks {
-                total += task.await;
-            }
-            total
-        })
     }
 
     /// Flushes unsaved drafts on every remote host and returns whether any

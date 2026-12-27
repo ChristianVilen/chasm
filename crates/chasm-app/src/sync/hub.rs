@@ -31,7 +31,6 @@ type AckReply = Box<dyn FnOnce(ActResult, &mut App)>;
 type FetchReply = Box<dyn FnOnce(Result<FetchBody, FetchError>, &mut App)>;
 
 pub struct SyncHub {
-    #[allow(dead_code)]
     host: HostId,
     client: Client,
     /// The replies owed to whoever asked for an action's own result, which
@@ -141,14 +140,6 @@ impl Drop for Lease {
 }
 
 impl SyncHub {
-    /// Starts connecting to the channel's chasmd, starting it when its lock
-    /// is free, and registers the local host in [`HostRegistry`].
-    #[allow(dead_code)]
-    pub fn init(paths: ChannelPaths, cx: &mut App) -> Entity<Self> {
-        let registry = HostRegistry::init(paths, cx);
-        registry.read(cx).local().hub().clone()
-    }
-
     /// Starts the hub of this machine's chasmd, which the app launches with:
     /// the launch's stages are logged in the data directory.
     pub fn start_local(paths: ChannelPaths, cx: &mut App) -> Entity<Self> {
@@ -246,12 +237,10 @@ impl SyncHub {
         Some(registry.read(cx).local().hub().clone())
     }
 
-    #[allow(dead_code)]
     pub fn host(&self) -> &HostId {
         &self.host
     }
 
-    #[allow(dead_code)]
     pub fn channel(&self) -> &str {
         &self.channel
     }

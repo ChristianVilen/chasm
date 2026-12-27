@@ -256,7 +256,6 @@ impl Actions {
         Some(registry.read(cx).local().actions().clone())
     }
 
-    #[allow(dead_code)]
     pub fn host(&self) -> &HostId {
         &self.host
     }

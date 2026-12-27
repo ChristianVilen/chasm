@@ -785,8 +785,6 @@ pub struct SettingsPage {
 struct ServersState {
     focused: Option<ServerId>,
     modal: Option<(Entity<ServerSetupModal>, Subscription)>,
-    /// Replaces the registry's runner, in tests.
-    runner: Option<Arc<dyn ServerRunner>>,
     editing_name: Option<(ServerId, Entity<Editor>)>,
     forgetting: Option<Forgetting>,
     error: Option<String>,
@@ -2689,10 +2687,8 @@ impl SettingsPage {
     /// The runner setup and updates reach servers with: the registry's,
     /// which keeps downloaded release archives in the channel.
     fn server_runner(&self, cx: &App) -> Arc<dyn ServerRunner> {
-        self.servers
-            .runner
-            .clone()
-            .or_else(|| HostRegistry::try_global(cx)?.read(cx).server_runner())
+        HostRegistry::try_global(cx)
+            .and_then(|registry| registry.read(cx).server_runner())
             .unwrap_or_else(|| Arc::new(SshServerRunner::default()))
     }
 
@@ -2750,18 +2746,6 @@ impl SettingsPage {
         let sub = cx.subscribe_in(&modal, window, Self::server_setup_ended);
         self.servers.modal = Some((modal, sub));
         cx.notify();
-    }
-
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub fn set_server_runner(&mut self, runner: Arc<dyn ServerRunner>) {
-        self.servers.runner = Some(runner);
-    }
-
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub fn server_modal(&self) -> Option<&Entity<ServerSetupModal>> {
-        self.servers.modal.as_ref().map(|(m, _)| m)
     }
 
     fn start_server_rename(
