@@ -102,8 +102,7 @@ pub(crate) fn rejection_text(reason: &Rejection) -> String {
             "Transfer request conflicted with an existing record.".to_owned()
         }
         Rejection::CreateProjectFailed { message, .. } => message.clone(),
-        Rejection::Internal { message } => message.clone(),
-        other => format!("{other:?}"),
+        other => crate::actions::draft::describe(other),
     }
 }
 
@@ -927,6 +926,14 @@ mod tests {
         assert_eq!(
             classify_rejection(&Rejection::NotFound {}),
             TransferFailure::Rejected("Not found on the target host.".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_rejection_is_told_in_words() {
+        assert_eq!(
+            rejection_text(&Rejection::DaemonFailed {}),
+            "chasmd hit errors and needs a restart: `chasm ctl restart`"
         );
     }
 }
