@@ -2,6 +2,7 @@
 
 use super::conflict::{self, Part, Version};
 use super::*;
+use chasm_ui::selectable::{Column, ColumnOf, Key};
 
 impl ChangesView {
     /// The list drawn: the file's lines, or the diff's items.
@@ -91,7 +92,7 @@ impl ChangesView {
     /// Settles side by side and wrapping for the frame, from the width
     /// the diff has in it, or had at the last one while the panel's isn't
     /// told, before anything is drawn by them.
-    pub(super) fn settle_layout(&mut self, window: &mut Window) {
+    pub(super) fn settle_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ch = ch_width(window);
         self.ch = ch;
         self.scale = window.scale_factor();
@@ -117,6 +118,10 @@ impl ChangesView {
         if split_on != self.split_on {
             self.split_on = split_on;
             self.relist();
+            // A range of one layout can't be one of the other: what is
+            // between its ends there differs.
+            let columns = split_on.then_some(column_of as ColumnOf);
+            (self.selection).update(cx, |s, cx| s.set_columns(columns, cx));
         }
         let wrap_on = self.wrapping(split_on);
         if wrap_on != self.wrap_on {
@@ -827,6 +832,17 @@ impl ChangesView {
             })
             .into_any_element()
     }
+}
+
+/// The line and the column of a code row's paragraph, from the key
+/// [`ChangesView::code_row`] gives it.
+fn column_of((key, _): Key) -> (usize, Option<Column>) {
+    let column = match key & 3 {
+        1 => Some(Column::Left),
+        2 => Some(Column::Right),
+        _ => None,
+    };
+    (key >> 2, column)
 }
 
 /// The line over a version of the lines in conflict.

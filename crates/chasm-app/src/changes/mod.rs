@@ -2330,7 +2330,7 @@ impl Render for ChangesView {
         {
             window.focus(&self.focus, cx);
         }
-        self.settle_layout(window);
+        self.settle_layout(window, cx);
         self.settle(window, cx);
         self.apply_paging(window, cx);
         let dropped = std::mem::take(&mut *self.graveyard.borrow_mut());

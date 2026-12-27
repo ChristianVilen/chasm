@@ -12,6 +12,10 @@
 //! everything. Pressing outside the
 //! surface clears the selection.
 //!
+//! A surface can draw its paragraphs in two columns side by side
+//! ([`TextSelection::set_columns`]). A selection then stays in the column its
+//! press was in, wherever the pointer goes; only selecting all takes both.
+//!
 //! Besides the selection, a surface can tint what a search found
 //! ([`TextSelection::set_found`]) and report where the match the search is
 //! at was placed, to scroll to it.
@@ -48,6 +52,18 @@ pub fn init(cx: &mut App) {
 /// A paragraph's place on its surface: the body it belongs to, such as a chat
 /// message, then its order in the body. Keys order paragraphs as they read.
 pub type Key = (usize, usize);
+
+/// One of two columns side by side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Left,
+    Right,
+}
+
+/// The line a paragraph of a surface with columns is on, and the column it is
+/// in, or none if it spans both. A line's paragraphs follow each other in key
+/// order, and one in both columns has the same text in each.
+pub type ColumnOf = fn(Key) -> (usize, Option<Column>);
 
 /// Paragraph text collected while constructing a virtualized body, including
 /// paragraphs whose elements will not be laid out or painted.
@@ -195,6 +211,11 @@ pub struct TextSelection {
     rects: Vec<(Key, Bounds<Pixels>)>,
     anchor: Option<Pos>,
     head: Option<Pos>,
+    /// Tells the columns apart, on a surface that has them.
+    columns: Option<ColumnOf>,
+    /// The column the selection is in; none if it takes every paragraph
+    /// between its ends.
+    column: Option<Column>,
     found: Found,
     /// While the button is down: what the drag extends by and the unit it
     /// started on, which stays selected whichever way it goes.
@@ -268,6 +289,8 @@ impl TextSelection {
             rects: Vec::new(),
             anchor: None,
             head: None,
+            columns: None,
+            column: None,
             found: Found::default(),
             dragging: None,
             scroller: None,
@@ -282,6 +305,33 @@ impl TextSelection {
     /// Lets a drag past the surface's edge scroll it with `scroller`.
     pub fn set_scroller(&mut self, scroller: Option<Scroller>) {
         self.scroller = scroller;
+    }
+
+    /// Has `columns` tell the surface's columns apart, or draws it as one,
+    /// forgetting the paragraphs and the selection of the other layout. A
+    /// surface with columns needs a scroller, whose middle divides them.
+    pub fn set_columns(&mut self, columns: Option<ColumnOf>, cx: &mut Context<Self>) {
+        self.columns = columns;
+        self.texts.clear();
+        self.clear(cx);
+    }
+
+    /// The column `point` is in, on a surface with columns.
+    fn column_at(&self, point: Point<Pixels>) -> Option<Column> {
+        self.columns?;
+        let middle = self.scroller.as_ref()?.viewport().center().x;
+        Some(match point.x < middle {
+            true => Column::Left,
+            false => Column::Right,
+        })
+    }
+
+    /// Paragraph `key` is in `column`, or anywhere with none.
+    fn is_in(&self, key: Key, column: Option<Column>) -> bool {
+        match (self.columns, column) {
+            (Some(of), Some(_)) => of(key).1 == column,
+            _ => true,
+        }
     }
 
     /// Forgets the paragraphs and the selection, for new content whose
@@ -363,6 +413,7 @@ impl TextSelection {
     /// Selects from `start` to `end`.
     pub fn select(&mut self, start: Pos, end: Pos, cx: &mut Context<Self>) {
         self.dragging = None;
+        self.column = None;
         self.anchor = Some(start);
         self.head = Some(end);
         cx.emit(SelectionChanged);
@@ -464,7 +515,7 @@ impl TextSelection {
     /// The selected part of paragraph `key`, whose text is `len` bytes long.
     pub fn range_in(&self, key: Key, len: usize) -> Option<Range<usize>> {
         let (start, end) = self.range()?;
-        part_in(start, end, key, len)
+        (self.is_in(key, self.column)).then(|| part_in(start, end, key, len))?
     }
 
     /// The text of every registered paragraph, in reading order.
@@ -503,6 +554,7 @@ impl TextSelection {
             .chain(self.sources.range(start.key.0..=end.key.0).map(|(b, _)| *b))
             .collect();
         let mut out = Vec::new();
+        let mut last_line = None;
         for body in bodies {
             if let Some(source) = self.sources.get(&body).filter(|_| whole(body)) {
                 out.push(source.as_ref());
@@ -510,6 +562,14 @@ impl TextSelection {
             }
             let paragraphs = self.texts.range((body, 0)..=(body, usize::MAX));
             for (key, text) in paragraphs.filter(|(key, _)| (start.key..=end.key).contains(key)) {
+                if !self.is_in(*key, self.column) {
+                    continue;
+                }
+                // A line in both columns is copied once.
+                let line = self.columns.map(|of| of(*key).0);
+                if line.is_some() && std::mem::replace(&mut last_line, line) == line {
+                    continue;
+                }
                 if let Some(range) = self.range_in(*key, text.len()) {
                     let range = floor_boundary(text, range.start)..floor_boundary(text, range.end);
                     out.push(&text[range]);
@@ -528,15 +588,18 @@ impl TextSelection {
         out[first..last.max(first)].join("\n")
     }
 
-    /// Where `point` falls in the painted paragraphs: in the one whose
+    /// Where `point` falls in the painted paragraphs of `column`, or in all
+    /// with none, and whether it is level with one: in the one whose
     /// lines it is level with, else at the end of the nearest one above it,
     /// else at the start of the first. Only lines that show count, so text
     /// scrolled out of a box inside the surface doesn't take the point from
     /// what shows there; lines past the surface's viewport do, so a drag
-    /// past its edge reaches them as it scrolls.
-    fn pos_at(&self, point: Point<Pixels>) -> Option<Pos> {
+    /// past its edge reaches them as it scrolls. In a column with nothing
+    /// painted, it falls between the paragraphs known above and below.
+    fn pos_at(&self, point: Point<Pixels>, column: Option<Column>) -> Option<(Pos, bool)> {
         let viewport = self.scroller.as_ref().map(Scroller::viewport);
         let mut painted: Vec<(&Painted, Pixels, Pixels)> = (self.painted.iter())
+            .filter(|p| self.is_in(p.key, column))
             .map(|p| {
                 let (mut top, mut bottom) = (p.shown.top(), p.shown.bottom());
                 if let Some(viewport) = viewport {
@@ -561,21 +624,40 @@ impl TextSelection {
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
         if let Some((p, ..)) = level {
-            return Some(Pos {
+            let pos = Pos {
                 key: p.key,
                 offset: (p.hit)(point),
-            });
+            };
+            return Some((pos, true));
         }
+        let start_of = |key: Key| Pos { key, offset: 0 };
+        let end_of = |key: Key| Pos {
+            key,
+            offset: self.texts.get(&key).map_or(0, |text| text.len()),
+        };
         let above = painted.iter().rev().find(|(_, top, _)| *top <= point.y);
-        match above {
-            Some((p, ..)) => Some(Pos {
-                key: p.key,
-                offset: self.texts.get(&p.key).map_or(0, |text| text.len()),
-            }),
-            None => painted.first().map(|(p, ..)| Pos {
-                key: p.key,
-                offset: 0,
-            }),
+        let pos = match (above, painted.first()) {
+            (Some((p, ..)), _) => end_of(p.key),
+            (None, Some((p, ..))) => start_of(p.key),
+            (None, None) => {
+                column?;
+                let shown = self.painted.iter().map(|p| p.key).min()?;
+                let known = |key: &&Key| self.is_in(**key, column);
+                let mut before = self.texts.range(..shown).map(|(key, _)| key).rev();
+                let mut after = self.texts.range(shown..).map(|(key, _)| key);
+                (before.find(known).map(|key| end_of(*key)))
+                    .or_else(|| after.find(known).map(|key| start_of(*key)))?
+            }
+        };
+        Some((pos, false))
+    }
+
+    /// What a press or drag of `unit` takes at a position that is `level`
+    /// with text or not: beside a column's blanks, no word or paragraph.
+    fn unit_at(&self, unit: Unit, level: bool) -> Unit {
+        match level || self.column.is_none() {
+            true => unit,
+            false => Unit::Char,
         }
     }
 
@@ -583,21 +665,29 @@ impl TextSelection {
         self.press = event.position;
         self.pointer = event.position;
         self.moved = false;
-        let Some(pos) = self.pos_at(event.position) else {
+        // Shift-click extends the selection from its anchor, in its column.
+        let extends = (self.anchor).filter(|_| event.click_count == 1 && event.modifiers.shift);
+        let column = (extends.and(self.column)).or_else(|| self.column_at(event.position));
+        let Some((pos, level)) = self.pos_at(event.position, column) else {
+            // A column can be empty beside one with text.
+            if !self.painted.is_empty() {
+                window.focus(&self.focus, cx);
+            }
             self.clear(cx);
             return;
         };
         window.focus(&self.focus, cx);
         cx.emit(SelectionStarted);
         self.clicks = event.click_count;
+        self.column = column;
         let unit = match event.click_count {
             1 => Unit::Char,
             2 => Unit::Word,
             _ => Unit::Paragraph,
         };
-        // Shift-click extends the selection from its anchor.
-        let (start, end, head) = match self.anchor {
-            Some(anchor) if unit == Unit::Char && event.modifiers.shift => (anchor, anchor, pos),
+        let unit = self.unit_at(unit, level);
+        let (start, end, head) = match extends {
+            Some(anchor) => (anchor, anchor, pos),
             _ => {
                 let (start, end) = self.expand(pos, unit);
                 (start, end, end)
@@ -632,13 +722,14 @@ impl TextSelection {
             })
             .detach();
         }
-        let Some(pos) = self.pos_at(point) else {
+        let Some((pos, level)) = self.pos_at(point, self.column) else {
             return;
         };
+        let reached = self.unit_at(unit, level);
         let (anchor, head) = if pos < start {
-            (end, self.expand(pos, unit).0)
+            (end, self.expand(pos, reached).0)
         } else {
-            (start, self.expand(pos, unit).1)
+            (start, self.expand(pos, reached).1)
         };
         if (self.anchor, self.head) != (Some(anchor), Some(head)) {
             self.anchor = Some(anchor);
@@ -938,7 +1029,7 @@ mod tests {
             );
         });
         state.read_with(cx, |s, _| {
-            let pos = |y: f32| s.pos_at(point(px(10.), px(y)));
+            let pos = |y: f32| s.pos_at(point(px(10.), px(y)), None).map(|(pos, _)| pos);
             assert_eq!(
                 pos(30.),
                 Some(Pos {

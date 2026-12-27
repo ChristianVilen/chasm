@@ -8,6 +8,7 @@ use crate::sync::{Fetched, SyncHub};
 
 mod acting;
 mod arrival;
+mod columns;
 mod drafts;
 mod file_list;
 mod reading;
