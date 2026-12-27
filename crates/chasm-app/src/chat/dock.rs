@@ -5,8 +5,8 @@
 //! discarded from here.
 
 use chasm_model::{
-    ActionId, AlwaysOffer, LiveState, OpenRequest, Question, Request, RequestId, RunState,
-    TurnState,
+    ALLOW_FOR_SESSION, ActionId, AlwaysOffer, LiveState, OpenRequest, Question, Request, RequestId,
+    RunState, SessionGrant, TurnState,
 };
 use chasm_protocol::{
     Action, FetchBody, FetchReq, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode,
@@ -766,7 +766,6 @@ impl ChatView {
             Request::Approval {
                 tool,
                 input,
-                always,
                 subagent,
                 ..
             } => {
@@ -794,24 +793,53 @@ impl ChatView {
                     b.children(crate::dev_control::maybe_target(|| "approval-deny"))
                 });
                 let deny = deny.children(key_caps("deny-keys", keys.deny, Cap::Fill));
-                let always = always.as_ref().and_then(always_label).map(|label| {
-                    let (action, grant) = label;
-                    let part = || div().min_w_0().max_w(style::r(320.)).truncate();
+                let always = always_label(&open.req).map(|label| {
                     let request = open.id.clone();
                     let on = enabled && !unsupported;
+                    let last = label.grants.len().saturating_sub(1);
+                    let grants = label.grants.into_iter().enumerate().map(|(n, grant)| {
+                        let comma = if n < last { "," } else { "" };
+                        div()
+                            .min_w_0()
+                            .when(label.code, |d| d.ty(style::ty::CODE))
+                            .when(!label.code, |d| d.text_color(style::muted()))
+                            .child(
+                                // The mark of a prefix stays on its last word's line.
+                                SharedString::from(format!(
+                                    "{}{comma}",
+                                    grant.replace(" …", "\u{a0}…")
+                                )),
+                            )
+                    });
+                    // Its words wrap, so none is cut off, and scroll where they
+                    // would push Deny off the card.
+                    let words = div()
+                        .id("always-words")
+                        .min_w_0()
+                        .max_h(style::r(130.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x(style::space::S7)
+                        .whitespace_normal()
+                        .child(div().min_w_0().child(label.action))
+                        .children(grants);
                     button(
                         format!("always-{}", open.id.provider),
                         "",
                         Tone::Secondary,
                         on,
                     )
+                    .debug_selector(|| "approval-always".into())
+                    .h_auto()
+                    .min_h(style::height::H26)
+                    .py(style::r(3.))
                     .max_w_full()
-                    .child(
-                        part()
-                            .when(grant.is_some(), |d| d.flex_none())
-                            .child(action.to_owned()),
-                    )
-                    .children(grant.map(|grant| part().ty(style::ty::CODE).child(grant)))
+                    .child(chasm_ui::scroll_edges::shaded(words))
+                    .when_some(label.tip, |b, tip| {
+                        b.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+                    })
                     .when(on, |b| {
                         b.on_click(cx.listener(move |this, _, _, cx| {
                             let action = Action::ApproveAlways {
@@ -833,16 +861,26 @@ impl ChatView {
                 // Claude Code approval keeps saying once.
                 let lone = always.is_none() && harness != chasm_model::Harness::Claude;
                 let no_always = lone.then(|| {
-                    let tip = SharedString::from(format!(
-                        "{} offers no always-allow for this request",
-                        harness.as_str()
-                    ));
+                    let (tip, label) = match harness {
+                        chasm_model::Harness::Codex => (
+                            "Codex offers no way to allow this for the session".to_owned(),
+                            "Not for session",
+                        ),
+                        _ => (
+                            format!(
+                                "{} offers no always-allow for this request",
+                                harness.as_str()
+                            ),
+                            "No always-allow here",
+                        ),
+                    };
+                    let tip = SharedString::from(tip);
                     div()
                         .id("no-always")
                         .ty(style::ty::CAPTION)
                         .text_color(style::faint())
                         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-                        .child("No always-allow here")
+                        .child(label)
                 });
                 // A plan is approved as Claude Code's own choices do: its
                 // edits made without asking, or each asked for.
@@ -3145,24 +3183,44 @@ fn digits(n: usize) -> Div {
         })
 }
 
-/// The button's action and optional grant. Rules name the command or
-/// path without a trailing wildcard, or the tool for all its calls.
-/// `None` for an offer of no rules, which chasmd would refuse.
-fn always_label(offer: &AlwaysOffer) -> Option<(&str, Option<String>)> {
-    match offer {
-        AlwaysOffer::Rules { rules } if rules.is_empty() => None,
-        AlwaysOffer::Rules { rules } => {
-            let grant = rules
-                .iter()
-                .map(|rule| match &rule.content {
-                    Some(content) => content.strip_suffix(":*").unwrap_or(content),
-                    None => &rule.tool,
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            Some(("Always allow", Some(grant)))
+/// What the button that allows more than one call says.
+#[derive(Debug, PartialEq)]
+struct AlwaysLabel {
+    action: String,
+    /// What it grants, each part by its name.
+    grants: Vec<String>,
+    /// Whether `grants` are commands, paths and tools.
+    code: bool,
+    /// The same in words, and for how long.
+    tip: Option<SharedString>,
+}
+
+/// The label for what `req` offers besides allowing it once. `None` if it
+/// offers nothing, or no rules, which chasmd would refuse. An option in
+/// the agent's own words keeps them.
+fn always_label(req: &Request) -> Option<AlwaysLabel> {
+    if let Some(grant) = SessionGrant::offered(req) {
+        return Some(AlwaysLabel {
+            action: ALLOW_FOR_SESSION.to_owned(),
+            tip: Some(grant.tip().into()),
+            code: grant.code,
+            grants: grant.grants.into_iter().map(|g| g.name).collect(),
+        });
+    }
+    match req {
+        Request::Approval {
+            always: Some(AlwaysOffer::Option { label, .. }),
+            ..
+        } => {
+            let (action, grant) = super::rows::always_option_label(label);
+            Some(AlwaysLabel {
+                action: action.to_owned(),
+                grants: grant.into_iter().collect(),
+                code: true,
+                tip: None,
+            })
         }
-        AlwaysOffer::Option { label, .. } => Some(super::rows::always_option_label(label)),
+        _ => None,
     }
 }
 
@@ -3302,36 +3360,55 @@ fn an_approval_names_the_subagent_that_asks_and_reads_as_before_otherwise() {
 }
 
 #[test]
-fn approval_buttons_name_the_provider_option_or_the_rules_once() {
-    let option = |label: &str| AlwaysOffer::Option {
-        option_id: "id".into(),
+fn approval_buttons_name_the_agents_option_or_what_the_session_is_granted() {
+    let label = |always| {
+        always_label(&Request::Approval {
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "git push"}),
+            item: None,
+            always: Some(always),
+            options: None,
+            subagent: None,
+            flagged: None,
+        })
+    };
+    let option = |id: &str, label: &str| AlwaysOffer::Option {
+        option_id: id.into(),
         label: label.into(),
         warning: None,
     };
-    for label in ["Allow for this session", "Always allow", "Always"] {
-        assert_eq!(always_label(&option(label)), Some((label, None)));
+    // An agent's own option keeps its words, whatever they are.
+    for own in ["Allow for this session", "Always allow", "Always"] {
+        let said = label(option("id", own)).unwrap();
+        assert_eq!((said.action.as_str(), said.grants.len()), (own, 0));
+        assert_eq!(said.tip, None);
     }
-    assert_eq!(
-        always_label(&option("Always allow `git` commands")),
-        Some(("Always allow", Some("git commands".into())))
-    );
-    let rules = AlwaysOffer::Rules {
-        rules: vec![
-            chasm_model::PermissionRule {
-                tool: "Bash".into(),
-                content: Some("git:*".into()),
-            },
-            chasm_model::PermissionRule {
-                tool: "Read".into(),
-                content: None,
-            },
-        ],
+    let said = label(option("id", "Always allow `git` commands")).unwrap();
+    assert_eq!((said.action.as_str(), said.tip), ("Always allow", None));
+    assert_eq!(said.grants, ["git commands"]);
+    // Codex's says what it covers, also one recorded under another label.
+    let said = label(option(
+        chasm_model::CODEX_ACCEPT_FOR_SESSION,
+        "Allow for this session",
+    ))
+    .unwrap();
+    assert_eq!(said.action, "Allow for session");
+    assert_eq!(said.grants, ["this command"]);
+    assert!(!said.code);
+    let rule = |tool: &str, content: Option<&str>| chasm_model::PermissionRule {
+        tool: tool.into(),
+        content: content.map(Into::into),
     };
-    assert_eq!(
-        always_label(&rules),
-        Some(("Always allow", Some("git, Read".into())))
-    );
-    assert_eq!(always_label(&AlwaysOffer::Rules { rules: vec![] }), None);
+    let rules = vec![
+        rule("Bash", Some("git *")),
+        rule("Bash", Some("git status")),
+        rule("Read", None),
+    ];
+    let said = label(AlwaysOffer::Rules { rules }).unwrap();
+    assert_eq!(said.action, "Allow for session");
+    assert_eq!(said.grants, ["git …", "git status", "any Read"]);
+    assert!(said.tip.unwrap().starts_with("Any command starting with"));
+    assert_eq!(label(AlwaysOffer::Rules { rules: vec![] }), None);
 }
 
 #[test]

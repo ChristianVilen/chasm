@@ -79,7 +79,7 @@ chasm agent new --harness codex "Review the diff on this branch. Report only."
 
 ```sh
 chasm agent approve feature-x             # allow the tool call it waits on
-chasm agent approve feature-x --always
+chasm agent approve feature-x --always    # also what `read` says it allows for the session
 chasm agent deny feature-x --reason "Don't touch the lockfile."
 chasm agent answer feature-x 2            # an option's number or label, or free text
 chasm agent interrupt feature-x

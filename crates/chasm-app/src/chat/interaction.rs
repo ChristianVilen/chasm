@@ -15,6 +15,7 @@ use chasm_protocol::{
     FetchBody, FetchId, FetchReq,
     interaction::{Decision, Field, Kind, Prompt},
 };
+use chasm_ui::tip::Beside as _;
 use gpui::{App, Context, Div, Entity, Focusable, MouseButton, Window, div, prelude::*};
 use serde_json::Value;
 
@@ -399,11 +400,17 @@ impl ChatView {
                         Tone::Primary,
                         Decision::Allow,
                     ))
-                    .child(button(
-                        "Allow for this session",
-                        Tone::Secondary,
-                        Decision::AllowSession,
-                    ))
+                    .child(
+                        button(
+                            chasm_model::ALLOW_FOR_SESSION,
+                            Tone::Secondary,
+                            Decision::AllowSession,
+                        )
+                        .tooltip_beside(|_, cx| {
+                            let until = chasm_model::UNTIL_CODEX_RESTARTS;
+                            crate::tooltip::text(format!("These permissions, {until}"), cx)
+                        }),
+                    )
                     .child(button("Deny", Tone::Secondary, Decision::Decline))
             }
             Kind::Dialog(options) => {
@@ -667,7 +674,7 @@ mod tests {
         };
         assert_eq!(grants(cx), 0);
         let at = cx
-            .debug_bounds("private-Allow for this session")
+            .debug_bounds("private-Allow for session")
             .unwrap()
             .center();
         for _ in 0..2 {

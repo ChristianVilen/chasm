@@ -266,6 +266,18 @@ fn approved() -> Resolution {
     }
 }
 
+fn for_session() -> Resolution {
+    Resolution::Approved {
+        action: None,
+        always: true,
+        rules: vec![PermissionRule {
+            tool: "Bash".into(),
+            content: Some("ls *".into()),
+        }],
+        mode: None,
+    }
+}
+
 fn denied() -> Resolution {
     Resolution::Denied {
         action: None,
@@ -1062,6 +1074,17 @@ fn a_report_line_says_who_answered_and_where(cx: &mut TestAppContext) {
     let cases = [
         (None, None, "w11 waits for approval"),
         (Some(approved()), chat(1), "You allowed w11"),
+        (Some(for_session()), chat(1), "You allowed w11 for session"),
+        (
+            Some(for_session()),
+            None,
+            "Allowed for session in w11's chat",
+        ),
+        (
+            Some(for_session()),
+            agent(1),
+            "Claude allowed w11 for session",
+        ),
         (Some(denied()), chat(1), "You denied w11"),
         (Some(approved()), None, "Allowed in w11's chat"),
         (Some(answered()), None, "Answered in w11's chat"),

@@ -1,4 +1,5 @@
 use super::*;
+pub(in crate::chat) use chasm_model::mcp_title;
 use chasm_ui::beside::Beside;
 
 /// A tool call's name, as its header shows it: Claude's `ToolSearch` by
@@ -48,22 +49,6 @@ pub(in crate::chat) fn tool_title(name: &str) -> String {
         TOOL_SEARCH => "tool search".to_owned(),
         _ => mcp_title(name).unwrap_or_else(|| name.to_owned()),
     }
-}
-
-/// The server and tool an MCP tool `name` names, in words: Claude's and
-/// Codex's `mcp__<server>__<tool>`, or agy's and Pi's `mcp_<tool>`, which
-/// may run the server into the tool. `None` for a tool not from MCP.
-pub(in crate::chat) fn mcp_title(name: &str) -> Option<String> {
-    let words = |s: &str| s.replace(['_', '-'], " ").trim().to_owned();
-    if let Some(rest) = name.strip_prefix("mcp__") {
-        let (server, tool) = rest.split_once("__")?;
-        // Claude names a claude.ai connector's server `claude_ai_<name>`.
-        let server = server.strip_prefix("claude_ai_").unwrap_or(server);
-        let (server, tool) = (words(server), words(tool));
-        return (!server.is_empty() && !tool.is_empty()).then(|| format!("{server}{DOT}{tool}"));
-    }
-    let tool = words(name.strip_prefix("mcp_")?);
-    (!tool.is_empty()).then_some(tool)
 }
 
 /// Claude's tool that loads the tools it holds back, by a `query` of

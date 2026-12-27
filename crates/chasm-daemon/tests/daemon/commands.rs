@@ -5799,6 +5799,57 @@ fn always_allow_adds_the_offered_rules_for_the_session() {
     });
 }
 
+/// Claude forgets a session's rules with its process, so what the user
+/// allowed for the session goes to its next run too, also from a chasmd
+/// started since.
+#[test]
+fn what_is_allowed_for_the_session_outlasts_its_run_and_chasmd() {
+    let u = "00000000-0000-4000-8000-000000000001";
+    let offered = r#"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"git push *"}],"behavior":"allow","destination":"localSettings"}]"#;
+    let mut first = format!(">>> {}\n", user_line(u, "push it"));
+    first += &format!("{}\n{}\n", system_init(), replay(u, "push it"));
+    first += &transcript_entry("user", u, "", None);
+    first += &format!("{}\n", can_use_tool("perm-1", "git push", offered));
+    // Claude prints the answer it reads.
+    let answer = r#"{"type":"control_response","response":{"subtype":"success","request_id":"perm-1","response":{"behavior":"allow","updatedInput":{"command":"git push"},"updatedPermissions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"git push *"}],"behavior":"allow","destination":"session"}]}}}"#;
+    first += &format!(">>> {answer}\n{answer}\n");
+    first += &transcript_entry("assistant", "msg_1-u", u, Some("end_turn"));
+    first += &format!("{}\n{}\n", assistant("msg_1", "pushed"), result());
+    let mut live = Live::new(&[&first, &again_run("", SID)]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    assert_eq!(
+        app.act(send(session, "push it", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the approval request", || {
+        !live.live_state(&id).open_requests.is_empty()
+    });
+    let request = live.live_state(&id).open_requests[0].id.clone();
+    let always = Action::ApproveAlways {
+        session,
+        request,
+        from: None,
+    };
+    assert_eq!(app.act(always), done(None));
+    wait_until("the run to end", || {
+        matches!(
+            live.live_state(&id).run,
+            chasm_model::RunState::Ended { .. }
+        )
+    });
+
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    again_ran(&live, session);
+    let args = second_args(&live);
+    assert!(args.contains("Bash(git push *)"), "{args}");
+}
+
 /// A turn that runs until a steer lands in it, then one turn for the
 /// prompt left on the queue.
 fn queue_script() -> String {

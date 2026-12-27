@@ -27,8 +27,7 @@ use terminals::Command;
 
 /// The decision that approves every call like the one asked about for
 /// the rest of the thread, and how chasm offers it.
-pub const ACCEPT_FOR_SESSION: &str = "acceptForSession";
-const ACCEPT_FOR_SESSION_LABEL: &str = "Allow for this session";
+pub const ACCEPT_FOR_SESSION: &str = chasm_model::CODEX_ACCEPT_FOR_SESSION;
 
 /// How Codex's report that its automatic reviewer approved a call starts,
 /// up to the risk it saw. The call itself shows, so the report doesn't.
@@ -1586,7 +1585,7 @@ impl CodexMapper {
         let item = params["itemId"].as_str();
         let always = || AlwaysOffer::Option {
             option_id: ACCEPT_FOR_SESSION.to_owned(),
-            label: ACCEPT_FOR_SESSION_LABEL.to_owned(),
+            label: chasm_model::ALLOW_FOR_SESSION.to_owned(),
             warning: None,
         };
         let req = match method {

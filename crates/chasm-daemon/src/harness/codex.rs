@@ -1152,7 +1152,7 @@ mod tests {
         );
         let offer = AlwaysOffer::Option {
             option_id: chasm_codex::ACCEPT_FOR_SESSION.into(),
-            label: "Allow for this session".into(),
+            label: chasm_model::ALLOW_FOR_SESSION.into(),
             warning: None,
         };
         assert_eq!(

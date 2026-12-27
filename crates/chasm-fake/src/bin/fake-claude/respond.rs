@@ -1623,11 +1623,16 @@ impl<W: Write> Agent<'_, W> {
         agent: Option<&str>,
     ) -> String {
         let id = format!("req-{}", self.next());
-        // A command's request offers a rule for that command, as claude's do.
+        // A command's request offers a rule for each of its parts, as
+        // claude's do.
         let suggestions = match input["command"].as_str() {
-            Some(command) => json!([{"type": "addRules", "rules": [
-                {"toolName": name, "ruleContent": command},
-            ], "behavior": "allow", "destination": "localSettings"}]),
+            Some(command) => {
+                let rules: Vec<Value> = (command.split(" && "))
+                    .map(|part| json!({"toolName": name, "ruleContent": suggested_rule(part)}))
+                    .collect();
+                json!([{"type": "addRules", "rules": rules,
+                    "behavior": "allow", "destination": "localSettings"}])
+            }
             None => json!([]),
         };
         let mut request = json!({
@@ -2684,4 +2689,19 @@ fn fail(message: &str) -> ! {
 fn usage_json([input, written, read, output]: [u64; 4]) -> Value {
     json!({"input_tokens": input, "cache_creation_input_tokens": written,
         "cache_read_input_tokens": read, "output_tokens": output})
+}
+
+/// The rule claude suggests for `command`: every command starting with its
+/// first two words where the second is a plain word, else the command.
+fn suggested_rule(command: &str) -> String {
+    let mut words = command.split_whitespace();
+    match (words.next(), words.next()) {
+        (Some(program), Some(sub))
+            if sub.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                && !sub.starts_with('-') =>
+        {
+            format!("{program} {sub} *")
+        }
+        _ => command.to_owned(),
+    }
 }

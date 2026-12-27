@@ -1,4 +1,5 @@
 use super::*;
+use chasm_model::SessionGrant;
 
 impl ChatView {
     /// The notice that a conversation was rewound, with its Undo.
@@ -739,31 +740,20 @@ pub(in crate::chat::rows) fn run_ended(outcome: &RunOutcome) -> String {
     }
 }
 
-/// The name a kept rule goes by: what it allows of its tool, else the
-/// tool.
-pub(in crate::chat::rows) fn rule_name(rule: &PermissionRule) -> &str {
-    rule.content.as_deref().unwrap_or(&rule.tool)
-}
-
 /// Name the one rule kept, or count several, which [`kept_rules_tip`] lists.
 pub(in crate::chat::rows) fn with_kept_rules(text: String, rules: &[PermissionRule]) -> String {
-    match rules {
-        [] => text,
-        [rule] => format!("{text} · kept your “always allow {}” rule", rule_name(rule)),
-        rules => format!("{text} · kept your {} always-allow rules", rules.len()),
+    let Some(grant) = SessionGrant::of(rules) else {
+        return text;
+    };
+    match rules.len() {
+        1 => format!("{text} · still allowed for session: {}", grant.names()),
+        n => format!("{text} · {n} rules still allowed for session"),
     }
 }
 
-/// The rules the divider counts, one per line, for its tooltip.
+/// What the rules the divider names or counts allow, and for how long.
 pub(in crate::chat::rows) fn kept_rules_tip(rules: &[PermissionRule]) -> Option<SharedString> {
-    (rules.len() > 1).then(|| {
-        rules
-            .iter()
-            .map(|r| format!("Always allow {}", rule_name(r)))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .into()
-    })
+    SessionGrant::of(rules).map(|grant| grant.tip().into())
 }
 
 /// A rewind's notice: where it went back to, what became of the files, and
@@ -839,7 +829,7 @@ mod tests {
         let restored = chasm_model::RewoundFiles::Restored { paths: 1 };
         assert_eq!(
             with_kept_rules(rewound("edit", &restored, false), &rules[..1]),
-            "Rewound to before “edit” · 1 file restored · kept your “always allow Read” rule"
+            "Rewound to before “edit” · 1 file restored · still allowed for session: any Read"
         );
         let failed = chasm_model::RewoundFiles::Failed {
             message: "busy".into(),
@@ -847,11 +837,15 @@ mod tests {
         assert_eq!(
             with_kept_rules(rewound("edit", &failed, true), &rules),
             "Rewound to before “edit” · files not restored: busy · the agent gets the earlier \
-             conversation with the next prompt · kept your 2 always-allow rules"
+             conversation with the next prompt · 2 rules still allowed for session"
         );
         assert_eq!(
             kept_rules_tip(&rules).as_deref(),
-            Some("Always allow Read\nAlways allow Write")
+            Some(
+                "Every use of Read, whatever its input\n\
+                 Every use of Write, whatever its input\n\
+                 For the rest of this session, even after it stops and resumes"
+            )
         );
     }
 }

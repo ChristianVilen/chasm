@@ -261,7 +261,8 @@ enum Command {
     /// Allow the tool call an agent waits on
     Approve {
         agent: String,
-        /// Allow calls like it from now on too, where the agent offers it
+        /// Also allow more calls for the session, where the agent offers it:
+        /// `read` says which, and for how long
         #[arg(long)]
         always: bool,
         /// Which open request, as `read` numbers them

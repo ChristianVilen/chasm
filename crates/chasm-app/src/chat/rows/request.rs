@@ -1,4 +1,5 @@
 use super::*;
+use chasm_model::{ALLOWED_FOR_SESSION, AlwaysOffer, SessionGrant};
 
 /// A request the agent made that Chasm doesn't serve, and answered with an
 /// error unseen, as a dashed line (`.refused`).
@@ -246,20 +247,15 @@ pub(in crate::chat::rows) fn request_line(
     // An answer that allowed calls like it from then on: what it granted,
     // under the name its option goes by.
     let always = match (req, resolution) {
-        (
-            Request::Approval { always: offer, .. },
-            Some(Resolution::Approved {
-                always: true,
-                rules,
-                ..
-            }),
-        ) => Some(always_receipt(offer.as_ref(), rules)),
+        (Request::Approval { .. }, Some(how @ Resolution::Approved { always: true, .. })) => {
+            Some(always_receipt(req, how))
+        }
         _ => None,
     };
     let mut receipts = asked::receipts(req, resolution);
     let answered = matches!(resolution, Some(Resolution::Answered { .. }));
     let whats: Vec<What> = match (&always, receipts.len()) {
-        (Some((_, granted)), _) => vec![What::Code(granted.clone().unwrap_or(what))],
+        (Some(receipt), _) => vec![What::Code(receipt.granted.clone().unwrap_or(what))],
         (None, 0) => vec![What::Code(what)],
         // Several questions still open, or over unanswered, are one line.
         (None, 2..) if !answered => {
@@ -309,8 +305,8 @@ pub(in crate::chat::rows) fn request_line(
                         style::run(),
                         always
                             .as_ref()
-                            .map_or(SharedString::from("Allowed"), |(label, _)| {
-                                label.clone().into()
+                            .map_or(SharedString::from("Allowed"), |receipt| {
+                                receipt.label.clone().into()
                             }),
                     ),
                     Resolution::Denied {
@@ -367,6 +363,7 @@ pub(in crate::chat::rows) fn request_line(
     let skipped: Vec<bool> = (whats.iter())
         .map(|w| matches!(w, What::Asked(r) if skipped(&r.answer)))
         .collect();
+    let tip = always.as_ref().and_then(|receipt| receipt.tip.clone());
     // A line, and for an answered question, the answer under it.
     let line = |n: usize, what: What, skipped: bool| -> (Div, Option<Div>) {
         let declined = matches!(&what, What::Asked(receipt) if receipt.declined);
@@ -380,9 +377,17 @@ pub(in crate::chat::rows) fn request_line(
         match what {
             What::Code(what) => (
                 row.child(label).child(
-                    ellipsis(what)
-                        .text_color(style::soft())
-                        .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
+                    div()
+                        .id("request-what")
+                        .min_w_0()
+                        .child(
+                            ellipsis(what)
+                                .text_color(style::soft())
+                                .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
+                        )
+                        .when_some(tip.clone(), |d, tip| {
+                            d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+                        }),
                 ),
                 None,
             ),
@@ -548,41 +553,38 @@ pub(in crate::chat) fn always_option_label(label: &str) -> (&str, Option<String>
     }
 }
 
-/// How an answer that allowed calls like it from then on reads: "Always
-/// allow" and the rules it added, else those `offer` named; for an option
-/// labelled "Always allow …", the rest of its label; for another option,
-/// such as one allowing for the session, its own label. With no grant
-/// named, the line names the request.
-pub(in crate::chat::rows) fn always_receipt(
-    offer: Option<&chasm_model::AlwaysOffer>,
-    granted: &[chasm_model::PermissionRule],
-) -> (String, Option<String>) {
-    let named = |rules: &[chasm_model::PermissionRule]| {
-        (!rules.is_empty()).then(|| rules.iter().map(rule_text).collect::<Vec<_>>().join(", "))
-    };
-    if let Some(rules) = named(granted) {
-        return (ALWAYS.to_owned(), Some(rules));
-    }
-    match offer {
-        Some(chasm_model::AlwaysOffer::Rules { rules }) => (ALWAYS.to_owned(), named(rules)),
-        Some(chasm_model::AlwaysOffer::Option { label, .. }) => {
-            let (action, grant) = always_option_label(label);
-            (action.to_owned(), grant)
-        }
-        None => (ALWAYS.to_owned(), None),
-    }
+/// How an answer that allowed calls like it from then on reads.
+pub(in crate::chat::rows) struct AlwaysReceipt {
+    label: String,
+    /// What it granted; with none named, the line names the request.
+    granted: Option<String>,
+    /// The same in words, and for how long.
+    tip: Option<SharedString>,
 }
 
-/// A rule as the agent writes it: `Bash(git *)` for one over some of a
-/// tool's calls, the tool for one over all of them.
-pub(in crate::chat::rows) fn rule_text(rule: &chasm_model::PermissionRule) -> String {
-    match rule.content.as_deref() {
-        None => rule.tool.clone(),
-        Some(content) => match content.strip_suffix(":*") {
-            Some("") => format!("{}(*)", rule.tool),
-            Some(prefix) => format!("{}({prefix} *)", rule.tool),
-            None => format!("{}({content})", rule.tool),
-        },
+/// The receipt of `how`, which allowed `req` for more than one call: what
+/// the session was granted, or an agent's own option by its label.
+pub(in crate::chat::rows) fn always_receipt(req: &Request, how: &Resolution) -> AlwaysReceipt {
+    if let Some(grant) = SessionGrant::answered(req, how) {
+        return AlwaysReceipt {
+            label: ALLOWED_FOR_SESSION.to_owned(),
+            granted: grant.code.then(|| grant.names()),
+            tip: Some(grant.tip().into()),
+        };
+    }
+    let (label, granted) = match req {
+        Request::Approval {
+            always: Some(AlwaysOffer::Option {
+                option_id, label, ..
+            }),
+            ..
+        } if option_id != chasm_model::CODEX_ACCEPT_FOR_SESSION => always_option_label(label),
+        _ => ("Allowed", None),
+    };
+    AlwaysReceipt {
+        label: label.to_owned(),
+        granted,
+        tip: None,
     }
 }
 
@@ -591,50 +593,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn always_allow_names_what_it_granted() {
+    fn a_receipt_names_what_the_answer_granted() {
         let rule = |tool: &str, content: Option<&str>| chasm_model::PermissionRule {
             tool: tool.into(),
             content: content.map(Into::into),
         };
-        let offer = |rules| chasm_model::AlwaysOffer::Rules { rules };
-        let option = |label: &str| chasm_model::AlwaysOffer::Option {
-            option_id: "o".into(),
+        let option = |id: &str, label: &str| AlwaysOffer::Option {
+            option_id: id.into(),
             label: label.into(),
             warning: None,
         };
-        let receipt = |offer: Option<&chasm_model::AlwaysOffer>, granted: &[_]| {
-            let (label, granted) = always_receipt(offer, granted);
-            (label, granted.unwrap_or_default())
+        let receipt = |always: Option<AlwaysOffer>, rules: &[chasm_model::PermissionRule]| {
+            let req = Request::Approval {
+                tool: "Bash".into(),
+                input: serde_json::json!({"command": "ls"}),
+                item: None,
+                always,
+                options: None,
+                subagent: None,
+                flagged: None,
+            };
+            let how = Resolution::Approved {
+                action: None,
+                always: true,
+                rules: rules.to_vec(),
+                mode: None,
+            };
+            let receipt = always_receipt(&req, &how);
+            (receipt.label, receipt.granted.unwrap_or_default())
         };
         let s = |label: &str, granted: &str| (label.to_owned(), granted.to_owned());
         // What the answer added wins over what was offered.
+        let offer = |content| AlwaysOffer::Rules {
+            rules: vec![rule("Bash", Some(content))],
+        };
         assert_eq!(
             receipt(
-                Some(&offer(vec![rule("Bash", Some("ls"))])),
-                &[rule("Bash", Some("git:*")), rule("Read", None)]
+                Some(offer("ls")),
+                &[rule("Bash", Some("git *")), rule("Read", None)]
             ),
-            s("Always allow", "Bash(git *), Read")
+            s("Allowed for session", "git …, any Read")
         );
         assert_eq!(
-            receipt(Some(&offer(vec![rule("Bash", Some("cargo test"))])), &[]),
-            s("Always allow", "Bash(cargo test)")
+            receipt(Some(offer("cargo test")), &[]),
+            s("Allowed for session", "cargo test")
         );
+        // Codex's is for the request itself, which the line names.
         assert_eq!(
-            receipt(None, &[rule("Bash", Some(":*"))]),
-            s("Always allow", "Bash(*)")
+            receipt(
+                Some(option(
+                    chasm_model::CODEX_ACCEPT_FOR_SESSION,
+                    "Allow for this session"
+                )),
+                &[]
+            ),
+            s("Allowed for session", "")
         );
+        // An agent's own option keeps its words.
         assert_eq!(
-            receipt(Some(&option("Always allow `git` commands")), &[]),
+            receipt(Some(option("o", "Always allow `git` commands")), &[]),
             s("Always allow", "git commands")
         );
         assert_eq!(
-            receipt(Some(&option("Allow for this session")), &[]),
+            receipt(Some(option("o", "Allow for this session")), &[]),
             s("Allow for this session", "")
         );
-        assert_eq!(
-            receipt(Some(&option("Always allow")), &[]),
-            s("Always allow", "")
-        );
-        assert_eq!(receipt(None, &[]), s("Always allow", ""));
+        assert_eq!(receipt(None, &[]), s("Allowed", ""));
     }
 }

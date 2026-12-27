@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use chasm_model::{
     AlwaysOffer, ChasmSource, Item, ItemBody, LiveState, OpenRequest, PromptSource, Request,
-    RunState, SubagentOutcome, ToolOutcome, TurnState,
+    RunState, SessionGrant, SubagentOutcome, ToolOutcome, TurnState,
 };
 use chasm_protocol::{
     AttentionRank, AttentionReason, Disposition, LiveSnapshot, SessionStatus, SessionSummary,
@@ -495,8 +495,14 @@ fn request_text(n: usize, request: &OpenRequest) -> String {
             ..
         } => {
             let _ = write!(out, "[{n}] approval: {tool} {}", input_summary(input));
-            if let Some(AlwaysOffer::Rules { .. } | AlwaysOffer::Option { .. }) = always {
-                out.push_str(" (approve --always allows calls like it)");
+            if let Some(grant) = SessionGrant::offered(&request.req) {
+                let _ = write!(out, " (approve --always allows {})", grant.clause());
+            } else if let Some(AlwaysOffer::Option { label, .. }) = always {
+                let _ = write!(
+                    out,
+                    " (approve --always answers “{}”)",
+                    one_line(label, 120)
+                );
             }
             out.push('\n');
         }

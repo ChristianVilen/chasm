@@ -782,21 +782,28 @@ impl Workers {
     ) -> (String, String) {
         let question = outcome.is_some_and(asks);
         let resolution = outcome.and_then(|o| o.resolution.as_ref());
+        let granted = (outcome.zip(resolution))
+            .and_then(|(o, how)| chasm_model::SessionGrant::answered(&o.req, how));
+        let kept = if granted.is_some() {
+            " for session"
+        } else {
+            ""
+        };
         match (outcome, resolution) {
             (None, _) => (String::new(), " asked for you".to_owned()),
             (Some(_), None) if question => (String::new(), " asks".to_owned()),
             (Some(_), None) => (String::new(), " waits for approval".to_owned()),
             (Some(o), Some(r)) => match (verb(r), o.by) {
                 (None, _) => (String::new(), " stopped waiting".to_owned()),
-                (Some(verb), None) => (format!("{verb} in "), "'s chat".to_owned()),
+                (Some(verb), None) => (format!("{verb}{kept} in "), "'s chat".to_owned()),
                 (Some(verb), Some(AnsweredBy::Chat { session })) if session == self.lead => {
-                    (format!("You {} ", verb.to_lowercase()), String::new())
+                    (format!("You {} ", verb.to_lowercase()), kept.to_owned())
                 }
                 (Some(verb), Some(AnsweredBy::Chat { session })) => {
                     let chat = self.session_name(session, cx);
                     (
                         format!("You {} ", verb.to_lowercase()),
-                        format!(" in {chat}'s chat"),
+                        format!("{kept} in {chat}'s chat"),
                     )
                 }
                 (Some(verb), Some(AnsweredBy::Agent { session })) => {
@@ -804,7 +811,7 @@ impl Workers {
                         true => crate::harness::short_name(harness).to_owned(),
                         false => self.session_name(session, cx),
                     };
-                    (format!("{agent} {} ", verb.to_lowercase()), String::new())
+                    (format!("{agent} {} ", verb.to_lowercase()), kept.to_owned())
                 }
             },
         }

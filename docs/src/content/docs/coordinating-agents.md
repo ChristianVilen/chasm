@@ -22,7 +22,7 @@ Agents started with `chasm agent new --detach` report to nobody, so they notify 
 
 ## Answer workers from their lead's chat
 
-While workers wait for you, their requests also show above the composer in the chat of the agent that started them, oldest first. Click **Allow** or **Deny** to answer there, and **2 more** to see the rest. Questions, plans and other requests that need more than yes or no have **Open**, which takes you to the worker's chat. So does clicking the worker's name, for **Always allow** or to deny with feedback.
+While workers wait for you, their requests also show above the composer in the chat of the agent that started them, oldest first. Click **Allow** or **Deny** to answer there, and **2 more** to see the rest. Questions, plans and other requests that need more than yes or no have **Open**, which takes you to the worker's chat. So does clicking the worker's name, for **Allow for session** or to deny with feedback.
 
 Only a click answers a worker. The approval shortcuts, and what you type in the composer, go to the agent whose chat it is. When a request has only just appeared, its buttons take half a second to work, so a click meant for the one before it doesn't answer it.
 

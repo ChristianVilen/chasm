@@ -72,6 +72,25 @@ When an agent wants to run a shell command or edit files outside its current per
 
 <p class="media-caption">Approve or deny commands inline, with model and mode controls right below.</p>
 
+### Allow for session
+
+**Allow for session** also lets similar calls through without asking, in this chat only. The button names what it allows, and its tooltip says it in words:
+
+- `git push …`: any command starting with `git push`, whatever follows it.
+- `git status`: that exact command.
+- `matching rm *.txt`: commands of that shape, where `*` stands for anything.
+- `read /tmp/…`: any file in that folder.
+- `any WebSearch`: every use of that tool.
+
+When commands are joined with `&&`, `;` or a pipe, each one has to be allowed.
+
+How long it lasts depends on the agent:
+
+- **Claude Code:** for the rest of the session. It stays after you stop and resume it, rewind it, clear its context or move it to another worktree. A fork starts without it.
+- **Codex:** for the same command in the same folder, or the same files, until Codex restarts or you clear its context. Codex also restarts after a rewind, a move and an [idle stop](/configuration/).
+
+Other agents label this option themselves, such as **Always allow**, and decide how long it lasts.
+
 ### Questions
 
 When an agent asks a multiple-choice question, press `1`–`9` to pick an option directly (`Esc` leaves the composer if you're typing so digits pick again). A question shown inside the conversation doesn't pause the agent, so `Esc` still stops the turn there: press `Tab` in the composer to move to the question, then a digit to answer it.
