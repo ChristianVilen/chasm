@@ -132,6 +132,9 @@ pub struct ColorScheme {
     // Diff text
     pub diff_added: Rgba,
     pub diff_removed: Rgba,
+    /// Behind the changed words of an added and of a removed line.
+    pub diff_added_mark: Rgba,
+    pub diff_removed_mark: Rgba,
 
     // Washes, scrims, shadows and veils
     pub wash: Rgba,
@@ -221,6 +224,52 @@ const MIN_CODE_CONTRAST: f64 = 3.5;
 /// The contrast of comments and punctuation, which themes mean to be fainter.
 const MIN_FAINT_CODE_CONTRAST: f64 = 3.0;
 
+/// The contrast code keeps on the changed words of a diff's line, and comments
+/// and punctuation there. It is lower than on the rest of the line, or the
+/// words would hardly stand out in themes whose code barely keeps that.
+const MIN_MARKED_CODE_CONTRAST: f64 = 3.0;
+const MIN_MARKED_FAINT_CONTRAST: f64 = 2.5;
+
+/// The opacity of an added and of a removed line's tint, of `run` and `fail`.
+pub const DIFF_ADDED_TINT: f32 = 0.13;
+pub const DIFF_REMOVED_TINT: f32 = 0.12;
+
+/// The background of changed words on a diff's line, which is `tone` at
+/// `tint` over `well`: part of the way to a purer `tone`, as far as `code` and
+/// `text` stay readable. A purer colour stands out at a brightness near the
+/// line's, which is what `code` is readable on.
+const fn diff_mark(
+    tone: Rgba,
+    tint: f32,
+    well: Rgba,
+    code: &SyntaxScheme,
+    text: Rgba,
+    is_dark: bool,
+) -> Rgba {
+    let line = contrast::composite_over(alpha(tone, tint), well);
+    let (pure, most) = if is_dark {
+        (contrast::with_hue_of(tone, 0.75, 0.6), 0.5_f32)
+    } else {
+        (contrast::with_hue_of(tone, 0.6, 1.), 0.35)
+    };
+    let (mut lo, mut hi) = (0_f32, most);
+    let mut at = hi;
+    let mut i = 0;
+    while i < 8 {
+        let on = contrast::composite_over(alpha(pure, at), line);
+        if contrast::contrast(text, on) >= MIN_MARKED_CODE_CONTRAST
+            && code.reads_on(on, MIN_MARKED_CODE_CONTRAST, MIN_MARKED_FAINT_CONTRAST)
+        {
+            lo = at;
+        } else {
+            hi = at;
+        }
+        at = (lo + hi) * 0.5;
+        i += 1;
+    }
+    contrast::composite_over(alpha(pure, lo), line)
+}
+
 /// Declares [`SyntaxScheme`], with what goes over all its roles.
 macro_rules! syntax_scheme {
     ($($(#[$doc:meta])* $role:ident,)*) => {
@@ -243,6 +292,19 @@ macro_rules! syntax_scheme {
                 on.tag_punctuation =
                     contrast::ensure_readable(self.tag_punctuation, surfaces, lighter, MIN_FAINT_CODE_CONTRAST);
                 on
+            }
+
+            /// Every role keeps `min` on `surface`, and comments and
+            /// punctuation `min_faint`.
+            const fn reads_on(&self, surface: Rgba, min: f64, min_faint: f64) -> bool {
+                let plain = Self {
+                    comment: self.identifier,
+                    punctuation: self.identifier,
+                    tag_punctuation: self.identifier,
+                    ..*self
+                };
+                $(contrast::contrast(self.$role, surface) >= min_faint
+                    && contrast::contrast(plain.$role, surface) >= min)&&*
             }
 
             /// Every role's name, as theme files have it, and colour.

@@ -16,6 +16,12 @@
 //! through the fenced-code cache: one text per side, the old file's lines
 //! (unchanged and removed) and the new file's (unchanged and added), so a
 //! removed line never changes how an added one parses.
+//!
+//! Where removed lines are followed by added ones, the words that changed
+//! have a stronger background ([`words`]). A block's are worked out when the
+//! first of its rows is drawn.
+
+mod words;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -25,6 +31,7 @@ use chasm_markup_view::{Lookup, SyntaxColors, highlight_lookup};
 use chasm_model::{Harness, ItemBody, ItemId, ScopeId, ToolKind, ToolResult, TurnId};
 use chasm_protocol::{ItemRev, TimelineRow};
 use chasm_ui::inline_text::{InlineText, Segment};
+use chasm_ui::scheme;
 use chasm_ui::selectable::Select;
 use gpui::{
     AnyElement, App, Context, EntityId, MouseButton, MouseDownEvent, Rgba, SharedString, div,
@@ -188,12 +195,51 @@ pub(crate) enum Row {
     },
 }
 
+/// Removed rows and the added ones right after them.
+struct Block {
+    /// Its first row, the first added one and the one past its last.
+    removed: usize,
+    added: usize,
+    end: usize,
+    /// Each row's changed words, once worked out.
+    words: Option<Vec<Words>>,
+}
+
+/// The changed parts of a row's text, in order.
+pub(crate) type Words = Rc<[Range<usize>]>;
+
+/// The blocks of `rows` that have both removed and added rows, in order.
+fn blocks(rows: &[Row]) -> Vec<Block> {
+    let run = |from: usize, of: Sign| {
+        (rows[from..].iter())
+            .take_while(|row| matches!(row, Row::Line { sign, .. } if *sign == of))
+            .count()
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < rows.len() {
+        let added = at + run(at, Sign::Removed);
+        let end = added + run(added, Sign::Added);
+        if at < added && added < end {
+            out.push(Block {
+                removed: at,
+                added,
+                end,
+                words: None,
+            });
+        }
+        at = end.max(at + 1);
+    }
+    out
+}
+
 /// An edit's rows, ready to draw, and their highlighting once known.
 pub(crate) struct Prepared {
     lang: SharedString,
     /// The sides used to style the rows. Only removed rows draw from the old text.
     sides: [SharedString; 2],
     pub rows: Vec<Row>,
+    blocks: Vec<Block>,
     pub added: usize,
     pub removed: usize,
     /// Rows past [`DIFF_ROWS`], not shown.
@@ -301,6 +347,7 @@ impl Prepared {
         Self {
             lang: lang(path).into(),
             sides: [old, new.into()],
+            blocks: blocks(&rows),
             rows,
             added,
             removed,
@@ -348,6 +395,24 @@ impl Prepared {
             return None;
         };
         self.sides[usize::from(*new)].get(range.clone())
+    }
+
+    /// The changed words of row `row`, where its line was replaced by one
+    /// like it or replaced one.
+    pub(crate) fn words(&mut self, row: usize) -> Option<Words> {
+        let ix = self.blocks.partition_point(|b| b.end <= row);
+        let block = self.blocks.get(ix).filter(|b| b.removed <= row)?;
+        let (removed, added, end) = (block.removed, block.added, block.end);
+        if block.words.is_none() {
+            let lines = |rows: Range<usize>| -> Vec<&str> {
+                rows.map(|row| self.text(row).unwrap_or("")).collect()
+            };
+            let changed = words::changed(&lines(removed..added), &lines(added..end));
+            let words = changed.into_iter().flatten().map(Rc::from).collect();
+            self.blocks[ix].words = Some(words);
+        }
+        let words = self.blocks[ix].words.as_ref()?.get(row - removed)?;
+        (!words.is_empty()).then(|| words.clone())
     }
 
     /// Releases the styled copies of the rows. Their text and syntax tokens
@@ -568,16 +633,19 @@ impl DiffCache {
     ) -> Vec<AnyElement> {
         let prepared = self.get(edit);
         let segments = prepared.segments(0..prepared.rows.len(), colors, view, cx);
-        let mut out: Vec<AnyElement> = (prepared.rows.iter().zip(segments.iter()))
+        let words: Vec<_> = (0..prepared.rows.len())
+            .map(|row| prepared.words(row))
+            .collect();
+        let mut out: Vec<AnyElement> = (prepared.rows.iter().zip(&segments).zip(words))
             .enumerate()
-            .map(|(i, (row, code))| {
+            .map(|(i, ((row, code), words))| {
                 // A gap between hunks has no text to copy.
                 let select = (!matches!(row, Row::Gap)).then_some(select).flatten();
                 let select = select.map(|select| Select {
                     key: (select.key.0, select.key.1 + i),
                     ..select.clone()
                 });
-                draw_row(row, code, select, open.clone())
+                draw_row(row, code, words, select, open.clone())
             })
             .collect();
         if prepared.hidden > 0 {
@@ -600,11 +668,12 @@ impl DiffCache {
 pub(crate) type OpenLine = Rc<dyn Fn(Option<u32>, &mut gpui::Window, &mut App)>;
 
 /// One row: the number in 4ch, a space, the sign in 2ch, then the code,
-/// which alone is selectable. With `open` and `select`, whose key names
+/// which alone is selectable, `words` of it marked. With `open` and `select`, whose key names
 /// it, a line opens its file at it on a click.
 pub(crate) fn draw_row(
     row: &Row,
     code: &[Segment],
+    words: Option<Words>,
     select: Option<Select>,
     open: Option<OpenLine>,
 ) -> AnyElement {
@@ -619,6 +688,7 @@ pub(crate) fn draw_row(
         _ => None,
     };
     let (bg, bar, gutter) = tint(sign);
+    let mark = mark(sign);
     let over = hovered(sign);
     let number = match (row, number) {
         (Row::Gap, _) => format!("{:>4} ", "⋯"),
@@ -636,7 +706,9 @@ pub(crate) fn draw_row(
         ..Segment::default()
     };
     let gutter = InlineText::new(vec![tinted(number), tinted(sign.to_owned())]);
-    let code = InlineText::new(code.to_vec()).selectable(select);
+    let code = InlineText::new(code.to_vec())
+        .marked(words.unwrap_or_default(), mark.into())
+        .selectable(select);
     let code = match opens {
         Some(_) => code.inherit_cursor(),
         None => code,
@@ -681,16 +753,25 @@ fn hovered(sign: Sign) -> Rgba {
 pub(crate) fn tint(sign: Sign) -> (Rgba, Rgba, Rgba) {
     match sign {
         Sign::Added => (
-            style::alpha(style::run(), 0.13),
+            style::alpha(style::run(), scheme::DIFF_ADDED_TINT),
             style::alpha(style::run(), 0.6),
             style::diff_added(),
         ),
         Sign::Removed => (
-            style::alpha(style::fail(), 0.12),
+            style::alpha(style::fail(), scheme::DIFF_REMOVED_TINT),
             style::alpha(style::fail(), 0.6),
             style::diff_removed(),
         ),
         Sign::Same => (transparent(), transparent(), style::faint()),
+    }
+}
+
+/// The background of a row's changed words, by its sign.
+pub(crate) fn mark(sign: Sign) -> Rgba {
+    match sign {
+        Sign::Added => style::diff_added_mark(),
+        Sign::Removed => style::diff_removed_mark(),
+        Sign::Same => transparent(),
     }
 }
 
@@ -1057,7 +1138,7 @@ impl ChatView {
                     let rows = self.diff_rows(edit, Some(&select), cx);
                     next += rows.len();
                     if !body.is_empty() && !rows.is_empty() {
-                        body.push(draw_row(&Row::Gap, &[], None, None));
+                        body.push(draw_row(&Row::Gap, &[], None, None, None));
                     }
                     body.extend(rows);
                 }
@@ -1108,6 +1189,59 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Every row's text, its changed words in brackets.
+    fn worded(prepared: &mut Prepared) -> Vec<String> {
+        (0..prepared.rows.len())
+            .map(|row| {
+                let words = prepared.words(row).unwrap_or_default();
+                let mut text = prepared.text(row).unwrap_or("⋯").to_owned();
+                for range in words.iter().rev() {
+                    text.insert(range.end, ']');
+                    text.insert(range.start, '[');
+                }
+                text
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_the_changed_words_of_a_replaced_line_are_marked() {
+        let edit = replacement(
+            "let a = 1;\nlet wait = limit.unwrap_or(30);\nend",
+            "let a = 1;\nlet wait = limit.unwrap_or(60);\nend",
+        );
+        let mut prepared = Prepared::new("a.rs", &[edit.clone(), edit]);
+        let once = [
+            "let a = 1;",
+            "let wait = limit.unwrap_or([30]);",
+            "let wait = limit.unwrap_or([60]);",
+            "end",
+        ];
+        let both: Vec<_> = once.into_iter().chain(["⋯"]).chain(once).collect();
+        // Whichever row is drawn first.
+        assert!(prepared.words(7).is_some());
+        assert_eq!(worded(&mut prepared), both);
+    }
+
+    #[test]
+    fn a_line_only_added_or_removed_has_no_words_marked() {
+        let line = |sign, text: &str| (sign, text.to_owned());
+        let hunk = |lines| super::Hunk { start: None, lines };
+        let mut prepared = Prepared::new(
+            "a.rs",
+            &[
+                hunk(vec![
+                    line(Sign::Added, "one two three"),
+                    line(Sign::Same, "x"),
+                    line(Sign::Removed, "one two four"),
+                ]),
+                // Another hunk's lines replace nothing of the last one's.
+                hunk(vec![line(Sign::Added, "one two five")]),
+            ],
+        );
+        assert!((0..prepared.rows.len()).all(|row| prepared.words(row).is_none()));
+    }
 
     fn numbered(prepared: &Prepared) -> Vec<String> {
         (prepared.rows.iter())

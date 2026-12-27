@@ -4,8 +4,8 @@ use chasm_config::ThemeId;
 
 use super::presets::ansi;
 use super::{
-    ColorScheme, HighlightScheme, MarkupScheme, SyntaxScheme, TerminalScheme, alpha, rgb,
-    rgb_bytes, rgba,
+    ColorScheme, DIFF_ADDED_TINT, DIFF_REMOVED_TINT, HighlightScheme, MarkupScheme, SyntaxScheme,
+    TerminalScheme, alpha, diff_mark, rgb, rgb_bytes, rgba,
 };
 
 const BLACK: gpui::Rgba = rgb(0x000000);
@@ -15,6 +15,9 @@ const SEL: gpui::Rgba = rgb(0x2b2e36);
 const MUTED: gpui::Rgba = rgb(0x8d919b);
 const FAINT: gpui::Rgba = rgb(0x767a84);
 const WELL: gpui::Rgba = rgb(0x0f1013);
+const RUN: gpui::Rgba = rgb(0x6fcf97);
+const FAIL: gpui::Rgba = rgb(0xef6b73);
+const TEXT2: gpui::Rgba = rgb(0xb4b7bf);
 const TY: gpui::Rgba = rgb(0x7fcdd8);
 
 /// Bright enough for a diff's tinted rows as it is.
@@ -76,16 +79,16 @@ pub static DEFAULT: ColorScheme = ColorScheme {
     well: WELL,
 
     text: rgb(0xd9dbe0),
-    text2: rgb(0xb4b7bf),
+    text2: TEXT2,
     image_canvas: rgb(0xffffff),
     strong: rgb(0xeceef2),
     soft: rgb(0xb6bac3),
     muted: MUTED,
     faint: FAINT,
 
-    run: rgb(0x6fcf97),
+    run: RUN,
     wait: WAIT,
-    fail: rgb(0xef6b73),
+    fail: FAIL,
     hot: rgb(0xff8a5c),
     merged: rgb(0xb48ef0),
     draft: MUTED,
@@ -97,6 +100,8 @@ pub static DEFAULT: ColorScheme = ColorScheme {
 
     diff_added: rgb(0xa8e0bf),
     diff_removed: rgb(0xf0a3a8),
+    diff_added_mark: diff_mark(RUN, DIFF_ADDED_TINT, WELL, &SYNTAX, TEXT2, true),
+    diff_removed_mark: diff_mark(FAIL, DIFF_REMOVED_TINT, WELL, &SYNTAX, TEXT2, true),
 
     wash: rgba(0xffffff12),
     wash_dark: rgba(0x00000021),

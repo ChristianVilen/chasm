@@ -34,6 +34,7 @@ pub struct InlineText {
     blank_line: Option<Pixels>,
     hanging: Pixels,
     select: Option<Select>,
+    marked: Option<(Rc<[Range<usize>]>, Hsla)>,
     inherit_cursor: bool,
     trailing: Option<Trailing>,
     fade: Option<Fade>,
@@ -253,6 +254,7 @@ impl InlineText {
             blank_line: None,
             hanging: px(0.),
             select: None,
+            marked: None,
             inherit_cursor: false,
             trailing: None,
             fade: None,
@@ -287,6 +289,13 @@ impl InlineText {
             self.collect_text(registry, select.key);
         }
         self.select = select;
+        self
+    }
+
+    /// Fills behind `ranges` of the text, in order, with `color`, under what a
+    /// search found and the selection. Its shaping is the same as without.
+    pub fn marked(mut self, ranges: Rc<[Range<usize>]>, color: Hsla) -> Self {
+        self.marked = (!ranges.is_empty()).then_some((ranges, color));
         self
     }
 
@@ -701,6 +710,9 @@ impl Element for InlineText {
         for (line, top, left) in positioned(laid, bounds) {
             let baseline = top + shaped.baseline;
             let shown = top + shaped.line_height > clip_top && top < clip_bottom;
+            if shown && let Some((ranges, color)) = &self.marked {
+                paint_marks(ranges, *color, line, shaped, point(left, top), clip, window);
+            }
             for frag in &line.frags {
                 let piece = &shaped.pieces[frag.piece];
                 let segment = &self.segments[piece.segment];
@@ -960,6 +972,57 @@ fn size_of(lines: &[Line], shaped: &Shaped) -> Size<Pixels> {
         .fold(px(0.), Pixels::max);
     let height = lines.iter().map(|line| line_height(line, shaped)).sum();
     size(width.ceil(), height)
+}
+
+/// Fills behind the parts of `line`, at `origin`, that are in `ranges`: one
+/// box for each range, whatever segments it covers.
+fn paint_marks(
+    ranges: &[Range<usize>],
+    color: Hsla,
+    line: &Line,
+    shaped: &Shaped,
+    origin: Point<Pixels>,
+    clip: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let mut open: Option<(usize, Pixels, Pixels)> = None;
+    let mut paint = |(_, from, to): (usize, Pixels, Pixels)| {
+        let rect = Bounds::from_corners(
+            point(origin.x + from, origin.y + px(1.)),
+            point(origin.x + to, origin.y + shaped.line_height - px(1.)),
+        );
+        if rect.intersects(&clip) {
+            window.paint_quad(fill(rect, color).corner_radii(px(2.)));
+            #[cfg(test)]
+            tests::MARKED.with(|m| m.borrow_mut().push(rect));
+        }
+    };
+    for frag in &line.frags {
+        let piece = &shaped.pieces[frag.piece];
+        let (start, end) = (piece.start + frag.range.start, piece.start + frag.range.end);
+        let first = ranges.partition_point(|r| r.end <= start);
+        for (ix, range) in ranges.iter().enumerate().skip(first) {
+            if range.start >= end {
+                break;
+            }
+            let at = |ix: usize| {
+                frag.x + piece.line.x_for_index(ix - piece.start)
+                    - piece.line.x_for_index(frag.range.start)
+            };
+            let (from, to) = (at(range.start.max(start)), at(range.end.min(end)));
+            match &mut open {
+                Some((of, _, until)) if *of == ix => *until = to,
+                _ => {
+                    if let Some(done) = open.replace((ix, from, to)) {
+                        paint(done);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(done) = open {
+        paint(done);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1616,6 +1679,8 @@ mod tests {
         pub static PAINTED: Cell<usize> = const { Cell::new(0) };
         /// Fragments cut from their shaped piece, on this thread.
         pub static CUT: Cell<usize> = const { Cell::new(0) };
+        /// The boxes painted behind marked ranges, on this thread.
+        pub static MARKED: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(Vec::new()) };
     }
 
     /// `paragraph` in a 200 px window `top` px into it, as a list clips
@@ -1764,6 +1829,39 @@ mod tests {
         assert!((100..150).contains(&painted), "{painted} fragments painted");
         // Each one cut once, after one cut past those above.
         assert!(cut <= painted + 1, "{cut} cuts for {painted} fragments");
+    }
+
+    #[gpui::test]
+    fn a_marked_range_is_one_box_over_segments_and_one_per_line(cx: &mut gpui::TestAppContext) {
+        let paint = |wrap: f32, cx: &mut gpui::VisualTestContext| {
+            MARKED.with(|m| m.borrow_mut().clear());
+            cx.draw(Point::default(), size(px(wrap), px(200.)), |_, _| {
+                gpui::div()
+                    .w(px(wrap))
+                    .text_size(px(12.))
+                    .line_height(px(20.))
+                    .child(
+                        InlineText::new(["let ", "wait", " = ", "thirty"].map(|text| Segment {
+                            text: text.into(),
+                            ..Default::default()
+                        }))
+                        .marked([4..11, 13..17].into(), gpui::red()),
+                    )
+            });
+            MARKED.with(|m| m.borrow().clone())
+        };
+        let cx = cx.add_empty_window();
+        let one = paint(800., cx);
+        assert_eq!(one.len(), 2, "{one:?}");
+        assert!(one[0].right() < one[1].left());
+        assert!(
+            one.iter()
+                .all(|b| b.top() == px(1.) && b.bottom() == px(19.))
+        );
+        // Wrapped, a range on two lines has a box on each.
+        let wrapped = paint(30., cx);
+        assert!(wrapped.len() > 2, "{wrapped:?}");
+        assert!(wrapped[1].top() > wrapped[0].top());
     }
 
     #[gpui::test]

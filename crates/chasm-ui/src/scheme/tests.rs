@@ -362,6 +362,33 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
             );
         }
 
+        for (name, mark, row) in [
+            (
+                "added",
+                s.diff_added_mark,
+                composite_over(super::alpha(s.run, super::DIFF_ADDED_TINT), s.well),
+            ),
+            (
+                "removed",
+                s.diff_removed_mark,
+                composite_over(super::alpha(s.fail, super::DIFF_REMOVED_TINT), s.well),
+            ),
+        ] {
+            check(&format!("text2 on {name} mark"), s.text2, mark, 2.99);
+            for (role, fg) in s.well_syntax.roles() {
+                let min = match role {
+                    "comment" | "punctuation" | "tag_punctuation" => 2.49,
+                    _ => 2.99,
+                };
+                check(&format!("{role} on {name} mark"), fg, mark, min);
+            }
+            let apart = [mark.r - row.r, mark.g - row.g, mark.b - row.b]
+                .into_iter()
+                .map(|d| (d * 255.).abs())
+                .fold(0., f32::max);
+            assert!(apart >= 10., "{id}: {name} mark is {apart:.0} off its row");
+        }
+
         for (label, fg) in [
             ("alert_note", s.markup.alert_note),
             ("alert_tip", s.markup.alert_tip),

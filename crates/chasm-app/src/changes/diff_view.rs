@@ -623,6 +623,7 @@ impl ChangesView {
             .pop()
             .map(|code| code.to_vec())
             .unwrap_or_default();
+        let words = prepared.words(row).unwrap_or_default();
         let prepared = &**prepared;
         let line = review::line(prepared, row);
         let covered = |draft: bool| {
@@ -647,6 +648,7 @@ impl ChangesView {
             _ => diff::Sign::Same,
         };
         let (bg, bar, tint) = diff::tint(sign);
+        let code = InlineText::new(code).marked(words, diff::mark(sign).into());
         let version = |version| {
             let color = match version {
                 Version::Head => style::merged(),
@@ -815,17 +817,13 @@ impl ChangesView {
                     .min_w_0()
                     .pr(style::space::S12)
                     .whitespace_normal()
-                    .child(InlineText::new(code).hanging(ch * 4.).selectable(select)),
+                    .child(code.hanging(ch * 4.).selectable(select)),
                 false => div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .pr(style::space::S12)
-                    .child(
-                        div()
-                            .ml(-scroll_x)
-                            .child(InlineText::new(code).selectable(select)),
-                    ),
+                    .child(div().ml(-scroll_x).child(code.selectable(select))),
             })
             .into_any_element()
     }

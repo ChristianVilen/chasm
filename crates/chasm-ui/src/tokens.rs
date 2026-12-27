@@ -205,6 +205,10 @@ pub mod color {
         diff_added,
         /// The text of a removed line in a diff.
         diff_removed,
+        /// Behind the changed words of an added line in a diff.
+        diff_added_mark,
+        /// Behind the changed words of a removed line in a diff.
+        diff_removed_mark,
         /// A subtle wash behind key caps and meters on a surface.
         wash,
         /// A dark wash behind a key cap on an accent fill.

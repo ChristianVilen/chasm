@@ -1,0 +1,412 @@
+//! Which words changed between the lines a diff removed and those it added
+//! in their place.
+//!
+//! A block's lines are paired in order, so that the pairs have the most in
+//! common in total, and a line with no other line enough like it is left
+//! alone. The work for a block is bounded by [`WORK`], whatever its lines
+//! are, so it can be done as the block is first drawn.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+/// The least two lines have in common to be marked, as a share of what is
+/// in both.
+const ALIKE: f32 = 0.6;
+
+/// Steps spent on a block at most: tokens compared and lines weighed
+/// against each other. What is left when they are spent isn't marked.
+const WORK: usize = 200_000;
+
+/// Tokens that differ between two lines at most, past which they are taken
+/// for different.
+const EDITS: usize = 256;
+
+/// The parts of a line that changed, as byte ranges in order.
+pub(super) type Marks = Vec<Range<usize>>;
+
+/// A word, a run of blanks or a single other character.
+struct Token {
+    /// The same for the same text anywhere in the block.
+    id: u32,
+    end: usize,
+    /// How much it counts for two lines being alike.
+    weight: u32,
+}
+
+struct Line<'a> {
+    text: &'a str,
+    tokens: Vec<Token>,
+    weight: u32,
+    /// Its tokens' ids and weights by id, repeats summed.
+    bag: Vec<(u32, u32)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Word,
+    Blank,
+    Other,
+}
+
+fn kind(c: char) -> Kind {
+    match c {
+        c if c.is_alphanumeric() || c == '_' => Kind::Word,
+        c if c.is_whitespace() => Kind::Blank,
+        _ => Kind::Other,
+    }
+}
+
+impl<'a> Line<'a> {
+    fn new(text: &'a str, ids: &mut HashMap<&'a str, u32>) -> Self {
+        let mut tokens: Vec<Token> = Vec::new();
+        let mut chars = text.char_indices().peekable();
+        while let Some((start, c)) = chars.next() {
+            let of = kind(c);
+            let mut count = 1;
+            if of != Kind::Other {
+                while chars.next_if(|(_, c)| kind(*c) == of).is_some() {
+                    count += 1;
+                }
+            }
+            let end = chars.peek().map_or(text.len(), |(at, _)| *at);
+            let next = ids.len() as u32;
+            tokens.push(Token {
+                id: *ids.entry(&text[start..end]).or_insert(next),
+                end,
+                // Brackets and commas are in most lines of code, so words
+                // tell more.
+                weight: match of {
+                    Kind::Word => count + 1,
+                    Kind::Blank => 0,
+                    Kind::Other => 1,
+                },
+            });
+        }
+        let mut bag: Vec<(u32, u32)> = (tokens.iter())
+            .filter(|t| t.weight > 0)
+            .map(|t| (t.id, t.weight))
+            .collect();
+        bag.sort_unstable();
+        bag.dedup_by(|b, a| {
+            a.0 == b.0 && {
+                a.1 += b.1;
+                true
+            }
+        });
+        Self {
+            text,
+            weight: tokens.iter().map(|t| t.weight).sum(),
+            tokens,
+            bag,
+        }
+    }
+
+    fn start(&self, token: usize) -> usize {
+        token.checked_sub(1).map_or(0, |t| self.tokens[t].end)
+    }
+}
+
+/// The share of both lines that `common` in each is.
+fn share(a: &Line, b: &Line, common: u32) -> f32 {
+    match a.weight + b.weight {
+        0 => 0.,
+        both => 2. * common as f32 / both as f32,
+    }
+}
+
+/// The most two lines can have in common: the tokens in both, in any order.
+fn most_alike(a: &Line, b: &Line) -> f32 {
+    let (mut i, mut j, mut common) = (0, 0, 0);
+    while let (Some(x), Some(y)) = (a.bag.get(i), b.bag.get(j)) {
+        match x.0.cmp(&y.0) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                common += x.1.min(y.1);
+                (i, j) = (i + 1, j + 1);
+            }
+        }
+    }
+    share(a, b, common)
+}
+
+/// Two lines compared: how alike they are and the tokens not in the other.
+struct Compared {
+    alike: f32,
+    changed: [Vec<bool>; 2],
+}
+
+/// Compares `a` and `b` by the fewest tokens to take out and put in
+/// (Myers), or `None` if they are too different or `work` is spent.
+fn compare(a: &Line, b: &Line, work: &mut usize) -> Option<Compared> {
+    let same = |i: usize, j: usize| a.tokens[i].id == b.tokens[j].id;
+    let (n, m) = (a.tokens.len(), b.tokens.len());
+    let mut spend = |steps: usize| {
+        *work = work.saturating_sub(steps);
+        *work > 0
+    };
+    // How far in `a` each diagonal got, by the edits made: diagonal `k` is
+    // at `(k + d) / 2` of round `d`.
+    let mut rounds: Vec<Vec<usize>> = Vec::new();
+    'search: for d in 0..=(n + m).min(EDITS) {
+        let mut round = Vec::with_capacity(d + 1);
+        for at in 0..=d {
+            // A diagonal is `added` tokens put in and `at` taken out.
+            let added = d - at;
+            let last = rounds.last();
+            let taken = (at > 0).then(|| last.map_or(0, |l| l[at - 1] + 1));
+            let put = (added > 0).then(|| last.map_or(0, |l| l[at]));
+            let mut x = taken.into_iter().chain(put).max().unwrap_or(0);
+            let from = x;
+            while let Some(y) = (x + added).checked_sub(at)
+                && x < n
+                && y < m
+                && same(x, y)
+            {
+                x += 1;
+            }
+            if !spend(1 + x - from) {
+                return None;
+            }
+            round.push(x);
+            if x >= n && x + added >= m + at {
+                rounds.push(round);
+                break 'search;
+            }
+        }
+        rounds.push(round);
+        if d == EDITS {
+            return None;
+        }
+    }
+    let mut changed = [vec![true; n], vec![true; m]];
+    let mut common = 0;
+    let mut at = rounds.last()?.len() - 1;
+    let mut x = n;
+    for d in (0..rounds.len()).rev() {
+        let added = d - at;
+        let taken = (at > 0).then(|| rounds[d - 1][at - 1] + 1);
+        let put = (added > 0).then(|| rounds[d - 1][at]);
+        let from = taken.into_iter().chain(put).max().unwrap_or(0);
+        while x > from {
+            x -= 1;
+            changed[0][x] = false;
+            changed[1][x + added - at] = false;
+            common += a.tokens[x].weight;
+        }
+        if taken == Some(from) && taken >= put {
+            at -= 1;
+            x = from - 1;
+        }
+    }
+    Some(Compared {
+        alike: share(a, b, common),
+        changed,
+    })
+}
+
+/// The changed tokens of `line` as ranges, those with only blanks between
+/// them as one. Its indentation is no change to mark.
+fn ranges(line: &Line, changed: &[bool]) -> Marks {
+    let mut out: Marks = Vec::new();
+    let mut blank = false;
+    for (i, token) in line.tokens.iter().enumerate() {
+        let start = line.start(i);
+        if changed[i] {
+            match out.last_mut() {
+                Some(last) if last.end == start || blank => last.end = token.end,
+                _ => out.push(start..token.end),
+            }
+            blank = true;
+        } else {
+            blank &= token.weight == 0;
+        }
+    }
+    // The blanks around words aren't marked with them.
+    for range in &mut out {
+        let words = &line.text[range.clone()];
+        if !words.trim().is_empty() {
+            range.end -= words.len() - words.trim_end().len();
+            range.start += words.len() - words.trim_start().len();
+        }
+    }
+    out.retain(|r| r.start > 0 || !line.text[r.clone()].trim().is_empty());
+    out
+}
+
+/// The changed words of lines `old` replaced by `new`, line by line.
+pub(super) fn changed(old: &[&str], new: &[&str]) -> [Vec<Marks>; 2] {
+    let mut out = [vec![Marks::new(); old.len()], vec![Marks::new(); new.len()]];
+    for (i, j, marks) in paired(old, new) {
+        let [a, b] = marks;
+        out[0][i] = a;
+        out[1][j] = b;
+    }
+    out
+}
+
+/// The lines of `old` and `new` that go together, in order, and what
+/// changed in each.
+pub(super) fn paired(old: &[&str], new: &[&str]) -> Vec<(usize, usize, [Marks; 2])> {
+    let bytes: usize = old.iter().chain(new).map(|l| l.len()).sum();
+    let cells = old.len() * new.len();
+    if cells == 0 || bytes > WORK || cells > WORK / 20 {
+        return Vec::new();
+    }
+    let mut ids = HashMap::new();
+    let old: Vec<Line> = old.iter().map(|l| Line::new(l, &mut ids)).collect();
+    let new: Vec<Line> = new.iter().map(|l| Line::new(l, &mut ids)).collect();
+    let mut work = WORK;
+    let mut compared: Vec<Option<Compared>> = Vec::with_capacity(cells);
+    for a in &old {
+        for b in &new {
+            work = work.saturating_sub(1 + (a.bag.len() + b.bag.len()) / 4);
+            compared.push(
+                (work > 0 && most_alike(a, b) >= ALIKE)
+                    .then(|| compare(a, b, &mut work))
+                    .flatten()
+                    .filter(|c| c.alike >= ALIKE),
+            );
+        }
+    }
+    // The most in common from each pair of lines on.
+    let wide = new.len() + 1;
+    let mut best = vec![0f32; (old.len() + 1) * wide];
+    let alike = |i: usize, j: usize| compared[i * new.len() + j].as_ref().map(|c| c.alike);
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            let skip = best[(i + 1) * wide + j].max(best[i * wide + j + 1]);
+            let both = alike(i, j).map_or(0., |s| s + best[(i + 1) * wide + j + 1]);
+            best[i * wide + j] = skip.max(both);
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() && j < new.len() {
+        let here = best[i * wide + j];
+        if let Some(c) = &compared[i * new.len() + j]
+            && c.alike + best[(i + 1) * wide + j + 1] >= here
+        {
+            out.push((
+                i,
+                j,
+                [
+                    ranges(&old[i], &c.changed[0]),
+                    ranges(&new[j], &c.changed[1]),
+                ],
+            ));
+            (i, j) = (i + 1, j + 1);
+        } else if best[(i + 1) * wide + j] >= here {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `old` replaced by `new`, each line's changed words in brackets.
+    fn marked(old: &[&str], new: &[&str]) -> [Vec<String>; 2] {
+        let show = |lines: &[&str], marks: &[Marks]| {
+            (lines.iter().zip(marks))
+                .map(|(line, marks)| {
+                    let mut line = line.to_string();
+                    for range in marks.iter().rev() {
+                        line.insert(range.end, ']');
+                        line.insert(range.start, '[');
+                    }
+                    line
+                })
+                .collect()
+        };
+        let [a, b] = changed(old, new);
+        [show(old, &a), show(new, &b)]
+    }
+
+    #[track_caller]
+    fn one(old: &str, new: &str) {
+        let plain = |s: &str| s.replace(['[', ']'], "");
+        assert_eq!(
+            marked(&[&plain(old)], &[&plain(new)]),
+            [vec![old.to_owned()], vec![new.to_owned()]]
+        );
+    }
+
+    #[test]
+    fn whole_words_are_marked() {
+        one("unwrap_or([30])", "unwrap_or([60])");
+        one("let [first] = next(a);", "let [last] = next(a);");
+        one("fn go(a: u32) {", "fn go(a: u32[, b: u32]) {");
+        one("the [größte] ünit of it", "the [kleinste] ünit of it");
+        one("a word [waiting] here", "a word [next in] here");
+        // Words changed next to each other are one mark.
+        one(
+            "a reader waits [for the] lock",
+            "a reader waits [on no] lock",
+        );
+    }
+
+    #[test]
+    fn changed_indentation_is_not_marked() {
+        one("call(first, second);", "    call(first, second);");
+        one("\t\tcall(first, second);", "    call(first, second);");
+        one("call(first, [second]);", "    call(first, [third]);");
+        one("call(first, second)[)];", "    call(first, second);");
+        // The lines still go together.
+        let pairs = paired(
+            &["call(first, second);"],
+            &["{", "    call(first, second);"],
+        );
+        assert_eq!(pairs.len(), 1);
+    }
+
+    #[test]
+    fn lines_with_little_in_common_are_not_marked() {
+        one("let counts = read(path)?;", "for file in &self.files {");
+        one("sleep(SECOND).await;", "let wait = retry.next().ok_or(e)?;");
+        one("", "a");
+    }
+
+    #[test]
+    fn a_line_goes_with_the_one_like_it_wherever_that_is() {
+        assert_eq!(
+            marked(
+                &["    set(session, rev, text)?;", "    done(session)"],
+                &[
+                    "    let Some(open) = find(id) else {",
+                    "        return Ok(());",
+                    "    };",
+                    "    set(session, open.rev, text)?;",
+                    "    finish(open)",
+                ],
+            ),
+            [
+                vec!["    set(session, rev, text)?;", "    done(session)"],
+                vec![
+                    "    let Some(open) = find(id) else {",
+                    "        return Ok(());",
+                    "    };",
+                    "    set(session, [open.]rev, text)?;",
+                    "    finish(open)",
+                ]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_word_in_a_very_long_line_is_marked_and_too_much_is_left_alone() {
+        let long: Vec<String> = (0..10_000).map(|i| format!("w{i}")).collect();
+        let old = long.join(" ");
+        let new = old.replace("w5000 ", "other ");
+        let [a, b] = changed(&[&old], &[&new]);
+        assert_eq!(&old[a[0][0].clone()], "w5000");
+        assert_eq!(&new[b[0][0].clone()], "other");
+
+        let many: Vec<&str> = long.iter().map(String::as_str).collect();
+        assert!(paired(&many, &many).is_empty());
+    }
+}

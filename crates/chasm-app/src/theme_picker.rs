@@ -457,8 +457,9 @@ impl ThemePicker {
         let colors = style::well_syntax_colors();
         let shown = 0..self.edit.rows.len();
         let code = (self.edit).segments(shown, Some(&colors), cx.entity_id(), cx);
-        (self.edit.rows.iter().zip(&code))
-            .map(|(row, code)| draw_row(row, code, None, None))
+        let words: Vec<_> = (0..code.len()).map(|row| self.edit.words(row)).collect();
+        (self.edit.rows.iter().zip(&code).zip(words))
+            .map(|((row, code), words)| draw_row(row, code, words, None, None))
             .collect()
     }
 

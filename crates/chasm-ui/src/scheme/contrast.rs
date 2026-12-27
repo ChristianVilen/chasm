@@ -297,6 +297,29 @@ const fn linear_to_srgb(v: f64) -> f32 {
     nearest as f32 / 255.
 }
 
+/// `color`'s hue at this saturation and brightness.
+pub(crate) const fn with_hue_of(color: Rgba, saturation: f32, value: f32) -> Rgba {
+    const fn max(a: f32, b: f32) -> f32 {
+        if a > b { a } else { b }
+    }
+    let most = max(color.r, max(color.g, color.b));
+    let span = most + max(-color.r, max(-color.g, -color.b));
+    if span <= 0. {
+        return Rgba {
+            r: value,
+            g: value,
+            b: value,
+            a: 1.,
+        };
+    }
+    Rgba {
+        r: value * (1. - saturation * (most - color.r) / span),
+        g: value * (1. - saturation * (most - color.g) / span),
+        b: value * (1. - saturation * (most - color.b) / span),
+        a: 1.,
+    }
+}
+
 const fn highlight_meets_all(
     color: Rgba,
     a: f32,

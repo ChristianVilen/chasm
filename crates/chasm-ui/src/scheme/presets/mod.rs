@@ -72,6 +72,7 @@ use super::{
     ColorScheme, HighlightScheme, MarkupScheme, SyntaxScheme, TerminalScheme, alpha, mix, rgb,
     rgb_bytes, rgba, rgba_to_bytes,
 };
+use super::{DIFF_ADDED_TINT, DIFF_REMOVED_TINT, diff_mark};
 
 pub use alabaster::ALABASTER;
 pub use andromeda::ANDROMEDA;
@@ -253,8 +254,8 @@ pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme 
     let cyan = ensure_readable(a.cyan, &[s.bg, s.panel], is_dark, MIN_AA_CONTRAST);
     let ask = ensure_readable(a.ask, &[s.bg], is_dark, MIN_FAINT_CONTRAST);
 
-    let diff_add_bg = composite_over(alpha(green, 0.13), s.well);
-    let diff_rem_bg = composite_over(alpha(red, 0.12), s.well);
+    let diff_add_bg = composite_over(alpha(green, DIFF_ADDED_TINT), s.well);
+    let diff_rem_bg = composite_over(alpha(red, DIFF_REMOVED_TINT), s.well);
 
     // On light themes text is also what code in no class is drawn in, on wells
     // that may be darker than any row.
@@ -445,6 +446,8 @@ pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme 
 
         diff_added,
         diff_removed,
+        diff_added_mark: diff_mark(green, DIFF_ADDED_TINT, s.well, &well_syntax, text2, is_dark),
+        diff_removed_mark: diff_mark(red, DIFF_REMOVED_TINT, s.well, &well_syntax, text2, is_dark),
 
         wash: if is_dark {
             rgba(0xffffff12)
