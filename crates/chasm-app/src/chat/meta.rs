@@ -548,26 +548,42 @@ pub(crate) fn usage_rows(usage: &ChatUsage) -> Vec<(&'static str, String)> {
         rows.push(("Of those, cached", ktok(usage.cached)));
     }
     rows.push(("Tokens out", ktok(usage.output)));
-    if let Some(cost) = usage.cost_usd {
-        let about = if usage.cost_partial {
-            "at least"
-        } else {
-            "about"
-        };
-        rows.push((
-            "Cost",
-            match cost {
-                0.005.. => format!("{about} ${cost:.2}"),
-                _ => "under $0.01".to_owned(),
-            },
-        ));
-    }
+    rows.extend(cost_in_words(usage).map(|cost| ("Cost", cost)));
     rows
+}
+
+/// What it cost, as far as that is known.
+pub(crate) fn cost_in_words(usage: &ChatUsage) -> Option<String> {
+    Some(match usage.cost_usd? {
+        // Free as far as is known says nothing of the rest.
+        ..=0. if usage.cost_partial => return None,
+        ..0.005 if usage.cost_partial => "at least a fraction of a cent".to_owned(),
+        cost if usage.cost_partial => format!("at least {}", cost_amount(cost)),
+        ..=0. => "$0".to_owned(),
+        ..0.005 => "under $0.01".to_owned(),
+        cost => format!("about {}", cost_amount(cost)),
+    })
+}
+
+/// `cost` in dollars, without cents from a hundred up.
+pub(crate) fn cost_amount(cost: f64) -> String {
+    if cost < 99.995 {
+        return format!("${cost:.2}");
+    }
+    let whole = format!("{cost:.0}");
+    let mut out = String::from("$");
+    for (at, digit) in whole.chars().enumerate() {
+        if at > 0 && (whole.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// What the figures leave out or don't say by themselves.
 fn usage_notes(usage: &ChatUsage) -> Vec<&'static str> {
-    let cost = (usage.cost_usd.is_some())
+    let cost = (cost_in_words(usage).is_some())
         .then_some("Cost is the agent's estimate at API prices, not what a subscription charges.");
     let continued = (usage.continued)
         .then_some("Leaves out the earlier conversation this chat continues from.");
@@ -646,6 +662,16 @@ pub(super) mod tests {
         usage.continued = true;
         assert_eq!(figures(&usage)[3], "at least $3.40");
         assert_eq!(usage_notes(&usage).len(), 2);
+        usage.cost_usd = Some(0.001);
+        assert_eq!(figures(&usage)[3], "at least a fraction of a cent");
+        usage.cost_usd = Some(0.);
+        assert_eq!(figures(&usage).len(), 3);
+        assert_eq!(usage_notes(&usage).len(), 1);
+        usage.cost_usd = Some(0.001);
+        usage.cost_partial = false;
+        assert_eq!(figures(&usage)[3], "under $0.01");
+        usage.cost_usd = Some(12_345.6);
+        assert_eq!(figures(&usage)[3], "about $12,346");
         // An agent that gives no cost and used no cache.
         usage = ChatUsage {
             input: 900,
