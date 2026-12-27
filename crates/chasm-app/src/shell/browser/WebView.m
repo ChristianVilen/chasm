@@ -64,6 +64,11 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 // the id they were sent with.
 @property NSMutableDictionary<NSNumber *, Settle> *waiting;
 @property uint32_t asked;
+// Whether the page turned light or dark out of view, so that what it last
+// painted may be the other.
+@property BOOL repaint;
+// Counts the times it was kept clear until it had painted anew.
+@property NSUInteger veils;
 // Take the keys back once shown again, as they were before it hid.
 @property BOOL focusWhenShown;
 // Keep the keys, and the page's focus, but pass what is typed to GPUI.
@@ -702,6 +707,29 @@ static void leaveTypingToPages(NSView *view) {
     class_replaceMethod(class, name, context, method_getTypeEncoding(method));
 }
 
+// Keeps a page that shows again clear until it has painted anew: into the
+// second animation frame, as the first can come before that paint. A page
+// whose scripts spin shows as it is after a while.
+static void veil(ChasmBrowser *web) {
+    NSUInteger veil = ++web.veils;
+    web.alphaValue = 0;
+    __weak ChasmBrowser *weak = web;
+    dispatch_block_t lift = ^{
+      if (weak.veils == veil)
+          weak.alphaValue = 1;
+    };
+    [web callAsyncJavaScript:@"await new Promise(done => requestAnimationFrame("
+                              "() => requestAnimationFrame(done)))"
+                   arguments:nil
+                     inFrame:nil
+              inContentWorld:WKContentWorld.defaultClientWorld
+           completionHandler:^(id result, NSError *error) {
+             lift();
+           }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(),
+                   lift);
+}
+
 void chasm_browser_show(ChasmBrowser *web, NSView *view, float x, float y, float w, float h) {
     if (web.superview != view) {
         leaveTypingToPages(view);
@@ -713,6 +741,10 @@ void chasm_browser_show(ChasmBrowser *web, NSView *view, float x, float y, float
         web.frame = frame;
     }
     web.hidden = NO;
+    if (web.repaint) {
+        web.repaint = NO;
+        veil(web);
+    }
     if (web.focusWhenShown) {
         web.focusWhenShown = NO;
         [web.window makeFirstResponder:web];
@@ -941,6 +973,7 @@ void chasm_browser_dark(ChasmBrowser *web, bool dark) {
     web.generation++;
     web.appearance =
         [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    web.repaint = web.URL && (web.hidden || !web.superview);
 }
 
 // Goes one page back in the page's history, or forward, giving up an

@@ -146,7 +146,8 @@ class UI:
                            "back"),
                 "unsupported demo command")
         # Deltas may be negative, so scroll's come after --, as page's command does.
-        allowed = {"front": ("--size",), "scroll": ("--",), "page": ("--", "--size")}.get(action, ())
+        page = ("--", "--size", "--theme", "--expect", "--expect-gone", "--gone", "--limit")
+        allowed = {"front": ("--size",), "scroll": ("--",), "page": page}.get(action, ())
         require(not any(str(arg).startswith("--") and arg not in allowed for arg in args),
                 "unsupported demo option")
         if action in ("wait-id", "click-id"):

@@ -34,6 +34,7 @@ chasm browser console                  # messages and errors; --clear empties th
 chasm browser reload
 chasm browser screenshot /tmp/page.png # works while the page is hidden too
 chasm browser screenshot /tmp/phone.png --size 390x844
+chasm browser screenshot /tmp/dark.png --theme dark   # or light
 ```
 
 - Commands wait for a page that is loading. Take a new `snapshot` after the
@@ -53,6 +54,9 @@ chasm browser screenshot /tmp/phone.png --size 390x844
   screenshots, until the user views the page. Without it the page has the size
   it last had, or 1280x800. While the user views the page, another size is
   refused.
+- `--theme` has a hidden page see that `prefers-color-scheme`, and stays and is
+  refused as `--size` is. The two work together. A page that ignores the
+  preference looks the same: switch it with its own control instead.
 - A PNG can have two pixels to each CSS pixel, so 390x844 comes as 780x1688.
 - In a hidden page `requestAnimationFrame` doesn't run, looping animations
   stand still and timers run about once a second. A screenshot first ends CSS

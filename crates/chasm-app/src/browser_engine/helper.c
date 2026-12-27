@@ -38,6 +38,7 @@ static const char LOADING[] = "Loading…";
 static const char NOT_LOCAL[] = "Only local web pages can open here.";
 
 typedef struct Freeze Freeze;
+typedef enum { NO_THEME, LIGHT, DARK } Theme;
 
 // One page. Its view holds it, so it is there in every callback of the
 // view's, also in those that WebKit answers after the page closed.
@@ -85,10 +86,10 @@ typedef struct {
         double zoom;
     } size;
     guint buttons;
-    // Counts the scales `show` gave the page: the one it has now, the one
-    // WebKit says it has drawn, and the one the window's surface shows. The
-    // surface's own size can't tell, as 640x400 points at one pixel each and
-    // 320x200 at two have the same pixels.
+    // Counts the scales `show` gave the page and the ends of its own theme:
+    // the look it has now, the one WebKit says it has drawn, and the one the
+    // window's surface shows. The surface's own size can't tell, as 640x400
+    // points at one pixel each and 320x200 at two have the same pixels.
     guint scale_now, scale_rendered, scale_painted;
     // The freeze still waiting on WebKit, and the one asked for since, which
     // starts once WebKit answers it, as when Annotate is cancelled and tried
@@ -101,6 +102,12 @@ typedef struct {
     // by the id it was sent with. The page's script waits with them.
     GHashTable *dialogs, *choosers;
     uint32_t last_asked;
+    // The page's own theme, whatever the other pages have, how many of the
+    // inspectors that gave it one WebKit is still closing, and the view of
+    // the one that does now.
+    Theme theme;
+    guint closings;
+    GtkWidget *inspector;
 } Page;
 
 static GPid broadway;
@@ -928,6 +935,164 @@ static void set_dark(gboolean dark) {
     g_object_set(settings, "gtk-application-prefer-dark-theme", dark, NULL);
 }
 
+// --- A theme of one page's own ----------------------------------------------
+
+// GTK's setting is every page's. WebKit lets only its inspector give one page
+// another, for as long as it is open: also through reloads and to other
+// sites, from a new document's start. So a page with a theme has its
+// inspector open, with no window and `FRONTEND` in place of the inspector's
+// own page. That runs in a process that never loads anything of the page's.
+static const char INSPECTOR[] = "/org/webkit/inspector/UserInterface/Main.html";
+static const char FRONTEND[] =
+    "<!doctype html><script>\n"
+    "const theme = \"%s\";\n"
+    "let id = 0;\n"
+    "const send = (method, params) => InspectorFrontendHost.sendMessageToBackend("
+    "JSON.stringify({ id: ++id, method, params }));\n"
+    // Each document's process is a target, there before it takes over the page.
+    "const heard = (message) => {\n"
+    "    if (typeof message === 'string') message = JSON.parse(message);\n"
+    "    const target = message.params?.targetInfo;\n"
+    "    if (message.method !== 'Target.targetCreated' || target.type !== 'page') return;\n"
+    "    const targetId = target.targetId;\n"
+    "    const params = { name: 'PrefersColorScheme', value: theme };\n"
+    "    send('Target.sendMessageToTarget', { targetId, message: JSON.stringify("
+    "{ id: ++id, method: 'Page.overrideUserPreference', params }) });\n"
+    "    if (target.isPaused) send('Target.resume', { targetId });\n"
+    "};\n"
+    "window.InspectorFrontendAPI = { dispatch() {}, dispatchMessage: heard, "
+    "dispatchMessageAsync: heard };\n"
+    "send('Target.setPauseOnStart', { pauseOnStart: true });\n"
+    "InspectorFrontendHost.loaded();\n"
+    "</script>\n";
+// The file has one theme at a time, so one inspector opens at a time: this
+// page's, before those that wait.
+static Page *opening;
+static guint opening_timeout;
+static GQueue unopened = G_QUEUE_INIT;
+
+static char *frontend_file(void) {
+    return g_build_filename(g_getenv("XDG_RUNTIME_DIR"), "inspector.html", NULL);
+}
+
+// Has the web processes, which take this process's environment, read
+// `FRONTEND` for the inspector's page. GTK has read its own by now.
+static void replace_inspector(void) {
+    g_autofree char *file = frontend_file();
+    g_autofree char *overlay = g_strdup_printf("%s=%s", INSPECTOR, file);
+    g_setenv("G_RESOURCE_OVERLAYS", overlay, TRUE);
+}
+
+static void open_next(void);
+
+static gboolean opening_failed(gpointer unused) {
+    opening_timeout = 0;
+    opening = NULL;
+    open_next();
+    return G_SOURCE_REMOVE;
+}
+
+// The inspector of `p` has read its page, or never will.
+static void opened(Page *p) {
+    g_queue_remove(&unopened, p);
+    if (opening != p)
+        return;
+    opening = NULL;
+    g_clear_handle_id(&opening_timeout, g_source_remove);
+    open_next();
+}
+
+static void open_next(void) {
+    while (!opening && !g_queue_is_empty(&unopened)) {
+        Page *p = g_queue_pop_head(&unopened);
+        g_autofree char *file = frontend_file();
+        g_autofree char *page = g_strdup_printf(FRONTEND, p->theme == DARK ? "Dark" : "Light");
+        if (!g_file_set_contents(file, page, -1, NULL))
+            continue;
+        opening = p;
+        opening_timeout = g_timeout_add(5000, opening_failed, NULL);
+        webkit_settings_set_enable_developer_extras(webkit_web_view_get_settings(p->web), TRUE);
+        webkit_web_inspector_show(webkit_web_view_get_inspector(p->web));
+    }
+}
+
+// `FRONTEND` has run to its end, and WebKit would show its view beside the
+// page or in a window. Nothing else holds the view, and the inspector closes
+// with it.
+static gboolean inspector_ready(WebKitWebInspector *inspector, gpointer data) {
+    Page *p = data;
+    if (!p->inspector)
+        p->inspector = g_object_ref_sink(GTK_WIDGET(webkit_web_inspector_get_web_view(inspector)));
+    opened(p);
+    return TRUE;
+}
+
+static void drop_inspector(Page *p) {
+    p->theme = NO_THEME;
+    webkit_settings_set_enable_developer_extras(webkit_web_view_get_settings(p->web), FALSE);
+    GtkWidget *view = g_steal_pointer(&p->inspector);
+    if (view) {
+        gtk_widget_destroy(view);
+        g_object_unref(view);
+    }
+    opened(p);
+}
+
+// The inspector's process stopped, and the theme with it. One that
+// `close_inspector` closed says so too, at once or later.
+static void inspector_closed(WebKitWebInspector *inspector, gpointer data) {
+    Page *p = data;
+    if (!p->closings)
+        drop_inspector(p);
+}
+
+static void open_inspector(Page *p) {
+    g_queue_push_tail(&unopened, p);
+    open_next();
+}
+
+static void closing_done(GObject *source, GAsyncResult *result, gpointer unused) {
+    Page *p = page_of(source);
+    g_autoptr(JSCValue) value =
+        webkit_web_view_call_async_javascript_function_finish(p->web, result, NULL);
+    if (!--p->closings && p->theme != NO_THEME && p->fd >= 0)
+        open_inspector(p);
+}
+
+// The page's process confirms the close later, which would close an inspector
+// opened meanwhile. A script's answer comes after that.
+static void close_inspector(Page *p) {
+    if (p->theme == NO_THEME)
+        return;
+    p->closings++;
+    webkit_web_inspector_close(webkit_web_view_get_inspector(p->web));
+    drop_inspector(p);
+    webkit_web_view_call_async_javascript_function(p->web, "", -1, NULL, "chasm", NULL, NULL,
+                                                   closing_done, NULL);
+}
+
+// Gives the page a theme of its own, or none. Captures under way fail, as
+// they could hold either. chasm-app hears when no frame it gets from then on
+// has the theme that ended.
+static void set_theme(Page *p, Theme theme) {
+    if (theme != p->theme) {
+        p->generation++;
+        close_inspector(p);
+        if (theme != NO_THEME) {
+            p->theme = theme;
+            if (!p->closings)
+                open_inspector(p);
+        }
+    }
+    if (theme == NO_THEME) {
+        p->scale_now++;
+        p->dirty = TRUE;
+        p->awaiting_ack = FALSE;
+        await_drawing(p);
+        header(p, 'T', 0);
+    }
+}
+
 // Says whether the history has a page before this one and after, when
 // that changed.
 static void history_changed(WebKitBackForwardList *list, WebKitBackForwardListItem *added,
@@ -1006,6 +1171,8 @@ static void terminated(WebKitWebView *view, WebKitWebProcessTerminationReason re
                        gpointer data) {
     Page *p = data;
     p->generation++;
+    // The theme went with the process. chasm-app gives it again.
+    close_inspector(p);
     status(p, "Page stopped. Reload to try again.");
 }
 
@@ -1251,6 +1418,10 @@ static void command(Page *p, const uint8_t *m, size_t len) {
     case 'T':
         if (n == 1)
             set_dark(a[0] != 0);
+        return;
+    case 'V':
+        if (n == 1 && a[0] <= DARK)
+            set_theme(p, a[0]);
         return;
     case 'D':
         if (n >= 5)
@@ -1537,6 +1708,11 @@ static WebKitWebView *create_view(Page *p) {
     g_signal_connect(view, "authenticate", G_CALLBACK(cancel_authentication), NULL);
     g_signal_connect(view, "show-option-menu", G_CALLBACK(close_option_menu), NULL);
     g_signal_connect(view, "script-dialog", G_CALLBACK(ask), p);
+    WebKitWebInspector *inspector = webkit_web_view_get_inspector(view);
+    g_signal_connect(inspector, "open-window", G_CALLBACK(inspector_ready), p);
+    g_signal_connect(inspector, "attach", G_CALLBACK(inspector_ready), p);
+    g_signal_connect(inspector, "bring-to-front", G_CALLBACK(inspector_ready), p);
+    g_signal_connect(inspector, "closed", G_CALLBACK(inspector_closed), p);
     const char *quiet[] = {"context-menu", "print", "show-notification", "enter-fullscreen",
                            "run-color-chooser"};
     for (size_t i = 0; i < G_N_ELEMENTS(quiet); i++)
@@ -1590,6 +1766,7 @@ static void close_page(Page *p) {
     if (p->fd < 0)
         return;
     pages = g_list_remove(pages, p);
+    close_inspector(p);
     close(p->fd);
     p->fd = -1;
     p->visible = FALSE;
@@ -1689,6 +1866,7 @@ int main(int argc, char **argv) {
     gdk_screen_set_resolution(gdk_screen_get_default(), 96.0);
 
     store = g_getenv("CHASM_WEBKIT_STORE");
+    replace_inspector();
     create_context();
     g_unix_signal_add(SIGTERM, terminate, NULL);
     g_unix_signal_add(SIGINT, terminate, NULL);

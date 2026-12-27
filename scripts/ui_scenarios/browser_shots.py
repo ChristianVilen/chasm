@@ -1,7 +1,7 @@
 """An agent's pictures of its page while the user looks at another chat.
 
 The page is served from this process on 127.0.0.1, behind a sign-in. Its
-header fades in and its dot moves without end."""
+header fades in, its dot moves without end and its corner is light or dark."""
 
 from contextlib import contextmanager
 import http.server
@@ -18,9 +18,12 @@ header { background: #1f7a4d; color: #fff; padding: 18px 24px; font-weight: 600;
 @keyframes move { to { transform: translateX(200px); } }
 main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 0 24px; }
 section { background: #dfe8dc; border-radius: 8px; padding: 16px; height: 120px; }
+#corner { position: fixed; right: 0; bottom: 0; width: 20px; height: 20px; background: #fff; }
+@media (prefers-color-scheme: dark) { #corner { background: #000; } }
 @media (max-width: 500px) { main { grid-template-columns: 1fr; } }
 </style></head><body><header>Trail club: signed in as maya</header><div id="dot"></div><main>
 <section>Ridge walk</section><section>Lake loop</section><section>Night hike</section></main>
+<div id="corner"></div>
 <p style="padding: 0 24px" id="size"></p><script>
 const tell = () => size.textContent = `The page is ${innerWidth} by ${innerHeight}`;
 addEventListener("resize", tell); tell();
@@ -72,6 +75,15 @@ def run(ui):
     def measured():
         return ui.demo("page", agent, "--", "eval", "`${innerWidth}x${innerHeight}`").strip('"\n')
 
+    def corner(image):
+        dark = image.pixel(image.width - 10, image.height - 10)
+        ui.check(dark in ((255, 255, 255), (0, 0, 0)), "the corner is neither light nor dark")
+        return "dark" if dark == (0, 0, 0) else "light"
+
+    def sees():
+        dark = "matchMedia('(prefers-color-scheme: dark)').matches"
+        return "dark" if "true" in ui.demo("page", agent, "--", "eval", dark) else "light"
+
     def taken(image, width, height, columns):
         scale = image.width / width
         ui.check(scale in (1, 2) and image.height == height * scale, "a picture of another size")
@@ -97,6 +109,25 @@ def run(ui):
             taken(ui.page_shot("phone-kept", agent), 390, 844, 1)
             taken(ui.page_shot("desktop", agent, "--size", "1440x900"), 1440, 900, 3)
 
+        with ui.step("the agent's page in light and dark"):
+            usual = sees()
+            other = "light" if usual == "dark" else "dark"
+            for theme in (usual, other):
+                image = ui.page_shot(theme, agent, "--theme", theme, "--size", "1280x800")
+                ui.check(corner(image) == theme, f"the page isn't {theme}")
+            ui.check(corner(ui.page_shot("theme-kept", agent)) == other, "the theme wasn't kept")
+            ui.demo("page", agent, "--", "reload")
+            ui.check(sees() == other, "a reload ended the theme")
+
+        with ui.step("waiting for what comes and goes"):
+            later = "setTimeout(() => { %s }, 1500); 0"
+            wait = lambda *args: ui.demo("page", agent, "--", "wait", *args)
+            add = "document.body.insertAdjacentHTML('beforeend', '<p id=saved>Saved</p>')"
+            ui.demo("page", agent, "--", "eval", later % add)
+            ui.check("yes" in wait("#saved"), "it didn't wait for an element")
+            ui.demo("page", agent, "--", "eval", later % "location.reload()")
+            ui.check("yes" in wait("--expect-gone", "saved"), "it didn't wait for text to go")
+
         with ui.step("nothing changed in view"):
             ui.shot("still-viewed")
             ui.check(ui.wait_id("browser-page") == page, "the page in view moved")
@@ -111,6 +142,7 @@ def run(ui):
             while measured() != size:
                 ui.check(time.monotonic() < deadline, "the page kept the agent's size")
                 time.sleep(0.1)
+            ui.check(sees() == usual, "the page kept the agent's theme")
             ui.shot("shown", until=lambda i: ui.near(
                 i.at(pane.x + pane.width - 20, pane.y + 10), HEADER))
             dot = "Math.round(dot.getBoundingClientRect().x)"
@@ -122,3 +154,8 @@ def run(ui):
             out, _ = refused.communicate(timeout=20)
             ui.check(refused.returncode != 0 and size.encode() in out, "another size was taken")
             ui.check(measured() == size, "the page in view changed size")
+            refused = ui.chasm("none", "home", "browser", "screenshot", "--theme", other,
+                               "--agent", agent)
+            out, _ = refused.communicate(timeout=20)
+            ui.check(refused.returncode != 0 and usual.encode() in out, "another theme was taken")
+            ui.check(sees() == usual, "the page in view changed theme")

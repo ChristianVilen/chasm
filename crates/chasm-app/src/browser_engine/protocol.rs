@@ -12,7 +12,8 @@
 //! the second in chasm's), `B` rules (WebKit content rules as JSON, in place of
 //! those before; a later `L` waits for them), `G` forward (1 to go forward in
 //! the page's history, 0 back), `T` dark (1 for a page that prefers dark, 0
-//! light), `D` id ok text (the answer to dialog `id`: 0
+//! light), `V` theme (1 for a page of its own light, 2 dark, 0 to end that),
+//! `D` id ok text (the answer to dialog `id`: 0
 //! to cancel, else OK with a prompt's text) and `J` id paths (the files
 //! chosen for request `id`, each ending in a NUL; none cancels). From it: `R`
 //! (ready), `S` some text, `U` url (empty for none), `I` width height
@@ -26,7 +27,8 @@
 //! kind message-length message default (the page called alert, kind 0,
 //! confirm, 1, or prompt, 2, with its default text, and waits for the
 //! answer), `J` id multiple (the page asks for a file, or several, and waits
-//! for them) and `X` text (it couldn't start).
+//! for them), `T` (no frame from here on has the theme that `V` 0 ended) and
+//! `X` text (it couldn't start).
 use std::io::{self, Read};
 
 use super::{Bitmap, Capture, Frame, Modifiers, read_exact_or_end};
@@ -74,6 +76,8 @@ pub(super) enum Command<'a> {
     Guard(&'a str),
     Go(bool),
     Dark(bool),
+    /// The page's own dark or light, or none.
+    Theme(Option<bool>),
     /// The answer to a dialog: `None` cancels, `Some` is OK with a
     /// prompt's text.
     Answer(u32, Option<&'a str>),
@@ -149,6 +153,9 @@ impl Command<'_> {
             }
             Command::Go(forward) => b.extend_from_slice(&[b'G', forward.into()]),
             Command::Dark(dark) => b.extend_from_slice(&[b'T', dark.into()]),
+            Command::Theme(dark) => {
+                b.extend_from_slice(&[b'V', dark.map_or(0, |dark| 1 + u8::from(dark))])
+            }
             Command::Answer(id, text) => {
                 b.push(b'D');
                 b.extend_from_slice(&id.to_le_bytes());
@@ -197,6 +204,8 @@ pub(super) enum Message {
         id: u32,
         multiple: bool,
     },
+    /// The page's own theme ended before the frames after this.
+    Unthemed,
 }
 
 fn invalid(what: &str) -> io::Error {
@@ -350,6 +359,7 @@ pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
             let multiple = f.take(1)?[0] != 0;
             Message::Files { id, multiple }
         }
+        b'T' => Message::Unthemed,
         b'X' => {
             let reason = text(f.0)?.unwrap_or_default();
             return Err(io::Error::other(reason));

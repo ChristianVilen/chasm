@@ -8,7 +8,8 @@ use chasm_core::channel::ChannelPaths;
 use chasm_core::pictures;
 use chasm_model::SessionId;
 use chasm_protocol::{
-    BrowserCall, BrowserCommand, BrowserReply, BrowserUrl, OpenBrowser, PageSight, PageSize, ctl,
+    BrowserCall, BrowserCommand, BrowserReply, BrowserUrl, OpenBrowser, PageSight, PageSize,
+    PageTheme, ctl,
 };
 
 #[derive(clap::Subcommand)]
@@ -45,6 +46,11 @@ pub enum Command {
         /// the size it has. A page in view can't change its size.
         #[arg(long, value_name = "WIDTHxHEIGHT")]
         size: Option<PageSize>,
+        /// Have the page see light or dark as the user's preference first.
+        /// It keeps it until the user views it. Defaults to what it has. A
+        /// page in view can't change its theme.
+        #[arg(long, value_enum)]
+        theme: Option<Theme>,
         #[command(flatten)]
         target: Target,
     },
@@ -97,8 +103,8 @@ pub enum Command {
             conflicts_with_all = ["expect", "expect_gone"]
         )]
         element: Option<String>,
-        /// Wait until the element is gone, such as a spinner
-        #[arg(long, requires = "element")]
+        /// Wait until it is gone instead, such as a spinner
+        #[arg(long)]
         gone: bool,
         /// Wait until this text is on the page
         #[arg(long, value_name = "TEXT")]
@@ -140,6 +146,21 @@ pub enum Command {
     },
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Theme {
+    Light,
+    Dark,
+}
+
+impl From<Theme> for PageTheme {
+    fn from(theme: Theme) -> Self {
+        match theme {
+            Theme::Light => Self::Light,
+            Theme::Dark => Self::Dark,
+        }
+    }
+}
+
 #[derive(clap::Args)]
 pub struct Target {
     /// Target chat by address from `chasm agent list` or session ID.
@@ -177,8 +198,19 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<()> {
     let (target, command) = match command {
         Command::Open { url, target, split } => return open(paths, url, target, split),
         Command::Snapshot { target } => (target, BrowserCommand::Snapshot {}),
-        Command::Screenshot { path, size, target } => {
-            return screenshot(paths, path, size, target);
+        Command::Screenshot {
+            path,
+            size,
+            theme,
+            target,
+        } => {
+            let theme = theme.map(Into::into);
+            return screenshot(
+                paths,
+                path,
+                BrowserCommand::Screenshot { size, theme },
+                target,
+            );
         }
         Command::Click { element, target } => (target, BrowserCommand::Click { target: element }),
         Command::Fill {
@@ -255,15 +287,15 @@ fn call(paths: &ChannelPaths, target: &Target, command: BrowserCommand) -> Resul
     }
 }
 
-/// Captures the page into a new temporary PNG, moved to `path` if one was
+/// Has `command` capture the page into a new temporary PNG, moved to `path` if one was
 /// given, and prints where it is.
 fn screenshot(
     paths: &ChannelPaths,
     path: Option<PathBuf>,
-    size: Option<PageSize>,
+    command: BrowserCommand,
     target: Target,
 ) -> Result<()> {
-    let reply = call(paths, &target, BrowserCommand::Screenshot { size })?;
+    let reply = call(paths, &target, command)?;
     let taken = match reply.picture {
         Some(id) => received(paths, &id).context("cannot save the screenshot")?,
         // The app wrote it, on this machine.

@@ -127,6 +127,14 @@ impl BrowserUrl {
     }
 }
 
+/// What an agent has a page see as the user's preference, by
+/// `prefers-color-scheme` and its `color-scheme`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageTheme {
+    Light,
+    Dark,
+}
+
 /// The size an agent has a page lay itself out at, in CSS pixels, written
 /// as `390x844`. Bounded so that its picture, at two pixels to the point,
 /// is one the browsers can take.

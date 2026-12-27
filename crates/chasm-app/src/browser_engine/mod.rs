@@ -237,6 +237,8 @@ pub(crate) struct Engine {
     rules: RefCell<Option<String>>,
     /// Whether the page is dark, for a helper that starts again.
     dark: Cell<bool>,
+    /// The page's own dark or light, for a helper that starts again.
+    theme: Cell<Option<bool>>,
     shown: Cell<Option<(u32, u32, f32)>>,
     focused: Cell<bool>,
 }
@@ -260,6 +262,7 @@ impl Engine {
             address: RefCell::new(None),
             rules: RefCell::new(None),
             dark: Cell::new(false),
+            theme: Cell::new(None),
             shown: Cell::new(None),
             focused: Cell::new(false),
         }
@@ -321,6 +324,9 @@ impl Engine {
             process.send(Cmd::Focus(true));
         }
         process.send(Cmd::Dark(self.dark.get()));
+        if let Some(dark) = self.theme.get() {
+            process.send(Cmd::Theme(Some(dark)));
+        }
         process.send(Cmd::Console(include_str!("../shell/browser/console.js")));
         if let Some(rules) = &*self.rules.borrow() {
             process.send(Cmd::Watch {
@@ -342,11 +348,31 @@ impl Engine {
         }
     }
 
-    /// Has the page prefer dark or light.
+    /// Has the page prefer dark or light, as every page in its helper does.
     pub fn set_dark(&self, dark: bool) {
         if self.dark.replace(dark) != dark {
             self.send(Cmd::Dark(dark));
         }
+    }
+
+    /// Has this page alone prefer dark or light, whatever `set_dark` says,
+    /// until `None`, after which no frame has it any more. It takes a
+    /// moment, and is lost if the page's process stops: `matchMedia` tells.
+    pub fn set_theme(&self, dark: Option<bool>) {
+        let had = self.theme.replace(dark);
+        if dark.is_none() {
+            if had.is_none() {
+                return;
+            }
+            let process = self.process.borrow();
+            let Some(process) = process.as_ref().filter(|p| p.alive()) else {
+                return;
+            };
+            let mut state = process.shared.state.lock().unwrap();
+            state.frame = None;
+            state.unthemed_due += 1;
+        }
+        self.send(Cmd::Theme(dark));
     }
 
     /// Goes one page back in the page's history, or forward.
@@ -549,6 +575,9 @@ struct Shared {
 struct State {
     url: Option<String>,
     frame: Option<Frame>,
+    /// How often the page's own theme ended without the helper saying so
+    /// yet: its frames until then can have it.
+    unthemed_due: u32,
     freezes: HashMap<u32, async_channel::Sender<Option<Capture>>>,
     runs: HashMap<u32, async_channel::Sender<Result<String, String>>>,
 }
@@ -819,10 +848,19 @@ impl Reader {
                 let _ = self.nav.force_send(Nav::Files { id, multiple });
             }
             Message::Frame(frame) => {
-                self.shared.state.lock().unwrap().frame = Some(frame);
+                let mut state = self.shared.state.lock().unwrap();
+                if state.unthemed_due > 0 {
+                    return;
+                }
+                state.frame = Some(frame);
+                drop(state);
                 // The helper sends a frame only after the last was taken
                 // or the page hidden, so these nudges stay few.
                 let _ = self.frames.try_send(());
+            }
+            Message::Unthemed => {
+                let mut state = self.shared.state.lock().unwrap();
+                state.unthemed_due = state.unthemed_due.saturating_sub(1);
             }
             Message::Answer(id, answer) => {
                 let tx = self.shared.state.lock().unwrap().runs.remove(&id);

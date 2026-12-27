@@ -662,6 +662,25 @@ static int dark(void) {
         }
     }
     check(@"not loaded again", run(web, @"window.kept"), @1);
+
+    // Turned dark and back out of view, it stays clear until it has painted.
+    chasm_browser_dark(web, false);
+    check(@"a page turned in view", @(web.alphaValue), @1);
+    chasm_browser_hide(web);
+    chasm_browser_dark(web, true);
+    seen = nil;
+    chasm_browser_freeze(web, "'still'", NULL, hear_capture);
+    waitUntil(@"the capture out of view", ^BOOL {
+      return seen != nil;
+    });
+    check(@"a capture out of view", seen, @"dark");
+    chasm_browser_dark(web, false);
+    chasm_browser_show(web, parent, 0, 0, 400, 300);
+    check(@"a page not painted yet", @(web.alphaValue), @0);
+    check(@"the page back in view", run(web, asked), @"light");
+    waitUntil(@"the page to show", ^BOOL {
+      return web.alphaValue == 1;
+    });
     chasm_browser_drop((__bridge void *)web);
     return failures ? 1 : 0;
 }
@@ -846,8 +865,63 @@ static void testCapture(void) {
     check(@"shown again", NSStringFromRect(web.frame), @"{{10, 20}, {580, 440}}");
 }
 
+// What `script` finds on `page` for each of `cases`, read from those files.
+static int look(const char *script, const char *page, const char *cases) {
+    [NSApplication sharedApplication];
+    NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
+    NSString * (^text)(const char *) = ^(const char *path) {
+      return [NSString stringWithContentsOfFile:@(path) encoding:NSUTF8StringEncoding error:NULL];
+    };
+    int focuses = 0;
+    ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
+        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, "", NULL,
+        NULL);
+    [web loadHTMLString:text(page) baseURL:[NSURL URLWithString:@"http://localhost/"]];
+    waitUntil(@"the page", ^BOOL {
+      return !web.loading;
+    });
+    NSDictionary * (^seen)(NSDictionary *) = ^(NSDictionary *args) {
+      NSData *json = [NSJSONSerialization dataWithJSONObject:args options:0 error:NULL];
+      NSString *body = [NSString
+          stringWithFormat:@"const args = %@;\n%@",
+                           [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding],
+                           text(script)];
+      __block id answer = nil;
+      [web callAsyncJavaScript:body
+                     arguments:nil
+                       inFrame:nil
+                inContentWorld:WKContentWorld.defaultClientWorld
+             completionHandler:^(id result, NSError *error) {
+               answer = result ?: error.description;
+             }];
+      waitUntil(body, ^BOOL {
+        return answer != nil;
+      });
+      return (NSDictionary *)[NSJSONSerialization
+          JSONObjectWithData:[answer dataUsingEncoding:NSUTF8StringEncoding]
+                     options:0
+                       error:NULL];
+    };
+    NSArray *all = [NSJSONSerialization
+        JSONObjectWithData:[text(cases) dataUsingEncoding:NSUTF8StringEncoding]
+                   options:0
+                     error:NULL];
+    check(@"cases", @(all.count > 0), @YES);
+    for (NSDictionary *one in all)
+        check(one.description, seen(one)[@"shows"], one[@"shows"]);
+    waitUntil(@"what fades", ^BOOL {
+      return [seen(@{@"text" : @"faded in"})[@"shows"] boolValue] &&
+             ![seen(@{@"target" : @"#leaves"})[@"shows"] boolValue];
+    });
+    check(@"no selector", seen(@{@"target" : @"p[", @"given" : @0})[@"ok"], @NO);
+    chasm_browser_drop((__bridge void *)web);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc == 5 && !strcmp(argv[1], "look"))
+            return look(argv[2], argv[3], argv[4]);
         if (argc > 1 && !strcmp(argv[1], "keys"))
             return keys();
         if (argc > 1 && !strcmp(argv[1], "dark"))

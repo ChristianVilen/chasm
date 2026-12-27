@@ -157,11 +157,13 @@ pub enum BrowserCommand {
     Snapshot {},
     /// The visible part of the page as a PNG in a new temporary file, whose
     /// path is the reply, or for a chat on a server, in its
-    /// [`BrowserReply::picture`]. A page out of view takes `size` first,
-    /// and keeps it until it is shown.
+    /// [`BrowserReply::picture`]. A page out of view takes `size` and
+    /// `theme` first, and keeps them until it is shown.
     Screenshot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<crate::PageSize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        theme: Option<crate::PageTheme>,
     },
     Click {
         target: String,

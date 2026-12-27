@@ -224,6 +224,9 @@ fn browser_engine_commands_are_length_prefixed() {
     );
     assert_eq!(Cmd::Go(true).encode(), [2, 0, 0, 0, b'G', 1]);
     assert_eq!(Cmd::Dark(true).encode(), [2, 0, 0, 0, b'T', 1]);
+    assert_eq!(Cmd::Theme(Some(false)).encode(), [2, 0, 0, 0, b'V', 1]);
+    assert_eq!(Cmd::Theme(Some(true)).encode(), [2, 0, 0, 0, b'V', 2]);
+    assert_eq!(Cmd::Theme(None).encode(), [2, 0, 0, 0, b'V', 0]);
     assert_eq!(Cmd::Guard("[]").encode(), *b"\x03\0\0\0B[]");
     let watch = Cmd::Watch {
         in_page: "a",
@@ -779,6 +782,116 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
             "kept",
             "not loaded again"
         );
+    }
+
+    /// Two pages of one helper, one of which gets a theme of its own.
+    #[test]
+    fn browser_engine_gives_one_page_a_theme_of_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let port = serve();
+        let at = |host: &str| address(&format!("{host}:{port}/scheme")).unwrap();
+        let open = || {
+            let mut h = Harness::new();
+            h.engine.keep_in(Some(tmp.path().join("site")));
+            h.engine.load(Some(&at("127.0.0.1")));
+            h.wait_status(None);
+            h
+        };
+        let run = |h: &Harness, script: &str| {
+            futures_lite::future::block_on(h.engine.run(script, true).recv()).unwrap()
+        };
+        let sees = |h: &Harness| {
+            let asked = "return String(matchMedia('(prefers-color-scheme: dark)').matches)";
+            run(h, asked).as_deref() == Ok("true")
+        };
+        let turns = |h: &Harness, dark: bool| {
+            let start = Instant::now();
+            while sees(h) != dark {
+                assert!(start.elapsed() < WAIT, "not dark {dark}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let (mut a, b) = (open(), open());
+        assert_eq!(a.helper(), b.helper());
+        b.engine.show(320, 200, 1.);
+        b.wait_frame("a light page", |b| near(b, 100, 100, BLUE));
+        for h in [&a, &b] {
+            let listen = "window.heard = 0;
+                 matchMedia('(prefers-color-scheme: dark)').onchange = () => heard++;
+                 return ''";
+            run(h, listen).unwrap();
+        }
+
+        // A page tells its listeners as it paints, which one out of view
+        // does for a capture.
+        a.engine.show(320, 200, 1.);
+        a.engine.set_theme(Some(true));
+        turns(&a, true);
+        a.wait_frame("a dark page", |b| near(b, 100, 100, ORANGE));
+        assert_eq!(run(&a, "return String(heard)").as_deref(), Ok("1"));
+        let picture = a.freeze().expect("a picture").bitmap;
+        assert!(near(&picture, 100, 100, ORANGE));
+        a.engine.hide();
+
+        // Also a new document has it from its start, of this site or another.
+        a.engine.load(None);
+        a.wait_status(Some(LOADING));
+        a.wait_status(None);
+        assert!(sees(&a), "after a reload");
+        a.engine.load(Some(&at("localhost")));
+        a.wait_status(Some(LOADING));
+        a.wait_status(None);
+        assert!(sees(&a), "on another site");
+
+        // The other page has what every page has.
+        assert!(!sees(&b));
+        assert_eq!(run(&b, "return String(heard)").as_deref(), Ok("0"));
+        b.engine.set_dark(true);
+        a.engine.set_theme(Some(false));
+        turns(&b, true);
+        turns(&a, false);
+        b.engine.set_dark(false);
+        turns(&b, false);
+
+        // Both at once, and changed again before the first is there.
+        a.engine.set_theme(Some(true));
+        b.engine.set_theme(Some(true));
+        b.engine.set_theme(Some(false));
+        a.engine.set_theme(None);
+        a.engine.set_theme(Some(true));
+        turns(&a, true);
+        turns(&b, false);
+        b.engine.set_theme(None);
+
+        // Once it ends, no frame has it: not of a page that was painting,
+        // nor of one that comes into view.
+        for painting in [true, false] {
+            a.engine.set_theme(Some(true));
+            turns(&a, true);
+            a.engine.show(320, 200, 1.);
+            a.wait_frame("a dark page", |b| near(b, 100, 100, ORANGE));
+            if !painting {
+                a.engine.hide();
+            }
+            a.engine.set_theme(None);
+            a.engine.show(320, 200, 1.);
+            a.wait_frame("a light page", |b| {
+                assert!(near(b, 100, 100, BLUE), "{:?}", rgb(b, 100, 100));
+                true
+            });
+            assert!(!sees(&a));
+        }
+        // An end that comes before the theme does.
+        a.engine.set_theme(Some(true));
+        a.engine.set_theme(None);
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(!sees(&a), "a theme that ended came");
+
+        // Closing a page whose theme is on its way holds up no other's.
+        a.engine.set_theme(Some(true));
+        a.engine.close();
+        b.engine.set_theme(Some(true));
+        turns(&b, true);
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub(super) struct Host {
     /// The page's own place in GPUI's focus.
     pub(super) focus: FocusHandle,
     shown: Cell<bool>,
+    /// Dark or light as an agent chose, until the page shows.
+    theme: Cell<Option<bool>>,
     /// The page's width and height in points: as last shown, or as an agent
     /// chose since.
     size: Cell<(u32, u32)>,
@@ -121,6 +123,7 @@ impl Host {
             engine: Engine::new(status_tx, frames_tx, nav_tx),
             focus,
             shown: Cell::new(false),
+            theme: Cell::new(None),
             // As helper.c lays out a page before it is first shown.
             size: Cell::new((1280, 800)),
             keys: Cell::new(false),
@@ -159,6 +162,17 @@ impl Host {
         self.engine.set_dark(dark)
     }
 
+    /// Has a page out of view prefer dark or light, whatever `set_dark`
+    /// says, until `None` or until it shows. It takes a moment.
+    pub fn set_theme(&self, dark: Option<bool>) {
+        self.theme.set(dark);
+        self.engine.set_theme(dark);
+    }
+
+    pub fn theme(&self) -> Option<bool> {
+        self.theme.get()
+    }
+
     /// Goes one page back in the page's history, or forward.
     pub fn go(&self, forward: bool) {
         self.engine.go(forward)
@@ -189,6 +203,9 @@ impl Host {
         let scale = window.scale_factor();
         let (width, height) = (side(r.size.width), side(r.size.height));
         self.size.set((width, height));
+        if self.theme.get().is_some() {
+            self.set_theme(None);
+        }
         self.engine.show(width, height, scale);
         self.shown.set(true);
         self.set_keys(input && window.is_window_active() && self.focus.is_focused(window));

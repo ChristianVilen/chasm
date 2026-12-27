@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::remote_files::ServerStore;
 use crate::sync::state::{BrowserCallEnded, BrowserCalled};
-use chasm_protocol::{BrowserCommand, BrowserReply, PageSight, PageSize};
+use chasm_protocol::{BrowserCommand, BrowserReply, PageSight, PageSize, PageTheme};
 use futures_lite::future;
 use gpui::{AsyncWindowContext, WeakEntity};
 use serde_json::json;
@@ -64,6 +64,8 @@ const LOOKS: Duration = Duration::from_millis(100);
 const LOOK_SHARE: u32 = 4;
 /// How long the look at the end of a wait's limit may take.
 const LAST_LOOK: Duration = Duration::from_secs(1);
+/// How long a page may take to turn light or dark.
+const THEME_WAIT: Duration = Duration::from_secs(6);
 
 const NO_BROWSER: &str =
     "No browser is open beside this chat. Open one with `chasm browser open <port or URL>`.";
@@ -154,10 +156,14 @@ impl Browser {
         Ok(())
     }
 
-    /// Whether the page is in view, where it keeps the size it shows at
-    /// and refuses another `size`. A pane never painted, as when the window
-    /// draws nothing, isn't.
-    pub(super) fn allows_size(&self, size: Option<PageSize>) -> Result<bool, String> {
+    /// Whether the page is in view, where it keeps the size and theme it
+    /// shows with and refuses another `size` or `theme`. A pane never
+    /// painted, as when the window draws nothing, isn't.
+    pub(super) fn allows_look(
+        &self,
+        size: Option<PageSize>,
+        theme: Option<PageTheme>,
+    ) -> Result<bool, String> {
         let pane = self.bounds.get().size;
         if self.hidden() || pane.width <= px(0.) || pane.height <= px(0.) {
             return Ok(false);
@@ -170,6 +176,12 @@ impl Browser {
                  before the user's eyes. Leave out --size, or try again once the user views \
                  something else.",
                 shown.0, shown.1
+            )),
+            _ if theme.is_some_and(|theme| is_dark(theme) != self.dark) => Err(format!(
+                "The page is in view beside its chat in {}, and the other theme would change it \
+                 before the user's eyes. Leave out --theme, or try again once the user views \
+                 something else.",
+                if self.dark { "dark" } else { "light" }
             )),
             _ => Ok(true),
         }
@@ -322,7 +334,9 @@ async fn answer(
                 None => console,
             })
         }
-        BrowserCommand::Screenshot { size } => return screenshot(this, size, deadline, cx).await,
+        BrowserCommand::Screenshot { size, theme } => {
+            return screenshot(this, size, theme, deadline, cx).await;
+        }
         BrowserCommand::Reload {} | BrowserCommand::Wait { .. } => {
             unreachable!("answered above")
         }
@@ -652,44 +666,92 @@ async fn act(
 async fn screenshot(
     this: &WeakEntity<Browser>,
     size: Option<PageSize>,
+    theme: Option<PageTheme>,
     deadline: Instant,
     cx: &mut AsyncWindowContext,
 ) -> Reply {
-    let in_view = this
+    let (in_view, dark) = this
         .update_in(cx, |b, window, _| {
-            let in_view = b.allows_size(size)?;
-            if !in_view {
-                b.host.stage(size, window);
+            let in_view = b.allows_look(size, theme)?;
+            if in_view {
+                return Ok((true, None));
             }
-            Ok::<_, String>(in_view)
+            b.host.stage(size, window);
+            // Said again, as the page's process may have started anew.
+            let dark = theme.map(is_dark).or(b.host.theme());
+            if dark.is_some() {
+                b.host.set_theme(dark);
+            }
+            Ok::<_, String>((false, dark))
         })
         .map_err(|_| CLOSED)??;
     let args = json!({
         "size": size.filter(|_| !in_view).map(<(u32, u32)>::from),
         "inView": in_view,
     });
-    let settled = script(this, &with(args, SETTLE), false, deadline, cx).await;
-    let answer = match settled {
-        Ok(_) => capture(this, size, deadline, cx).await,
-        Err(trouble) => Err(trouble),
-    };
+    let answer = async {
+        if let Some(dark) = dark {
+            themed(this, dark, deadline, cx).await?;
+        }
+        script(this, &with(args, SETTLE), false, deadline, cx).await?;
+        capture(this, size, theme, deadline, cx).await
+    }
+    .await;
     if !in_view {
         let _ = this.read_with(cx, |b, _| b.host.unstage());
     }
     answer
 }
 
+fn is_dark(theme: PageTheme) -> bool {
+    theme == PageTheme::Dark
+}
+
+/// Waits until the page out of view sees the theme it was given, which
+/// takes the engine a moment, or gives that up.
+async fn themed(
+    this: &WeakEntity<Browser>,
+    dark: bool,
+    deadline: Instant,
+    cx: &mut AsyncWindowContext,
+) -> Result<(), String> {
+    const SEES: &str = "return String(matchMedia('(prefers-color-scheme: dark)').matches)";
+    let until = deadline.min(Instant::now() + THEME_WAIT);
+    loop {
+        let sees = run(this, SEES, false, deadline, cx).await?;
+        // The page came into view, which ended it.
+        let ended = this
+            .read_with(cx, |b, _| b.host.theme().is_none())
+            .map_err(|_| CLOSED)?;
+        if sees == dark.to_string() || ended {
+            return Ok(());
+        }
+        if Instant::now() >= until {
+            this.read_with(cx, |b, _| b.host.set_theme(None))
+                .map_err(|_| CLOSED)?;
+            let theme = if dark { "dark" } else { "light" };
+            return Err(format!(
+                "The page didn't turn {theme}. Try again, or leave out --theme."
+            ));
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(30))
+            .await;
+    }
+}
+
 /// Captures the page as it is, unless it came into view at another size
-/// than `size`.
+/// than `size` or in another theme than `theme`.
 async fn capture(
     this: &WeakEntity<Browser>,
     size: Option<PageSize>,
+    theme: Option<PageTheme>,
     deadline: Instant,
     cx: &mut AsyncWindowContext,
 ) -> Reply {
     let capture = this
         .update_in(cx, |b, window, _| {
-            b.allows_size(size)?;
+            b.allows_look(size, theme)?;
             Ok::<_, String>(b.host.freeze(window, VIEWPORT))
         })
         .map_err(|_| CLOSED)??;

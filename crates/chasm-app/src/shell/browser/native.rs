@@ -82,6 +82,8 @@ pub(super) struct Host {
     rules: std::cell::RefCell<Option<CString>>,
     /// Whether the page is dark, for one that doesn't exist yet.
     dark: std::cell::Cell<bool>,
+    /// Dark or light as an agent chose, until the page shows.
+    theme: std::cell::Cell<Option<bool>>,
 }
 
 unsafe extern "C" fn status(ctx: *const c_void, message: *const c_char) {
@@ -213,6 +215,7 @@ impl Host {
             web: Default::default(),
             rules: Default::default(),
             dark: Default::default(),
+            theme: Default::default(),
             store: Default::default(),
             events: Box::new(tx),
         })
@@ -261,7 +264,7 @@ impl Host {
                 )
             };
             // SAFETY: the view is live.
-            unsafe { chasm_browser_dark(web, self.dark.get()) }
+            unsafe { chasm_browser_dark(web, self.sees_dark()) }
             // Only a server's page has rules.
             if let Some(rules) = &*self.rules.borrow() {
                 // SAFETY: as for `chasm_browser_new`; the scripts are copied.
@@ -302,7 +305,30 @@ impl Host {
 
     /// Has the page prefer dark or light, whatever the window around it is.
     pub fn set_dark(&self, dark: bool) {
-        if self.dark.replace(dark) != dark
+        let had = self.sees_dark();
+        self.dark.set(dark);
+        self.apply_dark(had);
+    }
+
+    /// Has a page out of view prefer dark or light, whatever `set_dark`
+    /// says, until `None` or until it shows.
+    pub fn set_theme(&self, dark: Option<bool>) {
+        let had = self.sees_dark();
+        self.theme.set(dark);
+        self.apply_dark(had);
+    }
+
+    pub fn theme(&self) -> Option<bool> {
+        self.theme.get()
+    }
+
+    fn sees_dark(&self) -> bool {
+        self.theme.get().unwrap_or(self.dark.get())
+    }
+
+    fn apply_dark(&self, had: bool) {
+        let dark = self.sees_dark();
+        if had != dark
             && let Some(web) = self.web.get()
         {
             // SAFETY: Host owns the view.
@@ -392,6 +418,7 @@ impl Host {
                 ]
             })
             .collect();
+        self.set_theme(None);
         // SAFETY: the live GPUI parent and its child are on the main
         // thread, and the holes and shadows are copied before the calls
         // return.
@@ -672,6 +699,13 @@ mod tests {
     #[test]
     fn a_page_out_of_view_is_captured_at_a_size_with_its_fades_ended() {
         web_view_test(&["capture"]);
+    }
+
+    #[test]
+    fn a_wait_finds_what_the_page_shows() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/shell/browser/");
+        let files = ["wait.js", "wait_page.html", "wait_cases.json"].map(|f| format!("{dir}{f}"));
+        web_view_test(&["look", &files[0], &files[1], &files[2]]);
     }
 
     #[test]

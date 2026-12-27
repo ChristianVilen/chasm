@@ -17,6 +17,10 @@ impl Host {
     pub fn guard(&self, _: &str) {}
     pub fn go(&self, _: bool) {}
     pub fn set_dark(&self, _: bool) {}
+    pub fn set_theme(&self, _: Option<bool>) {}
+    pub fn theme(&self) -> Option<bool> {
+        None
+    }
     pub fn answer(&self, _: u32, _: Option<&str>) {}
     pub fn choose(&self, _: u32, _: &[std::path::PathBuf]) {}
     pub fn url(&self) -> Option<String> {

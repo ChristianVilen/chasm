@@ -2071,12 +2071,17 @@ mod in_the_shell {
     }
 
     #[gpui::test]
-    fn only_a_page_out_of_view_takes_another_size(cx: &mut TestAppContext) {
+    fn only_a_page_out_of_view_takes_another_size_or_theme(cx: &mut TestAppContext) {
         let (shell, browser, cx) = shown(cx);
         load(&browser, cx);
         let phone = Some("390x844".parse().unwrap());
-        let allows =
-            |size, cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.allows_size(size));
+        let allows = |size, cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, _| b.allows_look(size, None))
+        };
+        use chasm_protocol::PageTheme::{Dark, Light};
+        let takes = |theme, cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, _| b.allows_look(None, Some(theme)))
+        };
         let pane = page_bounds(&browser, cx).size;
         let side = |p: gpui::Pixels| f32::from(p).round() as u32;
         let (w, h) = (side(pane.width), side(pane.height));
@@ -2087,16 +2092,43 @@ mod in_the_shell {
             refused.contains(&format!("in view beside its chat at {w}x{h}")),
             "{refused}"
         );
+        cx.update(|_, cx| cx.set_global(PageAppearance::Light));
+        assert_eq!(takes(Light, cx), Ok(true));
+        let refused = takes(Dark, cx).unwrap_err();
+        assert!(refused.contains("beside its chat in light"), "{refused}");
 
         shell.update_in(cx, |s, w, cx| s.open_project(w, cx));
         settle(cx);
         assert_eq!(allows(phone, cx), Ok(false));
+        assert_eq!(takes(Dark, cx), Ok(false));
         // One that never painted isn't in view, whatever covers it.
         browser.update(cx, |b, _| {
             b.over.set(Over::Nothing);
             b.bounds.set(Default::default());
         });
         assert_eq!(allows(phone, cx), Ok(false));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_page_loses_an_agent_s_theme_as_it_shows(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        shell.update_in(cx, |s, w, cx| s.open_project(w, cx));
+        settle(cx);
+        let theme = |cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.host.theme());
+        browser.read_with(cx, |b, _| b.host.set_theme(Some(true)));
+        // The user's own choice doesn't end it, and isn't changed by it.
+        cx.update(|_, cx| cx.set_global(PageAppearance::Light));
+        cx.run_until_parked();
+        assert_eq!(theme(cx), Some(true));
+        assert!(!browser.read_with(cx, |b, _| b.dark));
+        shell.update(cx, |s, cx| {
+            s.chooser = None;
+            cx.notify();
+        });
+        settle(cx);
+        assert_eq!(theme(cx), None);
     }
 
     #[gpui::test]
