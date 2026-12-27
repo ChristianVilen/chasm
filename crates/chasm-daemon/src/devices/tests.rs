@@ -498,23 +498,19 @@ fn a_device_that_never_shows_anything_is_let_go_all_the_same() {
 fn a_device_that_doesnt_shut_down_is_tried_until_it_does() {
     let w = World::new();
     w.opened("a");
-    let fail = |n| {
-        for _ in 0..n {
-            let why = SimError::Failed("busy".into());
-            w.fake.fault("shutdown", Fault::Fail(why));
-        }
-    };
-    fail(7);
+    let busy = || w.fake.fails("shutdown", SimError::Failed("busy".into()));
+    busy();
     w.close("a");
     let row = w.wait_row("a", "told of", |r| r.problem.is_some());
     assert_eq!(row.phase, DevicePhase::Stopping {});
     assert_eq!(w.booted(), 1);
+    w.fake.works("shutdown");
     assert_eq!(w.off("a").problem, None);
     assert_eq!(w.booted(), 0);
 
     // One that is wanted again needn't be off first.
     w.opened("a");
-    fail(1000);
+    busy();
     w.close("a");
     w.wait_row("a", "told of", |r| r.problem.is_some());
     assert_eq!(w.booted(), 1);
@@ -554,13 +550,21 @@ fn a_full_disk_is_told_and_leaves_nothing() {
 }
 
 #[test]
-fn a_shutdown_outside_ends_only_that_lease() {
-    let w = World::with(Some(2), |_| ());
+fn a_device_that_stopped_is_lost_until_it_is_known_whether_others_did() {
+    let w = World::with(Some(2), |t| t.settle = HOUR);
     let a = w.opened("a");
     w.opened("b");
     w.fake.shut_down_outside(&a);
     let lost = w.wait_row("a", "noticed", |r| r.lost);
     assert_eq!((lost.phase, lost.problem), (DevicePhase::Stopping {}, None));
+}
+
+#[test]
+fn a_shutdown_outside_ends_only_that_lease() {
+    let w = World::with(Some(2), |_| ());
+    let a = w.opened("a");
+    w.opened("b");
+    w.fake.shut_down_outside(&a);
     let row = w.wait_row("a", "told", |r| r.problem.is_some());
     assert!(row.lease.is_none());
     let problem = row.problem.unwrap();
@@ -604,7 +608,10 @@ fn an_outage_keeps_leases_and_brings_devices_back_one_by_one() {
 
 #[test]
 fn an_outage_of_one_device_is_known_by_its_report_and_backs_off() {
-    let w = World::with(Some(1), |t| t.settle = Duration::from_millis(50));
+    let w = World::with(Some(1), |t| {
+        t.settle = Duration::from_millis(50);
+        t.backoff[1] = HOUR;
+    });
     w.opened("a");
     w.fake.crash(true);
     w.wait("over", |s| s.outage.as_ref().is_some_and(|o| o.over));
@@ -624,6 +631,8 @@ fn an_outage_of_one_device_is_known_by_its_report_and_backs_off() {
     let outage = w.core.snapshot().outage.unwrap();
     let message = outage.problem.message;
     assert!(message.contains("2 times in a row"), "{message}");
+    // The wait is over.
+    w.core.state().outage.as_mut().unwrap().retry = Instant::now();
     w.ready("a");
 }
 
@@ -849,17 +858,28 @@ fn a_device_boots_with_the_services_its_project_asks_for() {
 
 #[test]
 fn a_device_nobody_uses_is_given_up_and_shut_down() {
-    let w = World::with(Some(1), |t| {
-        t.lapse = Duration::from_millis(60);
-        t.idle = Duration::from_millis(60);
-    });
+    let w = World::new();
     let udid = w.opened("a");
+    let id = w.row("a").unwrap().id;
+    let long_ago = crate::now_ms() - 2 * HOUR.as_millis() as i64;
+    let unused_since = move |core: &Core, id: &str| core.with_live(id, |l| l.used_ms = long_ago);
     // An install that takes longer keeps it.
-    w.fake.after("install", |_| {
-        thread::sleep(Duration::from_millis(200));
+    let (core, installing) = (Arc::downgrade(&w.core), id.clone());
+    w.fake.after("install", move |_| {
+        let core = core.upgrade().unwrap();
+        unused_since(&core, &installing);
+        let end = Instant::now() + Duration::from_secs(20);
+        while core.state().live[&installing].used_ms == long_ago {
+            assert!(Instant::now() < end, "not seen to be in use");
+            thread::sleep(Duration::from_millis(2));
+        }
         Ok(())
     });
     w.install("a").unwrap();
+    let row = w.row("a").unwrap();
+    assert_eq!(row.phase, DevicePhase::Ready {});
+    assert!(row.lease.is_some());
+    unused_since(&w.core, &id);
     let row = w.off("a");
     assert!(row.lease.is_none());
     assert!(row.unused);
@@ -1519,19 +1539,31 @@ fn a_mac_without_a_system_is_known_to_have_none() {
     assert!(w.wait("looked for", |s| s.looked).installed.len() > 1);
 }
 
+fn without_xcode(w: &World) {
+    let why = "xcrun: error: unable to find utility".into();
+    w.fake.fails("list", SimError::NoXcode(why));
+}
+
 #[test]
 fn a_missing_xcode_is_told_until_there_is_one() {
-    let w = World::with(None, |t| t.housekeeping = Duration::from_millis(1));
-    w.fake.fault(
-        "list",
-        Fault::Fail(SimError::NoXcode(
-            "xcrun: error: unable to find utility".into(),
-        )),
-    );
+    let w = World::new();
+    without_xcode(&w);
     let told = w.wait("told", |s| s.problem.is_some()).problem.unwrap();
     assert_eq!(told.message, "Chasm needs Xcode for its devices");
     assert!(!told.hint.contains("xcrun"), "{told:?}");
+    w.fake.works("list");
     w.wait("over", |s| s.problem.is_none());
+}
+
+#[test]
+fn turning_devices_on_tells_of_a_missing_xcode_at_once() {
+    let w = World::with(None, |t| t.housekeeping = HOUR);
+    w.wait("looked for", |s| s.looked);
+    w.wait_for("listed", || w.fake.calls().iter().any(|c| c == "list "));
+    without_xcode(&w);
+    w.core.configure(false, None);
+    w.core.configure(true, None);
+    w.wait("told", |s| s.problem.is_some());
 }
 
 #[test]

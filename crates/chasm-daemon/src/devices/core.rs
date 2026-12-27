@@ -344,6 +344,10 @@ impl Core {
                 st.unrecorded.clear();
                 self.close_all(&mut st);
             }
+            if enabled && !st.enabled {
+                // What is wrong was forgotten when they were turned off.
+                st.housekeeping_at = Instant::now();
+            }
             st.enabled = enabled;
             st.configured = true;
         }

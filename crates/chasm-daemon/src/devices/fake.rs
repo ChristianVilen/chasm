@@ -61,6 +61,9 @@ struct World {
     elsewhere: Vec<String>,
     #[serde(skip)]
     faults: HashMap<&'static str, Vec<Fault>>,
+    /// The operations that fail each time, and how.
+    #[serde(skip)]
+    failing: HashMap<&'static str, SimError>,
     #[serde(skip)]
     calls: Vec<String>,
     #[serde(skip)]
@@ -142,7 +145,8 @@ impl Fake {
             let mut w = self.world();
             w.calls.push(format!("{op} {of}"));
             let faults = w.faults.entry(op).or_default();
-            (!faults.is_empty()).then(|| faults.remove(0))
+            let next = (!faults.is_empty()).then(|| faults.remove(0));
+            next.or_else(|| w.failing.get(op).cloned().map(Fault::Fail))
         };
         match fault {
             None => Ok(None),
@@ -189,6 +193,15 @@ impl Fake {
 impl Fake {
     pub fn fault(&self, op: &'static str, fault: Fault) {
         self.world().faults.entry(op).or_default().push(fault);
+    }
+
+    /// `op` fails with nothing done until it [`works`](Self::works) again.
+    pub fn fails(&self, op: &'static str, why: SimError) {
+        self.world().failing.insert(op, why);
+    }
+
+    pub fn works(&self, op: &'static str) {
+        self.world().failing.remove(op);
     }
 
     pub fn after(
