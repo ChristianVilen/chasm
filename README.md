@@ -83,7 +83,7 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 - ~380 ms startup to ready, and ~175 ms reconnect across a `chasmd` restart.
 - 3.6 ms mean terminal key-to-paint, and 1.58 ms p50 frames on 120 Hz fullscreen redraws (1.31 ms across 4 busy splits).
 - 115.6 MB/s `cat` throughput in `chasm-shim` (vs 95.9 MB/s Alacritty and 81.2 MB/s Ghostty, 120x40).
-- 143.9 MiB shim RSS after 100k scrollback lines (vs 468.5 MiB Alacritty and 1,301.3 MiB Ghostty).
+- 143.9 MiB shim RSS after printing 100k lines at 120 columns, of which it keeps the last 33,333 (vs 468.5 MiB Alacritty and 1,301.3 MiB Ghostty).
 
 **Workspace baseline & scaling** (1 repo vs. 8 repos / 40 worktrees / 16 dirty):
 
@@ -118,7 +118,7 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 - **Environment**: Isolated GPU-accelerated virtual `kwin_wayland` (`1440×900`, NVIDIA RTX 4090, driver `620.70.06`) running outside each app's cgroup, with fresh isolated `HOME`/`XDG_*` profiles (onboarding dismissed prior to timing).
 - **Accounting**: Linux cgroup v2 (`systemd-run --user --scope` + `/proc/<pid>/smaps_rollup`), summing every systemd scope spawned by each app (including Orca's `orca-daemon-*` / `orca-terminal-host-*` scopes and T3 Code's `app-com.t3tools.T3Code-*` scope).
 - **PSS vs. anon**: On Linux with NVIDIA Vulkan, ~140 MiB of Chasm's PSS is shared read-only NVIDIA Vulkan driver libraries; `anon` (`memory.stat` `anon`) reflects true private heap/stack.
-- **GC & scrollback differences**: Both Electron apps shed startup V8 heap over their first 30–60s (hence both 15s and 35s snapshots above). T3 Code caps terminal scrollback at 5,000 lines / 8 MiB per terminal (limiting its peak RAM in the 4× flood), whereas Chasm retains 100,000 lines in its shim.
+- **GC & scrollback differences**: Both Electron apps shed startup V8 heap over their first 30–60s (hence both 15s and 35s snapshots above). T3 Code caps terminal scrollback at 5,000 lines / 8 MiB per terminal (limiting its peak RAM in the 4× flood), whereas Chasm keeps up to 4 million cells per terminal, such as 33,333 lines at 120 columns.
 
 </details>
 

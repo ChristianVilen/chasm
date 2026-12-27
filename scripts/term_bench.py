@@ -18,10 +18,11 @@ to OUT/work, and records, as JSON lines in OUT/results.jsonl:
   the viewer runs in `term_bench`.
 
 Alacritty and Ghostty run from /Applications in new windows opened in the
-background, 120x40 cells. Every terminal, chasm's shim included, keeps
-100,000 lines of scrollback, so `lines` measures the memory of a full 100k
-history. Ghostty limits scrollback by bytes, so it gets a limit above what
-100k lines take.
+background, 120x40 cells. Every terminal is set to keep 100,000 lines of
+scrollback, so `lines` measures the memory of a full 100k history, except
+that chasm's shim stops at 4 million cells: 33,333 lines at this width.
+Ghostty limits scrollback by bytes, so it gets a limit above what 100k
+lines take.
 
 `report` prints markdown tables of the medians. When the run has
 Alacritty, it then checks chasm against it, measured on the same machine in

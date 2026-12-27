@@ -153,7 +153,7 @@ pub struct Terminal {
     pub shell: Option<PathBuf>,
     /// `terminal.scrollback`: lines of scrollback history a terminal
     /// keeps, 0 for none, up to the terminal's limit. Default: the
-    /// terminal's own.
+    /// terminal's own, 10000.
     pub scrollback: Option<usize>,
     /// `terminal.cursor_blink`: whether a focused terminal's cursor blinks.
     /// A program can still ask for a blinking cursor when it is off, as
@@ -1234,7 +1234,7 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| c.terminal.scrollback.map(|n| n.to_string()),
-        default: "the terminal's own",
+        default: "10000",
     },
     Key {
         path: "terminal.cursor_blink",
