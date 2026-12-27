@@ -348,7 +348,12 @@ impl MarkdownCache {
 /// without parsing them again.
 const PROMPTS: usize = 4000;
 
-/// Prompts as [`markup::github::parse_prompt`] reads them, by their text,
+/// A prompt as Markdown, its mentions each whole in a run of plain text.
+pub fn parse_prompt(text: &str) -> Document {
+    markup::github::parse_prompt(&chasm_model::GithubMention::for_markdown(text))
+}
+
+/// Prompts as [`parse_prompt`] reads them, by their text,
 /// so a prompt parses once however often it is drawn.
 #[derive(Default)]
 pub struct PromptDocs {
@@ -374,7 +379,7 @@ impl PromptDocs {
             self.docs.remove(&oldest);
         }
         self.parses += 1;
-        let doc = Rc::new(markup::github::parse_prompt(text));
+        let doc = Rc::new(parse_prompt(text));
         self.docs.insert(key, (doc.clone(), self.clock));
         doc
     }

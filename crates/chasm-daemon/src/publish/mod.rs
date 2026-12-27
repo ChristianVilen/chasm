@@ -1613,6 +1613,16 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 move || crate::github_inbox::fetch(&job_shared, &project),
             );
         }
+        FetchReq::GithubReferences { project, find } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || crate::github_inbox::references(&job_shared, &project, find.as_deref()),
+            );
+        }
         FetchReq::StartModels { harness, cwd } => {
             let job_shared = shared.clone();
             submit_fetch(&shared.pools.mcp, conn, req, Disconnect::Skip, move || {

@@ -946,17 +946,21 @@ pub(crate) fn checks(c: github::Checks) -> Checks {
     }
 }
 
+pub(crate) fn state(state: github::PrState) -> PrState {
+    match state {
+        github::PrState::Open => PrState::Open,
+        github::PrState::Draft => PrState::Draft,
+        github::PrState::Merged => PrState::Merged,
+        github::PrState::Closed => PrState::Closed,
+    }
+}
+
 fn convert(pr: github::PullRequest) -> PullRequest {
     PullRequest {
         watch: None,
         number: pr.number,
         url: pr.url,
-        state: match pr.state {
-            github::PrState::Open => PrState::Open,
-            github::PrState::Draft => PrState::Draft,
-            github::PrState::Merged => PrState::Merged,
-            github::PrState::Closed => PrState::Closed,
-        },
+        state: state(pr.state),
         checks: pr.checks.map(checks),
         review: pr.review.map(review),
         head_sha: Some(pr.head_sha).filter(|s| !s.is_empty()),

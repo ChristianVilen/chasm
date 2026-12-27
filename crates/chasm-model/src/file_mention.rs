@@ -1,8 +1,8 @@
 /// The path of the quoted file mention `@"a path"` that `rest` starts with,
 /// and the mention's length in bytes. It ends at the next quote on its
 /// line. An opening quote never closed is text, also when the next quote
-/// belongs to another mention: one that opens there, or a worktree's or a
-/// git reference's.
+/// belongs to another mention: one that opens there, or a worktree's, a
+/// git reference's or a GitHub item's.
 pub fn quoted_path(rest: &str) -> Option<(&str, usize)> {
     let quoted = rest.strip_prefix("@\"")?;
     let close = quoted
@@ -17,6 +17,7 @@ pub fn quoted_path(rest: &str) -> Option<(&str, usize)> {
         word.starts_with("@\"")
             || crate::WorktreeMention::parse(word).is_some()
             || crate::GitReference::parse(word).is_some()
+            || crate::GithubMention::parse(word).is_some()
     });
     (!another).then_some((path, close + 3))
 }

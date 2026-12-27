@@ -1,7 +1,7 @@
 //! What the composer completes as the user types, without GPUI: a
 //! command after a `/` that starts the prompt, a file of the session's
-//! worktree after an `@` that starts a word, or a chat or worktree after a
-//! `#` that does.
+//! worktree, a chat or a worktree after an `@` that starts a word, or a
+//! pull request or issue after a `#` that does.
 //!
 //! [`trigger`] finds the word being completed, [`commands`], [`files`] and
 //! [`super::references`] list what may complete it, and [`Choice::accept`]
@@ -112,12 +112,13 @@ pub(super) fn prompt_commands(reported: &[AgentCommand]) -> impl Iterator<Item =
 pub enum Kind {
     /// The agent's commands, skills and agents, after a `/` at the start.
     Command,
-    /// The worktree's files and directories, after an `@`.
-    File,
-    /// Chats and worktrees, after a `#`. A `#` is often no reference, so
-    /// nothing is chosen until the user moves to a row, and a list without
-    /// matches doesn't show.
-    Reference,
+    /// The worktree's files and directories, then chats and worktrees,
+    /// after an `@`.
+    Mention,
+    /// Pull requests and issues, after a `#`. A `#` is often no reference,
+    /// so nothing is chosen until the user moves to a row, and a list
+    /// without matches doesn't show.
+    Item,
 }
 
 /// The word the caret is in, which a choice replaces.
@@ -154,8 +155,8 @@ pub fn trigger(text: &str, selection: Range<usize>) -> Option<Trigger> {
         .map_or(text.len(), |i| caret + i);
     let kind = match text[start..].chars().next()? {
         '/' if start == 0 => Kind::Command,
-        '@' => Kind::File,
-        '#' if !in_code(&text[..start]) => Kind::Reference,
+        '@' => Kind::Mention,
+        '#' if !in_code(&text[..start]) => Kind::Item,
         _ => return None,
     };
     // A path isn't a command.
@@ -206,7 +207,7 @@ fn quoted(text: &str, caret: usize) -> Option<Trigger> {
         None => caret + rest.find(char::is_whitespace).unwrap_or(rest.len()),
     };
     Some(Trigger {
-        kind: Kind::File,
+        kind: Kind::Mention,
         range: start..end,
         query: text[opened..caret].to_owned(),
     })
@@ -341,7 +342,7 @@ pub struct Entry {
     /// The heading over it, on the first of a section.
     pub heading: Option<Heading>,
     /// Which characters of its name the query matched, by index: of a
-    /// command's, chat's or worktree's name, or of a file's whole path.
+    /// command's name or a reference's, or of a file's whole path.
     pub hits: Vec<usize>,
 }
 
@@ -462,7 +463,7 @@ pub fn files(listing: &Listing, query: &str) -> Vec<Entry> {
                 hits: Vec::new(),
             });
         let mut out: Vec<Entry> = changed.collect();
-        out.extend(children(listing, "", heading("Worktree", false)));
+        out.extend(children(listing, "", heading("Files", false)));
         return out;
     }
     if query.ends_with('/') && listing.contains(query) {
@@ -550,7 +551,7 @@ mod tests {
     #[test]
     fn an_at_triggers_at_the_start_of_any_word() {
         let t = at("read @src/ma and", 12).unwrap();
-        assert_eq!(t.kind, Kind::File);
+        assert_eq!(t.kind, Kind::Mention);
         assert_eq!(t.range, 5..12);
         assert_eq!(t.query, "src/ma");
         assert_eq!(at("@", 1).map(|t| t.query), Some(String::new()));
@@ -560,13 +561,13 @@ mod tests {
         // Nor once the word is done.
         assert_eq!(at("@a b", 4), None);
         // An `@` in a command's arguments does.
-        assert_eq!(at("/review @a", 10).map(|t| t.kind), Some(Kind::File));
+        assert_eq!(at("/review @a", 10).map(|t| t.kind), Some(Kind::Mention));
     }
 
     #[test]
     fn a_hash_triggers_at_the_start_of_a_word_outside_code() {
         let query = |text: &str| at(text, text.len()).map(|t| (t.kind, t.query));
-        let refers = |q: &str| Some((Kind::Reference, q.to_owned()));
+        let refers = |q: &str| Some((Kind::Item, q.to_owned()));
         assert_eq!(query("#"), refers(""));
         assert_eq!(query("ask #log"), refers("log"));
         assert_eq!(query("a `b` #log"), refers("log"));
@@ -676,7 +677,7 @@ mod tests {
         let t = at(text, 12).unwrap();
         assert_eq!(
             (t.kind, t.range.clone(), t.query.as_str()),
-            (Kind::File, 4..18, "docs/a")
+            (Kind::Mention, 4..18, "docs/a")
         );
         let (range, insert, _) =
             Choice::File("docs/a c.md".into()).accept(text, &t, "", false, Harness::Claude);
@@ -891,12 +892,7 @@ mod tests {
             .collect();
         assert_eq!(
             headings,
-            [
-                Some("Changed in this worktree"),
-                Some("Worktree"),
-                None,
-                None
-            ]
+            [Some("Changed in this worktree"), Some("Files"), None, None]
         );
         let src = files(&listing, "src/");
         assert_eq!(chosen(src.clone()), ["src/deep/", "src/b.rs"]);

@@ -6,17 +6,22 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
-use chasm_catalog::github::Repo;
-use chasm_catalog::inbox::{Inbox, Involves, Item, Kind};
+use chasm_catalog::Tools;
+use chasm_catalog::github::{PrState, Repo};
+use chasm_catalog::inbox::{Inbox, Involves, Item, Kind, Match};
 use chasm_config::Config;
 use chasm_core::clock::system_ms;
 use chasm_model::config::GithubLevel;
-use chasm_protocol::{FetchBody, FetchError, GithubItem, ProjectGithub, ProjectId};
+use chasm_protocol::{
+    FetchBody, FetchError, GithubItem, GithubReference, ProjectGithub, ProjectId,
+};
 use chasm_worktree::snapshot::IssueRef;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::publish::inbox::GithubState;
+use crate::publish::pr;
 
 /// Whether `item` is new to `viewer`. `seen` is `None` for an item never
 /// seen, else whether it involved the user then.
@@ -260,22 +265,89 @@ pub(crate) fn fetch(shared: &crate::Shared, project: &ProjectId) -> Result<Fetch
     Ok(FetchBody::GithubInbox { items })
 }
 
+/// The longest a search for an item to refer to takes: a list is open and
+/// waits for it.
+const FIND_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Answers [`chasm_protocol::FetchReq::GithubReferences`]: `find` runs
+/// `gh`, on the caller's thread.
+pub(crate) fn references(
+    shared: &crate::Shared,
+    project: &ProjectId,
+    find: Option<&str>,
+) -> Result<FetchBody, FetchError> {
+    let internal = |message: String| FetchError::Internal { message };
+    let none = Ok(FetchBody::GithubReferences { items: Vec::new() });
+    let known = (shared.publisher.github.lock())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(project)
+        .map(|known| (known.repo.clone(), known.found.clone()));
+    let Some((repo, inbox)) = known else {
+        return none;
+    };
+    let db = crate::db::open(&shared.paths.data_dir.join(crate::db::DB_FILE))
+        .map_err(|e| internal(e.to_string()))?;
+    let config = shared.settings.config();
+    let set = choice(&db, project).map_err(|e| internal(e.to_string()))?;
+    if set.or(config.github.show_new) == Some(GithubLevel::Off) {
+        return none;
+    }
+    let found = match find {
+        None => (inbox.into_iter().flat_map(|inbox| inbox.items))
+            .map(|i| Match {
+                kind: i.kind,
+                number: i.number,
+                title: i.title,
+                state: if i.draft {
+                    PrState::Draft
+                } else {
+                    PrState::Open
+                },
+                checks: i.checks,
+            })
+            .collect(),
+        Some(find) => {
+            let (_, tools) =
+                pr::tools_of(&db, &config, &Tools::inherit(), project).map_err(internal)?;
+            chasm_catalog::inbox::find(&tools, &pr::gh_bin(), &repo, find, FIND_TIMEOUT)
+                .map_err(|e| internal(e.to_string()))?
+        }
+    };
+    let items = (found.into_iter())
+        .map(|m| GithubReference {
+            pr: m.kind == Kind::Pull,
+            number: m.number,
+            url: item_url(&repo, m.kind, m.number),
+            title: m.title,
+            state: pr::state(m.state),
+            checks: m.checks.map(pr::checks),
+        })
+        .collect();
+    Ok(FetchBody::GithubReferences { items })
+}
+
+fn item_url(repo: &Repo, kind: Kind, number: u64) -> String {
+    let kind = match kind {
+        Kind::Pull => "pull",
+        Kind::Issue => "issues",
+    };
+    format!("{}/{kind}/{number}", repo.url())
+}
+
 fn count(n: u64) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 fn item(repo: &Repo, item: &Item, new: bool) -> GithubItem {
-    let pr = item.kind == Kind::Pull;
-    let kind = if pr { "pull" } else { "issues" };
     GithubItem {
-        pr,
+        pr: item.kind == Kind::Pull,
         number: item.number,
-        url: format!("{}/{kind}/{}", repo.url(), item.number),
+        url: item_url(repo, item.kind, item.number),
         title: item.title.clone(),
         author: item.author.clone(),
         created_ms: item.created_ms,
         draft: item.draft,
-        checks: item.checks.map(crate::publish::pr::checks),
+        checks: item.checks.map(pr::checks),
         involves: item.involves.map(|i| match i {
             Involves::Review => chasm_protocol::Involves::Review,
             Involves::Assigned => chasm_protocol::Involves::Assigned,

@@ -290,6 +290,18 @@ pub enum FetchReq {
     /// The project's open issues and pull requests as chasmd last read them,
     /// without asking GitHub again.
     GithubInbox { project: ProjectId },
+    /// Issues and pull requests of the project's GitHub repository, to
+    /// refer to in a prompt. Without `find`, the open ones chasmd last
+    /// read, whatever the project's level counts, without asking GitHub.
+    /// With it, those GitHub finds now, open or not: the one of that
+    /// number, or those with its words in their title. None for a project
+    /// that isn't on GitHub or whose level is Off; `Internal` when GitHub
+    /// can't be asked.
+    GithubReferences {
+        project: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        find: Option<String>,
+    },
     /// The names of the project's local branches, the checked-out ones
     /// too, for choosing what a new worktree starts from.
     Branches { project: ProjectId },
@@ -562,6 +574,11 @@ pub enum FetchBody {
     /// the new ones first.
     GithubInbox {
         items: Vec<GithubItem>,
+    },
+    /// Answers [`FetchReq::GithubReferences`]: the newest first, or as well
+    /// as GitHub finds they match.
+    GithubReferences {
+        items: Vec<GithubReference>,
     },
     PullRequests {
         /// `owner/name`.
@@ -943,6 +960,22 @@ pub struct GithubItem {
     /// Not seen yet.
     #[serde(default, skip_serializing_if = "is_false")]
     pub new: bool,
+}
+
+/// An issue or pull request to refer to in a prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubReference {
+    /// A pull request, else an issue.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pr: bool,
+    pub number: u64,
+    /// Its web URL.
+    pub url: String,
+    pub title: String,
+    /// An issue is only open or closed.
+    pub state: crate::PrState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<crate::Checks>,
 }
 
 /// How an issue or pull request involves the user; the first that applies.

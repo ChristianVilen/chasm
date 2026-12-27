@@ -44,6 +44,7 @@ mod follow_up;
 mod foot;
 mod found_message;
 mod git_mention;
+mod github_mention;
 mod glide;
 mod goal;
 pub(crate) mod heartbeats;
@@ -747,7 +748,7 @@ impl ChatView {
         style::observe_theme_colors(cx).detach();
         let files = crate::files::FileIndex::global(cx);
         cx.observe(&files, |this, _, cx| {
-            this.choices_changed(completion::Kind::File, cx)
+            this.choices_changed(completion::Kind::Mention, cx)
         })
         .detach();
         // A path named in the transcript turned out a file, or one is gone.
@@ -1014,7 +1015,7 @@ impl ChatView {
             self.hand_over(facts.as_ref(), cx);
             self.facts = facts;
             self.sync_mcp(cx);
-            self.choices_changed(completion::Kind::File, cx);
+            self.choices_changed(completion::Kind::Mention, cx);
             if new_harness {
                 self.commands_changed(cx);
             }

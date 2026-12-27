@@ -1,5 +1,5 @@
-//! A repository's newest open issues and pull requests, and those that
-//! involve the user, read from GitHub with `gh`. Nothing here writes to
+//! A repository's newest open issues and pull requests, those that involve
+//! the user, and any found by number or title, read from GitHub with `gh`. Nothing here writes to
 //! GitHub.
 
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::Tools;
-use crate::github::{self, Checks, GhError, Repo};
+use crate::github::{self, Checks, GhError, PrState, Repo};
 use crate::pulls;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +174,99 @@ pub fn read(
     })
 }
 
+/// An issue or pull request, open or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Match {
+    pub kind: Kind,
+    pub number: u64,
+    pub title: String,
+    /// An issue is only open or closed.
+    pub state: PrState,
+    pub checks: Option<Checks>,
+}
+
+/// The most a search by title finds.
+const MATCHES: usize = 20;
+/// What [`find`] reads of an item. The two states are of different types,
+/// which GraphQL doesn't take under one name.
+const MATCH_FIELDS: &str = "__typename ...on Issue{number title issueState:state}\
+ ...on PullRequest{number title state isDraft statusCheckRollup{state}}";
+
+/// The issue or pull request of `repo` that `query` is the number of, else
+/// those with its words in their title, best first. Whatever else `query`
+/// has only parts its words, so it can't search anywhere else.
+pub fn find(
+    tools: &Tools,
+    gh: &Path,
+    repo: &Repo,
+    query: &str,
+    timeout: Duration,
+) -> Result<Vec<Match>, GhError> {
+    let run = |query: &str, vars: &[(String, String)]| {
+        github::graphql(tools, gh, &repo.host, query, vars, timeout)
+    };
+    if !query.is_empty() && query.bytes().all(|b| b.is_ascii_digit()) {
+        // GraphQL's numbers are 32-bit.
+        let Ok(number @ 1..) = query.parse::<i32>() else {
+            return Ok(Vec::new());
+        };
+        let query = format!(
+            "query($o:String!,$n:String!){{repository(owner:$o,name:$n){{\
+             issueOrPullRequest(number:{number}){{{MATCH_FIELDS}}}}}}}"
+        );
+        let vars = [
+            ("o".to_owned(), repo.owner.clone()),
+            ("n".to_owned(), repo.name.clone()),
+        ];
+        let out = run(&query, &vars)?;
+        if !out.status.success() && !no_such_item(&out.stdout) {
+            return Err(out.error());
+        }
+        if no_such_item(&out.stdout) {
+            return Ok(Vec::new());
+        }
+        let found: ByNumber = parse(&out.stdout)?;
+        let item = found.repository.and_then(|r| r.item);
+        return Ok(item.into_iter().filter_map(MatchNode::found).collect());
+    }
+    // Lowercase, as `OR` and `NOT` are operators.
+    let words: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    let search = format!(
+        "repo:{}/{} in:title {}",
+        repo.owner,
+        repo.name,
+        words.join(" ")
+    );
+    let query = format!(
+        "query($q:String!){{search(query:$q,type:ISSUE,first:{MATCHES}){{nodes{{{MATCH_FIELDS}}}}}}}"
+    );
+    let out = run(&query, &[("q".to_owned(), search)])?;
+    if !out.status.success() {
+        return Err(out.error());
+    }
+    let found: ByTitle = parse(&out.stdout)?;
+    let nodes = found.search.nodes.into_iter().flatten();
+    Ok(nodes.filter_map(MatchNode::found).collect())
+}
+
+/// Whether GitHub's only complaint is that the repository has no item of
+/// the number asked for.
+fn no_such_item(stdout: &[u8]) -> bool {
+    serde_json::from_slice::<Answer>(stdout).is_ok_and(|answer| {
+        !answer.errors.is_empty()
+            && (answer.errors.iter()).all(|e| {
+                e.kind == "NOT_FOUND" && e.path.last().is_some_and(|p| p == "issueOrPullRequest")
+            })
+    })
+}
+
 /// The data of gh's answer, which must have no `errors` beside it.
 fn parse<T: DeserializeOwned>(stdout: &[u8]) -> Result<T, GhError> {
     let unreadable =
@@ -200,6 +293,68 @@ struct Answer {
 struct GraphError {
     #[serde(default)]
     message: String,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    path: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct ByNumber {
+    repository: Option<Numbered>,
+}
+
+#[derive(Deserialize)]
+struct Numbered {
+    #[serde(rename = "issueOrPullRequest")]
+    item: Option<MatchNode>,
+}
+
+#[derive(Deserialize)]
+struct ByTitle {
+    search: Matches,
+}
+
+#[derive(Deserialize)]
+struct Matches {
+    nodes: Vec<Option<MatchNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MatchNode {
+    #[serde(rename = "__typename")]
+    typename: Typename,
+    number: u64,
+    title: String,
+    #[serde(alias = "issueState")]
+    state: String,
+    #[serde(default)]
+    is_draft: bool,
+    #[serde(default)]
+    status_check_rollup: Option<Rollup>,
+}
+
+impl MatchNode {
+    /// `None` in a state this doesn't know.
+    fn found(self) -> Option<Match> {
+        Some(Match {
+            kind: match self.typename {
+                Typename::Issue => Kind::Issue,
+                Typename::PullRequest => Kind::Pull,
+            },
+            number: self.number,
+            title: self.title,
+            state: match self.state.as_str() {
+                "OPEN" if self.is_draft => PrState::Draft,
+                "OPEN" => PrState::Open,
+                "MERGED" => PrState::Merged,
+                "CLOSED" => PrState::Closed,
+                _ => return None,
+            },
+            checks: (self.status_check_rollup).and_then(|r| pulls::checks(&r.state)),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -519,5 +674,93 @@ mod tests {
     fn gh_without_credentials_is_reported_as_signed_out() {
         let err = read_stub(&json!({}), &[], 4).unwrap_err();
         assert_eq!(err, GhError::Unauthenticated("github.com".into()));
+    }
+
+    /// Runs [`find`] with a `gh` that prints `answer`, exits with `status`
+    /// and keeps its arguments; those, and what was found.
+    fn find_stub(
+        query: &str,
+        answer: &Value,
+        status: i32,
+    ) -> (String, Result<Vec<Match>, GhError>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        std::fs::write(path("answer"), answer.to_string()).unwrap();
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat '{}'\nexit {status}\n",
+            path("args").display(),
+            path("answer").display()
+        );
+        std::fs::write(path("gh"), script).unwrap();
+        std::fs::set_permissions(path("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = Repo::github("acme", "widget");
+        let found = find(
+            &Tools::inherit(),
+            &path("gh"),
+            &repo,
+            query,
+            Duration::from_secs(10),
+        );
+        let args = std::fs::read_to_string(path("args")).unwrap_or_default();
+        (args, found)
+    }
+
+    #[test]
+    fn a_number_finds_the_item_of_that_number_open_or_not() {
+        let answer = json!({"data": {"repository": {"issueOrPullRequest": {
+            "__typename": "PullRequest", "number": 12, "title": "Old", "state": "MERGED",
+            "isDraft": false, "statusCheckRollup": {"state": "SUCCESS"}}}}});
+        let (args, found) = find_stub("12", &answer, 0);
+        assert!(args.contains("issueOrPullRequest(number:12)"), "{args}");
+        assert_eq!(
+            found.unwrap(),
+            [Match {
+                kind: Kind::Pull,
+                number: 12,
+                title: "Old".into(),
+                state: PrState::Merged,
+                checks: Some(Checks::Passing),
+            }]
+        );
+        let missing = json!({"data": {"repository": {"issueOrPullRequest": null}},
+            "errors": [{"type": "NOT_FOUND", "path": ["repository", "issueOrPullRequest"],
+                        "message": "Could not resolve"}]});
+        assert_eq!(find_stub("12", &missing, 1).1, Ok(Vec::new()));
+        // A repository that is gone is a failure, and no number is asked
+        // for that GitHub can't have.
+        let gone = json!({"data": {"repository": null},
+            "errors": [{"type": "NOT_FOUND", "path": ["repository"]}]});
+        assert!(find_stub("12", &gone, 1).1.is_err());
+        let (args, found) = find_stub("99999999999", &answer, 0);
+        assert_eq!((args.as_str(), found), ("", Ok(Vec::new())));
+    }
+
+    #[test]
+    fn words_are_looked_for_in_the_repository_s_titles_alone() {
+        let answer = json!({"data": {"search": {"nodes": [
+            {"__typename": "Issue", "number": 3, "title": "Login", "issueState": "CLOSED"},
+            null,
+            {"__typename": "PullRequest", "number": 4, "title": "Login page",
+             "state": "OPEN", "isDraft": true, "statusCheckRollup": null},
+        ]}}});
+        let (args, found) = find_stub("Fix-login repo:x/y\"OR is:open", &answer, 0);
+        assert!(
+            args.contains("\nq=repo:acme/widget in:title fix login repo x y or is open\n"),
+            "{args}"
+        );
+        let found: Vec<_> = (found.unwrap().into_iter())
+            .map(|m| (m.number, m.kind, m.state))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (3, Kind::Issue, PrState::Closed),
+                (4, Kind::Pull, PrState::Draft)
+            ]
+        );
+        assert_eq!(find_stub("--", &answer, 0), (String::new(), Ok(Vec::new())));
+        let limited =
+            json!({"data": null, "errors": [{"type": "RATE_LIMITED", "message": "wait"}]});
+        assert!(find_stub("login", &limited, 1).1.is_err());
     }
 }

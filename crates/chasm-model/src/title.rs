@@ -68,7 +68,7 @@ fn shown_title(text: &str) -> Option<String> {
     title_of(&typed).or_else(|| first_file.map(|name| shorten(&name, PROMPT_TITLE)))
 }
 
-/// `text` with worktrees and git references named, file mentions removed, and the name of the first
+/// `text` with worktrees, git references and GitHub items named, file mentions removed, and the name of the first
 /// file mentioned. A quoted mention is any `@"…"` on one line; an unquoted
 /// one is `@` and a word that is a path: absolute, `~/`, `./` or `../`.
 fn title_mentions(text: &str) -> (String, Option<String>) {
@@ -91,6 +91,12 @@ fn title_mentions(text: &str) -> (String, Option<String>) {
             }
             if let Some((reference, used)) = crate::GitReference::parse(rest) {
                 out.push_str(&reference.name());
+                rest = &rest[used..];
+                at_word = false;
+                continue;
+            }
+            if let Some((item, used)) = crate::GithubMention::parse(rest) {
+                out.push_str(&item.name());
                 rest = &rest[used..];
                 at_word = false;
                 continue;

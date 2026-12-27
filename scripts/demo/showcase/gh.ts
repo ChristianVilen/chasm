@@ -120,11 +120,23 @@ const INBOX: Record<string, InboxItem[]> = {
   ],
 };
 
+/** Closed issues and pull requests that no worktree has, which only a lookup
+ * by number or title finds. */
+const DONE: Record<string, [number: number, isPull: boolean, title: string, state: "CLOSED" | "MERGED"][]> = {
+  "fernhill/yard-portal": [
+    [187, true, "Show invoice totals in the customer's currency", "MERGED"],
+    [171, false, "Invoice PDF cuts off long addresses", "CLOSED"],
+    [164, true, "Number invoices per customer", "CLOSED"],
+    [123, true, "Keep the session alive during checkout", "MERGED"],
+  ],
+};
+
 /** Writes the stand-in to `path`: fake-gh.py with the tables, and `now` for
- * its time, in place of the names __PULLS__, __INBOX__ and __NOW__. */
+ * its time, in place of the names __PULLS__, __INBOX__, __DONE__ and
+ * __NOW__. */
 export function fakeGh(path: string, now: number): void {
   const table = (value: unknown) => `'${asciiJson(value).replace(/[\\']/g, "\\$&")}'`;
-  const values: Record<string, string> = { PULLS: table(PULLS), INBOX: table(INBOX), NOW: String(now) };
+  const values: Record<string, string> = { PULLS: table(PULLS), INBOX: table(INBOX), DONE: table(DONE), NOW: String(now) };
   const program = readFileSync(join(import.meta.dir, "fake-gh.py"), "utf8");
-  write(path, program.replace(/__(PULLS|INBOX|NOW)__/g, (_, name: string) => values[name]!), 0o755);
+  write(path, program.replace(/__(PULLS|INBOX|DONE|NOW)__/g, (_, name: string) => values[name]!), 0o755);
 }

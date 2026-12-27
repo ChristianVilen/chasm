@@ -1,7 +1,8 @@
 //! What a prompt names, without GPUI: its command, `/name` as its first
 //! word, and its mentions, `@path`, `@"a path"`, `@agent-name`,
-//! `@session:<id>`, `@session:<id>#<turn>`, `@worktree:{…}` or a reference
-//! to changes in git ([`GitReference`]) starting a word, and links to
+//! `@session:<id>`, `@session:<id>#<turn>`, `@worktree:{…}`, a reference
+//! to changes in git ([`GitReference`]) or to an issue or pull request
+//! ([`GithubMention`]) starting a word, and links to
 //! sessions of this installation's channel, `chasm://session/<id>[#<turn>]`
 //! ([`chasm_model::link`]), which another channel's scheme isn't. The composer and transcript draw these as chips
 //! or pills over the text, which stays as written.
@@ -10,7 +11,8 @@ use std::ops::Range;
 
 use chasm_model::mentioned_session as session_id;
 use chasm_model::{
-    AgentCommand, CommandKind, GitReference, Harness, SessionMention, WorktreeMention,
+    AgentCommand, CommandKind, GitReference, GithubMention, Harness, SessionMention,
+    WorktreeMention,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +29,8 @@ pub enum Token {
     Worktree(WorktreeMention),
     /// A commit, a run of them, other changes or an agent's turn.
     Git(GitReference),
+    /// An issue or pull request on GitHub.
+    Github(GithubMention),
 }
 
 /// A token and where it is in the text, in UTF-8 bytes, its `/` or `@`
@@ -142,14 +146,14 @@ pub fn tokens_held(text: &str, held: &[Range<usize>]) -> Vec<Found> {
         .collect()
 }
 
-/// The sessions, worktrees and git references in `text`, which nothing but
+/// The sessions, worktrees, git references and GitHub items in `text`, which nothing but
 /// a mention is written like. A path's `@name` may be part of an address.
 pub fn whole_references(text: &str) -> Vec<Range<usize>> {
     (tokens(text).into_iter())
         .filter(|t| {
             matches!(
                 t.kind,
-                Token::Session(_) | Token::Worktree(_) | Token::Git(_)
+                Token::Session(_) | Token::Worktree(_) | Token::Git(_) | Token::Github(_)
             )
         })
         .map(|t| t.range)
@@ -186,7 +190,8 @@ fn prefixed_tokens(text: &str) -> Vec<Found> {
         }
         let object = WorktreeMention::parse(rest)
             .map(|(mention, len)| (Token::Worktree(mention), len))
-            .or_else(|| GitReference::parse(rest).map(|(r, len)| (Token::Git(r), len)));
+            .or_else(|| GitReference::parse(rest).map(|(r, len)| (Token::Git(r), len)))
+            .or_else(|| GithubMention::parse(rest).map(|(m, len)| (Token::Github(m), len)));
         if let Some((kind, len)) = object {
             out.push(Found {
                 range: i..i + len,
@@ -198,7 +203,7 @@ fn prefixed_tokens(text: &str) -> Vec<Found> {
             continue;
         }
         // One written in a way this version doesn't read is text, no path.
-        if GitReference::looks_like(rest) {
+        if GitReference::looks_like(rest) || GithubMention::looks_like(rest) {
             continue;
         }
         if rest.starts_with("@\"") {

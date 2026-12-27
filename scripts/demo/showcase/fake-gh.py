@@ -1,10 +1,11 @@
 #!/usr/bin/python3 -I
-# The demo's gh: answers chasmd's pull request and inbox queries from fixed
-# tables, and nothing else.
+# The demo's gh: answers chasmd's pull request and inbox queries, and its
+# lookups of an item by number or title, from fixed tables, and nothing else.
 import json, re, sys, time
 from pathlib import Path
 PULLS = json.loads(__PULLS__)
 INBOX = json.loads(__INBOX__)
+DONE = json.loads(__DONE__)
 NOW = __NOW__
 FAKE = Path(__file__).resolve().parent.parent / "fake"
 args = sys.argv[1:]
@@ -61,6 +62,37 @@ def inbox():
             "review": search("review"), "assigned": search("assigned"), "mentioned": search("mentioned")}
 if "viewer{login}" in query:
     print(json.dumps({"data": inbox()}))
+    sys.exit()
+def items(repo):
+    """Every issue and pull request of repo, the newest first, as a lookup reads them."""
+    out = {}
+    for number, pr, title, author, age, more in INBOX.get(repo, []):
+        out[number] = (pr, title, "OPEN", more.get("draft", False), more.get("checks"))
+    for number, pr, title, state in DONE.get(repo, []):
+        out[number] = (pr, title, state, False, None)
+    for pull in PULLS.get(repo, {}).values():
+        number, title, state, draft, checks = pull[:5]
+        out[number] = (True, title, state, draft, checks)
+    def node(number, pr, title, state, draft, checks):
+        if not pr:
+            return {"__typename": "Issue", "number": number, "title": title, "issueState": state}
+        return {"__typename": "PullRequest", "number": number, "title": title, "state": state,
+                "isDraft": draft, "statusCheckRollup": {"state": checks} if checks else None}
+    return [node(n, *out[n]) for n in sorted(out, reverse=True)]
+if m := re.search(r"issueOrPullRequest\(number:(\d+)\)", query):
+    repo = f"{vars.get('o', '')}/{vars.get('n', '')}".lower()
+    found = [i for i in items(repo) if i["number"] == int(m[1])]
+    if not found:
+        print(json.dumps({"data": {"repository": {"issueOrPullRequest": None}}, "errors": [
+            {"type": "NOT_FOUND", "path": ["repository", "issueOrPullRequest"], "message": "No such item"}]}))
+        sys.exit(1)
+    print(json.dumps({"data": {"repository": {"issueOrPullRequest": found[0]}}}))
+    sys.exit()
+if m := re.fullmatch(r"repo:(\S+) in:title (.*)", vars.get("q", "")):
+    words = m[2].split()
+    found = [i for i in items(m[1].lower())
+             if all(re.search(rf"\b{re.escape(w)}", i["title"].lower()) for w in words)]
+    print(json.dumps({"data": {"search": {"nodes": found[:20]}}}))
     sys.exit()
 data = {}
 for m in re.finditer(r"(r\d+):repository\(owner:\$(o\d+),name:\$(n\d+)\)\{(.*?)\}(?=r\d+:|$)", query):

@@ -237,7 +237,7 @@ These work while the Changes panel has focus.
 | Scroll transcript from composer | `PageUp` / `PageDown` |
 | [Previous / next message](#moving-between-messages) | `⌥PageUp` / `⌥PageDown` (`Alt+PageUp` / `Alt+PageDown`) |
 | Select attachment chip (from start of draft) | `Backspace` (`←`/`→` move · `Enter` mark up · `Backspace` remove) |
-| Slash commands / file mentions / chats and worktrees | `/` at start of prompt · `@` anywhere · `#` anywhere (`↑`/`↓` choose · `Tab` takes the first) |
+| Slash commands / files, chats and worktrees / issues and pull requests | `/` at start of prompt · `@` anywhere · `#` anywhere (`↑`/`↓` choose · `Tab` takes the first) |
 
 On Linux, window managers such as dwm and xmonad open a terminal on `Alt+Shift+Enter`, and a keyboard layout switch on `Alt+Shift` keeps the shortcut from reaching Chasm. If yours does either, bind another key:
 

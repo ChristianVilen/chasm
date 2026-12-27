@@ -4,10 +4,10 @@
 //! while the agent asks a question leaves the composer, so digits pick.
 //!
 //! A `/` starting the prompt, or an `@` or a `#` starting a word, opens a
-//! menu of the agent's commands, the worktree's files, or chats and
-//! worktrees ([`completion`]). A `#` is as often plain text, so in its menu
-//! no row is chosen until the user moves to one, and Enter still sends.
-//! While a menu shows, ↑ and ↓ move in it, Enter chooses, Tab chooses or opens a
+//! menu of the agent's commands, of the worktree's files, chats and
+//! worktrees, or of pull requests and issues ([`completion`]). A `#` is as
+//! often plain text, so in its menu no row is chosen until the user moves
+//! to one, and Enter still sends. While a menu shows, ↑ and ↓ move in it, Enter chooses, Tab chooses or opens a
 //! directory, and Esc closes it. Enter on a command typed in full sends
 //! the draft; Tab still chooses it. A mention of a file that exists, and a
 //! command the agent has, are drawn as pills, and Backspace after a
@@ -36,7 +36,9 @@ use std::path::{Path, PathBuf};
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ApprovalMode, Attachment, Harness};
-use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
+use chasm_protocol::{
+    Action, FetchBody, FetchReq, GithubReference, LiveSnapshot, ProjectId, SendMode,
+};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, Div, Entity, Focusable, FollowMode, FontWeight,
@@ -48,9 +50,10 @@ use super::completion::{self, Choice, Entry, Kind, Trigger};
 use super::file_mention;
 use super::follow_up::{Does, OnSend};
 use super::foot;
+use super::github_mention::{Items, Lookup};
 use super::mentions;
 use super::recall;
-use super::references::{Group, Known, Listed};
+use super::references::{self, Group, Known, Listed};
 use super::side_chat;
 use super::ui::{Cap, kbd};
 use super::{ChatView, Mode};
@@ -217,11 +220,19 @@ pub(super) struct Completing {
     trigger: Option<Trigger>,
     pub(super) entries: Vec<Entry>,
     pub(super) selected: usize,
-    /// The user moved to the selected row, which one of [`Kind::Reference`]
+    /// The user moved to the selected row, which one of [`Kind::Item`]
     /// takes for Enter to choose it.
     moved: bool,
-    /// The chats and worktrees as the `#` being completed found them.
+    /// The chats and worktrees as the word being completed found them, and
+    /// the pull requests and issues told of since.
     known: Option<Known>,
+    /// Waits to ask GitHub for what the word being completed names.
+    looking: Option<Task<()>>,
+    /// The pointer moved over a reference's row since the word changed.
+    pointed: bool,
+    /// The height the list keeps as more is found, so that the row the user
+    /// is choosing stays where it is.
+    height: Option<gpui::Pixels>,
     /// The worktree's files the entries were found in.
     listing: Option<crate::files::Paths>,
     /// The word whose menu Esc closed, by its kind and start: it stays
@@ -279,13 +290,12 @@ impl Completing {
     /// are none, which a `#` doesn't say.
     pub(super) fn showing(&self) -> bool {
         self.trigger.is_some()
-            && (!self.entries.is_empty()
-                || (self.current() && self.kind() != Some(Kind::Reference)))
+            && (!self.entries.is_empty() || (self.current() && self.kind() != Some(Kind::Item)))
     }
 
     /// The row Enter chooses, if any.
     pub(super) fn chosen(&self) -> Option<usize> {
-        (self.moved || self.kind() != Some(Kind::Reference)).then_some(self.selected)
+        (self.moved || self.kind() != Some(Kind::Item)).then_some(self.selected)
     }
 
     /// How many file searches it started.
@@ -623,14 +633,15 @@ impl ChatView {
             return;
         };
         // A mention that is a chip, the caret at its edge, isn't being
-        // completed, nor is a whole session mention or a git reference,
-        // which name no file.
+        // completed, nor is a whole session mention, a git reference or a
+        // GitHub item, which name no file.
         let text = editor.text();
         let chipped = found.kind != Kind::Command
             && (menu.typing != Some(found.range.start)
                 || chasm_model::mentioned_session(&text[found.range.start + 1..found.range.end])
                     .is_some()
-                || chasm_model::GitReference::looks_like(&text[found.range.start..]));
+                || chasm_model::GitReference::looks_like(&text[found.range.start..])
+                || chasm_model::GithubMention::looks_like(&text[found.range.start..]));
         if chipped || menu.dismissed == Some((found.kind, found.range.start)) {
             self.close_menu(cx);
             return;
@@ -639,7 +650,7 @@ impl ChatView {
         // One keystroke edits the text and moves the caret, and each asks
         // again: a search already under way for the word answers both.
         let asked = menu.current()
-            || (found.kind == Kind::File
+            || (found.kind == Kind::Mention
                 && (menu.searching.as_ref()).is_some_and(|(query, _)| *query == found.query));
         if menu.trigger.as_ref() == Some(&found) && !again && asked {
             return;
@@ -651,11 +662,14 @@ impl ChatView {
         if !same {
             menu.selected = 0;
             menu.moved = false;
+            menu.pointed = false;
+            menu.height = None;
             menu.scroll.scroll_to_item(0);
         }
         if menu.kind() != Some(found.kind) {
             menu.entries.clear();
             menu.answered = None;
+            menu.known = None;
         }
         let query = found.query.clone();
         let kind = found.kind;
@@ -680,30 +694,135 @@ impl ChatView {
                 let choices = completion::commands(&list, &query);
                 self.show_choices((kind, query), choices, cx);
             }
-            Kind::File => self.search_files(query, cx),
-            Kind::Reference => {
+            Kind::Mention => {
+                menu.looking = None;
+                self.search_files(query, cx);
+            }
+            Kind::Item => {
                 menu.searching = None;
+                menu.looking = None;
                 if menu.known.is_none() {
-                    let rows = self.hub.read(cx).index();
-                    menu.known = rows.map(|rows| Known::of(rows, self.session));
+                    self.know_items(cx);
                 }
-                let found = (menu.known.as_ref())
-                    .map(|known| known.matching(&query, crate::sidebar::now_ms()))
+                self.look_up(&query, cx);
+                let found = (self.completing.known.as_ref())
+                    .map(|known| known.items(&query))
                     .unwrap_or_default();
                 self.show_choices((kind, query), found, cx);
             }
         }
     }
 
+    /// Collects the pull requests and issues a `#` can refer to, and asks
+    /// chasmd for those it last read.
+    fn know_items(&mut self, cx: &mut Context<Self>) {
+        let rows = self.hub.read(cx).index();
+        let mut known = rows.map(|rows| Known::of(rows, self.session));
+        let project = known.as_ref().and_then(|k| k.github().cloned());
+        if let (Some(known), Some(project)) = (&mut known, project) {
+            known.add(&Items::open(&project, cx));
+            self.ask_github(project, None, cx);
+        }
+        self.completing.known = known;
+    }
+
+    /// Has GitHub asked for what `query` names once typing rests, unless it
+    /// is known.
+    fn look_up(&mut self, query: &str, cx: &mut Context<Self>) {
+        let Some(known) = &mut self.completing.known else {
+            return;
+        };
+        let (Some(find), Some(project)) = (known.wanted(query), known.github().cloned()) else {
+            return;
+        };
+        match Items::lookup(&project, &find, cx) {
+            Lookup::Known(items) => known.answer(&find, &items),
+            Lookup::Ask(after) => {
+                self.completing.looking = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(after).await;
+                    this.update(cx, |this, cx| {
+                        Items::asking(&find, cx);
+                        this.ask_github(project, Some(find), cx);
+                    })
+                    .ok();
+                }));
+            }
+            Lookup::No => {}
+        }
+    }
+
+    fn ask_github(&mut self, project: ProjectId, find: Option<String>, cx: &mut Context<Self>) {
+        let what = FetchReq::GithubReferences {
+            project: project.clone(),
+            find: find.clone(),
+        };
+        let this = cx.weak_entity();
+        self.hub.update(cx, |hub, _| {
+            hub.fetch_then(what, this, move |this: &mut Self, _, body, cx| {
+                let items = match body {
+                    Ok(FetchBody::GithubReferences { items }) => Some(items),
+                    // The list goes on with what it has.
+                    _ => None,
+                };
+                this.github_told(&project, find.as_deref(), items, cx);
+            })
+        });
+    }
+
+    /// Takes the pull requests and issues chasmd told of, or that GitHub
+    /// found for `find`, into the list if it is still open on that.
+    fn github_told(
+        &mut self,
+        project: &ProjectId,
+        find: Option<&str>,
+        items: Option<Vec<GithubReference>>,
+        cx: &mut Context<Self>,
+    ) {
+        Items::told(project, find, items.as_deref(), cx);
+        let menu = &mut self.completing;
+        let (Some(known), Some(items)) = (&mut menu.known, items) else {
+            return;
+        };
+        if known.github() != Some(project) {
+            return;
+        }
+        match find {
+            Some(find) => known.answer(find, &items),
+            None => known.add(&items),
+        }
+        let Some(query) = (menu.trigger.as_ref())
+            .filter(|t| t.kind == Kind::Item)
+            .map(|t| t.query.clone())
+        else {
+            return;
+        };
+        // An answer to what was typed before waits for the next key.
+        if !menu.current() || find.is_some_and(|find| !Known::wants(&query, find)) {
+            return;
+        }
+        let Some(known) = &menu.known else { return };
+        let found = known.items(&query);
+        let hold = menu.moved || menu.pointed;
+        let entries = references::joined(&menu.entries, found, &query, hold);
+        if entries == menu.entries {
+            return;
+        }
+        if hold && menu.height.is_none() {
+            let height = menu.scroll.bounds().size.height;
+            menu.height = (height > px(0.)).then_some(height);
+        }
+        self.show_choices((Kind::Item, query), entries, cx);
+    }
+
     /// Searches the worktree's files for `query`, on the main thread for
     /// a short list and off it for a long one. Until a list is read, or a
     /// long search is done, the menu shows what it did.
     fn search_files(&mut self, query: String, cx: &mut Context<Self>) {
-        let answers = (Kind::File, query.clone());
+        let answers = (Kind::Mention, query.clone());
         self.completing.search += 1;
         self.completing.searching = None;
         let Some((root, inside)) = self.files_root() else {
-            self.show_choices(answers, Vec::new(), cx);
+            self.show_files(answers, Vec::new(), cx);
             return;
         };
         let index = FileIndex::global(cx);
@@ -731,7 +850,7 @@ impl ChatView {
         }
         self.completing.listing = Some(paths.clone());
         if paths.iter().len() <= SEARCH_INLINE {
-            self.show_choices(answers, completion::files(&paths, &resolved), cx);
+            self.show_files(answers, completion::files(&paths, &resolved), cx);
             return;
         }
         let search = self.completing.search;
@@ -740,12 +859,25 @@ impl ChatView {
             let choices = task.await;
             this.update(cx, |this, cx| {
                 if this.completing.search == search && this.completing.searching.is_some() {
-                    this.show_choices(answers, choices, cx);
+                    this.show_files(answers, choices, cx);
                 }
             })
             .ok();
         });
         self.completing.searching = Some((query, searching));
+    }
+
+    /// Shows the `files` found, and the chats and worktrees the same words
+    /// name.
+    fn show_files(&mut self, answers: (Kind, String), files: Vec<Entry>, cx: &mut Context<Self>) {
+        if self.completing.known.is_none() {
+            let rows = self.hub.read(cx).index();
+            self.completing.known = rows.map(|rows| Known::of(rows, self.session));
+        }
+        let chats = (self.completing.known.as_ref())
+            .map(|known| known.chats(&answers.1, crate::sidebar::now_ms()))
+            .unwrap_or_default();
+        self.show_choices(answers, references::after_files(files, chats), cx);
     }
 
     fn show_choices(
@@ -764,6 +896,7 @@ impl ChatView {
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
         let menu = &mut self.completing;
         menu.searching = None;
+        menu.looking = None;
         menu.answered = None;
         menu.known = None;
         if menu.trigger.take().is_some() || !menu.entries.is_empty() {
@@ -792,7 +925,7 @@ impl ChatView {
         let selection = editor.selected_range();
         let found = completion::trigger(editor.text(), selection.clone())
             .filter(|t| t.kind != Kind::Command);
-        let refers = found.as_ref().is_some_and(|t| t.kind == Kind::Reference);
+        let refers = found.as_ref().is_some_and(|t| t.kind == Kind::Item);
         let at = found.map(|t| t.range.start);
         let last = (editor.text()[..selection.end].chars().next_back()).map_or(0, char::len_utf8);
         // Typing after a chip, such as a full stop, doesn't open it.
@@ -820,7 +953,7 @@ impl ChatView {
         };
     }
 
-    /// The draft's file, folder, worktree, session and git mentions as chips, but
+    /// The draft's file, folder, worktree, session, git and GitHub mentions as chips, but
     /// for the one being typed, and its command and agents, if the agent
     /// has them, as pills behind them.
     pub(super) fn paint_mentions(&mut self, cx: &mut Context<Self>) {
@@ -864,6 +997,10 @@ impl ChatView {
                 }
                 mentions::Token::Git(r) => {
                     let look = super::git_mention::look(r);
+                    chips.push(file_mention::editor_chip(token.range, &look));
+                }
+                mentions::Token::Github(m) => {
+                    let look = super::github_mention::look(m);
                     chips.push(file_mention::editor_chip(token.range, &look));
                 }
                 mentions::Token::Session(id) => {
@@ -1051,7 +1188,7 @@ impl ChatView {
         let full = bounds.map_or(px(560.), |b| b.size.width);
         let (width, left) = match kind {
             Kind::Command => (full, px(0.)),
-            Kind::File | Kind::Reference => {
+            Kind::Mention | Kind::Item => {
                 let rem = window.rem_size();
                 let width = full.min(style::r(FILE_MENU_WIDTH).to_pixels(rem));
                 let start = menu.trigger.as_ref().map_or(0, |t| t.range.start);
@@ -1097,13 +1234,15 @@ impl ChatView {
             };
             let row = row
                 .id(("completion", ix))
-                .when(kind == Kind::Reference && !lit, |row| {
+                .when(kind == Kind::Item && !lit, |row| {
                     row.hover(|row| row.bg(style::hover()))
                 })
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     // The pointer over a row doesn't take Enter from a `#`
                     // that is text.
-                    if kind != Kind::Reference && this.completing.selected != ix {
+                    if kind == Kind::Item {
+                        this.completing.pointed = true;
+                    } else if this.completing.selected != ix {
                         this.completing.selected = ix;
                         cx.notify();
                     }
@@ -1136,6 +1275,7 @@ impl ChatView {
             .flex()
             .flex_col()
             .max_h(style::r(MENU_LIST_MAX))
+            .when_some(menu.height, |list, height| list.max_h(height))
             // Shrinks below its cap when the panel meets the window's.
             .min_h_0()
             .overflow_y_scroll()
@@ -1188,22 +1328,16 @@ impl ChatView {
                         None => "Type one in full; it is sent as typed".to_owned(),
                     },
                 ),
-                Kind::File => {
-                    let name = self
-                        .files_root()
-                        .and_then(|(root, _)| root.file_name()?.to_str().map(str::to_owned))
-                        .unwrap_or_default();
-                    (
-                        empty_title(
-                            "No file matches ",
-                            &format!("@{query}"),
-                            &format!(" in {name}"),
-                            cx,
-                        ),
-                        "esc keeps it as plain text".to_owned(),
-                    )
-                }
-                Kind::Reference => return None,
+                Kind::Mention => (
+                    empty_title(
+                        "No file, chat or worktree matches ",
+                        &format!("@{query}"),
+                        "",
+                        cx,
+                    ),
+                    "esc keeps it as plain text".to_owned(),
+                ),
+                Kind::Item => return None,
             };
             list.child(
                 div()
@@ -1252,7 +1386,7 @@ impl ChatView {
             })
             .or_else(|| {
                 let empty = menu.trigger.as_ref().is_some_and(|t| t.query.is_empty());
-                empty.then(|| div().child("Type to search every project"))
+                empty.then(|| div().child("Type a number or words to search GitHub"))
             });
         let verb = match kind {
             Kind::Command if self.typed_in_full(cx) => {
@@ -1265,7 +1399,7 @@ impl ChatView {
                 }
             }
             Kind::Command => "insert",
-            Kind::File | Kind::Reference => "mention",
+            Kind::Mention | Kind::Item => "mention",
         };
         let keys: Vec<Div> = if menu.entries.is_empty() {
             vec![key_hint(&["esc"], Some("close"))]
@@ -3360,7 +3494,9 @@ pub(super) fn approvals_now(
 /// spaces don't break, so that a narrow one keeps each mark by its word.
 fn idle_placeholder(lead: &str, working: &[String], new: bool) -> String {
     match working {
-        [] if new => format!("Message {lead} · /\u{a0}commands · @\u{a0}files · #\u{a0}chats"),
+        [] if new => {
+            format!("Message {lead} · /\u{a0}commands · @\u{a0}files, chats · #\u{a0}issues")
+        }
         [] => format!("Message {lead}"),
         [one] if one == lead => format!("Message {lead}. Its agent keeps working."),
         [one] => format!("Message {lead}. {one} keeps working."),
@@ -3650,7 +3786,7 @@ fn file_row(path: &str, hits: &[usize], change: Option<&crate::files::Changed>, 
         })
 }
 
-/// How a chat's or worktree's row takes the menu's width.
+/// How a reference's row takes the menu's width.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fit {
     OneLine,
@@ -3660,21 +3796,31 @@ enum Fit {
     Wrapped,
 }
 
-/// A chat's or worktree's row: its name, the query's letters in it marked,
-/// where it is and how old, laid out so that none hides what tells it from
+/// A reference's row: its name, the query's letters in it marked, where it
+/// is and how old or in what state, laid out so that none hides what tells it from
 /// another of its name.
 fn reference_row(listed: &Listed, hits: &[usize], fit: Fit, lit: bool) -> Div {
     let reference = &listed.reference;
-    let icon_of = match reference.group {
-        Group::Chats => Icon::Agent,
-        Group::Worktrees => Icon::Branch,
-    };
     let quiet = if lit { style::text2() } else { style::muted() };
+    let (icon_of, color) = match (reference.group, reference.item) {
+        (Group::Chats, _) => (Icon::Agent, style::muted()),
+        (Group::Worktrees, _) => (Icon::Branch, style::muted()),
+        (Group::Pulls, Some(item)) => {
+            let color = crate::sidebar::pr_state_color(item.state, item.checks);
+            (Icon::Pr, color)
+        }
+        (Group::Pulls | Group::Issues, _) => (Icon::Issue, style::faint()),
+    };
+    // `#` and the number.
+    let number: Vec<_> = (reference.item.iter())
+        .flat_map(|item| 0..=item.number.to_string().len())
+        .map(|i| (i, quiet))
+        .collect();
     let name = div()
         .min_w_0()
         .truncate()
         .text_color(style::text())
-        .child(marked(&reference.name, hits, &[]));
+        .child(marked(&reference.name, hits, &number));
     let place = div()
         .min_w_0()
         .when(fit != Fit::Wrapped, |d| d.truncate())
@@ -3695,7 +3841,7 @@ fn reference_row(listed: &Listed, hits: &[usize], fit: Fit, lit: bool) -> Div {
     let row = menu_row(lit).child(
         icon(icon_of, style::icon::I13)
             .flex_none()
-            .text_color(style::muted()),
+            .text_color(color),
     );
     let body = div().flex_1().min_w_0();
     match fit {
@@ -3712,10 +3858,11 @@ fn reference_row(listed: &Listed, hits: &[usize], fit: Fit, lit: bool) -> Div {
                 .child(age);
             row.h(style::r(42.)).child(body.child(name).child(under))
         }
-        Fit::Wrapped => row
-            .h_auto()
-            .py(style::space::S4)
-            .child(body.child(name).child(place).child(age.text_left())),
+        Fit::Wrapped => row.h_auto().py(style::space::S4).child(
+            (body.child(name))
+                .when(!listed.place.is_empty(), |body| body.child(place))
+                .child(age.text_left()),
+        ),
     }
 }
 
@@ -3909,7 +4056,8 @@ fn known_command(
         mentions::Token::Path(_)
         | mentions::Token::Session(_)
         | mentions::Token::Worktree(_)
-        | mentions::Token::Git(_) => false,
+        | mentions::Token::Git(_)
+        | mentions::Token::Github(_) => false,
     }
 }
 
@@ -3920,7 +4068,7 @@ mod tests {
         use super::idle_placeholder;
         assert_eq!(
             idle_placeholder("Claude", &[], true),
-            "Message Claude · /\u{a0}commands · @\u{a0}files · #\u{a0}chats"
+            "Message Claude · /\u{a0}commands · @\u{a0}files, chats · #\u{a0}issues"
         );
         assert_eq!(idle_placeholder("Claude", &[], false), "Message Claude");
         assert_eq!(

@@ -358,6 +358,36 @@ fn a_mention_of_a_missing_path_is_a_muted_chip(cx: &mut TestAppContext) {
     assert_ne!(shown[0].background, shown[1].background);
 }
 
+fn github_item() -> chasm_model::GithubMention {
+    let title = "use `x` & **y** \"q\" \\ [a](https://b.c) <b> @src/main.rs $deploy _z_\n\n# hi";
+    let url = "https://github.com/acme/my_widget/pull/12";
+    chasm_model::GithubMention::new(true, 12, title, url).unwrap()
+}
+
+#[gpui::test]
+fn a_github_item_shows_its_title_and_number_and_opens_its_page(cx: &mut TestAppContext) {
+    let (chat, cx) = asked(cx, commanding());
+    let item = github_item();
+    for prompt in [
+        format!("review {} please", item.text()),
+        format!("- **do** this:\n- {}", item.text()),
+    ] {
+        let doc = super::super::markdown::parse_prompt(&prompt);
+        let shown = chat.update(cx, |chat, cx| chat.prompt_decorations(&doc, cx));
+        let chips: Vec<_> = (shown.values().flatten())
+            .filter(|s| s.chip.is_some())
+            .collect();
+        assert_eq!(chips.len(), 2);
+        assert!(chips[0].text.starts_with("use `x` & **y**"));
+        assert_eq!(chips[1].text, " #12");
+        let Some(chasm_ui::inline_text::Link::Action(link)) = &chips[0].link else {
+            panic!("no link");
+        };
+        cx.update(|window, cx| (link.open)(window, cx));
+        assert_eq!(cx.opened_url().as_ref(), Some(&item.url));
+    }
+}
+
 /// Each kind of mention a chip stands for, with its file in the worktree.
 fn mentions_of_each_kind() -> Vec<String> {
     let session = crate::sidebar::model::tests::id(9);
@@ -374,6 +404,7 @@ fn mentions_of_each_kind() -> Vec<String> {
         chasm_model::SessionMention::turn(session, 2).to_string(),
         worktree.text(),
         commit.text(),
+        github_item().text(),
     ]
 }
 
@@ -381,7 +412,7 @@ const MENTIONED: &[&str] = &["src/lib.rs", "docs/a b.md"];
 
 /// How many chips `prompt` shows once sent.
 fn sent_chips(chat: &Entity<ChatView>, prompt: &str, cx: &mut VisualTestContext) -> usize {
-    let doc = ::markup::github::parse_prompt(prompt);
+    let doc = super::super::markdown::parse_prompt(prompt);
     let shown = chat.update(cx, |chat, cx| chat.prompt_decorations(&doc, cx));
     (shown.values().flatten())
         .filter(|s| s.chip.as_ref().is_some_and(|c| c.icon.is_some()))

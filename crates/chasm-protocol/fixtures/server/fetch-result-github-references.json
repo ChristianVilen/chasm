@@ -1,0 +1,27 @@
+{
+  "FetchResult": {
+    "req": 41,
+    "body": {
+      "Ok": {
+        "GithubReferences": {
+          "items": [
+            {
+              "pr": true,
+              "number": 123,
+              "url": "https://github.com/acme/widget/pull/123",
+              "title": "Keep the session alive",
+              "state": "Merged",
+              "checks": "Passing"
+            },
+            {
+              "number": 12,
+              "url": "https://github.com/acme/widget/issues/12",
+              "title": "Crash on start",
+              "state": "Closed"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

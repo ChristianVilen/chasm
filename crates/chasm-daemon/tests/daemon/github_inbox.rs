@@ -13,15 +13,15 @@ use chasm_daemon::publish::pr::GH_BIN_ENV;
 use chasm_model::config::GithubLevel;
 use chasm_protocol::ctl::{Request as Ctl, Response};
 use chasm_protocol::{
-    ActResult, Action, FetchBody, FetchReq, GithubItem, ProjectGithub, ProjectId, ProjectRow, Row,
-    SeenItem, Topic,
+    ActResult, Action, FetchBody, FetchReq, GithubItem, PrState, ProjectGithub, ProjectId,
+    ProjectRow, Row, SeenItem, Topic,
 };
 use support::app::App;
 use support::live::{Live, link_script};
 
 /// Logs each inbox query in `$DIR/inbox-calls` and prints `$DIR/inbox`,
-/// after `$DIR/hold` is gone, both suffixed with `$GH_WHO`; signed out with `$DIR/signed-out`. Another
-/// query, for worktrees' pull requests, gets `$DIR/pulls`.
+/// after `$DIR/hold` is gone, both suffixed with `$GH_WHO`; signed out with `$DIR/signed-out`. A lookup of one item is logged in `$DIR/finds` and gets
+/// `$DIR/found`. Another query, for worktrees' pull requests, gets `$DIR/pulls`.
 const STUB: &str = r#"#!/bin/sh
 DIR="$(dirname "$0")"
 case "$*" in
@@ -30,6 +30,9 @@ case "$*" in
   while [ -e "$DIR/hold$GH_WHO" ]; do sleep 0.1; done
   [ -e "$DIR/signed-out" ] && { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
   cat "$DIR/inbox$GH_WHO" ;;
+*issueOrPullRequest*|*in:title*)
+  echo "$*" >> "$DIR/finds"
+  cat "$DIR/found" ;;
 *)
   cat "$DIR/pulls" ;;
 esac
@@ -355,6 +358,53 @@ fn levels_apply_at_once_and_an_off_project_runs_no_gh() {
     f.set(None);
     let g = f.wait("the answer read again", |g| g.open_issues == 4);
     assert_eq!((new(&g), g.choice), ((0, 0), None));
+}
+
+/// What a prompt can refer to is every open item, whatever the level counts,
+/// and what GitHub finds; an Off project has none and runs no `gh`.
+#[test]
+fn references_are_all_open_items_or_what_github_finds() {
+    let mut f = Fixture::looked(&[issue(1), pull(2)]);
+    f.set(Some(GithubLevel::ForMe));
+    let ask = |f: &mut Fixture, find: Option<&str>| {
+        let project = f.project.clone();
+        let find = find.map(str::to_owned);
+        match f.app.fetch(FetchReq::GithubReferences { project, find }) {
+            Ok(FetchBody::GithubReferences { items }) => Some(
+                (items.into_iter())
+                    .map(|i| (i.pr, i.number, i.state, i.url))
+                    .collect::<Vec<_>>(),
+            ),
+            Err(_) => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    let url = |path: &str| format!("https://github.com/acme/widget/{path}");
+    assert_eq!(
+        ask(&mut f, None).unwrap(),
+        [
+            (true, 2, PrState::Open, url("pull/2")),
+            (false, 1, PrState::Open, url("issues/1")),
+        ]
+    );
+    write(
+        f.stub.path(),
+        "found",
+        r#"{"data":{"repository":{"issueOrPullRequest":{"__typename":"PullRequest","number":7,"title":"x","state":"MERGED","isDraft":false}}}}"#,
+    );
+    assert_eq!(
+        ask(&mut f, Some("7")).unwrap(),
+        [(true, 7, PrState::Merged, url("pull/7"))]
+    );
+    write(f.stub.path(), "found", "{}");
+    assert_eq!(ask(&mut f, Some("some words")), None);
+    let finds = |f: &Fixture| fs::read_to_string(f.stub.path().join("finds")).unwrap();
+    assert!(finds(&f).contains("q=repo:acme/widget in:title some words"));
+    let before = finds(&f);
+    f.set(Some(GithubLevel::Off));
+    assert_eq!(ask(&mut f, None), Some(Vec::new()));
+    assert_eq!(ask(&mut f, Some("7")), Some(Vec::new()));
+    assert_eq!(finds(&f), before);
 }
 
 /// An unlisted project runs no `gh`, before it is first listed or once it is

@@ -820,7 +820,7 @@ fn a_session_whose_agent_cant_run_offers_no_settings_and_doesnt_send(cx: &mut Te
     assert_eq!(pills(cx), [true; 3]);
     assert_eq!(
         placeholder(cx),
-        "Message Claude · /\u{a0}commands · @\u{a0}files · #\u{a0}chats"
+        "Message Claude · /\u{a0}commands · @\u{a0}files, chats · #\u{a0}issues"
     );
     // Only until something is sent in it.
     chat.update(cx, |chat, _| {

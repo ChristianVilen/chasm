@@ -228,7 +228,7 @@ impl GitReference {
     }
 }
 
-fn read<T: for<'a> Deserialize<'a>>(json: &str) -> Option<(T, usize)> {
+pub(crate) fn read<T: for<'a> Deserialize<'a>>(json: &str) -> Option<(T, usize)> {
     if !json.starts_with('{') {
         return None;
     }
@@ -239,7 +239,7 @@ fn read<T: for<'a> Deserialize<'a>>(json: &str) -> Option<(T, usize)> {
 
 /// `text` on one line, without characters that show nothing or turn the
 /// text around them, cut to [`TITLE_MAX`].
-fn title(text: &str) -> String {
+pub(crate) fn title(text: &str) -> String {
     let seen: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -259,7 +259,7 @@ fn title(text: &str) -> String {
 /// `value` after `prefix`, its strings' risky characters escaped. JSON's
 /// own syntax has none of them outside strings but `[`, which no
 /// reference uses, and `:`, which only a string has before `//`.
-fn written(prefix: &str, value: &impl Serialize) -> String {
+pub(crate) fn written(prefix: &str, value: &impl Serialize) -> String {
     let json = serde_json::to_string(value).expect("a reference is plain data");
     let mut out = String::with_capacity(prefix.len() + json.len());
     out.push_str(prefix);
