@@ -96,6 +96,7 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Show / hide changes (diff) panel | `d` | `⌘B` | `Ctrl+Shift+B` |
 | Maximise changes panel | `⌃E` | `⇧⌘B` | - |
 | Maximise browser preview | *(bind `maximise-browser` in config)* | - | - |
+| Clear the project's browser data | *(bind `clear-browser-data` in config)* | - | - |
 | Open project | - | `⌘O` | `Ctrl+Shift+O` |
 | [Open a file by name](#opening-a-file-by-name) | `f` | `⌘E` | `Ctrl+Alt+E` (Linux), `Ctrl+Shift+U` (Windows) |
 | [Search the files' text](#searching-the-files) | `/` | `⇧⌘F` | `Ctrl+Alt+F` (Linux), `Ctrl+Shift+F3` (Windows) |

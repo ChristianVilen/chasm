@@ -117,6 +117,19 @@ and agents so their own XDG settings can differ.
 | Linux | `$XDG_DATA_HOME/chasm/<channel>` | `$XDG_RUNTIME_DIR/chasm/<channel>` |
 | macOS | `~/Library/Application Support/chasm/<channel>` | `/tmp/chasm-<uid>/<channel>` |
 
+The browser pane's cookies and site data are kept per project ID in
+`browser/<project>/` of the channel's data directory. On macOS, WebKit
+keeps the store itself in
+`~/Library/WebKit/<bundle id>/WebsiteDataStore/<id>`, or
+`~/Library/WebKit/chasm-app/…` for an app outside a bundle, with the random
+ID that `browser/<project>/store.json` names. Deleting a data directory by
+hand leaves those behind. `store.json` also has the identity of the
+project's folder, so a repository put where another one was doesn't get
+its data. WebKit doesn't write cookies without an expiry date, so Chasm
+keeps them in `session-cookies`. Before macOS 14 a store is in memory.
+Stores need one process: on Linux one `chasm-webkit` shows all of a
+project's pages.
+
 On Linux, unset, empty or relative `XDG_DATA_HOME` means
 `~/.local/share`. Keep data outside the runtime tree. Chasm rejects unsafe
 data paths instead of opening a different database. Use absolute UTF-8

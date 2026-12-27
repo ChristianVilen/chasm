@@ -1,8 +1,8 @@
 //! A local page rendered offscreen on Linux, for a pane that paints it
 //! itself. `helper.c` runs WebKitGTK in its own process on a private
-//! broadway display, with WebKit's sandbox on and no stored website data,
-//! and streams the page's pixels back; this module owns that process and
-//! forwards input to it. It mirrors `shell/browser/native.rs`: statuses,
+//! broadway display, with WebKit's sandbox on, and streams the page's pixels
+//! back; this module owns that process and forwards input to it. The pages
+//! that share cookies and site data share a process ([`store`]). It mirrors `shell/browser/native.rs`: statuses,
 //! the committed address, the local-only rule and `freeze` mean the same.
 //!
 //! Positions and sizes are in points, which are the page's CSS pixels. The
@@ -11,6 +11,7 @@
 //! which `capture::Frame::new` and GPUI's `RenderImage` take.
 mod check;
 mod protocol;
+mod store;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use chasm_protocol::BrowserUrl;
 use protocol::{Command as Cmd, Message};
+use store::Store;
 
 /// The status of a page on its way, as `helper.c` and `WebView.m` send it.
 pub(crate) const LOADING: &str = "Loading…";
@@ -52,7 +54,7 @@ const STARTUP_ERROR_BYTES: usize = 4096;
 /// installation puts beside it as `chasm-webkit`.
 pub(crate) fn built_helper() -> io::Result<&'static Path> {
     HELPER.map(Path::new).ok_or_else(|| {
-        io::Error::other("this build has no WebKitGTK 4.1 2.40 or later, which the page needs")
+        io::Error::other("this build has no WebKitGTK 4.1 2.42 or later, which the page needs")
     })
 }
 
@@ -212,14 +214,16 @@ pub(crate) fn address(text: &str) -> Option<BrowserUrl> {
     BrowserUrl::try_from(url).ok()
 }
 
-/// One page and the helper process that shows it, started by the first
-/// `load` and again by a `load` after it stopped. Dropping it stops the
-/// helper without waiting for it. Every method only queues work for the
-/// helper, so none blocks on the page.
+/// One page in the helper process of its store, opened by the first `load`
+/// and again by a `load` after it stopped. Dropping it closes the page, and
+/// ends the helper with its last page, without waiting for it. Every method
+/// only queues work for the helper, so none blocks on the page.
 pub(crate) struct Engine {
     status: async_channel::Sender<Option<String>>,
     frames: async_channel::Sender<()>,
     nav: async_channel::Sender<Nav>,
+    /// Where the page's cookies and site data are kept, if not in memory.
+    store: RefCell<Option<PathBuf>>,
     process: RefCell<Option<Process>>,
     /// The last address `load` was given.
     address: RefCell<Option<BrowserUrl>>,
@@ -241,6 +245,7 @@ impl Engine {
             status,
             frames,
             nav,
+            store: RefCell::new(None),
             process: RefCell::new(None),
             address: RefCell::new(None),
             shown: Cell::new(None),
@@ -248,7 +253,19 @@ impl Engine {
         }
     }
 
-    /// Whether a helper is running.
+    /// Keeps the cookies and site data of the pages it opens from now on in
+    /// `dir`, shared with every page kept there; `None` keeps them in memory,
+    /// for the page alone.
+    pub fn keep_in(&self, dir: Option<PathBuf>) {
+        *self.store.borrow_mut() = dir;
+    }
+
+    /// Closes the page. A `load` opens it again.
+    pub fn close(&self) {
+        self.process.borrow_mut().take();
+    }
+
+    /// Whether the page is open.
     pub fn has_page(&self) -> bool {
         self.process.borrow().as_ref().is_some_and(Process::alive)
     }
@@ -271,16 +288,20 @@ impl Engine {
         else {
             return;
         };
-        let process =
-            match Process::spawn(self.status.clone(), self.frames.clone(), self.nav.clone()) {
-                Ok(process) => process,
-                Err(e) => {
-                    let _ = self
-                        .status
-                        .force_send(Some(format!("Cannot start the page: {e}.")));
-                    return;
-                }
-            };
+        let process = match Process::open(
+            self.store.borrow().as_deref(),
+            self.status.clone(),
+            self.frames.clone(),
+            self.nav.clone(),
+        ) {
+            Ok(process) => process,
+            Err(e) => {
+                let _ = self
+                    .status
+                    .force_send(Some(format!("Cannot start the page: {e}.")));
+                return;
+            }
+        };
         if let Some((w, h, scale)) = self.shown.get() {
             process.send(Cmd::Show(w, h, scale.into()));
         }
@@ -468,16 +489,24 @@ impl Engine {
     }
 }
 
+impl Drop for Engine {
+    /// Ends the channels here, so that what waits on them is woken by the
+    /// thread that drops the page. The reader thread would otherwise do it
+    /// later, and waking tasks from another thread while a headless app quits
+    /// can deadlock GPUI's test scheduler.
+    fn drop(&mut self) {
+        self.status.close();
+        self.frames.close();
+        self.nav.close();
+    }
+}
+
 struct Shared {
     state: Mutex<State>,
     /// The process is gone or going.
     stopped: AtomicBool,
     next_freeze: AtomicU32,
     next_run: AtomicU32,
-    #[cfg(test)]
-    pid: u32,
-    #[cfg(test)]
-    dir: PathBuf,
 }
 
 #[derive(Default)]
@@ -488,30 +517,38 @@ struct State {
     runs: HashMap<u32, async_channel::Sender<Result<String, String>>>,
 }
 
-/// A running helper: a writer thread feeds it commands, and a reader thread
-/// takes its messages, then reaps it and removes its private directory.
+/// Deletes the cookies and site data kept in `dir`, ending the pages that
+/// use them first.
+pub(crate) fn clear(dir: &Path) -> async_channel::Receiver<io::Result<()>> {
+    Store::kept(dir).map_or_else(
+        |e| {
+            let (tx, rx) = async_channel::bounded(1);
+            let _ = tx.try_send(Err(e));
+            rx
+        },
+        |store| store.clear(),
+    )
+}
+
+/// A page in a helper: a writer thread feeds it commands, and a reader
+/// thread takes its messages.
 struct Process {
     commands: mpsc::Sender<Vec<u8>>,
     socket: UnixStream,
     shared: Arc<Shared>,
+    store: Store,
+    id: u64,
 }
 
 impl Process {
-    fn spawn(
+    fn open(
+        dir: Option<&Path>,
         status: async_channel::Sender<Option<String>>,
         frames: async_channel::Sender<()>,
         nav: async_channel::Sender<Nav>,
     ) -> io::Result<Self> {
-        let helper = helper_path()?;
-        let dir = Runtime::create()?;
-        // What the helper writes before it is ready, as the dynamic loader
-        // does when a library is missing. The reader keeps this handle, as
-        // the helper removes the directory when it exits.
-        let stderr = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(dir.0.join("stderr"))?;
+        helper_path()?;
+        let store = dir.map_or_else(Store::in_memory, Store::kept)?;
         let (socket, theirs) = UnixStream::pair()?;
         let (mut writer, reader) = (socket.try_clone()?, socket.try_clone()?);
         let (commands, queue) = mpsc::channel::<Vec<u8>>();
@@ -526,38 +563,32 @@ impl Process {
                 }
                 let _ = writer.shutdown(std::net::Shutdown::Write);
             })?;
-        let child = helper_command(&helper, &dir.0, theirs, stderr.try_clone()?)?
-            .spawn()
-            .map_err(|e| {
-                io::Error::new(e.kind(), format!("cannot run {}: {e}", helper.display()))
-            })?;
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             stopped: AtomicBool::new(false),
             next_freeze: AtomicU32::new(1),
             next_run: AtomicU32::new(1),
-            #[cfg(test)]
-            pid: child.id(),
-            #[cfg(test)]
-            dir: dir.0.clone(),
         });
-        // If this thread can't start, the closure drops the socket, so the
-        // helper reads its end and exits, though no one reaps it.
-        let reading = Reader {
+        let id = store.open(theirs);
+        let process = Self {
+            commands,
+            socket,
             shared: shared.clone(),
+            store: store.clone(),
+            id,
+        };
+        let reading = Reader {
+            shared,
             status,
             frames,
             nav,
-            stderr,
+            store,
+            id,
         };
         std::thread::Builder::new()
             .name("browser-engine-reader".into())
-            .spawn(move || reading.run(reader, child, dir))?;
-        Ok(Self {
-            commands,
-            socket,
-            shared,
-        })
+            .spawn(move || reading.run(reader))?;
+        Ok(process)
     }
 
     fn alive(&self) -> bool {
@@ -574,9 +605,8 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         self.shared.stopped.store(true, Ordering::Release);
-        // The helper reads the end of its commands and exits; the reader
-        // wakes, reaps it and cleans up.
         let _ = self.socket.shutdown(std::net::Shutdown::Both);
+        self.store.close(self.id);
     }
 }
 
@@ -640,7 +670,7 @@ fn helper_command(
 
 /// The helper's private directory: its `XDG_RUNTIME_DIR`, `HOME` and
 /// broadway sockets, readable only by the user. The helper removes it as
-/// it exits, and the reader does once the helper is gone, in case it was
+/// it exits, and its store does once the helper is gone, in case it was
 /// killed. `helper.c` relies on the `chasm-webkit-` prefix.
 struct Runtime(PathBuf);
 
@@ -677,11 +707,12 @@ struct Reader {
     status: async_channel::Sender<Option<String>>,
     frames: async_channel::Sender<()>,
     nav: async_channel::Sender<Nav>,
-    stderr: std::fs::File,
+    store: Store,
+    id: u64,
 }
 
 impl Reader {
-    fn run(mut self, mut socket: UnixStream, mut child: Child, dir: Runtime) {
+    fn run(self, mut socket: UnixStream) {
         let mut ready = false;
         let ended = loop {
             match protocol::read(&mut socket) {
@@ -699,24 +730,21 @@ impl Reader {
             state.runs.clear();
             state.frame = None;
         }
-        // Cleaned up before the news, which can end a process that is
-        // only waiting for it, as `check` does.
-        let exit = reap(&mut child);
-        let message = match ended {
-            _ if deliberate => None,
-            Some(e) if e.kind() == io::ErrorKind::Other => {
-                Some(format!("Cannot start the page: {e}."))
-            }
-            _ if !ready => Some(format!(
-                "Cannot start the page: {}.",
-                startup_failure(&mut self.stderr, exit)
-            )),
-            _ => Some("Page stopped. Reload to try again.".to_owned()),
-        };
-        drop(dir);
-        if let Some(message) = message {
-            let _ = self.status.force_send(Some(message));
+        if deliberate {
+            return;
         }
+        // Asked before the news, which can end a process that is only
+        // waiting for it, as `check` does: the store has cleaned up by then.
+        let failure = self.store.failure(self.id);
+        let message = match ended {
+            Some(e) if e.kind() == io::ErrorKind::Other => format!("Cannot start the page: {e}."),
+            _ if !ready => match failure {
+                Some(why) => format!("Cannot start the page: {why}."),
+                None => "Cannot start the page.".to_owned(),
+            },
+            _ => "Page stopped. Reload to try again.".to_owned(),
+        };
+        let _ = self.status.force_send(Some(message));
     }
 
     fn handle(&self, message: Message) {

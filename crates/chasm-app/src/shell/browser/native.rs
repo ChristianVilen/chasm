@@ -4,6 +4,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 
 use super::capture::Frame;
+use super::store::Store;
 use super::{Ask, Browser, Event, Rect};
 use gpui::{App, Context, FocusHandle, Window};
 
@@ -22,7 +23,15 @@ unsafe extern "C" {
         ask: unsafe extern "C" fn(*const c_void, u32, c_int, *const c_char, *const c_char),
         pick: unsafe extern "C" fn(*const c_void, u32, bool, bool),
         console: *const c_char,
+        store: *const c_char,
+        sessions: *const c_char,
     ) -> *mut c_void;
+    fn chasm_browser_clear(
+        store: *const c_char,
+        sessions: *const c_char,
+        token: *mut c_void,
+        cleared: unsafe extern "C" fn(*mut c_void),
+    );
     fn chasm_browser_go(web: *mut c_void, forward: bool);
     fn chasm_browser_answer(web: *mut c_void, id: u32, text: *const c_char);
     fn chasm_browser_choose(web: *mut c_void, id: u32, paths: *const *const c_char, count: usize);
@@ -54,7 +63,8 @@ unsafe extern "C" {
 }
 
 pub(super) struct Host {
-    web: std::cell::OnceCell<*mut c_void>,
+    web: std::cell::Cell<Option<*mut c_void>>,
+    store: std::cell::RefCell<Option<Store>>,
     events: Box<Events>,
 }
 
@@ -170,8 +180,23 @@ impl Host {
         .detach();
         std::rc::Rc::new(Self {
             web: Default::default(),
+            store: Default::default(),
             events: Box::new(tx),
         })
+    }
+
+    /// Keeps the cookies and site data of the page the next `load` makes in
+    /// `store`; `None` keeps them in memory, for that page alone.
+    pub fn keep_in(&self, store: Option<Store>) {
+        *self.store.borrow_mut() = store;
+    }
+
+    /// Lets go of the page and its history. A `load` makes another.
+    pub fn close(&self) {
+        if let Some(web) = self.web.take() {
+            // SAFETY: consumes the retain from new, detaching before status drops.
+            unsafe { chasm_browser_drop(web) }
+        }
     }
 
     pub fn load(&self, address: Option<&CStr>) {
@@ -179,9 +204,15 @@ impl Host {
         if cfg!(test) {
             return;
         }
-        let web = self.web.get_or_init(|| {
-            // SAFETY: the box keeps the sender at a stable address on GPUI's main thread.
-            unsafe {
+        let web = self.web.get().unwrap_or_else(|| {
+            let store = self.store.borrow();
+            let kept = store.as_ref().map(names);
+            let (store, sessions) = (kept.as_ref()).map_or((ptr::null(), ptr::null()), |(s, f)| {
+                (s.as_ptr(), f.as_ptr())
+            });
+            // SAFETY: the box keeps the sender at a stable address on GPUI's
+            // main thread, and the strings are copied before the call returns.
+            let web = unsafe {
                 chasm_browser_new(
                     ptr::from_ref(&*self.events).cast(),
                     status,
@@ -191,16 +222,20 @@ impl Host {
                     ask,
                     pick,
                     concat!(include_str!("console.js"), "\0").as_ptr().cast(),
+                    store,
+                    sessions,
                 )
-            }
+            };
+            self.web.set(Some(web));
+            web
         });
         // SAFETY: all calls borrow the live retained view and copy strings immediately.
-        unsafe { chasm_browser_load(*web, address.map_or(ptr::null(), CStr::as_ptr)) }
+        unsafe { chasm_browser_load(web, address.map_or(ptr::null(), CStr::as_ptr)) }
     }
 
     /// Goes one page back in the page's history, or forward.
     pub fn go(&self, forward: bool) {
-        let Some(&web) = self.web.get() else { return };
+        let Some(web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_go(web, forward) }
     }
@@ -208,7 +243,7 @@ impl Host {
     /// Answers the page's dialog `id`: `None` cancels it, and `Some` is
     /// OK, with the text a prompt answers.
     pub fn answer(&self, id: u32, text: Option<&str>) {
-        let Some(&web) = self.web.get() else { return };
+        let Some(web) = self.web.get() else { return };
         let text = text.map(|t| CString::new(t.replace('\0', "")).unwrap_or_default());
         // SAFETY: Host owns the view, which copies the text at once.
         unsafe { chasm_browser_answer(web, id, text.as_deref().map_or(ptr::null(), CStr::as_ptr)) }
@@ -217,7 +252,7 @@ impl Host {
     /// Gives the page's request `id` these files, or cancels it with none.
     pub fn choose(&self, id: u32, paths: &[std::path::PathBuf]) {
         use std::os::unix::ffi::OsStrExt;
-        let Some(&web) = self.web.get() else { return };
+        let Some(web) = self.web.get() else { return };
         let paths: Vec<CString> = (paths.iter())
             .filter_map(|p| CString::new(p.as_os_str().as_bytes()).ok())
             .collect();
@@ -228,7 +263,7 @@ impl Host {
 
     /// The address of the page that is loaded, once one is.
     pub fn url(&self) -> Option<String> {
-        let &web = self.web.get()?;
+        let web = self.web.get()?;
         let mut buf = [0 as c_char; 2048];
         // SAFETY: the live view writes at most the buffer's length, NUL included.
         if !unsafe { chasm_browser_url(web, buf.as_mut_ptr(), buf.len()) } {
@@ -244,7 +279,7 @@ impl Host {
     /// called in a paint, once the frame's layers are placed. Without
     /// `input` it gives back the keys and leaves presses to GPUI.
     pub fn show(&self, r: Rect, input: bool, window: &gpui::Window) {
-        let Some(&web) = self.web.get() else { return };
+        let Some(web) = self.web.get() else { return };
         let Ok(view) = crate::macos::ns_view(window) else {
             return;
         };
@@ -300,20 +335,20 @@ impl Host {
     }
 
     pub fn hide(&self, _: &mut App) {
-        let Some(&web) = self.web.get() else { return };
+        let Some(web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_hide(web) }
     }
 
     pub fn return_focus(&self) {
-        let Some(&web) = self.web.get() else { return };
+        let Some(web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_focus(web) }
     }
 
     /// Whether the page has the keys natively.
     pub fn has_focus(&self) -> bool {
-        let Some(&web) = self.web.get() else {
+        let Some(web) = self.web.get() else {
             return false;
         };
         // SAFETY: Host owns the view.
@@ -324,7 +359,7 @@ impl Host {
     /// its focus, but what is typed goes to GPUI. Giving the keys away or
     /// hiding the page ends it.
     pub fn hold_keys(&self, hold: bool) {
-        let Some(&web) = self.web.get() else { return };
+        let Some(web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_hold_keys(web, hold) }
     }
@@ -333,7 +368,7 @@ impl Host {
     /// hides first, with GPUI's on `pane`, the browser's own.
     pub fn focus_when_shown(&self, pane: &FocusHandle, window: &mut Window, cx: &mut App) {
         window.focus(pane, cx);
-        let Some(&web) = self.web.get() else { return };
+        let Some(web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_focus_when_shown(web) }
     }
@@ -351,7 +386,7 @@ impl Host {
                 .await
                 .unwrap_or_else(|_| Err("The page stopped.".into()))
         };
-        let Some(&web) = self.web.get() else {
+        let Some(web) = self.web.get() else {
             let _ = tx.try_send(Err("The browser shows no page.".into()));
             return result;
         };
@@ -383,7 +418,7 @@ impl Host {
     ) -> impl Future<Output = Option<Frame>> + use<> {
         let (tx, rx) = async_channel::bounded(1);
         let frame = async move { rx.recv().await.ok().flatten() };
-        let Some(&web) = self.web.get() else {
+        let Some(web) = self.web.get() else {
             return frame;
         };
         // SAFETY: the completion owns the sender independently of Host.
@@ -403,11 +438,45 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        if let Some(web) = self.web.take() {
-            // SAFETY: consumes the retain from new, detaching before status drops.
-            unsafe { chasm_browser_drop(web) }
+        self.close()
+    }
+}
+
+/// What WebKit knows `store` by, and the file for its session's cookies.
+fn names(store: &Store) -> (CString, CString) {
+    use std::os::unix::ffi::OsStrExt;
+    let sessions = store.dir.join("session-cookies");
+    (
+        CString::new(store.id.as_str()).unwrap_or_default(),
+        CString::new(sessions.as_os_str().as_bytes()).unwrap_or_default(),
+    )
+}
+
+/// Deletes the cookies and site data in `store`, whose pages are closed.
+pub(super) fn clear(store: &Store) -> impl Future<Output = Result<(), String>> + use<> {
+    unsafe extern "C" fn cleared(token: *mut c_void) {
+        // SAFETY: called once, with the sender leaked below.
+        let tx = unsafe { Box::from_raw(token.cast::<async_channel::Sender<()>>()) };
+        let _ = tx.try_send(());
+    }
+    let (tx, rx) = async_channel::bounded(1);
+    // A test's thread isn't the main thread WebKit needs.
+    if cfg!(test) {
+        let _ = tx.try_send(());
+    } else {
+        let (id, sessions) = names(store);
+        // SAFETY: the strings are copied before the call returns, and the
+        // sender is the callback's.
+        unsafe {
+            chasm_browser_clear(
+                id.as_ptr(),
+                sessions.as_ptr(),
+                Box::into_raw(Box::new(tx)).cast(),
+                cleared,
+            )
         }
     }
+    async move { rx.recv().await.map_err(|e| e.to_string()) }
 }
 
 pub(super) fn address(text: &str) -> Option<CString> {
@@ -476,6 +545,31 @@ mod tests {
             .unwrap();
         let errors = String::from_utf8_lossy(&ran.stderr);
         assert!(ran.status.success(), "{}\n{errors}", ran.status);
+    }
+
+    #[test]
+    fn a_store_keeps_a_sign_in_for_its_pages_until_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let ids = [(); 2].map(|_| {
+            let id = format!("{:032x}", ulid::Ulid::generate().0);
+            [&id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]].join("-")
+        });
+        let files = ["mine", "other"].map(|name| dir.path().join(name).display().to_string());
+        let ran = std::panic::catch_unwind(|| {
+            for what in ["fill", "kept"] {
+                web_view_test(&["store", what, &ids[0], &files[0], &ids[1], &files[1]]);
+            }
+        });
+        // WebKit keeps the stores in the user's own Library.
+        let library = std::env::home_dir()
+            .unwrap()
+            .join("Library/WebKit/web-view-test");
+        let stores = library.join("WebsiteDataStore");
+        for id in &ids {
+            let _ = std::fs::remove_dir_all(stores.join(id));
+        }
+        let _ = std::fs::remove_dir(stores).and_then(|()| std::fs::remove_dir(library));
+        ran.unwrap();
     }
 
     #[test]

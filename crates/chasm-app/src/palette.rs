@@ -410,6 +410,12 @@ const SPECS: &[Spec] = &[
         "browser web page localhost preview expand wider full",
     ),
     spec(
+        "clear-browser-data",
+        "Clear browser data",
+        Group::Panes,
+        "local page project cookies logins sign out site storage cache reset",
+    ),
+    spec(
         "toggle-browser-notes",
         "Show browser notes",
         Group::Panes,

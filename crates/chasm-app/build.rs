@@ -32,7 +32,7 @@ fn pkg_config(args: &[&str]) -> Option<String> {
 
 /// Builds `browser_engine/helper.c` into its own executable, which links
 /// WebKitGTK so chasm-app doesn't, and sets `CHASM_WEBKIT_HELPER` to it.
-/// Without WebKitGTK 4.1's development files, version 2.40 or later, the app
+/// Without WebKitGTK 4.1's development files, version 2.42 or later, the app
 /// builds without it, unless `CHASM_REQUIRE_WEBKIT=1`, as builds that are
 /// installed set, makes that an error.
 #[cfg(target_os = "linux")]
@@ -42,9 +42,9 @@ fn linux_page_helper() {
     println!("cargo:rerun-if-changed={source}");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=CHASM_REQUIRE_WEBKIT");
-    let packages = ["webkit2gtk-4.1 >= 2.40", "gtk+-3.0"];
+    let packages = ["webkit2gtk-4.1 >= 2.42", "gtk+-3.0"];
     let Some(flags) = pkg_config(&[&["--cflags", "--libs"][..], &packages].concat()) else {
-        let missing = "pkg-config found no webkit2gtk-4.1 2.40 or later and gtk+-3.0";
+        let missing = "pkg-config found no webkit2gtk-4.1 2.42 or later and gtk+-3.0";
         if std::env::var_os("CHASM_REQUIRE_WEBKIT").is_some_and(|v| v == "1") {
             panic!(
                 "CHASM_REQUIRE_WEBKIT=1, but {missing}; install WebKitGTK 4.1 and GTK 3's \

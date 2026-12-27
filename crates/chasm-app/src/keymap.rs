@@ -705,6 +705,7 @@ impl Cmd {
             "toggle-browser-notes" => ToggleBrowserNotes,
             "toggle-browser" => ToggleBrowser,
             "maximise-browser" => MaximiseBrowser,
+            "clear-browser-data" => ClearBrowserData,
             _ => return None,
         })
     }

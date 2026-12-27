@@ -295,6 +295,7 @@ images instead of comparing whole-frame hashes across runs.
 | --- | --- |
 | `browser` | Open a loopback page beside a new fake Claude chat. Drag and reset the divider, resize the window, maximise the page over the chat and put it back, rest on a sidebar row so that its hover card opens beside the page and then over it, mark the card and send a note, then check that the draft survives. Click, type and scroll in the page, cancel Annotate, resize the window while a busy page is being captured, split a second chat's page down and drag it, then get refused navigating away from loopback and annotate the page anyway. The note's picture must have the window's pixels per point and detail finer than a point. Inspect the note popover, the crop in the chat and the warning line. |
 | `changes_commit` | Ask the agent to commit by click and by key, with the list open and closed: one idle, one at work, and a new one where the agent is archived. The button is gone once all is committed and while the base has new commits with the list closed. |
+| `browser_logins` | Sign in to a local app beside one chat: a chat in another worktree of the project is signed in, one in another project isn't. Clear browser data from the palette signs out both open pages of the project and leaves the other project signed in. |
 | `changes_discard` | In the lab, with a repository the scenario fills: discard a hunk, a file and everything in the maximised changes panel, and undo each. Git's status and the files' bytes are checked after every step. |
 | `changes_live` | The agent edits and commits while the panel is open and scrolled: the line being read stays and Uncommitted becomes the commit. A commit referred to in the chat is what the agent receives. |
 | `changes_look` | Everything, Last turn, Uncommitted, a commit, a range, by turn and the base's commits, by click, stepper and key, with the list closed and open, beside the chat and maximised. |
@@ -327,7 +328,7 @@ what it has drawn by `changes-shows-<what>` (`all`, `last`,
 `<id>-blocked`, so waiting for `<id>` waits until it can.
 
 The `browser` scenario serves its page from the batch on `127.0.0.1` and
-needs a worker build with WebKitGTK 4.1 (2.40 or later to build, 2.52 or
+needs a worker build with WebKitGTK 4.1 (2.42 or later to build, 2.52 or
 later to show pages) and GTK 3's `broadwayd`. Without them the app builds
 without the Linux page and the case stops at `browser-ready`. The page reports loads, sizes, clicks,
 keys and scrolls back to the scenario, and the scenario decodes the

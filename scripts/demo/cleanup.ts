@@ -268,6 +268,20 @@ async function remove(path: string, dryRun: boolean): Promise<boolean> {
   return (await run(["rm", "-rf", path])) === 0;
 }
 
+/** Where WebKit keeps the cookies and site data of `channel`'s projects,
+ * whose identifiers the app keeps in `fixture`'s home, for a chasm-app
+ * outside a bundle, as every demo's is. WebKit itself takes the user's own
+ * home. */
+function webkitStores(channel: string, fixture: string): string[] {
+  const kept = `${fixture}/home/Library/Application Support/chasm/${channel}/browser`;
+  if (!fixture || !isDirectory(kept)) return [];
+  const library = dirname(dirname(dataRoot()));
+  return readdirSync(kept).flatMap((project) => {
+    const id = contents(`${kept}/${project}/store.json`).match(/"id":"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"/)?.[1];
+    return id ? [`${library}/WebKit/chasm-app/WebsiteDataStore/${id}`].filter(isDirectory) : [];
+  });
+}
+
 /** Ends `channel`'s processes and removes its directories, and `fixture`
  * if given. Keeps them all if processes are left. */
 async function downChannel(channel: string, fixture: string, dryRun: boolean, survey?: Survey): Promise<boolean> {
@@ -282,6 +296,7 @@ async function downChannel(channel: string, fixture: string, dryRun: boolean, su
     const owner = testOwner(channel);
     if (owner === undefined || !gone(owner)) return false;
   } else {
+    for (const store of webkitStores(channel, fixture)) await remove(store, dryRun);
     await remove(`${dataRoot()}/${channel}`, dryRun);
   }
   await remove(`${runtimeRoot}/${channel}`, dryRun);

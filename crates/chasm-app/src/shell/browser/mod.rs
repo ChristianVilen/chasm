@@ -15,6 +15,7 @@ mod host;
 #[path = "windows.rs"]
 mod host;
 mod notes;
+mod store;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -245,6 +246,7 @@ impl Shell {
         })
         .detach();
         self.browsers.insert(id, browser.clone());
+        self.settle_browser_store(&browser, cx);
         browser
     }
 
@@ -541,6 +543,9 @@ impl Shell {
         if let Some(Selection::Agent(id)) = self.selected() {
             self.browser_owner = Some(id);
         }
+        for browser in self.browsers.values().cloned().collect::<Vec<_>>() {
+            self.settle_browser_store(&browser, cx);
+        }
         let owner = self.browser_shown_for(cx);
         let over = self.over_page(cx);
         let mut shown = None;
@@ -678,6 +683,8 @@ pub(super) struct Browser {
     split: Direction,
     title: String,
     worktree: Option<WorktreeRef>,
+    /// The project whose cookies and site data the page has.
+    project: Option<ProjectId>,
     host: Rc<Host>,
     collapsed: bool,
     /// Whether it covers the tabs, as last drawn.
@@ -840,6 +847,7 @@ impl Browser {
             split: Direction::Right,
             title: String::new(),
             worktree: None,
+            project: None,
             host,
             collapsed: false,
             maximised: false,
@@ -1368,6 +1376,25 @@ impl Browser {
     fn load(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.navigate(url, cx) {
             self.focus(window, cx);
+        }
+    }
+
+    /// Closes the page, for [`Self::reopen_page`] to load its address,
+    /// which this returns, in another. What is drawn over it stays.
+    fn close_page(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let page = self.host.url().or_else(|| self.page.clone())?;
+        self.drop_dialog(cx);
+        self.host.close();
+        (self.back, self.forward) = (false, false);
+        Some(page)
+    }
+
+    fn reopen_page(&mut self, page: Option<String>, cx: &mut Context<Self>) {
+        if let Some(address) = page.and_then(|page| host::address(&page)) {
+            self.status = Some(LOADING.into());
+            self.loaded = false;
+            self.host.load(Some(&address));
+            cx.notify();
         }
     }
 

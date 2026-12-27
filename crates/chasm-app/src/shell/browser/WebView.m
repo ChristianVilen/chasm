@@ -30,8 +30,11 @@ typedef void (*Pick)(void *, uint32_t, bool, bool);
 // or a file request with `urls`, nil to cancel.
 typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 
+@class ChasmStore;
+
 @interface ChasmBrowser : WKWebView <WKNavigationDelegate, WKUIDelegate>
 @property NSUInteger generation;
+@property ChasmStore *store;
 @property(copy) NSURL *pendingAddress;
 @property BOOL blocked;
 @property(copy) void (^status)(const char *);
@@ -310,13 +313,173 @@ static void keepClipboardItems(NSMenu *menu) {
 }
 @end
 
+typedef void (^Step)(dispatch_block_t done);
+
+// The cookies and site data that the pages of a project share, under an
+// identifier WebKit keeps them by. Its steps run one at a time, so a page
+// loads only once the cookies are in place, or cleared.
+@interface ChasmStore : NSObject <WKHTTPCookieStoreObserver>
+@property WKWebsiteDataStore *data;
+// Where the cookies that last for the session are kept, as many sign-ins'
+// do: WebKit writes only those that expire. Nil in memory.
+@property(copy) NSURL *sessions;
+@property NSMutableArray<Step> *steps;
+@property BOOL stepping, saving, saveAgain;
+@end
+
+@implementation ChasmStore
+// The store under `identifier`, open for as long as the app runs, so that
+// it also outlives its pages where it is in memory: before macOS 14 WebKit
+// keeps none by identifier.
++ (ChasmStore *)storeFor:(NSString *)identifier sessions:(NSString *)sessions {
+    static NSMutableDictionary<NSString *, ChasmStore *> *stores;
+    if (!stores)
+        stores = [NSMutableDictionary new];
+    ChasmStore *store = stores[identifier];
+    if (store)
+        return store;
+    store = [ChasmStore new];
+    store.steps = [NSMutableArray new];
+    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:identifier];
+    if (@available(macOS 14.0, *)) {
+        if (uuid) {
+            store.data = [WKWebsiteDataStore dataStoreForIdentifier:uuid];
+            store.sessions = [NSURL fileURLWithPath:sessions];
+        }
+    }
+    if (!store.data)
+        store.data = WKWebsiteDataStore.nonPersistentDataStore;
+    stores[identifier] = store;
+    if (store.sessions)
+        [store restore];
+    return store;
+}
+
+- (void)step:(Step)step {
+    [self.steps addObject:step];
+    if (!self.stepping)
+        [self next];
+}
+
+- (void)next {
+    Step step = self.steps.firstObject;
+    self.stepping = step != nil;
+    if (!step)
+        return;
+    [self.steps removeObjectAtIndex:0];
+    step(^{
+      [self next];
+    });
+}
+
+- (void)restore {
+    [self step:^(dispatch_block_t done) {
+      NSData *kept = [NSData dataWithContentsOfURL:self.sessions];
+      NSArray *all = kept ? [NSPropertyListSerialization propertyListWithData:kept
+                                                                      options:0
+                                                                       format:NULL
+                                                                        error:NULL]
+                          : nil;
+      dispatch_group_t set = dispatch_group_create();
+      for (NSDictionary *properties in [all isKindOfClass:NSArray.class] ? all : @[]) {
+          NSHTTPCookie *cookie = [properties isKindOfClass:NSDictionary.class]
+                                     ? [NSHTTPCookie cookieWithProperties:properties]
+                                     : nil;
+          if (!cookie)
+              continue;
+          dispatch_group_enter(set);
+          [self.data.httpCookieStore setCookie:cookie
+                             completionHandler:^{
+                               dispatch_group_leave(set);
+                             }];
+      }
+      dispatch_group_notify(set, dispatch_get_main_queue(), ^{
+        // Only now, so that a change saves them all.
+        [self.data.httpCookieStore addObserver:self];
+        done();
+      });
+    }];
+}
+
+- (void)cookiesDidChangeInCookieStore:(WKHTTPCookieStore *)store {
+    self.saveAgain = self.saving;
+    if (self.saving)
+        return;
+    self.saving = YES;
+    [store getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+      NSMutableArray *kept = [NSMutableArray new];
+      for (NSHTTPCookie *cookie in cookies)
+          if (cookie.sessionOnly && cookie.properties)
+              [kept addObject:cookie.properties];
+      [self write:kept];
+      self.saving = NO;
+      if (self.saveAgain)
+          [self cookiesDidChangeInCookieStore:store];
+    }];
+}
+
+- (void)write:(NSArray *)kept {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSData *data = kept.count
+                       ? [NSPropertyListSerialization dataWithPropertyList:kept
+                                                                    format:NSPropertyListBinaryFormat_v1_0
+                                                                   options:0
+                                                                     error:NULL]
+                       : nil;
+    if (!data) {
+        [files removeItemAtURL:self.sessions error:NULL];
+        return;
+    }
+    // Only the user can read it, from the start.
+    NSURL *next = [self.sessions URLByAppendingPathExtension:@"new"];
+    if ([files createFileAtPath:next.path
+                       contents:data
+                     attributes:@{NSFilePosixPermissions : @0600}])
+        rename(next.fileSystemRepresentation, self.sessions.fileSystemRepresentation);
+}
+
+- (void)clear:(dispatch_block_t)cleared {
+    [self step:^(dispatch_block_t done) {
+      // Once the pages just closed are gone, so none stores more.
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [self.data removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes
+                       modifiedSince:NSDate.distantPast
+                   completionHandler:^{
+                     if (self.sessions) {
+                         [NSFileManager.defaultManager removeItemAtURL:self.sessions error:NULL];
+                         // Over what a save begun before writes.
+                         [self cookiesDidChangeInCookieStore:self.data.httpCookieStore];
+                     }
+                     cleared();
+                     done();
+                   }];
+      });
+    }];
+}
+@end
+
+typedef void (*Cleared)(void *);
+
+// Deletes what the pages of store `identifier` kept, and says when.
+void chasm_browser_clear(const char *identifier, const char *sessions, void *token,
+                         Cleared cleared) {
+    [[ChasmStore storeFor:@(identifier) sessions:@(sessions)] clear:^{
+      cleared(token);
+    }];
+}
+
 // Rust owns one retained view. Delegates and the status callback are detached
 // before its event channel is dropped.
-// `console` runs in the page's world as each of its documents starts.
+// `console` runs in the page's world as each of its documents starts. The
+// page shares the cookies and site data of store `identifier`, or with NULL
+// has its own, in memory.
 void *chasm_browser_new(void *context, Status status, Focused focused, History history, Open open,
-                        Ask ask, Pick pick, const char *console) {
+                        Ask ask, Pick pick, const char *console, const char *identifier,
+                        const char *sessions) {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
-    config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    ChasmStore *store =
+        identifier ? [ChasmStore storeFor:@(identifier) sessions:@(sessions)] : nil;
+    config.websiteDataStore = store ? store.data : WKWebsiteDataStore.nonPersistentDataStore;
     config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
     [config.userContentController
         addUserScript:[[WKUserScript alloc] initWithSource:@(console)
@@ -326,6 +489,7 @@ void *chasm_browser_new(void *context, Status status, Focused focused, History h
     // A page that loads before it is first shown lays out at this size.
     ChasmBrowser *web = [[ChasmBrowser alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)
                                             configuration:config];
+    web.store = store;
     web.navigationDelegate = web;
     web.UIDelegate = web;
     web.status = ^(const char *message) {
@@ -605,7 +769,17 @@ void chasm_browser_load(ChasmBrowser *web, const char *address) {
     NSURL *url = address ? [NSURL URLWithString:@(address)] : web.pendingAddress;
     if (local(url)) {
         web.pendingAddress = url;
-        [web loadRequest:[NSURLRequest requestWithURL:url]];
+        if (!web.store) {
+            [web loadRequest:[NSURLRequest requestWithURL:url]];
+            return;
+        }
+        __weak ChasmBrowser *page = web;
+        [web.store step:^(dispatch_block_t done) {
+          // Unless it closed or went elsewhere meanwhile.
+          if ([page.pendingAddress isEqual:url])
+              [page loadRequest:[NSURLRequest requestWithURL:url]];
+          done();
+        }];
     }
 }
 

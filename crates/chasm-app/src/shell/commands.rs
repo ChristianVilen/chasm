@@ -78,6 +78,7 @@ impl Shell {
             Cmd::ToggleBrowserNotes => return self.browser_notes_blocked(cx).and_then(why),
             Cmd::ToggleBrowser => return self.browser_toggle_blocked(cx).and_then(why),
             Cmd::MaximiseBrowser => return self.browser_maximise_blocked(cx).and_then(why),
+            Cmd::ClearBrowserData => return self.clear_browser_data_blocked().and_then(why),
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::StepProject { .. } => {
                 return self.project_blocked(cmd, cx).and_then(why);

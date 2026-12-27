@@ -60,11 +60,13 @@ semver.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 shlex.workspace = true
+ulid = { workspace = true, features = ["std"] }
 url.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-io.workspace = true
 md-5.workspace = true
+rustix = { workspace = true, features = ["net"] }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "open_uri"] }
 open = "5.4.5"
 zbus.workspace = true

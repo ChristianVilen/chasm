@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use super::capture::{self, Frame};
+use super::store::Store;
 use super::{Browser, Event, Mode, Rect};
 use crate::browser_engine::{Button, DialogKind, Engine, Modifiers, Nav, Pointer};
 use crate::dev_control::maybe_target;
@@ -119,6 +120,20 @@ impl Host {
             pressed: Cell::new(0),
             down: RefCell::new(HashMap::new()),
         })
+    }
+
+    /// Keeps the cookies and site data of the page the next `load` opens in
+    /// `store`; `None` keeps them in memory, for that page alone.
+    pub fn keep_in(&self, store: Option<Store>) {
+        self.engine.keep_in(store.map(|s| site(&s)))
+    }
+
+    /// Lets go of the page and its history; its last frame stays. A `load`
+    /// opens another.
+    pub fn close(&self) {
+        self.engine.close();
+        self.pressed.set(0);
+        self.down.borrow_mut().clear();
     }
 
     pub fn load(&self, address: Option<&chasm_protocol::BrowserUrl>) {
@@ -299,6 +314,19 @@ impl Host {
         let modifiers = keys(modifiers);
         self.engine
             .pointer(pointer, at.x.into(), at.y.into(), modifiers)
+    }
+}
+
+fn site(store: &Store) -> std::path::PathBuf {
+    store.dir.join("site")
+}
+
+/// Deletes the cookies and site data in `store`, ending its pages.
+pub(super) fn clear(store: &Store) -> impl Future<Output = Result<(), String>> + use<> {
+    let done = crate::browser_engine::clear(&site(store));
+    async move {
+        let result = done.recv().await.map_err(|e| e.to_string())?;
+        result.map_err(|e| e.to_string())
     }
 }
 

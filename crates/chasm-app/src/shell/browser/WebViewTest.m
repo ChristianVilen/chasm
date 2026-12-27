@@ -1,6 +1,7 @@
 // Sends mouse events, or with the argument `keys` key events, through a
 // window that is never shown to a ChasmBrowser in it, and checks what the
 // page hears, which native menus would open and what is typed.
+// With `store` and what to do, checks what a store keeps for its pages.
 // `native.rs` builds and runs it as a process of its own, whose main thread
 // AppKit needs.
 #include "WebView.m"
@@ -297,7 +298,7 @@ static int keys(void) {
     window.contentView = parent;
     int focuses = 0;
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        &focuses, nothing, took_focus, no_history, nothing, no_ask, no_pick, "");
+        &focuses, nothing, took_focus, no_history, nothing, no_ask, no_pick, "", NULL, NULL);
     chasm_browser_show(web, parent, 0, 0, 400, 300);
     [web loadHTMLString:KEYS_PAGE baseURL:[NSURL URLWithString:@"http://localhost/"]];
     waitUntil(@"the page", ^BOOL {
@@ -488,12 +489,66 @@ static int keys(void) {
     return failures ? 1 : 0;
 }
 
+static ChasmBrowser *storePage(const char *identifier, const char *sessions) {
+    static int context;
+    ChasmBrowser *web = (__bridge_transfer ChasmBrowser *)chasm_browser_new(
+        &context, nothing, took_focus, no_history, nothing, no_ask, no_pick, "", identifier,
+        sessions);
+    __block BOOL loading = NO;
+    [web.store step:^(dispatch_block_t done) {
+      [web loadHTMLString:@"<!doctype html>" baseURL:[NSURL URLWithString:@"http://localhost/"]];
+      loading = YES;
+      done();
+    }];
+    waitUntil(@"a page of the store", ^BOOL {
+      return loading && !web.loading;
+    });
+    return web;
+}
+
+// `fill` signs in on a page of store `mine`; `kept`, in the next process,
+// finds that, but not in store `other`, and clears it under an open page.
+static void testStore(const char *what, const char *mine, const char *mineSessions,
+                      const char *other, const char *otherSessions) {
+    NSString *const has = @"document.cookie+' '+localStorage.k";
+    NSString *file = @(mineSessions);
+    ChasmBrowser *web = storePage(mine, mineSessions);
+    if (!strcmp(what, "fill")) {
+        ChasmBrowser *second = storePage(mine, mineSessions);
+        run(web, @"document.cookie='s=in';localStorage.k='v';0");
+        waitUntil(@"another page to be signed in", ^BOOL {
+          return [run(second, has) isEqual:@"s=in v"];
+        });
+        waitUntil(@"the session's cookies", ^BOOL {
+          return [NSFileManager.defaultManager fileExistsAtPath:file];
+        });
+        NSDictionary *is = [NSFileManager.defaultManager attributesOfItemAtPath:file error:NULL];
+        check(@"who can read them", @(is.filePosixPermissions), @0600);
+        return;
+    }
+    check(@"after a restart", run(web, has), @"s=in v");
+    check(@"another store", run(storePage(other, otherSessions), has), @" undefined");
+    __block BOOL cleared = NO;
+    [web.store clear:^{
+      cleared = YES;
+    }];
+    web = storePage(mine, mineSessions);
+    check(@"loads wait for the clearing", @(cleared), @YES);
+    check(@"cleared", run(web, has), @" undefined");
+    spin(0.3);
+    check(@"cookies after clearing", @([NSFileManager.defaultManager fileExistsAtPath:file]), @NO);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc > 1 && !strcmp(argv[1], "keys"))
             return keys();
         [NSApplication sharedApplication];
         NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
+        if (argc == 7 && !strcmp(argv[1], "store")) {
+            testStore(argv[2], argv[3], argv[4], argv[5], argv[6]);
+            return failures ? 1 : 0;
+        }
         menus = [NSMutableArray new];
         method_exchangeImplementations(
             class_getClassMethod(NSMenu.class, @selector(popUpContextMenu:withEvent:forView:)),
@@ -508,7 +563,7 @@ int main(int argc, char **argv) {
         window.contentView = parent;
         int focuses = 0;
         ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-            &focuses, nothing, took_focus, no_history, nothing, no_ask, no_pick, "");
+            &focuses, nothing, took_focus, no_history, nothing, no_ask, no_pick, "", NULL, NULL);
         chasm_browser_show(web, parent, 0, 0, 400, 300);
         [web loadHTMLString:PAGE baseURL:[NSURL URLWithString:@"http://localhost/"]];
         waitUntil(@"the page", ^BOOL {

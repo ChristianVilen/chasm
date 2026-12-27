@@ -1,14 +1,18 @@
-// The page process behind `browser_engine`: one WebKitGTK view in a
-// GtkOffscreenWindow on a private broadway display that no one watches.
-// chasm-app talks to it over the socket on fd 3 using the framing in
-// `browser_engine/protocol.rs`; everything else it spawns gets no copy of
-// that socket. All GTK work happens on this process's main loop.
+// The page process behind `browser_engine`: a WebKitGTK view for each of a
+// project's pages, in a GtkOffscreenWindow of its own on a private broadway
+// display that no one watches. The pages share one store of cookies and site
+// data, which only one process can have open. chasm-app hands over a socket
+// for each page through the one on fd 3, and talks to the page on it using
+// the framing in `browser_engine/protocol.rs`; everything else this process
+// spawns gets no copy of those sockets. All GTK work happens on its main
+// loop.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <glib-unix.h>
+#include <glib/gstdio.h>
 #include <gtk/gtk.h>
 #include <math.h>
 #include <signal.h>
@@ -33,38 +37,78 @@ enum { FREEZE_MS = 5000 };
 static const char LOADING[] = "Loading…";
 static const char NOT_LOCAL[] = "Only local web pages can open here.";
 
-static GtkWidget *window;
-static WebKitWebView *web;
-static GPid broadway;
-static GByteArray *inbox;
-static gboolean visible, focused, dirty, awaiting_ack, blocked, failed;
-static guint frame_timer;
-static gint64 last_frame;
-static guint generation;
-static char *pending;
-// The last local address the view showed. It stands in for an empty
-// document the page sent itself to, which `refused` marks.
-static char *last_local;
-static gboolean refused;
-// The page's size in points, which are its CSS pixels, and in the view's
-// pixels, `zoom` times as many. Broadway has no scale factor, so WebKit's
-// device scale stays 1 and page zoom gives the page its detail: text,
-// shapes and positions draw at the view's pixels, and devicePixelRatio is
-// `zoom`. What reads the device scale doesn't see it: srcset and
-// image-set pick 1x images, resolution media queries see 1, and a border
-// thinner than a CSS pixel rounds up to a whole one.
-static struct {
-    int width, height;
-    int pixel_width, pixel_height;
-    double zoom;
-} size = {800, 600, 800, 600, 1};
-static guint buttons;
-// Counts the scales `show` gave the page: the one it has now, the one WebKit
-// says it has drawn, and the one the window's surface shows. The surface's
-// own size can't tell, as 640x400 points at one pixel each and 320x200 at
-// two have the same pixels.
-static guint scale_now, scale_rendered, scale_painted;
+typedef struct Freeze Freeze;
 
+// One page. Its view holds it, so it is there in every callback of the
+// view's, also in those that WebKit answers after the page closed.
+typedef struct {
+    // chasm-app's socket, or -1 once the page closes.
+    int fd;
+    guint source, closing;
+    GtkWidget *window;
+    WebKitWebView *web;
+    GByteArray *inbox;
+    gboolean visible, focused, dirty, awaiting_ack, blocked, failed;
+    guint frame_timer;
+    gint64 last_frame;
+    guint generation;
+    char *pending;
+    // The last local address the view showed. It stands in for an empty
+    // document the page sent itself to, which `refused` marks.
+    char *last_local;
+    gboolean refused;
+    // Which ways the history was last said to go, or -1.
+    int history;
+    // The page's size in points, which are its CSS pixels, and in the view's
+    // pixels, `zoom` times as many. Broadway has no scale factor, so WebKit's
+    // device scale stays 1 and page zoom gives the page its detail: text,
+    // shapes and positions draw at the view's pixels, and devicePixelRatio is
+    // `zoom`. What reads the device scale doesn't see it: srcset and
+    // image-set pick 1x images, resolution media queries see 1, and a border
+    // thinner than a CSS pixel rounds up to a whole one.
+    struct {
+        int width, height;
+        int pixel_width, pixel_height;
+        double zoom;
+    } size;
+    guint buttons;
+    // Counts the scales `show` gave the page: the one it has now, the one
+    // WebKit says it has drawn, and the one the window's surface shows. The
+    // surface's own size can't tell, as 640x400 points at one pixel each and
+    // 320x200 at two have the same pixels.
+    guint scale_now, scale_rendered, scale_painted;
+    // The freeze still waiting on WebKit, and the one asked for since, which
+    // starts once WebKit answers it, as when Annotate is cancelled and tried
+    // again, and once GTK has given the page the size it was last shown at. A
+    // page whose scripts spin holds the first until it stops spinning, and
+    // the next times out meanwhile. A newer request replaces a waiting one,
+    // which fails.
+    Freeze *freezing, *queued;
+    // The page's dialogs and file requests that wait for chasm-app's answer,
+    // by the id it was sent with. The page's script waits with them.
+    GHashTable *dialogs, *choosers;
+    uint32_t last_asked;
+} Page;
+
+static GPid broadway;
+// The open pages.
+static GList *pages;
+
+static Page *page_of(gpointer web) {
+    return g_object_get_data(G_OBJECT(web), "chasm-page");
+}
+
+static void close_page(Page *p);
+
+static gboolean close_later(gpointer data) {
+    Page *p = data;
+    p->closing = 0;
+    close_page(p);
+    return G_SOURCE_REMOVE;
+}
+
+static void stop_broadway(void);
+static void remove_runtime(void);
 static void stop_broadway(void);
 static void remove_runtime(void);
 
@@ -77,45 +121,58 @@ static void quit_now(int code) {
 
 // --- Writing to chasm-app ---------------------------------------------------
 
-static void put(const void *data, size_t len) {
-    const char *p = data;
+static gboolean put_all(int fd, const void *data, size_t len) {
+    const char *at = data;
     while (len) {
-        ssize_t n = write(FD, p, len);
+        ssize_t n = write(fd, at, len);
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
-            quit_now(0); // chasm-app is gone.
-        p += n;
+            return FALSE;
+        at += n;
         len -= (size_t)n;
     }
+    return TRUE;
 }
 
-static void put_u32(uint32_t v) {
+// A page chasm-app let go of hears nothing, and closes once its caller is
+// done with it.
+static void put(Page *p, const void *data, size_t len) {
+    if (p->fd < 0 || p->closing || put_all(p->fd, data, len))
+        return;
+    p->closing = g_idle_add(close_later, p);
+}
+
+static void put_u32(Page *p, uint32_t v) {
     uint8_t b[4] = {v, v >> 8, v >> 16, v >> 24};
-    put(b, 4);
+    put(p, b, 4);
 }
 
-static void header(char kind, size_t body) {
-    put_u32((uint32_t)body + 1);
-    put(&kind, 1);
+static void header(Page *p, char kind, size_t body) {
+    put_u32(p, (uint32_t)body + 1);
+    put(p, &kind, 1);
 }
 
-static void send_text(char kind, const char *text) {
+static void send_text(Page *p, char kind, const char *text) {
     size_t len = text ? strlen(text) : 0;
-    header(kind, len);
-    put(text, len);
+    header(p, kind, len);
+    put(p, text, len);
 }
 
-static void status(const char *message) {
+static void status(Page *p, const char *message) {
     uint8_t some = message != NULL;
     size_t len = message ? strlen(message) : 0;
-    header('S', 1 + len);
-    put(&some, 1);
-    put(message, len);
+    header(p, 'S', 1 + len);
+    put(p, &some, 1);
+    put(p, message, len);
 }
 
+// Tells chasm-app, for all pages, why there will be none.
 static void fatal(const char *message) {
-    send_text('X', message);
+    uint32_t len = (uint32_t)strlen(message) + 1;
+    uint8_t start[5] = {len, len >> 8, len >> 16, len >> 24, 'X'};
+    if (put_all(FD, start, sizeof start))
+        put_all(FD, message, len - 1);
     quit_now(1);
 }
 
@@ -174,45 +231,47 @@ static uint8_t *bgra(cairo_surface_t *surface, int *w, int *h) {
     return out;
 }
 
-static gboolean send_frame(gpointer unused) {
-    frame_timer = 0;
+static gboolean send_frame(gpointer data) {
+    Page *p = data;
+    p->frame_timer = 0;
     // A page not yet drawn at the scale last shown sends nothing, so
     // chasm-app keeps the frame it has. `drawn` sends the first that is.
-    if (!visible || awaiting_ack || !dirty || scale_painted != scale_now)
+    if (!p->visible || p->awaiting_ack || !p->dirty || p->scale_painted != p->scale_now)
         return G_SOURCE_REMOVE;
     // A surface GTK hasn't yet given the size last shown would be drawn at
     // the wrong size. The page paints once it has, which sends it.
-    cairo_surface_t *surface = gtk_offscreen_window_get_surface(GTK_OFFSCREEN_WINDOW(window));
-    if (!surface || cairo_image_surface_get_width(surface) != size.pixel_width ||
-        cairo_image_surface_get_height(surface) != size.pixel_height)
+    cairo_surface_t *surface = gtk_offscreen_window_get_surface(GTK_OFFSCREEN_WINDOW(p->window));
+    if (!surface || cairo_image_surface_get_width(surface) != p->size.pixel_width ||
+        cairo_image_surface_get_height(surface) != p->size.pixel_height)
         return G_SOURCE_REMOVE;
     int w, h;
     g_autofree uint8_t *pixels = bgra(surface, &w, &h);
     if (!pixels)
         return G_SOURCE_REMOVE;
-    dirty = FALSE;
-    awaiting_ack = TRUE;
-    last_frame = g_get_monotonic_time();
+    p->dirty = FALSE;
+    p->awaiting_ack = TRUE;
+    p->last_frame = g_get_monotonic_time();
     size_t len = (size_t)w * h * 4;
-    header('I', 16 + len);
-    put_u32(size.width);
-    put_u32(size.height);
-    put_u32(w);
-    put_u32(h);
-    put(pixels, len);
+    header(p, 'I', 16 + len);
+    put_u32(p, p->size.width);
+    put_u32(p, p->size.height);
+    put_u32(p, w);
+    put_u32(p, h);
+    put(p, pixels, len);
     return G_SOURCE_REMOVE;
 }
 
-static void schedule_frame(void) {
-    if (!visible || awaiting_ack || !dirty || frame_timer)
+static void schedule_frame(Page *p) {
+    if (!p->visible || p->awaiting_ack || !p->dirty || p->frame_timer)
         return;
-    gint64 wait = FRAME_MS - (g_get_monotonic_time() - last_frame) / 1000;
-    frame_timer = g_timeout_add(wait > 0 ? (guint)wait : 0, send_frame, NULL);
+    gint64 wait = FRAME_MS - (g_get_monotonic_time() - p->last_frame) / 1000;
+    p->frame_timer = g_timeout_add(wait > 0 ? (guint)wait : 0, send_frame, p);
 }
 
-static gboolean damaged(GtkWidget *widget, GdkEvent *event, gpointer unused) {
-    dirty = TRUE;
-    schedule_frame();
+static gboolean damaged(GtkWidget *widget, GdkEvent *event, gpointer data) {
+    Page *p = data;
+    p->dirty = TRUE;
+    schedule_frame(p);
     return FALSE;
 }
 
@@ -220,10 +279,10 @@ static gboolean damaged(GtkWidget *widget, GdkEvent *event, gpointer unused) {
 
 // Whether GTK has laid the page out at the size it was last shown at,
 // which it does after the show.
-static gboolean laid_out(void) {
+static gboolean laid_out(Page *p) {
     GtkAllocation at;
-    gtk_widget_get_allocation(GTK_WIDGET(web), &at);
-    return at.width == size.pixel_width && at.height == size.pixel_height;
+    gtk_widget_get_allocation(GTK_WIDGET(p->web), &at);
+    return at.width == p->size.pixel_width && at.height == p->size.pixel_height;
 }
 
 // Settles in the second animation frame from now. WebKit starts one only
@@ -233,23 +292,25 @@ static const char TWO_FRAMES[] =
     "await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))";
 
 static void page_rendered(GObject *source, GAsyncResult *result, gpointer data) {
+    Page *p = page_of(source);
     g_autoptr(JSCValue) value =
-        webkit_web_view_call_async_javascript_function_finish(web, result, NULL);
+        webkit_web_view_call_async_javascript_function_finish(p->web, result, NULL);
     // A document that went away answers nothing; the next one is asked as it
     // commits.
-    if (!value || GPOINTER_TO_UINT(data) != scale_now)
+    if (!value || GPOINTER_TO_UINT(data) != p->scale_now)
         return;
-    scale_rendered = scale_now;
+    p->scale_rendered = p->scale_now;
     // WebKit's frame may still wait for GTK to paint it, or be on the
     // surface already with no paint to come.
-    gtk_widget_queue_draw(GTK_WIDGET(web));
+    gtk_widget_queue_draw(GTK_WIDGET(p->web));
 }
 
 static void size_arrived(GObject *source, GAsyncResult *result, gpointer data) {
+    Page *p = page_of(source);
     g_autoptr(JSCValue) value =
-        webkit_web_view_call_async_javascript_function_finish(web, result, NULL);
-    if (value && GPOINTER_TO_UINT(data) == scale_now)
-        webkit_web_view_call_async_javascript_function(web, TWO_FRAMES, -1, NULL, "chasm", NULL,
+        webkit_web_view_call_async_javascript_function_finish(p->web, result, NULL);
+    if (value && GPOINTER_TO_UINT(data) == p->scale_now)
+        webkit_web_view_call_async_javascript_function(p->web, TWO_FRAMES, -1, NULL, "chasm", NULL,
                                                        NULL, page_rendered, data);
 }
 
@@ -258,25 +319,27 @@ static void size_arrived(GObject *source, GAsyncResult *result, gpointer data) {
 // once it has answered the one before, so an empty script goes first,
 // answered after that size. A new size alone waits for nothing, so the page
 // keeps up as its pane is dragged.
-static void await_drawing(void) {
-    if (visible && scale_rendered != scale_now && laid_out())
-        webkit_web_view_call_async_javascript_function(web, "", -1, NULL, "chasm", NULL, NULL,
-                                                       size_arrived, GUINT_TO_POINTER(scale_now));
+static void await_drawing(Page *p) {
+    if (p->visible && p->scale_rendered != p->scale_now && laid_out(p))
+        webkit_web_view_call_async_javascript_function(p->web, "", -1, NULL, "chasm", NULL, NULL,
+                                                       size_arrived, GUINT_TO_POINTER(p->scale_now));
 }
 
 // GTK painted the page, with WebKit's newest frame.
-static gboolean drawn(GtkWidget *widget, cairo_t *cr, gpointer unused) {
-    if (scale_painted != scale_now && scale_rendered == scale_now) {
-        scale_painted = scale_now;
-        dirty = TRUE;
-        schedule_frame();
+static gboolean drawn(GtkWidget *widget, cairo_t *cr, gpointer data) {
+    Page *p = data;
+    if (p->scale_painted != p->scale_now && p->scale_rendered == p->scale_now) {
+        p->scale_painted = p->scale_now;
+        p->dirty = TRUE;
+        schedule_frame(p);
     }
     return FALSE;
 }
 
 // --- Freeze ----------------------------------------------------------------
 
-typedef struct {
+struct Freeze {
+    Page *page;
     uint32_t id;
     guint generation;
     char *script;
@@ -284,42 +347,36 @@ typedef struct {
     cairo_surface_t *image;
     guint timeout;
     gboolean done;
-} Freeze;
+};
 
 static void finish(Freeze *f, cairo_surface_t *image) {
+    Page *p = f->page;
     if (!f->done) {
         int w = 0, h = 0;
         g_autofree uint8_t *pixels = image ? bgra(image, &w, &h) : NULL;
         size_t layout = pixels ? strlen(f->before) : 0, len = pixels ? (size_t)w * h * 4 : 0;
-        header('Z', 16 + layout + len);
-        put_u32(f->id);
-        put_u32(pixels ? w : 0);
-        put_u32(pixels ? h : 0);
-        put_u32(layout);
-        put(f->before, layout);
-        put(pixels, len);
+        header(p, 'Z', 16 + layout + len);
+        put_u32(p, f->id);
+        put_u32(p, pixels ? w : 0);
+        put_u32(p, pixels ? h : 0);
+        put_u32(p, layout);
+        put(p, f->before, layout);
+        put(p, pixels, len);
     }
     f->done = TRUE;
 }
 
-// The freeze still waiting on WebKit, and the one asked for since, which
-// starts once WebKit answers it, as when Annotate is cancelled and tried
-// again, and once GTK has given the page the size it was last shown at. A
-// page whose scripts spin holds the first until it stops spinning, and the
-// next times out meanwhile. A newer request replaces a waiting one, which
-// fails.
-static Freeze *freezing, *queued;
-
 static void start_freeze(Freeze *f);
 
 static void freeze_free(Freeze *f) {
-    if (queued == f)
-        queued = NULL;
-    if (freezing == f) {
-        freezing = NULL;
-        if (queued) {
-            Freeze *next = queued;
-            queued = NULL;
+    Page *p = f->page;
+    if (p->queued == f)
+        p->queued = NULL;
+    if (p->freezing == f) {
+        p->freezing = NULL;
+        if (p->queued) {
+            Freeze *next = p->queued;
+            p->queued = NULL;
             start_freeze(next);
         }
     }
@@ -334,154 +391,163 @@ static void freeze_free(Freeze *f) {
 
 static gboolean freeze_timeout(gpointer data) {
     Freeze *f = data;
+    Page *p = f->page;
     f->timeout = 0;
     finish(f, NULL);
     // WebKit holds no callback of a freeze that never started.
-    if (f == queued)
+    if (f == p->queued)
         freeze_free(f);
     return G_SOURCE_REMOVE;
 }
 
-static char *layout_result(GAsyncResult *result) {
+static char *layout_result(GObject *source, GAsyncResult *result) {
     g_autoptr(GError) error = NULL;
-    g_autoptr(JSCValue) value = webkit_web_view_evaluate_javascript_finish(web, result, &error);
+    g_autoptr(JSCValue) value = 
+        webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), result, &error);
     return value && jsc_value_is_string(value) ? jsc_value_to_string(value) : NULL;
 }
 
 static gboolean current(Freeze *f) {
-    return !f->done && f->generation == generation;
+    Page *p = f->page;
+    return !f->done && f->generation == p->generation;
 }
 
 static void after_layout(GObject *source, GAsyncResult *result, gpointer data);
 
 static void snapshotted(GObject *source, GAsyncResult *result, gpointer data) {
+    Page *p = page_of(source);
     Freeze *f = data;
     g_autoptr(GError) error = NULL;
-    f->image = webkit_web_view_get_snapshot_finish(web, result, &error);
+    f->image = webkit_web_view_get_snapshot_finish(p->web, result, &error);
     if (!f->image || !current(f)) {
         finish(f, NULL);
         return freeze_free(f);
     }
-    webkit_web_view_evaluate_javascript(web, f->script, -1, "chasm", NULL, NULL, after_layout, f);
+    webkit_web_view_evaluate_javascript(p->web, f->script, -1, "chasm", NULL, NULL, after_layout, f);
 }
 
 static void after_layout(GObject *source, GAsyncResult *result, gpointer data) {
     Freeze *f = data;
-    g_autofree char *after = layout_result(result);
+    g_autofree char *after = layout_result(source, result);
     finish(f, current(f) && after && !strcmp(after, f->before) ? f->image : NULL);
     freeze_free(f);
 }
 
 static void before_layout(GObject *source, GAsyncResult *result, gpointer data) {
+    Page *p = page_of(source);
     Freeze *f = data;
-    f->before = layout_result(result);
+    f->before = layout_result(source, result);
     if (!f->before || !current(f)) {
         finish(f, NULL);
         return freeze_free(f);
     }
-    webkit_web_view_get_snapshot(web, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE,
+    webkit_web_view_get_snapshot(p->web, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE,
                                  NULL, snapshotted, f);
 }
 
 // Whether the page can be captured now.
-static gboolean capturable(void) {
-    return visible && !webkit_web_view_is_loading(web) && !pending &&
-           local(webkit_web_view_get_uri(web));
+static gboolean capturable(Page *p) {
+    return p->visible && !webkit_web_view_is_loading(p->web) && !p->pending &&
+           local(webkit_web_view_get_uri(p->web));
 }
 
 static void start_freeze(Freeze *f) {
+    Page *p = f->page;
     // What changed while it waited fails it, as it would have once started.
-    if (f->done || f->generation != generation || !capturable()) {
+    if (f->done || f->generation != p->generation || !capturable(p)) {
         finish(f, NULL);
         return freeze_free(f);
     }
-    if (!laid_out()) {
-        queued = f;
+    if (!laid_out(p)) {
+        p->queued = f;
         return;
     }
-    freezing = f;
-    webkit_web_view_evaluate_javascript(web, f->script, -1, "chasm", NULL, NULL, before_layout, f);
+    p->freezing = f;
+    webkit_web_view_evaluate_javascript(p->web, f->script, -1, "chasm", NULL, NULL, before_layout, f);
 }
 
-static void freeze(uint32_t id, const char *script, size_t len) {
+static void freeze(Page *p, uint32_t id, const char *script, size_t len) {
     Freeze *f = g_new0(Freeze, 1);
+    f->page = p;
     f->id = id;
-    f->generation = generation;
-    if (!capturable()) {
+    f->generation = p->generation;
+    if (!capturable(p)) {
         finish(f, NULL);
         return freeze_free(f);
     }
     f->script = g_strndup(script, len);
     f->timeout = g_timeout_add(FREEZE_MS, freeze_timeout, f);
-    if (queued) {
-        Freeze *replaced = queued;
+    if (p->queued) {
+        Freeze *replaced = p->queued;
         finish(replaced, NULL);
         freeze_free(replaced);
     }
-    if (freezing)
-        queued = f;
+    if (p->freezing)
+        p->queued = f;
     else
         start_freeze(f);
 }
 
-static void allocated(GtkWidget *widget, GdkRectangle *at, gpointer unused) {
-    await_drawing();
-    if (!freezing && queued && laid_out()) {
-        Freeze *next = queued;
-        queued = NULL;
+static void allocated(GtkWidget *widget, GdkRectangle *at, gpointer data) {
+    Page *p = data;
+    await_drawing(p);
+    if (!p->freezing && p->queued && laid_out(p)) {
+        Freeze *next = p->queued;
+        p->queued = NULL;
         start_freeze(next);
     }
 }
 
 // --- Scripts chasm-app runs for an agent ------------------------------------
 
-static void answer(uint32_t id, gboolean ok, const char *text) {
+static void answer(Page *p, uint32_t id, gboolean ok, const char *text) {
     size_t len = text ? strlen(text) : 0;
     uint8_t flag = ok != FALSE;
-    header('E', 5 + len);
-    put_u32(id);
-    put(&flag, 1);
-    put(text, len);
+    header(p, 'E', 5 + len);
+    put_u32(p, id);
+    put(p, &flag, 1);
+    put(p, text, len);
 }
 
 static void called(GObject *source, GAsyncResult *result, gpointer data) {
+    Page *p = page_of(source);
     uint32_t id = GPOINTER_TO_UINT(data);
     g_autoptr(GError) error = NULL;
     g_autoptr(JSCValue) value =
-        webkit_web_view_call_async_javascript_function_finish(web, result, &error);
+        webkit_web_view_call_async_javascript_function_finish(p->web, result, &error);
     if (!value)
-        return answer(id, FALSE, error ? error->message : "The script failed.");
+        return answer(p, id, FALSE, error ? error->message : "The script failed.");
     if (!jsc_value_is_string(value))
-        return answer(id, FALSE, "The script returned no text.");
+        return answer(p, id, FALSE, "The script returned no text.");
     g_autofree char *text = jsc_value_to_string(value);
-    answer(id, TRUE, text);
+    answer(p, id, TRUE, text);
 }
 
 // Runs `body` as an async function in the page's world, or else in chasm's,
 // answering once it settles. A committed local page is required.
-static void call(uint32_t id, gboolean page, const char *body, size_t len) {
-    if (!local(webkit_web_view_get_uri(web)))
-        return answer(id, FALSE, "The browser shows no local page.");
+static void call(Page *p, uint32_t id, gboolean page, const char *body, size_t len) {
+    if (!local(webkit_web_view_get_uri(p->web)))
+        return answer(p, id, FALSE, "The browser shows no local page.");
     g_autofree char *script = g_strndup(body, len);
-    webkit_web_view_call_async_javascript_function(web, script, -1, NULL, page ? NULL : "chasm",
+    webkit_web_view_call_async_javascript_function(p->web, script, -1, NULL, page ? NULL : "chasm",
                                                    NULL, NULL, called, GUINT_TO_POINTER(id));
 }
 
 // Runs `script` in the page's world as each of its documents starts, and
 // keeps chasm's world for the view's life.
-static void add_console(const char *script, size_t len) {
+static void add_console(Page *p, const char *script, size_t len) {
     g_autofree char *source = g_strndup(script, len);
     WebKitUserScript *user =
         webkit_user_script_new(source, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
                                WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
-    webkit_user_content_manager_add_script(webkit_web_view_get_user_content_manager(web), user);
+    webkit_user_content_manager_add_script(webkit_web_view_get_user_content_manager(p->web), user);
     webkit_user_script_unref(user);
     // WebKit forgets a script world nothing holds, and what chasm keeps in
     // its world with it; this script holds it for as long as the view.
     WebKitUserScript *keep = webkit_user_script_new_for_world(
         ";", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
         "chasm", NULL, NULL);
-    webkit_user_content_manager_add_script(webkit_web_view_get_user_content_manager(web), keep);
+    webkit_user_content_manager_add_script(webkit_web_view_get_user_content_manager(p->web), keep);
     webkit_user_script_unref(keep);
 }
 
@@ -495,9 +561,9 @@ static GdkSeat *seat(void) {
     return gdk_display_get_default_seat(gdk_display_get_default());
 }
 
-static GdkEvent *event(GdkEventType type, GdkDevice *device) {
+static GdkEvent *event(Page *p, GdkEventType type, GdkDevice *device) {
     GdkEvent *e = gdk_event_new(type);
-    e->any.window = g_object_ref(gtk_widget_get_window(GTK_WIDGET(web)));
+    e->any.window = g_object_ref(gtk_widget_get_window(GTK_WIDGET(p->web)));
     e->any.send_event = TRUE;
     gdk_event_set_device(e, device);
     gdk_event_set_source_device(e, device);
@@ -514,40 +580,40 @@ static guint button_mask(guint button) {
 }
 
 // kind: 0 move, 1 press, 2 release, 3 leave. x and y are points.
-static void pointer(uint8_t kind, uint8_t button, guint mods, double x, double y) {
+static void pointer(Page *p, uint8_t kind, uint8_t button, guint mods, double x, double y) {
     if (button < 1 || button > 3)
         button = 1;
-    x *= size.zoom;
-    y *= size.zoom;
+    x *= p->size.zoom;
+    y *= p->size.zoom;
     GdkDevice *device = gdk_seat_get_pointer(seat());
     if (kind == 3) {
-        GdkEvent *e = event(GDK_LEAVE_NOTIFY, device);
+        GdkEvent *e = event(p, GDK_LEAVE_NOTIFY, device);
         e->crossing.time = now();
         e->crossing.x = e->crossing.x_root = x;
         e->crossing.y = e->crossing.y_root = y;
         e->crossing.mode = GDK_CROSSING_NORMAL;
         e->crossing.detail = GDK_NOTIFY_ANCESTOR;
-        e->crossing.state = mods | buttons;
+        e->crossing.state = mods | p->buttons;
         return dispatch(e);
     }
     if (kind == 0) {
-        GdkEvent *e = event(GDK_MOTION_NOTIFY, device);
+        GdkEvent *e = event(p, GDK_MOTION_NOTIFY, device);
         e->motion.time = now();
         e->motion.x = e->motion.x_root = x;
         e->motion.y = e->motion.y_root = y;
-        e->motion.state = mods | buttons;
+        e->motion.state = mods | p->buttons;
         return dispatch(e);
     }
-    GdkEvent *e = event(kind == 1 ? GDK_BUTTON_PRESS : GDK_BUTTON_RELEASE, device);
+    GdkEvent *e = event(p, kind == 1 ? GDK_BUTTON_PRESS : GDK_BUTTON_RELEASE, device);
     e->button.time = now();
     e->button.x = e->button.x_root = x;
     e->button.y = e->button.y_root = y;
     e->button.button = button;
-    e->button.state = mods | buttons;
+    e->button.state = mods | p->buttons;
     if (kind == 1)
-        buttons |= button_mask(button);
+        p->buttons |= button_mask(button);
     else
-        buttons &= ~button_mask(button);
+        p->buttons &= ~button_mask(button);
     dispatch(e);
 }
 
@@ -572,8 +638,8 @@ gdk_keymap_translate_keyboard_state(GdkKeymap *keymap, guint keycode, GdkModifie
     return TRUE;
 }
 
-static void key(gboolean pressed, guint keyval, guint mods) {
-    GdkEvent *e = event(pressed ? GDK_KEY_PRESS : GDK_KEY_RELEASE, gdk_seat_get_keyboard(seat()));
+static void key(Page *p, gboolean pressed, guint keyval, guint mods) {
+    GdkEvent *e = event(p, pressed ? GDK_KEY_PRESS : GDK_KEY_RELEASE, gdk_seat_get_keyboard(seat()));
     // chasm-app names a letter pressed with Control in lower case, but
     // shortcuts with Shift are bound to the capital a keyboard gives. Not U:
     // it has GTK take a character's code until a Shift or Control key is let
@@ -600,43 +666,43 @@ static double line_step(int side) {
 // All are points, as CSS pixels. Smooth scrolling is off, so the page
 // moves by exactly dx and dy: WebKit scrolls the view's pixels, which page
 // zoom makes `zoom` to a CSS pixel.
-static void scroll(guint mods, double x, double y, double dx, double dy) {
-    GdkEvent *e = event(GDK_SCROLL, gdk_seat_get_pointer(seat()));
+static void scroll(Page *p, guint mods, double x, double y, double dx, double dy) {
+    GdkEvent *e = event(p, GDK_SCROLL, gdk_seat_get_pointer(seat()));
     e->scroll.time = now();
-    e->scroll.x = e->scroll.x_root = x * size.zoom;
-    e->scroll.y = e->scroll.y_root = y * size.zoom;
+    e->scroll.x = e->scroll.x_root = x * p->size.zoom;
+    e->scroll.y = e->scroll.y_root = y * p->size.zoom;
     e->scroll.direction = GDK_SCROLL_SMOOTH;
-    e->scroll.delta_x = dx * size.zoom / line_step(size.pixel_width);
-    e->scroll.delta_y = dy * size.zoom / line_step(size.pixel_height);
+    e->scroll.delta_x = dx * p->size.zoom / line_step(p->size.pixel_width);
+    e->scroll.delta_y = dy * p->size.zoom / line_step(p->size.pixel_height);
     // Shift would swap the axes, which chasm-app has already chosen.
-    e->scroll.state = (mods & ~GDK_SHIFT_MASK) | buttons;
+    e->scroll.state = (mods & ~GDK_SHIFT_MASK) | p->buttons;
     dispatch(e);
 }
 
-static void focus(gboolean in) {
+static void focus(Page *p, gboolean in) {
     GdkEvent *e = gdk_event_new(GDK_FOCUS_CHANGE);
-    e->focus_change.window = g_object_ref(gtk_widget_get_window(window));
+    e->focus_change.window = g_object_ref(gtk_widget_get_window(p->window));
     e->focus_change.send_event = TRUE;
     e->focus_change.in = in;
     gdk_event_set_device(e, gdk_seat_get_keyboard(seat()));
     if (in)
-        gtk_widget_grab_focus(GTK_WIDGET(web));
+        gtk_widget_grab_focus(GTK_WIDGET(p->web));
     dispatch(e);
 }
 
 // --- Visibility and size ---------------------------------------------------
 
-static void release_buttons(void) {
+static void release_buttons(Page *p) {
     for (guint b = 1; b <= 3; b++)
-        if (buttons & button_mask(b))
-            pointer(2, b, 0, -1, -1);
+        if (p->buttons & button_mask(b))
+            pointer(p, 2, b, 0, -1, -1);
 }
 
 // Lays the page out at w by h points, drawn `scale` pixels to the point,
 // or as near to that as MAX_SIDE and MAX_PIXELS allow. Showing again at
 // the same size and scale changes nothing, so a pane may call it on every
 // paint.
-static void show(int w, int h, double scale) {
+static void show(Page *p, int w, int h, double scale) {
     w = CLAMP(w, 1, MAX_SIDE);
     h = MIN(CLAMP(h, 1, MAX_SIDE), MAX_PIXELS / w);
     // One zoom for both sides keeps the page's shape. A point never gets
@@ -650,145 +716,150 @@ static void show(int w, int h, double scale) {
         ph = (int)(h * zoom);
     }
     gboolean changed = FALSE;
-    if (w != size.width || h != size.height || zoom != size.zoom) {
-        generation++;
-        if (zoom != size.zoom)
-            scale_now++;
-        size.width = w;
-        size.height = h;
-        size.pixel_width = pw;
-        size.pixel_height = ph;
-        size.zoom = zoom;
-        webkit_web_view_set_zoom_level(web, zoom);
-        gtk_widget_set_size_request(GTK_WIDGET(web), pw, ph);
-        gtk_window_resize(GTK_WINDOW(window), pw, ph);
-        dirty = changed = TRUE;
+    if (w != p->size.width || h != p->size.height || zoom != p->size.zoom) {
+        p->generation++;
+        if (zoom != p->size.zoom)
+            p->scale_now++;
+        p->size.width = w;
+        p->size.height = h;
+        p->size.pixel_width = pw;
+        p->size.pixel_height = ph;
+        p->size.zoom = zoom;
+        webkit_web_view_set_zoom_level(p->web, zoom);
+        gtk_widget_set_size_request(GTK_WIDGET(p->web), pw, ph);
+        gtk_window_resize(GTK_WINDOW(p->window), pw, ph);
+        p->dirty = changed = TRUE;
     }
-    if (!visible) {
-        visible = TRUE;
-        gtk_widget_show(window);
-        if (focused)
-            focus(TRUE);
-        dirty = TRUE;
+    if (!p->visible) {
+        p->visible = TRUE;
+        gtk_widget_show(p->window);
+        if (p->focused)
+            focus(p, TRUE);
+        p->dirty = TRUE;
         changed = TRUE;
     }
     if (changed)
-        await_drawing();
-    schedule_frame();
+        await_drawing(p);
+    schedule_frame(p);
 }
 
-static void hide(void) {
-    focused = FALSE;
-    if (!visible)
+static void hide(Page *p) {
+    p->focused = FALSE;
+    if (!p->visible)
         return;
-    generation++;
-    release_buttons();
-    focus(FALSE);
-    visible = FALSE;
-    gtk_widget_hide(window);
-    if (frame_timer)
-        g_source_remove(frame_timer);
-    frame_timer = 0;
+    p->generation++;
+    release_buttons(p);
+    focus(p, FALSE);
+    p->visible = FALSE;
+    gtk_widget_hide(p->window);
+    if (p->frame_timer)
+        g_source_remove(p->frame_timer);
+    p->frame_timer = 0;
     // chasm-app drops an unread frame on hiding, so showing again sends one.
-    awaiting_ack = FALSE;
+    p->awaiting_ack = FALSE;
 }
 
 // --- Navigation ------------------------------------------------------------
 
-static void load(const char *address, size_t len) {
-    if (!len && !pending) {
-        if (!local(webkit_web_view_get_uri(web)) && last_local)
-            webkit_web_view_load_uri(web, last_local);
+static void load(Page *p, const char *address, size_t len) {
+    if (!len && !p->pending) {
+        if (!local(webkit_web_view_get_uri(p->web)) && p->last_local)
+            webkit_web_view_load_uri(p->web, p->last_local);
         else
-            webkit_web_view_reload(web);
+            webkit_web_view_reload(p->web);
         return;
     }
-    g_autofree char *url = len ? g_strndup(address, len) : g_strdup(pending);
+    g_autofree char *url = len ? g_strndup(address, len) : g_strdup(p->pending);
     if (!local(url))
         return;
-    g_free(pending);
-    pending = g_strdup(url);
-    webkit_web_view_load_uri(web, url);
+    g_free(p->pending);
+    p->pending = g_strdup(url);
+    webkit_web_view_load_uri(p->web, url);
 }
 
 // Goes one page back in the history, or forward, giving up an address
 // still on its way.
-static void go(gboolean forward) {
-    if (forward ? !webkit_web_view_can_go_forward(web) : !webkit_web_view_can_go_back(web))
+static void go(Page *p, gboolean forward) {
+    if (forward ? !webkit_web_view_can_go_forward(p->web) : !webkit_web_view_can_go_back(p->web))
         return;
-    g_clear_pointer(&pending, g_free);
+    g_clear_pointer(&p->pending, g_free);
     if (forward)
-        webkit_web_view_go_forward(web);
+        webkit_web_view_go_forward(p->web);
     else
-        webkit_web_view_go_back(web);
+        webkit_web_view_go_back(p->web);
 }
 
 // Says whether the history has a page before this one and after, when
 // that changed.
 static void history_changed(WebKitBackForwardList *list, WebKitBackForwardListItem *added,
-                            gpointer removed, gpointer unused) {
-    static int sent = -1;
-    uint8_t flags[2] = {webkit_web_view_can_go_back(web), webkit_web_view_can_go_forward(web)};
-    if (sent == (flags[0] | flags[1] << 1))
+                            gpointer removed, gpointer data) {
+    Page *p = data;
+    uint8_t flags[2] = {webkit_web_view_can_go_back(p->web), webkit_web_view_can_go_forward(p->web)};
+    if (p->history == (flags[0] | flags[1] << 1))
         return;
-    sent = flags[0] | flags[1] << 1;
-    header('N', 2);
-    put(flags, 2);
+    p->history = flags[0] | flags[1] << 1;
+    header(p, 'N', 2);
+    put(p, flags, 2);
 }
 
-static void send_url(void) {
-    const char *uri = webkit_web_view_get_uri(web);
+static void send_url(Page *p) {
+    const char *uri = webkit_web_view_get_uri(p->web);
     if (local(uri)) {
-        g_free(last_local);
-        last_local = g_strdup(uri);
+        g_free(p->last_local);
+        p->last_local = g_strdup(uri);
     }
-    send_text('U', last_local);
+    send_text(p, 'U', p->last_local);
 }
 
-static void uri_changed(GObject *object, GParamSpec *spec, gpointer unused) {
-    send_url();
+static void uri_changed(GObject *object, GParamSpec *spec, gpointer data) {
+    Page *p = data;
+    send_url(p);
 }
 
-static void load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer unused) {
-    const char *uri = webkit_web_view_get_uri(web);
+static void load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
+    Page *p = data;
+    const char *uri = webkit_web_view_get_uri(p->web);
     if (event == WEBKIT_LOAD_COMMITTED)
-        await_drawing();
+        await_drawing(p);
     if (event == WEBKIT_LOAD_STARTED) {
-        generation++;
-        blocked = failed = refused = FALSE;
-        status(LOADING);
+        p->generation++;
+        p->blocked = p->failed = p->refused = FALSE;
+        status(p, LOADING);
     } else if (event == WEBKIT_LOAD_COMMITTED && !local(uri)) {
         // Navigation policy lets every frame open an empty document, but
         // this signal is the page's own, which must stay local. WebKitGTK
         // says which frame navigated only now, so the empty page stays
         // until a reload goes back to the last local one.
-        refused = TRUE;
-        status(NOT_LOCAL);
-    } else if (event == WEBKIT_LOAD_FINISHED && !failed && !refused) {
-        g_clear_pointer(&pending, g_free);
-        status(NULL);
+        p->refused = TRUE;
+        status(p, NOT_LOCAL);
+    } else if (event == WEBKIT_LOAD_FINISHED && !p->failed && !p->refused) {
+        g_clear_pointer(&p->pending, g_free);
+        status(p, NULL);
     }
 }
 
 static gboolean load_failed(WebKitWebView *view, WebKitLoadEvent event, char *uri, GError *error,
-                            gpointer unused) {
-    generation++;
-    failed = TRUE;
+                            gpointer data) {
+    Page *p = data;
+    p->generation++;
+    p->failed = TRUE;
     gboolean ours = error->domain == WEBKIT_POLICY_ERROR ||
                     g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED);
-    if (!blocked && !ours)
-        status("Cannot load this page. Check the server and try again.");
+    if (!p->blocked && !ours)
+        status(p, "Cannot load this page. Check the server and try again.");
     return TRUE;
 }
 
 static void terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason,
-                       gpointer unused) {
-    generation++;
-    status("Page stopped. Reload to try again.");
+                       gpointer data) {
+    Page *p = data;
+    p->generation++;
+    status(p, "Page stopped. Reload to try again.");
 }
 
 static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision,
-                       WebKitPolicyDecisionType type, gpointer unused) {
+                       WebKitPolicyDecisionType type, gpointer data) {
+    Page *p = data;
     if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
         // WebKitGTK doesn't say which frame navigates, so every frame may
         // also go to an empty document; load_changed refuses the page's own.
@@ -799,7 +870,7 @@ static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision,
             webkit_policy_decision_use(decision);
         } else {
             webkit_policy_decision_ignore(decision);
-            status(NOT_LOCAL);
+            status(p, NOT_LOCAL);
         }
     } else if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
         WebKitResponsePolicyDecision *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
@@ -812,8 +883,8 @@ static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision,
         } else {
             webkit_policy_decision_ignore(decision);
             if (main) {
-                blocked = TRUE;
-                status("Cannot open this response.");
+                p->blocked = TRUE;
+                status(p, "Cannot open this response.");
             }
         }
     } else if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
@@ -829,10 +900,11 @@ static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision,
 
 // No window opens: chasm-app shows the address here or in the system
 // browser.
-static GtkWidget *no_window(WebKitWebView *view, WebKitNavigationAction *action, gpointer unused) {
+static GtkWidget *no_window(WebKitWebView *view, WebKitNavigationAction *action, gpointer data) {
+    Page *p = data;
     const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
     if (uri && *uri)
-        send_text('O', uri);
+        send_text(p, 'O', uri);
     return NULL;
 }
 
@@ -860,14 +932,10 @@ static void cancel_download(WebKitWebContext *context, WebKitDownload *download,
 
 // --- What the page asks chasm-app ------------------------------------------
 
-// The page's dialogs and file requests that wait for chasm-app's answer,
-// by the id it was sent with. The page's script waits with them.
-static GHashTable *dialogs, *choosers;
-static uint32_t last_asked;
-
 // Alerts, confirms and prompts go to chasm-app, which shows them or
 // answers for an agent. Leaving a page always goes ahead, as in WebView.m.
-static gboolean ask(WebKitWebView *view, WebKitScriptDialog *dialog, gpointer unused) {
+static gboolean ask(WebKitWebView *view, WebKitScriptDialog *dialog, gpointer data) {
+    Page *p = data;
     WebKitScriptDialogType type = webkit_script_dialog_get_dialog_type(dialog);
     if (type == WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM) {
         webkit_script_dialog_confirm_set_confirmed(dialog, TRUE);
@@ -880,22 +948,22 @@ static gboolean ask(WebKitWebView *view, WebKitScriptDialog *dialog, gpointer un
     const char *initial = kind == 2 ? webkit_script_dialog_prompt_get_default_text(dialog) : NULL;
     message = message ? message : "";
     initial = initial ? initial : "";
-    uint32_t id = ++last_asked;
-    g_hash_table_insert(dialogs, GUINT_TO_POINTER(id), webkit_script_dialog_ref(dialog));
+    uint32_t id = ++p->last_asked;
+    g_hash_table_insert(p->dialogs, GUINT_TO_POINTER(id), webkit_script_dialog_ref(dialog));
     size_t m = strlen(message), d = strlen(initial);
-    header('D', 4 + 1 + 4 + m + d);
-    put_u32(id);
-    put(&kind, 1);
-    put_u32((uint32_t)m);
-    put(message, m);
-    put(initial, d);
+    header(p, 'D', 4 + 1 + 4 + m + d);
+    put_u32(p, id);
+    put(p, &kind, 1);
+    put_u32(p, (uint32_t)m);
+    put(p, message, m);
+    put(p, initial, d);
     return TRUE;
 }
 
 // Closes dialog `id`: OK with `text` for a prompt, or cancelled.
-static void answer_dialog(uint32_t id, gboolean ok, const char *text, size_t len) {
+static void answer_dialog(Page *p, uint32_t id, gboolean ok, const char *text, size_t len) {
     WebKitScriptDialog *dialog = NULL;
-    if (!g_hash_table_steal_extended(dialogs, GUINT_TO_POINTER(id), NULL, (gpointer *)&dialog))
+    if (!g_hash_table_steal_extended(p->dialogs, GUINT_TO_POINTER(id), NULL, (gpointer *)&dialog))
         return;
     switch (webkit_script_dialog_get_dialog_type(dialog)) {
     case WEBKIT_SCRIPT_DIALOG_CONFIRM:
@@ -915,20 +983,21 @@ static void answer_dialog(uint32_t id, gboolean ok, const char *text, size_t len
 }
 
 static gboolean choose_files(WebKitWebView *view, WebKitFileChooserRequest *request,
-                             gpointer unused) {
-    uint32_t id = ++last_asked;
-    g_hash_table_insert(choosers, GUINT_TO_POINTER(id), g_object_ref(request));
+                             gpointer data) {
+    Page *p = data;
+    uint32_t id = ++p->last_asked;
+    g_hash_table_insert(p->choosers, GUINT_TO_POINTER(id), g_object_ref(request));
     uint8_t multiple = webkit_file_chooser_request_get_select_multiple(request);
-    header('J', 5);
-    put_u32(id);
-    put(&multiple, 1);
+    header(p, 'J', 5);
+    put_u32(p, id);
+    put(p, &multiple, 1);
     return TRUE;
 }
 
 // Gives request `id` the NUL-ended paths in `paths`, or cancels it with none.
-static void chosen(uint32_t id, const char *paths, size_t len) {
+static void chosen(Page *p, uint32_t id, const char *paths, size_t len) {
     WebKitFileChooserRequest *request = NULL;
-    if (!g_hash_table_steal_extended(choosers, GUINT_TO_POINTER(id), NULL, (gpointer *)&request))
+    if (!g_hash_table_steal_extended(p->choosers, GUINT_TO_POINTER(id), NULL, (gpointer *)&request))
         return;
     g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
     for (const char *p = paths, *end = paths + len; p < end;) {
@@ -964,88 +1033,93 @@ static double f64(const uint8_t *p) {
     return isfinite(v) ? v : 0;
 }
 
-static void command(const uint8_t *m, size_t len) {
+static void command(Page *p, const uint8_t *m, size_t len) {
     if (!len)
         return;
     const uint8_t *a = m + 1;
     size_t n = len - 1;
     switch (m[0]) {
     case 'L':
-        return load((const char *)a, n);
+        return load(p, (const char *)a, n);
     case 'S':
         if (n == 16)
-            show((int)MIN(u32(a), MAX_SIDE), (int)MIN(u32(a + 4), MAX_SIDE), f64(a + 8));
+            show(p, (int)MIN(u32(a), MAX_SIDE), (int)MIN(u32(a + 4), MAX_SIDE), f64(a + 8));
         return;
     case 'H':
-        return hide();
+        return hide(p);
     case 'F':
         if (n == 1) {
-            focused = a[0];
-            if (visible)
-                focus(focused);
+            p->focused = a[0];
+            if (p->visible)
+                focus(p, p->focused);
         }
         return;
     case 'P':
-        if (n == 22 && visible)
-            pointer(a[0], a[1], u32(a + 2), f64(a + 6), f64(a + 14));
+        if (n == 22 && p->visible)
+            pointer(p, a[0], a[1], u32(a + 2), f64(a + 6), f64(a + 14));
         return;
     case 'K':
-        if (n == 9 && visible)
-            key(a[0], u32(a + 1), u32(a + 5));
+        if (n == 9 && p->visible)
+            key(p, a[0], u32(a + 1), u32(a + 5));
         return;
     case 'W':
-        if (n == 36 && visible)
-            scroll(u32(a), f64(a + 4), f64(a + 12), f64(a + 20), f64(a + 28));
+        if (n == 36 && p->visible)
+            scroll(p, u32(a), f64(a + 4), f64(a + 12), f64(a + 20), f64(a + 28));
         return;
     case 'A':
-        awaiting_ack = FALSE;
-        schedule_frame();
+        p->awaiting_ack = FALSE;
+        schedule_frame(p);
         return;
     case 'Z':
         if (n >= 4)
-            freeze(u32(a), (const char *)a + 4, n - 4);
+            freeze(p, u32(a), (const char *)a + 4, n - 4);
         return;
     case 'E':
         if (n >= 5)
-            call(u32(a), a[4] != 0, (const char *)a + 5, n - 5);
+            call(p, u32(a), a[4] != 0, (const char *)a + 5, n - 5);
         return;
     case 'C':
-        return add_console((const char *)a, n);
+        return add_console(p, (const char *)a, n);
     case 'G':
         if (n == 1)
-            go(a[0] != 0);
+            go(p, a[0] != 0);
         return;
     case 'D':
         if (n >= 5)
-            answer_dialog(u32(a), a[4] != 0, (const char *)a + 5, n - 5);
+            answer_dialog(p, u32(a), a[4] != 0, (const char *)a + 5, n - 5);
         return;
     case 'J':
         if (n >= 4)
-            chosen(u32(a), (const char *)a + 4, n - 4);
+            chosen(p, u32(a), (const char *)a + 4, n - 4);
         return;
     }
 }
 
-static gboolean readable(gint fd, GIOCondition condition, gpointer unused) {
+static gboolean readable(gint fd, GIOCondition condition, gpointer data) {
+    Page *p = data;
     uint8_t buf[65536];
     ssize_t n = read(fd, buf, sizeof buf);
     if (n < 0 && (errno == EINTR || errno == EAGAIN))
         return G_SOURCE_CONTINUE;
-    if (n <= 0) {
-        gtk_main_quit();
-        return G_SOURCE_REMOVE;
+    if (n > 0) {
+        g_byte_array_append(p->inbox, buf, (guint)n);
+        while (p->inbox->len >= 4) {
+            uint32_t len = u32(p->inbox->data);
+            if (len > 64 * 1024 * 1024) {
+                n = 0;
+                break;
+            }
+            if (p->inbox->len < 4 + len)
+                break;
+            command(p, p->inbox->data + 4, len);
+            g_byte_array_remove_range(p->inbox, 0, 4 + len);
+        }
     }
-    g_byte_array_append(inbox, buf, (guint)n);
-    while (inbox->len >= 4) {
-        uint32_t len = u32(inbox->data);
-        if (len > 64 * 1024 * 1024)
-            fatal("command too large");
-        if (inbox->len < 4 + len)
-            break;
-        command(inbox->data + 4, len);
-        g_byte_array_remove_range(inbox, 0, 4 + len);
-    }
-    return G_SOURCE_CONTINUE;
+    if (n > 0)
+        return G_SOURCE_CONTINUE;
+    p->source = 0;
+    close_page(p);
+    return G_SOURCE_REMOVE;
 }
 
 static gboolean terminate(gpointer unused) {
@@ -1141,50 +1215,262 @@ static void stop_broadway(void) {
     }
 }
 
-static WebKitWebView *create_view(void) {
+// --- The project's cookies and site data --------------------------------------
+
+static WebKitWebContext *context;
+// The directory that keeps them, or NULL to keep them in memory alone.
+static const char *store;
+static WebKitCookieManager *cookies;
+
+// WebKit writes only the cookies that expire. Those that last for the
+// session, as many sign-ins do, are kept in a file beside its own.
+#define SESSION_COOKIES "a(ssssbbi)"
+static gboolean saving, save_again;
+
+static char *session_file(void) {
+    return g_build_filename(store, "session-cookies", NULL);
+}
+
+static void save_session_cookies(void);
+
+static void got_cookies(GObject *source, GAsyncResult *result, gpointer unused) {
+    g_autoptr(GError) error = NULL;
+    GList *all = webkit_cookie_manager_get_all_cookies_finish(cookies, result, &error);
+    if (!error) {
+        g_auto(GVariantBuilder) kept = G_VARIANT_BUILDER_INIT(G_VARIANT_TYPE(SESSION_COOKIES));
+        for (GList *at = all; at; at = at->next) {
+            SoupCookie *c = at->data;
+            const char *fields[] = {soup_cookie_get_name(c), soup_cookie_get_value(c),
+                                    soup_cookie_get_domain(c), soup_cookie_get_path(c)};
+            gboolean text = !soup_cookie_get_expires(c);
+            for (size_t i = 0; i < G_N_ELEMENTS(fields); i++)
+                text = text && fields[i] && g_utf8_validate(fields[i], -1, NULL);
+            if (text)
+                g_variant_builder_add(&kept, "(ssssbbi)", fields[0], fields[1], fields[2],
+                                      fields[3], soup_cookie_get_secure(c),
+                                      soup_cookie_get_http_only(c),
+                                      (gint32)soup_cookie_get_same_site_policy(c));
+        }
+        g_autoptr(GVariant) list = g_variant_ref_sink(g_variant_builder_end(&kept));
+        g_autofree char *file = session_file();
+        if (g_variant_n_children(list))
+            g_file_set_contents_full(file, g_variant_get_data(list), g_variant_get_size(list),
+                                     G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+        else
+            g_unlink(file);
+    }
+    g_list_free_full(all, (GDestroyNotify)soup_cookie_free);
+    saving = FALSE;
+    if (save_again)
+        save_session_cookies();
+}
+
+static void save_session_cookies(void) {
+    save_again = saving;
+    if (saving)
+        return;
+    saving = TRUE;
+    webkit_cookie_manager_get_all_cookies(cookies, NULL, got_cookies, NULL);
+}
+
+static void listen_for_pages(void);
+static guint restoring;
+
+// Pages load only with the cookies in place, and only then are changes
+// saved, so that none are dropped.
+static void restored(GObject *source, GAsyncResult *result, gpointer unused) {
+    if (result)
+        webkit_cookie_manager_add_cookie_finish(cookies, result, NULL);
+    if (--restoring)
+        return;
+    if (store)
+        g_signal_connect(cookies, "changed", G_CALLBACK(save_session_cookies), NULL);
+    listen_for_pages();
+}
+
+static void restore_session_cookies(void) {
+    restoring = 1;
+    g_autofree char *file = store ? session_file() : NULL;
+    char *data;
+    gsize len;
+    if (file && g_file_get_contents(file, &data, &len, NULL)) {
+        g_autoptr(GVariant) list = g_variant_ref_sink(g_variant_new_from_data(
+            G_VARIANT_TYPE(SESSION_COOKIES), data, len, FALSE, g_free, data));
+        GVariantIter all;
+        const char *name, *value, *domain, *path;
+        gboolean secure, http_only;
+        gint32 same_site;
+        g_variant_iter_init(&all, list);
+        while (g_variant_iter_next(&all, "(&s&s&s&sbbi)", &name, &value, &domain, &path, &secure,
+                                   &http_only, &same_site)) {
+            SoupCookie *c = soup_cookie_new(name, value, domain, path, -1);
+            soup_cookie_set_secure(c, secure);
+            soup_cookie_set_http_only(c, http_only);
+            soup_cookie_set_same_site_policy(c, (SoupSameSitePolicy)same_site);
+            restoring++;
+            webkit_cookie_manager_add_cookie(cookies, c, NULL, restored, NULL);
+            soup_cookie_free(c);
+        }
+    }
+    restored(NULL, NULL, NULL);
+}
+
+static void create_context(void) {
     g_autoptr(WebKitMemoryPressureSettings) memory = webkit_memory_pressure_settings_new();
     webkit_memory_pressure_settings_set_memory_limit(memory, 1024);
     webkit_website_data_manager_set_memory_pressure_settings(memory);
-    g_autoptr(WebKitWebsiteDataManager) data = webkit_website_data_manager_new_ephemeral();
-    g_autoptr(WebKitWebContext) context = g_object_new(
-        WEBKIT_TYPE_WEB_CONTEXT, "website-data-manager", data, "memory-pressure-settings", memory,
-        NULL);
+    g_autofree char *kept = store ? g_build_filename(store, "data", NULL) : NULL;
+    g_autofree char *cache = store ? g_build_filename(store, "cache", NULL) : NULL;
+    WebKitWebsiteDataManager *data =
+        store ? webkit_website_data_manager_new("base-data-directory", kept,
+                                                "base-cache-directory", cache, NULL)
+              : webkit_website_data_manager_new_ephemeral();
+    context = g_object_new(WEBKIT_TYPE_WEB_CONTEXT, "website-data-manager", data,
+                           "memory-pressure-settings", memory, NULL);
     webkit_web_context_set_sandbox_enabled(context, TRUE);
     webkit_web_context_set_cache_model(context, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
     g_signal_connect(context, "download-started", G_CALLBACK(cancel_download), NULL);
     if (!webkit_web_context_get_sandbox_enabled(context) ||
-        !webkit_website_data_manager_is_ephemeral(data))
+        webkit_website_data_manager_is_ephemeral(data) != !store)
         fatal("cannot isolate the page");
+    cookies = webkit_website_data_manager_get_cookie_manager(data);
+    if (store) {
+        g_autofree char *file = g_build_filename(store, "cookies.sqlite", NULL);
+        webkit_cookie_manager_set_persistent_storage(cookies, file,
+                                                     WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
+    }
+    g_object_unref(data);
+}
 
+// --- Pages ---------------------------------------------------------------------
+
+static WebKitWebView *create_view(Page *p) {
     WebKitSettings *settings = webkit_settings_new_with_settings(
         "enable-developer-extras", FALSE, "javascript-can-open-windows-automatically", FALSE,
         "enable-smooth-scrolling", FALSE, "zoom-text-only", FALSE, "enable-fullscreen", FALSE, "enable-webrtc", FALSE, "enable-media-stream", FALSE,
         "enable-write-console-messages-to-stdout", FALSE, "allow-file-access-from-file-urls", FALSE,
         "allow-universal-access-from-file-urls", FALSE, NULL);
     WebKitWebView *view = g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context, "settings",
-                                       settings, "is-ephemeral", TRUE, NULL);
+                                       settings, NULL);
     g_object_unref(settings);
 
-    g_signal_connect(view, "decide-policy", G_CALLBACK(decide), NULL);
-    g_signal_connect_after(view, "size-allocate", G_CALLBACK(allocated), NULL);
-    g_signal_connect_after(view, "draw", G_CALLBACK(drawn), NULL);
-    g_signal_connect(view, "load-changed", G_CALLBACK(load_changed), NULL);
-    g_signal_connect(view, "load-failed", G_CALLBACK(load_failed), NULL);
-    g_signal_connect(view, "notify::uri", G_CALLBACK(uri_changed), NULL);
-    g_signal_connect(view, "web-process-terminated", G_CALLBACK(terminated), NULL);
-    g_signal_connect(view, "create", G_CALLBACK(no_window), NULL);
+    g_signal_connect(view, "decide-policy", G_CALLBACK(decide), p);
+    g_signal_connect_after(view, "size-allocate", G_CALLBACK(allocated), p);
+    g_signal_connect_after(view, "draw", G_CALLBACK(drawn), p);
+    g_signal_connect(view, "load-changed", G_CALLBACK(load_changed), p);
+    g_signal_connect(view, "load-failed", G_CALLBACK(load_failed), p);
+    g_signal_connect(view, "notify::uri", G_CALLBACK(uri_changed), p);
+    g_signal_connect(view, "web-process-terminated", G_CALLBACK(terminated), p);
+    g_signal_connect(view, "create", G_CALLBACK(no_window), p);
     g_signal_connect(webkit_web_view_get_back_forward_list(view), "changed",
-                     G_CALLBACK(history_changed), NULL);
+                     G_CALLBACK(history_changed), p);
     g_signal_connect(view, "permission-request", G_CALLBACK(deny_permission), NULL);
-    g_signal_connect(view, "run-file-chooser", G_CALLBACK(choose_files), NULL);
+    g_signal_connect(view, "run-file-chooser", G_CALLBACK(choose_files), p);
     g_signal_connect(view, "authenticate", G_CALLBACK(cancel_authentication), NULL);
     g_signal_connect(view, "show-option-menu", G_CALLBACK(close_option_menu), NULL);
-    g_signal_connect(view, "script-dialog", G_CALLBACK(ask), NULL);
+    g_signal_connect(view, "script-dialog", G_CALLBACK(ask), p);
     const char *quiet[] = {"context-menu", "print", "show-notification", "enter-fullscreen",
                            "run-color-chooser"};
     for (size_t i = 0; i < G_N_ELEMENTS(quiet); i++)
         g_signal_connect(view, quiet[i], G_CALLBACK(gtk_true), NULL);
     return view;
+}
+
+static void page_free(gpointer data) {
+    Page *p = data;
+    g_byte_array_unref(p->inbox);
+    g_hash_table_unref(p->dialogs);
+    g_hash_table_unref(p->choosers);
+    g_free(p->pending);
+    g_free(p->last_local);
+    g_free(p);
+}
+
+static void open_page(int fd) {
+    Page *p = g_new0(Page, 1);
+    p->fd = fd;
+    p->history = -1;
+    p->size.width = p->size.pixel_width = 800;
+    p->size.height = p->size.pixel_height = 600;
+    p->size.zoom = 1;
+    p->inbox = g_byte_array_new();
+    p->dialogs =
+        g_hash_table_new_full(NULL, NULL, NULL, (GDestroyNotify)webkit_script_dialog_unref);
+    p->choosers = g_hash_table_new_full(NULL, NULL, NULL, g_object_unref);
+    p->web = create_view(p);
+    g_object_set_data_full(G_OBJECT(p->web), "chasm-page", p, page_free);
+    p->window = gtk_offscreen_window_new();
+    gtk_widget_set_size_request(GTK_WIDGET(p->web), p->size.pixel_width, p->size.pixel_height);
+    gtk_container_add(GTK_CONTAINER(p->window), GTK_WIDGET(p->web));
+    gtk_widget_show(GTK_WIDGET(p->web));
+    gtk_widget_realize(p->window);
+    // Showing once lays the view out at its size, so a page that loads
+    // before it is ever shown has a viewport.
+    gtk_widget_show(p->window);
+    gtk_widget_hide(p->window);
+    g_signal_connect(p->window, "damage-event", G_CALLBACK(damaged), p);
+    pages = g_list_prepend(pages, p);
+    p->source = g_unix_fd_add(fd, G_IO_IN | G_IO_HUP | G_IO_ERR, readable, p);
+    send_text(p, 'R', NULL);
+}
+
+// Closes the page; its view goes once WebKit has answered what it was asked.
+static void close_page(Page *p) {
+    if (p->fd < 0)
+        return;
+    pages = g_list_remove(pages, p);
+    close(p->fd);
+    p->fd = -1;
+    p->visible = FALSE;
+    g_clear_handle_id(&p->source, g_source_remove);
+    g_clear_handle_id(&p->closing, g_source_remove);
+    g_clear_handle_id(&p->frame_timer, g_source_remove);
+    if (p->queued)
+        freeze_free(p->queued);
+    if (p->freezing) {
+        p->freezing->done = TRUE;
+        g_clear_handle_id(&p->freezing->timeout, g_source_remove);
+    }
+    g_hash_table_remove_all(p->dialogs);
+    g_hash_table_remove_all(p->choosers);
+    gtk_widget_destroy(p->window);
+}
+
+// Takes the socket of each new page, until chasm-app closes its end.
+static gboolean page_asked(gint fd, GIOCondition condition, gpointer unused) {
+    char byte;
+    struct iovec data = {&byte, 1};
+    union {
+        struct cmsghdr header;
+        char space[CMSG_SPACE(sizeof(int))];
+    } control;
+    struct msghdr message = {.msg_iov = &data,
+                             .msg_iovlen = 1,
+                             .msg_control = &control,
+                             .msg_controllen = sizeof control};
+    ssize_t n = recvmsg(fd, &message, MSG_CMSG_CLOEXEC);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN))
+        return G_SOURCE_CONTINUE;
+    if (n <= 0) {
+        gtk_main_quit();
+        return G_SOURCE_REMOVE;
+    }
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    if (header && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS) {
+        int page;
+        memcpy(&page, CMSG_DATA(header), sizeof page);
+        open_page(page);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void listen_for_pages(void) {
+    g_unix_fd_add(FD, G_IO_IN | G_IO_HUP | G_IO_ERR, page_asked, NULL);
+}
+
+static gboolean overdue(gpointer late) {
+    *(gboolean *)late = TRUE;
+    return G_SOURCE_REMOVE;
 }
 
 // Sends what was written to stderr nowhere from now on. chasm-app reads
@@ -1231,29 +1517,21 @@ int main(int argc, char **argv) {
     g_object_set(gtk_settings_get_default(), "gtk-xft-dpi", 96 * 1024, NULL);
     gdk_screen_set_resolution(gdk_screen_get_default(), 96.0);
 
-    dialogs = g_hash_table_new(NULL, NULL);
-    choosers = g_hash_table_new(NULL, NULL);
-    web = create_view();
-    window = gtk_offscreen_window_new();
-    gtk_widget_set_size_request(GTK_WIDGET(web), size.pixel_width, size.pixel_height);
-    gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(web));
-    gtk_widget_show(GTK_WIDGET(web));
-    gtk_widget_realize(window);
-    // Showing once lays the view out at its size, so a page that loads
-    // before it is ever shown has a viewport.
-    gtk_widget_show(window);
-    gtk_widget_hide(window);
-    g_signal_connect(window, "damage-event", G_CALLBACK(damaged), NULL);
-
-    inbox = g_byte_array_new();
-    g_unix_fd_add(FD, G_IO_IN | G_IO_HUP | G_IO_ERR, readable, NULL);
+    store = g_getenv("CHASM_WEBKIT_STORE");
+    create_context();
     g_unix_signal_add(SIGTERM, terminate, NULL);
     g_unix_signal_add(SIGINT, terminate, NULL);
     quiet_stderr();
-    send_text('R', NULL);
+    restore_session_cookies();
     gtk_main();
 
-    gtk_widget_destroy(window);
+    while (pages)
+        close_page(pages->data);
+    // What changed the cookies last is still being saved.
+    gboolean late = FALSE;
+    g_timeout_add(1000, overdue, &late);
+    while (saving && !late)
+        gtk_main_iteration();
     stop_broadway();
     remove_runtime();
     return 0;

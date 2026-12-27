@@ -11,6 +11,8 @@ impl Host {
     pub fn new(_: &mut Window, _: &mut Context<Browser>) -> Rc<Self> {
         Rc::new(Self)
     }
+    pub fn keep_in(&self, _: Option<store::Store>) {}
+    pub fn close(&self) {}
     pub fn load(&self, _: Option<&std::ffi::CStr>) {}
     pub fn go(&self, _: bool) {}
     pub fn answer(&self, _: u32, _: Option<&str>) {}
@@ -36,4 +38,8 @@ impl Host {
     ) -> impl Future<Output = Option<Frame>> + use<> {
         std::future::ready(None)
     }
+}
+
+pub(super) fn clear(_: &store::Store) -> impl Future<Output = Result<(), String>> + use<> {
+    std::future::ready(Ok(()))
 }

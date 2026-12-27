@@ -362,6 +362,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "toggle-browser-notes",
     "toggle-browser",
     "maximise-browser",
+    "clear-browser-data",
 ];
 
 /// The commands a key of `keys.composer` can name.

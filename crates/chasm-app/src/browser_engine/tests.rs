@@ -380,6 +380,11 @@ localStorage.setItem("k", "1");
 document.cookie = "c=1";
 </script></body></html>"#;
 
+    /// Signs in, which `/private` then shows in green, else in red.
+    const LOGIN: &str = r#"<!doctype html><html><body style="background:rgb(0,0,255)">"#;
+    const SIGNED_IN: &str = r#"<!doctype html><html><body style="background:rgb(0,255,0)">"#;
+    const SIGNED_OUT: &str = r#"<!doctype html><html><body style="background:rgb(255,0,0)">"#;
+
     /// Paints nothing on its own. Magenta once the page has focus.
     const STILL: &str = r#"<!doctype html><html><body style="margin:0;background:rgb(0,255,0)">
 <a id="next" href="/store" style="position:absolute;left:0;top:0;width:100px;height:40px;
@@ -451,6 +456,7 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
 </script></body></html>"#;
 
     /// Serves `STILL` at `/still`, `STORE` at `/store`, `FINE` at `/fine`,
+    /// `LOGIN` at `/login`, whether it signed in at `/private`,
     /// `OPEN` at `/open`, `DIALOG` at `/dialog` and `PAGE` at anything else
     /// on a loopback port.
     fn serve() -> u16 {
@@ -464,6 +470,14 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
                 let request = String::from_utf8_lossy(&request[..n]);
                 let body = if request.starts_with("GET /store ") {
                     STORE
+                } else if request.starts_with("GET /login ") {
+                    LOGIN
+                } else if request.starts_with("GET /private ") {
+                    if request.contains("sess=in") {
+                        SIGNED_IN
+                    } else {
+                        SIGNED_OUT
+                    }
                 } else if request.starts_with("GET /still ") {
                     STILL
                 } else if request.starts_with("GET /fine ") {
@@ -475,9 +489,15 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
                 } else {
                     PAGE
                 };
+                // For the session, so WebKit itself writes it nowhere.
+                let cookie = if body == LOGIN {
+                    "Set-Cookie: sess=in; Path=/; HttpOnly; SameSite=Lax\r\n"
+                } else {
+                    ""
+                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                    "HTTP/1.1 200 OK\r\n{cookie}Content-Type: text/html; charset=utf-8\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
@@ -587,8 +607,8 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
 
         fn helper(&self) -> (u32, PathBuf) {
             let process = self.engine.process.borrow();
-            let shared = &process.as_ref().unwrap().shared;
-            (shared.pid, shared.dir.clone())
+            let store = &process.as_ref().unwrap().store;
+            store.helper.lock().unwrap().clone().unwrap()
         }
     }
 
@@ -1328,7 +1348,7 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
     }
 
     #[test]
-    fn browser_engine_pages_keep_no_data_and_restart() {
+    fn browser_engine_pages_without_a_store_keep_no_data_and_restart() {
         let store = address(&format!("127.0.0.1:{}/store", serve())).unwrap();
         let open = |h: &mut Harness, address: Option<&BrowserUrl>, want: [u8; 3]| {
             h.engine.load(address);
@@ -1352,5 +1372,64 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
         assert!(a.freeze().is_none());
         open(&mut a, None, GREEN);
         assert!(a.engine.has_page());
+    }
+    /// Two pages of one store and one of another, through a sign-in, every
+    /// page closing and clearing.
+    #[test]
+    fn browser_engine_pages_of_a_store_share_a_sign_in_until_cleared() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (ours, theirs) = (tmp.path().join("a/site"), tmp.path().join("b/site"));
+        let port = serve();
+        let at = |path: &str| address(&format!("127.0.0.1:{port}{path}")).unwrap();
+        let page = |dir: &Path| {
+            let h = Harness::new();
+            h.engine.keep_in(Some(dir.to_owned()));
+            h.engine.show(200, 100, 1.);
+            h
+        };
+        let shows = |h: &mut Harness, path: &str, want: [u8; 3]| {
+            h.engine.load(Some(&at(path)));
+            h.wait_status(None);
+            h.wait_frame(path, |b| near(b, 100, 50, want));
+        };
+        let (mut a, mut b, mut c) = (page(&ours), page(&ours), page(&theirs));
+        shows(&mut b, "/private", RED);
+        shows(&mut c, "/login", BLUE);
+        shows(&mut c, "/private", GREEN);
+        shows(&mut a, "/private", RED);
+        shows(&mut a, "/store", GREEN);
+        shows(&mut a, "/login", BLUE);
+        shows(&mut b, "/private", GREEN);
+        shows(&mut b, "/store", RED);
+        assert_eq!(a.helper(), b.helper());
+        assert_ne!(a.helper(), c.helper());
+
+        // One page closing leaves the other as it was.
+        let (pid, _) = a.helper();
+        a.engine.close();
+        shows(&mut b, "/private", GREEN);
+        assert_eq!(b.helper().0, pid);
+
+        // With every page closed the helper ends; the next takes up what
+        // it left.
+        b.engine.close();
+        shows(&mut a, "/private", GREEN);
+        assert_ne!(a.helper().0, pid);
+        shows(&mut a, "/store", RED);
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&ours), 0o700);
+        assert_eq!(mode(&ours.join("session-cookies")), 0o600);
+
+        // Clearing ends the open pages; those that load meanwhile wait.
+        shows(&mut b, "/private", GREEN);
+        a.engine.close();
+        b.engine.close();
+        let cleared = clear(&ours);
+        shows(&mut a, "/private", RED);
+        shows(&mut b, "/store", GREEN);
+        cleared.recv_blocking().unwrap().unwrap();
+        assert!(!ours.with_extension("cleared").exists());
+        shows(&mut c, "/private", GREEN);
     }
 }

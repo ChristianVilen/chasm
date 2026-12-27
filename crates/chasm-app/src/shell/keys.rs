@@ -107,6 +107,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::SetUpGit
         | Cmd::RenameProject
         | Cmd::MuteProject
+        | Cmd::ClearBrowserData
         | Cmd::RebaseWorktree
         | Cmd::MergeWorktree
         | Cmd::MergeAndRemoveWorktree
@@ -364,6 +365,7 @@ impl Shell {
             Cmd::AnnotatePage => return self.annotate_page(window, cx),
             Cmd::ToggleBrowserNotes => return self.show_browser_notes(window, cx),
             Cmd::ToggleBrowser => return self.toggle_browser(window, cx),
+            Cmd::ClearBrowserData => return self.clear_browser_data(cx),
             Cmd::MaximiseBrowser => return self.maximise_browser(None, window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),

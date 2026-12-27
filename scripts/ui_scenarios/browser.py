@@ -462,7 +462,7 @@ def run(ui):
             ui.wait_id("browser-ready")
             ui.check(ui.wait_id("browser-page") == right, "the page didn't follow the window")
 
-        with ui.step("a second chat's page splits down and keeps nothing"):
+        with ui.step("the page of another project's chat splits down and shares nothing"):
             ui.demo("browser", url + "?other", other, "down")
             # A page waits for its chat to show. Give a wrong one time to start.
             time.sleep(1)
@@ -478,7 +478,7 @@ def run(ui):
                      and down.width > right.width and down.height < right.height,
                      "expected the page below a horizontal divider")
             page.wait("load", page="other")
-            ui.check(page.seen("load", page="other") == ["none"], "the chats share page storage")
+            ui.check(page.seen("load", page="other") == ["none"], "the projects share page storage")
             ui.shot("split-down", until=shows(ui, down, (100, 60, BUTTON)))
             mark = page.mark()
             centre = (divider.x + divider.width / 2, divider.y + divider.height / 2)

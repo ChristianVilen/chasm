@@ -324,6 +324,9 @@ pub enum Cmd {
     ToggleBrowser,
     /// Shows the local page over the tabs, or back beside its chat.
     MaximiseBrowser,
+    /// Signs the project's local pages out: deletes their cookies and site
+    /// data.
+    ClearBrowserData,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     Script(usize),
