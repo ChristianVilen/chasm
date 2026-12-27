@@ -5,7 +5,6 @@
 use crate::support;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use chasm_client::View;
@@ -14,7 +13,7 @@ use chasm_fake::claude;
 use chasm_protocol::{FetchBody, FetchReq};
 use chasm_run::session_dir::{INTENT, Intent};
 use support::app::App;
-use support::live::Live;
+use support::live::{Live, link_script};
 use support::wait_until;
 
 const INIT: &str =
@@ -32,16 +31,10 @@ fn script() -> String {
 /// call's directory in `calls`.
 fn fake_direnv(json: &str) -> (tempfile::TempDir, &'static str) {
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("direnv");
-    fs::write(
-        &bin,
-        format!(
-            "#!/bin/sh\npwd >> '{}/calls'\ncat <<'__END__'\n{json}\n__END__\n",
-            dir.path().display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    link_script(
+        &dir.path().join("direnv"),
+        &format!("#!/bin/sh\npwd >> \"${{0%/*}}/calls\"\ncat <<'__END__'\n{json}\n__END__\n"),
+    );
     let path = format!("{}:/usr/bin:/bin", dir.path().display());
     (dir, Box::leak(path.into_boxed_str()))
 }
@@ -197,13 +190,10 @@ fn a_profile_s_variables_win_over_direnv() {
 #[test]
 fn a_blocked_envrc_does_not_stop_the_launch() {
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("direnv");
-    fs::write(
-        &bin,
+    link_script(
+        &dir.path().join("direnv"),
         "#!/bin/sh\necho 'direnv: error /x/.envrc is blocked. Run `direnv allow`' >&2\n",
-    )
-    .unwrap();
-    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path: &'static str =
         Box::leak(format!("{}:/usr/bin:/bin", dir.path().display()).into_boxed_str());
     let live = live("terminal: { shell: /bin/sh }\n", path);
