@@ -14,6 +14,7 @@ use gpui::TestAppContext;
 
 use super::*;
 use crate::sidebar::model::tests::{id, project, session, terminal};
+use crate::sync::SyncHub;
 
 struct Fixture {
     notifier: Entity<Notifier>,
@@ -36,6 +37,10 @@ fn alerting(n: u8, project: Option<&str>, reason: AttentionReason) -> Row {
         cause_ms: 1,
     });
     Row::Session(s)
+}
+
+fn local(this: &mut Notifier) -> &mut Followed {
+    this.hosts.get_mut(&HostId::Local).unwrap()
 }
 
 fn cause(n: u8) -> String {
@@ -93,6 +98,7 @@ impl Fixture {
                 build_id: "b".into(),
                 build_seq: 1,
                 projection_epoch: 1,
+                store_id: "0".repeat(32),
                 phase: DaemonPhase::Ready {},
             },
             Event::State(ConnState::Synchronizing),
@@ -149,8 +155,9 @@ impl Fixture {
         };
         cx.update(|cx| {
             self.notifier.update(cx, |this, cx| {
-                this.post_banner(&banner, None, cx);
-                this.posted.has(Selection::Agent(id(n)))
+                let of = this.hosts[&HostId::Local].handle.clone();
+                this.post_banner(&of, &banner, None, cx);
+                local(this).posted.has(Selection::Agent(id(n)))
             })
         })
     }
@@ -165,14 +172,16 @@ impl Fixture {
                     session: id(n),
                     cause_id: cause(n),
                 };
-                this.edges(&AttentionEdges(vec![edge]), cx);
+                this.edges(&HostId::Local, &AttentionEdges(vec![edge]), cx);
             })
         });
-        std::thread::sleep(policy::COALESCE + Duration::from_millis(20));
+        cx.executor()
+            .advance_clock(policy::COALESCE + Duration::from_millis(20));
+        cx.run_until_parked();
         cx.update(|cx| {
             self.notifier.update(cx, |this, cx| {
-                this.post_due(cx);
-                !this.sound_gate.allow(Instant::now())
+                this.post_due(&HostId::Local, cx);
+                !this.sound_gate.allow(cx.background_executor().now())
             })
         })
     }
@@ -183,11 +192,11 @@ impl Fixture {
         cx.update(|cx| {
             self.notifier.update(cx, |this, cx| {
                 this.sound_gate = SoundGate::default();
-                this.posted = policy::Posted::default();
-                this.post_notice(terminal, "Build", "done", cx);
+                local(this).posted = policy::Posted::default();
+                this.post_notice(&HostId::Local, terminal, "Build", "done", cx);
                 (
-                    this.posted.has(Selection::Terminal(terminal)),
-                    !this.sound_gate.allow(Instant::now()),
+                    local(this).posted.has(Selection::Terminal(terminal)),
+                    !this.sound_gate.allow(cx.background_executor().now()),
                 )
             })
         })
@@ -210,8 +219,9 @@ fn muting_a_project_silences_it_and_takes_its_banner_back(cx: &mut TestAppContex
     assert!(f.post(1, ask(), cx) && f.post(2, ask(), cx));
     f.rows(rows(true), cx);
     let posted = |f: &Fixture, n, cx: &mut TestAppContext| {
-        f.notifier
-            .read_with(cx, |this, _| this.posted.has(Selection::Agent(id(n))))
+        f.notifier.update(cx, |this, _| {
+            local(this).posted.has(Selection::Agent(id(n)))
+        })
     };
     assert!(!posted(&f, 1, cx), "its banner is taken back");
     assert!(posted(&f, 2, cx), "one without a project stays");

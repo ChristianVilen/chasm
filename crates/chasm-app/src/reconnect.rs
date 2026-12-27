@@ -269,6 +269,17 @@ pub fn build_while_away_summary(
         if !seen_seqs.insert(row.seq) {
             continue;
         }
+        // A finish that was read, or that is for the agent it was reported
+        // to to act on, is no news.
+        let finish = match &row.kind {
+            RemoteActivityKind::WorkerCompleted {} => {
+                match model.agent(row.session).and_then(finished) {
+                    Some(finish) => Some(finish.cause_id.clone()),
+                    None => continue,
+                }
+            }
+            _ => None,
+        };
         if let Some(parent) = row.parent
             && coordinator_added.insert(parent)
         {
@@ -302,7 +313,7 @@ pub fn build_while_away_summary(
             label,
             target: Selection::Agent(row.session),
             kind,
-            cause: None,
+            cause: finish,
             at_ms: Some(row.at_ms),
             expired: false,
         });
@@ -369,6 +380,10 @@ pub fn settle(summary: &mut WhileAwaySummary, model: &SidebarModel) -> bool {
     });
     if summary.links.len() == before {
         return false;
+    }
+    // A coordinator is there for its workers' news.
+    if (summary.links.iter()).all(|l| l.kind == WhileAwayKind::Coordinator) {
+        summary.links.clear();
     }
     summary.headline = headline(&summary.links, model);
     true
@@ -501,6 +516,7 @@ mod tests {
                 cause_ms: 1_700_000_005_000,
             }),
             disposition: None,
+            armed: None,
             stop: None,
             draft: false,
             queued: 0,
@@ -649,6 +665,42 @@ mod tests {
         let model = model_with(vec![finished(1, "before", 100)]);
         let later = sum(&model, Some(&first), Some(&known));
         assert!(!labels(&later).iter().any(|l| l.starts_with("Finished: ")));
+    }
+
+    #[test]
+    fn a_worker_whose_finish_is_not_unread_is_not_summed_up() {
+        let mut worker = agent_with_request(5, "done", AttentionReason::TurnCompleted {});
+        worker.effective.as_mut().unwrap().rank = AttentionRank::FinishedUnread;
+        (worker.status, worker.needs_you) = (SessionStatus::Idle {}, false);
+        let rows = [activity(
+            1,
+            RemoteActivityKind::WorkerCompleted {},
+            5,
+            Some(6),
+        )];
+        let sum = |model: &SidebarModel, before: Option<&WhileAwaySummary>| {
+            let known = Some(&Causes::new());
+            build_while_away_summary(
+                srv(),
+                model,
+                before,
+                &rows,
+                known,
+                false,
+                &BTreeMap::new(),
+                1_000,
+            )
+        };
+        // Its report was lost, so it is the user's to read.
+        let unread = model_with(vec![worker.clone()]);
+        let mut summary = sum(&unread, None).unwrap();
+        assert_eq!(summary.headline, "1 worker finished");
+        // Reported to its lead, or read.
+        worker.effective = None;
+        let quiet = model_with(vec![worker]);
+        assert!(sum(&quiet, None).is_none());
+        assert!(settle(&mut summary, &quiet));
+        assert_eq!(summary.links, []);
     }
 
     #[test]
