@@ -27,7 +27,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use chasm_catalog::Tools;
@@ -225,17 +225,20 @@ struct Claim(PathBuf);
 
 impl Claim {
     fn take(top: &Path) -> Option<Self> {
-        IN_FLIGHT
-            .lock()
-            .unwrap()
+        Self::all()
             .insert(top.to_owned())
             .then(|| Self(top.to_owned()))
+    }
+
+    /// Every claim there is. A panic with them locked leaves them whole.
+    fn all() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+        IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        IN_FLIGHT.lock().unwrap().remove(&self.0);
+        Self::all().remove(&self.0);
     }
 }
 
@@ -822,5 +825,20 @@ mod tests {
         rows(0, 1, "ready");
         assert!(over_full(&db, "s").unwrap());
         assert!(!over_full(&db, "t").unwrap());
+    }
+
+    #[test]
+    fn a_worktree_can_be_claimed_after_a_panic_with_the_claims_locked() {
+        let panicked = std::thread::spawn(|| {
+            let _claims = IN_FLIGHT.lock();
+            panic!("a capture fails");
+        })
+        .join();
+        assert!(panicked.is_err());
+        let top = Path::new("/top");
+        let claim = Claim::take(top).expect("free");
+        assert!(Claim::take(top).is_none());
+        drop(claim);
+        assert!(Claim::take(top).is_some());
     }
 }
