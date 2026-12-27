@@ -33,6 +33,10 @@
 //! moves its card. A card of such agents alone goes where what else
 //! happened in its worktree puts it ([`WorktreeGroup::earlier_ms`]).
 //!
+//! A worktree being created goes first from the start, before it has an
+//! agent, and its agent then keeps it there by being the newest
+//! ([`Creating`]).
+//!
 //! A snoozed agent leaves its card for the channel's Snoozed group, and an
 //! archived one leaves the list, kept apart to be restored. A
 //! project's quiet worktrees, with nothing open in them but tabs of such
@@ -60,7 +64,8 @@ use chasm_client::WorkspaceView;
 use chasm_model::{SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{Binding, Window, WorktreeLayout};
 use chasm_protocol::{
-    AttentionRank, Disposition, GoneWorktree, ProjectId, TerminalLifecycle, TurnClock, WorktreeRef,
+    AttentionRank, Disposition, GoneWorktree, ProjectId, TerminalLifecycle, TurnClock,
+    WorktreeOpKind, WorktreeOpRow, WorktreeRef,
 };
 
 use super::folds::Folds;
@@ -117,7 +122,9 @@ pub enum Sorting<'a> {
     Manual,
     /// The most recently active first. While held, each line and card is
     /// as active as [`Held`] says it was, and one it doesn't name is the
-    /// least, so what is listed keeps its order and what comes goes last.
+    /// least, so what is listed keeps its order and what comes goes last,
+    /// a worktree whose creation begins then too: at the top it would move
+    /// every row from under the pointer.
     Activity(Option<&'a Held>),
 }
 
@@ -128,8 +135,32 @@ pub struct Held {
     lines: HashMap<LineId, i64>,
     /// The lines that gave their cards none, as an agent's never prompted.
     idle: HashSet<LineId>,
-    /// The activity of each card with lines, were they all such lines.
-    cards: HashMap<WorktreeRef, i64>,
+    /// The activity of each card with lines, or being created, were they
+    /// all such lines.
+    cards: HashMap<WorktreeRef, CardActivity>,
+}
+
+/// How active a card is: whether it goes before those that aren't being
+/// created, then when it last was.
+type CardActivity = (bool, i64);
+
+/// The create a worktree is made by, while that runs or once it stopped
+/// short.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Creating {
+    since_ms: i64,
+    /// It waits for the user instead, who may leave it for long: its card
+    /// goes by when it began.
+    stopped: bool,
+}
+
+impl Creating {
+    fn of(op: &WorktreeOpRow) -> Option<Self> {
+        (op.kind == WorktreeOpKind::Create).then(|| Self {
+            since_ms: op.started_ms,
+            stopped: op.stopped(),
+        })
+    }
 }
 
 /// What sorting by activity goes by: the activity now, or as held.
@@ -145,20 +176,28 @@ impl Activity<'_> {
     }
 
     /// The latest of the card's lines that give it activity, else that of
-    /// its worktree. A card with no line has none.
-    fn card(self, card: &Card) -> i64 {
+    /// its worktree. A card with no line has none, unless its worktree is
+    /// being created. While held, a card keeps what it had as its first
+    /// line comes.
+    fn card(self, card: &Card) -> CardActivity {
         let counts = |l: &&Line| match self.0 {
             Some(held) => held.lines.contains_key(&l.id()) && !held.idle.contains(&l.id()),
             None => l.moves_card(),
         };
-        (card.all_lines().filter(counts))
+        let at = (card.all_lines().filter(counts))
             .map(|l| self.line(l))
-            .max()
-            .or_else(|| match self.0 {
-                Some(held) => held.cards.get(&card.worktree).copied(),
-                None => card.earlier_ms(),
-            })
-            .unwrap_or(i64::MIN)
+            .max();
+        match (at, self.0) {
+            // An agent that moves to a new worktree was active before that.
+            (Some(at), None) => {
+                let since = card.creating.map_or(i64::MIN, |c| c.since_ms);
+                Some((false, at.max(since)))
+            }
+            (Some(at), Some(_)) => Some((false, at)),
+            (None, Some(held)) => held.cards.get(&card.worktree).copied(),
+            (None, None) => card.idle_activity(),
+        }
+        .unwrap_or((false, i64::MIN))
     }
 }
 
@@ -437,6 +476,7 @@ pub struct Card<'a> {
     pub strays: bool,
     /// Its line tells of a setup, merge or removal.
     pub busy: bool,
+    pub creating: Option<Creating>,
     /// The workers of the agents of its lines that lead some, in line
     /// order.
     pub workers: Vec<Workers<'a>>,
@@ -456,6 +496,16 @@ impl<'a> Card<'a> {
     fn earlier_ms(&self) -> Option<i64> {
         let newest = self.all_lines().map(Line::activity_ms).max()?;
         Some(self.group.earlier_ms().unwrap_or(newest))
+    }
+
+    /// What it goes by while none of its lines gives it activity.
+    fn idle_activity(&self) -> Option<CardActivity> {
+        let earlier = self.earlier_ms();
+        match self.creating {
+            Some(c) if !c.stopped => Some((true, c.since_ms)),
+            Some(c) => Some((false, earlier.unwrap_or(i64::MIN).max(c.since_ms))),
+            None => Some((false, earlier?)),
+        }
     }
 
     /// The workers led by the agent of its line `k`.
@@ -998,6 +1048,7 @@ impl<'a> FocusModel<'a> {
                             open: layout.is_some_and(|l| l.windows.iter().any(|w| join.open(w))),
                             strays: shown.strays.contains(&worktree),
                             busy: shown.busy.contains(&worktree),
+                            creating: model.setup_in(&worktree).and_then(Creating::of),
                             worktree,
                             group: w,
                             lines,
@@ -1154,7 +1205,7 @@ impl<'a> FocusModel<'a> {
                 .map(Line::id)
                 .collect(),
             cards: (self.projects.iter().flat_map(|p| &p.cards))
-                .filter_map(|c| Some((c.worktree.clone(), c.earlier_ms()?)))
+                .filter_map(|c| Some((c.worktree.clone(), c.idle_activity()?)))
                 .collect(),
         }
     }
@@ -1351,11 +1402,12 @@ mod tests {
     use chasm_protocol::layout::{Axis, LayoutRev, Node, Ratio};
     use chasm_protocol::{
         AttentionReason, Disposition, EffectiveAttention, ProjectRow, Row, SessionStatus,
-        SessionSummary, SnoozeUntil, TerminalKind, TerminalRow, WorktreeRow,
+        SessionSummary, SnoozeUntil, TerminalKind, TerminalRow, WorktreeOpState, WorktreeRow,
     };
 
     use super::*;
     use crate::sidebar::folds::Folds;
+    use crate::sidebar::model::tests::setup_row;
 
     fn ulid<T: std::str::FromStr>(n: u16) -> T
     where
@@ -3767,5 +3819,74 @@ mod tests {
             let f = FocusModel::build(&m, None, by_activity(None));
             assert_eq!(paths(&f.projects[0])[0], first);
         }
+    }
+
+    /// Worktrees /a and /b, 1 and 2 at work in them, and /new, whose
+    /// create began at `since` and is in `state` if it hasn't ended.
+    fn creating(since: i64, state: Option<WorktreeOpState>) -> Vec<Row> {
+        let mut rows = project();
+        rows.extend([
+            active(1, "/a", 2_000, false),
+            active(2, "/b", 3_000, false),
+            dated("new", Some(100), Some(since)),
+        ]);
+        rows.extend(state.map(|state| {
+            Row::WorktreeOp(Box::new(WorktreeOpRow {
+                started_ms: since,
+                ..setup_row(ulid(900), "/new", state)
+            }))
+        }));
+        rows
+    }
+
+    fn cards_of(rows: &[Row], held: Option<&Held>) -> (Vec<String>, Held) {
+        let m = model(rows);
+        let busy: Vec<_> = m.setups.iter().map(WorktreeOpRow::worktree).collect();
+        let shown = Presentation {
+            busy: &busy,
+            ..by_activity(held)
+        };
+        let f = FocusModel::build(&m, None, shown);
+        (paths(&f.projects[0]), f.held())
+    }
+
+    #[test]
+    fn a_worktree_being_created_is_first_and_stays_as_its_agent_comes() {
+        let running = Some(WorktreeOpState::Running {});
+        let mut rows = creating(5_000, running.clone());
+        let first = ["/new", "/b", "/a"];
+        assert_eq!(cards_of(&rows, None).0, first);
+        // Another agent starts a turn before it has its own.
+        rows.push(active(1, "/a", 6_000, true));
+        let (order, held) = cards_of(&rows, None);
+        assert_eq!(order, ["/new", "/a", "/b"]);
+        rows.push(active(3, "/new", 7_000, false));
+        assert_eq!(cards_of(&rows, None).0, ["/new", "/a", "/b"]);
+        // The pointer came over the rows in between.
+        assert_eq!(cards_of(&rows, Some(&held)).0, ["/new", "/a", "/b"]);
+
+        // One that comes under the pointer moves nothing there.
+        let (_, held) = cards_of(&creating(5_000, None), None);
+        let (order, _) = cards_of(&creating(5_000, running), Some(&held));
+        assert_eq!(order, ["/b", "/a", "/new"]);
+    }
+
+    #[test]
+    fn only_a_creation_under_way_goes_first() {
+        // An agent moved there keeps it where it was, whenever it worked.
+        let mut rows = creating(5_000, Some(WorktreeOpState::Running {}));
+        rows.push(active(3, "/new", 10, false));
+        assert_eq!(cards_of(&rows, None).0[0], "/new");
+        // Stopped, it goes by when it began.
+        let rows = creating(2_500, Some(WorktreeOpState::Interrupted {}));
+        assert_eq!(cards_of(&rows, None).0, ["/b", "/new", "/a"]);
+        // A restore isn't one.
+        let mut rows = creating(5_000, Some(WorktreeOpState::Running {}));
+        for row in &mut rows {
+            if let Row::WorktreeOp(op) = row {
+                op.kind = WorktreeOpKind::Restore;
+            }
+        }
+        assert_eq!(cards_of(&rows, None).0, ["/b", "/a", "/new"]);
     }
 }
