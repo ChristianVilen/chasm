@@ -23,7 +23,7 @@ It's built to replace tmux without breaking muscle memory. There are prefix-base
 - Reads `.chasm.yaml` project settings and handles PR checkouts, serialized rebases, merges, cleanup, and 30-day worktree snapshots.
 - Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel (branch, commit, turn and uncommitted diffs) with inline review comments, discard, rebase, merge and push.
 - Opens localhost browser previews in a split beside your chat, where you can annotate regions directly for the agent or let the agent inspect and drive the page.
-- Runs agents and terminals on Linux servers over SSH, where they keep working while your computer sleeps, with the server's files and web pages in the same app.
+- Runs agents and terminals on Linux servers over SSH, where they keep working while your computer sleeps.
 - Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, sidebar, and live usage meters.
 - Scriptable like tmux via the `chasm` CLI: automate worktrees, tabs, splits, terminals, and browser previews, and let agents start workers, message each other, and watch CI.
 
