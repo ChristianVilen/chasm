@@ -858,12 +858,26 @@ pub mod motion {
     pub const LEAVE_FADE: Duration = Duration::from_millis(100);
 
     /// A spring that eases out over about [`FADE`], for a fade that may
-    /// turn back halfway: critically damped, within 0.3% of its target
-    /// after `FADE`.
+    /// turn back halfway.
     pub fn fade_spring() -> gpui::SpringConfig {
-        let w = 8.5 / FADE.as_secs_f32();
+        spring_over(FADE)
+    }
+
+    /// A switch's knob sliding to its other side, and its colours with it.
+    pub const SWITCH: Duration = Duration::from_millis(200);
+
+    /// The spring of a switch, which a second click turns back halfway.
+    pub fn switch_spring() -> gpui::SpringConfig {
+        spring_over(SWITCH)
+    }
+
+    /// A spring without a bounce: critically damped, within 0.3% of its
+    /// target after `duration`.
+    fn spring_over(duration: Duration) -> gpui::SpringConfig {
+        let w = 8.5 / duration.as_secs_f32();
         gpui::SpringConfig::new(w * w, 2. * w, 1.)
     }
+
     /// The minimap's ticks widening and lighting under the pointer
     /// (`width 150ms ease-out, background-color 150ms`).
     pub const TICK: Duration = Duration::from_millis(150);
