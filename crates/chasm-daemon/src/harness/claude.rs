@@ -207,7 +207,7 @@ impl HarnessDriver for Claude {
         const ID: &str = "chasm-commands";
         const SETTINGS: &str = "chasm-settings";
         const MODEL: &str = "chasm-model";
-        let (cwd, config) = (cwd.to_owned(), crate::slash::disk::claude_config(env));
+        let (cwd, config) = (cwd.to_owned(), crate::harness::claude_config(env));
         let project_skills = cwd.join(".claude/skills");
         let user_skills = config.join("skills");
         let mut listed: Option<Vec<chasm_model::AgentCommand>> = None;
@@ -330,7 +330,7 @@ impl HarnessDriver for Claude {
     }
 
     fn command_sources(&self, env: &BTreeMap<String, String>, cwd: &Path) -> Vec<PathBuf> {
-        crate::slash::disk::claude_sources(cwd, &crate::slash::disk::claude_config(env))
+        crate::slash::disk::claude_sources(cwd, &crate::harness::claude_config(env))
     }
 
     /// Claude answers a model with the model the alias resolved to, which

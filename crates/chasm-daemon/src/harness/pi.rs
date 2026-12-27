@@ -159,7 +159,7 @@ impl HarnessDriver for Pi {
     }
 
     fn command_sources(&self, env: &BTreeMap<String, String>, cwd: &Path) -> Vec<PathBuf> {
-        let agent = crate::slash::disk::pi_agent_dir(env);
+        let agent = crate::harness::pi_agent_dir(env);
         vec![
             agent.join("settings.json"),
             agent.join("models.json"),
@@ -424,7 +424,7 @@ pub(crate) fn session_file(env: &BTreeMap<String, String>, id: &str) -> Option<P
         .get("PI_CODING_AGENT_SESSION_DIR")
         .filter(|d| !d.is_empty())
         .map(Path::new);
-    chasm_history::pi_session_file(&crate::slash::disk::pi_agent_dir(env), session_dir, id)
+    chasm_history::pi_session_file(&crate::harness::pi_agent_dir(env), session_dir, id)
 }
 
 /// Whether the session file `file` is of another directory than `cwd`, by
@@ -522,7 +522,7 @@ impl Observer for Files {
             }
         }
         {
-            let settings = crate::slash::disk::pi_agent_dir(&self.env).join("settings.json");
+            let settings = crate::harness::pi_agent_dir(&self.env).join("settings.json");
             let at = mtime(&settings);
             if at != self.settings_read {
                 self.settings_read = at;

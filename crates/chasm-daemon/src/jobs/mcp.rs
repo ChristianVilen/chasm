@@ -70,7 +70,7 @@ impl PiConfigs {
     /// The stdio servers a Pi run in `cwd` starts, Pi's own environment
     /// `env` naming its agent directory and home.
     pub fn servers(&mut self, env: &BTreeMap<String, String>, cwd: &Path) -> Vec<Server> {
-        let agent = crate::slash::disk::pi_agent_dir(env);
+        let agent = crate::harness::pi_agent_dir(env);
         let home = env.get("HOME").map(PathBuf::from);
         let mut servers = stdio_servers(self.read(&agent.join("mcp.json")), home.as_deref());
         if trusted(self.read(&agent.join("trust.json")), cwd) {

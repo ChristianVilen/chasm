@@ -38,7 +38,7 @@ pub fn claude_of(body: &str) -> Option<Account> {
 
 /// The account in Codex's `auth.json` under its home in `env`.
 pub fn codex(env: &BTreeMap<String, String>) -> Option<Account> {
-    let path = crate::slash::disk::codex_home(env).join("auth.json");
+    let path = crate::harness::codex_home(env).join("auth.json");
     codex_of(&std::fs::read_to_string(path).ok()?)
 }
 

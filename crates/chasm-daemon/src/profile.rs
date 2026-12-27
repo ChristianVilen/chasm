@@ -167,7 +167,7 @@ impl Profile {
 
     /// Claude's configuration directory in this profile.
     pub fn claude_dir(&self) -> PathBuf {
-        crate::slash::disk::claude_config(&self.harness_env())
+        crate::harness::claude_config(&self.harness_env())
     }
 
     /// Whether `key` is a variable this profile's `env` sets: kept out of
@@ -809,8 +809,8 @@ pub(crate) mod tests {
         assert_eq!(env["CODEX_HOME"], dir(&work.codex_dir));
         assert_eq!(env["PI_CODING_AGENT_SESSION_DIR"], "/work/pi");
         assert_eq!(p.claude_dir(), work.claude_dir);
-        assert_eq!(crate::slash::disk::pi_agent_dir(&env), work.pi_dir);
-        assert_eq!(crate::slash::disk::codex_home(&env), work.codex_dir);
+        assert_eq!(crate::harness::pi_agent_dir(&env), work.pi_dir);
+        assert_eq!(crate::harness::codex_home(&env), work.codex_dir);
     }
 
     #[test]
@@ -820,10 +820,10 @@ pub(crate) mod tests {
         let personal = Profile::configured(profile("personal", home.path(), true));
         const ID: &str = "019a0000-0000-7000-8000-000000000001";
         let (w, p) = (work.harness_env(), personal.harness_env());
-        let pi = crate::slash::disk::pi_agent_dir(&w).join("sessions/--w--");
+        let pi = crate::harness::pi_agent_dir(&w).join("sessions/--w--");
         std::fs::create_dir_all(&pi).unwrap();
         std::fs::write(pi.join(format!("2026-12-08T00-00-00_{ID}.jsonl")), "").unwrap();
-        let codex = crate::slash::disk::codex_home(&w).join("sessions/2026/12/08");
+        let codex = crate::harness::codex_home(&w).join("sessions/2026/12/08");
         std::fs::create_dir_all(&codex).unwrap();
         std::fs::write(
             codex.join(format!("rollout-2026-12-08T00-00-00-{ID}.jsonl")),

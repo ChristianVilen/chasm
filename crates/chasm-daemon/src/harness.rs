@@ -58,6 +58,32 @@ fn complete_lines(mut file: std::fs::File, from: u64, len: u64) -> Option<(u64, 
     Some((from + whole as u64, bytes))
 }
 
+/// Claude's configuration directory in `env`: `$CLAUDE_CONFIG_DIR`, else
+/// `~/.claude`.
+pub(crate) fn claude_config(env: &BTreeMap<String, String>) -> PathBuf {
+    Harness::Claude.config_dir_from_env(env, &home(env))
+}
+
+/// Pi's agent directory in `env`: `$PI_CODING_AGENT_DIR`, else
+/// `~/.pi/agent`.
+pub(crate) fn pi_agent_dir(env: &BTreeMap<String, String>) -> PathBuf {
+    Harness::Pi.config_dir_from_env(env, &home(env))
+}
+
+/// Codex's home in `env`: `$CODEX_HOME`, else `~/.codex`.
+pub(crate) fn codex_home(env: &BTreeMap<String, String>) -> PathBuf {
+    Harness::Codex.config_dir_from_env(env, &home(env))
+}
+
+/// `$HOME` in `env`.
+pub(crate) fn home(env: &BTreeMap<String, String>) -> PathBuf {
+    PathBuf::from(
+        env.get("HOME")
+            .filter(|h| !h.is_empty())
+            .map_or("/", String::as_str),
+    )
+}
+
 /// One harness's side of chasmd. Implementations hold no state: per-run
 /// state lives in the [`RunMapper`] and the database.
 pub(crate) trait HarnessDriver: Sync {

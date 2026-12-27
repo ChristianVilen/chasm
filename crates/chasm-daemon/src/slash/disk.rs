@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chasm_model::{AgentCommand, CommandKind, CommandSource, Harness};
+use chasm_model::{AgentCommand, CommandKind, CommandSource};
 
 /// The deepest a command directory is walked.
 const MAX_DEPTH: usize = 8;
@@ -61,31 +61,6 @@ pub(crate) fn front_matter(text: &str) -> (Front, &str) {
         no_slash: get("disable-slash-command").is_some_and(|v| v.eq_ignore_ascii_case("true")),
     };
     (front, body)
-}
-
-/// Claude's configuration directory in `env`: `$CLAUDE_CONFIG_DIR`, else
-/// `~/.claude`.
-pub(crate) fn claude_config(env: &BTreeMap<String, String>) -> PathBuf {
-    Harness::Claude.config_dir_from_env(env, &home(env))
-}
-
-/// Pi's agent directory in `env`: `$PI_CODING_AGENT_DIR`, else
-/// `~/.pi/agent`.
-pub(crate) fn pi_agent_dir(env: &BTreeMap<String, String>) -> PathBuf {
-    Harness::Pi.config_dir_from_env(env, &home(env))
-}
-
-/// Codex's home in `env`: `$CODEX_HOME`, else `~/.codex`.
-pub(crate) fn codex_home(env: &BTreeMap<String, String>) -> PathBuf {
-    Harness::Codex.config_dir_from_env(env, &home(env))
-}
-
-fn home(env: &BTreeMap<String, String>) -> PathBuf {
-    PathBuf::from(
-        env.get("HOME")
-            .filter(|h| !h.is_empty())
-            .map_or("/", String::as_str),
-    )
 }
 
 /// What Claude's files define in `cwd`, with `config` its configuration
@@ -404,7 +379,7 @@ impl AgyPaths {
             .map(Path::to_owned)
             .collect();
         workspace.reverse();
-        let home = home(env);
+        let home = crate::harness::home(env);
         Self {
             root,
             workspace,

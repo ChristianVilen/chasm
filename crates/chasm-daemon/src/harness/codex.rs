@@ -230,7 +230,7 @@ impl HarnessDriver for Codex {
         const MODELS: &str = "chasm-models";
         const ROOTS: &str = "chasm-commands-roots";
         const LIST: &str = "chasm-commands";
-        let home = disk::codex_home(env);
+        let home = crate::harness::codex_home(env);
         let prompts = {
             let home = home.clone();
             move || disk::codex_prompts(&home)
@@ -310,7 +310,7 @@ impl HarnessDriver for Codex {
     }
 
     fn command_sources(&self, env: &BTreeMap<String, String>, cwd: &Path) -> Vec<PathBuf> {
-        let home = crate::slash::disk::codex_home(env);
+        let home = crate::harness::codex_home(env);
         let user = PathBuf::from(env.get("HOME").map_or("/", String::as_str));
         vec![
             home.join("prompts"),
@@ -596,7 +596,7 @@ impl HarnessDriver for Codex {
 
 /// Codex's index of thread names in the home `env` names.
 pub(crate) fn session_index(env: &BTreeMap<String, String>) -> PathBuf {
-    crate::slash::disk::codex_home(env).join("session_index.jsonl")
+    crate::harness::codex_home(env).join("session_index.jsonl")
 }
 
 /// The name of every thread Codex's `session_index.jsonl` at `index`
@@ -721,7 +721,7 @@ fn texts(content: &[PromptContent], env: &BTreeMap<String, String>) -> Vec<Strin
                 Some(note) => text.split_at(note.comment.len()),
                 None => (*text, ""),
             };
-            let home = crate::slash::disk::codex_home(env);
+            let home = crate::harness::codex_home(env);
             match crate::slash::disk::expand_codex_prompt(&home, typed) {
                 Some(expanded) => expanded + layouts,
                 None => (*text).to_owned(),
@@ -749,7 +749,7 @@ fn input(content: &[PromptContent], env: &BTreeMap<String, String>) -> Vec<Value
 /// the newest day first, else `archived_sessions/`. Codex compresses older
 /// ones, adding `.zst`; the home Codex run in `env` has.
 pub(crate) fn rollout(env: &BTreeMap<String, String>, id: &str) -> Option<PathBuf> {
-    chasm_history::codex_rollout(&crate::slash::disk::codex_home(env), id)
+    chasm_history::codex_rollout(&crate::harness::codex_home(env), id)
 }
 
 /// The thread names Codex keeps in its home's `session_index.jsonl`,
