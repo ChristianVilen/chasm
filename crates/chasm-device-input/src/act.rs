@@ -178,6 +178,8 @@ pub enum ActError<E> {
     OffScreen(Box<Node>),
     /// Something is over the element, as `by` names it.
     Covered { target: Box<Node>, by: String },
+    /// Another process draws the element, and where isn't known.
+    Unplaced(Box<Node>),
     /// The element takes no touches now.
     Disabled(Box<Node>),
     /// The point isn't on the screen.
@@ -220,6 +222,12 @@ impl<E: fmt::Display> fmt::Display for ActError<E> {
                     false => Ok(()),
                 }
             }
+            ActError::Unplaced(node) => write!(
+                f,
+                "where {:?} is on the screen isn't known, as another app draws it; take a \
+                 screenshot and tap by place",
+                node.name()
+            ),
             ActError::Disabled(node) => write!(f, "{:?} is disabled", node.name()),
             ActError::PointOffScreen(p) => write!(f, "({}, {}) is off the screen", p.x, p.y),
             ActError::Refused(why) => why.fmt(f),
@@ -404,7 +412,11 @@ impl<'a, D: Device> Actor<'a, D> {
             match self.device.read_tree() {
                 Ok(tree) => {
                     let may_miss = !tree.unseen.is_empty() || tree.closing;
+                    // A part that another process draws may still open.
+                    let is_placed =
+                        |t: &Target| t.candidates(&tree).all(|n| !n.unplaced || n.editing);
                     let complete = !tree.is_between_screens()
+                        && targets(action).all(is_placed)
                         && (!may_miss || targets(action).all(|t| t.is_in(&tree)));
                     if complete || self.device.now() - started >= READY_LIMIT {
                         return Ok(tree);
@@ -493,7 +505,13 @@ impl<'a, D: Device> Actor<'a, D> {
         let Some(target) = field else {
             return tree.focused().cloned().ok_or(no_field);
         };
-        let place = locate(target, tree)?;
+        let place = match locate(target, tree) {
+            // It needs no touch.
+            Err(ActError::Unplaced(field)) if field.editing && field.kind.is_text_input() => {
+                return Ok(*field);
+            }
+            place => place?,
+        };
         if let Some(node) = &place.node {
             if !node.kind.is_text_input() {
                 return Err(ActError::Refused(TypeRefusal::NotATextField));
@@ -541,11 +559,15 @@ impl<'a, D: Device> Actor<'a, D> {
 
     /// Empties the field that has the keyboard.
     fn empty(&mut self, field: &Node) -> Result_<(), D> {
-        let is_empty = |tree: &UiTree| {
-            tree.get(field.element.number).is_some_and(|n| {
-                n.secret_len == Some(0) || !n.secure && n.value.as_deref().unwrap_or("").is_empty()
-            })
+        let holds_nothing = |n: &Node| {
+            n.secret_len == Some(0) || !n.secure && n.value.as_deref().unwrap_or("").is_empty()
         };
+        // WebKit may crash on the shortcut that goes to the end, and takes
+        // Safari's sheet with it.
+        if field.is_web_content() && holds_nothing(field) {
+            return Ok(());
+        }
+        let is_empty = |tree: &UiTree| tree.get(field.element.number).is_some_and(holds_nothing);
         for pause in CLEAR_PAUSES {
             self.perform(&input::clear_field(pause))?;
             let cleared = self.device.now();

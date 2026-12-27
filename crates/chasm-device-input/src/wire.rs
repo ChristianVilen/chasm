@@ -169,6 +169,188 @@ struct Placed {
     on: Coordinates,
     /// The layer it is in, by its place among them.
     layer: Option<usize>,
+    drawn: Drawn,
+}
+
+/// Where on the app's screen the frames of a process that draws a part of it
+/// belong. It gives them from the corner of its own part.
+#[derive(Clone, Copy, Default)]
+struct Drawn {
+    /// What to add to a frame.
+    by: (f64, f64),
+    /// The part that another process is about to draw in, as the app says.
+    host: Option<Rect>,
+    /// It is the placeholder of that process.
+    placeholder: bool,
+    /// Its part doesn't fit what it drew, so nothing says where that is.
+    lost: Option<Rect>,
+}
+
+impl Drawn {
+    /// Whether what is in it are the windows of a process that has the whole
+    /// screen.
+    fn fills(&self, screen: Rect) -> bool {
+        self.placeholder && self.host.is_some_and(|h| h.is_near(&screen, 2.0))
+    }
+
+    fn moved(&self, r: Rect) -> Rect {
+        Rect::new(r.x + self.by.0, r.y + self.by.1, r.width, r.height)
+    }
+
+    /// Of `raw`, which is in the part that is `self`.
+    fn to(mut self, raw: &RawNode, page: Option<Page>, screen: Rect) -> Self {
+        let frame = raw.rect();
+        // One that has the whole screen gives places on the screen, also in
+        // its smaller windows.
+        if self.placeholder
+            && let Some(host) = self.host.take()
+            && !host.is_near(&screen, 2.0)
+        {
+            let fits = |a: f64, b: f64| (a - b).abs() <= 2.0;
+            match frame {
+                Some(f) if fits(host.width, f.width) && fits(host.height, f.height) => {
+                    self.by = (host.x - f.x, host.y - f.y);
+                }
+                _ => self.lost = Some(host),
+            }
+        }
+        match page {
+            Some(Page::Off(x, y)) => self.by = (self.by.0 + x, self.by.1 + y),
+            Some(Page::Lost(view)) => self.lost = Some(self.moved(view)),
+            None => {}
+        }
+        self.placeholder = raw.class == PLACEHOLDER;
+        if raw.class == HOST {
+            self.host = frame.map(|f| self.moved(f));
+        }
+        self
+    }
+}
+
+/// What an app's own tree has in place of what another process draws.
+const PLACEHOLDER: &str = "AXRemoteElement";
+/// The view in which an app shows another process's part.
+const HOST: &str = "_UISceneHostingView";
+/// No bar over a web page is higher.
+const HIGHEST_BAR: f64 = 200.0;
+
+/// Where a web page is that isn't where it says.
+#[derive(Clone, Copy)]
+enum Page {
+    /// This far from there.
+    Off(f64, f64),
+    /// Somewhere in this view.
+    Lost(Rect),
+}
+
+/// The pages in Safari's sheet that aren't where they say, by the element that
+/// holds the page.
+///
+/// One that has just loaded may leave out the bar above it, for as long as
+/// nothing moves it. The view it is in knows better: the middle that it gives
+/// is that of the whole page, however far that goes on.
+fn misplaced_pages(nodes: &[RawNode]) -> HashMap<usize, Page> {
+    let class = |at: usize| nodes[at].class.as_str();
+    let up = |at: usize| nodes[at].parent.filter(|p| *p < at);
+    let mut known = HashSet::new();
+    let mut found = HashMap::new();
+    for (at, page) in nodes.iter().enumerate() {
+        let is_page = page.class == "WebAccessibilityObjectWrapper";
+        let holder = (up(at).filter(|p| is_page && class(*p) == page.class))
+            .and_then(up)
+            .filter(|p| class(*p) == "WKAccessibilityWebPageObject");
+        // The first one is the document.
+        let Some(holder) = holder.filter(|h| known.insert(*h)) else {
+            continue;
+        };
+        let around = || std::iter::successors(up(holder), |p| up(*p));
+        let view = around().find(|p| class(*p) == "WKContentView");
+        if !around().any(|p| class(p) == "_SFWebView") {
+            continue;
+        }
+        let (Some(area), Some(view)) = (page.rect(), view.map(|v| &nodes[v])) else {
+            continue;
+        };
+        let (Some(part), Some([x, y])) = (view.rect(), view.point) else {
+            continue;
+        };
+        let (x, y) = (x - area.center().x, y - area.center().y);
+        if x.abs() <= 2.0 && y.abs() <= 2.0 {
+            continue;
+        }
+        let leaves_out_bar = (area.y - part.y).abs() <= 2.0 || area.y.abs() <= 2.0;
+        let is_bar = |by: f64| (-2.0..HIGHEST_BAR).contains(&by);
+        found.insert(
+            holder,
+            match leaves_out_bar && is_bar(x) && is_bar(y) {
+                true => Page::Off(x, y),
+                false => Page::Lost(part),
+            },
+        );
+    }
+    found
+}
+
+/// The placeholders without contents that stand beside one with them. A
+/// process may have more than one window in its part, and names only what is
+/// in the first.
+fn spare_placeholders(nodes: &[RawNode]) -> HashSet<usize> {
+    let is_placeholder = |at: &usize| nodes.get(*at).is_some_and(|n| n.class == PLACEHOLDER);
+    let read: HashSet<usize> = (nodes.iter().filter_map(|n| n.parent))
+        .filter(is_placeholder)
+        .collect();
+    let beside: HashSet<usize> = (read.iter().filter_map(|at| nodes[*at].parent))
+        .filter(|p| nodes[*p].class == "_UIScenePresentationView")
+        .collect();
+    (nodes.iter().enumerate())
+        .filter(|(at, n)| is_placeholder(at) && !read.contains(at) && n.unread)
+        .filter(|(_, n)| n.parent.is_some_and(|p| beside.contains(&p)))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The parts in which a web page or Safari itself is still to come. Until the
+/// page's process has started, a web view has no placeholder for it, and
+/// Safari's sheet has nothing but an empty bar until Safari has. Then there is
+/// a document with nothing in it, as an empty page has for good, so only
+/// Safari's word that it loads tells.
+fn loading(nodes: &[RawNode]) -> HashSet<usize> {
+    const WEB: &str = "WebAccessibilityObjectWrapper";
+    let class = |at: usize| nodes.get(at).map_or("", |n| n.class.as_str());
+    let up = |at: usize| nodes.get(at)?.parent;
+    let mut holds: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (at, node) in nodes.iter().enumerate() {
+        if let Some(parent) = node.parent {
+            holds.entry(parent).or_default().push(at);
+        }
+    }
+    let is_loading = |at: usize| {
+        let held = holds.get(&at).map_or(&[][..], Vec::as_slice);
+        match class(at) {
+            "SFSafariLaunchPlaceholderView" => true,
+            "WKContentView" => held.is_empty(),
+            "WKScrollView" => (held.iter()).all(|h| {
+                matches!(
+                    class(*h),
+                    "_UITouchPassthroughView" | "_UIScrollViewScrollIndicator"
+                )
+            }),
+            WEB if held.is_empty() => {
+                let is_document = up(at).is_some_and(|p| {
+                    class(p) == WEB
+                        && up(p).is_some_and(|p| class(p) == "WKAccessibilityWebPageObject")
+                });
+                let mut around = std::iter::successors(up(at), |p| up(*p));
+                is_document
+                    && around.any(|p| {
+                        let id = nodes[p].identifier.as_deref().unwrap_or_default();
+                        class(p) == "_SFBrowserView" && id.contains("IsPageLoaded=false")
+                    })
+            }
+            _ => false,
+        }
+    };
+    (0..nodes.len()).filter(|at| is_loading(*at)).collect()
 }
 
 /// What an app presents in one of its windows: its own screen first, then each
@@ -401,17 +583,13 @@ fn is_closing(raw: &RawTree) -> bool {
     ends.peek().is_some() && !ends.any(is_there)
 }
 
-/// The keyboards shown, by the top-level node they are in.
+/// The keyboards shown, by each node they are in.
 fn keyboards(nodes: &[RawNode]) -> HashMap<usize, Rect> {
     let mut found = HashMap::new();
     for node in nodes.iter().filter(|n| kind(n) == Kind::Keyboard) {
-        let (Some(area), Some(mut top)) = (node.rect(), node.parent) else {
-            continue;
-        };
-        while let Some(parent) = nodes.get(top).and_then(|n| n.parent).filter(|p| *p != 0) {
-            top = parent;
-        }
-        found.insert(top, area);
+        let Some(area) = node.rect() else { continue };
+        let around = std::iter::successors(node.parent, |at| nodes.get(*at)?.parent);
+        found.extend(around.map(|at| (at, area)));
     }
     found
 }
@@ -430,6 +608,9 @@ pub fn build_tree(raw: RawTree, screen: Screen, first_number: u32) -> UiTree {
     let mut labels: HashMap<usize, (Kind, String)> = HashMap::new();
 
     let keyboards = keyboards(&raw.nodes);
+    let pages = misplaced_pages(&raw.nodes);
+    let spare = spare_placeholders(&raw.nodes);
+    let loading = loading(&raw.nodes);
     let windows: HashSet<usize> = (raw.nodes.iter().enumerate())
         .filter(|(_, n)| kind(n) == Kind::Window)
         .map(|(at, _)| at)
@@ -437,7 +618,8 @@ pub fn build_tree(raw: RawTree, screen: Screen, first_number: u32) -> UiTree {
     let mut layers: Vec<Layer> = Vec::new();
     let mut within: Vec<Option<usize>> = Vec::new();
 
-    for (at, raw_node) in raw.nodes.into_iter().enumerate() {
+    for (at, mut raw_node) in raw.nodes.into_iter().enumerate() {
+        raw_node.unread = raw_node.unread && !spare.contains(&at) || loading.contains(&at);
         let up = match raw_node.parent {
             Some(parent) => placed.get(parent).copied(),
             None => None,
@@ -448,6 +630,7 @@ pub fn build_tree(raw: RawTree, screen: Screen, first_number: u32) -> UiTree {
             repeated: false,
             on: coordinates,
             layer: None,
+            drawn: Drawn::default(),
         });
         let number = raw_node.number.unwrap_or(0);
         let repeated = up.repeated || (number != 0 && !seen.insert(number));
@@ -456,6 +639,8 @@ pub fn build_tree(raw: RawTree, screen: Screen, first_number: u32) -> UiTree {
             continue;
         }
 
+        let is_outer = raw_node.parent == Some(0) || up.drawn.fills(bounds);
+        let drawn = up.drawn.to(&raw_node, pages.get(&at).copied(), bounds);
         let window = raw_node.parent.filter(|p| windows.contains(p));
         let layer = match (window, Layer::starts(&raw_node)) {
             (Some(window), Some(what)) => {
@@ -486,7 +671,7 @@ pub fn build_tree(raw: RawTree, screen: Screen, first_number: u32) -> UiTree {
             layers[layer].has(&raw_node, kind);
         }
         let on = match raw_node.rect() {
-            Some(window) if kind == Kind::Window && raw_node.parent == Some(0) => {
+            Some(window) if kind == Kind::Window && is_outer => {
                 up.on
                     .of_window(window, keyboards.get(&at).copied(), &screen)
             }
@@ -497,18 +682,23 @@ pub fn build_tree(raw: RawTree, screen: Screen, first_number: u32) -> UiTree {
             // an app that of the interface.
             (None, Coordinates::Panel) => Some(bounds),
             (None, _) => raw_node.rect(),
-            _ => raw_node.rect().map(|frame| on.to_interface(frame, &screen)),
+            _ => raw_node
+                .rect()
+                .map(|frame| on.to_interface(drawn.moved(frame), &screen)),
         };
+        // All that is known of something lost is the part it is in.
+        let lost = drawn.lost.map(|part| on.to_interface(part, &screen));
+        let frame = frame.filter(|_| lost.is_none());
         if let Some(layer) = layer.filter(|_| is_sheet || raw_node.class == "_UIPopoverView") {
             layers[layer].front = frame;
         }
         let point = raw_node.point.and_then(|[x, y]| {
-            let at = on.to_interface(Rect::new(x, y, 0.0, 0.0), &screen);
+            let at = on.to_interface(drawn.moved(Rect::new(x, y, 0.0, 0.0)), &screen);
             let (at, middle) = (Point { x: at.x, y: at.y }, frame?.center());
             let is_apart = (at.x - middle.x).abs() > 1.0 || (at.y - middle.y).abs() > 1.0;
             is_apart.then_some(at)
         });
-        let visible = up.clip.and_then(|clip| frame?.intersection(&clip));
+        let visible = up.clip.and_then(|clip| frame.or(lost)?.intersection(&clip));
         // A table makes some rows before they come into view, and what is in
         // them isn't laid out yet: it says it is at the top of the table.
         let clip = if kind.clips() || kind == Kind::Cell && visible.is_none() {
@@ -554,6 +744,7 @@ pub fn build_tree(raw: RawTree, screen: Screen, first_number: u32) -> UiTree {
                 clip,
                 on,
                 layer,
+                drawn,
                 ..up
             });
             continue;
@@ -572,6 +763,7 @@ pub fn build_tree(raw: RawTree, screen: Screen, first_number: u32) -> UiTree {
             repeated: false,
             on,
             layer,
+            drawn,
         });
         within.push(layer);
         nodes.push(Node {
@@ -587,6 +779,7 @@ pub fn build_tree(raw: RawTree, screen: Screen, first_number: u32) -> UiTree {
             visible,
             point,
             behind: None,
+            unplaced: lost.is_some(),
             secure,
             secret_len,
             editing: raw_node.traits & traits::EDITING != 0,
@@ -1042,6 +1235,167 @@ mod tests {
         assert_eq!(t.unseen[0].element, Some(t.nodes[1].element));
         let below = remote([0.0, 900.0, 400.0, 700.0]);
         assert!(below.unseen.is_empty(), "it isn't on the screen");
+    }
+
+    /// A share sheet at y 500, whose process says its part is `drawn` large.
+    fn shared(drawn: [f64; 4]) -> UiTree {
+        let part = [10.0, 500.0, 380.0, 300.0];
+        let own = |number: u32, parent: u32, class: &str, frame: [f64; 4]| json!({"ref": number, "parent": parent, "class": class, "frame": frame});
+        app([
+            own(2, 0, "_UISceneHostingView", part),
+            own(3, 1, "_UIScenePresentationView", part),
+            // It may give its size in pixels.
+            own(4, 2, "AXRemoteElement", [0.0, 0.0, 760.0, 600.0]),
+            own(5, 3, "UITransitionView", drawn),
+            json!({"ref": 6, "parent": 4, "class": "UICollectionViewCell", "type": 75,
+                "label": "Copy", "frame": [20.0, 200.0, 80.0, 90.0], "point": [60.0, 230.0]}),
+            json!({"ref": 7, "parent": 2, "class": "AXRemoteElement", "frame": part,
+                "unread": true}),
+        ])
+    }
+
+    #[test]
+    fn what_another_process_draws_is_where_its_part_is() {
+        let t = shared([0.0, 0.0, 380.0, 300.0]);
+        let copy = t.nodes.iter().find(|n| n.name() == "Copy").unwrap();
+        assert_eq!(copy.frame, Some(Rect::new(30.0, 700.0, 80.0, 90.0)));
+        assert_eq!(copy.point, Some(Point { x: 70.0, y: 730.0 }));
+        assert!(!copy.unplaced);
+        // Its other window has nothing to read.
+        assert!(t.unseen.is_empty());
+        // One that says where it is on the screen is left there.
+        let t = shared([10.0, 500.0, 380.0, 300.0]);
+        let copy = t.nodes.iter().find(|n| n.name() == "Copy").unwrap();
+        assert_eq!(copy.frame, Some(Rect::new(20.0, 200.0, 80.0, 90.0)));
+    }
+
+    #[test]
+    fn what_does_not_fit_the_part_it_is_in_has_no_place() {
+        let t = shared([0.0, 0.0, 200.0, 300.0]);
+        let copy = t.nodes.iter().find(|n| n.name() == "Copy").unwrap();
+        assert!(copy.unplaced && copy.is_on_screen());
+        assert_eq!((copy.frame, copy.point), (None, None));
+    }
+
+    #[test]
+    fn a_process_that_has_the_whole_screen_is_placed_by_the_screen() {
+        let screen = Screen {
+            panel: Size {
+                width: 400.0,
+                height: 800.0,
+            },
+            rotation: Rotation::Clockwise,
+            ..screen()
+        };
+        let all = [0.0, 0.0, 800.0, 400.0];
+        let raw = |keys: [f64; 4]| {
+            let own = |number: u32, parent: u32, class: &str, frame: [f64; 4]| json!({"ref": number, "parent": parent, "class": class, "frame": frame});
+            let mut done = own(7, 5, "_UIButtonBarButton", [700.0, 140.0, 38.0, 36.0]);
+            done["type"] = 9.into();
+            done["label"] = "Done".into();
+            let mut window = own(8, 4, "UIRemoteKeyboardWindow", [0.0, 0.0, 400.0, 800.0]);
+            window["type"] = 2.into();
+            let mut keyboard = own(9, 7, "UIKeyboardAutomatic", keys);
+            keyboard["type"] = 19.into();
+            serde_json::from_value(json!({"pid": 1, "truncated": false, "nodes": [
+                {"ref": 1, "class": "UIApplication", "type": 1, "frame": all},
+                {"ref": 2, "parent": 0, "class": "UIWindow", "type": 2, "frame": all},
+                own(3, 1, "_UISceneHostingView", all),
+                own(4, 2, "_UIScenePresentationView", all),
+                own(5, 3, "AXRemoteElement", all),
+                own(6, 4, "UIKeyboardItemContainerView", [0.0, 130.0, 800.0, 68.0]),
+                done,
+                window,
+                keyboard,
+            ]}))
+            .unwrap()
+        };
+        // The keyboard's window stays upright.
+        let t = build_tree(raw([0.0, 0.0, 200.0, 800.0]), screen, 0);
+        assert!(t.nodes.iter().all(|n| !n.unplaced));
+        assert_eq!(t.keyboard(), Some(Rect::new(0.0, 200.0, 800.0, 200.0)));
+        let done = t.nodes.iter().find(|n| n.name() == "Done").unwrap();
+        assert_eq!(done.frame, Some(Rect::new(700.0, 140.0, 38.0, 36.0)));
+        // It is below the screen while a hardware keyboard is used.
+        let t = build_tree(raw([-226.0, 0.0, 162.0, 800.0]), screen, 0);
+        assert_eq!(t.keyboard(), None);
+    }
+
+    #[test]
+    fn a_page_that_is_still_to_come_is_reported() {
+        let all = [0.0, 0.0, 400.0, 800.0];
+        let unseen = |classes: &[&str], loaded: bool| {
+            let mut nodes = vec![json!({"ref": 2, "parent": 0, "class": "_SFBrowserView",
+                "id": format!("BrowserView?IsPageLoaded={loaded}"), "frame": all})];
+            nodes.extend((3..).zip(classes).map(
+                |(number, class)| json!({"ref": number, "parent": number - 2, "class": class, "frame": all}),
+            ));
+            let unseen = app(nodes).unseen;
+            (unseen
+                .iter()
+                .filter(|u| u.reason == UnseenReason::OtherProcess))
+            .count()
+        };
+        assert_eq!(
+            unseen(&["SFSafariLaunchPlaceholderView", "UINavigationBar"], false),
+            1
+        );
+        assert_eq!(
+            unseen(
+                &["WKScrollView", "_UITouchPassthroughView", "UIView"],
+                false
+            ),
+            1
+        );
+        assert_eq!(unseen(&["WKScrollView", "WKContentView"], false), 1);
+        let page = [
+            "WKScrollView",
+            "WKContentView",
+            "AXRemoteElement",
+            "WKAccessibilityWebPageObject",
+            "WebAccessibilityObjectWrapper",
+            "WebAccessibilityObjectWrapper",
+            "WebAccessibilityObjectWrapper",
+        ];
+        assert_eq!(unseen(&page[..6], false), 1);
+        // Something is there already.
+        assert_eq!(unseen(&page, false), 0);
+    }
+
+    #[test]
+    fn a_page_that_leaves_out_the_bar_above_it_is_put_under_it() {
+        // Where the field of a page at `top` is, whose view has its middle at
+        // `middle`.
+        let user = |web_view: &str, top: f64, middle: f64| {
+            let own = |number: u32, class: &str, frame: [f64; 4]| json!({"ref": number, "parent": number - 2, "class": class, "frame": frame});
+            let mut view = own(3, "WKContentView", [0.0, 0.0, 400.0, 800.0]);
+            view["point"] = json!([200.0, middle]);
+            let mut field = own(
+                8,
+                "WebAccessibilityObjectWrapper",
+                [8.0, top + 80.0, 150.0, 20.0],
+            );
+            field["label"] = "User".into();
+            let t = app([
+                own(2, web_view, [0.0, 0.0, 400.0, 800.0]),
+                view,
+                own(4, "AXRemoteElement", [0.0, 0.0, 400.0, 800.0]),
+                own(5, "WKAccessibilityWebPageObject", [0.0, top, 400.0, 800.0]),
+                own(6, "WebAccessibilityObjectWrapper", [0.0, top, 400.0, 800.0]),
+                own(7, "WebAccessibilityObjectWrapper", [0.0, top, 400.0, 600.0]),
+                field,
+            ]);
+            let user = t.nodes.iter().find(|n| n.name() == "User").unwrap();
+            assert_eq!(user.unplaced, user.frame.is_none());
+            user.frame.map(|f| f.y)
+        };
+        assert_eq!(user("_SFWebView", 116.0, 416.0), Some(196.0));
+        assert_eq!(user("_SFWebView", 0.0, 416.0), Some(196.0));
+        // The two disagree on how long the page is.
+        assert_eq!(user("_SFWebView", 116.0, 532.0), None);
+        assert_eq!(user("_SFWebView", 0.0, 1416.0), None);
+        // In an app's own web view the page is right.
+        assert_eq!(user("WKWebView", 0.0, 416.0), Some(80.0));
     }
 
     #[test]

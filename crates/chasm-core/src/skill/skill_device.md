@@ -37,14 +37,17 @@ chasm device wait --expect-gone "Loading" --limit 60
   `--expect`. Close it first.
 - `covered` is what the keyboard or a bar is over: scroll before you tap it.
 - What is `disabled` isn't tapped. Do first what the app waits for.
+- Safari's sign-in sheet, web pages, the photo picker and the share sheet are
+  read and tapped like the app. If one is `place-unknown`, tap it by its place
+  in a screenshot.
 - `scroll --until` goes on until the element can be tapped.
 - Also: `press enter`, `swipe left --on e5`, `back`, `home`,
   `rotate landscape-left`, `open-url myapp://item/1`, `tap e3 --hold 800`.
 - `press keyboard` shows or hides the on-screen keyboard. Keys and `type`
   without `--append` hide it again, so bring it up last.
 - `look e12` shows one element whole, `look --all` everything with places.
-- Use `chasm device screenshot` for looks, images and what `look` says it
-  can't read, such as web views. One pixel is one point for `tap X,Y`. Add
+- Use `chasm device screenshot` for looks, images, which photo is which, and
+  what `look` says it can't read. One pixel is one point for `tap X,Y`. Add
   `--full` for a sharp picture to show the user.
 - `chasm device logs` shows what was logged since your last action began, and
   what the app printed if `chasm device launch` started it. Debug messages

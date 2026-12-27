@@ -291,7 +291,7 @@ fn element(e: &DeviceElement, detailed: bool) -> String {
     for state in &e.state {
         let _ = write!(out, " {state}");
     }
-    if detailed {
+    if detailed && !e.is_unplaced() {
         let _ = write!(out, " [{}]", place(e.frame));
     }
     if let Some(source) = &e.source {

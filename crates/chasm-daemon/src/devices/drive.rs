@@ -431,7 +431,8 @@ impl Driver<'_> {
         }
         if source {
             let mut found = self.inspection(&tree);
-            for element in &mut shown.elements {
+            let placed = |e: &&mut chasm_protocol::DeviceElement| !e.is_unplaced();
+            for element in shown.elements.iter_mut().filter(placed) {
                 let part = part_at(&found, element.frame.map(|v| v as f32));
                 element.source = part
                     .and_then(|p| found.parts[p].source.clone())
@@ -722,6 +723,12 @@ impl Driver<'_> {
         let (_, element) = self.aim(asked)?;
         let tree = self.tree(false)?;
         let node = (tree.nodes.iter()).find(|n| Some(&n.element) == element.as_ref());
+        if node.is_some_and(|n| n.traits.has(chasm_device_protocol::Traits::UNPLACED)) {
+            return Err(Box::new(not_done(
+                format!("Where {} is on the screen isn't known.", quoted(asked)),
+                "Nothing was touched. Take a `chasm device screenshot` and go by place",
+            )));
+        }
         let area = node.map(|n| screen::on_screen(n, size));
         area.filter(|a| a[2] >= 1.0 && a[3] >= 1.0).ok_or_else(|| {
             Box::new(self.with_screen(not_done(

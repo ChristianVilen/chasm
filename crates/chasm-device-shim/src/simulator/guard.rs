@@ -271,7 +271,7 @@ impl Guard {
                     field.empty = empty(node);
                 }
                 None if whole => {
-                    missing.extend(field.frame.filter(|_| field.holds));
+                    missing.extend(field.holds.then_some(field.frame));
                     field.holds = false;
                 }
                 None => {}
@@ -289,7 +289,11 @@ impl Guard {
             self.telling.push(process);
         }
         for node in &tree.nodes {
-            let replaces = |old: &Rect| node.frame.is_some_and(|f| f.is_near(old, SAME_PLACE));
+            // Where either isn't known to be, it may be the same place.
+            let replaces = |old: &Option<Rect>| match (node.frame, old) {
+                (Some(now), Some(old)) => now.is_near(old, SAME_PLACE),
+                _ => true,
+            };
             let revealed = !node.secure
                 && node.kind.is_text_input()
                 && holds(node)

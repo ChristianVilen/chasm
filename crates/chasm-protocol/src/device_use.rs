@@ -386,6 +386,16 @@ pub struct DeviceElement {
     pub source: Option<Box<DeviceSource>>,
 }
 
+impl DeviceElement {
+    /// The [`state`](Self::state) of one whose place on the screen isn't
+    /// known. Its frame says nothing.
+    pub const UNPLACED: &str = "place-unknown";
+
+    pub fn is_unplaced(&self) -> bool {
+        self.state.iter().any(|s| s == Self::UNPLACED)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceScreen {
     /// The frontmost app's bundle ID.

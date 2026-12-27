@@ -18,6 +18,8 @@ extern int proc_pidpath(int pid, void *buffer, uint32_t size);
 - (id)userTestingSnapshotForElement:(id)element options:(NSDictionary *)options error:(NSError **)error;
 + (id)primaryApp;
 + (id)systemApplication;
++ (id)uiApplicationWithPid:(pid_t)pid;
++ (id)elementWithUIElement:(id)element;
 - (pid_t)pid;
 - (id)firstResponder;
 - (unsigned long long)traits;
@@ -48,6 +50,7 @@ static Boolean (*pValueGet)(const void *, uint32_t, void *);
 static int32_t (*pSetValue)(void *, uint32_t, const void *);
 static void *(*pSystemWide)(void);
 static int32_t (*pTimeout)(void *, float);
+static int32_t (*pGetPid)(const void *, pid_t *);
 
 static id gFramework;
 // Numbers an element for the host. AXUIElement equality compares the process
@@ -56,6 +59,10 @@ static id gFramework;
 static NSMutableDictionary<NSNumber *, id> *gElements;
 static CFMutableDictionaryRef gNumbers;
 static NSUInteger gNextNumber = 1;
+// The app last read, and the processes that drew parts of its screen, such as
+// Safari's sheet.
+static pid_t gHost;
+static NSOrderedSet<NSNumber *> *gDrawers;
 
 // The key each attribute has in a reply, and XCTest's name for it.
 static NSArray<NSArray<NSString *> *> *Attributes(void) {
@@ -90,6 +97,7 @@ void TreeSetUp(void) {
   pSetValue = Symbol(kTree, "AXUIElementSetAttributeValue");
   pSystemWide = Symbol(kTree, "AXUIElementCreateSystemWide");
   pTimeout = Symbol(kTree, "AXUIElementSetMessagingTimeout");
+  pGetPid = Symbol(kTree, "AXUIElementGetPid");
   NeededClass("AXElement");
   NeededClass("XCAccessibilityElement");
   Class app = objc_lookUpClass("AXElement");
@@ -150,6 +158,18 @@ static NSObject *Primary(void) {
 Reply TreeFocus(void) {
   NSObject *app = Primary();
   NSObject *responder = [app firstResponder];
+  // An app doesn't tell of a field in another process's part of its screen,
+  // but that process does, for as long as the part is there.
+  Class elements = objc_lookUpClass("AXElement"), references = objc_lookUpClass("AXUIElement");
+  BOOL reaches = [elements respondsToSelector:@selector(elementWithUIElement:)] &&
+      [references respondsToSelector:@selector(uiApplicationWithPid:)];
+  if (!responder && reaches && [app pid] == gHost) {
+    for (NSNumber *drawer in gDrawers) {
+      id reference = [references uiApplicationWithPid:drawer.intValue];
+      responder = reference ? [[elements elementWithUIElement:reference] firstResponder] : nil;
+      if (responder) break;
+    }
+  }
   if (!responder) return @{@"pid": @([app pid])};
   return @{@"pid": @([app pid]), @"traits": @([responder traits])};
 }
@@ -158,6 +178,7 @@ Reply TreeFocus(void) {
 @property(nonatomic) NSArray<NSNumber *> *numbers;
 @property(nonatomic) NSDictionary *options;
 @property(nonatomic) NSMutableArray *nodes;
+@property(nonatomic) NSMutableOrderedSet<NSNumber *> *drawers;
 @property(nonatomic) NSUInteger reads;
 @property(nonatomic) NSUInteger levels;
 @property(nonatomic) BOOL truncated;
@@ -230,9 +251,14 @@ Reply TreeFocus(void) {
     NSArray *more = [self read:element error:nil][@"UIAccessibilitySnapshotKeyChildren"];
     if (more.count > children.count) children = more;
   }
-  // A web view has the placeholder only once its page's process has started.
-  BOOL loading = [node[@"class"] isEqual:@"WKContentView"];
-  if ((remote || loading) && children.count == 0) node[@"unread"] = @YES;
+  // The process of a web page is none that has a field.
+  BOOL hosted = parent && [self.nodes[parent.unsignedIntegerValue][@"class"] isEqual:@"_UIScenePresentationView"];
+  if (hosted && pGetPid && [node[@"class"] isEqual:@"AXRemoteElement"]) {
+    pid_t pid = 0;
+    id drawn = children.firstObject[@"UIAccessibilitySnapshotKeyElement"];
+    if (drawn && pGetPid((__bridge void *)drawn, &pid) == 0 && pid > 0) [self.drawers addObject:@(pid)];
+  }
+  if (remote && children.count == 0) node[@"unread"] = @YES;
   if (withheld && children.count < count.unsignedIntegerValue) self.truncated = YES;
   for (NSDictionary *child in children) [self add:child parent:index];
 }
@@ -254,12 +280,15 @@ Reply TreeRead(void) {
   reader.options = options;
   reader.levels = kLevels;
   reader.nodes = [NSMutableArray array];
+  reader.drawers = [NSMutableOrderedSet orderedSet];
 
   id app = [objc_lookUpClass("XCAccessibilityElement") elementWithProcessIdentifier:pid];
   NSError *error = nil;
   NSDictionary *tree = [reader read:(__bridge id)[app AXUIElement] error:&error];
   if (!tree) return Failure(@"unreadable", error.localizedDescription ?: @"the app did not answer");
   [reader add:tree parent:nil];
+  gHost = pid;
+  gDrawers = reader.drawers;
   return @{@"pid": @(pid), @"nodes": reader.nodes, @"truncated": @(reader.truncated)};
 }
 

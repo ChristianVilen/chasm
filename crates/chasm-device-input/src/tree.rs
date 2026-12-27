@@ -110,6 +110,9 @@ pub struct Node {
     /// What the app opened over it, such as `a sheet ("New item")`, if that
     /// leaves nothing of it to see or to touch.
     pub behind: Option<String>,
+    /// Another process draws it and where that is on the screen isn't known,
+    /// so it has no frame, and `visible` is all it may be in.
+    pub unplaced: bool,
     /// A password field. Its text is never read, and text typed into it must
     /// not be recorded.
     pub secure: bool,
@@ -222,7 +225,10 @@ impl UiTree {
             .iter()
             .position(|n| n.kind == Kind::Keyboard && n.is_on_screen())?;
         let top_of = |mut at: usize| {
-            while let Some(parent) = self.nodes[at].parent.filter(|p| *p != 0) {
+            // One that belongs to another process is in a window of the app.
+            while self.nodes[at].kind != Kind::Window
+                && let Some(parent) = self.nodes[at].parent.filter(|p| *p != 0)
+            {
                 at = parent;
             }
             at

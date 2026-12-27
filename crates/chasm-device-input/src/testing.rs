@@ -34,6 +34,7 @@ pub fn node(number: u32, kind: Kind, label: &str) -> Node {
         visible: Some(frame),
         point: None,
         behind: None,
+        unplaced: false,
         secure: false,
         secret_len: None,
         editing: false,

@@ -5,6 +5,8 @@
 #![cfg(target_os = "macos")]
 
 use std::cell::Cell;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
@@ -1087,6 +1089,226 @@ fn a_helper_is_replaced_and_never_left_behind() {
     wait_for("end of the helper", SOON, || {
         helpers(&helper_dir).is_empty().then_some(())
     });
+}
+
+/// A page with a sign-in form on this Mac, which leads back to the app by its
+/// scheme once the form is sent. The requests that came are told.
+struct Page {
+    url: String,
+    asked: Receiver<String>,
+}
+
+/// All on one line, which the keyboard leaves in view on a screen on its side,
+/// and large enough that Safari doesn't zoom in on a field.
+const FORM: &str = "<!doctype html><meta name=viewport content='width=device-width'>\
+    <title>Test sign-in</title><style>input{width:35%;font-size:16px}</style><form action=/done>\
+    <input name=user aria-label=User autocapitalize=off autocorrect=off>\
+    <input name=password type=password aria-label=Password><button>Send</button></form>";
+
+impl Page {
+    fn serve() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let (tell, asked) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, tell) = (stream.unwrap(), tell.clone());
+                std::thread::spawn(move || {
+                    let mut request = [0; 4096];
+                    let length = stream.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..length]);
+                    let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+                    let (status, body) = match path.as_str() {
+                        "/" => ("200 OK", FORM),
+                        path if path.starts_with("/done") => {
+                            ("302 Found\r\nLocation: chasm-fixture://signed-in", "")
+                        }
+                        _ => ("404 Not Found", ""),
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = tell.send(path);
+                });
+            }
+        });
+        Self { url, asked }
+    }
+
+    /// Fills in the form that `app` shows and sends it.
+    #[track_caller]
+    fn sign_in(&self, app: &Fixture, user: &str) {
+        app.see("User");
+        let takes = |taker| {
+            wait_for(&format!("{taker:?}"), SOON, || {
+                (app.sim.focus().ok()?.taker == taker).then_some(())
+            });
+        };
+        let typed = app.enter(label("User"), user, true).typed;
+        assert_eq!(typed, Some(Confirmation::Exact));
+        takes(Taker::Field);
+        // On its side a screen may have no room for the keyboard and the form.
+        if app.sim.tree(Scope::OnScreen).unwrap().keyboard().is_some() {
+            app.act(Action::Tap(label("Done")));
+        }
+        let secret = app.enter(label("Password"), "s3cret", true);
+        assert_eq!(secret.typed, Some(Confirmation::LengthOnly));
+        assert!(!format!("{secret:?}").contains("s3cret"));
+        takes(Taker::SecureField);
+        app.act(Action::Tap(label("Send")));
+        let sent = format!("/done?user={user}&password=s3cret");
+        wait_for("the form", SOON, || {
+            self.asked.try_iter().any(|path| path == sent).then_some(())
+        });
+    }
+}
+
+impl Fixture {
+    /// Waits for what is named `name` and can be touched.
+    #[track_caller]
+    fn see(&self, name: &str) -> Node {
+        wait_for(name, SLOW, || {
+            let tree = self.sim.tree(Scope::OnScreen).ok()?;
+            tree.nodes.into_iter().find(|n| n.name() == name)
+        })
+    }
+
+    fn opens(&self, button: &str, page: &Page) {
+        self.launch_with("remote", &["-url", &page.url]);
+        self.act(Action::Tap(id(button)));
+    }
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn a_form_in_safaris_sheet_is_filled_in_and_leads_back() {
+    let page = Page::serve();
+    let app = Fixture::on("remote");
+    for (turned, user) in [
+        (Orientation::Portrait, "ada"),
+        (Orientation::LandscapeLeft, "grace"),
+    ] {
+        app.act(Action::Rotate(turned));
+        // The first page of a new Safari leaves out the bar above it.
+        let _ = try_simctl(&["terminate", &udid(), "com.apple.SafariViewService"]);
+        app.launch_with("remote", &["-url", &page.url]);
+        // The app's own field had the focus before, and has it no more.
+        app.act(Action::Tap(id("own")));
+        app.act(Action::Tap(id("safari")));
+        page.sign_in(&app, user);
+        app.event_with("url", "url", "chasm-fixture://signed-in");
+    }
+    app.act(Action::Rotate(Orientation::Portrait));
+    app.opens("safari", &page);
+    app.see("User");
+    app.act(Action::Tap(id("Close")));
+    app.event("safari-closed");
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn a_web_sign_in_is_asked_for_called_off_and_done() {
+    let page = Page::serve();
+    let app = Fixture::on("remote");
+    let answer = |last: bool| {
+        // iOS asks whether the app may use the site.
+        let alert = wait_for("the question", SLOW, || {
+            let tree = app.sim.tree(Scope::OnScreen).ok()?;
+            let mut buttons = (tree.nodes.iter()).filter(|n| n.kind == Kind::Button);
+            let asks = tree.nodes.iter().any(|n| n.kind == Kind::Alert);
+            let button = if last {
+                buttons.next_back()
+            } else {
+                buttons.next()
+            };
+            button.filter(|_| asks).cloned()
+        });
+        app.act(Action::Tap(Target::Element(alert.element)));
+    };
+    app.opens("session", &page);
+    answer(false);
+    app.event_with("session", "error", 1);
+
+    app.opens("session", &page);
+    answer(true);
+    app.see("User");
+    app.act(Action::Tap(id("Close")));
+    app.event_with("session", "error", 1);
+
+    app.opens("session", &page);
+    answer(true);
+    page.sign_in(&app, "ada");
+    app.event_with("session", "url", "chasm-fixture://signed-in");
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn a_photo_is_picked_in_the_photo_picker() {
+    let app = Fixture::on("remote");
+    // One is told from the others by its width, which the app gets.
+    let photo = app.helper_dir.path().join("photo.png");
+    let photo = photo.to_str().unwrap();
+    simctl(&["io", &udid(), "screenshot", photo]);
+    let sized = Command::new("sips")
+        .args(["-z", "300", "611", photo])
+        .output();
+    assert!(sized.unwrap().status.success());
+    simctl(&["addmedia", &udid(), photo]);
+
+    app.act(Action::Tap(id("photos")));
+    let newest = wait_for("the photos", SLOW, || {
+        let tree = app.sim.tree(Scope::OnScreen).ok()?;
+        let photos = |n: &&Node| n.identifier.as_deref() == Some("PXGGridLayout-Info");
+        let photos: Vec<_> = tree.nodes.iter().filter(photos).cloned().collect();
+        (photos.len() > 6).then(|| photos.first().cloned())?
+    });
+    // It may ignore a tap while it still loads.
+    wait_for("a photo picked", SOON, || {
+        let done = |n: &Node| n.name() == "Done" && !n.disabled;
+        let picked = |tree: &UiTree| tree.nodes.iter().any(done);
+        if picked(&app.sim.tree(Scope::OnScreen).ok()?) {
+            return Some(());
+        }
+        let tapped = app.act(Action::Tap(Target::Element(newest.element)));
+        picked(&tapped.tree).then_some(())
+    });
+    app.act(Action::Tap(label("Done")));
+    app.event_with("picked", "n", 1);
+    app.event_with("photo", "w", 611);
+
+    app.launch("remote");
+    app.act(Action::Tap(id("photos")));
+    app.see("Cancel");
+    app.act(Action::Tap(id("Cancel")));
+    app.event_with("picked", "n", 0);
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn an_action_is_picked_in_the_share_sheet() {
+    let app = Fixture::on("remote");
+    for turned in [Orientation::Portrait, Orientation::LandscapeLeft] {
+        app.act(Action::Rotate(turned));
+        for (action, kind) in [
+            ("Make a Note", "note"),
+            ("Copy", "com.apple.UIKit.activity.CopyToPasteboard"),
+        ] {
+            app.launch("remote");
+            app.act(Action::Tap(id("share")));
+            app.see(action);
+            app.act(Action::Tap(label(action)));
+            app.event_with("shared", "type", kind);
+        }
+    }
+    app.act(Action::Rotate(Orientation::Portrait));
+    app.launch("remote");
+    app.act(Action::Tap(id("share")));
+    app.see("Copy");
+    app.act(Action::Tap(id("PopoverDismissRegion")));
+    app.event_with("shared", "done", false);
 }
 
 /// Last by name, as it takes the longest and leaves the device booted anew.

@@ -265,6 +265,7 @@ fn node(node: &tree::Node) -> Node {
         (node.disabled, Traits::DISABLED),
         (node.selected, Traits::SELECTED),
         (node.kind == Kind::Spinner, Traits::BUSY),
+        (node.unplaced, Traits::UNPLACED),
         (
             matches!(
                 node.kind,
@@ -308,7 +309,7 @@ pub fn ui_tree(tree: &tree::UiTree, app: Option<String>) -> UiTree {
         nodes: (tree.nodes.iter())
             .map(|n| {
                 let mut shown = node(n);
-                if act::is_covered(n, tree) {
+                if !n.unplaced && act::is_covered(n, tree) {
                     shown.traits.0 |= Traits::COVERED;
                 }
                 shown
@@ -378,6 +379,7 @@ pub fn failure(error: ActError<StepError>) -> Result<Outcome, StepError> {
         },
         ActError::OffScreen(_)
         | ActError::Covered { .. }
+        | ActError::Unplaced(_)
         | ActError::Disabled(_)
         | ActError::PointOffScreen(_)
         | ActError::Refused(_) => Stop::Failed {

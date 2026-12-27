@@ -1,6 +1,9 @@
 // The app the live tests drive. Every state change is appended to Documents/log.jsonl with a
 // CLOCK_UPTIME_RAW stamp, which the host shares, so effects and latency are read
 // from the app itself and not from an injection call's return value.
+#import <AuthenticationServices/AuthenticationServices.h>
+#import <PhotosUI/PhotosUI.h>
+#import <SafariServices/SafariServices.h>
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 #import <WebKit/WebKit.h>
@@ -404,9 +407,93 @@ void FixtureLog(NSDictionary *event) { Log(event); }
 - (void)tapped { Log(@{@"e": @"broken"}); }
 @end
 
+// An action of this app's own in the share sheet.
+@interface NoteActivity : UIActivity
+@end
+@implementation NoteActivity
+- (UIActivityType)activityType { return @"note"; }
+- (NSString *)activityTitle { return @"Make a Note"; }
+- (UIImage *)activityImage { return [UIImage systemImageNamed:@"note"]; }
+- (BOOL)canPerformWithActivityItems:(NSArray *)items { return YES; }
+- (void)performActivity {
+  Log(@{@"e": @"note"});
+  [self activityDidFinish:YES];
+}
+@end
+
+// Opens the screens that iOS draws in other processes. `-url` is the page that
+// Safari shows.
+@interface RemoteController : UIViewController <SFSafariViewControllerDelegate, ASWebAuthenticationPresentationContextProviding, PHPickerViewControllerDelegate>
+@end
+@implementation RemoteController {
+  ASWebAuthenticationSession *_session;
+}
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.title = @"Remote";
+  self.view.backgroundColor = UIColor.systemBackgroundColor;
+  UITextField *own = [[UITextField alloc] initWithFrame:CGRectMake(20, 370, 200, 40)];
+  own.borderStyle = UITextBorderStyleRoundedRect;
+  own.accessibilityIdentifier = @"own";
+  [self.view addSubview:own];
+  NSArray *names = @[@"safari", @"session", @"photos", @"share"];
+  for (NSUInteger i = 0; i < names.count; i++) {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:[@"Open " stringByAppendingString:names[i]] forState:UIControlStateNormal];
+    b.accessibilityIdentifier = names[i];
+    b.frame = CGRectMake(20, 120 + 60 * i, 200, 44);
+    [b addTarget:self action:NSSelectorFromString(names[i]) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:b];
+  }
+}
+- (NSURL *)page { return [NSURL URLWithString:[NSUserDefaults.standardUserDefaults stringForKey:@"url"]]; }
+- (void)safari {
+  SFSafariViewController *safari = [[SFSafariViewController alloc] initWithURL:[self page]];
+  safari.delegate = self;
+  [self presentViewController:safari animated:YES completion:nil];
+}
+- (void)safariViewControllerDidFinish:(SFSafariViewController *)c { Log(@{@"e": @"safari-closed"}); }
+- (void)session {
+  _session = [[ASWebAuthenticationSession alloc] initWithURL:[self page] callbackURLScheme:@"chasm-fixture"
+      completionHandler:^(NSURL *url, NSError *error) {
+        Log(@{@"e": @"session", @"url": url.absoluteString ?: @"", @"error": @(error.code)});
+      }];
+  _session.presentationContextProvider = self;
+  _session.prefersEphemeralWebBrowserSession = [NSUserDefaults.standardUserDefaults boolForKey:@"ephemeral"];
+  [_session start];
+}
+- (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)s { return self.view.window; }
+- (void)photos {
+  PHPickerConfiguration *config = [PHPickerConfiguration new];
+  config.selectionLimit = 2;
+  PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:config];
+  picker.delegate = self;
+  [self presentViewController:picker animated:YES completion:nil];
+}
+- (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
+  [picker dismissViewControllerAnimated:YES completion:nil];
+  Log(@{@"e": @"picked", @"n": @(results.count)});
+  for (PHPickerResult *result in results) {
+    [result.itemProvider loadObjectOfClass:UIImage.class completionHandler:^(UIImage *image, NSError *error) {
+      Log(@{@"e": @"photo", @"w": @(image.size.width * image.scale)});
+    }];
+  }
+}
+- (void)share {
+  UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[@"Shared text"]
+                                                                      applicationActivities:@[[NoteActivity new]]];
+  share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+    Log(@{@"e": @"shared", @"type": type ?: @"", @"done": @(completed)});
+  };
+  share.popoverPresentationController.sourceView = self.view;
+  share.popoverPresentationController.sourceRect = CGRectMake(20, 300, 200, 44);
+  [self presentViewController:share animated:YES completion:nil];
+}
+@end
+
 // The screen named by the launch argument `-screen`, by default the main one.
 static UIViewController *Root(void) {
-  NSDictionary *screens = @{@"touch": TouchController.class, @"web": WebController.class, @"fields": FieldsController.class, @"deep": DeepController.class, @"login": LoginController.class, @"tabs": TabsController.class, @"broken": BrokenController.class};
+  NSDictionary *screens = @{@"touch": TouchController.class, @"web": WebController.class, @"fields": FieldsController.class, @"deep": DeepController.class, @"login": LoginController.class, @"tabs": TabsController.class, @"broken": BrokenController.class, @"remote": RemoteController.class};
   NSString *name = [NSUserDefaults.standardUserDefaults stringForKey:@"screen"];
   if ([name isEqualToString:@"shop"]) return [NSClassFromString(@"SwiftShop") performSelector:@selector(make)];
   UIViewController *root = [[screens[name ?: @""] ?: MainController.class alloc] init];
@@ -432,6 +519,10 @@ static UIViewController *Root(void) {
   self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
   self.window.rootViewController = Root();
   [self.window makeKeyAndVisible];
+}
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
+  Log(@{@"e": @"url", @"url": contexts.anyObject.URL.absoluteString});
+  [self.window.rootViewController dismissViewControllerAnimated:YES completion:nil];
 }
 - (void)sceneDidBecomeActive:(UIScene *)s { Log(@{@"e": @"active"}); }
 - (void)sceneDidEnterBackground:(UIScene *)s { Log(@{@"e": @"background"}); }

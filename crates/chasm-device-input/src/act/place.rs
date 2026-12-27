@@ -62,6 +62,9 @@ pub(super) fn locate<E>(target: &Target, tree: &UiTree) -> Result<Place, ActErro
             }
         }
     };
+    if node.unplaced {
+        return Err(ActError::Unplaced(Box::new(node.clone())));
+    }
     let area = touchable(knob(node, tree).unwrap_or(node), tree).map_err(|by| {
         let target = Box::new(node.clone());
         match by {
@@ -101,7 +104,7 @@ pub fn is_covered(node: &Node, tree: &UiTree) -> bool {
 }
 
 pub(super) fn fields_at(point: Point, tree: &UiTree) -> impl Iterator<Item = &Node> {
-    let fields = tree.nodes.iter().filter(|n| n.kind.is_text_input());
+    let fields = (tree.nodes.iter()).filter(|n| n.kind.is_text_input() && !n.unplaced);
     fields.filter(move |n| n.visible.is_some_and(|area| area.contains(point)))
 }
 
@@ -110,6 +113,10 @@ pub(super) fn fields_at(point: Point, tree: &UiTree) -> impl Iterator<Item = &No
 /// some time after the tap, or not at all if no field is there.
 pub(super) fn is_field_at(point: Point, focused: &Node, before: &UiTree) -> bool {
     let is_it = |n: &Node| n.element.number == focused.element.number;
+    // Without a place, that the focus moved to it has to do.
+    if focused.unplaced {
+        return before.focused().is_none_or(|had| !is_it(had));
+    }
     let mut there = fields_at(point, before);
     if before.focused().is_some_and(is_it) {
         // With another field there too, it isn't known which one was tapped.

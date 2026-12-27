@@ -159,6 +159,7 @@ fn state(n: &Node) -> Vec<String> {
         (Traits::FOCUSED, "focused"),
         (Traits::BUSY, "busy"),
         (Traits::COVERED, COVERED),
+        (Traits::UNPLACED, DeviceElement::UNPLACED),
     ];
     let mut state: Vec<String> = (named.iter())
         .filter(|(bit, _)| n.traits.has(*bit))
@@ -592,6 +593,7 @@ pub(super) fn in_place(other: &UiTree, there: &UiTree, said: &Said) -> bool {
         let same = |o: &&Node| o.element.id == n.element.id && o.element.class == n.element.class;
         let covered = |n: &Node| n.traits.has(Traits::COVERED);
         !covered(n)
+            && !n.traits.has(Traits::UNPLACED)
             && (other.nodes.iter().find(same)).is_some_and(|o| o.frame == n.frame && !covered(o))
     };
     let is_list = |n: &Node| {
@@ -1449,6 +1451,15 @@ mod tests {
         let after = brief(&tree(nodes));
         assert_eq!(after.elements.last().unwrap().state, ["covered"]);
         assert_eq!(after.since(&before), Some(DeviceChanges::default()));
+    }
+
+    #[test]
+    fn an_element_whose_place_is_unknown_says_so() {
+        let mut nodes = notes().nodes;
+        nodes[8].frame = Rect::default();
+        nodes[8].traits = Traits(Traits::UNPLACED);
+        let screen = brief(&tree(nodes));
+        assert_eq!(screen.elements.last().unwrap().state, ["place-unknown"]);
     }
 
     #[test]

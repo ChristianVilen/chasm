@@ -498,6 +498,19 @@ fn text_is_only_replaced_in_an_emptied_field() {
 }
 
 #[test]
+fn an_empty_field_of_a_page_is_not_emptied() {
+    for (value, clears) in [("", false), ("old", true)] {
+        let mut field = text_field(1, "Name", value);
+        field.class = "WebAccessibilityObjectWrapper".into();
+        let mut app = Script::new(tree([field]), fields);
+        let outcome = app.act(type_into(Some(labelled("Name")), "new", true));
+        assert_eq!(outcome.unwrap().typed, Some(Confirmation::Exact));
+        let shortcut = InputEvent::KeyDown(Key::COMMAND);
+        assert_eq!(app.sent.contains(&shortcut), clears);
+    }
+}
+
+#[test]
 fn a_page_that_is_still_loading_is_waited_for() {
     let page = || node(1, Kind::WebView, "web");
     let unseen = Unseen {
@@ -808,6 +821,33 @@ fn what_is_behind_a_sheet_is_not_touched_and_told_as_that() {
     assert!(app.sent.is_empty());
     let covered = |at: usize| is_covered(&app.screen.nodes[at], &app.screen);
     assert_eq!([covered(0), covered(1)], [true, false]);
+}
+
+#[test]
+fn what_has_no_known_place_is_refused_with_what_to_do() {
+    let mut save = text_field(1, "Save", "");
+    save.unplaced = true;
+    save.frame = None;
+    let mut app = Script::new(tree([save]), nothing);
+    let into = type_into(Some(labelled("Save")), "x", true);
+    for action in [Action::Tap(labelled("Save")), into] {
+        let error = app.act(action).unwrap_err().to_string();
+        assert!(
+            error.ends_with("take a screenshot and tap by place"),
+            "{error}"
+        );
+    }
+    assert!(app.sent.is_empty());
+}
+
+#[test]
+fn a_field_without_a_place_takes_text_once_it_has_the_keyboard() {
+    let mut field = text_field(1, "User", "");
+    (field.unplaced, field.frame, field.editing) = (true, None, true);
+    let mut app = Script::new(tree([field]), nothing);
+    let _ = app.act(type_into(Some(labelled("User")), "ada", false));
+    let typed = |e: &InputEvent| matches!(e, InputEvent::Text(text) if text == "ada");
+    assert!(app.sent.iter().any(typed), "{:?}", app.sent);
 }
 
 #[test]
