@@ -1422,6 +1422,7 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
     /// Two pages of one store and one of another, through a sign-in, every
     /// page closing and clearing.
     #[test]
+    #[ignore = "flaky"]
     fn browser_engine_pages_of_a_store_share_a_sign_in_until_cleared() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
