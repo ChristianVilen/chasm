@@ -405,8 +405,7 @@ pub fn derive(i: &Inputs) -> BarState {
         update: i.update.clone().filter(|_| conn != Conn::Superseded),
         conn,
         launching: i.launching,
-        channel: (i.channel != "stable" && !i.channel.starts_with("demo-"))
-            .then(|| i.channel.to_owned()),
+        channel: channel_label(i.channel),
         agents: agents::Summary::of(i.machines),
         pr,
         meters: meters(i.usage, i.now_ms),
@@ -417,6 +416,11 @@ pub fn derive(i: &Inputs) -> BarState {
         processes_open: i.processes_open,
         layout: i.layout.clone(),
     }
+}
+
+/// `channel` as the bar names it: not the usual one, nor a demo's.
+pub fn channel_label(channel: &str) -> Option<String> {
+    (channel != "stable" && !channel.starts_with("demo-")).then(|| channel.to_owned())
 }
 
 /// Each provider's meter, of the windows not reset by `now_ms`.

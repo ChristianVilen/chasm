@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use chasm_protocol::{SessionId, UsageChat, UsageReading, UsageUse, UsageWeek};
+use chasm_protocol::{Row, SessionId, UsageChat, UsageReading, UsageUse, UsageWeek};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::figures::scale;

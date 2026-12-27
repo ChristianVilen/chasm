@@ -17,11 +17,10 @@
 use chasm_ui::fade::Hover;
 use std::collections::HashMap;
 
-use chasm_client::View;
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    ActResult, Action, Created, FetchBody, FetchId, FetchReq, Key, NotableIgnored, ProcessStart,
-    ProjectId, Rejection, RemovedBranch, RemovedWorktree, Row, Topic, WorktreeAgentState,
+    ActResult, Action, Created, FetchBody, FetchId, FetchReq, NotableIgnored, ProcessStart,
+    ProjectId, Rejection, RemovedBranch, RemovedWorktree, Topic, WorktreeAgentState,
     WorktreeFailure, WorktreeInspection, WorktreeOpRow, WorktreeProcess, WorktreeRef,
     WorktreeStage,
 };
@@ -31,6 +30,7 @@ use gpui::{
 };
 
 use crate::actions::draft::describe;
+use crate::actions::worktree::operation;
 use crate::fmt::plural;
 use crate::icons::{Icon, icon};
 use crate::paths::basename;
@@ -779,13 +779,7 @@ impl RemoveWorktree {
     }
 
     fn op_row(&self, id: ActionId, cx: &App) -> Option<WorktreeOpRow> {
-        match self.hub.read(cx).view(&self.index) {
-            Some((View::Index(rows), _)) => match rows.get(&Key::WorktreeOp { id }) {
-                Some(Row::WorktreeOp(row)) => Some((**row).clone()),
-                _ => None,
-            },
-            _ => None,
-        }
+        operation(self.hub.read(cx), &self.index, id).cloned()
     }
 
     /// What the removal stops: agents mid-turn or waiting, what agents

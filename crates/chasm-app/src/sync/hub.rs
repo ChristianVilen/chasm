@@ -584,6 +584,14 @@ impl SyncHub {
         }
     }
 
+    /// What chasmd says of itself, while some view holds the `Index`.
+    pub fn daemon(&self) -> Option<&chasm_protocol::DaemonRow> {
+        match self.index()?.get(&chasm_protocol::Key::Daemon {})? {
+            chasm_protocol::Row::Daemon(daemon) => Some(daemon),
+            _ => None,
+        }
+    }
+
     /// The cell of a topic some view holds, for one that shows what is
     /// there without holding it: it isn't subscribed for that, and goes
     /// once its holders have let go.

@@ -20,8 +20,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chasm_protocol::{
-    FetchBody, FetchError, FetchId, FetchReq, Harness, HarnessUsage, Key, Row, UsageQuery,
-    UsageRange, UsageReport,
+    FetchBody, FetchError, FetchId, FetchReq, Harness, HarnessUsage, UsageQuery, UsageRange,
+    UsageReport,
 };
 use chrono::{Datelike as _, Local};
 use gpui::{
@@ -725,10 +725,8 @@ fn first_split(tab: Option<Harness>) -> Split {
 }
 
 fn limits(hub: &SyncHub) -> Vec<HarnessUsage> {
-    match hub.index().and_then(|rows| rows.get(&Key::Daemon {})) {
-        Some(Row::Daemon(daemon)) => daemon.usage.clone(),
-        _ => Vec::new(),
-    }
+    hub.daemon()
+        .map_or_else(Vec::new, |daemon| daemon.usage.clone())
 }
 
 /// When each of the last days started where the user is, oldest first.

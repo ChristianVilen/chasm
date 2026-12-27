@@ -1901,13 +1901,7 @@ impl Shell {
         }
         let now_ms = sidebar::now_ms();
         let hub = self.hub.read(cx);
-        let daemon = match hub.view(&self.index) {
-            Some((View::Index(rows), _)) => match rows.get(&Key::Daemon {}) {
-                Some(Row::Daemon(daemon)) => Some(daemon),
-                _ => None,
-            },
-            _ => None,
-        };
+        let daemon = hub.daemon();
         let usage = daemon.map_or(&[][..], |d| d.usage.as_slice());
         let worktree = self.selected_worktree();
         let machines = self.machines(cx);
@@ -7416,13 +7410,7 @@ impl Render for Root {
         let local_status_override = multi_host.then(|| {
             let local_shell = self.shell().read(cx);
             let local_hub = local_shell.hub.read(cx);
-            let local_daemon = match local_hub.view(&local_shell.index) {
-                Some((View::Index(rows), _)) => match rows.get(&Key::Daemon {}) {
-                    Some(Row::Daemon(daemon)) => Some(daemon),
-                    _ => None,
-                },
-                _ => None,
-            };
+            let local_daemon = local_hub.daemon();
             let local_conn = match (
                 status_bar::Conn::of(local_hub.state()),
                 local_shell
@@ -7436,11 +7424,9 @@ impl Render for Root {
                 ) => status_bar::Conn::Failed,
                 (conn, _) => conn,
             };
-            let ch = local_hub.channel();
-            let local_channel = (ch != "stable" && !ch.starts_with("demo-")).then(|| ch.to_owned());
             LocalStatusOverride {
                 conn: local_conn,
-                channel: local_channel,
+                channel: status_bar::channel_label(local_hub.channel()),
                 launching: local_shell.unloaded(),
                 plugin_problem: local_daemon
                     .and_then(|d| d.plugin_problem.as_deref().map(str::to_owned)),

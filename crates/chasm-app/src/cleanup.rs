@@ -15,12 +15,10 @@ use chasm_ui::float::Floats as _;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use chasm_client::View;
 use chasm_protocol::{
     ActResult, Action, CleanupCandidate, CleanupReason, Created, FetchBody, FetchId, FetchReq,
-    Hold, Key, ProjectId, Rejection, RemovalPolicy, RemovedBranch, Row as IndexRow, Topic,
-    WorktreeFailure, WorktreeInspection, WorktreeOpRow, WorktreeProcess, WorktreeRef, WorktreeSize,
-    WorktreeStage,
+    Hold, ProjectId, Rejection, RemovalPolicy, RemovedBranch, Topic, WorktreeFailure,
+    WorktreeInspection, WorktreeOpRow, WorktreeProcess, WorktreeRef, WorktreeSize, WorktreeStage,
 };
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -28,7 +26,8 @@ use gpui::{
 };
 
 use crate::actions::draft::describe;
-use crate::fmt::{bytes, plural};
+use crate::actions::worktree::operation;
+use crate::fmt::{bytes, capitalised, plural};
 use crate::icons::{Icon, icon};
 use crate::paths::basename;
 use crate::sheet::{
@@ -1017,13 +1016,7 @@ impl Cleanup {
     }
 
     fn op_attempt(&self, op: chasm_model::ActionId, cx: &App) -> Option<chasm_model::ActionId> {
-        match self.hub.read(cx).view(&self.index) {
-            Some((View::Index(rows), _)) => match rows.get(&Key::WorktreeOp { id: op }) {
-                Some(IndexRow::WorktreeOp(row)) => Some(row.attempt),
-                _ => None,
-            },
-            _ => None,
-        }
+        self.op(op, cx).map(|row| row.attempt)
     }
 
     /// What Enter does: removes what is selected, or closes the result.
@@ -1093,13 +1086,7 @@ impl Cleanup {
     }
 
     fn op<'a>(&self, id: chasm_model::ActionId, cx: &'a App) -> Option<&'a WorktreeOpRow> {
-        match self.hub.read(cx).view(&self.index) {
-            Some((View::Index(rows), _)) => match rows.get(&Key::WorktreeOp { id }) {
-                Some(IndexRow::WorktreeOp(row)) => Some(row),
-                _ => None,
-            },
-            _ => None,
-        }
+        operation(self.hub.read(cx), &self.index, id)
     }
 
     /// One line on what is selected and what that frees, or how the
@@ -1770,7 +1757,11 @@ fn note_text(r: &Row) -> Option<(String, Option<gpui::Rgba>, String)> {
     if alerts.is_empty() && rest.is_empty() {
         return None;
     }
-    Some((capital(alerts.join(" · ")), color, capital(rest.join(", "))))
+    Some((
+        capitalised(&alerts.join(" · ")),
+        color,
+        capitalised(&rest.join(", ")),
+    ))
 }
 
 /// That the `count` processes chasm didn't start, `processes`, outlive the
@@ -1841,19 +1832,10 @@ fn active_cell(i: usize, r: &Row, idle: bool) -> gpui::Stateful<Div> {
         .text_color(style::muted())
         .child(SharedString::from(ago))
         .when_some(recent, |d, hold| {
-            let tip = capital(hold.label());
+            let tip = capitalised(&hold.label());
             d.text_color(style::wait())
                 .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         })
-}
-
-/// `text` with its first letter a capital.
-fn capital(text: String) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => text,
-    }
 }
 
 fn size_cell(i: usize, r: &Row) -> Div {
