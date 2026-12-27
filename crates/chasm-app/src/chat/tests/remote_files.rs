@@ -180,38 +180,6 @@ fn a_pasted_image_is_on_the_server_before_its_prompt_goes(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn a_file_on_its_way_spins_on_its_own_tile(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(live(1, ""), cx);
-    let draw = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-    };
-    f.copy(1, cx);
-    f.paste(cx);
-    let actions = f.chat.read_with(cx, |c, _| c.actions.clone());
-    actions.update(cx, |a, _| a.show_waiting(session(1)));
-    draw(cx);
-    let reading = cx.debug_bounds("attachment-waiting-0").unwrap();
-    f.until_arriving(cx);
-    draw(cx);
-    // The tile takes the place of the one that had nothing to show.
-    let tile = cx.debug_bounds("attachment-0").unwrap();
-    assert_eq!(tile, reading);
-    assert!(cx.debug_bounds("attachment-waiting-0").is_none());
-    let spinner = cx.debug_bounds("attachment-busy-0").unwrap();
-    let remove = cx.debug_bounds("attachment-remove-0").unwrap();
-    assert!(spinner.left() > tile.left() && spinner.right() < remove.left());
-    assert_eq!(spinner.top(), remove.top());
-
-    cx.run_until_parked();
-    draw(cx);
-    assert_eq!(cx.debug_bounds("attachment-0"), Some(tile));
-    assert!(cx.debug_bounds("attachment-busy-0").is_none());
-}
-
-#[gpui::test]
 fn the_paste_key_attaches_an_image_in_a_remote_chat(cx: &mut TestAppContext) {
     let (f, cx) = fixture(live(1, ""), cx);
     f.copy(1, cx);

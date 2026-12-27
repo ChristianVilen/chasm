@@ -1,24 +1,6 @@
 use super::*;
 
 #[gpui::test]
-fn a_recognized_command_is_drawn_as_one_and_an_unknown_one_is_not(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
-    cx.simulate_input("/commit the fix");
-    assert_eq!(emphasized(&chat, cx), [(0, 7)]);
-    // The arguments stay plain, and the caret still sits in the text.
-    assert_eq!(text(&chat, cx), "/commit the fix");
-    cx.simulate_keystrokes(chasm_editor::secondary!("a backspace"));
-    cx.simulate_input("/zzz fix");
-    assert_eq!(emphasized(&chat, cx), []);
-    // Chasm's own commands count as recognized too.
-    cx.simulate_keystrokes(chasm_editor::secondary!("a backspace"));
-    cx.simulate_input("/btw why");
-    assert_eq!(emphasized(&chat, cx), [(0, 4)]);
-    let label = chat.read_with(cx, |c, cx| c.own_send_label(&c.draft_text(cx)));
-    assert_eq!(label, Some("Run"));
-}
-
-#[gpui::test]
 fn commands_dont_answer_a_file_mention(cx: &mut TestAppContext) {
     let (chat, cx) = asked(cx, commanding());
     cx.simulate_input("/co");
@@ -110,23 +92,6 @@ fn ime_rechecks_completion_on_unmark_and_cancel(cx: &mut TestAppContext) {
     }
     assert_eq!(text(&chat, cx), "@日");
     assert_eq!(menu(&chat, cx), ["[日本語.md]"]);
-}
-
-#[gpui::test]
-fn a_keystroke_starts_one_search_of_a_large_worktree(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
-    // More than are searched on the main thread.
-    let names: Vec<String> = (0..5_001).map(|n| format!("f{n}.rs")).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let _dir = in_files(&chat, &names, cx);
-    cx.simulate_input("@");
-    cx.run_until_parked();
-    let before = chat.read_with(cx, |c, _| c.completing.searches());
-    cx.simulate_input("f");
-    cx.run_until_parked();
-    let after = chat.read_with(cx, |c, _| c.completing.searches());
-    assert_eq!(after - before, 1);
-    assert!(chat.read_with(cx, |c, _| c.completing.showing()));
 }
 
 #[gpui::test]

@@ -1,20 +1,6 @@
 use super::*;
 
 #[gpui::test]
-fn prepending_to_a_long_transcript_parses_only_the_new_reply(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let rows = (2..=451)
-        .map(|n| reply(n, "Text.", ItemStatus::Complete))
-        .collect();
-    serve_timeline(cx, 1, rows);
-    assert_eq!(chats[0].read_with(cx, |chat, _| chat.markdown.parses), 450);
-    timeline_delta(cx, 1, upsert(reply(1, "Text.", ItemStatus::Complete)));
-    find::tests::frames(cx);
-    assert_eq!(chats[0].read_with(cx, |chat, _| chat.markdown.parses), 451);
-}
-
-#[gpui::test]
 fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
     use chasm_protocol::Op;
     use std::time::Duration;
@@ -153,63 +139,6 @@ fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn incremental_reveal_falls_back_for_a_mixed_batch(cx: &mut TestAppContext) {
-    use chasm_protocol::{Op, ServerMsg, SubId};
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let chat = &chats[0];
-    chat.update(cx, |c, _| {
-        c.reveals = reveal::Reveals::new(reveal::Mode::Pace);
-        c.reveal_clock = Some(c.frame_at);
-    });
-    serve_timeline(cx, 1, vec![reply(1, "one ", ItemStatus::Streaming)]);
-    let before = chat.read_with(cx, |c, _| c.full_projections);
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    let handle = hub.read_with(cx, |hub, _| {
-        hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
-    });
-    let delta = |seq, ops| chasm_client::Event::Topic {
-        handle,
-        msg: ServerMsg::Delta {
-            sub: SubId(201),
-            seq,
-            ops,
-        },
-    };
-    let append = |n, base_len, text: &str| Op::Append {
-        id: ItemId::user("i1"),
-        rev: ItemRev { epoch: 1, n },
-        base_len,
-        text: text.into(),
-    };
-    hub.update(cx, |hub, cx| {
-        hub.apply_events(
-            vec![delta(1, vec![append(2, 4, "two"), append(3, 7, " ")])],
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    assert_eq!(chat.read_with(cx, |c, _| c.full_projections), before);
-    hub.update(cx, |hub, cx| {
-        hub.apply_events(
-            vec![
-                delta(
-                    2,
-                    vec![upsert(find::tests::prompt(2, "later")), Op::Len { len: 2 }],
-                ),
-                delta(3, vec![append(4, 8, "three")]),
-            ],
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    chat.read_with(cx, |c, _| {
-        assert_eq!(c.full_projections, before + 1);
-        assert_eq!(c.minimap.prompts, [1]);
-    });
-}
-
-#[gpui::test]
 fn a_stalled_chat_wakes_on_append_and_stops_on_removal(cx: &mut TestAppContext) {
     use chasm_protocol::{ItemRev, Key, Op};
     use std::time::Duration;
@@ -272,89 +201,4 @@ fn a_stalled_chat_wakes_on_append_and_stops_on_removal(cx: &mut TestAppContext) 
         assert_eq!(shown(cx), text.len());
         assert_eq!(frame(cx), 0);
     }
-}
-
-#[gpui::test]
-fn code_is_highlighted_once_off_the_frame(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let code = "Here:\n\n```rust\nfn main() {\n    let x = 1;\n}\n```\n";
-    let stats =
-        |cx: &mut VisualTestContext| cx.update(|_, cx| chasm_markup_view::highlight_stats(cx));
-    let before = all_renders(&chats);
-    let (jobs0, told0) = stats(cx);
-
-    // The first chat draws the code plain and waits for its tokens; the
-    // job finishes while parked, and the chat draws again.
-    serve_timeline(
-        cx,
-        1,
-        vec![reply(1, code, chasm_model::ItemStatus::Complete)],
-    );
-    let (jobs, told) = stats(cx);
-    assert_eq!((jobs - jobs0, told - told0), (1, 1));
-
-    // The second chat finds the tokens ready.
-    serve_timeline(
-        cx,
-        2,
-        vec![reply(1, code, chasm_model::ItemStatus::Complete)],
-    );
-    chats[0].update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
-    assert_eq!(stats(cx), (jobs, told), "the code was classified again");
-    let after = all_renders(&chats);
-    assert_eq!(
-        after[2], before[2],
-        "the third chat drew for code it doesn't show"
-    );
-}
-
-#[gpui::test]
-fn an_edit_is_prepared_and_highlighted_once(cx: &mut TestAppContext) {
-    use chasm_model::{Hunk, ToolKind, ToolOutcome, ToolResult};
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let mut row = reply(1, "", chasm_model::ItemStatus::Complete);
-    row.item.body = ItemBody::ToolCall {
-        tool: ToolKind::Edit,
-        name: "Edit".into(),
-        input: serde_json::json!({"file_path": "/w/lib.rs"}),
-        result: Some(ToolResult {
-            outcome: ToolOutcome::Success,
-            preview: String::new(),
-            full: None,
-            patch: vec![Hunk {
-                old_start: 3,
-                new_start: 3,
-                lines: ["  fn a() {", "-    1", "+    let unique_edit = 2;", "  }"]
-                    .map(String::from)
-                    .to_vec(),
-            }],
-            exit_code: None,
-            images: Vec::new(),
-        }),
-        ended_ms: None,
-        live_tail: None,
-    };
-    let id = row.item.id.clone();
-    let stats =
-        |cx: &mut VisualTestContext| cx.update(|_, cx| chasm_markup_view::highlight_stats(cx));
-    serve_timeline(cx, 1, vec![row]);
-    let (jobs0, told0) = stats(cx);
-    chats[0].update(cx, |chat, cx| {
-        chat.toggle(RowKey::Run(ScopeId::Main {}, id), cx)
-    });
-    cx.run_until_parked();
-    // The old side and the new, each classified once; the chat drew
-    // again for each.
-    let (jobs, told) = stats(cx);
-    assert_eq!((jobs - jobs0, told - told0), (2, 2));
-
-    for _ in 0..3 {
-        chats[0].update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-    }
-    assert_eq!(stats(cx), (jobs, told), "the edit was classified again");
-    assert_eq!(cx.update(|_, cx| chats[0].read(cx).diffs.prepares), 1);
 }

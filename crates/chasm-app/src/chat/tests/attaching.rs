@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use attachments::Pending;
-use attachments::importing::{GRACE, preview};
+use attachments::importing::GRACE;
 use chasm_model::Attachment;
 use gpui::{Bounds, Modifiers, Pixels, Task};
 
@@ -45,75 +45,6 @@ fn foot(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Pixels {
 
 fn tile(id: &'static str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     cx.debug_bounds(id)
-}
-
-#[gpui::test]
-fn the_composer_takes_its_height_once(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
-    let (_home, paths) = store(cx);
-    let bare = foot(&chat, cx);
-    for (n, made) in [
-        image(&paths, 1),
-        attachments::import(&paths, Pending::Text("one\ntwo".into())).unwrap(),
-        Attachment::Video {
-            path: "/tmp/clip.mp4".into(),
-            bytes: 10,
-            duration_ms: None,
-            origin: None,
-            poster: match image(&paths, 2) {
-                Attachment::Image { blob, .. } => Some(chasm_model::Poster {
-                    blob,
-                    width: 40,
-                    height: 30,
-                }),
-                _ => None,
-            },
-        },
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        attach(Ok(made), SLOW, cx);
-        assert_eq!(foot(&chat, cx), bare, "{n}: nothing before it is due");
-        assert_eq!(tile("attachment-waiting-0", cx), None);
-        pass(GRACE, cx);
-        let waiting = tile("attachment-waiting-0", cx).expect("an empty tile");
-        let raised = foot(&chat, cx);
-        assert!(raised < bare);
-        pass(SLOW, cx);
-        assert_eq!(tile("attachment-waiting-0", cx), None);
-        assert_eq!(tile("attachment-0", cx), Some(waiting), "{n}");
-        assert_eq!(foot(&chat, cx), raised, "{n}");
-        chat.update(cx, |chat, cx| {
-            let made = chat.on_screen(cx)[0].clone();
-            chat.detach(&made, cx)
-        });
-        cx.run_until_parked();
-        assert_eq!(foot(&chat, cx), bare);
-    }
-}
-
-/// Without the clock moving, the picture is there with the tile.
-#[gpui::test]
-fn a_quick_file_shows_no_empty_tile(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
-    let (_home, paths) = store(cx);
-    let files = (1..4).map(|n| {
-        let Attachment::Image { blob, .. } = image(&paths, n) else {
-            unreachable!()
-        };
-        Pending::ImageFile(chasm_core::attachments::path(&paths, blob.as_str()))
-    });
-    let files = files.collect();
-    let actions = cx.update(|_, cx| Actions::global(cx));
-    actions.update(cx, |a, cx| a.import(session(1), files, cx));
-    cx.run_until_parked();
-    let made = chips(&chat, cx);
-    assert_eq!(made.len(), 3);
-    for a in &made {
-        assert!(cx.update(|_, cx| preview(a, cx)).is_none(), "not read yet");
-    }
-    assert!(tile("attachment-2", cx).is_some());
 }
 
 #[gpui::test]

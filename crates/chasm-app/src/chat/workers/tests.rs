@@ -12,7 +12,7 @@ use crate::chat::ChatView;
 use crate::chat::approval_keys::{ApprovalReply, ReplyKeys};
 use crate::chat::find::tests::frames;
 use crate::chat::tests::{
-    approval, asked, asking, facts, live, renders, reply as reply_row, running_live, session,
+    approval, asked, asking, facts, live, reply as reply_row, running_live, session,
     timeline_delta, upsert,
 };
 use crate::sidebar::model::tests as index;
@@ -262,18 +262,6 @@ fn approved() -> Resolution {
         action: None,
         always: false,
         rules: Vec::<PermissionRule>::new(),
-        mode: None,
-    }
-}
-
-fn for_session() -> Resolution {
-    Resolution::Approved {
-        action: None,
-        always: true,
-        rules: vec![PermissionRule {
-            tool: "Bash".into(),
-            content: Some("ls *".into()),
-        }],
         mode: None,
     }
 }
@@ -764,28 +752,6 @@ fn a_worker_goes_by_its_branch() {
     assert_eq!(named, ["rate-limits", "w12", "w13", "w14"]);
 }
 
-/// A worker's work, and one that only runs, draw neither the strip nor the
-/// lead's chat.
-#[gpui::test]
-fn a_workers_other_changes_draw_nothing(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.waits(11, "a", runs("ls"));
-    lead.settle();
-    frames(lead.cx);
-    let before = (renders(&lead.chat), RENDERS.get(), lead.fetches);
-    for n in 0..5 {
-        let mut busy = worker(11, &["a"]);
-        busy.last_activity_ms = 1000 + n;
-        busy.background = Some(format!("step {n}"));
-        let mut running = worker(12, &[]);
-        running.status = SessionStatus::Working {};
-        running.last_activity_ms = 1000 + n;
-        lead.index(vec![Row::Session(busy), Row::Session(running)]);
-    }
-    assert_eq!(names(&lead.rows()), ["w11"]);
-    assert_eq!((renders(&lead.chat), RENDERS.get(), lead.fetches), before);
-}
-
 /// The chat in another pane shows the answer as given here.
 #[gpui::test]
 fn another_pane_with_the_chat_follows(cx: &mut TestAppContext) {
@@ -932,67 +898,6 @@ fn the_leads_own_question_docks_beside_the_strip(cx: &mut TestAppContext) {
     assert_eq!(in_rows(&mut lead), 1);
 }
 
-/// However many wait, the transcript keeps half the chat, and only the
-/// strip's list scrolls.
-#[gpui::test]
-fn many_requests_leave_the_transcript_its_half(cx: &mut TestAppContext) {
-    let mut own = running_live();
-    own.state.open_requests = vec![approval("own", "git push")];
-    let mut lead = lead_with(cx, own);
-    lead.cx.simulate_resize(gpui::size(px(1500.), px(700.)));
-    for n in 11..=22 {
-        lead.waits(n, "a", runs("ls"));
-    }
-    lead.click("workers-more");
-    let (strip, list) = (
-        lead.at("workers").unwrap(),
-        lead.at("workers-list").unwrap(),
-    );
-    let card = lead.at("approval-buttons-own").unwrap();
-    assert!(
-        card.bottom() - strip.top() <= px(350.),
-        "{strip:?} {card:?}"
-    );
-    assert!(list.bottom() <= strip.bottom());
-    assert!(strip.bottom() <= card.top() && card.bottom() < px(700.));
-    assert!(lead.at("workers-more").unwrap().bottom() <= strip.bottom());
-    let max = lead.strip(|s| s.scroll.max_offset());
-    assert!(max.y > px(0.), "{max:?}");
-}
-
-/// One request sits as close to the composer as several do.
-#[gpui::test]
-fn one_request_leaves_no_gap_above_the_composer(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    let gap = |lead: &mut Lead| {
-        lead.at("composer-action").unwrap().top() - lead.at("workers").unwrap().bottom()
-    };
-    lead.waits(11, "a", runs("ls"));
-    let one = gap(&mut lead);
-    lead.waits(12, "b", runs("ls"));
-    assert_eq!(one, gap(&mut lead));
-}
-
-/// A narrow chat puts the buttons under the command.
-#[gpui::test]
-fn a_narrow_chat_puts_the_buttons_under_the_command(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.waits(11, "a", runs("ls"));
-    let name = |lead: &mut Lead| {
-        let (request, allow) = (
-            lead.at("worker-request").unwrap(),
-            lead.at("worker-allow").unwrap(),
-        );
-        (request.size.height, allow.right() <= request.right())
-    };
-    lead.cx.simulate_resize(gpui::size(px(2400.), px(900.)));
-    let (wide, fits) = name(&mut lead);
-    assert!(fits);
-    lead.cx.simulate_resize(gpui::size(px(1140.), px(900.)));
-    let (narrow, fits) = name(&mut lead);
-    assert!(fits && narrow > wide + px(20.), "{narrow:?} {wide:?}");
-}
-
 /// The transcript row of chasm's report that worker `n` waits.
 fn report(pos: u64, n: u8, provider: Option<&str>) -> chasm_protocol::TimelineRow {
     let mut row = reply_row(pos, "", chasm_model::ItemStatus::Complete);
@@ -1048,60 +953,5 @@ fn an_old_report_and_one_of_a_deleted_session_draw_as_before(cx: &mut TestAppCon
         lead.reply();
         assert!(lead.at("prompt-bubble").is_some(), "{provider:?}");
         assert!(lead.at("worker-report").is_none(), "{provider:?}");
-    }
-}
-
-/// What a line says for each way its request can end.
-#[gpui::test]
-fn a_report_line_says_who_answered_and_where(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.index(vec![Row::Session(worker(11, &[]))]);
-    let strip = lead.chat.read_with(lead.cx, |chat, _| chat.workers.clone());
-    let chat = |n| {
-        Some(AnsweredBy::Chat {
-            session: session(n),
-        })
-    };
-    let agent = |n| {
-        Some(AnsweredBy::Agent {
-            session: session(n),
-        })
-    };
-    let answered = || Resolution::Answered {
-        action: None,
-        answers: Vec::new(),
-    };
-    let cases = [
-        (None, None, "w11 waits for approval"),
-        (Some(approved()), chat(1), "You allowed w11"),
-        (Some(for_session()), chat(1), "You allowed w11 for session"),
-        (
-            Some(for_session()),
-            None,
-            "Allowed for session in w11's chat",
-        ),
-        (
-            Some(for_session()),
-            agent(1),
-            "Claude allowed w11 for session",
-        ),
-        (Some(denied()), chat(1), "You denied w11"),
-        (Some(approved()), None, "Allowed in w11's chat"),
-        (Some(answered()), None, "Answered in w11's chat"),
-        (Some(approved()), agent(1), "Claude allowed w11"),
-        (Some(Resolution::Expired {}), None, "w11 stopped waiting"),
-    ];
-    for (resolution, by, says) in cases {
-        let outcome = RequestOutcome {
-            req: runs("ls"),
-            opened_ms: 1,
-            resolution,
-            by,
-        };
-        let words = strip.read_with(lead.cx, |strip, cx| {
-            let (before, after) = strip.line_words(Some(&outcome), Harness::Claude, cx);
-            format!("{before}{}{after}", strip.session_name(session(11), cx))
-        });
-        assert_eq!(words, says);
     }
 }

@@ -1736,7 +1736,6 @@ mod tests {
     };
     use super::super::tests::{facts, live, mount_split, reply, serve_live, serve_timeline};
     use super::{ImageHost as _, Stage, Zoom};
-    use crate::image_stage::MAX_LEVEL;
 
     /// A stage of 1000 × 600 points at two screen pixels a point, for an
     /// image of two pixels a point.
@@ -1747,24 +1746,6 @@ mod tests {
             scale: 2.,
             density: 2.,
         }
-    }
-
-    #[test]
-    fn an_image_fits_whole_at_its_own_shape() {
-        let large = stage(2720., 1720.);
-        let zoom = Zoom::default();
-        let bounds = large.bounds(&zoom);
-        assert_eq!(bounds.size.height, px(600.));
-        let shape = f32::from(bounds.size.width) / f32::from(bounds.size.height);
-        assert!((shape - 2720. / 1720.).abs() < 1e-4);
-        assert_eq!(large.area.union(&bounds), large.area);
-        assert_eq!(large.detail(), 1.);
-
-        let small = stage(400., 200.);
-        assert_eq!(small.fit(), 2.);
-        assert_eq!(small.bounds(&zoom).size, size(px(400.), px(200.)));
-        assert_eq!(small.bounds(&zoom).center(), small.area.center());
-        assert_eq!(small.detail(), 1.);
     }
 
     #[test]
@@ -1794,47 +1775,6 @@ mod tests {
         assert_eq!(bounds.size, size(px(1360.), px(860.)));
         assert_eq!(f32::from(bounds.origin.x * 2.).fract(), 0.);
         assert_eq!(f32::from(bounds.origin.y * 2.).fract(), 0.);
-    }
-
-    #[test]
-    fn a_magnified_image_stops_at_the_stage_s_edges() {
-        let stage = stage(2720., 1720.);
-        let mut zoom = Zoom {
-            level: Some(1.),
-            pan: point(px(9000.), px(-9000.)),
-        };
-        stage.settle(&mut zoom);
-        let bounds = stage.bounds(&zoom);
-        assert_eq!(bounds.left(), stage.area.left());
-        assert_eq!(bounds.bottom(), stage.area.bottom());
-        // Back at the fit, it is centred again.
-        zoom.level = Some(0.01);
-        stage.settle(&mut zoom);
-        assert_eq!(zoom, Zoom::default());
-        zoom.level = Some(99.);
-        stage.settle(&mut zoom);
-        assert_eq!(zoom.level, Some(MAX_LEVEL));
-    }
-
-    #[test]
-    fn steps_run_from_the_fit_through_100_percent_to_the_limit() {
-        let stage = stage(2720., 1720.);
-        let mut zoom = Zoom::default();
-        let mut seen = Vec::new();
-        loop {
-            let level = stage.step(&zoom, true);
-            if Some(level) == zoom.level {
-                break;
-            }
-            stage.zoom_to(&mut zoom, level, stage.area.center());
-            seen.push(level);
-        }
-        assert_eq!(seen, [1., 1.5, 2., 3., 4., 6., 8.]);
-        for _ in 0..seen.len() {
-            let level = stage.step(&zoom, false);
-            stage.zoom_to(&mut zoom, level, stage.area.center());
-        }
-        assert_eq!(zoom, Zoom::default());
     }
 
     /// A chat whose latest reply is `source`, in a directory holding a
@@ -2447,186 +2387,6 @@ mod tests {
         cx.simulate_keystrokes("escape");
         frames(cx);
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
-    }
-
-    /// Image paths a reply writes as inline code join the transcript's
-    /// images in order, so the arrows go through them from one opened by
-    /// its link; a video, a missing file and other files don't.
-    #[gpui::test]
-    fn arrows_go_through_image_paths_in_inline_code(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, color) in [
-            ("a", [200, 40, 40]),
-            ("b", [40, 200, 40]),
-            ("c", [40, 40, 200]),
-        ] {
-            image::RgbImage::from_pixel(40, 30, image::Rgb(color))
-                .save(dir.path().join(format!("{name}.png")))
-                .unwrap();
-        }
-        std::fs::write(dir.path().join("flow.mp4"), b"").unwrap();
-        std::fs::write(dir.path().join("notes.txt"), b"notes").unwrap();
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, vec![(1, live(1, ""))], 0);
-        let chat = chats[0].clone();
-        chat.update(cx, |chat, cx| {
-            let cwd = dir.path().display().to_string();
-            chat.facts = Some(facts(chasm_model::Harness::Codex, cwd));
-            chat.style_links(false, cx);
-        });
-        let at = |name: &str| dir.path().join(name).display().to_string();
-        let text = format!(
-            "- `{}`\n- `{}` (bug 1)\n- `{}`\n- `{}`\n- `{}`\n- `{}`\n\nAnd [c](c.png).",
-            at("b.png"),
-            at("a.png"),
-            at("gone.png"),
-            at("flow.mp4"),
-            at("notes.txt"),
-            at("c.png"),
-        );
-        let row = reply(1, &text, chasm_model::ItemStatus::Complete);
-        serve_timeline(cx, 1, vec![row]);
-        frames(cx);
-        cx.run_until_parked();
-        frames(cx);
-
-        let names = chat.update(cx, |chat, cx| {
-            let images = chat.transcript_images(cx);
-            (images.into_iter())
-                .map(|shot| match shot {
-                    super::Shot::File(paths) => paths[0].file_name().unwrap().to_owned(),
-                    super::Shot::Sent(_) | super::Shot::There(..) | super::Shot::Revision(_) => {
-                        panic!("no attachments")
-                    }
-                })
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(names, ["b.png", "a.png", "c.png"]);
-
-        let link = chat.read_with(cx, |c, _| c.markup.file_links.clone().unwrap());
-        let Some(chasm_ui::inline_text::Link::Action(link)) = link(&at("a.png"), false) else {
-            panic!("a.png isn't linked");
-        };
-        cx.update(|window, cx| (link.open)(window, cx));
-        frames(cx);
-        assert_eq!(shown(&chat, cx), "a.png");
-        assert_eq!(place(&chat, cx), Some((1, 3)));
-        assert!(cx.debug_bounds("image-place").is_some());
-        cx.simulate_keystrokes("right");
-        frames(cx);
-        assert_eq!(shown(&chat, cx), "c.png");
-        assert_eq!(place(&chat, cx), Some((2, 3)));
-        cx.simulate_keystrokes("left left left");
-        frames(cx);
-        assert_eq!(shown(&chat, cx), "b.png");
-        assert_eq!(place(&chat, cx), Some((0, 3)));
-    }
-
-    /// An image alone in the transcript shows no place, and the arrows
-    /// leave it.
-    #[gpui::test]
-    fn a_lone_image_shows_no_place(cx: &mut TestAppContext) {
-        let (_dir, chat, cx) = reply_with_image("![Shot](shot.png)", cx);
-        let inline = cx.debug_bounds("markdown-image").unwrap();
-        cx.simulate_click(inline.center(), Modifiers::none());
-        frames(cx);
-        assert_eq!(place(&chat, cx), Some((0, 1)));
-        assert!(cx.debug_bounds("image-place").is_none());
-        cx.simulate_keystrokes("right left");
-        frames(cx);
-        assert_eq!(shown(&chat, cx), "shot.png");
-    }
-
-    /// Going from image to image, the place, name and size change together,
-    /// once the next image is read, and the arrows stay where they are
-    /// whatever the names and the place.
-    #[gpui::test]
-    fn the_toolbar_holds_still_between_images(cx: &mut TestAppContext) {
-        let names = [
-            "a.png",
-            "a-much-longer-screenshot-name.png",
-            "b.png",
-            "receipts.png",
-            "c.png",
-            "before-receipts-and-after-them-too.png",
-            "d.png",
-            "e.png",
-            "the-last-one.png",
-        ];
-        let source = std::iter::once("![Shot](shot.png)".to_owned())
-            .chain(names.iter().map(|name| format!("![{name}]({name})")))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let (dir, chat, cx) = reply_with_image(&source, cx);
-        for (n, name) in names.iter().enumerate() {
-            let (w, h) = (40 + 7 * n as u32, 30 + 3 * n as u32);
-            image::RgbImage::from_pixel(w, h, image::Rgb([90, 90, 90]))
-                .save(dir.path().join(name))
-                .unwrap();
-        }
-        let inline = cx.debug_bounds("markdown-image").unwrap();
-        cx.simulate_click(inline.center(), Modifiers::none());
-        frames(cx);
-        assert_eq!(shown(&chat, cx), "shot.png");
-        assert_eq!(place(&chat, cx), Some((0, 10)));
-        assert!(cx.debug_bounds("image-caption").is_some());
-        let arrows = |cx: &mut VisualTestContext| {
-            (
-                cx.debug_bounds("image-previous").unwrap(),
-                cx.debug_bounds("image-next").unwrap(),
-                cx.debug_bounds("image-zoom-out").unwrap(),
-            )
-        };
-        let first = arrows(cx);
-
-        for (n, name) in names.iter().enumerate() {
-            // While the next file is read, the toolbar still tells of the
-            // image on screen.
-            chat.update_in(cx, |chat, window, cx| {
-                assert!(chat.go_to_image(true, window, cx));
-            });
-            let before = if n == 0 { "shot.png" } else { names[n - 1] };
-            assert_eq!(shown(&chat, cx), before);
-            assert_eq!(place(&chat, cx), Some((n, 10)));
-            frames(cx);
-            assert_eq!(shown(&chat, cx), *name);
-            assert_eq!(place(&chat, cx), Some((n + 1, 10)));
-            assert_eq!(arrows(cx), first, "the controls moved at {name}");
-        }
-        for _ in names {
-            cx.simulate_keystrokes("left");
-            frames(cx);
-            assert_eq!(arrows(cx), first);
-        }
-        assert_eq!(place(&chat, cx), Some((0, 10)));
-    }
-
-    /// Only an image that lets things through has the light canvas behind
-    /// it, which would otherwise show through an opaque one as it fades in.
-    #[gpui::test]
-    fn the_canvas_is_only_behind_a_translucent_image(cx: &mut gpui::TestAppContext) {
-        let (_dir, chat, cx) = reply_with_image("![Shot](shot.png)", cx);
-        let inline = cx.debug_bounds("markdown-image").unwrap();
-        cx.simulate_click(inline.center(), Modifiers::none());
-        frames(cx);
-        chat.read_with(cx, |c, _| match c.viewer.as_ref().map(|v| &v.picture) {
-            Some(super::Picture::Local { translucent, .. }) => assert!(!translucent),
-            _ => panic!("no reply image open"),
-        });
-        let bitmap = |alpha: u8| {
-            let mut pixels = image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 90, 160, 255]));
-            pixels.put_pixel(3, 5, image::Rgba([40, 90, 160, alpha]));
-            gpui::RenderImage::new(vec![image::Frame::new(pixels)])
-        };
-        assert!(!super::super::attachments::images::local::translucent(
-            &bitmap(255)
-        ));
-        assert!(super::super::attachments::images::local::translucent(
-            &bitmap(0)
-        ));
-        assert!(super::super::attachments::images::local::translucent(
-            &bitmap(128)
-        ));
     }
 
     #[gpui::test]

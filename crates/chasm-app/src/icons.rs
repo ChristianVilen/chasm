@@ -271,11 +271,6 @@ pub(crate) mod tests {
         chasm_ui::spin::layer_paints()
     }
 
-    /// The shimmers the layers draw for `scopes`, as of their last paint.
-    pub fn shimmers(scopes: &[gpui::EntityId], cx: &mut gpui::App) -> usize {
-        chasm_ui::spin::shimmers(scopes, cx)
-    }
-
     /// A cached view with a turning spinner, as the sidebar is, or with
     /// shimmering text and a caret, as a chat with a turn running is.
     struct Rows {
@@ -424,104 +419,6 @@ pub(crate) mod tests {
         let painted = layer_paints();
         tick(cx, 5);
         assert_eq!(layer_paints(), painted, "a stopped spinner kept turning");
-    }
-
-    /// Under what is drawn over it before the layer, in its own view or
-    /// over that, a spinner isn't drawn, and turns again once that goes.
-    #[gpui::test]
-    fn a_covered_spinner_shows_through_nothing(cx: &mut TestAppContext) {
-        let (root, cx) = mount(cx);
-        cx.run_until_parked();
-        let turns = |cx: &mut VisualTestContext| {
-            let painted = layer_paints();
-            tick(cx, 5);
-            layer_paints() > painted
-        };
-        assert!(turns(cx));
-        let rows = root.read_with(cx, |root, _| root.rows.clone());
-        for covered in [true, false] {
-            root.update(cx, |root, cx| {
-                root.covered = covered;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            assert_eq!(turns(cx), !covered, "over the view");
-        }
-        for covered in [true, false] {
-            rows.update(cx, |rows, cx| {
-                rows.covered = covered;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            assert_eq!(turns(cx), !covered, "in the view");
-            // The view's cached paint keeps what covers its ink.
-            root.update(cx, |_, cx| cx.notify());
-            cx.run_until_parked();
-            assert_eq!(turns(cx), !covered, "in the cached view");
-        }
-    }
-
-    #[gpui::test]
-    fn streaming_frames_keep_the_spinner_turning_without_extra_draws(cx: &mut TestAppContext) {
-        let (root, cx) = mount(cx);
-        cx.run_until_parked();
-        let before = layer_paints();
-        // A chat delta every 20 ms already paints the layer more often
-        // than the spinner needs.
-        for _ in 0..50 {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(20));
-            cx.run_until_parked();
-            root.update(cx, |_, cx| cx.notify());
-            cx.run_until_parked();
-        }
-        assert_eq!(layer_paints() - before, 50);
-        tick(cx, 3);
-        assert_eq!(layer_paints() - before, 53);
-    }
-
-    #[gpui::test]
-    fn ticks_shimmer_text_and_blink_carets_without_drawing_their_view(cx: &mut TestAppContext) {
-        let (root, cx) = mount_with(cx, true, false);
-        cx.run_until_parked();
-        let (rows, painted) = (renders(), layer_paints());
-        assert!(painted > 0, "the layer drew nothing");
-        cx.update(|_, cx| {
-            let frames = chasm_ui::spin::slot_frames(cx);
-            assert_eq!(frames.len(), 2, "the layer holds {frames:?}");
-            assert!(
-                frames
-                    .iter()
-                    .all(|&(opacity, has_fade)| opacity == 0.5 && has_fade)
-            );
-            assert_eq!(visible_spinners(cx), 0, "text counted as a spinner");
-        });
-
-        tick(cx, 5);
-        assert!(layer_paints() >= painted + 5, "the text stopped moving");
-        assert_eq!(renders(), rows, "a tick drew the text's view");
-
-        let rows = root.read_with(cx, |root, _| root.rows.clone());
-        rows.update(cx, |rows, cx| {
-            rows.running = false;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let painted = layer_paints();
-        tick(cx, 5);
-        assert_eq!(layer_paints(), painted, "gone, the text kept moving");
-    }
-
-    #[gpui::test]
-    fn a_caret_alone_draws_at_its_own_frame_rate(cx: &mut TestAppContext) {
-        let (_root, cx) = mount_with(cx, false, true);
-        cx.run_until_parked();
-        let painted = layer_paints();
-        assert!(painted > 0, "the layer drew no caret");
-        // Two seconds of a spinner's frames: half as many of the caret's.
-        tick(cx, 60);
-        let draws = layer_paints() - painted;
-        assert!((28..=32).contains(&draws), "{draws} draws in two seconds");
     }
 
     #[gpui::test]

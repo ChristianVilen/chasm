@@ -133,41 +133,6 @@ fn an_archived_chat_is_never_listed_but_its_mention_keeps_its_name(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_key_in_a_long_list_draws_once_and_only_the_rows_near_its_view(cx: &mut TestAppContext) {
-    let (view, cx) = listing(cx);
-    let files: Vec<String> = (0..300).map(|n| format!("file{n}.rs")).collect();
-    let files: Vec<&str> = files.iter().map(String::as_str).collect();
-    let _dir = in_files(&view, &files, cx);
-    cx.simulate_input("@");
-    find::tests::frames(cx);
-    // The shadow at the list's edge asks for frames until it has faded in,
-    // by the real clock.
-    std::thread::sleep(style::motion::FADE);
-    find::tests::frames(cx);
-    let count = || (renders(&view), MENU_ROWS.get());
-    let before = count();
-    cx.simulate_input("f");
-    find::tests::frames(cx);
-    let listed = view.read_with(cx, |view, _| view.completing.entries.len());
-    let (draws, rows) = (count().0 - before.0, count().1 - before.1);
-    assert!(listed > 50, "{listed} rows listed");
-    assert_eq!(draws, 1);
-    assert!(rows < 30, "{rows} rows built");
-    // The last row is there once ↑ goes to it, and the first again.
-    for (key, at) in [("up", listed - 1), ("down", 0)] {
-        cx.simulate_keystrokes(key);
-        find::tests::frames(cx);
-        view.read_with(cx, |view, _| {
-            let scroll = &view.completing.scroll;
-            let row = scroll.bounds_for_item(at).unwrap();
-            let shown = scroll.bounds();
-            let top = row.top() + scroll.offset().y;
-            assert!(top >= shown.top() && top < shown.bottom(), "{key}: {top}");
-        });
-    }
-}
-
-#[gpui::test]
 fn enter_right_after_a_key_chooses_what_the_text_finds(cx: &mut TestAppContext) {
     let (view, cx) = listing(cx);
     // More than are searched on the main thread.

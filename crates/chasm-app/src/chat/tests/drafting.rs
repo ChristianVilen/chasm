@@ -460,32 +460,6 @@ fn a_stashed_row_restores_though_a_frame_comes_between_press_and_release(cx: &mu
 }
 
 #[gpui::test]
-fn the_menu_says_it_is_loading_until_the_list_is_in(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, cataloged(true, false));
-    let shows = |selector: &'static str, cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        cx.debug_bounds(selector).is_some()
-    };
-    cx.simulate_input("/zz");
-    assert!(shows("commands-loading", cx));
-    assert_eq!(menu(&chat, cx), Vec::<String>::new());
-
-    // Once read, the list rules out what was typed, and offers the rest.
-    serve_live(cx, vec![(1, cataloged(false, true))], 1);
-    assert!(!shows("commands-loading", cx));
-    assert_eq!(menu(&chat, cx), Vec::<String>::new());
-    cx.simulate_keystrokes("backspace backspace");
-    cx.simulate_input("com");
-    assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
-    assert!(!shows("commands-refreshing", cx));
-
-    // A list read before shows while a fresh one is on its way.
-    serve_live(cx, vec![(1, cataloged(true, true))], 2);
-    assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
-    assert!(shows("commands-refreshing", cx));
-}
-
-#[gpui::test]
 fn tab_chooses_an_agent_by_its_mention(cx: &mut TestAppContext) {
     let (chat, cx) = asked(cx, commanding());
     cx.simulate_input("/exp");

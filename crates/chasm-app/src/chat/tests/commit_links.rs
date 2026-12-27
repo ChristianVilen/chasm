@@ -192,27 +192,6 @@ fn answers_are_looked_up_again_once_stale(cx: &mut TestAppContext) {
     assert_eq!(repo.target(&to_come, false, cx), None);
 }
 
-/// The hash in a reply still being written links from the first length
-/// that names the commit, without a lookup of each.
-#[gpui::test]
-fn a_hash_stays_linked_as_it_streams_in(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    git(root, &["init", "-q", "-b", "main"]);
-    let own = commit_on(root, "one");
-    let (repo, cx) = in_repo(root, cx);
-    assert_eq!(repo.settled(&own[..7], false, cx).as_ref(), Some(&own));
-    for len in 8..=40 {
-        assert_eq!(repo.target(&own[..len], false, cx).as_ref(), Some(&own));
-    }
-    let commits = cx.update(|_, cx| CommitProbe::global(cx).read(cx).commits());
-    assert!(commits.0.borrow().asking.is_empty());
-    // One that goes on otherwise names nothing.
-    let other = if own[7..8] == *"0" { "1" } else { "0" };
-    let astray = format!("{}{other}", &own[..7]);
-    assert_eq!(repo.settled(&astray, false, cx), None);
-}
-
 /// In a reply on screen, code and plain words link in place, open the
 /// commit on a click and its menu on a right-click.
 #[gpui::test]

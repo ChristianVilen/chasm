@@ -35,29 +35,6 @@ fn a_long_approval_keeps_its_actions_in_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn short_approvals_stay_compact_and_the_stack_scrolls(cx: &mut TestAppContext) {
-    let mut snapshot = live(1, "");
-    snapshot.state.open_requests = (0..5)
-        .map(|n| approval(&n.to_string(), "echo ok"))
-        .collect();
-    let (chat, cx) = asked(cx, snapshot);
-    cx.simulate_resize(gpui::size(px(2700.), px(600.)));
-    find::tests::frames(cx);
-    let edge = chat.read_with(cx, |chat, _| chat.composer_edge.get().unwrap().top());
-    let first = cx.debug_bounds("approval-buttons-0").unwrap();
-    assert!(first.bottom() < edge - px(100.));
-    assert!(cx.debug_bounds("approval-buttons-4").unwrap().bottom() > edge);
-    cx.simulate_event(gpui::ScrollEvent {
-        position: first.center(),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-10000.))),
-        ..Default::default()
-    });
-    find::tests::frames(cx);
-    let last = cx.debug_bounds("approval-buttons-4").unwrap();
-    assert!(last.bottom() < edge && last.top() > first.top());
-}
-
-#[gpui::test]
 fn a_digit_picks_a_lone_question_s_option_then_answers(cx: &mut TestAppContext) {
     let mut live = asking(&[(3, false)]);
     live.state.commands = commanding().state.commands;

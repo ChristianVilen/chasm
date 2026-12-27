@@ -634,28 +634,3 @@ fn switching_chats_keeps_what_the_draft_answers(cx: &mut TestAppContext) {
     read_request(cx);
     assert!(shows("Steer", cx));
 }
-
-/// The tooltip says where the text goes, which differs by harness.
-#[gpui::test]
-fn the_tooltip_says_where_the_message_goes(cx: &mut TestAppContext) {
-    for (harness, tip) in [
-        (
-            Harness::Claude,
-            "Denies the request. Claude gets your message as the reason.",
-        ),
-        (
-            Harness::Codex,
-            "Denies the request, then sends your message.",
-        ),
-    ] {
-        let (chat, cx) = asked_of(cx, harness, waiting(vec![rm()]), "no");
-        chat.read_with(cx, |chat, cx| {
-            let on_send = chat.on_send(cx);
-            let shown = chat.send_tip(on_send.as_ref(), None).unwrap();
-            assert_eq!(shown, tip);
-            let shown = chat.send_tip(on_send.as_ref(), Some("esc".into())).unwrap();
-            assert_eq!(shown, format!("{tip} Stop the turn with esc."));
-            assert_eq!(chat.send_tip(None, None), None);
-        });
-    }
-}

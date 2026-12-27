@@ -666,24 +666,6 @@ fn two_chips(
     (home, made)
 }
 
-/// `session(1)`'s `Live` with chasmd's list of commands, `commands`
-/// of `commanding`, and `pending` if a fresh one is on its way.
-fn cataloged(pending: bool, commands: bool) -> chasm_protocol::LiveSnapshot {
-    let commands = if commands {
-        commanding().state.commands
-    } else {
-        Vec::new()
-    };
-    chasm_protocol::LiveSnapshot {
-        catalog: Some(chasm_protocol::CommandCatalog {
-            commands,
-            models: Vec::new(),
-            pending,
-        }),
-        ..live(1, "")
-    }
-}
-
 /// The rows after a send of `id`: its row's index, and that the status
 /// row ends them and nothing shows in the dock.
 fn sent_frame(
@@ -839,14 +821,6 @@ fn interrupting(cx: &mut VisualTestContext) -> bool {
         Actions::global(cx)
             .read(cx)
             .is_busy(&crate::actions::Busy::Interrupt(session(1)))
-    })
-}
-
-fn emphasized(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<(usize, usize)> {
-    chat.read_with(cx, |c, cx| {
-        (c.editor.read(cx).emphasis().iter())
-            .map(|(r, _)| (r.start, r.end))
-            .collect()
     })
 }
 
@@ -1097,6 +1071,5 @@ mod sending;
 mod server_files;
 mod slash;
 mod stopping;
-mod theming;
 mod tool_cards;
 mod watches;

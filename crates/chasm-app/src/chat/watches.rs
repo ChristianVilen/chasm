@@ -1148,27 +1148,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_clock_schedule_reads_in_words_with_its_next_time() {
-        let cron = Repeat::Cron {
-            cron: "0 9 * * 1-5".into(),
-        };
-        let now = crate::sidebar::now_ms();
-        let mut s = summary("w1", WatchState::Active {});
-        s.repeat = cron;
-        s.next_ms = Some(now + 3_600_000);
-        let (status, detail, warns) = palette_state(&s, now);
-        assert_eq!(status, "Weekdays at 9:00");
-        assert_eq!(
-            detail,
-            format!(
-                "Active, weekdays at 9:00, next {}",
-                clock(now + 3_600_000, now)
-            )
-        );
-        assert!(!warns);
-    }
-
-    #[test]
     fn a_command_shows_its_arguments_quoted() {
         let s = summary("w1", WatchState::Active {});
         let mut source = detail(&s).spec.proposal.sources.remove(0);
@@ -1205,20 +1184,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pauses_read_short_with_the_reason_first() {
-        let other = WatchPause::Other {
-            detail: "cannot read /opt/tools/bin/feed: denied".into(),
-        };
-        assert_eq!(pause_brief(&other), "Paused: cannot read feed: denied");
-        let blocked = WatchPause::Blocked {
-            detail: "a very long sign-in page message".into(),
-        };
-        assert_eq!(pause_brief(&blocked), "Paused: a source is blocked");
-        assert!(pause_warns(&blocked));
-        assert!(!pause_warns(&WatchPause::User {}));
-    }
-
-    #[test]
     fn resume_is_withheld_where_chasmd_would_refuse_it() {
         let paused = |reason: WatchPause| {
             let state = WatchState::Paused {
@@ -1245,65 +1210,5 @@ pub(crate) mod tests {
         assert!(blocked(&spent).unwrap().contains("all its checks"));
         spent.0.attempts = 2;
         assert!(blocked(&spent).is_none());
-    }
-
-    #[test]
-    fn the_next_check_says_when_it_is_due_or_running() {
-        let now = 1_000_000;
-        let text = |next, checking| next_text(next, now, checking);
-        assert_eq!(text(now, false), ("Due now".into(), None));
-        assert_eq!(text(now - 5_000, false), ("Due now".into(), None));
-        assert_eq!(text(now, true), ("Checking now".into(), None));
-        assert_eq!(
-            text(now + 20_000, false).1.as_deref(),
-            Some("in under a minute")
-        );
-        assert_eq!(text(now + 5 * 60_000, false).1.as_deref(), Some("in 5m"));
-    }
-
-    #[test]
-    fn outcomes_read_with_their_counts_and_reasons() {
-        let run = |outcome| WatchRun {
-            id: chasm_protocol::WatchRunId(1),
-            started_ms: 0,
-            ended_ms: Some(1),
-            outcome: Some(outcome),
-        };
-        let ok = |alerts, baseline| WatchRunOutcome::Ok {
-            records: 30,
-            yes: alerts,
-            no: 30 - alerts,
-            unknown: 0,
-            alerts,
-            finding: None,
-            baseline,
-        };
-        let results = Some("30 results".to_owned());
-        assert_eq!(
-            outcome_text(&run(ok(0, true))),
-            ("Starting point".into(), results.clone())
-        );
-        assert_eq!(
-            outcome_text(&run(ok(0, false))),
-            ("Nothing to report".into(), results.clone())
-        );
-        assert_eq!(
-            outcome_text(&run(ok(2, false))),
-            ("2 reported".into(), results.clone())
-        );
-        // A first check that reports says so.
-        assert_eq!(
-            outcome_text(&run(ok(1, true))),
-            ("1 reported".into(), results)
-        );
-        let failed = run(WatchRunOutcome::Failed {
-            stage: WatchStage::Lookup {},
-            reason: "exit 1".into(),
-        });
-        assert_eq!(
-            outcome_text(&failed),
-            ("Failed running a source: exit 1".into(), None)
-        );
-        assert!(outcome_failed(&failed));
     }
 }

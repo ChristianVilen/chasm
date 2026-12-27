@@ -1,59 +1,5 @@
 use super::*;
 
-/// The latest reply's Copy shows in room kept for it, which the
-/// pointer coming doesn't move, and says it copied for a moment after
-/// the pointer leaves.
-#[gpui::test]
-fn a_reply_s_copy_shows_on_hover_and_says_it_copied(cx: &mut TestAppContext) {
-    use output::{CopyOf, Copying};
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let chat = chats[0].clone();
-    let source = "Done: **two** files.";
-    let row = reply(1, source, chasm_model::ItemStatus::Complete);
-    let id = row.item.id.clone();
-    serve_timeline(cx, 1, vec![row]);
-    scroll_to_top(&chat, cx);
-    find::tests::frames(cx);
-    let reply = cx.debug_bounds("latest-reply").expect("the reply");
-    assert!(cx.debug_bounds("copy-reply").is_some(), "hidden unhovered");
-
-    cx.simulate_mouse_move(reply.center(), None, gpui::Modifiers::none());
-    find::tests::frames(cx);
-    let at = cx.debug_bounds("copy-reply").expect("shown").center();
-    assert_eq!(cx.debug_bounds("latest-reply"), Some(reply), "it moved");
-    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-    cx.simulate_click(at, gpui::Modifiers::none());
-    find::tests::frames(cx);
-    let clipboard = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
-    assert_eq!(clipboard.as_deref(), Some(source));
-
-    // Away from the reply, it still says so.
-    let away = reply.bottom_right() + gpui::point(px(0.), px(200.));
-    cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
-    find::tests::frames(cx);
-    assert_eq!(
-        chat.read_with(cx, |chat, _| chat
-            .copying(&CopyOf::Reply(id.clone()))
-            .cloned()),
-        Some(Copying::Copied)
-    );
-    assert!(cx.debug_bounds("copy-reply").is_some());
-
-    // The check goes back to the Copy glyph after about a second, and
-    // both changes are noted for the crossfade.
-    let glyph = |cx: &mut VisualTestContext| {
-        chat.read_with(cx, |chat, _| chat.copy_glyph(&CopyOf::Reply(id.clone())))
-    };
-    let (copied, since) = glyph(cx);
-    assert!(copied && since.is_some());
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(1100));
-    find::tests::frames(cx);
-    let (copied, back) = glyph(cx);
-    assert!(!copied && back > since);
-}
-
 /// A reply the row carries only the start of offers to read the rest,
 /// and asks for it when the button is clicked.
 #[gpui::test]

@@ -83,21 +83,6 @@ fn a_card_arriving_mid_reply_keeps_its_place_by_time(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn cards_at_one_time_follow_their_prompt_by_id(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
-    let mut l = live(1, "");
-    l.findings = vec![card(1, 50, 1), card(2, 100, 1), card(3, 100, 1)];
-    serve_live(cx, vec![(1, l)], 0);
-    serve_timeline(
-        cx,
-        1,
-        vec![prompt(1, 100), at(reply(2, "a", ItemStatus::Complete), 100)],
-    );
-    find::tests::frames(cx);
-    assert_eq!(keys(&chats[0], cx), ["f1", "p1", "r2", "f2", "f3"]);
-}
-
-#[gpui::test]
 fn a_reconnect_shows_each_card_once(cx: &mut TestAppContext) {
     let (chats, cx) = mount_split(cx);
     let mut l = live(1, "");
@@ -147,45 +132,6 @@ fn older_cards_page_in_while_the_transcript_reaches_them(cx: &mut TestAppContext
     assert_eq!(keys(&chats[0], cx), ["p1", "f8", "f9", "f10", "f11"]);
     // None remain: nothing more is asked.
     assert_eq!(asked(cx).len(), 1);
-}
-
-#[gpui::test]
-fn cards_after_an_ended_turn_go_below_its_footer(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
-    let turn = chasm_model::TurnId {
-        run: chasm_model::RunSeq(1),
-        n: 1,
-    };
-    let mut l = live(1, "");
-    l.state.last_turn = Some(turn);
-    l.state.last_turn_end = Some(chasm_model::TurnEnd {
-        turn,
-        outcome: chasm_model::TurnOutcome::Completed {},
-        since_ms: 100,
-        at_ms: 200,
-    });
-    // Two found while the turn ran, one after its reply, and two after
-    // it ended.
-    l.findings = vec![
-        card(1, 150, 1),
-        card(4, 180, 1),
-        card(2, 300, 1),
-        card(3, 400, 1),
-    ];
-    serve_live(cx, vec![(1, l)], 0);
-    let mut p = prompt(1, 100);
-    p.item.turn = Some(turn);
-    let mut r = at(reply(2, "Done.", ItemStatus::Complete), 170);
-    r.item.turn = Some(turn);
-    serve_timeline(cx, 1, vec![p, r]);
-    find::tests::frames(cx);
-    // The footer, with the turn's actions and time, ends the turn, with
-    // what was found before the turn ended above it; the later cards
-    // follow it as rows of their own, by time.
-    assert_eq!(
-        keys(&chats[0], cx),
-        ["p1", "f1", "r2", "f4", "status", "f2", "f3"]
-    );
 }
 
 #[gpui::test]

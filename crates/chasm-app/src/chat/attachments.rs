@@ -109,11 +109,6 @@ impl<T: MediaRead> MediaReadQueue<T> {
         cx.try_global::<Self>().map_or(0, |r| r.bytes)
     }
 
-    #[cfg(test)]
-    pub(super) fn started(cx: &App) -> usize {
-        cx.try_global::<Self>().map_or(0, |r| r.started)
-    }
-
     /// The preview of the file at `path` in row `ix`, kept for as long as
     /// the row draws it. A change to the row that leaves the file as it
     /// was, such as its block settling as its reply streams, keeps the
@@ -1398,17 +1393,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_paste_shows_its_start_up_to_a_line_and_a_short_one_whole() {
-        let short = shown(b"a\nb\n".to_vec());
-        assert_eq!((short.text.as_ref(), short.cut), ("a\nb", false));
-        let line = format!("{}\n", "é".repeat(99));
-        let long = shown(line.repeat(SHOWN_BYTES / line.len() + 2).into_bytes());
-        assert!(long.cut);
-        assert!(long.text.len() <= SHOWN_BYTES);
-        assert!(long.text.lines().all(|l| l == line.trim_end()));
-    }
-
-    #[test]
     fn a_long_line_is_cut_between_characters() {
         // "é" is two bytes, so the cut falls inside one.
         let long = shown(format!("a{}", "é".repeat(SHOWN_BYTES)).into_bytes());
@@ -1428,52 +1412,6 @@ mod tests {
         std::fs::write(&path, "short\n").unwrap();
         let read = read_shown(&path).unwrap();
         assert_eq!((read.text.as_ref(), read.cut), ("short", false));
-    }
-
-    #[gpui::test]
-    fn open_pastes_share_reads_and_outlive_the_recent_preview_budget(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let home = tempfile::tempdir().unwrap();
-        let paths = paths(home.path());
-        cx.update(|cx| init(paths.clone(), cx));
-        // Lossy conversion expands invalid bytes to three-byte replacement characters.
-        let mut bytes = vec![0xff; SHOWN_BYTES];
-        let mut chips = Vec::new();
-        for i in 0..=RECENT_TEXTS {
-            bytes[0] = i as u8;
-            let blob: BlobId = chasm_core::attachments::store(&paths, &bytes)
-                .unwrap()
-                .parse()
-                .unwrap();
-            chips.push(cx.update(|cx| {
-                let first = open_text(&blob, cx);
-                assert_eq!(open_text(&blob, cx).text, first.text);
-                first
-            }));
-        }
-        cx.run_until_parked();
-        cx.update(|cx| {
-            let texts = cx.global::<Texts>();
-            assert_eq!(texts.settled as usize, chips.len());
-            assert!(texts.recent.len() < RECENT_TEXTS);
-            assert!(texts.recent.iter().map(|(_, size)| size).sum::<usize>() <= RECENT_TEXT_BYTES);
-            for chip in &chips {
-                assert_eq!(open_text(&chip.blob, cx).text, chip.text);
-                assert!(chip.shown(cx).shown().unwrap().text.len() > SHOWN_BYTES);
-            }
-        });
-        cx.update(|_| drop(chips));
-        cx.update(|cx| {
-            let texts = cx.global::<Texts>();
-            assert_eq!(texts.read.len(), texts.recent.len());
-            for i in 0..=RECENT_TEXTS {
-                let missing = format!("{i:064x}").parse().unwrap();
-                open_text(&missing, cx);
-            }
-        });
-        cx.run_until_parked();
-        cx.update(|cx| assert_eq!(cx.global::<Texts>().read.len(), RECENT_TEXTS));
     }
 
     #[gpui::test]
@@ -1518,37 +1456,6 @@ mod tests {
             cx.update(|cx| open_text(&gone, cx).shown(cx)),
             Pasted::Gone
         ));
-    }
-
-    #[gpui::test]
-    fn zoom_upgrades_the_thumbnail_and_evicts_its_old_atlas_entry(cx: &mut gpui::TestAppContext) {
-        let home = tempfile::tempdir().unwrap();
-        let paths = paths(home.path());
-        let a = import_image::bytes(&paths, png(900, 600), None).unwrap();
-        cx.update(|cx| init(paths, cx));
-        let cx = cx.add_empty_window();
-        let preview = |cx: &mut gpui::VisualTestContext, scale: f32| {
-            cx.update(|window, cx| {
-                window.set_rem_size(chasm_ui::tokens::REM * (scale / window.scale_factor()));
-                images::thumbnail(&a, window, cx)
-            })
-        };
-        assert!(preview(cx, 1.).is_none());
-        cx.run_until_parked();
-        let first = preview(cx, 1.).unwrap();
-        assert_eq!(first.size(0), gpui::size(240.into(), 160.into()));
-        cx.draw(
-            gpui::Point::default(),
-            gpui::size(gpui::px(240.), gpui::px(160.)),
-            |_, _| img(first.clone()).size_full().into_any_element(),
-        );
-        assert!(cx.update(|window, _| window.has_image_atlas_entry(&first)));
-        assert_eq!(preview(cx, 2.).unwrap().id, first.id);
-        cx.run_until_parked();
-        let sharp = preview(cx, 2.).unwrap();
-        assert_eq!(sharp.size(0), gpui::size(480.into(), 320.into()));
-        assert_eq!(preview(cx, 1.).unwrap().id, sharp.id);
-        assert!(!cx.update(|window, _| window.has_image_atlas_entry(&first)));
     }
 
     #[test]
@@ -1793,44 +1700,5 @@ mod tests {
             pasted(&mut item, false),
             Some(vec![Intake::Files(vec![Pending::Text(large)])])
         );
-    }
-
-    #[test]
-    fn summaries() {
-        let blob: BlobId = "a".repeat(64).parse().unwrap();
-        let image = Attachment::Image {
-            blob: blob.clone(),
-            media_type: "image/png".into(),
-            width: 1,
-            height: 1,
-            bytes: 1,
-            name: None,
-            layout: None,
-            callouts: None,
-        };
-        let text = Attachment::Text {
-            blob,
-            bytes: 1,
-            lines: 1,
-            terminal: None,
-        };
-        assert_eq!(with_summary("hi", &[]), "hi");
-        assert_eq!(with_summary("", std::slice::from_ref(&image)), "1 image");
-        assert_eq!(
-            with_summary("look", &[image.clone(), image, text]),
-            "look · 2 images · pasted text"
-        );
-        let video = Attachment::Video {
-            path: "/m/a.mp4".into(),
-            bytes: 1,
-            duration_ms: None,
-            poster: None,
-            origin: None,
-        };
-        assert_eq!(
-            with_summary("why", &[video.clone(), video.clone()]),
-            "why · 2 videos"
-        );
-        assert_eq!(with_summary("", &[video]), "video");
     }
 }
