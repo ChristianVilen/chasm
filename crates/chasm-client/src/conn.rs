@@ -1444,6 +1444,15 @@ mod tests {
         ClientMsg::Unsubscribe { sub: SubId(1) }
     }
 
+    fn test_config() -> Config {
+        Config {
+            channel: "test".into(),
+            kind: chasm_protocol::ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        }
+    }
+
     #[test]
     fn a_batch_goes_whole_but_none_after_the_writer_falls_behind() {
         let len = wire::encode(&msg()).unwrap().len();
@@ -1554,14 +1563,8 @@ mod tests {
             }
         }
 
-        let config = Config {
-            channel: "trip".into(),
-            kind: chasm_protocol::ClientKind::App,
-            build_id: "b".into(),
-            build_seq: 1,
-        };
         let (client, events) = Client::with_backoff(
-            config,
+            test_config(),
             TrippedConnector {
                 tripped: true,
                 detail: error,
@@ -1601,14 +1604,8 @@ mod tests {
             };
             Err(io::Error::new(kind, format!("attempt {attempts}")))
         };
-        let config = Config {
-            channel: "test".into(),
-            kind: chasm_protocol::ClientKind::App,
-            build_id: "b".into(),
-            build_seq: 1,
-        };
         let (client, events) = Client::with_backoff(
-            config,
+            test_config(),
             connector,
             Duration::from_millis(1),
             Duration::from_millis(1),
@@ -1636,14 +1633,8 @@ mod tests {
             }
             Err(io::Error::new(io::ErrorKind::ConnectionRefused, "down"))
         };
-        let config = Config {
-            channel: "test".into(),
-            kind: chasm_protocol::ClientKind::App,
-            build_id: "b".into(),
-            build_seq: 1,
-        };
         let (client, events) = Client::with_backoff(
-            config,
+            test_config(),
             connector,
             Duration::from_millis(1),
             Duration::from_millis(1),
@@ -1679,14 +1670,8 @@ mod tests {
             counted.fetch_add(1, Ordering::SeqCst);
             Err(io::Error::new(io::ErrorKind::ConnectionRefused, "down"))
         };
-        let config = Config {
-            channel: "test".into(),
-            kind: chasm_protocol::ClientKind::App,
-            build_id: "b".into(),
-            build_seq: 1,
-        };
         let (client, _events) = Client::with_backoff(
-            config,
+            test_config(),
             connector,
             Duration::from_millis(1),
             Duration::from_millis(1),
@@ -1740,14 +1725,8 @@ mod tests {
             });
             Ok(ours)
         };
-        let config = Config {
-            channel: "test".into(),
-            kind: chasm_protocol::ClientKind::App,
-            build_id: "b".into(),
-            build_seq: 1,
-        };
         let (client, events) = Client::with_backoff(
-            config,
+            test_config(),
             connector,
             Duration::from_millis(1),
             Duration::from_millis(1),
@@ -1836,14 +1815,8 @@ mod tests {
             entered: entered_tx,
             go,
         };
-        let config = Config {
-            channel: "test".into(),
-            kind: chasm_protocol::ClientKind::App,
-            build_id: "b".into(),
-            build_seq: 1,
-        };
         let (client, events) = Client::with_backoff(
-            config,
+            test_config(),
             connector,
             Duration::from_millis(1),
             Duration::from_millis(1),
@@ -1932,14 +1905,8 @@ mod tests {
             attempts: attempts.clone(),
             window: Duration::from_secs(2),
         };
-        let config = Config {
-            channel: "test".into(),
-            kind: chasm_protocol::ClientKind::App,
-            build_id: "b".into(),
-            build_seq: 1,
-        };
         let (client, events) = Client::with_backoff(
-            config,
+            test_config(),
             connector,
             Duration::from_millis(10),
             Duration::from_millis(20),
@@ -2007,14 +1974,8 @@ mod tests {
             attempts: attempts.clone(),
             window: Duration::from_millis(80),
         };
-        let config = Config {
-            channel: "test".into(),
-            kind: chasm_protocol::ClientKind::App,
-            build_id: "b".into(),
-            build_seq: 1,
-        };
         let (client, events) = Client::with_backoff(
-            config,
+            test_config(),
             connector,
             Duration::from_millis(15),
             Duration::from_millis(25),
@@ -2077,14 +2038,8 @@ mod tests {
             attempts: attempts.clone(),
             window: Duration::from_millis(80),
         };
-        let config = Config {
-            channel: "test".into(),
-            kind: chasm_protocol::ClientKind::App,
-            build_id: "b".into(),
-            build_seq: 1,
-        };
         let (client, events) = Client::with_backoff(
-            config,
+            test_config(),
             connector,
             Duration::from_millis(10),
             Duration::from_millis(20),

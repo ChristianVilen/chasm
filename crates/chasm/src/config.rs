@@ -9,6 +9,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use chasm_config::{Parsed, Source};
 use chasm_core::channel::ChannelPaths;
+use chasm_worktree::{config as native, workmux};
 use clap::Subcommand;
 
 #[derive(Subcommand)]
@@ -300,10 +301,11 @@ fn edit(path: &Path) -> Result<()> {
     Ok(())
 }
 
-use chasm_worktree::{config as native, workmux};
+/// The worktree defaults this channel's config file sets.
 pub fn defaults(paths: &ChannelPaths) -> Result<chasm_config::worktree::Defaults> {
     Ok(read(paths)?.1.config.unwrap().worktree.defaults)
 }
+
 fn checkout() -> Result<(PathBuf, PathBuf, PathBuf)> {
     let cwd = chasm_core::os::canonicalize(".")?;
     let catalog = chasm_catalog::Catalog::load(&chasm_catalog::Tools::inherit(), &cwd)?;
@@ -314,14 +316,17 @@ fn checkout() -> Result<(PathBuf, PathBuf, PathBuf)> {
         .clone();
     Ok((cwd, root, catalog.project.root))
 }
+
 fn legacy(cwd: &Path, root: &Path, main: &Path) -> Option<PathBuf> {
     workmux::find_project(cwd, root)
         .map(|p| p.0)
         .or_else(|| workmux::project_path(main))
 }
+
 pub fn import_hint() {
     eprintln!("Workmux settings are inactive. Preview with chasm config import workmux.");
 }
+
 fn selected(d: &chasm_config::worktree::Defaults) -> Result<native::Selected> {
     let (cwd, root, main) = checkout()?;
     let selection = native::current(&cwd, &root, &main, d).map_err(anyhow::Error::msg)?;
@@ -330,11 +335,13 @@ fn selected(d: &chasm_config::worktree::Defaults) -> Result<native::Selected> {
     }
     Ok(selection)
 }
+
 /// The root of the checkout here, and how its project has its devices set up.
 pub fn devices_here(paths: &ChannelPaths) -> Result<(PathBuf, chasm_config::worktree::Devices)> {
     let (_, root, _) = checkout()?;
     Ok((root, selected(&defaults(paths)?)?.project.devices))
 }
+
 fn import_workmux(write: bool) -> Result<bool> {
     use std::fs;
     use std::io::Write;

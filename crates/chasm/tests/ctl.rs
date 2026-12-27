@@ -1,5 +1,9 @@
 #![cfg(unix)]
+mod support;
+
 use std::process::{Command, Output};
+
+use support::chasm_bin;
 
 fn ctl_channel(channel: Option<&str>) -> Output {
     let mut cmd = chasm_fake::locate::channel_command(chasm_bin());
@@ -882,9 +886,4 @@ fn ctl_project_rename_and_add_name_cli() {
     std::fs::write(&image, "not an image").unwrap();
     let (ok, out) = icon(&[image.to_str().unwrap()]);
     assert!(!ok && out.contains("isn't an SVG"), "{out}");
-}
-
-/// The `chasm` under test; see [`chasm_fake::locate::own_bin`].
-fn chasm_bin() -> std::path::PathBuf {
-    chasm_fake::locate::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }

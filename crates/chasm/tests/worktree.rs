@@ -1,10 +1,14 @@
 #![cfg(unix)]
 //! `chasm worktree` against a live chasmd and a real repository.
 
+mod support;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
+
+use support::chasm_bin;
 
 /// A chasmd on a channel of its own with a registered repository, `proj`,
 /// and an `xdg` config home to hold a global workmux config. Dropping it
@@ -171,10 +175,6 @@ fn text(out: &Output) -> String {
 
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
-}
-
-fn chasm_bin() -> PathBuf {
-    chasm_fake::locate::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }
 
 #[test]
