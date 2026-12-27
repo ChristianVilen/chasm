@@ -1736,7 +1736,7 @@ fn trace_both(
     std::fs::rename(&chasm.socket, &original).unwrap();
     let listener = UnixListener::bind(&chasm.socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let waiting = command
+    let mut waiting = command
         .stderr(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -1784,7 +1784,21 @@ fn trace_both(
                 );
             }
         });
-        while let Some(msg) = wire::read::<ClientMsg>(&mut waiter).unwrap() {
+        loop {
+            let msg = match wire::read::<ClientMsg>(&mut waiter).map_err(wire::io_error) {
+                Ok(Some(msg)) => msg,
+                Ok(None) => break,
+                // On Linux, a command that exits with updates unread resets
+                // the connection, once all it sent was read here.
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {
+                    while waiting.try_wait().unwrap().is_none() {
+                        assert!(Instant::now() < deadline, "reset by a command that runs on");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    break;
+                }
+                Err(e) => panic!("{e}"),
+            };
             wire::write(&mut daemon, &msg).unwrap();
             let stop = stop_after(&msg);
             messages.push(msg);
@@ -1887,7 +1901,6 @@ fn wait_shares_the_index_and_follows_only_the_callers_timeline() {
 }
 
 #[test]
-#[ignore = "flaky"]
 fn send_follows_the_prompt_before_sending_it() {
     let chasm = Chasm::start("wait-fence", 1);
     chasm.ok(&["agent", "new", "--wait", "done first"]);
