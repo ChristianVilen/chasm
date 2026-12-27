@@ -1716,6 +1716,60 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
         open(&mut a, None, GREEN);
         assert!(a.engine.has_page());
     }
+
+    /// The shared memory that `pid` and the processes under it have mapped,
+    /// by the names in their maps.
+    fn shared_memory(pid: u32) -> Vec<String> {
+        let mut ids: Vec<_> = descendants(pid).into_iter().map(|(id, _)| id).collect();
+        ids.push(pid);
+        let mut found: Vec<_> = (ids.iter())
+            .filter_map(|id| std::fs::read_to_string(format!("/proc/{id}/maps")).ok())
+            .flat_map(|maps| {
+                (maps.lines())
+                    .filter_map(|line| line.find('/').map(|at| line[at..].to_owned()))
+                    .filter(|name| name.starts_with("/dev/shm/") || name.starts_with("/memfd:"))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    #[test]
+    fn browser_engine_leaves_no_shared_memory_behind() {
+        let url = address(&format!("127.0.0.1:{}/scheme", serve())).unwrap();
+        for kill in [false, true] {
+            let mut h = Harness::new();
+            h.engine.show(200, 100, 1.);
+            h.engine.load(Some(&url));
+            h.wait_status(None);
+            h.engine.show(300, 200, 1.);
+            h.wait_frame("the page resized", |b| sized(b, 300, 200));
+            let (pid, dir) = h.helper();
+            let memory = shared_memory(pid);
+            assert!(
+                memory.iter().any(|name| name.contains("bdw-")),
+                "no broadway surface in {memory:?}"
+            );
+            if kill {
+                // SAFETY: signals the helper this test started.
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+                h.wait_status(Some("Page stopped. Reload to try again."));
+            }
+            drop(h);
+            let start = Instant::now();
+            while dir.exists() && start.elapsed() < WAIT {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!dir.exists(), "helper left behind");
+            let left: Vec<_> = (memory.iter())
+                .filter(|name| name.starts_with("/dev/shm/") && Path::new(name).exists())
+                .collect();
+            assert!(left.is_empty(), "killed: {kill}, left {left:?}");
+        }
+    }
+
     /// Two pages of one store and one of another, through a sign-in, every
     /// page closing and clearing.
     #[test]

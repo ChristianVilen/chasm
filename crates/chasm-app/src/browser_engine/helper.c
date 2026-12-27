@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -1486,6 +1487,18 @@ static char *find_broadwayd(void) {
 // and the sandbox keeps it from the private one.
 static gboolean webkit_too_old(void) {
     return webkit_get_major_version() * 1000 + webkit_get_minor_version() < 2052;
+}
+
+// Stands in for libc's in GDK, which makes its windows' surfaces with it and
+// leaves the names for broadwayd to remove as it maps them. The root window's
+// surface never gets there, so its file would outlive this process. Without a
+// name the memory goes with whoever maps it, however they end. broadwayd
+// can't open such a surface and skips its update, which no one watches.
+__attribute__((visibility("default"))) int shm_open(const char *name, int flags, mode_t mode) {
+    if (g_str_has_prefix(name, "/bdw-") && (flags & O_CREAT))
+        return memfd_create(name + 1, MFD_CLOEXEC);
+    g_autofree char *path = g_build_filename("/dev/shm", name, NULL);
+    return open(path, flags | O_NOFOLLOW | O_CLOEXEC, mode);
 }
 
 // Starts broadwayd on display :0 of the private XDG_RUNTIME_DIR, its web
