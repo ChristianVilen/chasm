@@ -413,6 +413,41 @@ fn a_listed_project_keeps_its_name_and_removed_worktrees() {
 }
 
 #[test]
+fn a_project_whose_folder_is_gone_is_one() {
+    let mut notes = project("p2", "notes", "/w/notes");
+    let Row::Project(row) = &mut notes else {
+        unreachable!()
+    };
+    row.kind = chasm_protocol::ProjectKind::Folder;
+    let model = SidebarModel::build_placed(&[project("p1", "tern", "/w/tern"), notes]);
+    let cwds = [
+        "/w/tern",
+        "/w/tern/docs",
+        "/w/tern__worktrees/gone",
+        "/w/ternary",
+        "/w/notes",
+        "/w/notes/trip",
+    ];
+    let chats = (cwds.iter().enumerate())
+        .map(|(n, cwd)| UsageChat {
+            cwd: (*cwd).into(),
+            ..chat(n as u8, None)
+        })
+        .collect();
+    let uses = (0..cwds.len() as u32).map(|n| used(n, 0, 0, 1)).collect();
+    let report = report(chats, uses);
+    let all = figures(&report, &model, Split::Project, true, |t| t.to_owned());
+    let mut names: Vec<_> = (all.series.iter())
+        .map(|s| (s.name.as_str(), s.chats))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [("notes", 1), ("tern", 3), ("ternary", 1), ("trip", 1)]
+    );
+}
+
+#[test]
 fn the_chart_s_lines_are_round_and_few() {
     for max in [
         0,

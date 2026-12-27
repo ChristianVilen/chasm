@@ -541,7 +541,8 @@ struct Place {
 }
 
 /// The project `chat` ran in. A removed worktree's is known by the directory
-/// chasm keeps a project's worktrees in; any other directory is its own.
+/// chasm keeps a project's worktrees in, and that of a deleted project's
+/// folder by where it was; any other directory is its own.
 fn project(model: &SidebarModel, chat: &UsageChat) -> Place {
     let of = |p: &ProjectGroup| Place {
         id: p.id.0.clone(),
@@ -577,15 +578,24 @@ fn project(model: &SidebarModel, chat: &UsageChat) -> Place {
             return of(found);
         }
     }
+    let path = format!("/{}", parts.join("/"));
+    // One whose folder is gone has no worktree there that could hold it.
+    // A folder project holds its folder only, not those below it.
+    let holds = |p: &&ProjectGroup| {
+        let root = p.root.trim_end_matches('/');
+        let rest = path.strip_prefix(root).filter(|_| !root.is_empty());
+        let below = p.kind == chasm_protocol::ProjectKind::Git && p.worktrees.is_empty();
+        rest.is_some_and(|r| r.is_empty() || below && r.starts_with('/'))
+    };
+    if let Some(found) = (model.projects.iter().filter(holds)).max_by_key(|p| p.root.len()) {
+        return of(found);
+    }
     match parts.last() {
-        Some(name) => {
-            let path = format!("/{}", parts.join("/"));
-            Place {
-                id: path.clone(),
-                name: (*name).to_owned(),
-                path,
-            }
-        }
+        Some(name) => Place {
+            id: path.clone(),
+            name: (*name).to_owned(),
+            path,
+        },
         None => Place {
             id: String::new(),
             name: "Not known".to_owned(),
