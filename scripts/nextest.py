@@ -261,6 +261,9 @@ def pin_build_id() -> None:
 def main() -> int:
     args = with_shared_features(sys.argv[1:])
     pin_build_id()
+    # Tests run git, which must not follow this user's settings, such as a
+    # global ignore file or `push.default`.
+    os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
     # An environment variable, so that a `--target-dir` argument still wins.
     if not os.environ.get("CARGO_TARGET_DIR"):
         name = "test-app" if selected(args) & gpui_packages() else "test"
