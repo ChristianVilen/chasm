@@ -59,7 +59,10 @@ pub const LIFE_LOG: &str = "life.log";
 
 /// Longest wait between background attach attempts.
 const MAX_RETRY: Duration = Duration::from_secs(2);
-const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a shim may take to answer a `Hello`.
+fn hello_timeout() -> Duration {
+    crate::test_time::or_env("CHASM_TEST_HELLO_TIMEOUT_MS", Duration::from_secs(5))
+}
 /// How long a shim may take to release its lock after closing its
 /// controller connection: it gives clients time to read `Exited`.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -381,10 +384,10 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         IpcStream::connect(&socket).map_err(|e| Retry(format!("cannot connect: {e}")))?;
     let io_err = |e: io::Error| Retry(e.to_string());
     stream
-        .set_read_timeout(Some(HELLO_TIMEOUT))
+        .set_read_timeout(Some(hello_timeout()))
         .map_err(io_err)?;
     stream
-        .set_write_timeout(Some(HELLO_TIMEOUT))
+        .set_write_timeout(Some(hello_timeout()))
         .map_err(io_err)?;
     let hello = Request::Hello {
         protocol: PROTOCOL,

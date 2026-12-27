@@ -19,7 +19,7 @@
 //!
 //! A project's disk may not answer, so its files and git are read on
 //! another thread. A load that takes longer than [`PATIENCE`] is left to
-//! finish there while later ones go on, and one that takes [`LIMIT`] has
+//! finish there while later ones go on, and one that takes [`limit`] has
 //! failed: what is published of the project stands, and it is tried again
 //! every [`TRY_AGAIN`]. Its git is stopped then, but nothing waits for that,
 //! and its path isn't read again before its thread is done.
@@ -47,7 +47,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::global::{GlobalMsg, WorktreeDiffs};
 use super::upstream::{Main, UpstreamMsg};
-use crate::asks::{Aside, LIMIT};
+use crate::asks::{Aside, limit};
 use crate::fs_watch::{RETRY, Stamp, Watches};
 
 /// How long later loads wait for one.
@@ -478,7 +478,7 @@ impl Projects {
         }
         self.loads += 1;
         let number = self.loads;
-        let until = Instant::now() + LIMIT;
+        let until = Instant::now() + limit();
         let reader = Reader {
             db_path: self.db_path.clone(),
             db: self.spare.take(),

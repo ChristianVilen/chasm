@@ -2643,7 +2643,9 @@ fn form_script() -> String {
 #[test]
 fn a_form_answer_is_refused_until_chasmd_is_attached_to_the_run_again() {
     use chasm_protocol::{FetchReq, interaction::Decision};
-    let mut live = Live::codex(&[form_script()]);
+    let mut live = Live::unstarted_codex(&[form_script()]);
+    live.vars.push(("CHASM_TEST_HELLO_TIMEOUT_MS", "1000"));
+    live.start();
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app, false);
     let id = session.to_string();

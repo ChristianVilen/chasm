@@ -108,7 +108,9 @@ where
 }
 
 /// How long git another process runs is waited for to let go of the index.
-pub(crate) const INDEX_WAIT: Duration = Duration::from_secs(5);
+pub(crate) fn index_wait() -> Duration {
+    chasm_core::test_time::or_env("CHASM_TEST_INDEX_WAIT_MS", Duration::from_secs(5))
+}
 
 /// Waits before the index is looked at again: 10 to 30 ms, at random.
 /// Waits all alike can keep step with a process that locks the
@@ -132,7 +134,7 @@ pub(crate) fn unlocked_while<T>(
     mut git: impl FnMut() -> Result<T, Error>,
     untouched: impl Fn() -> bool,
 ) -> Result<T, Error> {
-    let by = Instant::now() + INDEX_WAIT;
+    let by = Instant::now() + index_wait();
     loop {
         match git() {
             Err(e)

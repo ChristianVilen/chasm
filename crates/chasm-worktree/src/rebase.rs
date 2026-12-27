@@ -366,7 +366,7 @@ fn finish_pick(tools: &Tools, top: &Path) -> Result<(), git::Error> {
 /// then stops with nothing in conflict, and that commit still to be made.
 fn through(tools: &Tools, top: &Path, mut ended: Result<(), git::Error>) -> Result<(), git::Error> {
     let mut at = None;
-    let mut by = Instant::now() + git::INDEX_WAIT;
+    let mut by = Instant::now() + git::index_wait();
     while let Err(e) = &ended {
         if !e.index_locked() || under_way(tools, top)?.is_none() {
             break;
@@ -377,7 +377,7 @@ fn through(tools: &Tools, top: &Path, mut ended: Result<(), git::Error>) -> Resu
         }
         // The wait is for one commit: a long rebase may meet many.
         if at != scan.head {
-            by = Instant::now() + git::INDEX_WAIT;
+            by = Instant::now() + git::index_wait();
             at = scan.head;
         }
         if Instant::now() >= by {

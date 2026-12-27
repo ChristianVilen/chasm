@@ -354,7 +354,7 @@ fn the_index_shows_the_active_profiles_plan_usage_after_a_switch_and_a_restart()
         claude_usage(app, handle) == Some(40)
     });
     start(&live, "work/a");
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(claude_usage(&app, handle), Some(40));
 
     let activate = |profile: &str| Action::SetActiveProfile {

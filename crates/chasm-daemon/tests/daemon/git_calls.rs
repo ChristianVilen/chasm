@@ -414,7 +414,7 @@ fn a_file_written_asks_git_nothing_of_the_branches() {
     };
     let mut refresh = || {
         // The events of what was written before are in.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        std::thread::sleep(std::time::Duration::from_millis(700));
         fs::write(&f.log, "").unwrap();
         for what in [
             FetchReq::Changes {

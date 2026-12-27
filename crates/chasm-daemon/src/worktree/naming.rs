@@ -36,7 +36,8 @@ pub(super) fn name_first(
     );
     let titles = shared.settings.config().titles.clone();
     let namer = Namer::spawn(move || ask_name(profile, &titles, &prompt, &dir));
-    wait_first(&shared.worktree_ops.naming, action_id, namer, NAMING_WAIT)
+    let wait = crate::test_time::or_env("CHASM_TEST_NAMING_WAIT_MS", NAMING_WAIT);
+    wait_first(&shared.worktree_ops.naming, action_id, namer, wait)
 }
 
 /// Waits up to `wait` for `namer`, registering a stop handle under `action_id`

@@ -38,13 +38,13 @@ case "$*" in
 esac
 "#;
 
-/// A second of chasmd's schedule passes in 5 ms: an inbox is read every
-/// 1.5 s, an unlisted project looked at again after 300 ms, and a
-/// signed-out account tried again after 3 s.
-const UNIT: (&str, &str) = ("CHASM_TEST_PR_UNIT_MS", "5");
+/// A second of chasmd's schedule passes in 2 ms: an inbox is read every
+/// 600 ms, an unlisted project looked at again after 120 ms, and a
+/// signed-out account tried again after 1.2 s.
+const UNIT: (&str, &str) = ("CHASM_TEST_PR_UNIT_MS", "2");
 
 /// Longer than a scaled interval between reads.
-const PAST_A_READ: Duration = Duration::from_millis(2500);
+const PAST_A_READ: Duration = Duration::from_millis(1000);
 
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -412,7 +412,7 @@ fn references_are_all_open_items_or_what_github_finds() {
 #[test]
 fn an_unlisted_project_runs_no_gh_and_keeps_its_level() {
     let mut f = Fixture::new(&[issue(1)]);
-    std::thread::sleep(Duration::from_millis(1500));
+    std::thread::sleep(PAST_A_READ);
     assert_eq!(f.calls(), 0, "not listed");
     f.list();
     f.wait("the first look", |g| g.open_issues == 1);
@@ -509,7 +509,7 @@ fn an_answer_for_the_previous_account_does_not_land() {
         .wait("the held query", |_| stub.join("inbox-calls").exists());
     f.live.env.write_config(&profile_of("-b"));
     // Nothing published shows that chasmd read it.
-    std::thread::sleep(Duration::from_secs(2));
+    std::thread::sleep(Duration::from_millis(1000));
     fs::remove_file(stub.join("hold-a")).unwrap();
     f.app.wait("the second account's query", |_| {
         fs::read_to_string(stub.join("inbox-calls")).is_ok_and(|c| c.lines().count() == 2)

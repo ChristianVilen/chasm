@@ -153,6 +153,8 @@ fn a_run_fenced_by_an_abandoned_hello_is_attached_again() {
     let aside = socket.with_extension("aside");
     fs::rename(&socket, &aside).unwrap();
     let silent = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    // SAFETY: each test is a process of its own.
+    unsafe { std::env::set_var("CHASM_TEST_HELLO_TIMEOUT_MS", "1000") };
     let daemon = env.daemon();
     fs::remove_file(&socket).unwrap();
     fs::rename(&aside, &socket).unwrap();
@@ -1306,7 +1308,13 @@ fn a_run_that_ended_on_a_full_disk_is_settled_once_there_is_room() {
     std::thread::sleep(std::time::Duration::from_secs(1));
     let full = run_state(&daemon.status(), &run).clone();
     fs::remove_file(&filler).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(12));
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let settled = |s: &chasm_client::ctl::RunStatus| {
+        s.state != RunState::Blocked && s.spool_broken_at.is_some()
+    };
+    while !settled(&run_state(&daemon.status(), &run)) && std::time::Instant::now() < by {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let status = daemon.status();
     let after = run_state(&status, &run);
     // What a restart of chasmd makes of it.
@@ -1314,7 +1322,7 @@ fn a_run_that_ended_on_a_full_disk_is_settled_once_there_is_room() {
     let again = env.daemon();
     let restarted = run_state(&again.status(), &run).clone();
     assert!(
-        after.state != RunState::Blocked && after.spool_broken_at.is_some(),
-        "12 s after there is room: {after:?}\nwhile full: {full:?}\nafter a restart: {restarted:?}"
+        settled(&after),
+        "20 s after there is room: {after:?}\nwhile full: {full:?}\nafter a restart: {restarted:?}"
     );
 }

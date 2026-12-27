@@ -1,5 +1,5 @@
 //! Asking registered projects for their worktrees, all at once and each for
-//! [`LIMIT`] at most, and looking at directories that may be on a drive that
+//! [`limit`] at most, and looking at directories that may be on a drive that
 //! doesn't answer. See [`crate::asks`].
 
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use std::time::Instant;
 use chasm_catalog::{CatalogError, Project, Tools, Worktree};
 use chasm_protocol::ProjectId;
 
-use crate::asks::{Asked, Asks, LIMIT};
+use crate::asks::{Asked, Asks, limit};
 use crate::cleanup::Unread;
 
 /// The projects and directories being asked about.
@@ -134,7 +134,7 @@ impl Listing {
 
     /// [`Listing::look`] and [`Listing::looked`], or an error naming `path`.
     pub(crate) fn dir(&self, path: &Path) -> Result<Dir, String> {
-        self.looked(self.look(path, Instant::now() + LIMIT))
+        self.looked(self.look(path, Instant::now() + limit()))
             .ok_or_else(|| silent(path))
     }
 

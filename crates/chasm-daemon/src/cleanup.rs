@@ -15,7 +15,7 @@ use chasm_protocol::{
 };
 use chasm_run::run_dir;
 
-use crate::asks::LIMIT;
+use crate::asks::limit;
 use crate::worktree::LoadError;
 use crate::{Shared, now_ms};
 
@@ -372,7 +372,7 @@ fn catalogs(
     shared: &Shared,
     ids: Vec<ProjectId>,
 ) -> Vec<(ProjectId, Result<chasm_catalog::Catalog, Unread>)> {
-    let until = Instant::now() + LIMIT;
+    let until = Instant::now() + limit();
     let asks = &shared.listing.catalogs;
     let asked: Vec<_> = (ids.into_iter())
         .map(|id| {

@@ -114,7 +114,10 @@ impl Fake {
         let world = (fs::read(&keep).ok()).and_then(|t| serde_json::from_slice(&t).ok());
         Self {
             set: dir.join("device-set"),
-            boot_time: Duration::from_secs(2),
+            boot_time: crate::test_time::or_env(
+                "CHASM_TEST_DEVICE_BOOT_MS",
+                Duration::from_secs(2),
+            ),
             keep: Some(keep),
             world: Mutex::new(world.unwrap_or_default()),
         }

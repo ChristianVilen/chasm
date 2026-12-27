@@ -21,7 +21,8 @@ use support::{alive, wait_until};
 
 /// What a project has to answer, and what the rest may take beside it on a
 /// busy machine.
-const LIMIT: Duration = Duration::from_secs(5);
+const LIMIT: Duration = Duration::from_secs(2);
+const LIMIT_MS: (&str, &str) = ("CHASM_TEST_ASK_LIMIT_MS", "2000");
 const SLACK: Duration = Duration::from_secs(4);
 
 struct Fixture {
@@ -78,7 +79,7 @@ impl Fixture {
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let live = Live::with_vars(
             &["### respond\n"; 8],
-            &[("PATH", Box::leak(path.into_boxed_str()))],
+            &[("PATH", Box::leak(path.into_boxed_str())), LIMIT_MS],
         );
         let [well, stuck] = ["well", "stuck"].map(|name| {
             let root = base.join(name);

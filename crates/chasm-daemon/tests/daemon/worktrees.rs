@@ -154,6 +154,7 @@ impl Fixture {
                 ("CHASM_TEST_PR_UNIT_MS", "10"),
                 // Refs are read again every 200 ms.
                 ("CHASM_TEST_PR_PROBE_MS", "200"),
+                ("CHASM_TEST_NAMING_WAIT_MS", "1000"),
             ],
             &format!(
                 "terminal: {{ shell: /bin/sh }}\nworktree: {{ hook_timeout: {timeout_ms}ms, hook_shell: ['{}', -c] }}\n",

@@ -16,9 +16,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long a place has to answer.
-pub(crate) const LIMIT: Duration = Duration::from_secs(5);
+pub(crate) fn limit() -> Duration {
+    crate::test_time::or_env("CHASM_TEST_ASK_LIMIT_MS", Duration::from_secs(5))
+}
 /// How long one that didn't answer the last time is waited for. It still
-/// has [`LIMIT`] to answer, which makes the next wait a full one again.
+/// has [`limit`] to answer, which makes the next wait a full one again.
 pub(crate) const LATE_WAIT: Duration = Duration::from_millis(500);
 /// Questions started at once.
 const AT_ONCE: usize = 8;
@@ -75,7 +77,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl<K, V> Default for Asks<K, V> {
     fn default() -> Self {
-        Self::with_limit(LIMIT)
+        Self::with_limit(limit())
     }
 }
 

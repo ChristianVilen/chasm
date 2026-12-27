@@ -63,6 +63,8 @@ pub(crate) fn pretend(live: &mut Live, devices: Option<&str>, script: &str) {
         .push(("CHASM_DEVICE_SCRIPT", path.into_os_string()));
     live.os_vars
         .push(("CHASM_DEVICE_SHIM_BIN", device_shim().into_os_string()));
+    live.os_vars
+        .push(("CHASM_TEST_DEVICE_BOOT_MS", "50".into()));
     // A screen that stays blank is waited out before the device is let go.
     if script == BLANK {
         live.os_vars

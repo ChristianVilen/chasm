@@ -84,7 +84,11 @@ impl Fixture {
         commit(&top, "topic");
         write(&root, "a.txt", LINES.replace('1', "one"));
         commit(&root, "main moves");
-        let live = Live::with_config(scripts, &[], "terminal: { shell: /bin/sh }\n");
+        let live = Live::with_config(
+            scripts,
+            &[("CHASM_TEST_INDEX_WAIT_MS", "1000")],
+            "terminal: { shell: /bin/sh }\n",
+        );
         let project = match live.ctl(Ctl::ProjectAdd {
             path: root.clone(),
             name: None,

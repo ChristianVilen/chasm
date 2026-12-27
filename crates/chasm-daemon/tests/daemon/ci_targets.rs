@@ -94,7 +94,7 @@ impl Fx {
             &["### respond", "### respond"],
             &[
                 (chasm_daemon::publish::pr::GH_BIN_ENV, gh),
-                ("CHASM_TEST_PR_UNIT_MS", "10"),
+                ("CHASM_TEST_PR_UNIT_MS", "4"),
             ],
             "",
         );

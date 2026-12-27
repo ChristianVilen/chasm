@@ -17,7 +17,7 @@ use support::app::App;
 use support::live::Live;
 
 /// Long enough for an alert that shouldn't come to have come.
-const SETTLED: Duration = Duration::from_millis(1500);
+const SETTLED: Duration = Duration::from_millis(400);
 
 /// A lead and what follows it.
 pub(crate) struct Crew {

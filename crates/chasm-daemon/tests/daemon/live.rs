@@ -896,7 +896,7 @@ fn an_ended_runs_output_is_compressed_and_reads_as_before() {
         state.last_turn_end.is_some()
     });
     // Some passes go by.
-    std::thread::sleep(Duration::from_millis(2500));
+    std::thread::sleep(Duration::from_millis(1500));
     assert!(dir.join(OUT).exists() && !dir.join(OUT_PACKED).exists());
     let raw = fs::read(dir.join(OUT)).unwrap();
 

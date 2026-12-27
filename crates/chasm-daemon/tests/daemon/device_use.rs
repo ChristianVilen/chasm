@@ -661,34 +661,6 @@ fn what_the_user_holds_no_agent_closes_or_changes_over_a_restart_of_chasmd_too()
 }
 
 #[test]
-fn a_device_that_starts_is_watched_and_used_by_nobody() {
-    let mut w = World::new();
-    w.command(None, DeviceCommand::Close { delete: false });
-    w.wait("it to be off", |r| r.phase == DevicePhase::Off {});
-    w.command(None, DeviceCommand::Open { base: None });
-    let locked = |r: &DeviceRow| r.run.as_ref().is_some_and(|r| r.locked);
-    let row = w.wait("a run to watch", locked);
-    assert!(matches!(row.phase, DevicePhase::Starting { .. }), "{row:?}");
-    let (mut user, mut events) = w.user();
-    touch(&mut user);
-    let refusal = loop {
-        match read_msg::<Event>(&mut events).unwrap().unwrap() {
-            Event::Refused { reason, .. } => break reason,
-            Event::State(state) => assert_eq!(state.control, None),
-            _ => {}
-        }
-    };
-    assert_eq!(refusal, Refusal::Busy);
-    assert_ne!(w.look().outcome, DeviceOutcome::Done);
-
-    w.wait("it to be let go", |r| {
-        r.phase == DevicePhase::Ready {} && !locked(r)
-    });
-    touch(&mut user);
-    w.wait("the user to have control", in_control);
-}
-
-#[test]
 fn a_device_is_let_go_once_it_shows_something_to_use() {
     let dir = tempfile::tempdir().unwrap();
     let bare = dir.path().join("bare");
@@ -704,14 +676,30 @@ fn a_device_is_let_go_once_it_shows_something_to_use() {
         matches!(&r.phase, DevicePhase::Starting { step: at, .. } if *at == step)
     };
     // Booted and checked, it still shows the logo.
-    w.wait("only its interface to be missing", connects);
+    let locked = |r: &DeviceRow| r.run.as_ref().is_some_and(|r| r.locked);
+    w.wait("only its interface to be missing", |r| {
+        connects(r) && locked(r)
+    });
     std::thread::sleep(std::time::Duration::from_millis(500));
     let row = w.row().unwrap();
-    assert!(connects(&row) && row.run.unwrap().locked);
+    assert!(connects(&row) && locked(&row), "{row:?}");
     assert_ne!(w.look().outcome, DeviceOutcome::Done);
+    // Until then the user may watch it, but not use it either.
+    let (mut user, mut events) = w.user();
+    touch(&mut user);
+    let refusal = loop {
+        match read_msg::<Event>(&mut events).unwrap().unwrap() {
+            Event::Refused { reason, .. } => break reason,
+            Event::State(state) => assert_eq!(state.control, None),
+            _ => {}
+        }
+    };
+    assert_eq!(refusal, Refusal::Busy);
     fs::remove_file(&bare).unwrap();
     w.wait("it to be ready", |r| r.phase == DevicePhase::Ready {});
     assert_eq!(w.look().outcome, DeviceOutcome::Done);
+    touch(&mut user);
+    w.wait("the user to have control", in_control);
 }
 
 #[test]
@@ -759,7 +747,7 @@ fn what_an_agent_does_is_recorded_with_its_turn() {
 }
 
 /// What the run's journal has of steps, each with how many actions it took.
-fn steps(w: &World) -> Vec<(Vec<StepPart>, usize)> {
+fn steps_of(w: &World) -> Vec<(Vec<StepPart>, usize)> {
     let journal = w.run_dir().join(run::JOURNAL_DIR);
     let mut reader = JournalReader::open(&journal, Cursor::Start).unwrap();
     let mut steps: Vec<(u128, Vec<StepPart>, usize)> = Vec::new();
@@ -815,7 +803,12 @@ fn each_command_is_a_step_that_people_can_follow() {
     assert_eq!(w.act(input, None).outcome, DeviceOutcome::Done);
     let unmet = w.act(DeviceInput::Wait {}, Some("Dan"));
     assert_eq!(unmet.outcome, DeviceOutcome::Unmet);
-    let steps = steps(&w);
+    // The answer comes before the end of the step is written.
+    let mut steps = steps_of(&w);
+    wait_until("the last step's end", || {
+        steps = steps_of(&w);
+        (steps.last()).is_some_and(|(p, _)| matches!(p.last(), Some(StepPart::Ended { .. })))
+    });
     let parts: Vec<_> = steps.iter().map(|(parts, _)| parts.clone()).collect();
     assert_eq!(
         parts,

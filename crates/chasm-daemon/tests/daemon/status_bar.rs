@@ -208,6 +208,7 @@ fn programs_end_before_chasmd_does() {
     assert!(!first.iter().any(|pid| support::alive(*pid)));
 
     // SIGTERM, as at a logout.
+    save(&live, "deaf.sh", &program("up"));
     fs::remove_file(live.env.home.path().join("pid")).unwrap();
     live.start();
     let pid = live.env.home.path().join("pid");

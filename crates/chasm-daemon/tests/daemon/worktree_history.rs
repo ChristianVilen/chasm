@@ -183,13 +183,15 @@ impl Repo {
 
     /// The count once nothing is left to tell of what was done so far.
     fn settled(&mut self, path: &Path) -> u64 {
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(300));
         let mut seen = self.moved(path, 0);
-        for _ in 0..3 {
+        loop {
             std::thread::sleep(Duration::from_millis(300));
-            seen = self.moved(path, 0).max(seen);
+            match self.moved(path, 0) {
+                now if now > seen => seen = now,
+                _ => return seen,
+            }
         }
-        seen
     }
 
     fn session(&mut self, cwd: &Path) -> SessionId {
@@ -236,10 +238,19 @@ impl Repo {
         wait_until("the turn to end", || {
             self.live.live_state(&id).turn == TurnState::Idle {}
         });
-        // Commits are dated by the second, so the next is after this turn.
-        std::thread::sleep(Duration::from_millis(1100));
+        next_second();
         out
     }
+}
+
+/// Waits until a commit is dated after all that is done by now, as commits
+/// are dated by the second.
+fn next_second() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let into = Duration::from_nanos(now.subsec_nanos().into());
+    std::thread::sleep(Duration::from_millis(1050) - into);
 }
 
 /// A script of a turn for each prompt, each ending once its gate, a file, is
@@ -847,7 +858,7 @@ fn commits_are_of_the_turns_they_were_made_in_even_once_rewritten() {
         commit(&wt, "a2", "1\n", "a two");
     });
     commit(&wt, "u", "u\n", "by hand");
-    std::thread::sleep(Duration::from_millis(1100));
+    next_second();
     let b = repo.session(&wt);
     repo.turn(b, "other thing", 1, &g2, || {
         commit(&wt, "b", "b\n", "b one")

@@ -93,7 +93,8 @@ impl Fixture {
                 worktree.to_str().unwrap(),
             ],
         );
-        let live = Live::with_config(&[], vars, config);
+        let vars = [vars, &[("CHASM_TEST_CLOSE_GRACE_MS", "500")]].concat();
+        let live = Live::with_config(&[], &vars, config);
         // Read by a login shell after the system's profile, which can set
         // a prompt that retitles the window, as Arch's does: a test's shell
         // prints only what the test types.
@@ -1097,9 +1098,15 @@ fn runs_at_the_prompt_with(shell: &str, marks: bool, inputrc: &str) {
         rows.iter().filter(|r| r.trim() == text).count()
     };
     assert_eq!(count(&viewer, "2"), 1, "{:?}", viewer.screen());
-    // The shell shows its next prompt a little later.
-    let mut again = |command: &str| {
-        let until = Instant::now() + Duration::from_secs(2);
+    // The shell shows its next prompt a little later. `wanted` only says how
+    // long to wait for it.
+    let mut again = |command: &str, wanted: bool| {
+        let wait = if wanted {
+            TIMEOUT
+        } else {
+            Duration::from_millis(500)
+        };
+        let until = Instant::now() + wait;
         loop {
             match viewer.run(command, Duration::ZERO) {
                 false if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
@@ -1107,16 +1114,16 @@ fn runs_at_the_prompt_with(shell: &str, marks: bool, inputrc: &str) {
             }
         }
     };
-    let marked = again("echo sec''ond");
     // fish sends the marks itself.
     let own = shell.ends_with("fish");
+    let marked = again("echo sec''ond", marks || own);
     assert_eq!(marked, marks || own, "{shell:?}");
     if !marked {
         return;
     }
     // A builtin that reads runs in the shell's own group.
-    assert!(again("read line"));
-    assert!(!again("echo into-read"), "{shell:?}");
+    assert!(again("read line", true));
+    assert!(!again("echo into-read", false), "{shell:?}");
     viewer.type_line("x");
     // Something is typed at the prompt, and the cursor put before it.
     viewer.wait_row("second");
@@ -1979,9 +1986,8 @@ fn a_shell_placed_before_a_crash_fails_visibly_in_its_pane() {
     // `failed_starts_are_visible_and_survive_restarts`.)
     let mut fx = Fixture::new();
     let stalled = fx.live.fake.path().join("stalled-shim");
-    // Shared, so its first run isn't held up being assessed and it is
-    // gone within the wait below.
-    support::live::link_script(&stalled, "#!/bin/sh\nexec sleep 2\n");
+    support::live::link_script(&stalled, "#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 60\n");
+    let pid = stalled.with_extension("pid");
     let stalled: &'static str = Box::leak(stalled.to_str().unwrap().to_owned().into_boxed_str());
     fx.live.vars.push(("CHASM_SHIM_BIN", stalled));
     fx.live.kill9();
@@ -1999,10 +2005,11 @@ fn a_shell_placed_before_a_crash_fails_visibly_in_its_pane() {
     });
     let id = chasm_client::new_action_id();
     act_and_hang_up(&fx, id, place.clone());
+    let shim = crate::worktrees::wait_for_pid("the stalled shim", &pid);
     fx.live.kill9();
     fx.live.vars.pop();
-    // The stalled shim gives up by itself.
-    std::thread::sleep(Duration::from_secs(3));
+    // SAFETY: no preconditions.
+    unsafe { libc::kill(shim, libc::SIGKILL) };
     fx.live.start();
 
     let (mut app, ws) = subscribe_workspace(&fx);

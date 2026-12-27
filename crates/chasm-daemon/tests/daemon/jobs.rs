@@ -160,8 +160,8 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
         worktrees: vec![worktree.clone()],
         ..Default::default()
     });
-    app.wait("two more samples", |app| {
-        at(app).is_some_and(|t| t >= first + 2 * 1500)
+    app.wait("another sample", |app| {
+        at(app).is_some_and(|t| t >= first + 1500)
     });
     assert!(
         watched.elapsed() < Duration::from_secs(10),

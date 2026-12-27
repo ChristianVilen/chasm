@@ -59,7 +59,7 @@ use chasm_protocol::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::asks::{LATE_WAIT, LIMIT};
+use crate::asks::{LATE_WAIT, limit};
 use crate::command::rejected;
 use crate::listing::{Claim, Dir, Unlisted};
 use crate::terminal::{self, Target};
@@ -357,7 +357,7 @@ pub(crate) fn owner_of_dir_in(
     cwd: &Path,
     profile: Option<&str>,
 ) -> Result<Option<WorktreeRef>, String> {
-    owner_by(shared, cwd, profile, LIMIT).map_err(|silent| silent.message)
+    owner_by(shared, cwd, profile, limit()).map_err(|silent| silent.message)
 }
 
 /// The worktree of [`owner_of_dir_in`], or, if a project that doesn't
@@ -367,7 +367,7 @@ pub(crate) fn last_owner_of_dir(
     cwd: &Path,
     profile: &str,
 ) -> Result<Option<WorktreeRef>, String> {
-    owner_by(shared, cwd, Some(profile), LIMIT).or_else(|silent| match silent.worktree {
+    owner_by(shared, cwd, Some(profile), limit()).or_else(|silent| match silent.worktree {
         Some(worktree) => Ok(Some(worktree)),
         None => Err(silent.message),
     })
@@ -399,7 +399,7 @@ pub(crate) fn projects_of_dirs<'a>(
     shared: &Shared,
     dirs: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<Vec<Option<ProjectId>>, String> {
-    let until = Instant::now() + LIMIT;
+    let until = Instant::now() + limit();
     let looked: Vec<_> = (dirs.into_iter())
         .map(|(cwd, profile)| {
             let cwd = Path::new(cwd);
@@ -611,7 +611,7 @@ fn listed(shared: &Shared, profile: Option<&str>, until: Instant) -> Result<Proj
 
 /// The folder of every worktree and folder project.
 pub(crate) fn folders(shared: &Shared) -> Result<Vec<PathBuf>, String> {
-    let listed = listed(shared, None, Instant::now() + LIMIT)?;
+    let listed = listed(shared, None, Instant::now() + limit())?;
     Ok((listed.worktrees.into_iter())
         .map(|(_, path, _)| path)
         .collect())
@@ -645,7 +645,7 @@ pub(crate) fn resolve_target(
     if let Some(relative) = paths.into_iter().find(|p| !p.is_absolute()) {
         return Err(format!("{} is not an absolute path", relative.display()));
     }
-    let until = Instant::now() + LIMIT;
+    let until = Instant::now() + limit();
     let look = |path: &Path| shared.listing.look(path, until);
     let asked = (worktree.map(look), look(caller), launch.map(look));
     let projects = listed(shared, None, until);
@@ -1819,8 +1819,8 @@ pub(crate) fn owner_of_new(shared: &Shared, cwd: &Path) -> Result<Option<Worktre
         }
     }
     // Its own project had its time already if it didn't answer.
-    let limit = match asked.elapsed() < LIMIT {
-        true => LIMIT,
+    let limit = match asked.elapsed() < limit() {
+        true => limit(),
         false => LATE_WAIT,
     };
     let owner = owner_by(shared, cwd, None, limit).map_err(|silent| silent.message)?;

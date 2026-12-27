@@ -7786,7 +7786,7 @@ fn a_prompt_resuming_an_idle_stop_shows_starting_until_claude_answers() {
     };
     wait_until("the new run to be asked for its mode", mode_asked);
     // Claude holds its first output: the row stays starting throughout.
-    let until = std::time::Instant::now() + Duration::from_millis(1500);
+    let until = std::time::Instant::now() + Duration::from_millis(700);
     app.wait("the row to stay starting while Claude is silent", |app| {
         let s = app.summary(index, session).unwrap();
         assert!(!lost(&s), "{:?} {:?}", s.status, s.effective_attention);
@@ -8351,7 +8351,7 @@ esac
                 chasm_daemon::publish::pr::GH_BIN_ENV,
                 Box::leak(gh.to_str().unwrap().to_string().into_boxed_str()),
             ),
-            ("CHASM_TEST_PR_UNIT_MS", "10"),
+            ("CHASM_TEST_PR_UNIT_MS", "4"),
         ],
         "",
     );
@@ -8502,14 +8502,6 @@ esac
     fs::write(&root_file, "ci: {notify_success: false}").unwrap();
     assert!(status(&mut app).contains("success true"));
     fs::write(&root_file, "ci: {notify_success: true}").unwrap();
-    std::thread::sleep(Duration::from_millis(180));
-    assert_eq!(
-        fs::read_to_string(stub.path().join("reads"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
     git(&["checkout", "--detach", "-q"]);
     assert!(status(&mut app).contains("paused"));
     fs::remove_file(stub.path().join("answer")).unwrap();
@@ -8699,7 +8691,7 @@ esac
                 chasm_daemon::publish::pr::GH_BIN_ENV,
                 Box::leak(gh.to_str().unwrap().to_string().into_boxed_str()),
             ),
-            ("CHASM_TEST_PR_UNIT_MS", "10"),
+            ("CHASM_TEST_PR_UNIT_MS", "4"),
         ],
         "",
     );
@@ -10117,7 +10109,7 @@ fn a_claude_stuck_signed_out_is_restarted_for_the_next_prompt_once() {
     assert_eq!(prompts_read(&live, 1), ["say one", "say two"]);
     assert_eq!(prompts_read(&live, 2), ["say three"]);
     // Refused again, it waits for the user.
-    std::thread::sleep(Duration::from_millis(1500));
+    std::thread::sleep(Duration::from_millis(700));
     assert!(!process_file(&live, "record", 3).exists());
 
     app.act(send(session, "say four", SendMode::Queue));

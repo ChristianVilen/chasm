@@ -22,7 +22,7 @@ use chasm_protocol::ProjectId;
 use rusqlite::Connection;
 
 use super::core::{Core, State, lock};
-use crate::asks::{Asks, LIMIT};
+use crate::asks::{Asks, limit};
 
 /// How far below a project's directory is looked, as in `apps/mobile/ios`.
 const DEPTH: usize = 3;
@@ -104,7 +104,7 @@ impl Core {
         let projects = projects(&self.db());
         let Ok(projects) = projects else { return };
         lock(&self.builds.found).retain(|id, _| projects.iter().any(|(p, _)| p == id));
-        let until = Instant::now() + LIMIT;
+        let until = Instant::now() + limit();
         let asked: Vec<_> = (projects.into_iter())
             .map(|(id, project)| {
                 // One that is stuck mustn't keep all this.
