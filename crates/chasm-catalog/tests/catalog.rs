@@ -95,6 +95,21 @@ fn lists_linked_detached_locked_and_prunable_worktrees() {
 }
 
 #[test]
+fn a_damaged_repository_does_not_list_the_one_around_it() {
+    let sandbox = Sandbox::new();
+    let outer = sandbox.repo();
+    let inner = outer.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    sandbox.git(&inner, &["init", "-q"]);
+    let project = Catalog::load(&sandbox.tools, &inner).unwrap().project;
+    assert_eq!(list_worktrees(&sandbox.tools, &project).unwrap().len(), 1);
+
+    std::fs::remove_file(inner.join(".git/HEAD")).unwrap();
+    let e = list_worktrees(&sandbox.tools, &project).unwrap_err();
+    assert!(e.to_string().contains("not a git repository"), "{e}");
+}
+
+#[test]
 fn ignores_inherited_repository_variables() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();

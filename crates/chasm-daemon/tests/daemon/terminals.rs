@@ -2479,6 +2479,114 @@ fn command_targets_resolve_and_agents_learn_theirs() {
     assert_eq!(intent.env.get("CHASM_WORKTREE"), Some(&s(&fx.worktree)));
 }
 
+/// Which worktree chasmd finds for a command run in `caller`, or `worktree`
+/// if it asks for one.
+fn target_in(fx: &Fixture, worktree: Option<&Path>, caller: &Path) -> Result<PathBuf, String> {
+    let request = Ctl::ResolveTarget {
+        worktree: worktree.map(Path::to_owned),
+        caller: caller.to_owned(),
+        launch: None,
+    };
+    match fx.live.ctl(request) {
+        Response::TargetResolved { worktree, .. } => Ok(worktree.path.into()),
+        Response::Error(e) => Err(e),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Registers a new repository at `root` with a linked worktree at `linked`.
+fn add_project(fx: &Fixture, root: &Path, linked: &Path) {
+    fs::create_dir(root).unwrap();
+    git(root, &["init", "-q", "-b", "main"]);
+    let commit = "-c user.name=t -c user.email=t@t commit -q --allow-empty -m init";
+    git(root, &commit.split(' ').collect::<Vec<_>>());
+    let linked = linked.to_str().unwrap();
+    git(root, &["worktree", "add", "-q", "-b", "linked", linked]);
+    let added = fx.live.ctl(Ctl::ProjectAdd {
+        path: root.to_owned(),
+        name: None,
+    });
+    assert!(matches!(added, Response::ProjectAdded { .. }), "{added:?}");
+}
+
+/// Leaves the `.git` directory in place, but not one git accepts.
+fn damage(root: &Path) {
+    for part in ["HEAD", "refs", "objects", "worktrees"] {
+        let part = root.join(".git").join(part);
+        let _ = fs::remove_file(&part).or_else(|_| fs::remove_dir_all(&part));
+    }
+}
+
+#[test]
+fn a_damaged_project_only_hinders_targets_that_may_be_its_own() {
+    let fx = Fixture::new();
+    let beside = fx.worktree.with_file_name("damaged");
+    let linked = fx.worktree.with_file_name("damaged-wt");
+    add_project(&fx, &beside, &linked);
+    fs::create_dir(beside.join("sub")).unwrap();
+    fs::create_dir(linked.join("sub")).unwrap();
+    // A healthy project inside the damaged one.
+    let within = beside.join("within");
+    add_project(&fx, &within, &fx.worktree.with_file_name("within-wt"));
+    damage(&beside);
+
+    let healthy = &fx.worktree;
+    assert_eq!(target_in(&fx, None, healthy), Ok(healthy.clone()));
+    assert_eq!(target_in(&fx, None, &within), Ok(within.clone()));
+    // A worktree asked for by path is found from anywhere.
+    assert_eq!(target_in(&fx, Some(healthy), &beside), Ok(healthy.clone()));
+
+    let why = format!("cannot list the worktrees of {}: ", beside.display());
+    for dir in [&beside, &beside.join("sub"), &linked, &linked.join("sub")] {
+        let e = target_in(&fx, None, dir).unwrap_err();
+        assert!(e.starts_with(&why), "{}: {e}", dir.display());
+        let e = target_in(&fx, Some(dir), healthy).unwrap_err();
+        assert!(e.starts_with(&why), "{}: {e}", dir.display());
+    }
+    let e = target_in(&fx, None, Path::new("/")).unwrap_err();
+    assert!(e.contains("no registered worktree holds"), "{e}");
+    let e = target_in(&fx, Some(Path::new("/")), healthy).unwrap_err();
+    assert!(e.contains("is not a registered worktree"), "{e}");
+}
+
+#[test]
+fn a_damaged_project_in_a_healthy_ones_folder_is_not_taken_for_it() {
+    let fx = Fixture::new();
+    let nested = fx.worktree.join("nested");
+    let linked = fx.worktree.join("nested-wt");
+    add_project(&fx, &nested, &linked);
+    let sub = fx.worktree.join("sub");
+    fs::create_dir(&sub).unwrap();
+    assert_eq!(target_in(&fx, None, &nested), Ok(nested.clone()));
+    damage(&nested);
+
+    for dir in [&fx.worktree, &sub] {
+        assert_eq!(target_in(&fx, None, dir), Ok(fx.worktree.clone()));
+    }
+    let why = format!("cannot list the worktrees of {}: ", nested.display());
+    for dir in [&nested, &linked] {
+        let e = target_in(&fx, None, dir).unwrap_err();
+        assert!(e.starts_with(&why), "{}: {e}", dir.display());
+    }
+}
+
+#[test]
+fn a_project_whose_repository_is_gone_holds_nothing() {
+    let fx = Fixture::new();
+    let beside = fx.worktree.with_file_name("gone");
+    add_project(&fx, &beside, &fx.worktree.with_file_name("gone-wt"));
+    let nested = fx.worktree.join("gone");
+    add_project(&fx, &nested, &fx.worktree.with_file_name("nested-wt"));
+    fs::remove_dir_all(&beside).unwrap();
+    fs::remove_dir_all(nested.join(".git")).unwrap();
+
+    for dir in [&fx.worktree, &nested] {
+        assert_eq!(target_in(&fx, None, dir), Ok(fx.worktree.clone()));
+    }
+    let e = target_in(&fx, None, &beside).unwrap_err();
+    assert!(e.contains("no registered worktree holds"), "{e}");
+}
+
 #[test]
 fn a_command_popup_runs_with_its_env_outside_the_layout() {
     let fx = Fixture::new();
