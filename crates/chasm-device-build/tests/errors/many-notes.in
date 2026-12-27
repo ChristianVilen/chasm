@@ -1,0 +1,122 @@
+SwiftCompile normal arm64 /w/App/Lines.swift (in target 'App' from project 'App')
+    cd /w
+    builtin-SwiftPerFileCompile Lines.swift
+
+/w/App/Lines.swift:11:18: error: argument passed to call that takes no arguments
+ 9 | }
+10 | #Preview {
+11 |     Lines(title: "x")
+   |                  `- error: argument passed to call that takes no arguments
+12 | }
+13 | 
+
+/w/App/Lines.swift:6:27: error: cannot find 'undefinedCall' in scope
+ 4 |         VStack {
+ 5 |             Text("a").padding(.nowhere)
+ 6 |             Button("b") { undefinedCall() }
+   |                           `- error: cannot find 'undefinedCall' in scope
+ 7 |         }
+ 8 |     }
+
+SwiftEmitModule normal arm64 Emitting\ module\ for\ App (in target 'App' from project 'App')
+/w/App/Lines.swift:11:18: error: argument passed to call that takes no arguments
+ 9 | }
+10 | #Preview {
+11 |     Lines(title: "x")
+   |                  `- error: argument passed to call that takes no arguments
+12 | }
+13 | 
+Failed frontend command:
+/Xcode/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend -frontend -emit-module -experimental-skip-non-inlinabl
+
+SwiftCompile normal arm64 (in target 'App' from project 'App')
+    cd /w
+    
+
+SwiftCompile normal arm64 Compiling\ App.swift /w/App/App.swift (in target 'App' from project 'App')
+
+SwiftCompile normal arm64 /w/App/App.swift (in target 'App' from project 'App')
+    cd /w
+    builtin-SwiftPerFileCompile App.swift
+
+SwiftCompile normal arm64 Compiling\ Many.swift /w/App/Many.swift (in target 'App' from project 'App')
+/w/App/Many.swift:26:28: warning: initialization of immutable value 'unused' was never used; consider replacing with assignment to '_' or removing it [#NoUsage]
+24 | func pick(_ s: S11, with n: Int) -> S11 { s }
+25 | 
+26 | func warned() -> Int { let unused = 1; return 2 }
+   |                            `- warning: initialization of immutable value 'unused' was never used; consider replacing with assignment to '_' or removing it [#NoUsage]
+27 | @available(*, deprecated, message: "old") func older() {}
+28 | func calls() {
+
+/w/App/Many.swift:29:5: warning: 'older()' is deprecated: old [#DeprecatedDeclaration]
+27 | @available(*, deprecated, message: "old") func older() {}
+28 | func calls() {
+29 |     older()
+   |     `- warning: 'older()' is deprecated: old [#DeprecatedDeclaration]
+30 |     pick("no", with: 1)
+31 |     let a = [1, 2].map { $0.foo }
+
+/w/App/Many.swift:30:5: error: no exact matches in call to global function 'pick'
+ 1 | struct S0 {}
+ 2 | func pick(_ s: S0, with n: Int) -> S0 { s }
+   |      `- note: candidate expects value of type 'S0' for parameter #1 (got 'String')
+ 3 | struct S1 {}
+ 4 | func pick(_ s: S1, with n: Int) -> S1 { s }
+   |      `- note: candidate expects value of type 'S1' for parameter #1 (got 'String')
+ 5 | struct S2 {}
+ 6 | func pick(_ s: S2, with n: Int) -> S2 { s }
+   |      `- note: candidate expects value of type 'S2' for parameter #1 (got 'String')
+ 7 | struct S3 {}
+ 8 | func pick(_ s: S3, with n: Int) -> S3 { s }
+   |      `- note: candidate expects value of type 'S3' for parameter #1 (got 'String')
+ 9 | struct S4 {}
+10 | func pick(_ s: S4, with n: Int) -> S4 { s }
+   |      `- note: candidate expects value of type 'S4' for parameter #1 (got 'String')
+11 | struct S5 {}
+12 | func pick(_ s: S5, with n: Int) -> S5 { s }
+   |      `- note: candidate expects value of type 'S5' for parameter #1 (got 'String')
+13 | struct S6 {}
+14 | func pick(_ s: S6, with n: Int) -> S6 { s }
+   |      `- note: candidate expects value of type 'S6' for parameter #1 (got 'String')
+15 | struct S7 {}
+16 | func pick(_ s: S7, with n: Int) -> S7 { s }
+   |      `- note: candidate expects value of type 'S7' for parameter #1 (got 'String')
+17 | struct S8 {}
+18 | func pick(_ s: S8, with n: Int) -> S8 { s }
+   |      `- note: candidate expects value of type 'S8' for parameter #1 (got 'String')
+19 | struct S9 {}
+20 | func pick(_ s: S9, with n: Int) -> S9 { s }
+   |      `- note: candidate expects value of type 'S9' for parameter #1 (got 'String')
+21 | struct S10 {}
+22 | func pick(_ s: S10, with n: Int) -> S10 { s }
+   |      `- note: candidate expects value of type 'S10' for parameter #1 (got 'String')
+23 | struct S11 {}
+24 | func pick(_ s: S11, with n: Int) -> S11 { s }
+   |      `- note: candidate expects value of type 'S11' for parameter #1 (got 'String')
+25 | 
+26 | func warned() -> Int { let unused = 1; return 2 }
+   :
+28 | func calls() {
+29 |     older()
+30 |     pick("no", with: 1)
+   |     `- error: no exact matches in call to global function 'pick'
+31 |     let a = [1, 2].map { $0.foo }
+32 |     var x: Double = 1.0 + "é" + S1()
+
+
+SwiftCompile normal arm64 /w/App/Many.swift (in target 'App' from project 'App')
+    cd /w
+    builtin-SwiftPerFileCompile Many.swift
+
+PruneExplicitPrecompiledModules /dd/SDKExplicitPrecompiledModules
+
+
+warning: Traditional headermap style is no longer supported; please migrate to using separate headermaps and set 'ALWAYS_SEARCH_USER_PATHS' to NO. (in target 'App' from project 'App')
+** BUILD FAILED **
+
+
+The following build commands failed:
+	SwiftEmitModule normal arm64 Emitting\ module\ for\ App (in target 'App' from project 'App')
+	SwiftCompile normal arm64 (in target 'App' from project 'App')
+	Building project App with scheme App and configuration Debug
+(3 failures)

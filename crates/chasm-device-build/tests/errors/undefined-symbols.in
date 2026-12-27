@@ -1,0 +1,26 @@
+Ld /dd/Build/Products/Debug-iphonesimulator/App.app/App.debug.dylib normal (in target 'App' from project 'App')
+    cd /w
+    /Xcode/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -Xlinker -reproducible -target arm64-apple-ios17.0-simulato
+/w/App.xcodeproj: App: ld: warning: Could not find or use auto-linked framework 'CoreAudioTypes': framework 'CoreAudioTypes' not found
+/w/App.xcodeproj: App: ld: warning: Could not find or use auto-linked framework 'UIUtilities': framework 'UIUtilities' not found
+/w/App.xcodeproj: App: ld: warning: Could not parse or use implicit file '/Xcode/SDKs/iPhoneSimulator.sdk/System/Library/Frameworks/SwiftUICore.framework/SwiftUICore.tbd': cannot link directly with 'SwiftUICore' because product being built is not an allowed client of it
+Undefined symbols for architecture arm64:
+  "_missing_one", referenced from:
+      App.Caller.go() -> () in U.o
+      App.other() -> () in U.o
+  "_missing_two", referenced from:
+      App.Caller.go() -> () in U.o
+ld: symbol(s) not found for architecture arm64
+/w/App.xcodeproj: App: clang: error: linker command failed with exit code 1 (use -v to see invocation)
+
+PruneExplicitPrecompiledModules /dd/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+
+warning: Traditional headermap style is no longer supported; please migrate to using separate headermaps and set 'ALWAYS_SEARCH_USER_PATHS' to NO. (in target 'App' from project 'App')
+** BUILD FAILED **
+
+
+The following build commands failed:
+	Ld /dd/Build/Products/Debug-iphonesimulator/App.app/App.debug.dylib normal (in target 'App' from project 'App')
+	Building project App with scheme App and configuration Debug
+(2 failures)

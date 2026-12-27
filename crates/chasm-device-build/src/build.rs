@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::errors::{Error, errors, told};
 use crate::overlay::{MODULE, Overlay, arch, hash};
 use crate::project::{Container, scheme};
 use crate::run::{AsItWas, Ran, Turn, xcodebuild};
@@ -15,8 +16,6 @@ use crate::settings;
 /// What a build with exact lines exports, by which it is told from others.
 const READ_SYMBOL: &str = "chasm_lines_read_1";
 
-/// Errors told of a build that failed.
-const ERRORS: usize = 20;
 /// Times that targets are left out before all of them are.
 const TRIES: usize = 3;
 
@@ -189,7 +188,11 @@ fn build_with(
     if asked.scheme.is_none() {
         let mut args = asked.container.args();
         args.extend(["-list".into(), "-json".into()]);
-        let listed = run(asked.container.dir(), &args, &home.join("list.log"))?;
+        let log = home.join("list.log");
+        let listed = run(asked.container.dir(), &args, &log)?;
+        if !listed.ok {
+            return Err(failed(&listed, log));
+        }
         asked.scheme = Some(scheme(&listed.log)?);
     }
     let mut why_not = None;
@@ -290,8 +293,8 @@ impl Build<'_> {
                 .collect();
             if new.is_empty() {
                 let errors = errors(&ran.log);
-                let ours = |e: &String| e.contains(MODULE) || e.contains("_ChasmTagged");
-                if !errors.is_empty() && !errors.iter().any(ours) {
+                let ours = |e: &Error| e.mentions(MODULE) || e.mentions("_ChasmTagged");
+                if errors.iter().any(|e| !e.only_output) && !errors.iter().any(ours) {
                     // It fails in the same place without the module.
                     return Err(self.failed("lines", &ran));
                 }
@@ -386,21 +389,7 @@ impl Build<'_> {
     }
 
     fn failed(&self, kind: &str, ran: &Ran) -> Failed {
-        let mut errors = errors(&ran.log);
-        let more = errors.len().saturating_sub(ERRORS);
-        errors.truncate(ERRORS);
-        let mut why = errors.join("\n");
-        if more > 0 {
-            why.push_str(&format!("\n{more} more errors"));
-        }
-        if why.is_empty() {
-            let last: Vec<&str> = ran.log.trim_end().lines().rev().take(8).collect();
-            why = last.into_iter().rev().collect::<Vec<_>>().join("\n");
-        }
-        Failed {
-            why,
-            log: Some(self.log(kind)),
-        }
+        failed(ran, self.log(kind))
     }
 
     /// The app that was built, as the project's settings name it: others can
@@ -444,6 +433,19 @@ impl Build<'_> {
     }
 }
 
+/// What to say of a build that failed, which wrote `log`.
+fn failed(ran: &Ran, log: PathBuf) -> Failed {
+    let mut why = told(&errors(&ran.log));
+    if why.is_empty() {
+        let last: Vec<&str> = ran.log.trim_end().lines().rev().take(8).collect();
+        why = last.into_iter().rev().collect::<Vec<_>>().join("\n");
+    }
+    Failed {
+        why,
+        log: Some(log),
+    }
+}
+
 /// The files with an app's own code.
 fn code(app: &Path) -> Vec<PathBuf> {
     let files = |dir: &Path| {
@@ -479,24 +481,12 @@ fn failed_targets(log: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The compiler's errors, each once.
-fn errors(log: &str) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    (log.lines())
-        .map(str::trim)
-        // Those drawn beside the code are told in a line of their own too.
-        .filter(|l| l.contains("error: ") && !l.starts_with(['|', '`']))
-        .filter(|l| seen.insert(l.to_string()))
-        .map(str::to_owned)
-        .collect()
-}
-
 /// The error in the code of `target` that says most: one about a tag, else
 /// the first.
 fn error_of(log: &str, target: &str) -> String {
     let mark = format!("(in target '{target}'");
     let commands: Vec<&str> = log.lines().filter(|l| l.contains(&mark)).collect();
-    let errors = errors(log);
+    let errors: Vec<String> = errors(log).into_iter().map(|e| e.head).collect();
     let of_target = |e: &&String| {
         let file = e.split(':').next().unwrap_or_default().replace(' ', "\\ ");
         file.starts_with('/') && commands.iter().any(|c| c.contains(&file))
@@ -692,7 +682,10 @@ mod tests {
     fn an_error_of_the_users_is_told_as_theirs() {
         let mut bench = Bench::new();
         let failed = bench.build(true, |_, _| Some(ENV)).unwrap_err();
-        assert_eq!(failed.why, "/w/Env/A.swift:3:5: error: cannot convert");
+        assert_eq!(
+            failed.why,
+            "/w/Env/A.swift:3:5: error: cannot convert\n   |  `- error: cannot convert"
+        );
         assert_eq!(bench.ran.len(), 2);
         // It isn't held against the target.
         assert_eq!(State::read(&bench.home()).off, BTreeMap::new());
@@ -708,6 +701,18 @@ mod tests {
         let built = bench.build(true, fails).unwrap();
         assert!(built.why_not.is_some());
         assert_eq!(bench.ran.len(), 3);
+    }
+
+    #[test]
+    fn output_that_names_no_error_isnt_held_against_the_project() {
+        const SCRIPT: &str = "PhaseScriptExecution Check /d/S.sh (in target 'App' from project 'App')\n\
+            unexpected flags\nCommand PhaseScriptExecution failed with a nonzero exit code\n\
+            The following build commands failed:\n\
+            \tPhaseScriptExecution Check /d/S.sh (in target 'App' from project 'App')\n";
+        let mut bench = Bench::new();
+        let fails = |kind: &str, _: &str| (kind == "lines").then_some(SCRIPT);
+        let built = bench.build(true, fails).unwrap();
+        assert!(!built.lines && built.why_not.is_some());
     }
 
     #[test]

@@ -1,0 +1,8 @@
+xcodebuild: error: Could not resolve package dependencies:
+  Extra argument 'nope' in call
+  /w/Kit/Package.swift:3:42: error: extra argument 'nope' in call
+1 | // swift-tools-version: 5.9
+2 | import PackageDescription
+3 | let package = Package(name: "Kit", nope: 1)
+  |                                          `- error: extra argument 'nope' in call
+4 |

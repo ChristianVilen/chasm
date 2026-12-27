@@ -1,0 +1,28 @@
+/w/App/Lines.swift:11:18: error: argument passed to call that takes no arguments
+    Lines(title: "x")
+         ~~~~~~~~^~~~
+
+/w/App/Lines.swift:6:27: error: cannot find 'undefinedCall' in scope
+            Button("b") { undefinedCall() }
+                          ^~~~~~~~~~~~~
+
+/w/App/Many.swift:30:5: error: no exact matches in call to global function 'pick'
+    pick("no", with: 1)
+    ^
+/w/App/Many.swift:2:6: note: candidate expects value of type 'S0' for parameter #1 (got 'String')
+func pick(_ s: S0, with n: Int) -> S0 { s }
+     ^
+/w/App/Many.swift:4:6: note: candidate expects value of type 'S1' for parameter #1 (got 'String')
+func pick(_ s: S1, with n: Int) -> S1 { s }
+     ^
+/w/App/Many.swift:6:6: note: candidate expects value of type 'S2' for parameter #1 (got 'String')
+func pick(_ s: S2, with n: Int) -> S2 { s }
+     ^
+/w/App/Many.swift:8:6: note: candidate expects value of type 'S3' for parameter #1 (got 'String')
+func pick(_ s: S3, with n: Int) -> S3 { s }
+     ^
+(8 more notes)
+
+/w/App/Many.swift:31:29: error: value of type 'Int' has no member 'foo'
+    let a = [1, 2].map { $0.foo }
+                         ~~ ^~~

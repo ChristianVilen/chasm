@@ -14,6 +14,7 @@
 //! are ([`build`]).
 
 mod build;
+mod errors;
 mod overlay;
 mod project;
 mod run;

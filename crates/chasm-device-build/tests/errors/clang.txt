@@ -1,0 +1,16 @@
+In file included from /w/App/Thing.m:2:
+/w/App/Bad.h:1:14: error: unknown type name 'unknown_t'
+    1 | struct bad { unknown_t x; };
+      |              ^
+
+/w/App/Thing.m:7:23: error: expected ';' at end of declaration
+    7 |     NSString *s = @"a"
+      |                       ^
+      |                       ;
+
+/w/App/Thing.m:9:13: error: use of undeclared identifier 'undefined_thing'
+    9 |     int y = TWICE(3);
+      |             ^~~~~~~~
+/w/App/Thing.m:3:25: note: expanded from macro 'TWICE'
+    3 | #define TWICE(x) ((x) + undefined_thing)
+      |                         ^~~~~~~~~~~~~~~

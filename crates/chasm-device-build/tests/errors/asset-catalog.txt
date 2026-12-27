@@ -1,0 +1,5 @@
+error: failed to read asset tags: The command `(cd /w && env -i /Xcode/usr/bin/actool --print-asset-tag-combinations --output-format xml1 /w/App/Assets.xcassets)` exited with status 1. The command's standard output was:
+
+  Unexpected end of file around line 2, column 0.
+  The data couldn’t be read because it isn’t in the correct format.
+  The data is not in the correct format.

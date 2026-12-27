@@ -1,0 +1,8 @@
+/w/App.xcodeproj: error: Signing for "App" requires a development team. Select a development team in the Signing & Capabilities editor. (in target 'App' from project 'App')
+warning: Traditional headermap style is no longer supported; please migrate to using separate headermaps and set 'ALWAYS_SEARCH_USER_PATHS' to NO. (in target 'App' from project 'App')
+** BUILD FAILED **
+
+
+The following build commands failed:
+	Building project App with scheme App and configuration Debug
+(1 failure)

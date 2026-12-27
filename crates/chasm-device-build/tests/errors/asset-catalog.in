@@ -1,0 +1,29 @@
+warning: Traditional headermap style is no longer supported; please migrate to using separate headermaps and set 'ALWAYS_SEARCH_USER_PATHS' to NO. (in target 'App' from project 'App')
+error: failed to read asset tags: The command `(cd /w && env -i /Xcode/usr/bin/actool --print-asset-tag-combinations --output-format xml1 /w/App/Assets.xcassets)` exited with status 1. The command's standard output was:
+
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.actool.asset-tag-combinations</key>
+	<array/>
+	<key>com.apple.actool.errors</key>
+	<array>
+		<dict>
+			<key>debug-description</key>
+			<string>Unexpected end of file around line 2, column 0.</string>
+			<key>description</key>
+			<string>The data couldn’t be read because it isn’t in the correct format.</string>
+			<key>failure-reason</key>
+			<string>The data is not in the correct format.</string>
+		</dict>
+	</array>
+</dict>
+</plist>
+ (in target 'App' from project 'App')
+** BUILD FAILED **
+
+
+The following build commands failed:
+	Building project App with scheme App and configuration Debug
+(1 failure)

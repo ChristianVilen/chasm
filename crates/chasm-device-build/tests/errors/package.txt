@@ -1,0 +1,3 @@
+xcodebuild: error: Could not resolve package dependencies:
+  Failed to clone repository /tmp/chasm-no-such-repo:
+    fatal: repository '/tmp/chasm-no-such-repo' does not exist
