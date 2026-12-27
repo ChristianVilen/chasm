@@ -570,15 +570,15 @@ pub fn upload_transfer_bundle_with_cancel(
     cancel: Option<Arc<AtomicBool>>,
     mut on_progress: impl FnMut(u64),
 ) -> Result<TransferUploadReceipt, SshError> {
-    let is_canceled =
-        |flag: &Option<Arc<AtomicBool>>| flag.as_ref().is_some_and(|c| c.load(Ordering::Acquire));
+    let cancel = cancel.unwrap_or_default();
+    let is_canceled = || cancel.load(Ordering::Acquire);
     let canceled_err = || {
         SshError::Io(io::Error::new(
             io::ErrorKind::Interrupted,
             "bulk transfer upload canceled",
         ))
     };
-    if is_canceled(&cancel) {
+    if is_canceled() {
         return Err(canceled_err());
     }
     config.validate().map_err(SshError::InvalidConfig)?;
@@ -619,53 +619,26 @@ pub fn upload_transfer_bundle_with_cancel(
         "--max-bytes".to_owned(),
         cap.to_string(),
     ];
-    let mut proc = BridgeProcess::spawn(config, &args, None)?;
+    let or_canceled = |err| if is_canceled() { canceled_err() } else { err };
+    let (mut proc, ready) = handshake_bridge(
+        config,
+        BridgeMode::TransferUpload,
+        None,
+        &args,
+        None,
+        &cancel,
+    )
+    .map_err(or_canceled)?;
+    if is_canceled() {
+        return Err(canceled_err());
+    }
     let mut child_stdin = proc
         .take_stdin()
         .ok_or_else(|| io::Error::other("missing bridge stdin pipe"))?;
-    #[cfg_attr(unix, allow(unused_mut))]
-    let mut child_stdout = proc
+    let child_stdout = proc
         .take_stdout()
         .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
-    let stderr_tail = proc.stderr_tail.clone();
-
     let stop = Arc::new(AtomicBool::new(false));
-    #[cfg(unix)]
-    let hb_timeout = config.timing.heartbeat_timeout;
-    let handshake_deadline = Instant::now() + config.timing.startup_timeout;
-    #[cfg(unix)]
-    let stdout_fd = {
-        use std::os::unix::io::AsRawFd;
-        child_stdout.as_raw_fd()
-    };
-    let handshake = read_handshake(
-        config,
-        &child_stdout,
-        || {
-            if is_canceled(&cancel) {
-                Instant::now()
-            } else {
-                handshake_deadline
-            }
-        },
-        &stop,
-    )
-    .map_err(|e| {
-        stop.store(true, Ordering::Release);
-        if is_canceled(&cancel) {
-            canceled_err()
-        } else {
-            SshError::Io(e)
-        }
-    })?;
-    if is_canceled(&cancel) {
-        stop.store(true, Ordering::Release);
-        return Err(canceled_err());
-    }
-    let ready = validate_handshake(config, BridgeMode::TransferUpload, None, handshake)
-        .inspect_err(|_| {
-            stop.store(true, Ordering::Release);
-        })?;
     if ready.transfer_id.as_deref() != Some(transfer_id)
         || ready.total_bytes != Some(expected_bytes)
         || ready
@@ -675,7 +648,6 @@ pub fn upload_transfer_bundle_with_cancel(
             .as_deref()
             != Some(expected_sha256.as_str())
     {
-        stop.store(true, Ordering::Release);
         return Err(SshError::Bridge {
             code: BridgeErrorCode::InvalidTransfer,
             message: "bridge ready frame did not match requested transfer identity or digest"
@@ -684,31 +656,14 @@ pub fn upload_transfer_bundle_with_cancel(
     }
 
     // First frame is either BulkFrame::Complete (already staged) or Resume.
-    #[cfg(unix)]
-    let first_read = crate::bridge::polled::read_bulk_frame(
-        stdout_fd,
-        hb_timeout,
-        || is_canceled(&cancel),
-        &stop,
-    );
-    #[cfg(not(unix))]
-    let first_read = crate::bridge::read_bulk_frame(&mut child_stdout);
-    let first = match first_read {
-        Ok(Some(f)) => f,
-        Ok(None) => {
-            return Err(SshError::Io(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "bridge closed before resume frame",
-            )));
-        }
-        Err(e) => {
-            return Err(if is_canceled(&cancel) {
-                canceled_err()
-            } else {
-                SshError::Io(e)
-            });
-        }
-    };
+    let first = next_bulk_frame(
+        config,
+        &mut proc,
+        &child_stdout,
+        &cancel,
+        "bridge closed before resume frame",
+    )
+    .map_err(or_canceled)?;
     let start_offset = match first {
         BulkFrame::Complete(done) => {
             proc.wait_disarm();
@@ -774,11 +729,7 @@ pub fn upload_transfer_bundle_with_cancel(
         let mut offset = start_offset;
         let mut buf = vec![0u8; MAX_BULK_CHUNK_LEN];
         while offset < expected_bytes {
-            if writer_stop.load(Ordering::Acquire)
-                || writer_cancel
-                    .as_ref()
-                    .is_some_and(|c| c.load(Ordering::Acquire))
-            {
+            if writer_stop.load(Ordering::Acquire) || writer_cancel.load(Ordering::Acquire) {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
                     "bulk transfer upload canceled",
@@ -801,11 +752,7 @@ pub fn upload_transfer_bundle_with_cancel(
             )?;
             offset += n as u64;
         }
-        if writer_stop.load(Ordering::Acquire)
-            || writer_cancel
-                .as_ref()
-                .is_some_and(|c| c.load(Ordering::Acquire))
-        {
+        if writer_stop.load(Ordering::Acquire) || writer_cancel.load(Ordering::Acquire) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 "bulk transfer upload canceled",
@@ -822,40 +769,18 @@ pub fn upload_transfer_bundle_with_cancel(
     });
 
     let read_res: Result<TransferUploadReceipt, SshError> = loop {
-        if is_canceled(&cancel) {
+        if is_canceled() {
             break Err(canceled_err());
         }
-        #[cfg(unix)]
-        let next = crate::bridge::polled::read_bulk_frame(
-            stdout_fd,
-            hb_timeout,
-            || is_canceled(&cancel),
-            &stop,
-        );
-        #[cfg(not(unix))]
-        let next = crate::bridge::read_bulk_frame(&mut child_stdout);
-        let frame = match next {
-            Ok(Some(f)) => f,
-            Ok(None) => {
-                let stderr = stderr_tail
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                break Err(SshError::Io(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    format!(
-                        "bridge closed before completion receipt{}",
-                        format_stderr_suffix(&stderr)
-                    ),
-                )));
-            }
-            Err(e) => {
-                break Err(if is_canceled(&cancel) {
-                    canceled_err()
-                } else {
-                    SshError::Io(e)
-                });
-            }
+        let frame = match next_bulk_frame(
+            config,
+            &mut proc,
+            &child_stdout,
+            &cancel,
+            "bridge closed before completion receipt",
+        ) {
+            Ok(frame) => frame,
+            Err(e) => break Err(or_canceled(e)),
         };
         match frame {
             BulkFrame::Ack(ack) => emit_progress(ack.received_bytes),
@@ -946,15 +871,15 @@ pub fn download_transfer_bundle_with_cancel(
     cancel: Option<Arc<AtomicBool>>,
     mut on_progress: impl FnMut(u64),
 ) -> Result<TransferDownloadReceipt, SshError> {
-    let is_canceled =
-        |flag: &Option<Arc<AtomicBool>>| flag.as_ref().is_some_and(|c| c.load(Ordering::Acquire));
+    let cancel = cancel.unwrap_or_default();
+    let is_canceled = || cancel.load(Ordering::Acquire);
     let canceled_err = || {
         SshError::Io(io::Error::new(
             io::ErrorKind::Interrupted,
             "bulk transfer download canceled",
         ))
     };
-    if is_canceled(&cancel) {
+    if is_canceled() {
         return Err(canceled_err());
     }
     config.validate().map_err(SshError::InvalidConfig)?;
@@ -968,7 +893,7 @@ pub fn download_transfer_bundle_with_cancel(
     let part_path = dest_path.with_extension("part");
 
     for attempt in 0..2 {
-        if is_canceled(&cancel) {
+        if is_canceled() {
             return Err(canceled_err());
         }
         let resume_offset = if attempt == 0 {
@@ -1000,63 +925,32 @@ pub fn download_transfer_bundle_with_cancel(
             "--max-bytes".to_owned(),
             cap.to_string(),
         ];
-        let mut proc = BridgeProcess::spawn(config, &args, None)?;
-        let _child_stdin = proc.take_stdin();
-        #[cfg_attr(unix, allow(unused_mut))]
-        let mut child_stdout = proc
-            .take_stdout()
-            .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
-
-        let stop = Arc::new(AtomicBool::new(false));
-        #[cfg(unix)]
-        let hb_timeout = config.timing.heartbeat_timeout;
-        let deadline = Instant::now() + config.timing.startup_timeout;
-        #[cfg(unix)]
-        let stdout_fd = {
-            use std::os::unix::io::AsRawFd;
-            child_stdout.as_raw_fd()
-        };
-        let handshake = read_handshake(
+        let (mut proc, ready) = match handshake_bridge(
             config,
-            &child_stdout,
-            || {
-                if is_canceled(&cancel) {
-                    Instant::now()
-                } else {
-                    deadline
-                }
-            },
-            &stop,
-        )
-        .map_err(|e| {
-            stop.store(true, Ordering::Release);
-            if is_canceled(&cancel) {
-                canceled_err()
-            } else {
-                SshError::Io(e)
-            }
-        })?;
-        if is_canceled(&cancel) {
-            stop.store(true, Ordering::Release);
-            return Err(canceled_err());
-        }
-        let ready = match validate_handshake(config, BridgeMode::TransferDownload, None, handshake)
-        {
-            Ok(ready) => ready,
+            BridgeMode::TransferDownload,
+            None,
+            &args,
+            None,
+            &cancel,
+        ) {
+            Ok(started) => started,
+            Err(_) if is_canceled() => return Err(canceled_err()),
             Err(SshError::Bridge {
                 code: BridgeErrorCode::InvalidTransfer,
                 ..
             }) if attempt == 0 && resume_offset > 0 => {
-                stop.store(true, Ordering::Release);
-                proc.terminate();
                 let _ = fs::remove_file(&part_path);
                 continue;
             }
-            Err(err) => {
-                stop.store(true, Ordering::Release);
-                return Err(err);
-            }
+            Err(err) => return Err(err),
         };
+        if is_canceled() {
+            return Err(canceled_err());
+        }
+        let _child_stdin = proc.take_stdin();
+        let child_stdout = proc
+            .take_stdout()
+            .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
         if ready.transfer_id.as_deref() != Some(transfer_id) {
             return Err(SshError::Bridge {
                 code: BridgeErrorCode::InvalidTransfer,
@@ -1070,7 +964,6 @@ pub fn download_transfer_bundle_with_cancel(
             ))
         })?;
         if attempt == 0 && resume_offset > total_bytes {
-            stop.store(true, Ordering::Release);
             proc.terminate();
             let _ = fs::remove_file(&part_path);
             continue;
@@ -1108,37 +1001,22 @@ pub fn download_transfer_bundle_with_cancel(
             (File::create(&part_path)?, 0u64)
         };
         loop {
-            if is_canceled(&cancel) {
+            if is_canceled() {
                 let _ = file.sync_all();
-                stop.store(true, Ordering::Release);
                 return Err(canceled_err());
             }
-            #[cfg(unix)]
-            let next = crate::bridge::polled::read_bulk_frame(
-                stdout_fd,
-                hb_timeout,
-                || is_canceled(&cancel),
-                &stop,
-            );
-            #[cfg(not(unix))]
-            let next = crate::bridge::read_bulk_frame(&mut child_stdout);
-            let frame = match next {
-                Ok(Some(f)) => f,
-                Ok(None) => {
+            let frame = match next_bulk_frame(
+                config,
+                &mut proc,
+                &child_stdout,
+                &cancel,
+                "download stream ended before Finish frame",
+            ) {
+                Ok(frame) => frame,
+                Err(e) => {
                     // Keep partial file on transport interruption so retry can resume.
                     let _ = file.sync_all();
-                    return Err(SshError::Io(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "download stream ended before Finish frame",
-                    )));
-                }
-                Err(e) => {
-                    let _ = file.sync_all();
-                    return Err(if is_canceled(&cancel) {
-                        canceled_err()
-                    } else {
-                        SshError::Io(e)
-                    });
+                    return Err(if is_canceled() { canceled_err() } else { e });
                 }
             };
             match frame {
@@ -1203,6 +1081,47 @@ pub fn download_transfer_bundle_with_cancel(
         code: BridgeErrorCode::InvalidTransfer,
         message: "download failed after retrying from offset 0".into(),
     })
+}
+
+/// The next frame of a bulk transfer from `stdout` of `proc`, or `ended` and
+/// what the process printed if there is none.
+fn next_bulk_frame(
+    config: &SshConfig,
+    proc: &mut BridgeProcess,
+    stdout: &std::process::ChildStdout,
+    cancel: &AtomicBool,
+    ended: &str,
+) -> Result<BulkFrame, SshError> {
+    match read_transfer_frame(config, stdout, cancel) {
+        Ok(Some(frame)) => Ok(frame),
+        Ok(None) => Err(proc.failed(io::Error::new(io::ErrorKind::UnexpectedEof, ended))),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Err(proc.failed(e)),
+        Err(e) => Err(SshError::Io(e)),
+    }
+}
+
+#[cfg(unix)]
+fn read_transfer_frame(
+    config: &SshConfig,
+    stdout: &std::process::ChildStdout,
+    cancel: &AtomicBool,
+) -> io::Result<Option<BulkFrame>> {
+    use std::os::unix::io::AsRawFd;
+    crate::bridge::polled::read_bulk_frame(
+        stdout.as_raw_fd(),
+        config.timing.heartbeat_timeout,
+        || false,
+        cancel,
+    )
+}
+
+#[cfg(not(unix))]
+fn read_transfer_frame(
+    _config: &SshConfig,
+    stdout: &std::process::ChildStdout,
+    _cancel: &AtomicBool,
+) -> io::Result<Option<BulkFrame>> {
+    crate::bridge::read_bulk_frame(&mut crate::bridge::readable(stdout)?)
 }
 
 fn hash_local_prefix(path: &Path, len: u64) -> io::Result<String> {
@@ -1609,14 +1528,27 @@ fn start_bridge_until(
     stop: &AtomicBool,
 ) -> Result<(BridgeProcess, BridgeReady), SshError> {
     let args = bridge_args(config, mode, terminal);
-    let mut proc = BridgeProcess::spawn(config, &args, handle)?;
+    handshake_bridge(config, mode, terminal, &args, handle, stop)
+}
+
+/// Starts `chasm bridge` with `args`, which put it in `mode`, and verifies
+/// its handshake, unless `stop` is set before that.
+fn handshake_bridge(
+    config: &SshConfig,
+    mode: BridgeMode,
+    terminal: Option<(TerminalId, RunSeq)>,
+    args: &[String],
+    handle: Option<SshHandle>,
+    stop: &AtomicBool,
+) -> Result<(BridgeProcess, BridgeReady), SshError> {
+    let mut proc = BridgeProcess::spawn(config, args, handle)?;
 
     let deadline = Instant::now() + config.timing.startup_timeout;
     let handshake = match proc
         .stdout
         .as_ref()
         .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))
-        .and_then(|stdout| read_handshake(config, stdout, || deadline, stop))
+        .and_then(|stdout| read_handshake(config, stdout, deadline, stop))
     {
         Ok(hs) => hs,
         Err(err) => {
@@ -1632,10 +1564,7 @@ fn start_bridge_until(
             if mode_arg(mode).is_some_and(|arg| rejects_argument(&stderr, arg)) {
                 return Err(SshError::Outdated);
             }
-            return Err(SshError::Io(io::Error::new(
-                err.kind(),
-                format!("{err}{}", format_stderr_suffix(&stderr)),
-            )));
+            return Err(proc.failed(err));
         }
     };
 
@@ -1686,29 +1615,28 @@ fn open_bridge(
 }
 
 /// Reads the handshake of a `chasm bridge` that `config` started from its
-/// `stdout`, giving up at `deadline()`, asked again and again, or once
-/// `stop` is set.
+/// `stdout`, giving up at `deadline` or once `stop` is set.
 #[cfg(unix)]
 fn read_handshake(
     config: &SshConfig,
     stdout: &std::process::ChildStdout,
-    deadline: impl Fn() -> Instant,
+    deadline: Instant,
     stop: &AtomicBool,
 ) -> io::Result<BridgeHandshake> {
     use crate::bridge::polled;
     use std::os::unix::io::AsRawFd;
     let fd = stdout.as_raw_fd();
     if matches!(config.transport, SshTransport::Ssh(_)) {
-        polled::skip_shell_noise(fd, || Some(deadline()), stop)?;
+        polled::skip_shell_noise(fd, || Some(deadline), stop)?;
     }
-    polled::read_handshake(fd, || Some(deadline()), stop)
+    polled::read_handshake(fd, || Some(deadline), stop)
 }
 
 #[cfg(not(unix))]
 fn read_handshake(
     config: &SshConfig,
     stdout: &std::process::ChildStdout,
-    _deadline: impl Fn() -> Instant,
+    _deadline: Instant,
     _stop: &AtomicBool,
 ) -> io::Result<BridgeHandshake> {
     let mut stdout = crate::bridge::readable(stdout)?;
@@ -2243,6 +2171,14 @@ impl BridgeProcess {
             .clone()
     }
 
+    /// `err` with what the process, which is ended, printed to stderr.
+    fn failed(&mut self, err: io::Error) -> SshError {
+        self.terminate();
+        self.wait_stderr();
+        let stderr = format_stderr_suffix(&self.stderr_snapshot());
+        SshError::Io(io::Error::new(err.kind(), format!("{err}{stderr}")))
+    }
+
     fn wait_disarm(&mut self) {
         self.stdin.take();
         self.stdout.take();
@@ -2675,6 +2611,97 @@ mod tests {
         .unwrap_err();
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(matches!(err, SshError::Io(e) if e.kind() == io::ErrorKind::Interrupted));
+    }
+
+    /// The error of an upload and of a download whose bridge runs `script`,
+    /// which can print a ready frame with `cat "$ready"`.
+    #[cfg(unix)]
+    fn bulk_errors(script: &str) -> [SshError; 2] {
+        let tmp = tempfile::tempdir().unwrap();
+        let payload = b"bundle";
+        let bundle = tmp.path().join("up.bundle");
+        fs::write(&bundle, payload).unwrap();
+        let sha = hex_lower(&Sha256::digest(payload));
+        let config = |mode| {
+            let ready = BridgeHandshake::Ready(BridgeReady {
+                magic: BRIDGE_READY_MAGIC.into(),
+                bridge_protocol: BRIDGE_PROTOCOL,
+                mode,
+                channel: "test-ch".into(),
+                store_id: Some("store-1".into()),
+                instance: None,
+                protocol: None,
+                build_id: None,
+                build_seq: None,
+                terminal_id: None,
+                run_id: None,
+                transfer_id: Some("tx-1".into()),
+                total_bytes: Some(payload.len() as u64),
+                sha256: Some(sha.clone()),
+                heartbeat_interval_ms: 5000,
+                heartbeat_timeout_ms: 20000,
+            });
+            let mut out = Vec::new();
+            crate::bridge::write_handshake(&mut out, &ready).unwrap();
+            let file = tmp.path().join(format!("{mode:?}.ready"));
+            fs::write(&file, &out).unwrap();
+            let program = write_test_script(
+                tmp.path(),
+                &format!("{mode:?}.sh"),
+                &format!("#!/bin/sh\nready='{}'\n{script}\n", file.display()),
+            );
+            let transport = SshTransport::Command {
+                program,
+                args: Vec::new(),
+                env: Vec::new(),
+            };
+            SshConfig::new(transport, "test-ch").with_pinned_store_id("store-1")
+        };
+        let size = payload.len() as u64;
+        let up = config(BridgeMode::TransferUpload);
+        let down = config(BridgeMode::TransferDownload);
+        let dest = tmp.path().join("down.bundle");
+        [
+            upload_transfer_bundle(&up, "tx-1", &bundle, size, &sha, size, |_| {}).unwrap_err(),
+            download_transfer_bundle(&down, "tx-1", "returns", &dest, size, |_| {}).unwrap_err(),
+        ]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bulk_transfer_says_why_it_could_not_start() {
+        for err in bulk_errors("echo 'chasm: command not found' >&2; exit 127") {
+            assert!(
+                err.to_string().contains("chasm: command not found"),
+                "{err}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bulk_transfer_notices_a_changed_host_key() {
+        let script = "cat >&2 <<'END'\n\
+            @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n\
+            Host key for build has changed and you have requested strict checking.\n\
+            Host key verification failed.\nEND\nexit 255";
+        for err in bulk_errors(script) {
+            assert!(
+                matches!(
+                    err,
+                    SshError::Identity(IdentityMismatch::HostKeyChanged { .. })
+                ),
+                "{err}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bulk_transfer_that_ends_midway_says_why() {
+        for err in bulk_errors("cat \"$ready\"; echo 'disk went away' >&2; exit 1") {
+            assert!(err.to_string().contains("disk went away"), "{err}");
+        }
     }
 
     #[cfg(unix)]
