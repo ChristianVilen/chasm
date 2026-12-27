@@ -334,7 +334,7 @@ fn browser_engine_startup_failures_say_why() {
 mod real {
     use super::*;
     use std::io::Write;
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
 
     const WAIT: Duration = Duration::from_secs(30);
 
@@ -477,48 +477,57 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let mut request = [0; 2048];
-                let n = stream.read(&mut request).unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..n]);
-                let body = if request.starts_with("GET /store ") {
-                    STORE
-                } else if request.starts_with("GET /login ") {
-                    LOGIN
-                } else if request.starts_with("GET /private ") {
-                    if request.contains("sess=in") {
-                        SIGNED_IN
-                    } else {
-                        SIGNED_OUT
-                    }
-                } else if request.starts_with("GET /still ") {
-                    STILL
-                } else if request.starts_with("GET /fade ") {
-                    FADE
-                } else if request.starts_with("GET /fine ") {
-                    FINE
-                } else if request.starts_with("GET /open ") {
-                    OPEN
-                } else if request.starts_with("GET /dialog ") {
-                    DIALOG
-                } else {
-                    PAGE
-                };
-                // For the session, so WebKit itself writes it nowhere.
-                let cookie = if body == LOGIN {
-                    "Set-Cookie: sess=in; Path=/; HttpOnly; SameSite=Lax\r\n"
-                } else {
-                    ""
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\n{cookie}Content-Type: text/html; charset=utf-8\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let Ok(stream) = stream else { continue };
+                std::thread::spawn(move || answer(stream));
             }
         });
         port
+    }
+
+    /// Answers the request on `stream`. WebKit also opens connections ahead
+    /// of need and can leave one silent, so no other may wait for it.
+    fn answer(mut stream: TcpStream) {
+        let mut request = [0; 2048];
+        let n = stream.read(&mut request).unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        let request = String::from_utf8_lossy(&request[..n]);
+        let body = if request.starts_with("GET /store ") {
+            STORE
+        } else if request.starts_with("GET /login ") {
+            LOGIN
+        } else if request.starts_with("GET /private ") {
+            if request.contains("sess=in") {
+                SIGNED_IN
+            } else {
+                SIGNED_OUT
+            }
+        } else if request.starts_with("GET /still ") {
+            STILL
+        } else if request.starts_with("GET /fade ") {
+            FADE
+        } else if request.starts_with("GET /fine ") {
+            FINE
+        } else if request.starts_with("GET /open ") {
+            OPEN
+        } else if request.starts_with("GET /dialog ") {
+            DIALOG
+        } else {
+            PAGE
+        };
+        // For the session, so WebKit itself writes it nowhere.
+        let cookie = if body == LOGIN {
+            "Set-Cookie: sess=in; Path=/; HttpOnly; SameSite=Lax\r\n"
+        } else {
+            ""
+        };
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\n{cookie}Content-Type: text/html; charset=utf-8\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
     }
 
     struct Harness {

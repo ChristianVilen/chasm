@@ -2,7 +2,7 @@
 //! loopback, with the helper and libraries this installation would use,
 //! and no window.
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -128,16 +128,24 @@ fn serve() -> Result<u16> {
         .name("browser-check-server".into())
         .spawn(move || {
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let mut request = [0; 2048];
-                let _ = stream.read(&mut request);
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
-                    PAGE.len()
-                );
+                let Ok(stream) = stream else { continue };
+                std::thread::spawn(move || answer(stream));
             }
         })?;
     Ok(port)
+}
+
+/// Answers the request on `stream` with `PAGE`. WebKit also opens connections
+/// ahead of need and can leave one silent, so no other may wait for it.
+fn answer(mut stream: TcpStream) {
+    let mut request = [0; 2048];
+    if stream.read(&mut request).unwrap_or(0) == 0 {
+        return;
+    }
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+        PAGE.len()
+    );
 }
