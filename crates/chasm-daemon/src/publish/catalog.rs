@@ -846,8 +846,22 @@ pub(crate) fn spawn(
             loads: 0,
             generation: 0,
         };
+        hold_loads();
         let _ = projects.run(&rx);
     });
+}
+
+/// Loads nothing while the file `CHASM_TEST_CATALOG_HOLD` names exists, for
+/// a test to see what is said of projects before any is read. Debug builds
+/// only.
+fn hold_loads() {
+    if cfg!(debug_assertions)
+        && let Some(hold) = std::env::var_os("CHASM_TEST_CATALOG_HOLD")
+    {
+        while Path::new(&hold).exists() {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// The id of the `listed` project whose worktree holds `path`, a file by

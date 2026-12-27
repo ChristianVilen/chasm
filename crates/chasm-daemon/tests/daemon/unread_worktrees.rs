@@ -11,7 +11,7 @@ use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_client::{TopicHandle, View};
 use chasm_protocol::{ProjectRow, Row, Topic};
 use support::app::App;
-use support::live::{Live, link_script};
+use support::live::Live;
 
 fn git(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
@@ -57,25 +57,10 @@ fn told(app: &App, index: TopicHandle, name: &str) -> Option<(bool, usize)> {
 fn a_restarted_chasmd_tells_worktrees_not_read_from_none() {
     let repos = tempfile::tempdir().unwrap();
     let base = fs::canonicalize(repos.path()).unwrap();
-    let real = Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    let real = String::from_utf8(real.stdout).unwrap();
-    // Lists no worktrees while `gate` is there.
-    let bin = base.join("bin");
-    fs::create_dir(&bin).unwrap();
-    link_script(
-        &bin.join("git"),
-        &format!(
-            "#!/bin/sh\ncase \"$*\" in *'worktree list'*)\n\
-             while [ -e \"$0.gate\" ]; do sleep 0.05; done;; esac\nexec '{}' \"$@\"\n",
-            real.trim()
-        ),
-    );
-    let gate = bin.join("git.gate");
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let mut live = Live::with_vars(&[], &[("PATH", Box::leak(path.into_boxed_str()))]);
+    // chasmd reads no project while this is there, however long that is.
+    let hold = base.join("hold");
+    let var: &'static str = Box::leak(hold.to_str().unwrap().into());
+    let mut live = Live::with_vars(&[], &[("CHASM_TEST_CATALOG_HOLD", var)]);
     for name in ["read", "lost"] {
         let root = base.join(name);
         fs::create_dir(&root).unwrap();
@@ -103,7 +88,7 @@ fn a_restarted_chasmd_tells_worktrees_not_read_from_none() {
 
     live.kill9();
     fs::rename(base.join("lost"), base.join("elsewhere")).unwrap();
-    fs::write(&gate, "").unwrap();
+    fs::write(&hold, "").unwrap();
     live.start();
     let mut app = App::new(&live);
     let index = app.subscribe(Topic::Index {});
@@ -114,7 +99,7 @@ fn a_restarted_chasmd_tells_worktrees_not_read_from_none() {
         assert_eq!(images(&app, index, name), (true, 0));
     }
 
-    fs::remove_file(&gate).unwrap();
+    fs::remove_file(&hold).unwrap();
     app.wait("both to be read", |app| {
         let read = told(app, index, "read").unwrap();
         // Its worktrees come with the word that they were read.
