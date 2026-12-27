@@ -58,7 +58,7 @@ enum BasePick {
 
 /// A 22px button: `primary` in the accent, and dimmed while `blocked`,
 /// which its tooltip then says in place of `tip`.
-fn small_button(
+pub(super) fn small_button(
     id: &'static str,
     label: &'static str,
     primary: bool,
@@ -423,9 +423,9 @@ impl ChangesView {
         button.into_iter().chain([self.base_more(cx)]).collect()
     }
 
-    /// The Merge of the row in place of the closed list, or what is under
-    /// way there.
-    pub(in crate::changes) fn closed_merge(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The Merge of the row in place of the closed list, or before it is
+    /// ready the Commit, or what is under way there.
+    pub(in crate::changes) fn closed_next(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(busy) = self.base_busy() {
             return Some(
                 div()
@@ -437,6 +437,9 @@ impl ChangesView {
                     .child(busy)
                     .into_any_element(),
             );
+        }
+        if let Some(commit) = self.commit_button(cx) {
+            return Some(commit.mr(style::space::S4).into_any_element());
         }
         let (Toward::Merge, None) = self.toward_base()? else {
             return None;

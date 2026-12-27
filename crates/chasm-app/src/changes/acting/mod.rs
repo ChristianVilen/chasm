@@ -15,6 +15,7 @@
 //! of the worktree ([`Standing`]).
 
 pub(super) mod bar;
+mod commit;
 mod strips;
 
 use std::rc::Rc;
@@ -42,6 +43,8 @@ pub struct Standing {
     pub landed: bool,
     /// An agent in a turn there, by its harness's name.
     pub working: Option<&'static str>,
+    /// The agent a new chat there starts, by name, while it has none.
+    pub starts: Option<&'static str>,
     /// Its branch, its HEAD, and the commits it has past its base, as the
     /// sidebar has them: for what shows before its history is read.
     pub branch: Option<String>,
@@ -194,6 +197,7 @@ pub(super) struct Acting {
     finished: Option<(WorktreeRef, String)>,
     /// The commit whose conflict an agent was asked to resolve.
     asked: Option<(WorktreeRef, Option<String>)>,
+    commit: commit::Commit,
     /// The branch being named for a detached HEAD.
     naming: Option<Naming>,
     standing: Standing,

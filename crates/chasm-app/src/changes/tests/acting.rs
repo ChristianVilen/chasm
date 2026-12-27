@@ -827,3 +827,190 @@ fn the_chosen_agent_is_asked_to_resolve_a_conflict(cx: &mut TestAppContext) {
     assert!(asked[0].2.contains("- a.txt") && asked[0].2.contains("onto main"));
     assert!(view.read_with(cx, |view, _| view.was_asked()));
 }
+
+/// chasmd is there, and tells `live` of the agent asked.
+fn tells(live: &chasm_protocol::LiveSnapshot, cx: &mut VisualTestContext) {
+    use chasm_client::{ConnState, Event};
+    use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
+    thread_local!(static SUB: std::cell::Cell<u32> = const { std::cell::Cell::new(500) });
+    cx.update(|_, cx| {
+        SyncHub::global(cx).update(cx, |hub, cx| {
+            let session = recipient(false).id;
+            let mut events = vec![Event::DaemonReady, Event::State(ConnState::Ready)];
+            if let Some(handle) = hub.handle(&Topic::Live { session }) {
+                let sub = SubId(SUB.replace(SUB.get() + 1));
+                let live = Box::new(live.clone());
+                let body = TopicSnapshot::Live { live };
+                let msg = ServerMsg::Snapshot { sub, seq: 0, body };
+                events.push(Event::Resubscribed { handle, sub });
+                events.push(Event::Topic { handle, msg });
+            }
+            hub.apply_events(events, cx)
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// What the Commit button says, if it shows.
+fn commit_says(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<&'static str> {
+    view.update(cx, |view, cx| {
+        view.commit_button(cx)?;
+        Some(if view.commit_asked(cx).is_some() {
+            "Asked"
+        } else {
+            "Commit"
+        })
+    })
+}
+
+fn in_turn(n: u32, action: Option<ActionId>) -> chasm_protocol::LiveSnapshot {
+    use chasm_model::{RunSeq, RunState, TurnCause, TurnId, TurnState, WorkClock};
+    let mut live = crate::chat::tests::live(1, "");
+    let turn = TurnId { run: RunSeq(1), n };
+    live.state.run = RunState::Running { run: RunSeq(1) };
+    live.state.last_turn = Some(turn);
+    if action.is_some() {
+        live.state.turn = TurnState::Running {
+            turn,
+            cause: TurnCause::Prompt {
+                action,
+                message: None,
+            },
+            since_ms: 0,
+            work: WorkClock::start(0),
+        };
+    }
+    live
+}
+
+#[gpui::test]
+fn the_agent_is_asked_to_commit_once(cx: &mut TestAppContext) {
+    let (view, heard, cx) = uncommitted(cx);
+    let a = || vec![file("a.txt", 'M', None)];
+    let dirty = state(&["a.txt"]);
+    view.update(cx, |view, cx| {
+        view.set_target(Some(worktree()), Some(recipient(false)), cx)
+    });
+    settle(&view, &dirty, history(2, 1), a(), cx);
+    cx.simulate_keystrokes("c");
+    assert!(prompts(cx).is_empty(), "chasmd isn't there to send it");
+    assert_eq!(said(&heard).0, "failed: “agent” can't be asked now.");
+
+    tells(&in_turn(1, None), cx);
+    cx.simulate_keystrokes("c c");
+    view.update(cx, |view, cx| view.ask_to_commit(cx));
+    // Another window's panel shows it, and doesn't ask again.
+    let second = cx.update(|_, cx| {
+        let actions = Actions::global(cx);
+        cx.new(|cx| ChangesView::new(actions, cx))
+    });
+    second.update(cx, |view, cx| {
+        view.set_target(Some(worktree()), Some(recipient(false)), cx)
+    });
+    settle(&second, &dirty, history(2, 1), a(), cx);
+    assert_eq!(commit_says(&second, cx), Some("Asked"));
+    second.update(cx, |view, cx| view.ask_to_commit(cx));
+    let asked = prompts(cx);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].1, recipient(false).id);
+    assert!(
+        asked[0]
+            .2
+            .starts_with("Commit what is uncommitted, following")
+    );
+
+    // It committed some of it: asked until the turn ends.
+    let prompt = asked[0].0;
+    tells(&in_turn(2, Some(prompt)), cx);
+    reread(&view, &dirty, history(3, 1), a(), cx);
+    assert_eq!(commit_says(&view, cx), Some("Asked"));
+    tells(&in_turn(2, None), cx);
+    assert_eq!(commit_says(&view, cx), Some("Commit"));
+    assert_eq!(commit_says(&second, cx), Some("Commit"));
+}
+
+#[gpui::test]
+fn what_changes_once_all_is_committed_can_be_asked_for_anew(cx: &mut TestAppContext) {
+    let (view, _, cx) = uncommitted(cx);
+    let a = || vec![file("a.txt", 'M', None)];
+    let dirty = state(&["a.txt"]);
+    tells(&in_turn(1, None), cx);
+    view.update(cx, |view, cx| {
+        view.set_target(Some(worktree()), Some(recipient(false)), cx);
+        view.set_watching(true, cx);
+    });
+    settle(&view, &dirty, history(2, 1), a(), cx);
+    tells(&in_turn(1, None), cx);
+    view.update(cx, |view, cx| view.ask_to_commit(cx));
+    let prompt = prompts(cx)[0].0;
+    let working = in_turn(2, Some(prompt));
+    tells(&working, cx);
+    reread(&view, &state(&[]), history(3, 0), Vec::new(), cx);
+    assert_eq!(commit_says(&view, cx), None);
+    let mut again = history(3, 1);
+    again.last_turn.as_mut().unwrap().prompt = prompt;
+    let title = chasm_model::prompt_title(&prompts(cx)[0].2).unwrap();
+    again.last_turn.as_mut().unwrap().title = title;
+    reread(&view, &dirty, again, a(), cx);
+    tells(&working, cx);
+    assert_eq!(commit_says(&view, cx), Some("Commit"));
+}
+
+#[gpui::test]
+fn a_refused_or_removed_prompt_isnt_asked(cx: &mut TestAppContext) {
+    let (view, _, cx) = uncommitted(cx);
+    let a = || vec![file("a.txt", 'M', None)];
+    view.update(cx, |view, cx| {
+        view.set_target(Some(worktree()), Some(recipient(true)), cx)
+    });
+    settle(&view, &state(&["a.txt"]), history(2, 1), a(), cx);
+    let work = in_turn(1, Some(action(7)));
+    tells(&work, cx);
+    let ask = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| view.ask_to_commit(cx));
+        assert_eq!(commit_says(view, cx), Some("Asked"));
+        prompts(cx).last().unwrap().0
+    };
+    let sent = ask(&view, cx);
+    let reason = Rejection::UnsupportedRequest {};
+    super::ack(sent, ActResult::Rejected { reason }, cx);
+    assert_eq!(commit_says(&view, cx), Some("Commit"));
+
+    tells(&work, cx);
+    let sent = ask(&view, cx);
+    let mut waits = work.clone();
+    waits.queued.push(chasm_protocol::QueuedPrompt {
+        source: None,
+        editable: true,
+        attachments: Vec::new(),
+        action: sent,
+        text: prompts(cx)[1].2.clone(),
+        mode: chasm_protocol::SendMode::Queue,
+        queued_ms: 0,
+    });
+    tells(&waits, cx);
+    assert_eq!(commit_says(&view, cx), Some("Asked"));
+    tells(&work, cx);
+    assert_eq!(commit_says(&view, cx), Some("Commit"));
+}
+
+#[gpui::test]
+fn commit_shows_where_it_can_be_asked_for(cx: &mut TestAppContext) {
+    let (view, _, cx) = uncommitted(cx);
+    let a = || vec![file("a.txt", 'M', None)];
+    tells(&in_turn(1, None), cx);
+    assert_eq!(commit_says(&view, cx), Some("Commit"));
+    let busy = Standing {
+        busy: Some("merging".into()),
+        ..Standing::default()
+    };
+    view.update(cx, |view, cx| view.set_standing(busy, cx));
+    assert_eq!(commit_says(&view, cx), None);
+    view.update(cx, |view, cx| view.set_standing(Standing::default(), cx));
+    settle(&view, &state(&["a.txt"]), history(2, 1), a(), cx);
+    assert_eq!(commit_says(&view, cx), Some("Commit"));
+    reread(&view, &state(&[]), stopped(false), a(), cx);
+    assert_eq!(commit_says(&view, cx), None);
+    reread(&view, &state(&[]), history(2, 0), Vec::new(), cx);
+    assert_eq!(commit_says(&view, cx), None);
+}

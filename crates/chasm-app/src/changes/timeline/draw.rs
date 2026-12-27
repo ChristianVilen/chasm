@@ -479,6 +479,7 @@ impl ChangesView {
                 let files = plural(stats.files as usize, "file", "files");
                 self.choosable(on(work, lit && !all), row, cx)
                     .child(named("Uncommitted", Some(files)))
+                    .children(self.commit_button(cx))
                     .child(stat(stats))
                     .children(self.key_ring(row))
                     .children(target("history-uncommitted".into()))
@@ -1036,7 +1037,7 @@ impl ChangesView {
             .children(work)
             .map(|d| match news {
                 Some(news) => d.child(news),
-                None => d.children(self.closed_merge(cx)),
+                None => d.children(self.closed_next(cx)),
             })
             .children(self.steppers(cx))
             .into_any_element()

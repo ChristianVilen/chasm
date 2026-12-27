@@ -216,6 +216,8 @@ pub enum ChangesEvent {
     CreatePullRequest(WorktreeRef),
     /// Choose another base for the worktree, there.
     ChangeBase(WorktreeRef, gpui::Point<Pixels>),
+    /// Start an agent in the worktree and ask it to commit.
+    StartToCommit(WorktreeRef),
     /// Open this file of the worktree in the editor, at the line.
     EditAt(std::path::PathBuf, Option<u32>, WorktreeRef),
 }
@@ -635,6 +637,8 @@ impl ChangesView {
             this.acked(acked, cx)
         })
         .detach();
+        cx.observe(&actions, |this, _, cx| this.commit_changed(cx))
+            .detach();
         let list = ListState::new(0, ListAlignment::Top, px(200.));
         let view = cx.entity().downgrade();
         // The reader scrolled: the file a tree click went to is no
@@ -896,6 +900,7 @@ impl ChangesView {
         let was = of(&self.worktree, &self.recipient);
         let left = std::mem::replace(&mut self.worktree, worktree);
         self.recipient = recipient;
+        self.follow_recipient(cx);
         if moved || other_agent {
             self.swap_history(was, of(&self.worktree, &self.recipient));
         }
@@ -939,6 +944,7 @@ impl ChangesView {
     /// starts with the next [`Self::refresh`].
     pub fn set_watching(&mut self, watching: bool, cx: &mut Context<Self>) {
         self.watching = watching;
+        self.follow_recipient(cx);
         if !watching {
             self.unwatch(cx);
             self.moved = None;

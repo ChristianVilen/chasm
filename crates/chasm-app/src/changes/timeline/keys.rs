@@ -39,6 +39,8 @@ actions!(
         /// Refers to what is chosen in the chat.
         ReferChosen,
         CopyHash,
+        /// Asks the agent to commit what is uncommitted.
+        AskToCommit,
         /// Shows the whole file, or the changes again.
         WholeFile,
         NextArea,
@@ -71,6 +73,7 @@ pub(in crate::changes) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("f", ToggleFiles, panel),
         KeyBinding::new("a", ReferChosen, panel),
         KeyBinding::new("y", CopyHash, panel),
+        KeyBinding::new("c", AskToCommit, panel),
         KeyBinding::new("o", WholeFile, panel),
         KeyBinding::new("tab", NextArea, panel),
         KeyBinding::new("shift-tab", PreviousArea, panel),
@@ -84,7 +87,7 @@ pub(in crate::changes) fn bindings() -> Vec<KeyBinding> {
 }
 
 /// The keys as the sheet lists them, each key a cap of its own.
-fn listed() -> [(&'static str, Vec<String>); 14] {
+fn listed() -> [(&'static str, Vec<String>); 15] {
     let keys = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect();
     let refer = chasm_editor::by_platform!("⌘", "Ctrl");
     [
@@ -102,6 +105,7 @@ fn listed() -> [(&'static str, Vec<String>); 14] {
         ),
         ("Refer to what is selected", keys(&["A"])),
         ("Copy the commit's hash", keys(&["Y"])),
+        ("Ask the agent to commit", keys(&["C"])),
         ("Open the whole file", keys(&[WHOLE_KEY])),
         ("Go to a line", vec![chasm_config::display_key("ctrl-g")]),
         ("Back to everything, then close", keys(&["esc"])),
@@ -149,6 +153,11 @@ impl ChangesView {
                     this.about_card().filter(|_| this.keys_apply())
                 {
                     cx.emit(ChangesEvent::Copy(commit.oid))
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AskToCommit, _, cx| {
+                if this.keys_apply() {
+                    this.key_commit(cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &WholeFile, window, cx| this.toggle_whole(window, cx)))

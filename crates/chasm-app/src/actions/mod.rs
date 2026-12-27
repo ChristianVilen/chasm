@@ -9,6 +9,7 @@
 //! holds the sidebar's [`FocusActions`]: snoozes and archives, which wait
 //! for a session's draft to be saved, and their undo.
 
+mod commit;
 pub mod draft;
 mod editing;
 pub mod focus;
@@ -174,6 +175,7 @@ pub struct Actions {
     /// Prompts on their way whose turn chasmd interrupts as soon as it
     /// starts, by session.
     stopped_prompts: HashSet<(SessionId, ActionId)>,
+    commits: commit::Commits,
 }
 
 /// A session's pastes and drops being read into the attachment store,
@@ -222,6 +224,7 @@ impl Actions {
                 archive_when_saved: HashSet::new(),
                 stopping_prompts: HashMap::new(),
                 stopped_prompts: HashSet::new(),
+                commits: Default::default(),
             }
         });
         cx.set_global(GlobalActions(actions));
@@ -869,13 +872,18 @@ impl Actions {
         }
         self.notices.remove(&what.session());
         // Taken out of the queue, it isn't on its way any more.
+        let mut removed = None;
         if let Action::RemoveQueued { session, prompt } = &action {
             self.prompts.remove(*session, *prompt);
+            removed = Some(*prompt);
         }
         if let Busy::Request(session, request) = &what {
             self.refused.remove(&(*session, request.clone()));
         }
         let id = self.hub.update(cx, |hub, _| hub.act(action));
+        if let Some(prompt) = removed {
+            self.commit_removing(id, prompt);
+        }
         self.busy.insert(id, what);
         cx.notify();
         Some(id)
@@ -1015,6 +1023,7 @@ impl Actions {
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
         self.finish_launch(acked.id, Some(&acked.result), cx);
+        self.commit_acked(acked, cx);
         if let Some(sent) = self.discarding.as_mut().filter(|d| **d == Some(acked.id)) {
             *sent = None;
             return;
@@ -1051,6 +1060,7 @@ impl Actions {
         {
             if draft_rev.is_some() {
                 self.prompts.remove(session, prompt);
+                self.commit_dropped(prompt);
             } else {
                 self.stopped_prompts.insert((session, prompt));
             }

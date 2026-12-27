@@ -236,6 +236,7 @@ impl ChangesView {
                 self.timeline.failed = None;
                 self.acting.history_told();
                 self.take_history(history.clone(), cx);
+                self.commit_told(cx);
             }
             Ok(other) => self.timeline.failed = Some(format!("chasmd answered {other:?}")),
             Err(e) => self.timeline.failed = Some(fetch_error(e)),

@@ -374,6 +374,48 @@ impl Shell {
         });
     }
 
+    /// Starts an agent in `worktree`, which has none, asks it to commit what
+    /// is uncommitted there, and shows it.
+    pub(super) fn start_to_commit(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        let harness = self.new_harness(Some(&worktree.project), cx);
+        let action = Action::NewSession {
+            cwd: worktree.path.clone(),
+            harness,
+            resume: None,
+            fork: false,
+            ask_approvals: false,
+            parent: None,
+            last_picked: false,
+        };
+        let agent = crate::harness::short_name(harness);
+        let started = Actions::global(cx).update(cx, |actions, cx| {
+            actions.start_to_commit(worktree, agent, action, cx)
+        });
+        let Some(id) = started else {
+            return;
+        };
+        self.notice = None;
+        let me = cx.weak_entity();
+        self.hub.update(cx, |hub, _| {
+            hub.on_acked(id, me, |this: &mut Self, _, result, cx| {
+                match result {
+                    ActResult::Done {
+                        created: Some(Created::Session { session }),
+                        ..
+                    } => this.show(Selection::Agent(session), cx),
+                    ActResult::Done { .. } => {}
+                    ActResult::Rejected { reason } => {
+                        this.notice = Some(Notice::Failed(format!(
+                            "No agent to commit: {}",
+                            describe(&reason)
+                        )));
+                    }
+                }
+                cx.notify();
+            })
+        });
+    }
+
     /// Sends `/pr` to `session`, after any prompts queued for it, and
     /// shows it.
     fn send_pr(&mut self, session: SessionId, cx: &mut Context<Self>) {

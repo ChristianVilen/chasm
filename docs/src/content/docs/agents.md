@@ -130,6 +130,7 @@ To send a single comment right away, press `⌘↩` (`Ctrl+Enter` on Linux/Windo
 ### Change the branch from the panel
 
 - **Discard** a file, or part of one, with the button that appears when you point at it. To discard everything uncommitted, use the panel's **⋯** menu. **Undo** in the message that follows brings the changes back.
+- **Commit** asks the agent to commit what's uncommitted, following your project's conventions. If the agent is busy, the prompt waits in its queue. If the worktree has no agent, Chasm starts one. The button is beside **Uncommitted**, or in the row under the branch name when the list is closed and the base has nothing new. It says **Asked** until the changes are committed or the agent's turn ends. Changes made while the prompt waits are included. If anything is still uncommitted after the turn, you can ask again.
 - **Rebase** when the base branch has new commits. Uncommitted changes are set aside and put back afterwards, and you can undo the rebase. If it stops on a conflict, edit the files yourself or have the agent resolve it, then click **Continue rebase**, or **Abort** to go back to where you started.
 - **Merge** into the base branch once your branch is up to date with it. See [Worktrees](/worktrees/) for what a merge checks.
 - **Push** the branch to its remote with the **↑** button, which counts the commits it sends. If you rewrote commits that were already pushed, it says **Replace pushed**, and the push is refused if someone else has pushed since.

@@ -70,3 +70,51 @@ fn a_command_whose_chat_never_comes_gives_up_in_time(cx: &mut TestAppContext) {
     assert!(!waiting(&shell, cx));
     assert!(failed(&shell, cx).is_some());
 }
+
+#[gpui::test]
+fn a_worktree_without_an_agent_gets_one_that_is_asked_to_commit(cx: &mut TestAppContext) {
+    let (shell, cx) = super::subagent_tests::shown(cx);
+    super::tests::serve_chats(cx);
+    let repo = super::worktree_tests::repo();
+    let acted = |cx: &mut VisualTestContext, kind: fn(&Action) -> bool| {
+        (super::tests::acted(cx).into_iter())
+            .filter(|(_, a)| kind(a))
+            .collect::<Vec<_>>()
+    };
+    let start = |cx: &mut VisualTestContext| {
+        shell.update(cx, |shell, cx| shell.start_to_commit(repo.clone(), cx));
+        cx.run_until_parked();
+        acted(cx, |a| matches!(a, Action::NewSession { .. }))
+    };
+    let asked = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| (Actions::global(cx).read(cx)).commit_asked(&repo, |_| true))
+    };
+    assert_eq!(start(cx).len(), 1);
+    let started = start(cx);
+    assert_eq!(started.len(), 1, "one is on its way");
+    assert!(asked(cx).is_some());
+
+    // The one that couldn't start leaves nothing asked.
+    let reason = Rejection::Internal {
+        message: "no".into(),
+    };
+    super::tests::ack(cx, started[0].0, ActResult::Rejected { reason });
+    assert_eq!(asked(cx), None);
+
+    let started = start(cx);
+    let created = Some(Created::Session {
+        session: super::tests::id(1),
+    });
+    let result = ActResult::Done {
+        created,
+        draft_rev: None,
+    };
+    super::tests::ack(cx, started[1].0, result);
+    let sent = acted(cx, |a| matches!(a, Action::Send { .. }));
+    assert!(matches!(
+        &sent[..],
+        [(_, Action::Send { session, text, .. })]
+            if *session == super::tests::id(1) && text.starts_with("Commit what is uncommitted")
+    ));
+    assert!(asked(cx).is_some());
+}

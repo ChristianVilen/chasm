@@ -1206,6 +1206,7 @@ impl Shell {
                 ChangesEvent::CreatePullRequest(worktree) => {
                     this.create_pull_request_in(worktree.clone(), cx)
                 }
+                ChangesEvent::StartToCommit(worktree) => this.start_to_commit(worktree.clone(), cx),
                 ChangesEvent::ChangeBase(worktree, at) => {
                     this.ask_base_branches(worktree.clone(), *at, cx)
                 }
@@ -1538,6 +1539,8 @@ impl Shell {
             working: group
                 .and_then(|g| g.agents.iter().find(at_work))
                 .map(|a| crate::harness::short_name(a.harness)),
+            starts: (group.is_some_and(|g| g.agents.iter().all(|a| a.archived())))
+                .then(|| crate::harness::short_name(self.new_harness(Some(&worktree.project), cx))),
             branch: group.filter(|g| !g.detached).map(|g| g.label.clone()),
             head: group.and_then(|g| g.head.clone()),
             commits: group.map_or(0, |g| g.commits as usize),
