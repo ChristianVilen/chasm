@@ -22,7 +22,10 @@
 //! - **Codex**: after each model call, the call's tokens (`last`) and the
 //!   thread's total, which a fork takes over and a resumed thread repeats.
 //!   Subagents are threads of their own. Its input includes what was cached.
-//! - **Pi**: each model call's tokens and cost, with its message.
+//! - **Pi**: each model call's tokens and cost, with its message. So do
+//!   results of tools that called a model, compactions, and the entries of
+//!   type `usage` that extensions add. The cost is 0 for a model whose price
+//!   Pi doesn't know.
 //! - **ACP agents**: each prompt's tokens, with its answer. Antigravity also
 //!   gives the prompt's running total after each model call.
 
@@ -176,6 +179,8 @@ pub(crate) fn may_report(line: &[u8]) -> bool {
         &b"\"total_cost_usd\""[..],
         b"thread/tokenUsage/updated",
         b"\"message_end\"",
+        b"\"compaction_end\"",
+        b"\"entry_appended\"",
         b"\"stopReason\"",
     ]
     .iter()
@@ -501,13 +506,20 @@ impl State {
 }
 
 fn pi(msg: &Value) -> Used {
-    let message = &msg["message"];
-    if msg["type"] != "message_end" || message["role"] != "assistant" {
-        return Vec::new();
-    }
-    let usage = &message["usage"];
+    // What carries the usage, and names the model if anything does.
+    let (message, entry) = (&msg["message"], &msg["entry"]);
+    let of = match msg["type"].as_str() {
+        Some("message_end") if message["role"] == "assistant" => message,
+        Some("message_end") if message["role"] == "toolResult" => message,
+        Some("compaction_end") => &msg["result"],
+        // An extension's compaction comes as an entry alone.
+        Some("entry_appended") if entry["type"] == "usage" => entry,
+        Some("entry_appended") if entry["type"] == "compaction" => entry,
+        _ => return Vec::new(),
+    };
+    let usage = &of["usage"];
     let n = |key: &str| usage[key].as_u64().unwrap_or(0);
-    let model = match (message["provider"].as_str(), message["model"].as_str()) {
+    let model = match (of["provider"].as_str(), of["model"].as_str()) {
         (Some(provider), Some(model)) => format!("{provider}/{model}"),
         _ => String::new(),
     };
@@ -516,7 +528,7 @@ fn pi(msg: &Value) -> Used {
         cache_read: n("cacheRead"),
         cache_write: n("cacheWrite"),
         output: n("output"),
-        cost: usage["cost"]["total"].as_f64(),
+        cost: usage["cost"]["total"].as_f64().filter(|c| *c > 0.),
     };
     vec![(model, tokens)]
 }

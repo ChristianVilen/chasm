@@ -183,6 +183,80 @@ fn pi_adds_up_its_calls_and_their_cost() {
 }
 
 #[test]
+fn pi_counts_compactions_tools_and_usage_entries_and_no_unknown_price() {
+    let chat = Chat::new(Harness::Pi, None);
+    let usage = |input: u64, cost: f64| {
+        format!(r#""usage":{{"input":{input},"output":1,"cost":{{"total":{cost}}}}}"#)
+    };
+    let known = [
+        format!(
+            r#"{{"type":"compaction_end","reason":"manual","result":{{"summary":"s",{}}}}}"#,
+            usage(10, 0.25)
+        ),
+        r#"{"type":"compaction_end","reason":"manual","aborted":true}"#.to_owned(),
+        format!(
+            r#"{{"type":"message_end","message":{{"role":"toolResult",{}}}}}"#,
+            usage(100, 0.25)
+        ),
+        r#"{"type":"message_end","message":{"role":"toolResult","content":[]}}"#.to_owned(),
+        format!(
+            r#"{{"type":"entry_appended","entry":{{"type":"usage","provider":"p","model":"m",{}}}}}"#,
+            usage(1000, 0.5)
+        ),
+        format!(
+            r#"{{"type":"entry_appended","entry":{{"type":"custom","data":{{}},{}}}}}"#,
+            usage(7, 7.)
+        ),
+    ]
+    .map(|line| line + "\n")
+    .concat();
+    // Each is counted as soon as it is there.
+    assert!(
+        known
+            .lines()
+            .filter(|l| l.contains("usage"))
+            .all(|l| may_report(l.as_bytes()))
+    );
+    chat.run(1, &known);
+    assert_used(chat.counted(), [1110, 0, 3], Some(1.));
+    assert!(!chat.counted().unwrap().cost_partial);
+    let unknown = format!(
+        r#"{{"type":"message_end","message":{{"role":"assistant","provider":"p","model":"m",{}}}}}"#,
+        usage(5, 0.)
+    );
+    chat.run(2, &(unknown + "\n"));
+    assert_used(chat.counted(), [1115, 0, 4], Some(1.));
+    assert!(chat.counted().unwrap().cost_partial);
+}
+
+/// The migration that has Pi's chats counted again leaves the others.
+#[test]
+fn an_upgrade_counts_pi_s_chats_again() {
+    for (harness, left) in [(Harness::Pi, 0), (Harness::Codex, 1)] {
+        let chat = Chat::new(harness, None);
+        let path = (chat.source.dir(SESSION, RunSeq(1)).ancestors())
+            .find_map(|dir| Some(dir.join(crate::db::DB_FILE)).filter(|p| p.exists()))
+            .unwrap();
+        chat.db
+            .execute_batch(
+                "INSERT INTO chat_usage VALUES ('S', 1, 0, '', 0, 0, 1, 1, 1, 1, 0);
+                 INSERT INTO chat_usage_read VALUES ('S', 1, 9, '{}');
+                 PRAGMA user_version = 48;",
+            )
+            .unwrap();
+        let db = crate::db::open(&path).unwrap();
+        let rows: i64 = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM chat_usage) + (SELECT count(*) FROM chat_usage_read)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 2 * left);
+    }
+}
+
+#[test]
 fn acp_agents_add_up_their_prompts() {
     let chat = Chat::new(Harness::OpenCode, None);
     let answer = |usage: &str| {

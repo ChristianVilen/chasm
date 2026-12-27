@@ -65,6 +65,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0047_chat_usage.sql"),
     include_str!("../migrations/0048_open_usage.sql"),
     include_str!("../migrations/0049_remote_servers.sql"),
+    include_str!("../migrations/0050_pi_usage.sql"),
 ];
 
 #[derive(Debug)]
