@@ -136,22 +136,26 @@ fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
         [serde_json::to_string(&[text(&stashed)]).unwrap()],
     )
     .unwrap();
-    // Run 1's copy of provider session p is superseded by run 2's; q's and
-    // another session's aren't.
+    // Run 1's copy of provider session p is superseded by run 2's, which
+    // begins with it; q's and another session's aren't, nor r's, which Claude
+    // started over.
     let copies = tempfile::tempdir().unwrap();
-    for (session, run, provider) in [
-        ("s", "1", "p"),
-        ("s", "2", "p"),
-        ("s", "3", "q"),
-        ("t", "1", "p"),
+    for (session, run, provider, text) in [
+        ("s", "1", "p", "{}\n"),
+        ("s", "2", "p", "{}\n{}\n"),
+        ("s", "3", "q", "{}\n"),
+        ("s", "4", "r", "{\"full\":1}\n"),
+        ("s", "5", "r", "{}\n"),
+        ("s", "6", "r", "{}\n{\"longer\":\"than the full one\"}\n"),
+        ("t", "1", "p", "{}\n"),
     ] {
         let copy = copies.path().join(format!("{session}-{run}"));
-        fs::write(&copy, b"{}\n").unwrap();
+        fs::write(&copy, text).unwrap();
         db.execute(
             "INSERT INTO run_jsonl (session_id, run_id, provider_session_id, state, \
              source_path, copy_path, len, sha256, recorded_at) \
-             VALUES (?1, ?2, ?3, 'copied', '/x', ?4, 3, zeroblob(32), 0)",
-            [session, run, provider, copy.to_str().unwrap()],
+             VALUES (?1, ?2, ?3, 'copied', '/x', ?4, length(?5), zeroblob(32), 0)",
+            [session, run, provider, copy.to_str().unwrap(), text],
         )
         .unwrap();
     }
@@ -159,7 +163,7 @@ fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
     // Stored again, as a paste of the same bytes does.
     store(b"again");
     let pruned = prune(&live);
-    assert_eq!((pruned.attachments, pruned.transcript_copies), (2, 1));
+    assert_eq!((pruned.attachments, pruned.transcript_copies), (2, 2));
     let mut left: Vec<String> = fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -173,7 +177,7 @@ fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     copies_left.sort();
-    assert_eq!(copies_left, ["s-2", "s-3", "t-1"]);
+    assert_eq!(copies_left, ["s-2", "s-3", "s-4", "s-6", "t-1"]);
     let forgotten: Option<String> = db
         .query_row(
             "SELECT copy_path FROM run_jsonl WHERE session_id = 's' AND run_id = '1'",

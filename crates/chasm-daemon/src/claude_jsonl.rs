@@ -630,6 +630,9 @@ fn stage(src: File, to: &Path) -> io::Result<(tempfile::NamedTempFile, u64, Vec<
     // The clone is read, not `src`, which its writer may have appended to.
     if let Ok(tmp) = builder.make_in(dir, |tmp| chasm_core::os::clone_file(&src, tmp)) {
         let (len, sha) = copy_bytes(tmp.as_file(), io::sink())?;
+        // A clone may keep the time of its source. Claude's cleanup deletes
+        // the transcripts not written for long, so one put back is new.
+        tmp.as_file().set_modified(std::time::SystemTime::now())?;
         tmp.as_file().sync_all()?;
         return Ok((tmp, len, sha));
     }

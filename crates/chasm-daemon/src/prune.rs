@@ -374,26 +374,42 @@ fn resume_attempts(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
     )
 }
 
-/// Deletes the Claude transcript copies a later run's copy of the same
-/// provider session superseded, and forgets their paths.
+/// Deletes the Claude transcript copies that a later run's copy of the same
+/// provider session begins with, and forgets their paths. A later copy that
+/// doesn't, as of a transcript Claude started over after its cleanup deleted
+/// the first, leaves the earlier one the only one of its conversation.
 fn transcript_copies(shared: &Shared) -> io::Result<(u64, u64)> {
     let _deleting = shared.pruning.lock().unwrap_or_else(|e| e.into_inner());
-    let superseded: Vec<(String, String, PathBuf)> = shared
+    let pairs: Vec<(String, String, PathBuf, PathBuf)> = shared
         .with_db(|db| {
             let mut stmt = db.prepare(
-                "SELECT j.session_id, j.run_id, j.copy_path FROM run_jsonl j \
-                 WHERE j.state = 'copied' AND j.copy_path IS NOT NULL \
-                 AND EXISTS (SELECT 1 FROM run_jsonl k WHERE k.session_id = j.session_id \
+                "SELECT j.session_id, j.run_id, j.copy_path, k.copy_path FROM run_jsonl j \
+                 JOIN run_jsonl k ON k.session_id = j.session_id \
                    AND k.provider_session_id = j.provider_session_id AND k.state = 'copied' \
-                   AND k.copy_path IS NOT NULL \
-                   AND CAST(k.run_id AS INTEGER) > CAST(j.run_id AS INTEGER))",
+                   AND k.copy_path IS NOT NULL AND k.len >= j.len \
+                   AND CAST(k.run_id AS INTEGER) > CAST(j.run_id AS INTEGER) \
+                 WHERE j.state = 'copied' AND j.copy_path IS NOT NULL \
+                 ORDER BY j.rowid, CAST(k.run_id AS INTEGER)",
             )?;
             stmt.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, PathBuf::from(r.get::<_, String>(2)?)))
+                let path = |i| Ok::<_, rusqlite::Error>(PathBuf::from(r.get::<_, String>(i)?));
+                Ok((r.get(0)?, r.get(1)?, path(2)?, path(3)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(io::Error::other)?;
+    let mut superseded: Vec<(String, String, PathBuf)> = Vec::new();
+    for (session, run, path, later) in pairs {
+        let is_last = |(s, r, _): &(String, String, PathBuf)| *s == session && *r == run;
+        if superseded.last().is_some_and(is_last) {
+            continue;
+        }
+        match begins_with(&later, &path) {
+            Ok(true) => superseded.push((session, run, path)),
+            Ok(false) => {}
+            Err(e) => eprintln!("chasmd: keeping {}: {e}", path.display()),
+        }
+    }
     let (mut n, mut bytes) = (0, 0);
     for (session, run, path) in superseded {
         let len = fs::symlink_metadata(&path).map_or(0, |m| m.len());
@@ -414,6 +430,23 @@ fn transcript_copies(shared: &Shared) -> io::Result<(u64, u64)> {
         n += 1;
     }
     Ok((n, bytes))
+}
+
+/// Whether the file `later` begins with all of `earlier`, which counts as
+/// empty if it is gone.
+fn begins_with(later: &Path, earlier: &Path) -> io::Result<bool> {
+    let open = |path: &Path| match fs::File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        file => file.map(Some),
+    };
+    let Some(later) = open(later)? else {
+        return Ok(false);
+    };
+    let Some(earlier) = open(earlier)? else {
+        return Ok(true);
+    };
+    let len = earlier.metadata()?.len();
+    crate::slim::same_bytes(&earlier, io::Read::take(&later, len))
 }
 
 /// The timelines sessions were started with, copied from another's.
