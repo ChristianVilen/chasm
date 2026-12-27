@@ -105,17 +105,37 @@ def replace(new, app):
     return old
 
 
-def stage(sources, new, channel, links, entry):
-    for name in (*PROGRAMS, *(n for n in NOTICES if n in sources), *ICONS):
+def copy_files(sources, new, programs, others=()):
+    for name in (*programs, *(n for n in NOTICES if n in sources), *others):
         src = sources[name]
         info = src.lstat()
         if not stat.S_ISREG(info.st_mode) or not info.st_size:
             raise ValueError(f"expected a nonempty regular file at {src}")
-        if name in PROGRAMS and not os.access(src, os.X_OK):
+        if name in programs and not os.access(src, os.X_OK):
             raise ValueError(f"not executable: {src}")
         target = new / name
         shutil.copyfile(src, target)
-        target.chmod(0o755 if name in PROGRAMS else 0o644)
+        target.chmod(0o755 if name in programs else 0o644)
+
+
+def staged_build(new, programs, env):
+    """The version the staged programs all say they are."""
+    build = None
+    for name in programs:
+        try:
+            result = subprocess.check_output([new / name, "--version"], env=env,
+                                             text=True, timeout=10).strip()
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"{name} --version failed ({error.returncode})") from None
+        binary, _, version = result.partition(" ")
+        if binary != name or not version or (build and build != version):
+            raise ValueError(f"unexpected build for {name}: {result!r}")
+        build = version
+    return build
+
+
+def stage(sources, new, channel, links, entry):
+    copy_files(sources, new, PROGRAMS, ICONS)
     for name in ICONS:
         if not (new / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError(f"invalid {name}")
@@ -129,19 +149,8 @@ def stage(sources, new, channel, links, entry):
         env = dict(HOME=home, PATH="/usr/bin:/bin", LC_ALL="C",
                    CHASM_CHANNEL=f"install-check-{os.getpid()}")
         subprocess.run(["bash", "-n", new / "chasm-file-picker"], env=env, check=True)
-        build = None
-        for name in PROGRAMS:
-            if name in ("chasm-file-picker", HELPER):
-                continue
-            try:
-                result = subprocess.check_output([new / name, "--version"], env=env,
-                                                 text=True, timeout=10).strip()
-            except subprocess.CalledProcessError as error:
-                raise ValueError(f"{name} --version failed ({error.returncode})") from None
-            binary, _, version = result.partition(" ")
-            if binary != name or not version or (build and build != version):
-                raise ValueError(f"unexpected build for {name}: {result!r}")
-            build = version
+        build = staged_build(
+            new, [p for p in PROGRAMS if p not in ("chasm-file-picker", HELPER)], env)
         return check_helper(new, build, env)
 
 
@@ -217,16 +226,7 @@ WantedBy=default.target
 
 
 def stage_headless(sources, new, channel, manifest):
-    for name in (*HEADLESS_PROGRAMS, *(n for n in NOTICES if n in sources)):
-        src = sources[name]
-        info = src.lstat()
-        if not stat.S_ISREG(info.st_mode) or not info.st_size:
-            raise ValueError(f"expected a nonempty regular file at {src}")
-        if name in HEADLESS_PROGRAMS and not os.access(src, os.X_OK):
-            raise ValueError(f"not executable: {src}")
-        target = new / name
-        shutil.copyfile(src, target)
-        target.chmod(0o755 if name in HEADLESS_PROGRAMS else 0o644)
+    copy_files(sources, new, HEADLESS_PROGRAMS)
     (new / ".chasm-channel").write_text(channel + "\n")
     (new / ".chasm-links").write_text(manifest)
     (new / ".chasm-headless").write_text("1\n")
@@ -234,17 +234,7 @@ def stage_headless(sources, new, channel, manifest):
     with tempfile.TemporaryDirectory() as home:
         env = dict(HOME=home, PATH="/usr/bin:/bin", LC_ALL="C",
                    CHASM_CHANNEL=f"install-check-{os.getpid()}")
-        build = None
-        for name in HEADLESS_PROGRAMS:
-            try:
-                result = subprocess.check_output([new / name, "--version"], env=env,
-                                                 text=True, timeout=10).strip()
-            except subprocess.CalledProcessError as error:
-                raise ValueError(f"{name} --version failed ({error.returncode})") from None
-            binary, _, version = result.partition(" ")
-            if binary != name or not version or (build and build != version):
-                raise ValueError(f"unexpected build for {name}: {result!r}")
-            build = version
+        staged_build(new, HEADLESS_PROGRAMS, env)
 
 
 def check_owned(app, channel, manifests, allowed=FILES, headless=False):
