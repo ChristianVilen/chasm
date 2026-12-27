@@ -281,8 +281,8 @@ fn open_out(dir: &Path) -> io::Result<Out> {
             if e.kind() == io::ErrorKind::NotFound
                 || cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied =>
         {
-            match File::open(dir.join(OUT_PACKED)) {
-                Ok(file) => Packed::open(file).map(Out::Packed),
+            match Packed::open_kept(&dir.join(OUT_PACKED)) {
+                Ok(packed) => Ok(Out::Packed(packed)),
                 Err(none) if none.kind() == io::ErrorKind::NotFound => Err(e),
                 Err(e) => Err(e),
             }

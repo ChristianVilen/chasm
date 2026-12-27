@@ -52,6 +52,8 @@ pub(crate) fn spawn(shared: Weak<Shared>) {
                     shared.publish(GlobalMsg::Daemon);
                 }
                 drop(shared);
+                // Here for want of a timer of its own.
+                crate::packed::forget_unused();
                 thread::sleep(every);
             }
         });

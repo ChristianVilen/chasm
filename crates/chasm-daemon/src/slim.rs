@@ -937,7 +937,7 @@ mod tests {
         Ok(out)
     }
 
-    const LEN: usize = packed::BLOCK + 200_000;
+    const LEN: usize = packed::FIRST + packed::BLOCK + 200_000;
 
     #[test]
     fn output_is_compressed_and_reads_the_same_by_offset() {
@@ -961,12 +961,14 @@ mod tests {
         assert!(s.run().is_none());
 
         assert!(read(&dir, 0, None).unwrap() == out);
-        let block = packed::BLOCK;
+        let (second, third) = (packed::FIRST, packed::FIRST + packed::BLOCK);
         for (from, to) in [
             (0, 1),
             (5000, 90_000),
-            (block - 10, block + 10),
-            (block, LEN),
+            (second - 10, second + 10),
+            (second - 10, third + 10),
+            (third - 10, third + 10),
+            (third, LEN),
             (LEN - 1, LEN),
             (LEN, LEN),
         ] {
