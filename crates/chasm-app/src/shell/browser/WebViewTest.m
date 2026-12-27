@@ -2,6 +2,7 @@
 // window that is never shown to a ChasmBrowser in it, and checks what the
 // page hears, which native menus would open and what is typed.
 // With `store` and what to do, checks what a store keeps for its pages.
+// With `capture`, checks pictures of a page out of view.
 // `native.rs` builds and runs it as a process of its own, whose main thread
 // AppKit needs.
 #include "WebView.m"
@@ -126,6 +127,8 @@ static void nothing(void *context, const char *text) {
 }
 static void took_focus(void *context) {
     (*(int *)context)++;
+}
+static void no_focus(void *context) {
 }
 static void no_history(void *context, bool back, bool forward) {
 }
@@ -539,6 +542,111 @@ static void testStore(const char *what, const char *mine, const char *mineSessio
     check(@"cookies after clearing", @([NSFileManager.defaultManager fileExistsAtPath:file]), @NO);
 }
 
+// Blocks of 40 pt from the top left, by what the page did: laid out for a
+// phone, heard its new size, faded in, ended a transition, and a spinner and
+// a countdown that must stay at their start.
+static NSString *const OUT_OF_VIEW =
+    @"<!doctype html><style>*{margin:0}body{background:#fff}"
+     "div{position:absolute;top:0;width:40px;height:40px;background:#00f}"
+     "#media{left:0}@media(max-width:500px){#media{background:#0f0}}"
+     "#heard{left:40px}"
+     "#fade{left:80px;background:#0f0;animation:fade .4s .2s both}@keyframes fade{from{opacity:0}}"
+     "#slide{left:120px;transition:background .5s}"
+     "#spin{left:160px;animation:turn 1s linear infinite}@keyframes turn{to{background:#0f0}}"
+     "#count{left:200px;animation:turn 9s linear both}</style>"
+     "<div id=media></div><div id=heard></div><div id=fade></div><div id=slide></div>"
+     "<div id=spin></div><div id=count></div>"
+     "<script>addEventListener('resize',()=>{heard.style.background='#0f0';"
+     "slide.style.background='#0f0'})</script>";
+
+static NSString *settled;
+static void took_answer(void *token, bool ok, const char *text) {
+    settled = @(text);
+}
+
+// The picture's size in points, and a letter for each block's colour.
+static NSString *pictured;
+static void took_picture(void *token, const void *pixels, size_t w, size_t h, const char *layout) {
+    if (!pixels) {
+        pictured = @"none";
+        return;
+    }
+    NSData *json = [NSData dataWithBytes:layout length:strlen(layout)];
+    NSDictionary *size = [NSJSONSerialization JSONObjectWithData:json options:0 error:NULL];
+    double scale = w / [size[@"width"] doubleValue];
+    NSMutableString *seen =
+        [NSMutableString stringWithFormat:@"%gx%g ", w / scale, h / scale];
+    for (int i = 0; i < 6; i++) {
+        const uint8_t *bgra = (const uint8_t *)pixels +
+                              4 * ((size_t)(20 * scale) * w + (size_t)((40 * i + 20) * scale));
+        BOOL blue = bgra[0] > 200, green = bgra[1] > 200;
+        [seen appendString:blue && green ? @"-" : blue ? @"B" : green ? @"G" : @"?"];
+    }
+    pictured = seen;
+}
+
+// What Chasm does for an agent's screenshot of a page out of view.
+static NSString *capture(ChasmBrowser *web, uint32_t w, uint32_t h) {
+    if (w)
+        chasm_browser_lay_out(web, w, h);
+    NSString *file = [[@(__FILE__) stringByDeletingLastPathComponent]
+        stringByAppendingPathComponent:@"settle.js"];
+    NSString *settle = [NSString stringWithContentsOfFile:file
+                                                 encoding:NSUTF8StringEncoding
+                                                    error:NULL];
+    NSString *args = w ? [NSString stringWithFormat:@"[%u,%u]", w, h] : @"null";
+    NSString *body =
+        [NSString stringWithFormat:@"const args = {\"size\":%@};\n%@", args, settle];
+    settled = pictured = nil;
+    chasm_browser_call(web, body.UTF8String, false, NULL, took_answer);
+    waitUntil(@"the page to settle", ^BOOL {
+      return settled != nil;
+    });
+    check(@"settled", settled, @"{\"ok\":true,\"text\":\"\"}");
+    chasm_browser_freeze(web, "JSON.stringify({width: innerWidth, height: innerHeight})", NULL,
+                         took_picture);
+    waitUntil(@"the picture", ^BOOL {
+      return pictured != nil;
+    });
+    return pictured;
+}
+
+static void testCapture(void) {
+    ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
+        NULL, nothing, no_focus, no_history, nothing, no_ask, no_pick, "", NULL, NULL);
+    void (^load)(void) = ^{
+      [web loadHTMLString:OUT_OF_VIEW baseURL:[NSURL URLWithString:@"http://localhost/"]];
+      waitUntil(@"the page", ^BOOL {
+        return !web.loading;
+      });
+    };
+    load();
+    // Never shown, in no window.
+    check(@"never shown", capture(web, 0, 0), @"1280x800 BBGBBB");
+    check(@"phone", capture(web, 390, 844), @"390x844 GGGGBB");
+    check(@"keeps its size", capture(web, 0, 0), @"390x844 GGGGBB");
+
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 500)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    Parent *parent = [[Parent alloc] initWithFrame:NSMakeRect(0, 0, 600, 500)];
+    window.contentView = parent;
+    chasm_browser_show(web, parent, 10, 20, 580, 440);
+    chasm_browser_lay_out(web, 390, 844);
+    check(@"a page in view keeps its place", NSStringFromRect(web.frame),
+          @"{{10, 20}, {580, 440}}");
+    waitUntil(@"the page at the pane's size", ^BOOL {
+      return [run(web, @"innerWidth+'x'+innerHeight") isEqual:@"580x440"];
+    });
+    chasm_browser_hide(web);
+    load();
+    check(@"hidden", capture(web, 0, 0), @"580x440 BBGBBB");
+    check(@"hidden desktop", capture(web, 1440, 900), @"1440x900 BGGGBB");
+    chasm_browser_show(web, parent, 10, 20, 580, 440);
+    check(@"shown again", NSStringFromRect(web.frame), @"{{10, 20}, {580, 440}}");
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc > 1 && !strcmp(argv[1], "keys"))
@@ -547,6 +655,10 @@ int main(int argc, char **argv) {
         NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
         if (argc == 7 && !strcmp(argv[1], "store")) {
             testStore(argv[2], argv[3], argv[4], argv[5], argv[6]);
+            return failures ? 1 : 0;
+        }
+        if (argc > 1 && !strcmp(argv[1], "capture")) {
+            testCapture();
             return failures ? 1 : 0;
         }
         menus = [NSMutableArray new];

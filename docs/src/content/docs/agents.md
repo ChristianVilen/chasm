@@ -146,6 +146,8 @@ When you're building a web app, open the built-in browser preview beside your ch
 
 Clicking a link to a local page in a chat opens it there too. `Shift`-click it to use your system browser instead, or right-click it to choose or to copy the link. Links to other sites always open in the system browser, as do local pages where Chasm's browser isn't available, such as on Windows.
 
+Your agent can use the same page to check its work: read it, click through it and take screenshots, also while you are in another chat. It can take them at a phone, tablet or desktop size. That never changes a page you are looking at, and a page the agent resized takes the pane's size again when you open its chat.
+
 Drag the divider to share the space between the chat and the page. For more room, click the maximise button beside close (or run **Maximise the local page** from the command palette): the page fills the main area while the sidebar stays. The same button puts it back beside the chat at the share it had. Selecting a chat, tab or worktree also brings the chat back, as does opening the changes panel or sending notes. To give it a key, bind `maximise-browser` in your [configuration](/configuration/).
 
 Pages in one project share their cookies and site data, across all its chats and worktrees, and keep them when you close the page or restart Chasm. Sign in to your app once and every chat in the project is signed in, including an agent checking its work. Other projects don't see any of it. Cookies don't depend on the port, so two worktrees serving on different `localhost` ports share a sign-in, and signing out in one can sign out the other.

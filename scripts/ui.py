@@ -146,7 +146,7 @@ class UI:
                            "back"),
                 "unsupported demo command")
         # Deltas may be negative, so scroll's come after --, as page's command does.
-        allowed = {"front": ("--size",), "scroll": ("--",), "page": ("--",)}.get(action, ())
+        allowed = {"front": ("--size",), "scroll": ("--",), "page": ("--", "--size")}.get(action, ())
         require(not any(str(arg).startswith("--") and arg not in allowed for arg in args),
                 "unsupported demo option")
         if action in ("wait-id", "click-id"):
@@ -221,6 +221,16 @@ class UI:
                 and all(math.isfinite(v) for v in bounds) and bounds.width > 0
                 and bounds.height > 0, "malformed target bounds")
         return bounds
+
+    def page_shot(self, name, session, *args):
+        """Keeps what `chasm browser screenshot` takes of the page beside
+        `session` as a shot, and returns it at one pixel to the point."""
+        require(NAME.fullmatch(name) and f"{name}.png" not in self.shots,
+                "invalid or repeated shot")
+        path = self.state.parent / f"{name}.png"
+        self.demo("page", session, "--", "screenshot", path, *args)
+        self.shots[path.name] = digest(path)
+        return Image(path, 1)
 
     def shot(self, name, until=None, timeout=5):
         """Captures the window. With `until`, captures again until it

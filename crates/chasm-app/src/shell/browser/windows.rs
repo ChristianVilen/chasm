@@ -22,6 +22,8 @@ impl Host {
     }
     pub fn show(&self, _: Rect, _: bool, _: &Window) {}
     pub fn hide(&self, _: &mut App) {}
+    pub fn stage(&self, _: Option<chasm_protocol::PageSize>, _: &Window) {}
+    pub fn unstage(&self) {}
     pub fn return_focus(&self) {}
     pub fn has_focus(&self) -> bool {
         false

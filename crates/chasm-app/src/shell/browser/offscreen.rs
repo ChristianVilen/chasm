@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use chasm_protocol::PageSize;
 use gpui::{
     App, Context, DispatchPhase, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, RenderImage, ScrollEvent, Window, img,
@@ -28,6 +29,9 @@ pub(super) struct Host {
     /// The page's own place in GPUI's focus.
     pub(super) focus: FocusHandle,
     shown: Cell<bool>,
+    /// The page's width and height in points: as last shown, or as an agent
+    /// chose since.
+    size: Cell<(u32, u32)>,
     /// Whether the page was told it has the keys.
     keys: Cell<bool>,
     /// The newest frame, drawn from the page's top left at the size of
@@ -115,6 +119,8 @@ impl Host {
             engine: Engine::new(status_tx, frames_tx, nav_tx),
             focus,
             shown: Cell::new(false),
+            // As helper.c lays out a page before it is first shown.
+            size: Cell::new((1280, 800)),
             keys: Cell::new(false),
             frame: RefCell::new(None),
             pressed: Cell::new(0),
@@ -168,8 +174,9 @@ impl Host {
     pub fn show(&self, r: Rect, input: bool, window: &Window) {
         let side = |p: Pixels| f32::from(p).round().max(1.) as u32;
         let scale = window.scale_factor();
-        self.engine
-            .show(side(r.size.width), side(r.size.height), scale);
+        let (width, height) = (side(r.size.width), side(r.size.height));
+        self.size.set((width, height));
+        self.engine.show(width, height, scale);
         self.shown.set(true);
         self.set_keys(input && window.is_window_active() && self.focus.is_focused(window));
     }
@@ -185,6 +192,25 @@ impl Host {
         self.keys.set(false);
         self.pressed.set(0);
         self.down.borrow_mut().clear();
+    }
+
+    /// Readies a page out of view for a capture, laid out at `size`, which
+    /// it keeps until it shows, or else at the size it has. The helper has
+    /// it paint meanwhile, unseen: `take_frame` lets go of what it sends.
+    /// [`Self::unstage`] ends it.
+    pub fn stage(&self, size: Option<PageSize>, window: &Window) {
+        if let Some(size) = size {
+            self.size.set(size.into());
+        }
+        let (width, height) = self.size.get();
+        self.engine.show(width, height, window.scale_factor());
+    }
+
+    /// Stops a staged page painting, unless it came into view meanwhile.
+    pub fn unstage(&self) {
+        if !self.shown.get() {
+            self.engine.hide();
+        }
     }
 
     /// Lets go of the last frame, as the browser closes.

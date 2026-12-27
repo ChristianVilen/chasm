@@ -6,6 +6,7 @@ use std::ptr;
 use super::capture::Frame;
 use super::store::Store;
 use super::{Ask, Browser, Event, Rect};
+use chasm_protocol::PageSize;
 use gpui::{App, Context, FocusHandle, Window};
 
 type Events = async_channel::Sender<Event>;
@@ -40,6 +41,7 @@ unsafe extern "C" {
     fn chasm_browser_url(web: *mut c_void, buf: *mut c_char, len: usize) -> bool;
     fn chasm_browser_show(web: *mut c_void, view: *const c_void, x: f32, y: f32, w: f32, h: f32);
     fn chasm_browser_hide(web: *mut c_void);
+    fn chasm_browser_lay_out(web: *mut c_void, w: u32, h: u32);
     fn chasm_browser_holes(web: *mut c_void, rects: *const f32, count: usize);
     fn chasm_browser_shadows(web: *mut c_void, shadows: *const f32, count: usize);
     fn chasm_browser_take_input(web: *mut c_void, takes: bool);
@@ -340,6 +342,20 @@ impl Host {
         unsafe { chasm_browser_hide(web) }
     }
 
+    /// Readies a page out of view for a capture, laid out at `size`, which
+    /// it keeps until it shows, or else at the size it has.
+    /// [`Self::unstage`] ends it.
+    pub fn stage(&self, size: Option<PageSize>, _: &Window) {
+        let (Some(web), Some(size)) = (self.web.get(), size) else {
+            return;
+        };
+        // SAFETY: Host owns the view.
+        unsafe { chasm_browser_lay_out(web, size.width(), size.height()) }
+    }
+
+    /// WebKit captures a hidden page, so there is nothing to put back.
+    pub fn unstage(&self) {}
+
     pub fn return_focus(&self) {
         let Some(web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
@@ -575,6 +591,11 @@ mod tests {
     #[test]
     fn the_page_hears_right_clicks_and_webkits_menu_opens_nothing() {
         web_view_test(&[]);
+    }
+
+    #[test]
+    fn a_page_out_of_view_is_captured_at_a_size_with_its_fades_ended() {
+        web_view_test(&["capture"]);
     }
 
     #[test]

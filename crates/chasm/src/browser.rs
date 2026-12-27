@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::SessionId;
-use chasm_protocol::{BrowserCall, BrowserCommand, BrowserReply, BrowserUrl, OpenBrowser, ctl};
+use chasm_protocol::{
+    BrowserCall, BrowserCommand, BrowserReply, BrowserUrl, OpenBrowser, PageSize, ctl,
+};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -31,11 +33,17 @@ pub enum Command {
         #[command(flatten)]
         target: Target,
     },
-    /// Save the visible page as a PNG and print its path. The browser must
-    /// be showing beside its chat.
+    /// Save the visible part of the page as a PNG and print its path. The
+    /// chat needn't be in view, and nothing changes on the user's screen.
+    /// Example: chasm browser screenshot /tmp/phone.png --size 390x844
     Screenshot {
         /// Where to write the PNG. Defaults to a new temporary file.
         path: Option<PathBuf>,
+        /// Lay the page out at this size in CSS pixels first, such as
+        /// 390x844. It keeps the size until the user views it. Defaults to
+        /// the size it has. A page in view can't change its size.
+        #[arg(long, value_name = "WIDTHxHEIGHT")]
+        size: Option<PageSize>,
         #[command(flatten)]
         target: Target,
     },
@@ -130,7 +138,9 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<()> {
     let (target, command) = match command {
         Command::Open { url, target, split } => return open(paths, url, target, split),
         Command::Snapshot { target } => (target, BrowserCommand::Snapshot {}),
-        Command::Screenshot { path, target } => return screenshot(paths, path, target),
+        Command::Screenshot { path, size, target } => {
+            return screenshot(paths, path, size, target);
+        }
         Command::Click { element, target } => (target, BrowserCommand::Click { target: element }),
         Command::Fill {
             element,
@@ -185,8 +195,13 @@ fn call(paths: &ChannelPaths, target: &Target, command: BrowserCommand) -> Resul
 
 /// Captures the page into the app's new temporary PNG, moved to `path`
 /// if one was given, and prints where it is.
-fn screenshot(paths: &ChannelPaths, path: Option<PathBuf>, target: Target) -> Result<()> {
-    let taken = PathBuf::from(call(paths, &target, BrowserCommand::Screenshot {})?.text);
+fn screenshot(
+    paths: &ChannelPaths,
+    path: Option<PathBuf>,
+    size: Option<PageSize>,
+    target: Target,
+) -> Result<()> {
+    let taken = PathBuf::from(call(paths, &target, BrowserCommand::Screenshot { size })?.text);
     let Some(path) = path else {
         println!("{}", taken.display());
         return Ok(());

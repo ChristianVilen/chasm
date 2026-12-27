@@ -2067,6 +2067,35 @@ mod in_the_shell {
     }
 
     #[gpui::test]
+    fn only_a_page_out_of_view_takes_another_size(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        let phone = Some("390x844".parse().unwrap());
+        let allows =
+            |size, cx: &mut VisualTestContext| browser.read_with(cx, |b, _| b.allows_size(size));
+        let pane = page_bounds(&browser, cx).size;
+        let side = |p: gpui::Pixels| f32::from(p).round() as u32;
+        let (w, h) = (side(pane.width), side(pane.height));
+        assert_eq!(allows(None, cx), Ok(true));
+        assert_eq!(allows(Some((w, h).try_into().unwrap()), cx), Ok(true));
+        let refused = allows(phone, cx).unwrap_err();
+        assert!(
+            refused.contains(&format!("in view beside its chat at {w}x{h}")),
+            "{refused}"
+        );
+
+        shell.update_in(cx, |s, w, cx| s.open_project(w, cx));
+        settle(cx);
+        assert_eq!(allows(phone, cx), Ok(false));
+        // One that never painted isn't in view, whatever covers it.
+        browser.update(cx, |b, _| {
+            b.over.set(Over::Nothing);
+            b.bounds.set(Default::default());
+        });
+        assert_eq!(allows(phone, cx), Ok(false));
+    }
+
+    #[gpui::test]
     fn a_sheet_hides_the_page(cx: &mut TestAppContext) {
         let (shell, browser, cx) = shown(cx);
         load(&browser, cx);

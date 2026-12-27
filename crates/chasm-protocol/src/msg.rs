@@ -149,9 +149,13 @@ pub struct BrowserCall {
 pub enum BrowserCommand {
     /// The page as an outline of its visible elements, with references.
     Snapshot {},
-    /// The visible page as a PNG in a new temporary file, whose path is
-    /// the reply.
-    Screenshot {},
+    /// The visible part of the page as a PNG in a new temporary file, whose
+    /// path is the reply. A page out of view takes `size` first, and keeps
+    /// it until it is shown.
+    Screenshot {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<crate::PageSize>,
+    },
     Click {
         target: String,
     },

@@ -486,8 +486,12 @@ void *chasm_browser_new(void *context, Status status, Focused focused, History h
                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                           forMainFrameOnly:YES
                                             inContentWorld:WKContentWorld.pageWorld]];
+    // The timers of a page out of view, which an agent may be using, run once
+    // a second. By default WebKit slows them more the longer it stays so.
+    if (@available(macOS 14.0, *))
+        config.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyNone;
     // A page that loads before it is first shown lays out at this size.
-    ChasmBrowser *web = [[ChasmBrowser alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)
+    ChasmBrowser *web = [[ChasmBrowser alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800)
                                             configuration:config];
     web.store = store;
     web.navigationDelegate = web;
@@ -633,6 +637,16 @@ void chasm_browser_show(ChasmBrowser *web, NSView *view, float x, float y, float
         web.focusWhenShown = NO;
         [web.window makeFirstResponder:web];
     }
+}
+
+// Lays a page out of view out at `w` by `h` points, until it is shown or
+// given another size. One in view keeps the size it shows at.
+void chasm_browser_lay_out(ChasmBrowser *web, uint32_t w, uint32_t h) {
+    NSSize size = NSMakeSize(w, h);
+    if (!web.hidden || NSEqualSizes(size, web.frame.size))
+        return;
+    web.generation++;
+    [web setFrameSize:size];
 }
 
 // Cuts the page away under `count` of GPUI's floating layers, five floats
@@ -827,8 +841,9 @@ static void deliver(NSImage *image, NSString *layout, void *token, Receive recei
     CGContextRelease(ctx);
 }
 
+// WebKit paints the picture for this, so a page out of view has one too.
 void chasm_browser_freeze(ChasmBrowser *web, const char *script, void *token, Receive receive) {
-    if (web.hidden || web.loading || web.pendingAddress || !local(web.URL))
+    if (web.loading || web.pendingAddress || !local(web.URL))
         return receive(token, NULL, 0, 0, NULL);
     NSUInteger generation = web.generation;
     NSString *read = @(script);

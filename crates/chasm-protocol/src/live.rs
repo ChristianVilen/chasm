@@ -127,6 +127,74 @@ impl BrowserUrl {
     }
 }
 
+/// The size an agent has a page lay itself out at, in CSS pixels, written
+/// as `390x844`. Bounded so that its picture, at two pixels to the point,
+/// is one the browsers can take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "(u32, u32)", into = "(u32, u32)")]
+pub struct PageSize {
+    width: u32,
+    height: u32,
+}
+
+impl PageSize {
+    pub const MIN_SIDE: u32 = 100;
+    pub const MAX_SIDE: u32 = 4000;
+    pub const MAX_AREA: u32 = 4_000_000;
+
+    pub fn width(self) -> u32 {
+        self.width
+    }
+
+    pub fn height(self) -> u32 {
+        self.height
+    }
+}
+
+impl TryFrom<(u32, u32)> for PageSize {
+    type Error = String;
+
+    fn try_from((width, height): (u32, u32)) -> Result<Self, String> {
+        let sides = Self::MIN_SIDE..=Self::MAX_SIDE;
+        if !sides.contains(&width) || !sides.contains(&height) {
+            return Err(format!(
+                "each side must be from {} to {} pixels",
+                Self::MIN_SIDE,
+                Self::MAX_SIDE
+            ));
+        }
+        if width * height > Self::MAX_AREA {
+            return Err(format!(
+                "{width}x{height} is too large: width times height may be at most {}, as in 2500x1600",
+                Self::MAX_AREA
+            ));
+        }
+        Ok(Self { width, height })
+    }
+}
+
+impl From<PageSize> for (u32, u32) {
+    fn from(size: PageSize) -> Self {
+        (size.width, size.height)
+    }
+}
+
+impl std::str::FromStr for PageSize {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let sides = text.split_once(['x', 'X']);
+        let sides = sides.and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+        Self::try_from(sides.ok_or("expected WIDTHxHEIGHT, such as 390x844")?)
+    }
+}
+
+impl std::fmt::Display for PageSize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
+
 impl std::fmt::Debug for BrowserUrl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("<private browser URL>")

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::sync::state::BrowserCalled;
-use chasm_protocol::{BrowserCommand, BrowserReply};
+use chasm_protocol::{BrowserCommand, BrowserReply, PageSize};
 use futures_lite::future;
 use gpui::{AsyncWindowContext, WeakEntity};
 use serde_json::json;
@@ -39,6 +39,9 @@ const lines = entries.map((e) => `[${e.level}] ${e.text}`);
 if (dropped) lines.unshift(`(${dropped} older messages were dropped)`);
 return JSON.stringify({ ok: true, text: lines.length ? lines.join("\n") : "No console messages." });
 "#;
+/// Readies a page for its picture, in Chasm's world, unless the user can
+/// see it.
+const SETTLE: &str = include_str!("settle.js");
 /// What a screenshot holds still while it captures: only the page's size,
 /// so a page that animates can still be captured.
 const VIEWPORT: &str = "JSON.stringify({ width: innerWidth, height: innerHeight, elements: [] })\0";
@@ -120,6 +123,27 @@ impl Browser {
             );
         }
         Ok(())
+    }
+
+    /// Whether the page is in view, where it keeps the size it shows at
+    /// and refuses another `size`. A pane never painted, as when the window
+    /// draws nothing, isn't.
+    pub(super) fn allows_size(&self, size: Option<PageSize>) -> Result<bool, String> {
+        let pane = self.bounds.get().size;
+        if self.hidden() || pane.width <= px(0.) || pane.height <= px(0.) {
+            return Ok(false);
+        }
+        let side = |p: Pixels| f32::from(p).round() as u32;
+        let shown = (side(pane.width), side(pane.height));
+        match size {
+            Some(size) if <(u32, u32)>::from(size) != shown => Err(format!(
+                "The page is in view beside its chat at {}x{}, and another size would change it \
+                 before the user's eyes. Leave out --size, or try again once the user views \
+                 something else.",
+                shown.0, shown.1
+            )),
+            _ => Ok(true),
+        }
     }
 
     fn agent_call(
@@ -220,7 +244,7 @@ async fn answer(
             let body = with(json!({ "clear": clear }), CONSOLE);
             script(this, &body, true, deadline, cx).await
         }
-        BrowserCommand::Screenshot {} => screenshot(this, deadline, cx).await,
+        BrowserCommand::Screenshot { size } => screenshot(this, size, deadline, cx).await,
         BrowserCommand::Reload {} => unreachable!("answered above"),
     };
     answer.map(text)
@@ -426,22 +450,53 @@ async fn act(
     Ok(text)
 }
 
-/// Captures the page as shown and writes it to a new PNG, answering with
-/// its path.
+/// Captures the page, in view or not, and writes it to a new PNG,
+/// answering with its path. Only a page out of view is laid out at `size`
+/// or has its animations finished: nothing changes one the user sees.
 async fn screenshot(
     this: &WeakEntity<Browser>,
+    size: Option<PageSize>,
+    deadline: Instant,
+    cx: &mut AsyncWindowContext,
+) -> Answer {
+    let in_view = this
+        .update_in(cx, |b, window, _| {
+            let in_view = b.allows_size(size)?;
+            if !in_view {
+                b.host.stage(size, window);
+            }
+            Ok::<_, String>(in_view)
+        })
+        .map_err(|_| CLOSED)??;
+    let args = json!({
+        "size": size.filter(|_| !in_view).map(<(u32, u32)>::from),
+        "inView": in_view,
+    });
+    let settled = script(this, &with(args, SETTLE), false, deadline, cx).await;
+    let answer = match settled {
+        Ok(_) => capture(this, size, deadline, cx).await,
+        Err(trouble) => Err(trouble),
+    };
+    if !in_view {
+        let _ = this.read_with(cx, |b, _| b.host.unstage());
+    }
+    answer
+}
+
+/// Captures the page as it is, unless it came into view at another size
+/// than `size`.
+async fn capture(
+    this: &WeakEntity<Browser>,
+    size: Option<PageSize>,
     deadline: Instant,
     cx: &mut AsyncWindowContext,
 ) -> Answer {
     let capture = this
         .update_in(cx, |b, window, _| {
-            (matches!(b.mode, Mode::Live) && !b.hidden()).then(|| b.host.freeze(window, VIEWPORT))
+            b.allows_size(size)?;
+            Ok::<_, String>(b.host.freeze(window, VIEWPORT))
         })
-        .map_err(|_| CLOSED)?
-        .ok_or(
-            "A screenshot needs the page showing beside its chat. Ask the user to view the chat, \
-             or read the page with `chasm browser snapshot`.",
-        )?;
+        .map_err(|_| CLOSED)??;
     let timer = cx
         .background_executor()
         .timer(deadline.saturating_duration_since(Instant::now()));

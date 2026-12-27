@@ -1390,8 +1390,8 @@ static void open_page(int fd) {
     Page *p = g_new0(Page, 1);
     p->fd = fd;
     p->history = -1;
-    p->size.width = p->size.pixel_width = 800;
-    p->size.height = p->size.pixel_height = 600;
+    p->size.width = p->size.pixel_width = 1280;
+    p->size.height = p->size.pixel_height = 800;
     p->size.zoom = 1;
     p->inbox = g_byte_array_new();
     p->dialogs =

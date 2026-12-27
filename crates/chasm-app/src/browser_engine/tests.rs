@@ -455,7 +455,20 @@ ask.onclick = () => {
 file.onchange = async () => document.title = file.files[0].name + ":" + await file.files[0].text();
 </script></body></html>"#;
 
-    /// Serves `STILL` at `/still`, `STORE` at `/store`, `FINE` at `/fine`,
+    /// Blocks of 40 points: green once laid out for a phone, once told of
+    /// a new size and once faded in, else white.
+    const FADE: &str = r#"<!doctype html><html><head><style>
+body { margin: 0; background: rgb(255, 255, 255); }
+div { position: absolute; top: 0; width: 40px; height: 40px; }
+@media (max-width: 500px) { #media { background: rgb(0, 255, 0); } }
+#heard { left: 40px; }
+#fade { left: 80px; background: rgb(0, 255, 0); animation: fade 1s .5s both; }
+@keyframes fade { from { opacity: 0; } }
+</style></head><body><div id="media"></div><div id="heard"></div><div id="fade"></div>
+<script>addEventListener("resize", () => heard.style.background = "rgb(0, 255, 0)");</script>
+</body></html>"#;
+
+    /// Serves `STILL` at `/still`, `FADE` at `/fade`, `STORE` at `/store`, `FINE` at `/fine`,
     /// `LOGIN` at `/login`, whether it signed in at `/private`,
     /// `OPEN` at `/open`, `DIALOG` at `/dialog` and `PAGE` at anything else
     /// on a loopback port.
@@ -480,6 +493,8 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
                     }
                 } else if request.starts_with("GET /still ") {
                     STILL
+                } else if request.starts_with("GET /fade ") {
+                    FADE
                 } else if request.starts_with("GET /fine ") {
                     FINE
                 } else if request.starts_with("GET /open ") {
@@ -967,6 +982,37 @@ file.onchange = async () => document.title = file.files[0].name + ":" + await fi
         assert!(run(read, true).unwrap().contains("warn careful"));
         let failed = run("await Promise.resolve(); throw new Error('nope')", false);
         assert!(failed.is_err_and(|e| e.contains("nope")));
+    }
+
+    #[test]
+    fn browser_engine_captures_a_page_out_of_view_at_a_size() {
+        let url = address(&format!("127.0.0.1:{}/fade", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.load(Some(&url));
+        h.wait_status(None);
+        let run =
+            |body: &str| futures_lite::future::block_on(h.engine.run(body, false).recv()).unwrap();
+        let size = "return `${innerWidth}x${innerHeight}`";
+        assert_eq!(run(size).as_deref(), Ok("1280x800"));
+        let settle = include_str!("../shell/browser/settle.js");
+        for (w, h_, scale, blocks) in [
+            (390, 844, 2., [GREEN, GREEN, GREEN]),
+            (1440, 900, 1., [WHITE, GREEN, GREEN]),
+        ] {
+            h.engine.show(w, h_, scale);
+            let settled = run(&format!("const args = {{ size: [{w}, {h_}] }};\n{settle}"));
+            assert_eq!(settled.as_deref(), Ok(r#"{"ok":true,"text":""}"#));
+            let picture = h.freeze().expect("a picture").bitmap;
+            h.engine.hide();
+            let scale = scale as u32;
+            assert!(sized(&picture, w * scale, h_ * scale));
+            for (i, colour) in blocks.into_iter().enumerate() {
+                let x = (40 * i as u32 + 20) * scale;
+                assert!(near(&picture, x, 20 * scale, colour), "block {i} at {w}");
+            }
+            // It keeps the size, for what is done to it next.
+            assert_eq!(run(size), Ok(format!("{w}x{h_}")));
+        }
     }
 
     /// Presses keys in fields of each kind, with a caret and with a
