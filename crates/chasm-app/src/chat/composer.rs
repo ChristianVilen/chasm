@@ -1575,11 +1575,22 @@ impl ChatView {
         match &self.answering {
             Some((request, qi)) => (self.forms.get(request))
                 .and_then(|f| f.own.get(*qi))
-                .is_some_and(|o| o.importing > 0),
+                .is_some_and(|o| !o.imports.is_empty()),
             None => {
                 self.actions.read(cx).composing_import(self.session)
                     || !self.marking.flattening.is_empty()
             }
+        }
+    }
+
+    /// The files on their way into the composer, whose tiles show.
+    fn waiting(&self, cx: &App) -> Vec<attachments::importing::Waiting> {
+        match &self.answering {
+            Some((request, qi)) => (self.forms.get(request))
+                .and_then(|f| f.own.get(*qi))
+                .map(|o| o.imports.waiting())
+                .unwrap_or_default(),
+            None => (self.actions.read(cx)).composing_waiting(self.session),
         }
     }
 
@@ -1603,17 +1614,21 @@ impl ChatView {
     }
 
     /// The tiles and chips of what the composer has attached, removable.
-    fn chips(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn chips(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        attachments::images::note_scale(window, cx);
         let list = self.on_screen(cx);
-        let importing = self.composer_importing(cx);
-        if list.is_empty() && !importing {
+        let waiting = self.waiting(cx);
+        if list.is_empty() && waiting.is_empty() {
             return None;
         }
         let by_file = self.by_file(cx);
         let chat = cx.entity().downgrade();
         let picked = self.picked(cx);
         let editing = self.mode == Mode::Active && self.answering.is_none();
-        let tiled = list.iter().any(attachments::tiles::tiled);
+        let tiles = (list.iter())
+            .filter(|a| attachments::tiles::tiled(a))
+            .count();
+        let tiled = tiles + waiting.len() > 0;
         let mut chips: Vec<_> = (list.iter().enumerate())
             .map(|(ix, a)| {
                 let remove = {
@@ -1657,6 +1672,8 @@ impl ChatView {
                             open,
                             on_edit,
                             remove,
+                            window,
+                            cx,
                         )
                     }
                     _ if attachments::tiles::tiled(a) => {
@@ -1673,14 +1690,27 @@ impl ChatView {
                             cx,
                         )
                     }
-                    _ => attachments::chip(ix, a, picked == Some(ix), remove, window, cx),
+                    _ => {
+                        let id = ix + waiting.len();
+                        attachments::chip(id, a, picked == Some(ix), remove, window, cx)
+                    }
                 }
                 .into_any_element()
             })
             .collect();
-        if importing {
-            chips.push(attachments::attaching().into_any_element());
-        }
+        // Each in the place it will have: after the tiles, before the chips.
+        let waiting: Vec<_> = (waiting.into_iter().enumerate())
+            .map(|(n, waiting)| {
+                let (chat, key) = (chat.clone(), waiting.key);
+                let remove = move |cx: &mut App| {
+                    chat.update(cx, |this, cx| this.remove_waiting(key, cx))
+                        .ok();
+                };
+                attachments::tiles::waiting(tiles + n, waiting.made.as_ref(), remove, window, cx)
+                    .into_any_element()
+            })
+            .collect();
+        chips.splice(tiles..tiles, waiting);
         let area = div()
             .id("composer-attachments")
             .flex()
@@ -2085,7 +2115,7 @@ impl ChatView {
         }
     }
 
-    pub(super) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn composer(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let chips = self.chips(window, cx);
         let turn = Turn::of(self.live_ref(cx));
         let follow_up = self.show_follow_up(&turn);
@@ -2095,8 +2125,10 @@ impl ChatView {
         let draft = actions.composing(self.session);
         let empty = self.blank_follow_up(cx);
         let editing = self.editing.is_some();
-        // Held until what is being attached is.
-        let sending = draft.is_some_and(|d| d.sending()) || actions.composing_import(self.session);
+        // Held until what is being attached is, which it only says once
+        // that is taking long enough to see.
+        let sending = draft.is_some_and(|d| d.sending())
+            || !actions.composing_waiting(self.session).is_empty();
         let conflict = draft.is_some_and(|d| d.conflict().is_some());
         let stopping = actions.is_busy(&Busy::Interrupt(self.session))
             || (self.starting_prompt()).is_some_and(|p| actions.prompt_stopped(self.session, p));

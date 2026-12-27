@@ -10,6 +10,7 @@
 
 pub(crate) mod images;
 mod import_image;
+pub(crate) mod importing;
 mod png_rows;
 pub(super) mod tiles;
 pub(crate) mod video;
@@ -687,6 +688,16 @@ pub fn pasted_text(blob: &BlobId, cx: &App) -> Option<String> {
 /// of it, ending on a line where it can. The first ask starts reading it,
 /// and the windows draw again when it is read.
 pub(super) fn open_text(blob: &BlobId, cx: &mut App) -> TextPreview {
+    let (preview, read) = open_text_read(blob, cx);
+    if let Some(read) = read {
+        read.detach();
+    }
+    preview
+}
+
+/// As [`open_text`], with the read under way if this began it. Dropped, it
+/// stops.
+fn open_text_read(blob: &BlobId, cx: &mut App) -> (TextPreview, Option<gpui::Task<()>>) {
     let preview = |text| TextPreview {
         blob: blob.clone(),
         text,
@@ -697,10 +708,10 @@ pub(super) fn open_text(blob: &BlobId, cx: &mut App) -> TextPreview {
         .get(blob)
         .and_then(|w| w.upgrade())
     {
-        return preview(text);
+        return (preview(text), None);
     }
     let Some(paths) = paths(cx) else {
-        return preview(cx.new(|_| Pasted::Gone));
+        return (preview(cx.new(|_| Pasted::Gone)), None);
     };
     let text = cx.new(|cx| {
         let blob = blob.clone();
@@ -720,7 +731,7 @@ pub(super) fn open_text(blob: &BlobId, cx: &mut App) -> TextPreview {
     let path = chasm_core::attachments::path(&paths, blob.as_str());
     let read = cx.background_spawn(async move { read_shown(&path) });
     let opened = preview(text.clone());
-    cx.spawn(async move |cx| {
+    let read = cx.spawn(async move |cx| {
         let pasted = read.await.map_or(Pasted::Gone, Pasted::Shown);
         let bytes = pasted.shown().map_or(0, |shown| shown.text.len());
         cx.update(|cx| {
@@ -728,9 +739,8 @@ pub(super) fn open_text(blob: &BlobId, cx: &mut App) -> TextPreview {
             cx.default_global::<Texts>().finished(text, bytes);
             cx.refresh_windows();
         });
-    })
-    .detach();
-    opened
+    });
+    (opened, Some(read))
 }
 
 /// How many pasted texts have finished reading, to tell when what
@@ -1070,22 +1080,6 @@ pub fn inline_chip(a: &Attachment, named: bool, window: &Window, cx: &mut App) -
             chip.pr(style::r(7.))
                 .child(div().min_w_0().truncate().child(SharedString::from(title)))
         })
-}
-
-/// A chip for what is still being attached.
-pub fn attaching() -> Div {
-    div()
-        .flex_none()
-        .h(style::height::H26)
-        .px(style::r(9.))
-        .flex()
-        .items_center()
-        .border_1()
-        .border_color(style::border())
-        .rounded(style::radius::R6)
-        .ty(style::ty::CAPTION)
-        .text_color(style::faint())
-        .child("Attaching…")
 }
 
 pub(super) fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {

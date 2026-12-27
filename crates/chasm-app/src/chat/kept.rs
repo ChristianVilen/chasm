@@ -94,6 +94,6 @@ impl ChatView {
 
     /// Whether files dropped into an answer are still being read.
     pub(crate) fn answer_importing(&self) -> bool {
-        (self.forms.values()).any(|form| form.own.iter().any(|a| a.importing > 0))
+        (self.forms.values()).any(|form| form.own.iter().any(|a| !a.imports.is_empty()))
     }
 }

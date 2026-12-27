@@ -26,6 +26,7 @@ use chasm_protocol::{ActResult, Action, Draft, Rejection, SendMode};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task, Window};
 
 use crate::chat::attachments;
+use crate::chat::attachments::importing::{self, Files, Imports, Waiting};
 use crate::sync::{Acked, SyncHub};
 use draft::{DraftMachine, Effect, Goes, Readiness, describe};
 use editing::Edit;
@@ -109,19 +110,21 @@ struct Written {
     text: Option<String>,
     attachments: Vec<Attachment>,
     importing: bool,
+    waiting: Vec<Waiting>,
     sending: bool,
     conflict: Option<Draft>,
     error: Option<String>,
 }
 
 impl Written {
-    fn of(machine: Option<&DraftMachine>, importing: bool) -> Self {
+    fn of(machine: Option<&DraftMachine>, imports: Option<&Imports>) -> Self {
         Self {
             text: machine.map(|d| d.text().to_owned()),
             attachments: machine
                 .map(|d| d.attachments().to_vec())
                 .unwrap_or_default(),
-            importing,
+            importing: imports.is_some(),
+            waiting: imports.map(Imports::waiting).unwrap_or_default(),
             sending: machine.is_some_and(DraftMachine::sending),
             conflict: machine.and_then(|d| d.conflict().cloned()),
             error: machine.and_then(|d| d.error().map(str::to_owned)),
@@ -159,7 +162,8 @@ pub struct Actions {
     focus: FocusActions,
     /// Ends the undo offer when its time is up.
     undo_timer: Option<Task<()>>,
-    /// By session, and the edit they are for if not the draft.
+    /// By session, and the edit they are for if not the draft: the pastes
+    /// and drops being read into the attachment store. None is empty.
     imports: HashMap<(SessionId, Option<ActionId>), Imports>,
     /// By session, the request its user has had time to read, which a
     /// draft begun now answers.
@@ -176,15 +180,6 @@ pub struct Actions {
     /// starts, by session.
     stopped_prompts: HashSet<(SessionId, ActionId)>,
     commits: commit::Commits,
-}
-
-/// A session's pastes and drops being read into the attachment store,
-/// each added to the draft in the order it came once those before it are.
-#[derive(Default)]
-struct Imports {
-    next: u64,
-    /// By intake, what each made once it's done.
-    slots: std::collections::BTreeMap<u64, Option<Vec<Result<Attachment, String>>>>,
 }
 
 struct GlobalActions(Entity<Actions>);
@@ -282,10 +277,13 @@ impl Actions {
             .collect();
         busy.sort_unstable();
         ChatShown {
-            draft: Written::of(self.drafts.get(&session), self.importing(session)),
+            draft: Written::of(
+                self.drafts.get(&session),
+                self.imports.get(&(session, None)),
+            ),
             edit: self.editing(session).map(|id| {
-                let importing = self.composing_import(session);
-                (id, Written::of(self.edit(session), importing))
+                let imports = self.imports.get(&(session, Some(id)));
+                (id, Written::of(self.edit(session), imports))
             }),
             notice: self.notice(session).map(str::to_owned),
             busy,
@@ -487,17 +485,14 @@ impl Actions {
         let Some(paths) = attachments::paths(cx) else {
             return;
         };
-        let task = cx.background_spawn(async move {
-            files
-                .into_iter()
-                .map(|f| attachments::import(&paths, f))
-                .collect::<Vec<_>>()
-        });
-        self.queue_import(session, self.editing(session), task, cx);
+        let count = files.len();
+        let files = importing::read(paths, files, cx);
+        self.queue_files(session, self.editing(session), count, files, cx);
     }
 
-    /// Reserve an import's place, including a markup render, in the
-    /// session's draft, or in the edit `edit` of a queued prompt.
+    /// Reserve the place of the one attachment `task` makes, such as a
+    /// markup render, in the session's draft, or in the edit `edit` of a
+    /// queued prompt.
     pub(crate) fn queue_import(
         &mut self,
         session: SessionId,
@@ -505,83 +500,94 @@ impl Actions {
         task: Task<Vec<Result<Attachment, String>>>,
         cx: &mut Context<Self>,
     ) {
-        let imports = self.imports.entry((session, edit)).or_default();
-        let seq = imports.next;
-        imports.next += 1;
-        imports.slots.insert(seq, None);
-        if edit.is_none() {
-            self.draft_typed(session);
-        }
-        cx.spawn(async move |this, cx| {
-            let made = task.await;
-            this.update(cx, |this, cx| this.imported(session, edit, seq, made, cx))
-                .ok();
-        })
-        .detach();
-        cx.notify();
+        self.queue_files(session, edit, 1, importing::made_by(task), cx);
     }
 
-    fn imported(
+    /// Reserves the places of `count` `files` in the session's draft, or in
+    /// the edit `edit` of a queued prompt.
+    fn queue_files(
         &mut self,
         session: SessionId,
         edit: Option<ActionId>,
-        seq: u64,
-        made: Vec<Result<Attachment, String>>,
+        count: usize,
+        files: Files,
         cx: &mut Context<Self>,
     ) {
+        let batch = (self.imports.entry((session, edit)).or_default()).begin(count);
+        if edit.is_none() {
+            self.draft_typed(session);
+        }
+        importing::follow(files, cx, move |this, step, cx| {
+            let Some(imports) = this.imports.get_mut(&(session, edit)) else {
+                return;
+            };
+            imports.step(batch, step);
+            this.imported(session, edit, cx);
+        });
+        cx.notify();
+    }
+
+    /// Adds the attachments whose turn it is to what they are for.
+    fn imported(&mut self, session: SessionId, edit: Option<ActionId>, cx: &mut Context<Self>) {
         let Some(imports) = self.imports.get_mut(&(session, edit)) else {
             return;
         };
-        imports.slots.insert(seq, Some(made));
-        let mut ready = Vec::new();
-        while let Some(entry) = imports.slots.first_entry() {
-            if entry.get().is_none() {
-                break;
-            }
-            ready.extend(entry.remove().into_iter().flatten());
-        }
-        if imports.slots.is_empty() {
-            self.imports.remove(&(session, edit));
-        }
-        if ready.is_empty() {
-            self.sweep_begun();
-            cx.notify();
-            return;
-        }
-        // An edit that ended meanwhile has none: they go to the stash.
+        // An edit that ended meanwhile has none: they go to the stash,
+        // those of one paste or drop together.
         let into = match edit {
             Some(id) => self.edits.get(&id).map(|e| &e.machine),
             None => self.drafts.get(&session),
         };
         let ended = edit.is_some() && into.is_none();
         let mut list = into.map(|d| d.attachments().to_vec()).unwrap_or_default();
-        let mut failed = Vec::new();
-        for result in ready {
-            match result {
-                Ok(_) if list.len() >= MAX_ATTACHMENTS => failed.push(format!(
-                    "a prompt takes at most {MAX_ATTACHMENTS} attachments"
-                )),
-                Ok(a) => list.push(a),
-                Err(e) => failed.push(e),
+        let taken = imports.take(MAX_ATTACHMENTS.saturating_sub(list.len()), ended);
+        if imports.is_empty() {
+            self.imports.remove(&(session, edit));
+        }
+        if taken.made.is_empty() {
+            self.sweep_begun();
+        } else {
+            list.extend(taken.made);
+            if ended {
+                self.give_back(session, String::new(), list, false, cx);
+            } else if let Some(edit) = edit.and_then(|id| self.edits.get_mut(&id)) {
+                edit.machine.set_attachments(list, Instant::now());
+                self.close_held = None;
+                self.poll(cx);
+            } else {
+                self.set_attachments(session, list, cx);
             }
         }
-        failed.dedup();
-        if ended {
-            self.give_back(session, String::new(), list, false, cx);
-        } else if let Some(edit) = edit.and_then(|id| self.edits.get_mut(&id)) {
-            edit.machine.set_attachments(list, Instant::now());
-            self.close_held = None;
-            self.poll(cx);
-        } else {
-            self.set_attachments(session, list, cx);
-        }
-        if !failed.is_empty() {
+        if !taken.failed.is_empty() {
             self.notices.insert(
                 session,
-                format!("Couldn't attach that: {}", failed.join("; ")),
+                format!("Couldn't attach that: {}", taken.failed.join("; ")),
             );
         }
         cx.notify();
+    }
+
+    /// The files on their way into what the session's composer writes,
+    /// whose tiles show.
+    pub fn composing_waiting(&self, session: SessionId) -> Vec<Waiting> {
+        (self.imports.get(&(session, self.editing(session))))
+            .map(Imports::waiting)
+            .unwrap_or_default()
+    }
+
+    /// Drops the file `key` on its way into what the session's composer
+    /// writes.
+    pub fn remove_waiting(
+        &mut self,
+        session: SessionId,
+        key: importing::Key,
+        cx: &mut Context<Self>,
+    ) {
+        let edit = self.editing(session);
+        if let Some(imports) = self.imports.get_mut(&(session, edit)) {
+            imports.remove(key);
+            self.imported(session, edit, cx);
+        }
     }
 
     /// Whether pastes or drops into the session's draft are still being
@@ -594,8 +600,8 @@ impl Actions {
     #[cfg(test)]
     pub fn hold_import(&mut self, session: SessionId) {
         let imports = (self.imports.entry((session, self.editing(session)))).or_default();
-        imports.slots.insert(imports.next, None);
-        imports.next += 1;
+        let batch = imports.begin(1);
+        imports.step(batch, importing::Step::Due);
     }
 
     /// Whether chasmd has the session's draft as the composer shows it,

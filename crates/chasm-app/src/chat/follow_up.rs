@@ -338,7 +338,7 @@ impl ChatView {
                 *self.own_mut(&request, qi) = OwnAnswer {
                     text,
                     attachments,
-                    importing: 0,
+                    ..OwnAnswer::default()
                 };
                 self.own_replaces_pick(&request, qi, cx);
                 self.clear_follow_up(cx);

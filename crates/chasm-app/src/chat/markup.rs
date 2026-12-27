@@ -1681,6 +1681,13 @@ impl ChatView {
         let done = key.clone();
         let flatten = cx.spawn(async move |this, cx| {
             let made = task.await;
+            // The tile shows the old picture until it has the new one.
+            if let Ok(made) = &made
+                && let Some(preview) =
+                    cx.update(|cx| super::attachments::importing::preview(made, cx))
+            {
+                preview.await;
+            }
             cx.update_window(window_handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     this.marking.flattening.remove(&done);

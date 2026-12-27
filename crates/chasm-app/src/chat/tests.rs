@@ -1001,6 +1001,7 @@ fn follow_up_denies(cx: &mut TestAppContext, harness: chasm_model::Harness) {
 /// Longer than a key's pick shows before it answers.
 pub(super) const KEY_PICK_TIME: std::time::Duration = std::time::Duration::from_millis(250);
 
+mod attaching;
 mod dock_keys;
 mod drafting;
 mod findings;

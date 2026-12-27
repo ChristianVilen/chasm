@@ -38,8 +38,12 @@ const IMAGE_BUDGET: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Images {
-    /// A failed read stays here so a missing file isn't reopened on every draw.
     loading: HashSet<BlobId>,
+    /// Those that can't be read, so a missing file isn't reopened on every
+    /// draw.
+    failed: HashSet<BlobId>,
+    /// The device pixels per design pixel composers last drew at.
+    scale: f32,
     ready: HashMap<BlobId, Cached>,
     cost: usize,
     clock: u64,
@@ -159,11 +163,38 @@ pub(super) fn cover(
     let Attachment::Image { width, height, .. } = a else {
         return None;
     };
-    // Round up to a device scale tier so small zoom changes reuse the bitmap.
-    let scale = (f32::from(style::r(1.).to_pixels(window.rem_size())) * window.scale_factor())
+    let bounds = cover_bounds((*width, *height), (w, h), scale(window));
+    for_bounds(a, bounds, cx)
+}
+
+/// The device pixels per design pixel in `window`, rounded up to a tier so
+/// that small zoom changes reuse the bitmap.
+fn scale(window: &Window) -> f32 {
+    (f32::from(style::r(1.).to_pixels(window.rem_size())) * window.scale_factor())
         .ceil()
-        .max(1.);
-    for_bounds(a, cover_bounds((*width, *height), (w, h), scale), cx)
+        .max(1.)
+}
+
+/// Notes the scale of the `window` a composer draws in, for [`prepare`].
+pub(in crate::chat) fn note_scale(window: &Window, cx: &mut App) {
+    cx.default_global::<Images>().scale = scale(window);
+}
+
+/// Reads image `a`'s picture for a composer's tile before one shows it;
+/// `None` if it is there, on its way or can't be had.
+pub(super) fn prepare(a: &Attachment, cx: &mut App) -> Option<Task<()>> {
+    let Attachment::Image { width, height, .. } = a else {
+        return None;
+    };
+    let scale = cx.default_global::<Images>().scale.max(1.);
+    let tile = (super::tiles::WIDTH, super::tiles::HEIGHT);
+    read(a, cover_bounds((*width, *height), tile, scale), cx)
+}
+
+/// Whether image `a` can't be read.
+pub(super) fn failed(a: &Attachment, cx: &App) -> bool {
+    a.blob()
+        .is_some_and(|blob| (cx.try_global::<Images>()).is_some_and(|i| i.failed.contains(blob)))
 }
 
 /// The most pixels decoded for a box, as a multiple of the device pixels
@@ -189,40 +220,51 @@ fn cover_bounds(size: (u32, u32), box_: (f32, f32), scale: f32) -> Size {
 }
 
 pub(super) fn for_bounds(a: &Attachment, bounds: Size, cx: &mut App) -> Option<Arc<RenderImage>> {
-    let blob = a.blob()?;
+    if let Some(read) = read(a, bounds, cx) {
+        read.detach();
+    }
     let cache = cx.default_global::<Images>();
     cache.clock += 1;
-    let existing = if let Some(cached) = cache.ready.get_mut(blob) {
-        cached.used = cache.clock;
-        let image = Some(cached.image.clone());
-        if cached.bounds.0 >= bounds.0 && cached.bounds.1 >= bounds.1 {
-            return image;
-        }
-        image
-    } else {
-        None
-    };
-    if cache.loading.contains(blob) {
-        return existing;
+    let cached = cache.ready.get_mut(a.blob()?)?;
+    cached.used = cache.clock;
+    Some(cached.image.clone())
+}
+
+/// Reads image `a`'s picture into the cache with the pixels for `bounds`,
+/// and draws the windows again. `None` if the cache has it, or it is being
+/// read or can't be.
+fn read(a: &Attachment, bounds: Size, cx: &mut App) -> Option<Task<()>> {
+    let blob = a.blob()?;
+    let cache = cx.default_global::<Images>();
+    let kept =
+        (cache.ready.get(blob)).is_some_and(|c| c.bounds.0 >= bounds.0 && c.bounds.1 >= bounds.1);
+    if kept || cache.loading.contains(blob) || cache.failed.contains(blob) {
+        return None;
     }
-    let read = load(a, Some(bounds), cx)?;
-    cx.default_global::<Images>().loading.insert(blob.clone());
     let blob = blob.clone();
-    cx.spawn(async move |cx| {
-        if let Some(image) = read.await {
-            cx.update(|cx| {
-                let dropped =
-                    cx.default_global::<Images>()
-                        .insert(blob, image, bounds, IMAGE_BUDGET);
-                for image in dropped {
-                    cx.drop_image(image, None);
+    let Some(image) = load(a, Some(bounds), cx) else {
+        cx.default_global::<Images>().failed.insert(blob);
+        return None;
+    };
+    cx.default_global::<Images>().loading.insert(blob.clone());
+    Some(cx.spawn(async move |cx| {
+        let image = image.await;
+        cx.update(|cx| {
+            let cache = cx.default_global::<Images>();
+            let dropped = match image {
+                Some(image) => cache.insert(blob, image, bounds, IMAGE_BUDGET),
+                None => {
+                    cache.loading.remove(&blob);
+                    cache.failed.insert(blob);
+                    Vec::new()
                 }
-                cx.refresh_windows();
-            });
-        }
-    })
-    .detach();
-    existing
+            };
+            for image in dropped {
+                cx.drop_image(image, None);
+            }
+            cx.refresh_windows();
+        });
+    }))
 }
 
 /// The pixels per point of image attachment `a` at its actual size, from

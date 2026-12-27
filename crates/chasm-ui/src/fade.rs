@@ -167,6 +167,37 @@ pub fn fade_in(since: Instant, window: &mut Window) -> f32 {
     shown
 }
 
+/// Whether what fills a slot was there when the slot was first drawn, or
+/// when it came.
+#[derive(Clone, Copy, PartialEq)]
+enum Filled {
+    Empty,
+    Since(Instant),
+    Whole,
+}
+
+/// How visible what fills slot `id` is, from 0 to 1: it fades in over
+/// [`motion::FADE`] if the slot was drawn empty before it was `ready`, and
+/// shows whole if it never was. It asks for the frames of the fade. Call it
+/// from the `render` of the view the slot is in.
+pub fn filling(id: impl Into<ElementId>, ready: bool, window: &mut Window, cx: &mut App) -> f32 {
+    let state = window.use_keyed_state(id, cx, |_, _| match ready {
+        true => Filled::Whole,
+        false => Filled::Empty,
+    });
+    let filled = match (*state.read(cx), ready) {
+        (_, false) => Filled::Empty,
+        (Filled::Empty, true) => Filled::Since(Instant::now()),
+        (filled, true) => filled,
+    };
+    state.update(cx, |state, _| *state = filled);
+    match filled {
+        Filled::Empty => 0.,
+        Filled::Since(since) => fade_in(since, window),
+        Filled::Whole => 1.,
+    }
+}
+
 /// `line`, a loading line, drawn only once it has been on screen for
 /// [`motion::LOADING_DELAY`]; until then it takes no room and asks for the
 /// frames up to that moment. It restarts whenever a frame doesn't draw it,

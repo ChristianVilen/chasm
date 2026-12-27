@@ -26,6 +26,7 @@ use gpui::{
 
 use super::approval::Review;
 use super::asked::{Asked, Detail};
+use super::attachments::importing::{self, Step};
 use super::model::RowKey;
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use super::{ChatView, Mode, attachments};
@@ -167,7 +168,7 @@ pub(super) struct OwnAnswer {
     /// Files on their way to `attachments`. The question waits on them
     /// for its answer.
     #[serde(skip)]
-    pub importing: usize,
+    pub imports: importing::Imports,
 }
 
 impl OwnAnswer {
@@ -179,6 +180,8 @@ impl OwnAnswer {
             self.text = format!("{}\n\n{}", self.text.trim_end(), other.text);
         }
         self.attachments.extend(other.attachments);
+        // Read, but not yet its turn.
+        self.attachments.extend(other.imports.into_made());
     }
 
     pub(super) fn is_blank(&self) -> bool {
@@ -2317,51 +2320,69 @@ impl ChatView {
         let Some(paths) = attachments::paths(cx) else {
             return;
         };
-        self.own_mut(&request, qi).importing += 1;
+        let batch = self.own_mut(&request, qi).imports.begin(files.len());
         cx.notify();
-        let made = cx.background_spawn(async move {
-            files
-                .into_iter()
-                .map(|f| attachments::import(&paths, f))
-                .collect::<Vec<_>>()
-        });
-        cx.spawn(async move |this, cx| {
-            let made = made.await;
-            this.update(cx, |this, cx| {
-                if this.open_question(&request, qi, cx).is_none() {
-                    // Its text went back to the composer, if it had any.
-                    let session = this.session;
-                    this.actions.update(cx, |a, cx| {
-                        a.queue_import(session, None, gpui::Task::ready(made), cx)
-                    });
-                    return;
-                }
-                let mut failed = Vec::new();
-                let mut own = this.own_mut(&request, qi);
-                if own.importing == 0 {
-                    // A pick since replaced the answer the files were for.
-                    own = this.forms.entry(request.clone()).or_default().aside_mut(qi);
-                } else {
-                    own.importing -= 1;
-                }
-                for result in made {
-                    match result {
-                        Ok(a) => own.attachments.push(a),
-                        Err(e) => failed.push(e),
-                    }
-                }
-                this.own_replaces_pick(&request, qi, cx);
-                if !failed.is_empty() {
-                    let session = this.session;
-                    let message = format!("Couldn't attach that: {}", failed.join("; "));
+        let files = importing::read(paths, files, cx);
+        importing::follow(files, cx, move |this, step, cx| {
+            if this.open_question(&request, qi, cx).is_none() {
+                // Its text went back to the composer, if it had any.
+                if let Step::Read(_, made) = step {
+                    let (session, made) = (this.session, gpui::Task::ready(vec![made]));
                     this.actions
-                        .update(cx, |a, cx| a.set_notice(session, message, cx));
+                        .update(cx, |a, cx| a.queue_import(session, None, made, cx));
+                }
+                return;
+            }
+            let own = this.own_mut(&request, qi);
+            if own.imports.has(batch) {
+                own.imports.step(batch, step);
+                this.own_imported(&request, qi, cx);
+                return;
+            }
+            // A pick since replaced the answer the files were for.
+            if let Step::Read(_, made) = step {
+                match made {
+                    Ok(made) => {
+                        let form = this.forms.entry(request.clone()).or_default();
+                        form.aside_mut(qi).attachments.push(made);
+                    }
+                    Err(why) => this.cannot_attach(&[why], cx),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            }
+        });
+    }
+
+    /// Adds the attachments whose turn it is to the own answer to question
+    /// `qi`.
+    fn own_imported(&mut self, request: &RequestId, qi: usize, cx: &mut Context<Self>) {
+        let own = self.own_mut(request, qi);
+        let taken = own.imports.take(usize::MAX, false);
+        own.attachments.extend(taken.made);
+        self.own_replaces_pick(request, qi, cx);
+        if !taken.failed.is_empty() {
+            self.cannot_attach(&taken.failed, cx);
+        }
+        cx.notify();
+    }
+
+    fn cannot_attach(&self, why: &[String], cx: &mut Context<Self>) {
+        let session = self.session;
+        let message = format!("Couldn't attach that: {}", why.join("; "));
+        self.actions
+            .update(cx, |a, cx| a.set_notice(session, message, cx));
+    }
+
+    /// Drops the file `key` on its way into the composer.
+    pub(super) fn remove_waiting(&mut self, key: importing::Key, cx: &mut Context<Self>) {
+        if let Some((request, qi)) = self.answering.clone() {
+            self.own_mut(&request, qi).imports.remove(key);
+            self.own_imported(&request, qi, cx);
+            return;
+        }
+        let session = self.session;
+        self.actions
+            .update(cx, |a, cx| a.remove_waiting(session, key, cx));
     }
 
     /// The composer's Answer: moves on from the question it answers to the
@@ -2864,7 +2885,7 @@ pub(super) fn pick_target(
 
 fn answered(picks: Option<&Picks>, form: Option<&Form>, qi: usize) -> bool {
     let own = form.and_then(|f| f.own.get(qi));
-    own.is_none_or(|o| o.importing == 0)
+    own.is_none_or(|o| o.imports.is_empty())
         && (picks.is_some_and(|p| p.get(qi).is_some_and(|p| !p.is_empty()))
             || own.is_some_and(|o| !o.is_blank()))
 }

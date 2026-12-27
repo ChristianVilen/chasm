@@ -77,7 +77,9 @@ fn answer_does_nothing_until_the_question_has_an_answer(cx: &mut TestAppContext)
 fn an_answer_waits_on_the_files_it_attaches(cx: &mut TestAppContext) {
     let (chat, cx) = form_over(cx, "follow-up");
     cx.simulate_input("see this");
-    chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 0).importing = 1);
+    chat.update(cx, |chat, _| {
+        chat.own_mut(&ask_id(), 0).imports.begin(1);
+    });
     for key in ["enter", "alt-enter", "escape enter"] {
         cx.simulate_keystrokes(key);
         chat.read_with(cx, |chat, _| {
@@ -90,7 +92,9 @@ fn an_answer_waits_on_the_files_it_attaches(cx: &mut TestAppContext) {
         assert_eq!(own(&chat, 0, cx), "see this");
         assert_eq!(follow_up(cx), "follow-up");
     }
-    chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 0).importing = 0);
+    chat.update(cx, |chat, _| {
+        chat.own_mut(&ask_id(), 0).imports = Default::default()
+    });
     cx.simulate_keystrokes("enter");
     chat.read_with(cx, |chat, _| {
         assert_eq!(chat.answering, Some((ask_id(), 1)))
@@ -126,7 +130,9 @@ fn a_form_submits_with_its_attachment_while_the_follow_up_imports(cx: &mut TestA
     cx.simulate_input("first");
     cx.simulate_keystrokes("enter");
     cx.simulate_input("second");
-    chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 1).importing = 1);
+    chat.update(cx, |chat, _| {
+        chat.own_mut(&ask_id(), 1).imports.begin(1);
+    });
     cx.simulate_keystrokes("enter alt-enter");
     assert!(!answering(cx));
     assert_eq!(text(&chat, cx), "second");
@@ -135,7 +141,7 @@ fn a_form_submits_with_its_attachment_while_the_follow_up_imports(cx: &mut TestA
     let path = chasm_core::attachments::path(&paths, file.blob().unwrap().as_str());
     chat.update(cx, |chat, cx| {
         let own = chat.own_mut(&ask_id(), 1);
-        own.importing = 0;
+        own.imports = Default::default();
         own.attachments.push(file);
         chat.actions.update(cx, |a, _| a.hold_import(chat.session));
     });

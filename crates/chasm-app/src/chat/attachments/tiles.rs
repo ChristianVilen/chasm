@@ -4,7 +4,7 @@
 //! picture to show stays a one-line chip, after the tiles.
 
 use chasm_model::Attachment;
-use chasm_ui::fade::Hover;
+use chasm_ui::fade::{self, Hover};
 use gpui::{
     AnyElement, App, Div, ObjectFit, SharedString, Stateful, Window, div, img, linear_color_stop,
     linear_gradient, prelude::*,
@@ -17,7 +17,7 @@ use crate::style::Typed as _;
 use crate::style::over_picture as over;
 
 /// A tile's size in design pixels: three by two.
-const WIDTH: f32 = 150.;
+pub(in crate::chat) const WIDTH: f32 = 150.;
 pub(in crate::chat) const HEIGHT: f32 = 100.;
 /// The height of the strip at a picture's foot.
 const STRIP: f32 = 30.;
@@ -102,33 +102,127 @@ fn markup_tip(marks: Option<usize>) -> SharedString {
     }
 }
 
+/// What there is of a tile's picture.
+enum Picture {
+    /// It is being read.
+    Reading,
+    /// The picture, or a glyph in place of one that can't be read.
+    Shown(AnyElement),
+}
+
 /// The picture of image or video `a`, filling the tile and cropped to it.
-fn picture(a: &Attachment, window: &Window, cx: &mut App) -> AnyElement {
+fn picture(a: &Attachment, window: &Window, cx: &mut App) -> Picture {
     let still = match a {
         Attachment::Video { poster, .. } => poster.as_ref().map(video::poster_image),
         _ => None,
     };
+    let shown = still.as_ref().unwrap_or(a);
     let frame = div()
         .size_full()
         .overflow_hidden()
         .rounded(style::radius::R10);
-    match images::cover(still.as_ref().unwrap_or(a), WIDTH, HEIGHT, window, cx) {
-        Some(source) => frame
-            .child(
-                img(source)
-                    .size_full()
-                    .aspect_ratio(WIDTH / HEIGHT)
-                    .rounded(style::radius::R10)
-                    .object_fit(ObjectFit::Cover),
-            )
-            .into_any_element(),
-        None => frame
+    let frame = match images::cover(shown, WIDTH, HEIGHT, window, cx) {
+        Some(source) => frame.child(
+            img(source)
+                .size_full()
+                .aspect_ratio(WIDTH / HEIGHT)
+                .rounded(style::radius::R10)
+                .object_fit(ObjectFit::Cover),
+        ),
+        None if images::failed(shown, cx) => frame
             .flex()
             .items_center()
             .justify_center()
-            .child(icon(Icon::Image, style::r(20.)).text_color(style::faint()))
-            .into_any_element(),
+            .child(icon(Icon::Image, style::r(20.)).text_color(style::faint())),
+        None => return Picture::Reading,
+    };
+    Picture::Shown(frame.into_any_element())
+}
+
+/// How visible what tile `id` shows is: it fades in where the tile was
+/// drawn empty before. The tiles go by their place, so that an attachment
+/// fills the empty tile it takes the place of.
+fn filling(id: usize, ready: bool, window: &mut Window, cx: &mut App) -> f32 {
+    fade::filling(("attachment-slot", id), ready, window, cx)
+}
+
+/// An empty tile in the composer's own tone, for what is drawn over it.
+fn empty(id: usize) -> Stateful<Div> {
+    div()
+        .id(("attachment", id))
+        .relative()
+        .flex_none()
+        .w(style::r(WIDTH))
+        .h(style::r(HEIGHT))
+        .rounded(style::radius::R10)
+        .bg(style::panel())
+}
+
+/// What an empty tile shows once it has been empty for long.
+fn working(id: usize) -> Div {
+    let spinner = div()
+        .debug_selector(move || format!("attachment-working-{id}"))
+        .child(crate::chat::ui::spinner(style::icon::I14, style::faint()));
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(fade::once_slow(("attachment-slow", id), div(), spinner))
+}
+
+/// What fills a tile, `shown` as far as it has faded in.
+fn filled(ground: gpui::Rgba, shown: f32) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(style::radius::R10)
+        .overflow_hidden()
+        .bg(ground)
+        .opacity(shown)
+}
+
+/// The tile of a file on its way in, in the place and at the size it will
+/// have: empty, or with its picture if it is `made` and only waits for
+/// those before it.
+pub(in crate::chat) fn waiting(
+    id: usize,
+    made: Option<&Attachment>,
+    on_remove: impl Fn(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    if let Some(a) = made.filter(|a| tiled(a) && !matches!(a, Attachment::Text { .. })) {
+        return tile(id, a, false, None, |_, _| {}, on_remove, window, cx);
     }
+    filling(id, false, window, cx);
+    let group: SharedString = format!("attachment-tile-{id}").into();
+    let remove = theme_button(("attachment-remove", id), Icon::X, style::panel())
+        .debug_selector(move || format!("attachment-remove-{id}"))
+        .tooltip(|_, cx| crate::tooltip::text("Remove", cx))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            on_remove(cx)
+        });
+    empty(id)
+        .debug_selector(move || format!("attachment-waiting-{id}"))
+        .group(group.clone())
+        .child(working(id))
+        .child(edge(style::alpha(style::text(), 0.12), false))
+        .child(Hover::probe(group.clone()))
+        .child(corner(false, Hover::revealed(remove, &group)))
+}
+
+/// A round button on the theme's surface `ground`, in the theme's ink.
+fn theme_button(id: (&'static str, usize), glyph: Icon, ground: gpui::Rgba) -> Stateful<Div> {
+    round_button(
+        id,
+        glyph,
+        style::text(),
+        style::mix(style::text(), 0.16, ground),
+        style::mix(style::text(), 0.3, ground),
+    )
 }
 
 /// A composer tile for image or video `a`: what [`super::chip`] is for
@@ -141,9 +235,14 @@ pub(in crate::chat) fn tile(
     markup: Option<Option<usize>>,
     on_open: impl Fn(&mut Window, &mut App) + 'static,
     on_remove: impl Fn(&mut App) + 'static,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
+    let picture = match picture(a, window, cx) {
+        Picture::Reading => None,
+        Picture::Shown(picture) => Some(picture),
+    };
+    let shown = filling(id, picture.is_some(), window, cx);
     // Its shape or length, then its weight.
     let (shape, weight) = match a {
         Attachment::Image {
@@ -253,16 +352,22 @@ pub(in crate::chat) fn tile(
                 .justify_center()
                 .child(icon(Icon::Play, style::icon::I12).text_color(over::ink())),
         );
-    div()
-        .id(("attachment", id))
+    let remove = match picture {
+        Some(_) => remove.opacity(shown),
+        None => Hover::revealed(remove, &group),
+    };
+    let inside = match picture {
+        Some(picture) => filled(style::panel2(), shown)
+            .child(picture)
+            .when(matches!(a, Attachment::Video { .. }), |tile| {
+                tile.child(play)
+            })
+            .child(strip),
+        None => working(id),
+    };
+    empty(id)
         .debug_selector(move || format!("attachment-{id}"))
         .group(group.clone())
-        .relative()
-        .flex_none()
-        .w(style::r(WIDTH))
-        .h(style::r(HEIGHT))
-        .rounded(style::radius::R10)
-        .bg(style::panel2())
         .tooltip(move |_, cx| crate::tooltip::text(name.clone(), cx))
         .when(markup.is_some(), {
             let on_open = on_open.clone();
@@ -275,11 +380,7 @@ pub(in crate::chat) fn tile(
             tile.cursor_pointer()
                 .on_click(move |_, _, cx| video::open(&path, cx))
         })
-        .child(picture(a, window, cx))
-        .when(matches!(a, Attachment::Video { .. }), |tile| {
-            tile.child(play)
-        })
-        .child(strip)
+        .child(inside)
         .child(edge(style::alpha(style::text(), 0.12), picked))
         .child(Hover::probe(group.clone()))
         .child(corner(false, remove))
@@ -307,7 +408,11 @@ pub(in crate::chat) fn text_tile(
     on_open: impl Fn(&mut Window, &mut App) + 'static,
     on_edit: Option<super::OnEdit>,
     on_remove: impl Fn(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Stateful<Div> {
+    let ready = !matches!(pasted, Pasted::Loading);
+    let shown = filling(id, ready, window, cx);
     let (bytes, lines) = match a {
         Attachment::Text { bytes, lines, .. } => (*bytes, *lines),
         _ => (0, 0),
@@ -411,17 +516,7 @@ pub(in crate::chat) fn text_tile(
         tip.push_str(". Too long to send in full: the agent gets a file and an excerpt.");
     }
     let tip = SharedString::from(tip);
-    // On the theme's surface its buttons take the theme's ink.
-    let button = |id: (&'static str, usize), glyph: Icon| {
-        round_button(
-            id,
-            glyph,
-            style::text(),
-            style::mix(style::text(), 0.16, ground),
-            style::mix(style::text(), 0.3, ground),
-        )
-    };
-    let remove = button(("attachment-remove", id), Icon::X)
+    let remove = theme_button(("attachment-remove", id), Icon::X, ground)
         .debug_selector(move || format!("attachment-remove-{id}"))
         .tooltip(|_, cx| crate::tooltip::text("Remove", cx))
         .on_click(move |_, _, cx| {
@@ -429,7 +524,7 @@ pub(in crate::chat) fn text_tile(
             on_remove(cx)
         });
     let pencil = on_edit.map(|on_edit| {
-        let pencil = button(("attachment-edit", id), Icon::Pencil)
+        let pencil = theme_button(("attachment-edit", id), Icon::Pencil, ground)
             .debug_selector(move || format!("attachment-edit-{id}"))
             .tooltip(|_, cx| {
                 let key = crate::keymap::display_key(crate::chat::composer::PASTE_AS_TEXT);
@@ -441,29 +536,24 @@ pub(in crate::chat) fn text_tile(
             });
         corner(true, Hover::revealed(pencil, &group))
     });
-    div()
-        .id(("attachment", id))
+    // Lines are cut inside the padding, clear of the rounded corners.
+    let print = div()
+        .size_full()
+        .px(style::space::S8)
+        .pt(style::space::S7)
+        .child(div().size_full().overflow_hidden().child(head));
+    let inside = match ready {
+        true => filled(ground, shown).child(print).child(foot),
+        false => working(id),
+    };
+    empty(id)
         .debug_selector(move || format!("attachment-{id}"))
         .group(group.clone())
-        .relative()
-        .flex_none()
-        .w(style::r(WIDTH))
-        .h(style::r(HEIGHT))
-        .rounded(style::radius::R10)
-        .bg(ground)
         .overflow_hidden()
         .cursor_pointer()
         .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_click(move |_, window, cx| on_open(window, cx))
-        // Lines are cut inside the padding, clear of the rounded corners.
-        .child(
-            div()
-                .size_full()
-                .px(style::space::S8)
-                .pt(style::space::S7)
-                .child(div().size_full().overflow_hidden().child(head)),
-        )
-        .child(foot)
+        .child(inside)
         .child(edge(style::edge(), picked))
         .child(Hover::probe(group.clone()))
         .child(corner(false, remove))
