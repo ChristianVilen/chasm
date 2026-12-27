@@ -74,6 +74,7 @@ pub enum CiTarget {
     /// A GitHub Actions workflow run, in its latest attempt.
     Run { id: u64 },
 }
+use crate::index::is_default;
 use crate::index::{ProjectId, WorktreeRef};
 use crate::msg::FetchId;
 use crate::topic::{TimelinePos, TimelineRow};
@@ -126,7 +127,7 @@ pub enum FetchReq {
     Peek {
         session: SessionId,
         tail: u32,
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         preview: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<TimelinePos>,
@@ -146,7 +147,7 @@ pub enum FetchReq {
         request: chasm_model::RequestId,
         /// The request's texts whole, to answer it by; else cut to
         /// [`RequestOutcome::TEXT_CHARS`].
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         whole: bool,
     },
     /// Up to `limit` past sessions of any harness matching `query`, best
@@ -315,7 +316,7 @@ pub enum FetchReq {
     /// remote is asked which it has now, which takes as long as they do.
     CheckoutBranches {
         project: ProjectId,
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         ask_remotes: bool,
     },
     /// The `.env` files git ignores in the project's main checkout that a
@@ -349,7 +350,7 @@ pub enum FetchReq {
         model: Option<String>,
         /// Lists the agent's models first if that wasn't done yet, which
         /// takes as long as the agent does.
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         wait: bool,
     },
     /// What rewinding `session` to its prompt `to` would do, for the
@@ -367,7 +368,7 @@ pub enum FetchReq {
         turns_of: Option<SessionId>,
         /// Counts lines as `git diff -w` does; see
         /// [`ChangedFile::whitespace_only`].
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         ignore_whitespace: bool,
     },
     /// The patch of one file [`FetchReq::Changes`] listed: `path`, at
@@ -379,7 +380,7 @@ pub enum FetchReq {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         old_path: Option<String>,
         /// Leaves out changes to whitespace alone, as `git diff -w`.
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         ignore_whitespace: bool,
     },
     /// Lines the patch of a file ([`FetchReq::ChangedFile`], asked the
@@ -393,7 +394,7 @@ pub enum FetchReq {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         old_path: Option<String>,
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         ignore_whitespace: bool,
         ends: PatchEnds,
         start: u32,
@@ -510,7 +511,7 @@ pub enum FetchBody {
     /// Status is published on Live. Only the requester gets a browser URL.
     Mcp {
         browser: Option<crate::BrowserAuth>,
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         callback_expected: bool,
     },
     ItemContent {
@@ -538,7 +539,7 @@ pub enum FetchBody {
         hits: Vec<HistoryHit>,
         /// The index is still reading the history for the first time, so
         /// older sessions may be missing.
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         indexing: bool,
     },
     BrowseHistory {
@@ -546,7 +547,7 @@ pub enum FetchBody {
         /// Where the next page starts; none on the last.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<HistoryCursor>,
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         indexing: bool,
     },
     HistorySession {
@@ -556,7 +557,7 @@ pub enum FetchBody {
         /// Oldest first.
         messages: Vec<HistoryMessage>,
         /// Messages before the first are indexed.
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         earlier: bool,
     },
     FindMessage {
@@ -610,7 +611,7 @@ pub enum FetchBody {
         /// Newest first.
         findings: Vec<crate::WatchFinding>,
         /// Older ones remain: ask again with `before` the last one's ID.
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         more: bool,
     },
     Branches {
@@ -619,7 +620,7 @@ pub enum FetchBody {
     CheckoutBranches {
         /// The project has a GitHub remote, so [`FetchReq::PullRequests`]
         /// has something to read.
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         github: bool,
         /// What a new branch starts from when a create names no base;
         /// none when that needs one, as on a detached HEAD.
@@ -837,10 +838,10 @@ pub struct Changes {
     /// By path, at most [`MAX_CHANGED_FILES`].
     pub files: Vec<ChangedFile>,
     /// Files past [`MAX_CHANGED_FILES`], not listed.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub omitted: u32,
     /// The comparison ends at the files now, so it moves as they change.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub live: bool,
     /// Why the scope can't be compared, if it can't: `files` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -852,7 +853,7 @@ pub struct Changes {
     pub turns: Vec<TurnSummary>,
     /// The turn asked for is no longer one of the session's, as a rewind
     /// discarded it: `files` is empty, `turns` lists those left.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub turn_gone: bool,
     /// The commit or tree the comparison starts from, as git names it;
     /// `None` when not read with the list.
@@ -887,7 +888,7 @@ pub struct ChangedFile {
     /// `lines` is none added or deleted, and its patch is
     /// [`FilePatch::Unchanged`]. Never set for a file whose only change is
     /// its mode or path.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub whitespace_only: bool,
 }
 
@@ -912,7 +913,7 @@ pub enum FilePatch {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         within: Vec<String>,
         /// Lines past what a patch keeps were cut off.
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         truncated: bool,
         /// The versions compared, to ask for the lines between the hunks
         /// ([`FetchReq::UnchangedLines`]); `None` when there are none to
@@ -934,7 +935,7 @@ pub struct PatchEnds {
     pub old: String,
     pub new: String,
     /// Unchanged lines after the last hunk; none if they can't be told.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub after: u32,
 }
 
@@ -945,7 +946,7 @@ pub struct HistoryDeletion {
     /// session's transcripts and what its harness keeps of it beside them.
     pub paths: Vec<String>,
     /// Archived chasm sessions that ran it, which would be deleted with it.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub archived: u32,
     /// Why it can't be deleted now, if it can't: the deletion would be
     /// refused.
@@ -1021,7 +1022,7 @@ pub struct PromptSummary {
     pub attachments: Vec<chasm_model::Attachment>,
     /// Whether the session can be rewound to before it: a complete prompt
     /// that chasm sent.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub rewindable: bool,
 }
 
@@ -1054,12 +1055,12 @@ pub struct OpenPullRequest {
     pub title: String,
     /// The author's login; empty for a deleted account.
     pub author: String,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub draft: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<crate::Checks>,
     /// The user's review is requested.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub review_requested: bool,
     /// The head branch's name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1092,7 +1093,7 @@ impl OpenPullRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GithubItem {
     /// A pull request, else an issue.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pr: bool,
     pub number: u64,
     /// Its web URL.
@@ -1101,7 +1102,7 @@ pub struct GithubItem {
     /// The author's login; empty for a deleted account.
     pub author: String,
     pub created_ms: i64,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub draft: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<crate::Checks>,
@@ -1109,7 +1110,7 @@ pub struct GithubItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub involves: Option<Involves>,
     /// Not seen yet.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub new: bool,
 }
 
@@ -1117,7 +1118,7 @@ pub struct GithubItem {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GithubReference {
     /// A pull request, else an issue.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pr: bool,
     pub number: u64,
     /// Its web URL.
@@ -1148,7 +1149,7 @@ pub struct WorktreeInspection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
     /// The project's main worktree, which can't be removed.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub main: bool,
     /// Why git has it locked, if it does: a locked worktree isn't removed,
     /// unless removing it [`unlocks`](Self::unlocks) it.
@@ -1156,7 +1157,7 @@ pub struct WorktreeInspection {
     pub locked: Option<String>,
     /// Its checkout never finished: the files git didn't write are no
     /// change, and the `initializing` lock it left goes with it.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub interrupted: bool,
     /// Tracked paths with staged or unstaged changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1212,7 +1213,7 @@ pub struct WorktreeInspection {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<WorktreeProcess>,
     /// Some process couldn't be read.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub processes_incomplete: bool,
     /// Opaque; passed back in `RemoveWorktree`. None while it has merge
     /// conflicts or dirty submodules.
@@ -1455,14 +1456,14 @@ pub struct WorktreeHistory {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<HistoryCommit>,
     /// How many there are, listed or not.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub total: u32,
     /// The commits before those, from where HEAD left the base, or from
     /// HEAD without a base; at most [`MAX_EARLIER_COMMITS`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<HistoryCommit>,
     /// There are more before them.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub earlier_more: bool,
     /// What [`ChangeScope::Branch`] comes to. This and `uncommitted` are
     /// absent when they couldn't be read.
@@ -1503,7 +1504,7 @@ pub struct HistoryBase {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new: Vec<HistoryCommit>,
     /// How many there are, listed or not.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub new_total: u32,
     /// The files that would conflict if HEAD and the base were merged now,
     /// by path, at most [`MAX_CONFLICTS`]; uncommitted changes don't
@@ -1512,7 +1513,7 @@ pub struct HistoryBase {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflicts: Option<Vec<String>>,
     /// How many there are, listed or not.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub conflicts_total: u32,
 }
 
@@ -1527,7 +1528,7 @@ pub struct HistoryCommit {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub body: String,
     /// The body was cut short.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub body_cut: bool,
     pub author: String,
     /// When it was first made, which a rebase or an amend keeps.
@@ -1539,11 +1540,11 @@ pub struct HistoryCommit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u32>,
     /// [`WorktreeHistory::remote`] has it. Not told of the base's commits.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pushed: bool,
     /// Its parents are beyond a shallow clone, so its changes can't be
     /// shown.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub cut_off: bool,
 }
 
@@ -1582,14 +1583,14 @@ pub struct HistoryRemote {
     /// Its commit, which a push replacing it must name.
     pub commit: String,
     /// Commits HEAD has that it lacks, and it has that HEAD lacks.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub ahead: u32,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub behind: u32,
     /// HEAD lacks commits of it that the branch had, as they were amended,
     /// rebased or dropped: pushing would replace them. Not set when they
     /// came from elsewhere.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub rewritten: bool,
 }
 
@@ -1607,12 +1608,12 @@ pub struct StoppedRebase {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<HistoryCommit>,
     /// `commit` is done and HEAD: it stopped there to have it edited.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub applied: bool,
     /// Commits done before `commit`, and left to do after it.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub done: u32,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub left: u32,
     /// Those left, as they were, at most [`MAX_HISTORY_COMMITS`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1622,7 +1623,7 @@ pub struct StoppedRebase {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<ConflictedFile>,
     /// How many there are, listed or not.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub conflicts_total: u32,
 }
 
@@ -1632,11 +1633,11 @@ pub struct ConflictedFile {
     /// Its text still has conflict markers. Without them it may have been
     /// resolved and not added yet, or be one git can't mark, such as a
     /// file one side deleted.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub markers: bool,
     /// It needs nothing more for the rebase to go on: its markers are gone,
     /// or it was added.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub resolved: bool,
 }
 
@@ -1856,12 +1857,12 @@ pub struct WorktreeProcess {
     pub name: String,
     pub cwd: String,
     /// How many of the processes working inside it descend from it.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub children: u32,
     /// Not to be stopped from here, as `StopProcesses` refuses: one of
     /// this channel's own, such as its chasmd or a shim, or tmux, whose
     /// server holds sessions working elsewhere too.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub kept: bool,
 }
 
@@ -1874,10 +1875,10 @@ pub struct WorktreeAgent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<String>,
     /// Prompts queued for it, which removing it drops.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub queued: u32,
     /// Its latest turn has output the user hasn't seen.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub unseen: bool,
 }
 
@@ -2164,7 +2165,7 @@ pub struct HistoryFilter {
     pub hidden: bool,
     /// Only the sessions an archived chasm session ran and no unarchived
     /// one does: those listed with [`HistoryHit::archived`].
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub archived: bool,
     /// Only this profile's sessions; `None` lists every configured
     /// profile's.
@@ -2194,7 +2195,7 @@ pub struct HistoryScope {
     pub exact: Vec<String>,
     /// Sessions under no root, and those with no known directory, are
     /// listed.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub others: bool,
 }
 
@@ -2204,7 +2205,7 @@ pub struct HistoryCursor {
     pub last_ms: i64,
     pub id: i64,
     /// It is among the sessions listed for [`HistoryFilter::mentions`].
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub mentioning: bool,
     /// What it scored, in a listing by [`HistoryOrder::Best`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2218,7 +2219,7 @@ pub struct HistoryMessage {
     /// Its place in the session: later messages have greater IDs.
     pub id: i64,
     /// The user's prompt, not the assistant's reply.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub user: bool,
     pub at_ms: i64,
     /// At most 32 KiB of it; empty for a tool call.
@@ -2246,7 +2247,7 @@ pub struct HistoryTool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistorySnippet {
     /// The user's prompt, not the assistant's reply.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub user: bool,
     /// One line around the first match.
     pub text: String,
@@ -2283,7 +2284,7 @@ pub struct PeekPreview {
 pub struct Excerpt {
     pub text: String,
     /// The message goes on past `text`.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub truncated: bool,
     /// When the message was first observed, in Unix milliseconds.
     pub at_ms: i64,
@@ -2291,14 +2292,6 @@ pub struct Excerpt {
     /// that says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Box<chasm_model::PromptSource>>,
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

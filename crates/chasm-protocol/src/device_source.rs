@@ -9,9 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
-}
+use crate::index::is_default;
 
 /// The front app's screen, taken at one moment.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

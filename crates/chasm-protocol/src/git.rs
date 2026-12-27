@@ -8,13 +8,7 @@
 use chasm_model::ActionId;
 use serde::{Deserialize, Serialize};
 
-fn is_false(b: &bool) -> bool {
-    !b
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
+use crate::index::is_default;
 
 /// A worktree as the writes of [`GitAct`] name it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +26,7 @@ pub struct GitState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SeenFile>,
     /// Files past the limit, not listed.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub omitted: u32,
     /// Changes rebases set aside that aren't back in the files, the latest
     /// first. Those of a rebase that is stopped come back as it ends.
@@ -113,7 +107,7 @@ pub enum GitAct {
     /// the files has other changes now. Done with [`GitDone::PutBack`].
     PutBack {
         rebase: ActionId,
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         conflicts: bool,
     },
     /// Goes on with the stopped rebase, whoever started it, with the files
@@ -135,7 +129,7 @@ pub enum GitAct {
         head: String,
         to: SeenRemote,
         /// Commits of the remote branch that `head` lacks may go.
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         replace: bool,
     },
     /// Makes branch `name` at the detached HEAD, `head`, and checks it out.
@@ -148,7 +142,7 @@ pub enum GitAct {
     Update {
         branch: String,
         /// Also while an agent works there.
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         busy: bool,
     },
 }
@@ -213,7 +207,7 @@ pub enum GitDone {
         remote: String,
         branch: String,
         /// The branch got its upstream.
-        #[serde(default, skip_serializing_if = "is_false")]
+        #[serde(default, skip_serializing_if = "is_default")]
         upstream: bool,
     },
     BranchCreated {

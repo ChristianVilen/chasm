@@ -15,11 +15,8 @@ use std::fmt;
 use chasm_model::SessionId;
 use serde::{Deserialize, Serialize};
 
+use crate::index::is_default;
 use crate::{DeviceInspection, DevicePart, DeviceSource, WorktreeRef};
-
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceUse {

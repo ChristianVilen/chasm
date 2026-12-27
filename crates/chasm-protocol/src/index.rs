@@ -254,7 +254,7 @@ pub enum TurnClock {
     /// waited on the user.
     Working {
         since_ms: i64,
-        #[serde(default, skip_serializing_if = "is_zero")]
+        #[serde(default, skip_serializing_if = "is_default")]
         prior_ms: i64,
     },
     /// A request has waited on the user since `since_ms`; the turn it
@@ -277,10 +277,6 @@ impl TurnClock {
             Self::Ended { worked_ms } => Some(worked_ms),
         }
     }
-}
-
-fn is_zero(n: &i64) -> bool {
-    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -12,6 +12,7 @@ use chasm_model::{Harness, SessionId};
 use serde::{Deserialize, Serialize};
 
 use crate::Repeat;
+use crate::index::is_default;
 
 /// Names a watch for good.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -162,12 +163,6 @@ pub struct WatchLimits {
     pub reply_bytes: Option<u32>,
 }
 
-impl WatchLimits {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// What a watch checks, how often and what it reports, as an agent or the
 /// user writes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,7 +206,7 @@ pub struct WatchProposal {
     /// It ends this long after it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_in_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "WatchLimits::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub limits: WatchLimits,
     /// What its sources can't establish, shown on its card.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -450,7 +445,7 @@ pub struct WatchFinding {
     /// [`LiveSnapshot`](crate::LiveSnapshot) card, the first few, and
     /// `more` counts the rest.
     pub items: Vec<FindingItem>,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub more: u32,
     /// Its items changed ([`WatchTrigger::Changed`]) rather than newly
     /// matched.
@@ -472,10 +467,6 @@ pub enum WatchScope {
     Session { session: SessionId },
     /// The active and paused watches of a profile's sessions.
     Profile { profile: String },
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
 }
 
 #[cfg(test)]
