@@ -149,7 +149,7 @@ fn mark(placed: super::Placed) -> gpui::Canvas<()> {
 }
 
 pub(super) fn line(line: &Line, cx: &Ctx) -> AnyElement {
-    line_styled(line, cx, |frame| frame)
+    line_styled(line, cx, |frame| compact::indented(frame, cx))
 }
 
 /// [`line`], its frame passed through `style` first.
@@ -166,7 +166,7 @@ pub(super) fn line_styled(
     };
     let frame = match &line.kind {
         LineKind::Agent(a) => {
-            agent_line(a, cx.shortcut(line.shortcut), selected, cx).on_click(click)
+            agent_line(a, cx.shortcut(line.shortcut), selected, None, cx).on_click(click)
         }
         LineKind::Window(w) => {
             let close = (w.terminals.len() == 1).then_some(w.terminals[0]);
@@ -216,10 +216,12 @@ pub(super) fn line_styled(
     (style(frame).children(reveal_mark(|s| line.shows(s), cx))).into_any_element()
 }
 
+/// An agent's line, with `worktree`'s parts when it stands for that too.
 pub(super) fn agent_line(
     a: &AgentLine,
     n: Option<usize>,
     selected: bool,
+    worktree: Option<compact::Parts>,
     cx: &Ctx,
 ) -> Stateful<Div> {
     let row = a.row;
@@ -341,7 +343,21 @@ pub(super) fn agent_line(
         Some(_) => on_right_click(frame, a.id, cx),
         None => frame,
     };
-    peek::hook(frame, a, selected, cx.props, cx.now_ms)
+    let frame = match worktree {
+        Some(_) => peek::hook_worker(frame, a, cx.props),
+        None => peek::hook(frame, a, selected, cx.props, cx.now_ms),
+    };
+    let title = agent_title(title_text, cause.is_some(), selected);
+    // A worktree's branch is brighter than its agents at rest, so one at
+    // work is where the row stands for both.
+    let works = matches!(glyph, Icon::StatusRunning | Icon::StatusBackground);
+    let title = title.when(
+        worktree.is_some() && works && cause.is_none() && !selected,
+        |d| d.text_color(style::text2()),
+    );
+    let gap = style::r(if worktree.is_some() { 7. } else { 8. });
+    let (beside, under) = worktree.map_or((Vec::new(), None), |w| (w.beside, w.under));
+    frame
         .children(crate::dev_control::maybe_target(|| {
             format!("agent-line-{}", a.id)
         }))
@@ -349,7 +365,8 @@ pub(super) fn agent_line(
         .child(Hover::probe(group_name.clone()))
         .children(crate::status_fade::tint_layer(a.id))
         .child(
-            l1().child(shortcut(n, selected, style::ty::UI))
+            l1().gap(gap)
+                .child(shortcut(n, selected, style::ty::UI))
                 .child(tic(crate::status_fade::status_glyph(
                     a.id,
                     "sidebar",
@@ -361,13 +378,15 @@ pub(super) fn agent_line(
                     row.map_or(Harness::Claude, |r| r.harness),
                     selected,
                 ))
-                .child(agent_title(title_text, cause.is_some(), selected))
+                .child(title)
+                .children(beside)
                 .children(markers)
                 .children(chip)
                 .children(ports)
                 .child(tail)
                 .children(actions),
         )
+        .children(under)
         .children(row.and_then(|r| subagent_rows(r, GUIDE, cx)))
 }
 
@@ -923,7 +942,7 @@ pub(super) fn stray_line(stray: &crate::resources::StrayLine, cx: &Ctx) -> State
         .flatten();
     let (on_click, on_right) = (cx.on_event.clone(), cx.on_event.clone());
     let (click_target, right_target) = (target.clone(), target);
-    line_frame(SharedString::from(id), false)
+    compact::indented(line_frame(SharedString::from(id), false), cx)
         .on_click(move |event: &ClickEvent, window, cx| {
             on_click(
                 SidebarEvent::OpenMenu(click_target.clone(), chasm_ui::menu::press_position(event)),
@@ -1002,7 +1021,7 @@ pub(super) fn former_card(card: &focus::FormerCard, cx: &Ctx) -> Div {
                 .items_center()
                 .gap(style::r(7.))
                 .h(style::r(24.))
-                .pl(style::r(7.))
+                .pl(compact::heading_start(cx))
                 .pr(style::r(8.))
                 .child(
                     icon(glyph, style::icon::I13)

@@ -150,6 +150,8 @@ pub enum Pick {
     NewShell(ProjectId),
     /// Opens a shell in this worktree.
     NewShellIn(WorktreeRef),
+    /// Opens this worktree's menu in the menu's place.
+    WorktreeMenu(WorktreeRef),
     /// Forks the session from its latest reply.
     Fork(SessionId),
     /// Stops the session's running turn.
@@ -792,6 +794,36 @@ pub fn session_menu<Tz: TimeZone>(
         ));
     }
     items
+}
+
+/// What the menu of an agent whose row stands for its worktree too, on
+/// `branch`, ends with: starting things there, and the worktree's own menu.
+pub fn beside_session(
+    worktree: &WorktreeRef,
+    branch: &str,
+    can_start: bool,
+) -> Vec<MenuItem<Pick>> {
+    let startable = |label, pick| match can_start {
+        true => item(label, None, pick),
+        false => disabled(label, None, pick),
+    };
+    vec![
+        separator(),
+        heading(branch.to_owned()),
+        marked(
+            startable("New agent here", Pick::NewAgentIn(worktree.clone())),
+            Icon::Agent,
+        ),
+        marked(
+            startable("New shell here", Pick::NewShellIn(worktree.clone())),
+            Icon::Terminal,
+        ),
+        item(
+            "Worktree actions…",
+            None,
+            Pick::WorktreeMenu(worktree.clone()),
+        ),
+    ]
 }
 
 /// Those of the sessions chosen together whose finished turn is unread, to

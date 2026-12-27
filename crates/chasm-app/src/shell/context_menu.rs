@@ -74,6 +74,19 @@ impl Shell {
                         }
                     }
                 }
+                if self.compact_worktrees {
+                    let focus = focus();
+                    let card = (focus.projects.iter())
+                        .flat_map(|p| &p.cards)
+                        .find(|c| c.sole_agent().is_some_and(|a| a.id == *id));
+                    if let Some(card) = card {
+                        items.extend(menu::beside_session(
+                            &card.worktree,
+                            &card.group.label,
+                            self.lists_current(cx),
+                        ));
+                    }
+                }
                 Some(items)
             }
             MenuTarget::Sessions(ids) => {
@@ -560,6 +573,11 @@ impl Shell {
                             }
                         }
                         menu::Pick::NewShellIn(worktree) => this.new_shell(worktree, cx),
+                        menu::Pick::WorktreeMenu(worktree) => {
+                            if let Some(at) = at {
+                                this.open_menu_at(MenuTarget::Worktree(worktree), at, cx);
+                            }
+                        }
                         menu::Pick::Fork(session) => {
                             this.run_on_session(session, prefix::Cmd::ForkSession, cx)
                         }

@@ -898,6 +898,7 @@ impl Render for MultiSidebar {
                         by_activity: inputs.order.sort == SidebarSort::Activity,
                         icons: inputs.icons.as_ref(),
                         hide_chevrons: inputs.hide_chevrons,
+                        compact: inputs.compact,
                         renaming: inputs.renaming.as_ref(),
                         github_open: ctx
                             .is_active

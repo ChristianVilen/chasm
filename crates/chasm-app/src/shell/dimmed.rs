@@ -219,6 +219,7 @@ impl Shell {
             self.text_size.base = look.text_size;
             self.sidebar_sort_config = look.sidebar_sort;
             self.hide_project_chevrons = look.hide_project_chevrons;
+            self.compact_worktrees = look.compact_worktrees;
             self.project_icons.set_on(look.project_icons);
             self.project_icons.set_side(look.project_icon_size);
         }

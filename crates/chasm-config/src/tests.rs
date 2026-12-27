@@ -1715,6 +1715,13 @@ fn hiding_project_chevrons_is_opt_in() {
 }
 
 #[test]
+fn compact_worktrees_are_opt_in() {
+    assert!(!config("").sidebar.compact_worktrees);
+    let compact = config("sidebar: { compact_worktrees: true }\n");
+    assert!(compact.sidebar.compact_worktrees);
+}
+
+#[test]
 fn the_sidebar_sorts_manually_by_default() {
     use crate::SidebarSort;
     assert_eq!(Config::default().sidebar.sort, SidebarSort::Manual);

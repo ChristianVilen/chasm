@@ -44,22 +44,12 @@ pub(super) fn lead_group(
         lead_line(l, w, worktree, cx).when(badge && w.folded, |d| d.child(folded_badge(w, cx)));
     line_stack()
         .child(lead)
-        .when(!w.folded, |d| d.child(rows(w, cx)))
+        .when(!w.folded, |d| d.child(rows(w, 10., false, cx)))
 }
 
 /// The lead's line, behind the disclosure that folds its workers.
 fn lead_line(l: &Line, w: &Workers, worktree: &WorktreeRef, cx: &Ctx) -> Div {
-    let hides = w.folded && w.holds(cx.props.worktree, cx.props.selected);
-    let tip = match w.folded {
-        true => "Show workers",
-        false => "Fold workers",
-    };
-    let toggle = disclosure(
-        SharedString::from(format!("workers-fold-{}", w.lead)),
-        !w.folded,
-        hides,
-        tip,
-    );
+    let toggle = workers_disclosure(w, cx);
     let on_toggle = cx.on_event.clone();
     let lead = w.lead;
     div()
@@ -78,11 +68,28 @@ fn lead_line(l: &Line, w: &Workers, worktree: &WorktreeRef, cx: &Ctx) -> Div {
         }))
 }
 
+/// The chevron that folds the workers `w`, or shows them.
+pub(super) fn workers_disclosure(w: &Workers, cx: &Ctx) -> Stateful<Div> {
+    let hides = w.folded && w.holds(cx.props.worktree, cx.props.selected);
+    let tip = match w.folded {
+        true => "Show workers",
+        false => "Fold workers",
+    };
+    disclosure(
+        SharedString::from(format!("workers-fold-{}", w.lead)),
+        !w.folded,
+        hides,
+        tip,
+    )
+}
+
 /// A chevron that folds or unfolds, filled while it hides the selection.
 fn disclosure(id: SharedString, open: bool, hides: bool, tip: &'static str) -> Stateful<Div> {
     let group = SharedString::from(format!("{id}-hover"));
+    let selector = id.clone();
     div()
         .id(id)
+        .debug_selector(move || selector.to_string())
         .group(group.clone())
         .flex_none()
         .w(style::r(20.))
@@ -222,12 +229,13 @@ fn working_of(working: usize, all: usize) -> String {
     format!("{working} of {all} {workers} working")
 }
 
-/// The rows of `w`, along a guide from the lead's line.
-fn rows(w: &Workers, cx: &Ctx) -> Div {
+/// The rows of `w`, along a guide from the lead's line, `indent` px in.
+/// They are `tight` to the guide under a compact lead.
+pub(super) fn rows(w: &Workers, indent: f32, tight: bool, cx: &Ctx) -> Div {
     let n = w.rows.len();
-    div().flex().flex_col().ml(style::r(10.)).children({
+    div().flex().flex_col().ml(style::r(indent)).children({
         let rows = (w.rows.iter().enumerate())
-            .map(|(k, r)| guided(r, k == 0, k + 1 == n, cx).into_any_element());
+            .map(|(k, r)| guided(r, k == 0, k + 1 == n, tight, cx).into_any_element());
         match cx.props.swap {
             Some(swap) => {
                 let before = (swap.before.projects.iter())
@@ -238,7 +246,8 @@ fn rows(w: &Workers, cx: &Ctx) -> Div {
                 let line = |w: &Worker| LineId::of(&w.line);
                 let was: Vec<_> = before.iter().map(line).collect();
                 let is: Vec<_> = w.rows.iter().map(line).collect();
-                let leaves = |k: usize| guided(&before[k], false, false, cx).into_any_element();
+                let leaves =
+                    |k: usize| guided(&before[k], false, false, tight, cx).into_any_element();
                 swap.show(&was, &is, rows.collect(), leaves)
             }
             None => rows.collect(),
@@ -249,7 +258,7 @@ fn rows(w: &Workers, cx: &Ctx) -> Div {
 /// A worker's row with its piece of the guide: an elbow to it, and the
 /// rail on to the next. Two pixels part adjacent rows, which the rail
 /// spans.
-fn guided(w: &Worker, first: bool, last: bool, cx: &Ctx) -> Div {
+fn guided(w: &Worker, first: bool, last: bool, tight: bool, cx: &Ctx) -> Div {
     let elbow = div()
         .absolute()
         .left_0()
@@ -275,7 +284,7 @@ fn guided(w: &Worker, first: bool, last: bool, cx: &Ctx) -> Div {
         .when(!last, |d| d.pb(px(2.)))
         .children(rail)
         .child(elbow)
-        .child(compact_row(w, cx))
+        .child(compact_row(w, tight, cx))
 }
 
 /// The colour of a worker's branch after its common part: `attention`'s
@@ -333,7 +342,8 @@ fn stats_room(w: &Worker, width: f32, end: f32) -> stats::Room {
 /// card. Hovered, a session line's buttons cover the end, which always has
 /// their room, so nothing before it moves. What a merge or a setup says
 /// there can be clicked, so the buttons' room is before that.
-fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
+fn compact_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
+    let width = cx.props.width - if tight { compact::WORKERS_LESS } else { 0. };
     let l = &w.line;
     let LineKind::Agent(a) = &l.kind else {
         return line(l, cx);
@@ -438,7 +448,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
             // The buttons have room of their own, as far as the name has
             // some left; where it hasn't, they cover its end.
             let text = op_text(op, cx.now_ms).0.chars().count() as f32 * END_CHAR;
-            let left = cx.props.width - ROW_CHROME - armed_room - text;
+            let left = width - ROW_CHROME - armed_room - text;
             let room = (left - name_kept(w).1 as f32 * stats::CHAR).clamp(0., strip);
             l1.child(branch.flex_initial().min_w_0())
                 .children(armed)
@@ -455,7 +465,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
         }
         None => {
             let text = (time.as_ref()).map_or(0., |(t, _)| t.chars().count() as f32 * END_CHAR);
-            let room = stats_room(w, cx.props.width - armed_room, strip.max(text));
+            let room = stats_room(w, width - armed_room, strip.max(text));
             let carded: stats::Carded = {
                 let (carded, id) = (cx.props.peek.worker_carded.clone(), a.id);
                 Rc::new(move |cx| carded(id, cx))
@@ -486,6 +496,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let on_event = cx.on_event.clone();
     let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), highlighted)
         .pl(style::r(3.))
+        .when(tight, |d| d.ml(px(0.)).pl(style::r(1.)))
         .on_click(move |event: &ClickEvent, window, cx| {
             on_event(clicked(selection, event, cx), window, cx)
         });

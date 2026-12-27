@@ -146,7 +146,7 @@ fn branches(branches: &[Branch], current: bool) -> impl Iterator<Item = Div> {
             first: i == 0,
             last: i == last,
         };
-        body_part(edge).child(branch(b, current && i == 0))
+        body_part(edge, 4.).child(branch(b, current && i == 0))
     })
 }
 

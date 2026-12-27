@@ -508,6 +508,20 @@ impl<'a> Card<'a> {
         }
     }
 
+    /// Its agent, where that is all there is in it besides the agent's
+    /// workers: the row that can stand for both.
+    pub fn sole_agent(&self) -> Option<&AgentLine<'a>> {
+        match &self.lines[..] {
+            [
+                Line {
+                    kind: LineKind::Agent(a),
+                    ..
+                },
+            ] if !self.strays && a.row.is_some() => Some(a),
+            _ => None,
+        }
+    }
+
     /// The workers led by the agent of its line `k`.
     pub fn workers_at(&self, k: usize) -> Option<&Workers<'a>> {
         self.workers.iter().find(|w| w.at == k)

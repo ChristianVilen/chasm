@@ -395,6 +395,12 @@ const SIDEBAR: &[Group] = &[Group {
             },
         ),
         row(
+            "sidebar.compact_worktrees",
+            "Compact worktrees",
+            "Shows a worktree with one agent as one row, with a second line for its branch only where that says more than the agent's title.",
+            SWITCH,
+        ),
+        row(
             "github.show_new",
             "New on GitHub",
             "The issues and pull requests counted beside a project. Automatic is Everything for repositories you own, For me for others. Off never checks. A project's own menu can override this.",
@@ -3790,6 +3796,7 @@ mod tests {
             github_pr_actions: Default::default(),
             sidebar_sort: cfg.sidebar.sort,
             hide_project_chevrons: cfg.sidebar.hide_project_chevrons,
+            compact_worktrees: cfg.sidebar.compact_worktrees,
             banners: cfg.banners,
             notification_sounds: cfg.notification_sounds,
             default_modes: cfg.agents.default_mode,

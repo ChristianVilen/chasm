@@ -19,6 +19,8 @@ mod chosen;
 mod chosen_tests;
 mod command_popup;
 mod commands;
+#[cfg(test)]
+mod compact_tests;
 mod config_banner;
 mod context_menu;
 #[cfg(test)]
@@ -735,6 +737,8 @@ pub struct Shell {
     sidebar_sort_config: chasm_config::SidebarSort,
     /// `sidebar.hide_project_chevrons`.
     hide_project_chevrons: bool,
+    /// `sidebar.compact_worktrees`.
+    pub(crate) compact_worktrees: bool,
     /// The sidebar sort button's choice, from the `display` state.
     sort_choice: Option<sidebar::SortChoice>,
     /// The activity the sidebar's order holds at while the pointer is
@@ -1345,6 +1349,7 @@ impl Shell {
             outside_processes: Default::default(),
             sidebar_sort_config: Default::default(),
             hide_project_chevrons: false,
+            compact_worktrees: false,
             sort_choice: None,
             sort_held: None,
             worktree_hover,
@@ -2195,6 +2200,7 @@ impl Shell {
             .unwrap_or_default();
         self.hide_project_chevrons =
             (view.config.as_ref()).is_some_and(|c| c.hide_project_chevrons);
+        self.compact_worktrees = (view.config.as_ref()).is_some_and(|c| c.compact_worktrees);
         (self.project_icons).set_on(view.config.as_ref().is_none_or(|c| c.project_icons));
         (self.project_icons).set_side(
             (view.config.as_ref()).map_or(Ui::DEFAULT_PROJECT_ICON_SIZE, |c| c.project_icon_size),
@@ -8662,6 +8668,7 @@ pub(crate) mod tests {
             github_pr_actions: Default::default(),
             sidebar_sort: Default::default(),
             hide_project_chevrons: false,
+            compact_worktrees: false,
             banners: Default::default(),
             notification_sounds: Default::default(),
             default_modes: Default::default(),

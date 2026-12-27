@@ -70,7 +70,7 @@ impl Room {
 pub(super) const CHAR: f32 = 6.9;
 const CHROME: f32 = 48.;
 /// A pull request's badge, or an issue's.
-const BADGE: f32 = 48.;
+pub(super) const BADGE: f32 = 48.;
 const MARK: f32 = 9.;
 const GAP: f32 = 6.;
 /// The name keeps this many characters before the stats take room.

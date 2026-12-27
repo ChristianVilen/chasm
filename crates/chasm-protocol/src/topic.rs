@@ -282,6 +282,9 @@ pub struct AppConfig {
     /// `sidebar.hide_project_chevrons`: projects fold by their icons.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_project_chevrons: bool,
+    /// `sidebar.compact_worktrees`: a worktree with one agent is one row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compact_worktrees: bool,
     /// `notifications.banners`: which alerts show a banner.
     #[serde(
         default,
@@ -534,6 +537,7 @@ mod tests {
             github_pr_actions: Default::default(),
             sidebar_sort: Default::default(),
             hide_project_chevrons: false,
+            compact_worktrees: false,
             banners: Default::default(),
             notification_sounds: Default::default(),
             default_modes: Default::default(),

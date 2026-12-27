@@ -74,7 +74,8 @@ fn width_of(text: &str) -> f32 {
 }
 
 /// `group`'s count with the room of a line that leaves `room` px beside its
-/// name, and the room it takes.
+/// name, and the room it takes. It has a tooltip, so the line's card is to
+/// give way to it.
 pub(super) fn tag(
     group: &WorktreeGroup,
     worktree: &WorktreeRef,
@@ -122,9 +123,7 @@ pub(super) fn tag(
             on_event(SidebarEvent::UpdateMain(update.clone()), window, cx)
         })
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
-    // Its tooltip, not the heading's card.
-    let tag = worktree_hover::controls(div().flex_none().child(tag), &cx.props.peek.worktree);
-    Some((tag, takes))
+    Some((div().flex_none().child(tag), takes))
 }
 
 #[cfg(test)]

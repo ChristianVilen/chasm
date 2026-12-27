@@ -226,6 +226,7 @@ impl Settings {
             outside_processes: current.config.sidebar.outside_processes,
             sidebar_sort: current.config.sidebar.sort,
             hide_project_chevrons: current.config.sidebar.hide_project_chevrons,
+            compact_worktrees: current.config.sidebar.compact_worktrees,
             github_issue_actions: current.config.github.issue_actions.clone(),
             github_pr_actions: current.config.github.pr_actions.clone(),
             banners: current.config.banners,

@@ -57,6 +57,8 @@ pub struct Look {
     pub project_icon_size: u8,
     pub sidebar_sort: SidebarSort,
     pub hide_project_chevrons: bool,
+    #[serde(default)]
+    pub compact_worktrees: bool,
 }
 
 impl Look {
@@ -71,6 +73,7 @@ impl Look {
             project_icon_size: c.project_icon_size,
             sidebar_sort: c.sidebar_sort,
             hide_project_chevrons: c.hide_project_chevrons,
+            compact_worktrees: c.compact_worktrees,
         }
     }
 }

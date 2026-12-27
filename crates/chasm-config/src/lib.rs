@@ -372,6 +372,10 @@ pub struct Sidebar {
     /// effect while `ui.project_icons` is off.
     /// Default `false`.
     pub hide_project_chevrons: bool,
+    /// `sidebar.compact_worktrees`: a worktree with one agent and nothing
+    /// else is one row, the agent's, with a second line for its branch only
+    /// where that says more than the title. Default `false`.
+    pub compact_worktrees: bool,
 }
 
 /// `status_bar`: what stands in the app's status bar. What the two lists
@@ -1748,6 +1752,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.sidebar.hide_project_chevrons.to_string()),
+        default: "",
+    },
+    Key {
+        path: "sidebar.compact_worktrees",
+        set: |c, n, _| {
+            c.sidebar.compact_worktrees = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.sidebar.compact_worktrees.to_string()),
         default: "",
     },
     Key {

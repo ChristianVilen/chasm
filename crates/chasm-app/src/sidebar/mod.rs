@@ -6,6 +6,7 @@ pub mod archived;
 mod armed;
 pub mod clock;
 pub mod close;
+mod compact;
 mod emoji;
 pub mod focus;
 pub mod folds;
@@ -407,6 +408,8 @@ pub struct Props<'a> {
     pub icons: Option<&'a project_icon::Icons>,
     /// Projects with icons have no chevrons and fold by the icons.
     pub hide_chevrons: bool,
+    /// A worktree with one agent and nothing else is one row.
+    pub compact: bool,
     /// The project being renamed inline in its sidebar heading, if any.
     pub renaming: Option<&'a (ProjectId, gpui::Entity<chasm_editor::Editor>)>,
     /// The project whose GitHub popover is open.
@@ -1600,6 +1603,7 @@ pub fn item(
             edge,
         } => {
             let project = &focus.projects[p];
+            let gap = compact::gap_after(project, part, cx);
             let shown = match part {
                 Part::Card(k) => Some(&project.cards[k]),
                 _ => None,
@@ -1625,7 +1629,7 @@ pub fn item(
             let worktree_line = (props.worktree_drop.and_then(Option::as_ref))
                 .filter(|d| shown.is_some_and(|c| c.worktree == d.worktree))
                 .map(|d| drop_line(d.after));
-            let row = row.relative().child(body_part(edge).child(part));
+            let row = row.relative().child(body_part(edge, gap).child(part));
             let row = reorder_target(row, shown, taking_cards(project), cx).children(worktree_line);
             if focus.focused {
                 row
@@ -1635,10 +1639,13 @@ pub fn item(
         }
         Item::OtherHeading => row.child(heading("Other")),
         Item::Other => row.child(
-            body_part(Edge {
-                first: true,
-                last: true,
-            })
+            body_part(
+                Edge {
+                    first: true,
+                    last: true,
+                },
+                0.,
+            )
             .child(loose_card(
                 "outside projects",
                 &focus.other,
@@ -1648,7 +1655,7 @@ pub fn item(
         ),
         Item::SnoozedHeading => row.child(snoozed_heading(focus, cx)),
         Item::Snoozed { n, edge } => {
-            row.child(body_part(edge).child(snoozed_row(focus, focus.snoozed[n], cx)))
+            row.child(body_part(edge, 4.).child(snoozed_row(focus, focus.snoozed[n], cx)))
         }
         // Of this machine, the main area says what the window waits for.
         Item::Empty
@@ -2043,15 +2050,15 @@ pub fn wakes_in(at_ms: i64, now_ms: i64) -> String {
 
 /// A part of a body under a heading, along its rail: the body is spaced
 /// from the heading over it and from what follows, and its parts from one
-/// another, with the rail running through.
-fn body_part(edge: Edge) -> Div {
+/// another by `gap`, with the rail running through.
+fn body_part(edge: Edge, gap: f32) -> Div {
     div()
         .flex_none()
         .flex()
         .flex_col()
         .when(edge.first, |d| d.mt(style::r(4.)))
         .when(edge.last, |d| d.mb(style::r(10.)))
-        .when(!edge.last, |d| d.pb(style::r(4.)))
+        .when(!edge.last, |d| d.pb(style::r(gap)))
         .ml(style::r(12.))
         .pl(style::r(7.))
         .border_l_1()
@@ -2237,6 +2244,9 @@ fn card_name(name: String, color: Rgba) -> Div {
 }
 
 fn card(card: &Card, cx: &Ctx) -> Div {
+    if let Some(a) = card.sole_agent().filter(|_| cx.props.compact) {
+        return compact::row(card, &card.lines[0], a, cx);
+    }
     let worktree = &card.worktree;
     let mut windows: Vec<WindowId> = card.lines.iter().filter_map(Line::window).collect();
     windows.dedup();
@@ -2350,6 +2360,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     .child(more);
     let strip = worktree_hover::controls(strip, &cx.props.peek.worktree);
     let header = card_header()
+        .pl(compact::heading_start(cx))
         .id(header_id.clone())
         .debug_selector(move || header_id.to_string())
         .group(group_name.clone())
@@ -2372,74 +2383,32 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 )
             },
         )
-        .child(match op.and_then(op_glyph) {
-            Some(glyph) => div().flex_none().flex().child(glyph).into_any_element(),
-            None => icon(
-                if group.folder {
-                    Icon::Folder
-                } else if group.pr.is_some() {
-                    Icon::Pr
-                } else {
-                    Icon::Branch
-                },
-                style::icon::I13,
-            )
-            .flex_none()
-            .text_color(style::alpha(
-                (group.pr.as_ref()).map_or(style::faint(), |pr| cx.props.tone.of(pr_color(pr))),
-                if quiet { 0.7 } else { 1. },
-            ))
-            .into_any_element(),
-        })
+        .child(worktree_glyph(
+            group,
+            op,
+            style::icon::I13,
+            if quiet { 0.7 } else { 1. },
+            cx,
+        ))
         .child(
-            card_name(
-                if group.detached && !group.folder {
-                    format!("{} (detached)", group.label)
-                } else {
-                    group.label.clone()
-                },
-                name_color,
-            )
-            .group_hover(group_name, |s| s.text_color(style::text())),
+            card_name(worktree_label(group), name_color)
+                .group_hover(group_name, |s| s.text_color(style::text())),
         )
         // The badge's own card shows instead of the heading's.
-        .children(
-            // Its pull request says more than the issue it began with.
-            match (&group.pr, &group.issue) {
-                (Some(pr), _) => Some(pr_badge_toned(
-                    format!("pr-{}", group.path),
-                    pr,
-                    false,
-                    cx.props.tone,
-                )),
-                (None, Some(issue)) => {
-                    Some(issue_badge(format!("issue-{}", group.path).into(), issue))
-                }
-                (None, None) => None,
-            }
-            .map(|badge| {
-                worktree_hover::controls(
-                    div().flex_none().flex().child(badge),
-                    &cx.props.peek.worktree,
-                )
-            }),
-        )
-        .children(diff)
-        .children(landed)
-        .children(behind.map(|(tag, _)| tag))
-        .children(cx.props.devices.get(worktree).map(|(mark, says)| {
-            let (color, says) = (mark.color(), says.clone());
-            let mark = div()
-                .id(SharedString::from(format!("device-{}", group.path)))
-                .flex_none()
-                .flex()
-                .child(icon(Icon::Device, style::icon::I12).text_color(color))
-                .tooltip_beside(move |_, cx| crate::tooltip::text(says.clone(), cx));
+        .children(worktree_badge(group, cx).map(|badge| {
             worktree_hover::controls(
-                div().flex_none().flex().child(mark),
+                div().flex_none().flex().child(badge),
                 &cx.props.peek.worktree,
             )
         }))
+        .children(diff)
+        // Their tooltips, not the heading's card.
+        .children(landed.map(|tag| worktree_hover::controls(tag, &cx.props.peek.worktree)))
+        .children(behind.map(|(tag, _)| worktree_hover::controls(tag, &cx.props.peek.worktree)))
+        .children(
+            device_mark(group, worktree, cx)
+                .map(|mark| worktree_hover::controls(mark, &cx.props.peek.worktree)),
+        )
         .children(op.map(|op| {
             let tag = op_tag(op, worktree, cx);
             // The card tells of a merge; anything else has a tooltip.
@@ -2462,7 +2431,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .any(|a| cx.props.selected == Some(Selection::Agent(a.id)) && !a.titled);
         div()
             .absolute()
-            .left(style::r(7.))
+            .left(compact::heading_start(cx))
             .top_0()
             .h_full()
             .w(style::icon::I13)
@@ -2477,16 +2446,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 }))
             })
     }));
-    // The main worktree stays first, so only the others drag; quiet ones
-    // go by recency, so they don't; sorted by activity, none do.
-    let drag =
-        (!group.main && !group.folder && !card.quiet() && !cx.props.by_activity).then(|| {
-            WorktreeDrag {
-                host: cx.props.host.clone(),
-                worktree: worktree.clone(),
-                name: SharedString::from(group.label.clone()),
-            }
-        });
+    let drag = worktree_drag(card, cx);
     let header = match drag {
         Some(drag) => header.on_drag(drag, |drag, _, _, cx| {
             cx.new(|_| DragChip(drag.name.clone()))
@@ -2515,7 +2475,9 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .map(|((k, l), ends)| {
                     let element = match card.workers_at(k) {
                         Some(w) => lead_group(l, w, worktree, lead_badges, cx).into_any_element(),
-                        None => line_styled(l, cx, |f| tab_drag_source(f, l, worktree, cx)),
+                        None => line_styled(l, cx, |f| {
+                            tab_drag_source(compact::indented(f, cx), l, worktree, cx)
+                        }),
                     };
                     tab_target(element, l, ends, worktree, windows.clone(), cx).into_any_element()
                 })
@@ -2525,15 +2487,97 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 );
             match cx.props.swap {
                 Some(swap) => {
-                    let before = (swap.before.projects.iter())
-                        .flat_map(|p| &p.cards)
-                        .find(|c| c.worktree == card.worktree)
-                        .map(|c| &c.lines[..]);
+                    let before = lines_before(swap, worktree);
                     swap.show_lines(before, &card.lines, rows.collect(), cx)
                 }
                 None => rows.collect(),
             }
         }))
+}
+
+/// The lines `worktree`'s card had before the live rows took over.
+fn lines_before<'a>(swap: &'a Swap, worktree: &WorktreeRef) -> Option<&'a [Line<'a>]> {
+    (swap.before.projects.iter())
+        .flat_map(|p| &p.cards)
+        .find(|c| &c.worktree == worktree)
+        .map(|c| &c.lines[..])
+}
+
+/// The glyph before a worktree's branch: what `op` is at, else what the
+/// worktree is, in its pull request's colour.
+fn worktree_glyph(
+    group: &model::WorktreeGroup,
+    op: Option<&WorktreeOp>,
+    size: gpui::Rems,
+    opacity: f32,
+    cx: &Ctx,
+) -> AnyElement {
+    if let Some(glyph) = op.and_then(op_glyph) {
+        return div().flex_none().flex().child(glyph).into_any_element();
+    }
+    let glyph = if group.folder {
+        Icon::Folder
+    } else if group.pr.is_some() {
+        Icon::Pr
+    } else {
+        Icon::Branch
+    };
+    icon(glyph, size)
+        .flex_none()
+        .text_color(style::alpha(
+            (group.pr.as_ref()).map_or(style::faint(), |pr| cx.props.tone.of(pr_color(pr))),
+            opacity,
+        ))
+        .into_any_element()
+}
+
+/// What a worktree goes by: its branch, or where its HEAD is detached.
+fn worktree_label(group: &model::WorktreeGroup) -> String {
+    if group.detached && !group.folder {
+        format!("{} (detached)", group.label)
+    } else {
+        group.label.clone()
+    }
+}
+
+/// The badge of a worktree's pull request, which says more than the issue
+/// it began with, else of that.
+fn worktree_badge(group: &model::WorktreeGroup, cx: &Ctx) -> Option<Stateful<Div>> {
+    match (&group.pr, &group.issue) {
+        (Some(pr), _) => Some(pr_badge_toned(
+            format!("pr-{}", group.path),
+            pr,
+            false,
+            cx.props.tone,
+        )),
+        (None, Some(issue)) => Some(issue_badge(format!("issue-{}", group.path).into(), issue)),
+        (None, None) => None,
+    }
+}
+
+/// The mark of the devices that run for a worktree, or are about to.
+fn device_mark(group: &model::WorktreeGroup, worktree: &WorktreeRef, cx: &Ctx) -> Option<Div> {
+    let (mark, says) = cx.props.devices.get(worktree)?;
+    let (color, says) = (mark.color(), says.clone());
+    let mark = div()
+        .id(SharedString::from(format!("device-{}", group.path)))
+        .flex_none()
+        .flex()
+        .child(icon(Icon::Device, style::icon::I12).text_color(color))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(says.clone(), cx));
+    Some(div().flex_none().flex().child(mark))
+}
+
+/// What a drag of `card` carries. The main worktree stays first, so only
+/// the others drag; quiet ones go by recency, so they don't; sorted by
+/// activity, none do.
+fn worktree_drag(card: &Card, cx: &Ctx) -> Option<WorktreeDrag> {
+    let group = card.group;
+    (!group.main && !group.folder && !card.quiet() && !cx.props.by_activity).then(|| WorktreeDrag {
+        host: cx.props.host.clone(),
+        worktree: card.worktree.clone(),
+        name: SharedString::from(group.label.clone()),
+    })
 }
 
 /// The glyph a worktree's line leads with during `op`; `None` to keep its
@@ -2644,7 +2688,7 @@ fn loose_card(label: &str, lines: &[Line], before: Option<&[Line]>, cx: &Ctx) ->
                 .flex()
                 .items_center()
                 .h(style::r(24.))
-                .pl(style::r(7.))
+                .pl(compact::heading_start(cx))
                 .ty(style::ty::CAPTION)
                 .text_color(style::faint())
                 .child(SharedString::from(label.to_owned())),

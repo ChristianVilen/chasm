@@ -104,6 +104,8 @@ pub(super) struct SidebarInputs {
     /// The projects' icons, unless they are off.
     pub icons: Option<sidebar::project_icon::Icons>,
     pub hide_chevrons: bool,
+    /// A worktree with one agent is one row.
+    pub compact: bool,
     /// The project being renamed inline in its sidebar heading, if any.
     pub renaming: Option<(ProjectId, Entity<Editor>)>,
     /// The project whose GitHub popover is open.
@@ -208,7 +210,8 @@ impl ActionsShown {
 pub(super) struct Peekable {
     key: Option<ListKey>,
     sessions: HashSet<SessionId>,
-    /// Those of them listed as a worker nested under its lead.
+    /// Those of them whose row stands for their worktree too: a worker
+    /// nested under its lead, or the one agent of a compact worktree.
     nested: HashSet<SessionId>,
 }
 
@@ -237,8 +240,8 @@ self_cell::self_cell!(
 
 /// The `Index` and `Workspace` revision, folds, worktree in view,
 /// worktrees with processes Chasm didn't start, order, snoozed session in
-/// view, and worktrees being set up, merged or removed that what the
-/// sidebar lists is found from.
+/// view, worktrees being set up, merged or removed, and whether a worktree
+/// with one agent is one row, that what the sidebar lists is found from.
 pub(super) type ListKey = (
     u64,
     Folds,
@@ -247,6 +250,7 @@ pub(super) type ListKey = (
     SidebarOrder,
     Option<SessionId>,
     Vec<WorktreeRef>,
+    bool,
 );
 
 /// What the sidebar lists, and the list's rows for it.
@@ -813,6 +817,12 @@ impl Shell {
                 .flat_map(|c| &c.workers)
                 .flat_map(|w| w.lines())
                 .filter_map(|l| l.agent().map(|a| a.id))
+                .chain(
+                    (focus.projects.iter())
+                        .flat_map(|p| &p.cards)
+                        .filter(|_| self.compact_worktrees)
+                        .filter_map(|c| c.sole_agent().map(|a| a.id)),
+                )
                 .collect();
             self.peekable = Peekable {
                 key: Some(key),
@@ -823,8 +833,8 @@ impl Shell {
         self.peekable.sessions.contains(&session)
     }
 
-    /// Whether the sidebar lists `session` as a worker nested under its
-    /// lead, as of the last [`Self::peekable`].
+    /// Whether the sidebar's row of `session` stands for its worktree too,
+    /// as a nested worker's and a compact worktree's do, as of the last [`Self::peekable`].
     pub(super) fn nested(&self, session: SessionId) -> bool {
         self.peekable.nested.contains(&session)
     }
@@ -847,6 +857,7 @@ impl Shell {
             self.sidebar_order(),
             self.snoozed_showing(),
             self.busy_worktrees(cx),
+            self.compact_worktrees,
         )
     }
 
@@ -916,6 +927,7 @@ impl Shell {
             order: self.sidebar_order(),
             icons: self.project_icons.shown(),
             hide_chevrons: self.hide_project_chevrons,
+            compact: self.compact_worktrees,
             renaming: self
                 .renaming
                 .as_ref()
@@ -1371,6 +1383,7 @@ impl Rows {
             by_activity: inputs.order.sort == SidebarSort::Activity,
             icons: inputs.icons.as_ref(),
             hide_chevrons: inputs.hide_chevrons,
+            compact: inputs.compact,
             renaming: inputs.renaming.as_ref(),
             github_open: inputs.github_open.as_ref(),
             swap: swap.as_ref(),
@@ -1611,6 +1624,7 @@ pub(crate) mod tests {
                     github_pr_actions: Default::default(),
                     sidebar_sort: Default::default(),
                     hide_project_chevrons: false,
+                    compact_worktrees: false,
                     banners: Default::default(),
                     notification_sounds: Default::default(),
                     default_modes: Default::default(),
@@ -1730,6 +1744,7 @@ pub(crate) mod tests {
                     github_pr_actions: Default::default(),
                     sidebar_sort: Default::default(),
                     hide_project_chevrons: false,
+                    compact_worktrees: false,
                     banners: Default::default(),
                     notification_sounds: Default::default(),
                     default_modes: Default::default(),

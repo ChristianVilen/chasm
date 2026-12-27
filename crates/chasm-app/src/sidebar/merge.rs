@@ -491,11 +491,7 @@ pub(super) fn landed_tag(count: &LandedCount, path: &str, cx: &Ctx) -> Option<Di
             )
         }))
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
-    // Its tooltip, not the heading's card.
-    Some(worktree_hover::controls(
-        div().flex_none().child(tag),
-        &cx.props.peek.worktree,
-    ))
+    Some(div().flex_none().child(tag))
 }
 
 #[cfg(test)]
