@@ -301,14 +301,16 @@ pub(crate) fn act(shared: &Arc<Shared>, action: &TransferAction) -> (ActResult, 
             is_return,
         } => match prepare_outgoing(
             shared,
-            transfer_id,
-            project,
-            worktree,
-            token,
-            *force_seed,
-            candidate_bases,
-            departure_transfer_id.as_ref(),
-            *is_return,
+            Outgoing {
+                transfer_id,
+                project,
+                worktree,
+                token,
+                force_seed: *force_seed,
+                candidate_bases,
+                departure_transfer_id: departure_transfer_id.as_ref(),
+                is_return: *is_return,
+            },
         ) {
             Ok((record, manifest)) => (
                 ActResult::Done {
@@ -604,46 +606,44 @@ fn replay_matches(
         && existing.departure_transfer_id.as_ref() == departure_transfer_id
 }
 
-#[allow(clippy::too_many_arguments)]
-fn prepare_outgoing(
-    shared: &Shared,
-    transfer_id: &TransferId,
-    project: &ProjectId,
-    worktree: &str,
-    token: &TransferPreviewToken,
+/// What [`TransferAction::PrepareOutgoing`] asks for.
+#[derive(Clone, Copy)]
+struct Outgoing<'a> {
+    transfer_id: &'a TransferId,
+    project: &'a ProjectId,
+    worktree: &'a str,
+    token: &'a TransferPreviewToken,
     force_seed: bool,
-    candidate_bases: &[String],
-    departure_transfer_id: Option<&TransferId>,
+    candidate_bases: &'a [String],
+    departure_transfer_id: Option<&'a TransferId>,
     is_return: bool,
-) -> Result<(TransferRecord, TransferManifest), Rejection> {
-    wt::validate_transfer_id(&transfer_id.0).map_err(err_internal)?;
-    shared.transfers.run(&transfer_id.0, |_| {
-        prepare_outgoing_locked(
-            shared,
-            transfer_id,
-            project,
-            worktree,
-            token,
-            force_seed,
-            candidate_bases,
-            departure_transfer_id,
-            is_return,
-        )
-    })
 }
 
-#[allow(clippy::too_many_arguments)]
+fn prepare_outgoing(
+    shared: &Shared,
+    asked: Outgoing<'_>,
+) -> Result<(TransferRecord, TransferManifest), Rejection> {
+    let transfer_id = asked.transfer_id;
+    wt::validate_transfer_id(&transfer_id.0).map_err(err_internal)?;
+    shared
+        .transfers
+        .run(&transfer_id.0, |_| prepare_outgoing_locked(shared, asked))
+}
+
 fn prepare_outgoing_locked(
     shared: &Shared,
-    transfer_id: &TransferId,
-    project: &ProjectId,
-    worktree: &str,
-    token: &TransferPreviewToken,
-    force_seed: bool,
-    candidate_bases: &[String],
-    departure_transfer_id: Option<&TransferId>,
-    is_return: bool,
+    asked: Outgoing<'_>,
 ) -> Result<(TransferRecord, TransferManifest), Rejection> {
+    let Outgoing {
+        transfer_id,
+        project,
+        worktree,
+        token,
+        force_seed,
+        candidate_bases,
+        departure_transfer_id,
+        is_return,
+    } = asked;
     // Reject conflicting reuse BEFORE touching refs or overwriting any staged bundle.
     if let Some((existing, manifest_json)) = {
         let db = shared.db();
@@ -2108,47 +2108,33 @@ mod replay_tests {
 
         let tid = TransferId("tx-natural-seed".into());
         // `force_seed: false` with no matching ancestor produces `is_seed: true`.
-        let (rec1, m1) = prepare_outgoing(
-            shared,
-            &tid,
-            &project,
-            &real.to_string_lossy(),
-            &preview.token,
-            false,
-            &["deadbeef".repeat(5)],
-            None,
-            false,
-        )
-        .unwrap();
+        let worktree = real.to_string_lossy();
+        let bases = ["deadbeef".repeat(5)];
+        let asked = Outgoing {
+            transfer_id: &tid,
+            project: &project,
+            worktree: &worktree,
+            token: &preview.token,
+            force_seed: false,
+            candidate_bases: &bases,
+            departure_transfer_id: None,
+            is_return: false,
+        };
+        let (rec1, m1) = prepare_outgoing(shared, asked).unwrap();
         assert!(m1.is_seed, "expected natural seed fallback");
 
         // Replaying the exact same request with `force_seed: false` must succeed.
-        let (rec2, m2) = prepare_outgoing(
-            shared,
-            &tid,
-            &project,
-            &real.to_string_lossy(),
-            &preview.token,
-            false,
-            &["deadbeef".repeat(5)],
-            None,
-            false,
-        )
-        .unwrap();
+        let (rec2, m2) = prepare_outgoing(shared, asked).unwrap();
         assert_eq!(rec1.transfer_id, rec2.transfer_id);
         assert_eq!(m1, m2);
 
         // Changing request identity (e.g. `is_return: true`) must still reject.
         let err = prepare_outgoing(
             shared,
-            &tid,
-            &project,
-            &real.to_string_lossy(),
-            &preview.token,
-            false,
-            &["deadbeef".repeat(5)],
-            None,
-            true,
+            Outgoing {
+                is_return: true,
+                ..asked
+            },
         )
         .unwrap_err();
         assert_eq!(err, Rejection::PayloadMismatch {});
