@@ -28,18 +28,17 @@
 //! [`Engine::offer_title`]: crate::session::Engine::offer_title
 
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
-use chasm_catalog::proc::Run;
 use chasm_model::{Harness, LiveState, RunState, TurnState};
 use rusqlite::{OptionalExtension, params};
 
 use crate::Shared;
 use crate::harness::HarnessDriver;
+use crate::oneshot::{Ask, AskError, ask};
 
 /// The program run instead of `claude`, `codex` or `pi` on `PATH`; empty, none
 /// is run.
@@ -58,9 +57,6 @@ const TAIL: usize = 1000;
 
 /// The longest title kept, in characters.
 const MAX_TITLE: usize = 80;
-
-/// The most of a failed call's output a warning quotes, in characters.
-const MAX_REASON: usize = 200;
 
 const INSTRUCTIONS: &str = "Write a title for a coding agent session that starts with \
 the user's message below. Reply with the title only: 3 to 7 words, sentence case, \
@@ -342,151 +338,21 @@ fn call(
     dir: &Path,
 ) -> Result<String, String> {
     let never = std::sync::atomic::AtomicBool::new(false);
-    match ask(program, args, env, dir, TIMEOUT, 64 << 10, &never, false) {
+    let answer = ask(Ask {
+        program,
+        args,
+        env,
+        dir,
+        timeout: TIMEOUT,
+        cap: 64 << 10,
+        stop: &never,
+        strict: false,
+    });
+    match answer {
         Ok(answer) => Ok(String::from_utf8_lossy(&answer.stdout).into_owned()),
         Err(AskError::TimedOut) => Err(format!("no answer in {}s", TIMEOUT.as_secs())),
         Err(e) => Err(e.to_string()),
     }
-}
-
-/// A one-shot agent's answer ([`ask`]).
-pub(crate) struct Answer {
-    /// Its stdout, up to the cap.
-    pub stdout: Vec<u8>,
-    /// It went past the cap, so `stdout` is only its start.
-    pub truncated: bool,
-    /// It reached its end of file, so `stdout` is all of it up to the cap.
-    pub eof: bool,
-}
-
-/// Why [`ask`] has no answer.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum AskError {
-    /// The program didn't start.
-    Start(String),
-    /// It failed: its exit status and [`reason`].
-    Failed(String),
-    TimedOut,
-    /// `stop` was set.
-    Stopped,
-}
-
-impl std::fmt::Display for AskError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            AskError::Start(e) | AskError::Failed(e) => f.write_str(e),
-            AskError::TimedOut => f.write_str("no answer in time"),
-            AskError::Stopped => f.write_str("stopped"),
-        }
-    }
-}
-
-/// Runs `program`, a one-shot agent, with `args` and `env` only, in
-/// `dir`, with no stdin, in a process group of its own: its stdout, kept
-/// up to `cap` bytes, if it succeeded within `timeout`. The group is
-/// killed at the deadline, once `stop` is set, and if this thread unwinds.
-/// `strict` also stops it once its output passes `cap` and kills what is
-/// left of its group when it exits.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn ask(
-    program: &str,
-    args: &[String],
-    env: &std::collections::BTreeMap<String, String>,
-    dir: &Path,
-    timeout: Duration,
-    cap: usize,
-    stop: &std::sync::atomic::AtomicBool,
-    strict: bool,
-) -> Result<Answer, AskError> {
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .env_clear()
-        .envs(env)
-        .current_dir(dir)
-        .stdin(Stdio::null());
-    chasm_core::spawn::reset_signal_mask(&mut command);
-    let mut run = Run::spawn(&mut command, cap)
-        .map_err(|e| AskError::Start(format!("cannot start {program}: {e}")))?;
-    if strict {
-        run.stop_at_cap();
-        run.kill_group_at_exit();
-    }
-    #[cfg(test)]
-    let timeout = test_limit::started(timeout);
-    let status = run
-        .wait_until(timeout, stop)
-        .map_err(|e| AskError::Failed(e.to_string()))?;
-    match status {
-        Some(status) if status.success() => Ok(Answer {
-            stdout: std::mem::take(&mut run.stdout),
-            truncated: run.stdout_truncated,
-            eof: run.stdout_eof,
-        }),
-        Some(status) => {
-            let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
-            Err(AskError::Failed(format!(
-                "{status}: {}",
-                reason(&run.log().text, &stdout)
-            )))
-        }
-        None if stop.load(std::sync::atomic::Ordering::Acquire) => Err(AskError::Stopped),
-        // Stopped at the cap.
-        None if strict && run.stdout_truncated => Ok(Answer {
-            stdout: std::mem::take(&mut run.stdout),
-            truncated: true,
-            eof: false,
-        }),
-        None => Err(AskError::TimedOut),
-    }
-}
-
-/// Lets a test decide when a started program's time runs out, so that how
-/// fast the machine starts programs doesn't.
-#[cfg(test)]
-pub(crate) mod test_limit {
-    use std::cell::RefCell;
-    use std::time::Duration;
-
-    type Limit = Box<dyn FnMut(Duration) -> Duration>;
-
-    thread_local! {
-        static LIMIT: RefCell<Option<Limit>> = const { RefCell::new(None) };
-    }
-
-    /// Runs `f`, asking `limit` about each program that a check or a
-    /// one-shot call starts on this thread: given the time the program has
-    /// left, how long it gets.
-    pub(crate) fn with<R>(
-        limit: impl FnMut(Duration) -> Duration + 'static,
-        f: impl FnOnce() -> R,
-    ) -> R {
-        LIMIT.set(Some(Box::new(limit)));
-        let out = f();
-        LIMIT.set(None);
-        out
-    }
-
-    pub(crate) fn started(left: Duration) -> Duration {
-        LIMIT.with_borrow_mut(|limit| limit.as_mut().map_or(left, |limit| limit(left)))
-    }
-}
-
-/// Why a call failed, from its output: the last line of its stderr, else
-/// of its stdout, where `claude -p` writes an error such as not being
-/// signed in. Cut to [`MAX_REASON`] characters.
-pub(crate) fn reason(stderr: &str, stdout: &str) -> String {
-    let last = |text: &str| {
-        text.lines()
-            .rev()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .map(str::to_owned)
-    };
-    let line = last(stderr)
-        .or_else(|| last(stdout))
-        .unwrap_or_else(|| "no output".to_owned());
-    chasm_model::shorten(&line, MAX_REASON)
 }
 
 /// A model's answer as a title: its first line that isn't an
@@ -611,17 +477,6 @@ mod tests {
         let value = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
         assert_eq!(value("--setting-sources"), "user");
         assert!(value("--settings").contains("disableAllHooks"));
-    }
-
-    #[test]
-    fn a_failed_call_is_explained_by_its_stderr_else_its_stdout() {
-        assert_eq!(reason("warn\nboom\n\n", "Not logged in"), "boom");
-        assert_eq!(
-            reason("", "Not logged in · Please run /login\n"),
-            "Not logged in · Please run /login"
-        );
-        assert_eq!(reason(" \n", ""), "no output");
-        assert!(reason("", &"x".repeat(1000)).chars().count() <= MAX_REASON + 1);
     }
 
     fn ended(outcome: TurnOutcome, at_ms: i64) -> LiveState {

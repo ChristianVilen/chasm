@@ -81,6 +81,7 @@ mod mcp;
 pub(crate) mod merge;
 mod merge_removal;
 mod moves;
+mod oneshot;
 pub mod outbox;
 pub mod ownership;
 pub mod plugin;

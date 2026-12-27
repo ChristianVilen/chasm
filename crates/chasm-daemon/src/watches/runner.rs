@@ -13,7 +13,7 @@
 //!
 //! The checking model is a one-shot `claude -p`, `codex exec` or `pi -p`
 //! with the chosen model, run as generated titles are
-//! ([`crate::titles::ask`]) in a directory of its own, keeping no session,
+//! ([`crate::oneshot::ask`]) in a directory of its own, keeping no session,
 //! so a check never shows in History or the sidebar. In a debug build,
 //! [`WATCH_BIN_ENV`] names a program to run in its place ([`watch_bin`]).
 
@@ -31,8 +31,8 @@ use chasm_protocol::{WatchModel, WatchPause, WatchSource, WatchSpec, WatchStage}
 use super::observations::{self, Record, Reply};
 use super::program;
 use super::store::{Found, Outcome};
+use crate::oneshot::{self, Ask, AskError};
 use crate::profile::Profile;
-use crate::titles::AskError;
 
 /// The program run as every checking model instead of its harness's, in a
 /// debug build only ([`watch_bin`]).
@@ -349,16 +349,16 @@ fn scan(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Result<Vec<Fou
     )
     .map_err(|e| Some(failed(WatchStage::Parse {}, e)))?;
     let timeout = remaining(deadline, WatchStage::Model {}, cancel)?;
-    let answer = crate::titles::ask(
-        &judge.program,
-        &judge_args(judge, &message),
-        &judge.env,
-        dir.path(),
+    let answer = oneshot::ask(Ask {
+        program: &judge.program,
+        args: &judge_args(judge, &message),
+        env: &judge.env,
+        dir: dir.path(),
         timeout,
-        limits.reply_bytes,
-        cancel,
-        true,
-    )
+        cap: limits.reply_bytes,
+        stop: cancel,
+        strict: true,
+    })
     .map_err(|e| match e {
         AskError::Stopped => None,
         AskError::TimedOut => Some(Outcome::TimedOut(WatchStage::Model {})),
@@ -485,7 +485,7 @@ fn lookup(
     // Starting may have taken a while.
     let timeout = deadline.saturating_duration_since(Instant::now());
     #[cfg(test)]
-    let timeout = crate::titles::test_limit::started(timeout);
+    let timeout = oneshot::test_limit::started(timeout);
     let status = run
         .wait_until(timeout, cancel)
         .map_err(|e| Some(failed(WatchStage::Lookup {}, format!("{name}: {e}"))))?;
@@ -506,7 +506,7 @@ fn lookup(
     if !status.success() {
         // Its stderr only: its stdout is the source's data.
         let stderr = &run.log().text;
-        let mut kind = Kind::of(&crate::titles::reason(stderr, ""), stderr);
+        let mut kind = Kind::of(&oneshot::reason(stderr, ""), stderr);
         if kind == Kind::Other && curl_offline(&path, status.code()) {
             kind = Kind::Network;
         }
@@ -1277,7 +1277,7 @@ mod tests {
                 Duration::from_millis(1)
             }
         };
-        let out = crate::titles::test_limit::with(limit, || {
+        let out = oneshot::test_limit::with(limit, || {
             super::check(check, deadline, &AtomicBool::new(false))
         });
         let up = up.get().expect("the program never started");
