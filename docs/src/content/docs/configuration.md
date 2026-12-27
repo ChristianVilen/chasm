@@ -201,6 +201,12 @@ power:
   keep_awake: while_working  # while_working (default) or off
 ```
 
+### Keep the machine awake
+
+With `power.keep_awake: while_working`, Chasm keeps the machine from going to sleep when idle while any agent's turn runs. The display may still turn off.
+
+On a Mac that is plugged in, Chasm also asks macOS to prevent system sleep, not only idle sleep. macOS ignores that request on battery. Closing the lid can still put the Mac to sleep.
+
 ### Notification banners
 
 Turn banners on or off with **Notification banners** in Settings → Notifications. That switch is kept per channel, not in `config.yaml`. While banners are on, `notifications.banners`, or **Show banners for** in Settings, chooses which alerts show one:

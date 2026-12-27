@@ -1,14 +1,15 @@
 //! Keeping the machine awake while agents work (`power.keep_awake`).
 //!
 //! While any session's turn runs and waits on no request, chasmd keeps the
-//! machine from sleeping when it is idle, by running `caffeinate -i -w
-//! <chasmd's pid>` on macOS: an idle-sleep assertion only, so the display
-//! still sleeps and closing the lid still sleeps the machine. The assertion
-//! is held by caffeinate for as long as it runs, and `-w` ends it when
-//! chasmd exits, however it exits. On Linux, `systemd-inhibit --what=idle`
-//! holds an idle inhibitor while `tail --pid=<chasmd's pid>` waits for chasmd
-//! to exit. The holder runs in a process group of its own, which chasmd
-//! kills as a whole once no turn runs, so no `tail` outlives its
+//! machine from sleeping, by running `caffeinate -i -s -w <chasmd's pid>` on
+//! macOS. `-i` prevents idle sleep. `-s` prevents system sleep, which also
+//! covers a Mac that woke briefly by itself, and has an effect only on AC
+//! power. Neither keeps the display on or is meant to hold a closed lid
+//! awake. caffeinate holds both assertions for as long as it runs, and `-w`
+//! ends them when chasmd exits, however it exits. On Linux, `systemd-inhibit
+//! --what=idle` holds an idle inhibitor while `tail --pid=<chasmd's pid>`
+//! waits for chasmd to exit. The holder runs in a process group of its own,
+//! which chasmd kills as a whole once no turn runs, so no `tail` outlives its
 //! inhibitor. chasmd starts it again if it exits on its own while a turn
 //! runs, at most once a [`RETRY`].
 //!
@@ -147,7 +148,7 @@ fn hold() -> std::io::Result<Child> {
 #[cfg(target_os = "macos")]
 fn holder(chasmd: &str) -> Command {
     let mut command = Command::new("/usr/bin/caffeinate");
-    command.args(["-i", "-w", chasmd]);
+    command.args(["-i", "-s", "-w", chasmd]);
     command
 }
 
@@ -191,6 +192,17 @@ mod tests {
             assert!(Instant::now() < deadline, "the holder's group outlived it");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Idle sleep is prevented, and on AC power system sleep too, until
+    /// chasmd exits.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn caffeinate_prevents_idle_and_system_sleep() {
+        let command = holder("42");
+        assert_eq!(command.get_program(), "/usr/bin/caffeinate");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["-i", "-s", "-w", "42"]);
     }
 
     /// A holder that exited on its own is forgotten, not signalled.

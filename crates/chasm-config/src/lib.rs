@@ -655,8 +655,8 @@ impl Default for Updates {
 /// `power`: what chasmd asks of the machine's power management.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Power {
-    /// `power.keep_awake`: when chasmd keeps the machine from sleeping
-    /// while it is idle. Default `while_working`.
+    /// `power.keep_awake`: when chasmd keeps the machine from
+    /// sleeping. Default `while_working`.
     pub keep_awake: KeepAwake,
 }
 
