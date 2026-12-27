@@ -1333,4 +1333,54 @@ mod tests {
             .is_err()
         );
     }
+
+    /// A database of v0.1.11 (schema 39) opens with its runs and transcript
+    /// copies still to be made smaller, also after a stop between the two
+    /// migrations that note it.
+    #[test]
+    fn runs_of_the_last_release_wait_to_be_compressed() {
+        for stopped_at in [39, 52] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join(DB_FILE);
+            let mut conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..39] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+                 VALUES ('s', 'default', '/', '1', 0);
+                 INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+                 VALUES ('s', '1', 'exited', 7);
+                 INSERT INTO run_jsonl (session_id, run_id, provider_session_id, state, \
+                 source_path, copy_path, len, sha256, recorded_at) \
+                 VALUES ('s', '1', 'p', 'copied', '/a', '/b', 1, x'00', 0);",
+            )
+            .unwrap();
+            for sql in &MIGRATIONS[39..stopped_at] {
+                let tx = conn.transaction().unwrap();
+                tx.execute_batch(sql).unwrap();
+                tx.commit().unwrap();
+            }
+            conn.pragma_update(None, "user_version", stopped_at as u32)
+                .unwrap();
+            drop(conn);
+            let conn = open(&path).unwrap();
+            let row = conn
+                .query_row(
+                    "SELECT r.packed, r.ended_at, j.clone_tried, j.copy_path \
+                     FROM runs r JOIN run_jsonl j USING (session_id, run_id)",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .unwrap();
+            assert_eq!(row, (0, 7, 0, "/b".to_owned()), "from {stopped_at}");
+        }
+    }
 }

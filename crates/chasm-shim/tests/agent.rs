@@ -1641,3 +1641,182 @@ fn redacted_output_never_reaches_the_spool() {
         "{\"id\":\"c\",\"result\":{\"config\":{\"developer_instructions\":\"Be brief.\"}}}\n{\"method\":\"ok\"}\n"
     );
 }
+
+/// A file system of its own that only `holder` has mounted, seen by others
+/// through `/proc`. The temporary directory is on it while the test runs.
+#[cfg(target_os = "linux")]
+struct SmallDisk {
+    holder: Child,
+    _at: tempfile::TempDir,
+}
+
+#[cfg(target_os = "linux")]
+impl SmallDisk {
+    fn new(size: &str) -> Self {
+        let at = tempfile::tempdir().unwrap();
+        let mut holder = Command::new("unshare")
+            .args(["-Um", "--map-current-user", "--keep-caps", "sh", "-c"])
+            .arg(r#"mount -t tmpfs -o size="$1" small "$2" && echo && exec sleep 600"#)
+            .arg("sh")
+            .arg(size)
+            .arg(at.path())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut mounted = [0];
+        std::io::Read::read_exact(holder.stdout.as_mut().unwrap(), &mut mounted).unwrap();
+        let path = PathBuf::from(format!("/proc/{}/root{}", holder.id(), at.path().display()));
+        // SAFETY: nextest runs each test in a process of its own, and no
+        // other thread reads the environment yet.
+        unsafe { std::env::set_var("TMPDIR", path) };
+        Self { holder, _at: at }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        let _ = self.holder.kill();
+        let _ = self.holder.wait();
+    }
+}
+
+/// Takes all the room left on the disk `path` is on.
+#[cfg(target_os = "linux")]
+fn fill(path: &Path) {
+    let mut file = File::create(path).unwrap();
+    let mut len = 1 << 16;
+    while len > 0 {
+        if file.write_all(&vec![1; len]).is_err() {
+            len /= 2;
+        }
+    }
+}
+
+/// What an agent printed that a full disk didn't take before the agent ended
+/// is recorded as missing, though the record goes to the same disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn output_lost_as_an_agent_ends_on_a_full_disk_is_recorded() {
+    let _disk = SmallDisk::new("4m");
+    let tmp = tempfile::tempdir().unwrap();
+    let (go, filler) = (tmp.path().join("go"), tmp.path().join("filler"));
+    let script = format!(
+        "until [ -e {} ]; do sleep 0.05; done; echo '{{\"type\":\"result\",\"result\":\"answer\"}}'",
+        go.display()
+    );
+    let argv = vec!["/bin/sh".into(), "-c".into(), script];
+    let mut s = Session::start(argv, BTreeMap::new());
+    fill(&filler);
+    File::create(&go).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        if let Some(status) = s.shim.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the shim still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let answered = s.out().ends_with(b"\"answer\"}\n");
+    fs::remove_file(&filler).unwrap();
+    let exit = session_dir::read_json::<ExitInfo>(&s.dir(), EXIT).unwrap();
+    let broken = session_dir::read_json::<SpoolBroken>(&s.dir(), SPOOL_BROKEN).unwrap();
+    assert!(
+        answered || broken.is_some() || exit.as_ref().is_some_and(|e| e.spool_broken_at.is_some()),
+        "the answer is lost and nothing says so: shim {status}, {EXIT} {exit:?}, \
+         {SPOOL_BROKEN} {broken:?}\n{}",
+        s.stderr()
+    );
+}
+
+/// Room that comes back just as the shim stops waiting for the output of an
+/// agent that ended lets part of that output in. The rest is recorded as
+/// missing.
+#[cfg(target_os = "linux")]
+#[test]
+fn output_partly_saved_as_the_wait_for_room_ends_is_recorded() {
+    let _disk = SmallDisk::new("4m");
+    const LEN: usize = 65_536 + 50_000;
+    // The shim looks for room every 500 ms, so not every try hits the time
+    // between its last look and the end of its wait.
+    for attempt in 0..6 {
+        let tmp = tempfile::tempdir().unwrap();
+        let (go, filler) = (tmp.path().join("go"), tmp.path().join("filler"));
+        let script = format!(
+            "until [ -e {} ]; do sleep 0.05; done; \
+             head -c 65536 /dev/zero | tr '\\0' x; sleep 0.3; \
+             head -c 50000 /dev/zero | tr '\\0' y",
+            go.display()
+        );
+        let argv = vec!["/bin/sh".into(), "-c".into(), script];
+        let mut s = Session::start(argv, BTreeMap::new());
+        let pid = s.child().pid;
+        fill(&filler);
+        File::create(&go).unwrap();
+        // SAFETY: signal zero only checks for the process.
+        wait_until("the agent to end", || unsafe { libc::kill(pid, 0) } != 0);
+        std::thread::sleep(Duration::from_millis(4850));
+        fs::remove_file(&filler).unwrap();
+        let exit = s.wait_exit();
+        let saved = s.out().len();
+        eprintln!("attempt {attempt}: saved {saved} of {LEN}, {exit:?}");
+        assert!(
+            saved == LEN || exit.spool_broken_at.is_some(),
+            "{} bytes are lost and nothing says so: {exit:?}\n{}",
+            LEN - saved,
+            s.stderr()
+        );
+    }
+}
+
+/// An agent waits for room, however long, and all it printed is then there;
+/// a signal still reaches it meanwhile.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_goes_on_once_a_full_disk_has_room() {
+    let _disk = SmallDisk::new("32m");
+    let tmp = tempfile::tempdir().unwrap();
+    let (go, filler) = (tmp.path().join("go"), tmp.path().join("filler"));
+    let script = format!(
+        "trap 'echo stopped; exit 3' TERM; \
+         until [ -e {} ]; do sleep 0.05; done; seq 1 200000; \
+         while :; do sleep 0.05; done",
+        go.display()
+    );
+    let argv = vec!["/bin/sh".into(), "-c".into(), script];
+    let s = Session::start(argv, BTreeMap::new());
+    fill(&filler);
+    File::create(&go).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(s.out().len() < 200_000, "the disk wasn't full");
+    fs::remove_file(&filler).unwrap();
+    let all: Vec<u8> = (1..=200_000)
+        .flat_map(|n| format!("{n}\n").into_bytes())
+        .collect();
+    let deadline = Instant::now() + TIMEOUT;
+    while s.out().len() < all.len() {
+        assert!(
+            Instant::now() < deadline,
+            "{} of {} bytes saved since there is room; the shim's threads: {:?}\n{}",
+            s.out().len(),
+            all.len(),
+            fs::read_dir(format!("/proc/{}/task", s.shim.id()))
+                .unwrap()
+                .map(|t| fs::read_to_string(t.unwrap().path().join("wchan")).unwrap_or_default())
+                .collect::<Vec<_>>(),
+            s.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(s.out() == all);
+    let idx = session_dir::scan_log::<IdxRecord>(&s.dir().join(OUT_IDX)).unwrap();
+    assert_eq!(idx.records.len(), 200_000);
+    assert!(!s.dir().join(SPOOL_BROKEN).exists());
+
+    fill(&filler);
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    c.send(&Request::Signal { sig: libc::SIGTERM });
+    let pid = s.child().pid;
+    // SAFETY: signal zero only checks for the process.
+    wait_until("the agent to stop", || unsafe { libc::kill(pid, 0) } != 0);
+}

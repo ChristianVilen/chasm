@@ -1144,4 +1144,106 @@ mod tests {
         assert!(read(&dir, 0, None).unwrap() == out);
         assert!(matches!(s.pack().unwrap(), Packing::Done { .. }));
     }
+
+    /// Readers at every moment of a pass see the whole output.
+    #[test]
+    fn output_reads_whole_while_it_is_compressed() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let s = Setup::new();
+        let out = output(1_500_000);
+        let dirs: Vec<_> = (0..12).map(|i| s.ran(&format!("s{i}"), &out)).collect();
+        let (done, reads) = (AtomicBool::new(false), AtomicUsize::new(0));
+        std::thread::scope(|threads| {
+            for reader in 0..4 {
+                let (dirs, out, done, reads) = (&dirs, &out, &done, &reads);
+                threads.spawn(move || {
+                    let mut n = reader;
+                    while !done.load(Ordering::Relaxed) {
+                        let dir = &dirs[n % dirs.len()];
+                        let from = (n * 7919) % out.len();
+                        let to = (from + 100_000).min(out.len());
+                        let got = read(dir, from as u64, Some(to as u64)).unwrap();
+                        assert!(got == out[from..to]);
+                        let stat = crate::spool::out_stat(dir).unwrap();
+                        assert_eq!(stat.len, out.len() as u64);
+                        reads.fetch_add(1, Ordering::Relaxed);
+                        n += 1;
+                    }
+                });
+            }
+            while s.run().is_some() {
+                assert!(matches!(s.pack().unwrap(), Packing::Done { .. }));
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        assert!(reads.load(Ordering::Relaxed) > 50);
+        for dir in &dirs {
+            assert!(read(dir, 0, None).unwrap() == out);
+        }
+    }
+
+    /// Killed with SIGKILL at any moment, a pass leaves the whole output, and
+    /// the passes after it finish.
+    #[cfg(unix)]
+    #[test]
+    fn output_survives_a_pass_killed_at_any_moment() {
+        const AT: &str = "CHASM_TEST_SLIM_KILLED";
+        const NAME: &str = "slim::tests::output_survives_a_pass_killed_at_any_moment";
+        let out = output(3_000_000);
+        if let Some(root) = std::env::var_os(AT) {
+            let root = PathBuf::from(root);
+            let db = Mutex::new(crate::db::open(&root.join("chasm.sqlite")).unwrap());
+            let deleting = Mutex::default();
+            let files = Files {
+                db: &db,
+                deleting: &deleting,
+            };
+            let channel = chasm_core::channel::Channel::parse("test-slim").unwrap();
+            let paths = chasm_core::channel::ChannelPaths::new(channel, &root, 501);
+            let source = RunSource::new(paths);
+            fs::write(root.join("started"), "").unwrap();
+            while let Some(run) = files.next_run(0).unwrap() {
+                files.pack(&source, &run, |_| None).unwrap();
+            }
+            return;
+        }
+        let s = Setup::new();
+        let dirs: Vec<_> = (0..12).map(|i| s.ran(&format!("s{i}"), &out)).collect();
+        let started = s.tmp.path().join("started");
+        let mut kills = 0;
+        for n in 0..400u64 {
+            let _ = fs::remove_file(&started);
+            let mut pass = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env(AT, s.tmp.path())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            while !started.exists() && pass.try_wait().unwrap().is_none() {
+                std::thread::yield_now();
+            }
+            // Longer now and then, so that the passes get on.
+            std::thread::sleep(std::time::Duration::from_micros((n * 1_237) % 40_000));
+            let killed = pass.try_wait().unwrap().is_none();
+            kills += usize::from(killed);
+            let _ = pass.kill();
+            let status = pass.wait().unwrap();
+            assert!(killed || status.success());
+            for dir in &dirs {
+                assert_eq!(crate::spool::out_stat(dir).unwrap().len, out.len() as u64);
+            }
+            if s.run().is_none() {
+                break;
+            }
+        }
+        while s.run().is_some() {
+            s.pack().unwrap();
+        }
+        for dir in &dirs {
+            assert!(read(dir, 0, None).unwrap() == out);
+            assert_eq!(names(dir), [OUT_PACKED, "shim.lock"]);
+        }
+        assert!(kills > 3, "{kills}");
+        eprintln!("killed {kills} passes");
+    }
 }

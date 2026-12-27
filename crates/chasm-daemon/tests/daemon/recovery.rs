@@ -1177,3 +1177,105 @@ fn a_log_on_a_full_disk_stops_nothing() {
     let status = env.daemon().status();
     assert!(status.scheduler_enabled, "{:?}", status.blockers);
 }
+
+/// A file system of its own that only `holder` has mounted, seen by others
+/// through `/proc` at `path`.
+#[cfg(target_os = "linux")]
+struct SmallDisk {
+    holder: std::process::Child,
+    path: std::path::PathBuf,
+    _at: tempfile::TempDir,
+}
+
+#[cfg(target_os = "linux")]
+impl SmallDisk {
+    fn new(size: &str) -> Self {
+        let at = tempfile::tempdir().unwrap();
+        let mut holder = std::process::Command::new("unshare")
+            .args(["-Um", "--map-current-user", "--keep-caps", "sh", "-c"])
+            .arg(r#"mount -t tmpfs -o size="$1" small "$2" && echo && exec sleep 600"#)
+            .arg("sh")
+            .arg(size)
+            .arg(at.path())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut mounted = [0];
+        std::io::Read::read_exact(holder.stdout.as_mut().unwrap(), &mut mounted).unwrap();
+        let path = format!("/proc/{}/root{}", holder.id(), at.path().display()).into();
+        Self {
+            holder,
+            path,
+            _at: at,
+        }
+    }
+
+    /// Takes all the room left; the file to delete to have it back.
+    fn fill(&self) -> std::path::PathBuf {
+        use std::io::Write as _;
+        let path = self.path.join("filler");
+        let mut file = fs::File::create(&path).unwrap();
+        let mut len = 1 << 16;
+        while len > 0 {
+            if file.write_all(&vec![1; len]).is_err() {
+                len /= 2;
+            }
+        }
+        path
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        let _ = self.holder.kill();
+        let _ = self.holder.wait();
+    }
+}
+
+/// An agent that ended while the disk was full is recorded as ended once
+/// there is room, with what it printed told as missing. Only the run's files
+/// are on the full disk here, so chasmd's own can still be written.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_ended_on_a_full_disk_is_settled_once_there_is_room() {
+    let env = Env::new();
+    let disk = SmallDisk::new("4m");
+    let run = env.run("r1");
+    let sessions = env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
+    fs::create_dir_all(&env.paths.data_dir).unwrap();
+    let real = disk.path.join("sessions");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &sessions).unwrap();
+    let go = disk.path.join("go");
+    let script = format!(
+        "### await {}\n{{\"type\":\"result\",\"result\":\"answer\"}}\n### exit 0\n",
+        go.display()
+    );
+    let mut shim = env.shim("s1", &run, &script);
+    let daemon = env.daemon();
+    assert!(matches!(
+        run_state(&daemon.status(), &run).state,
+        RunState::Attached { .. }
+    ));
+    let filler = disk.fill();
+    fs::File::create(&go).unwrap();
+    wait_until("the shim to end", || {
+        shim.process.try_wait().unwrap().is_some()
+    });
+    // chasmd has looked at the run once the shim was gone.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let full = run_state(&daemon.status(), &run).clone();
+    fs::remove_file(&filler).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(12));
+    let status = daemon.status();
+    let after = run_state(&status, &run);
+    // What a restart of chasmd makes of it.
+    drop(daemon);
+    let again = env.daemon();
+    let restarted = run_state(&again.status(), &run).clone();
+    assert!(
+        after.state != RunState::Blocked && after.spool_broken_at.is_some(),
+        "12 s after there is room: {after:?}\nwhile full: {full:?}\nafter a restart: {restarted:?}"
+    );
+}

@@ -1013,6 +1013,37 @@ mod tests {
         names
     }
 
+    /// Claude's cleanup deletes the transcripts not modified for thirty days,
+    /// so one put back must count as modified now, or the next Claude to
+    /// start deletes it again.
+    #[test]
+    fn a_restored_transcript_is_not_old_enough_for_claudes_cleanup() {
+        use std::time::{Duration, SystemTime};
+        let exe = std::env::current_exe().unwrap();
+        let tmp = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+        let kept = tmp.path().join("run/claude/sid.jsonl");
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, b"{\"a\":1}\n").unwrap();
+        let (len, sha256) = digest(&kept).unwrap().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+        let file = File::options().write(true).open(&kept).unwrap();
+        file.set_modified(old).unwrap();
+        let copy = Recorded {
+            run: "1".into(),
+            provider_session: "sid".into(),
+            source_path: tmp.path().join("projects/p/sid.jsonl"),
+            copy_path: kept,
+            len,
+            sha256,
+        };
+        assert_eq!(restore(&copy).unwrap(), Restore::Restored);
+        let modified = copy.source_path.metadata().unwrap().modified().unwrap();
+        let age = SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default();
+        assert!(age < Duration::from_secs(60 * 60), "restored {age:?} old");
+    }
+
     #[test]
     fn a_restore_puts_back_only_what_its_run_recorded_and_never_over_a_file() {
         let tmp = tempfile::tempdir().unwrap();
