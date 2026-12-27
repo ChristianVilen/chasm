@@ -1002,7 +1002,6 @@ dependencies = [
  "async-io",
  "async-lock",
  "cc",
- "chasm-acp",
  "chasm-build",
  "chasm-catalog",
  "chasm-client",
