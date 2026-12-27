@@ -43,6 +43,10 @@ actions!(
         AskToCommit,
         /// Shows the whole file, or the changes again.
         WholeFile,
+        /// Shows more of the unchanged lines nearest the top of the diff.
+        MoreLines,
+        /// Shows all of them.
+        AllLines,
         NextArea,
         PreviousArea,
         Enter,
@@ -75,6 +79,8 @@ pub(in crate::changes) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("y", CopyHash, panel),
         KeyBinding::new("c", AskToCommit, panel),
         KeyBinding::new("o", WholeFile, panel),
+        KeyBinding::new("e", MoreLines, panel),
+        KeyBinding::new("shift-e", AllLines, panel),
         KeyBinding::new("tab", NextArea, panel),
         KeyBinding::new("shift-tab", PreviousArea, panel),
         KeyBinding::new("enter", Enter, panel),
@@ -87,7 +93,7 @@ pub(in crate::changes) fn bindings() -> Vec<KeyBinding> {
 }
 
 /// The keys as the sheet lists them, each key a cap of its own.
-fn listed() -> [(&'static str, Vec<String>); 15] {
+fn listed() -> [(&'static str, Vec<String>); 16] {
     let keys = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect();
     let refer = chasm_editor::by_platform!("⌘", "Ctrl");
     [
@@ -107,6 +113,10 @@ fn listed() -> [(&'static str, Vec<String>); 15] {
         ("Copy the commit's hash", keys(&["Y"])),
         ("Ask the agent to commit", keys(&["C"])),
         ("Open the whole file", keys(&[WHOLE_KEY])),
+        (
+            "Show more unchanged lines, all of them",
+            keys(&[unchanged::MORE_KEY, unchanged::ALL_KEY]),
+        ),
         ("Go to a line", vec![chasm_config::display_key("ctrl-g")]),
         ("Back to everything, then close", keys(&["esc"])),
     ]
@@ -161,6 +171,8 @@ impl ChangesView {
                 }
             }))
             .on_action(cx.listener(|this, _: &WholeFile, window, cx| this.toggle_whole(window, cx)))
+            .on_action(cx.listener(|this, _: &MoreLines, _, cx| this.key_show_more(false, cx)))
+            .on_action(cx.listener(|this, _: &AllLines, _, cx| this.key_show_more(true, cx)))
             .on_action(cx.listener(|this, _: &NextArea, _, cx| this.step_area(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousArea, _, cx| this.step_area(false, cx)))
             .on_action(cx.listener(|this, _: &Enter, _, cx| this.enter_area(cx)))
@@ -174,7 +186,7 @@ impl ChangesView {
     }
 
     /// The keys act on the changes: no file covers them, nor the sheet.
-    fn keys_apply(&self) -> bool {
+    pub(in crate::changes) fn keys_apply(&self) -> bool {
         self.viewing.is_none() && self.folder.is_none() && !self.timeline.keys_open
     }
 

@@ -186,6 +186,7 @@ fn hunks(view: &Entity<ChangesView>, path: &str, within: &[&str], cx: &mut Visua
         hunks: (0..within.len()).map(|k| hunk(10 * k as u32 + 1)).collect(),
         within: within.iter().map(|w| (*w).to_owned()).collect(),
         truncated: false,
+        ends: None,
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(view, req.expect("the patch asked for"), body, cx);

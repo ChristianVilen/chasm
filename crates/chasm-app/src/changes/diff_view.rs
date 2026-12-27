@@ -577,6 +577,11 @@ impl ChangesView {
         column: Option<Side>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(file) = file
+            && let Some(hidden) = self.hidden_at(path, row)
+        {
+            return self.hidden_row(file, hidden, cx);
+        }
         let view = cx.entity_id();
         // Unique across files and the two columns of side by side.
         let column_bit = match column {

@@ -349,6 +349,23 @@ pub enum FetchReq {
         #[serde(default, skip_serializing_if = "is_false")]
         ignore_whitespace: bool,
     },
+    /// Lines the patch of a file ([`FetchReq::ChangedFile`], asked the
+    /// same way) leaves out as unchanged: `count` from line `start` on,
+    /// from 1, as numbered in the file before. `ends` is the patch's, so
+    /// lines of any other version are never answered: `NotFound` when the
+    /// file is no longer that one.
+    UnchangedLines {
+        worktree: WorktreeRef,
+        scope: ChangeScope,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_path: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        ignore_whitespace: bool,
+        ends: PatchEnds,
+        start: u32,
+        count: u32,
+    },
     /// Answered once the worktree's files or its index, HEAD or branches
     /// changed past `seen`, the `moved` of an earlier
     /// [`FetchBody::FilesMoved`] or [`FetchBody::GitState`] (0 for none),
@@ -590,6 +607,11 @@ pub enum FetchBody {
     ChangedFile {
         patch: FilePatch,
     },
+    /// The lines from the one asked for on, as the file has them after;
+    /// fewer than asked for when they are many or long.
+    UnchangedLines {
+        lines: Vec<String>,
+    },
     FilesMoved {
         /// Grows with each change chasmd saw in the worktree; it may grow
         /// without one, as when chasmd started watching it again.
@@ -724,12 +746,28 @@ pub enum FilePatch {
         /// Lines past what a patch keeps were cut off.
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        /// The versions compared, to ask for the lines between the hunks
+        /// ([`FetchReq::UnchangedLines`]); `None` when there are none to
+        /// ask for, as in a file only one side has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends: Option<PatchEnds>,
     },
     Binary {},
     /// Too large to show.
     TooLarge {},
     /// The content is the same: only the mode or the path changed.
     Unchanged {},
+}
+
+/// The two versions of a file its patch compares.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchEnds {
+    /// git's full ids of the content before and after.
+    pub old: String,
+    pub new: String,
+    /// Unchanged lines after the last hunk; none if they can't be told.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub after: u32,
 }
 
 /// What deleting a past session would do.

@@ -111,6 +111,8 @@ The panel shows the changed files and a syntax-highlighted diff, unified or side
 
 Click a commit to see it on its own, or `⇧`-click or drag to select several in a row. `‹` and `›` step through the commits with the list closed. The diff updates as the agent works and keeps the line you're reading in place.
 
+A row such as **⋯ 42 unchanged lines** stands for the lines left out between changes and at both ends of a file. Click it to show 20 more, or **Show all** for the rest. Lines you've shown stay open while the agent edits other parts of the file, and you can comment on them like any other.
+
 To ask an agent about a commit, a turn or a range, choose it and press `A`, or `⌘`-click it (`Ctrl`-click on Linux/Windows). A reference to it is added to your draft.
 
 Drag the panel's left edge to change its width, or double-click the edge to go back to the default. Chasm remembers the width as a share of the window.

@@ -44,6 +44,7 @@ fn side_by_side<'a>(
             .collect(),
         within: Vec::new(),
         truncated: false,
+        ends: None,
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(&view, req.expect("the patch asked for"), body, cx);

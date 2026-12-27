@@ -24,6 +24,7 @@ fn patched_at(
         hunks: vec![hunk],
         within: Vec::new(),
         truncated: false,
+        ends: None,
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(view, req.expect("its patch asked for"), body, cx);
@@ -190,6 +191,7 @@ fn patches_read_between_frames_leave_the_line_in_place(cx: &mut TestAppContext) 
                 hunks: vec![hunk],
                 within: Vec::new(),
                 truncated: false,
+                ends: None,
             };
             let body = Ok(FetchBody::ChangedFile { patch });
             view.fetched(&Fetched { req, body }, cx);

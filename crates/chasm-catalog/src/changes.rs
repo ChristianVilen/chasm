@@ -33,6 +33,13 @@ pub const PATCH_LINES: usize = 20_000;
 /// ends at a grapheme boundary followed by "…".
 pub const LINE_CHARS: usize = 1000;
 
+/// Bytes of a file its unchanged lines are read from at most.
+const BLOB_CAP: usize = 64 * 1024 * 1024;
+/// Lines of context around each change of a patch.
+const CONTEXT: usize = 3;
+/// More lines of context than a file has.
+const ALL_CONTEXT: &str = "--unified=100000000";
+
 /// Where a comparison ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
@@ -89,6 +96,9 @@ pub enum Patch {
         within: Vec<String>,
         /// Lines past [`PATCH_LINES`] were cut off.
         truncated: bool,
+        /// The two versions compared; `None` unless the file is there on
+        /// both sides and is the same kind of file.
+        blobs: Option<Blobs>,
     },
     Binary,
     /// git's output passed [`PATCH_CAP`].
@@ -96,6 +106,15 @@ pub enum Patch {
     /// The content is the same: only the mode or the path changed, or
     /// nothing did.
     Unchanged,
+}
+
+/// The full ids of a file's content before and after, as git hashes it. The
+/// content before is always in the repository; what is after is only
+/// there once it was added to git.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blobs {
+    pub old: String,
+    pub new: String,
 }
 
 /// Part of a patch: where it starts in the old and the new file, from 1
@@ -169,6 +188,7 @@ const DIFF: &[&str] = &[
     "--no-textconv",
     "--no-color",
     "--no-relative",
+    "--full-index",
     "--src-prefix=a/",
     "--dst-prefix=b/",
     "--find-renames",
@@ -283,6 +303,34 @@ pub fn patch(
     whitespace: Whitespace,
     deadline: Instant,
 ) -> Result<Patch, String> {
+    let out = file_diff(
+        tools,
+        dir,
+        (from, to),
+        (path, old_path),
+        whitespace,
+        "--unified=3",
+        PATCH_CAP,
+        deadline,
+    )?;
+    Ok(match out {
+        None => Patch::TooLarge,
+        Some(out) => parse_patch(&out, &sections(path, old_path)),
+    })
+}
+
+/// git's diff of one file with `context`, or `None` past `cap` bytes.
+#[allow(clippy::too_many_arguments)]
+fn file_diff(
+    tools: &Tools,
+    dir: &Path,
+    (from, to): (&str, &End),
+    (path, old_path): (&str, Option<&str>),
+    whitespace: Whitespace,
+    context: &str,
+    cap: usize,
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>, String> {
     let paths: Vec<&str> = old_path.into_iter().chain([path]).collect();
     let pathspecs = exact(&paths);
     let pathspecs: Vec<&str> = pathspecs.iter().map(String::as_str).collect();
@@ -294,24 +342,169 @@ pub fn patch(
     if whitespace == Whitespace::Hidden {
         args.push("-w");
     }
-    args.extend(["--unified=3", from]);
+    args.extend([context, from]);
     if let End::Tree(to) = to {
         args.push(to);
     }
     args.push("--");
     args.extend(&pathspecs);
     let env = live.as_ref().map(|l| l.env());
-    let out = git_capped(
+    git_capped(
         tools,
         dir,
         &args,
         env.as_ref().map_or(&[][..], |e| &e[..]),
         deadline,
-        PATCH_CAP,
-    )?;
-    Ok(match out {
-        None => Patch::TooLarge,
-        Some(out) => parse_patch(&out, &sections(path, old_path)),
+        cap,
+    )
+}
+
+/// The content of `blob`, or `None` past [`BLOB_CAP`].
+fn content(
+    tools: &Tools,
+    dir: &Path,
+    blob: &str,
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>, String> {
+    git_capped(
+        tools,
+        dir,
+        &["cat-file", "blob", blob],
+        &[],
+        deadline,
+        BLOB_CAP,
+    )
+}
+
+/// How many unchanged lines the file has after the last hunk of `patch`:
+/// none if they can't be told, as when the patch was cut off.
+pub fn lines_after(tools: &Tools, dir: &Path, patch: &Patch, deadline: Instant) -> u32 {
+    let Patch::Hunks {
+        hunks,
+        truncated: false,
+        blobs: Some(blobs),
+        ..
+    } = patch
+    else {
+        return 0;
+    };
+    let Some(last) = hunks.last() else { return 0 };
+    let context = (last.lines.iter().rev())
+        .take_while(|line| line.starts_with(' '))
+        .count();
+    // Less context than asked for is all there is.
+    if context < CONTEXT {
+        return 0;
+    }
+    let Ok(Some(old)) = content(tools, dir, &blobs.old, deadline) else {
+        return 0;
+    };
+    let olds = (last.lines.iter())
+        .filter(|line| !line.starts_with('+'))
+        .count();
+    let lines = String::from_utf8_lossy(&old).lines().count();
+    lines.saturating_sub((last.old_start as usize + olds).saturating_sub(1)) as u32
+}
+
+/// `count` lines from line `start` on of the content before a comparison,
+/// `blob`: with whitespace shown, those a patch leaves out as unchanged
+/// are the same on both sides. At most [`PATCH_LINES`] and [`PATCH_CAP`]
+/// bytes of them, cut as a patch's are.
+pub fn old_lines(
+    tools: &Tools,
+    dir: &Path,
+    blob: &str,
+    start: u32,
+    count: u32,
+    deadline: Instant,
+) -> Result<Vec<String>, String> {
+    let bytes = content(tools, dir, blob, deadline)?.ok_or("the file is too large")?;
+    let text = String::from_utf8_lossy(&bytes);
+    let lines = text.lines().skip(start.saturating_sub(1) as usize);
+    Ok(bounded(lines.take(count as usize)))
+}
+
+/// The unchanged lines of the file at `path` that are lines `start` on of
+/// its content before, `count` of them, as they are after: with
+/// whitespace hidden, that of the two sides may differ. Bounded as
+/// [`old_lines`] is. `None` if the file is no longer the `blobs` compared.
+#[allow(clippy::too_many_arguments)]
+pub fn kept_lines(
+    tools: &Tools,
+    dir: &Path,
+    ends: (&str, &End),
+    (path, old_path): (&str, Option<&str>),
+    blobs: &Blobs,
+    start: u32,
+    count: u32,
+    deadline: Instant,
+) -> Result<Option<Vec<String>>, String> {
+    let out = file_diff(
+        tools,
+        dir,
+        ends,
+        (path, old_path),
+        Whitespace::Hidden,
+        ALL_CONTEXT,
+        BLOB_CAP,
+        deadline,
+    )?
+    .ok_or("the file is too large")?;
+    let text = String::from_utf8_lossy(&out);
+    let sections = sections(path, old_path);
+    let mut wanted = false;
+    let mut same = false;
+    // The line of the content before that comes next, in the hunk.
+    let mut old = None;
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let Some(at) = old else {
+            if line.starts_with("diff --git ") {
+                wanted = line.starts_with("diff --git \"") || sections.iter().any(|s| s == line);
+            } else if wanted && let Some(index) = index_line(line) {
+                same = index == *blobs;
+            } else if wanted && let Some(((start, ..), _)) = hunk_header(line) {
+                // All of the file is in one hunk.
+                old = Some(start);
+            }
+            continue;
+        };
+        if line.starts_with("diff --git ") {
+            break;
+        }
+        match line.as_bytes().first() {
+            None | Some(b' ') => {
+                if at >= start && at - start < count {
+                    found.push(line.get(1..).unwrap_or(""));
+                }
+                old = Some(at + 1);
+            }
+            Some(b'-') => old = Some(at + 1),
+            _ => {}
+        }
+    }
+    Ok(same.then(|| bounded(found.into_iter())))
+}
+
+/// `lines` as a patch keeps them, up to its bounds.
+fn bounded<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut bytes = 0;
+    (lines.take(PATCH_LINES))
+        .map(|line| cut(line).unwrap_or_else(|| line.to_owned()))
+        .take_while(|line| {
+            bytes += line.len() + 1;
+            bytes <= PATCH_CAP
+        })
+        .collect()
+}
+
+/// The contents compared, as a patch's `index` line names them.
+fn index_line(line: &str) -> Option<Blobs> {
+    let ids = line.strip_prefix("index ")?.split(' ').next()?;
+    let (old, new) = ids.split_once("..")?;
+    Some(Blobs {
+        old: old.to_owned(),
+        new: new.to_owned(),
     })
 }
 
@@ -564,6 +757,16 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
     // The old and the new lines the open hunk has still to hold.
     let mut left = (0u32, 0u32);
     let mut wanted = true;
+    let mut index: Vec<Blobs> = Vec::new();
+    // A file of another type has a section for each, and one that is only
+    // on one side has no content on the other.
+    let blobs = |index: Vec<Blobs>| {
+        let there = |id: &str| id.bytes().any(|b| b != b'0');
+        <[Blobs; 1]>::try_from(index)
+            .ok()
+            .map(|[blobs]| blobs)
+            .filter(|b| there(&b.old) && there(&b.new))
+    };
     for line in text.lines() {
         if left == (0, 0) {
             if line.starts_with("diff --git ") {
@@ -573,13 +776,16 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
             if !wanted {
                 continue;
             }
-            if let Some((ranges, place)) = hunk_header(line) {
+            if let Some(ids) = index_line(line) {
+                index.push(ids);
+            } else if let Some((ranges, place)) = hunk_header(line) {
                 let (old_start, old_lines, new_start, new_lines) = ranges;
                 if kept >= PATCH_LINES {
                     return Patch::Hunks {
                         hunks,
                         within,
                         truncated: true,
+                        blobs: blobs(index),
                     };
                 }
                 hunks.push(Hunk {
@@ -611,6 +817,7 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
                 hunks,
                 within,
                 truncated: true,
+                blobs: blobs(index),
             };
         }
         kept += 1;
@@ -625,19 +832,26 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
         hunks,
         within,
         truncated: false,
+        blobs: blobs(index),
     }
 }
 
 fn patch_line(line: &str) -> String {
     let (marker, text) = line.split_at(1);
-    let Some((at, next)) = text.char_indices().nth(LINE_CHARS) else {
-        return line.to_owned();
-    };
+    match cut(text) {
+        Some(text) => format!("{marker}{text}"),
+        None => line.to_owned(),
+    }
+}
+
+/// `text` cut at [`LINE_CHARS`], if it is longer.
+fn cut(text: &str) -> Option<String> {
+    let (at, next) = text.char_indices().nth(LINE_CHARS)?;
     // Include the first omitted scalar and walk back to its grapheme's
     // start. The rest of that grapheme could span the entire file.
     let sample = &text[..at + next.len_utf8()];
     let (end, _) = sample.grapheme_indices(true).next_back().unwrap();
-    format!("{marker}{}…", &text[..end])
+    Some(format!("{}…", &text[..end]))
 }
 
 /// Where a hunk starts and how many lines it has in the old file, then in
@@ -731,6 +945,10 @@ mod tests {
                 ],
                 within: vec!["fn main".into(), String::new()],
                 truncated: false,
+                blobs: Some(Blobs {
+                    old: "1".into(),
+                    new: "2".into(),
+                }),
             }
         );
     }

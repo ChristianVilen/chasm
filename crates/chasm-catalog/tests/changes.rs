@@ -8,7 +8,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chasm_catalog::changes::{self, ChangedFile, End, Hunk, PATCH_CAP, Patch, Whitespace};
+use chasm_catalog::changes::{self, Blobs, ChangedFile, End, Hunk, PATCH_CAP, Patch, Whitespace};
 use support::Sandbox;
 
 fn deadline() -> Instant {
@@ -595,6 +595,114 @@ fn hidden_whitespace_counts_and_patches_only_other_changes_and_keeps_every_file(
         lines(patch("mixed.rs", Whitespace::Shown)),
         [" one", "-  two", "-three", "+    two", "+THREE"]
     );
+}
+
+/// The versions a patch compares, and how many unchanged lines are after it.
+fn around(sandbox: &Sandbox, dir: &Path, patch: &Patch) -> (Option<Blobs>, u32) {
+    let after = changes::lines_after(&sandbox.tools, dir, patch, deadline());
+    match patch {
+        Patch::Hunks { blobs, .. } => (blobs.clone(), after),
+        other => panic!("hunks expected, got {other:?}"),
+    }
+}
+
+#[test]
+fn unchanged_lines_are_read_from_the_versions_compared() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let numbered = |n: usize| format!("  line {n}\n");
+    let old: Vec<String> = (1..=60).map(numbered).collect();
+    // The last line has no line break.
+    write(&repo.join("f.txt"), old.concat().trim_end());
+    write(&repo.join("short.txt"), "one\ntwo\nthree\n");
+    write(&repo.join("gone.txt"), "gone\n");
+    write(&repo.join("was.txt"), &old.concat());
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "files"]);
+    let mut new = old.clone();
+    new[29] = "changed\n".into();
+    // Another indent, which hidden whitespace has in the lines unchanged.
+    new[9] = "      line 10\n".into();
+    write(&repo.join("f.txt"), new.concat().trim_end());
+    write(&repo.join("short.txt"), "one\nTWO\nthree\n");
+    write(&repo.join("fresh.txt"), "fresh\n");
+    std::fs::remove_file(repo.join("gone.txt")).unwrap();
+    sandbox.git(&repo, &["mv", "was.txt", "now.txt"]);
+    write(&repo.join("now.txt"), &new.concat());
+
+    let head = changes::base(&sandbox.tools, &repo, true, deadline()).unwrap();
+    let patch = |path, old_path, whitespace| {
+        changes::patch(
+            &sandbox.tools,
+            &repo,
+            &head,
+            &End::Live,
+            path,
+            old_path,
+            whitespace,
+            deadline(),
+        )
+        .unwrap()
+    };
+    let shown = patch("f.txt", None, Whitespace::Shown);
+    let (blobs, after) = around(&sandbox, &repo, &shown);
+    let blobs = blobs.expect("both sides have the file");
+    // The last hunk ends at line 33.
+    assert_eq!(after, 27);
+    let lines = |start, count| {
+        changes::old_lines(&sandbox.tools, &repo, &blobs.old, start, count, deadline()).unwrap()
+    };
+    assert_eq!(lines(34, 2), ["  line 34", "  line 35"]);
+    assert_eq!(lines(59, 20), ["  line 59", "  line 60"]);
+    // The whole scope's diff tells the same.
+    let scope = changes::scope_diff(
+        &sandbox.tools,
+        &repo,
+        &head,
+        &End::Live,
+        Whitespace::Shown,
+        deadline(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(scope.patch("f.txt", None), Some(shown));
+
+    // With whitespace hidden, the lines are as they are now.
+    let quiet = patch("f.txt", None, Whitespace::Hidden);
+    assert_eq!(around(&sandbox, &repo, &quiet), (Some(blobs.clone()), 27));
+    let kept = |start, count| {
+        changes::kept_lines(
+            &sandbox.tools,
+            &repo,
+            (&head, &End::Live),
+            ("f.txt", None),
+            &blobs,
+            start,
+            count,
+            deadline(),
+        )
+        .unwrap()
+    };
+    let now = ["  line 9", "      line 10", "  line 11"].map(str::to_owned);
+    assert_eq!(kept(9, 3), Some(now.to_vec()));
+    // Changed since, they are of another version.
+    write(&repo.join("f.txt"), "all else\n");
+    assert_eq!(kept(9, 3), None);
+    assert_eq!(lines(34, 1), ["  line 34"]);
+
+    // Renamed, the version before is that of the old path.
+    let renamed = patch("now.txt", Some("was.txt"), Whitespace::Shown);
+    let (blobs, after) = around(&sandbox, &repo, &renamed);
+    assert_eq!((blobs.is_some(), after), (true, 27));
+    // Nothing is after a hunk that ends with the file.
+    let short = patch("short.txt", None, Whitespace::Shown);
+    let (blobs, after) = around(&sandbox, &repo, &short);
+    assert_eq!((blobs.is_some(), after), (true, 0));
+    // A file only one side has shows whole.
+    for path in ["fresh.txt", "gone.txt"] {
+        let whole = patch(path, None, Whitespace::Shown);
+        assert_eq!(around(&sandbox, &repo, &whole), (None, 0), "{path}");
+    }
 }
 
 /// Timing of a scope's list and of each file's patch on a seeded

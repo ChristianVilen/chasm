@@ -230,6 +230,32 @@ impl ChangesView {
         self.publish_found(false, cx);
     }
 
+    /// Searches again after the rows of the file at `index` went to `rows`,
+    /// staying at the very match it was at.
+    pub(super) fn refind_moved(
+        &mut self,
+        index: usize,
+        rows: &[Option<usize>],
+        cx: &mut Context<Self>,
+    ) {
+        let at = (self.find.as_ref())
+            .and_then(|find| find.hits.get(find.current?).cloned())
+            .and_then(|mut hit| {
+                if hit.file == Some(index) {
+                    hit.row = (*rows.get(hit.row)?)?;
+                }
+                Some(hit)
+            });
+        self.refind(cx);
+        if let (Some(find), Some(at)) = (&mut self.find, at)
+            && let Some(now) = find.hits.iter().position(|hit| *hit == at)
+            && find.current != Some(now)
+        {
+            find.current = Some(now);
+            self.publish_found(false, cx);
+        }
+    }
+
     /// The matches of `query` in what is shown, in reading order.
     fn search(&self, query: &str) -> Vec<Hit> {
         let matches = crate::chat::find::matches;

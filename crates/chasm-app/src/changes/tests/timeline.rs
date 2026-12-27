@@ -260,6 +260,7 @@ fn answer_patch(view: &Entity<ChangesView>, req: FetchId, cx: &mut VisualTestCon
         }],
         within: Vec::new(),
         truncated: false,
+        ends: None,
     };
     answer(view, req, Ok(FetchBody::ChangedFile { patch }), cx);
 }

@@ -1694,7 +1694,9 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 },
             );
         }
-        what @ (FetchReq::Changes { .. } | FetchReq::ChangedFile { .. }) => {
+        what @ (FetchReq::Changes { .. }
+        | FetchReq::ChangedFile { .. }
+        | FetchReq::UnchangedLines { .. }) => {
             let deadline = crate::changes::deadline();
             let job_shared = shared.clone();
             let listed = what.clone();

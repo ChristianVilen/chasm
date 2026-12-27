@@ -1,4 +1,4 @@
-//! `Changes` and `ChangedFile`: a worktree's changes for review, file by
+//! `Changes`, `ChangedFile` and `UnchangedLines`: a worktree's changes for review, file by
 //! file ([`chasm_catalog::changes`]).
 //!
 //! A turn's changes run from the checkpoint taken before its prompt
@@ -24,12 +24,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chasm_catalog::changes::{self, End, Patch};
+use chasm_catalog::changes::{self, Blobs, End, Patch};
 use chasm_catalog::{Catalog, Tools};
 use chasm_model::{Hunk, ItemBody, ScopeId, SessionId};
 use chasm_protocol::{
     ChangeScope, ChangedFile, Changes, FetchBody, FetchError, FetchReq, FilePatch,
-    MAX_CHANGED_FILES, TurnSummary, WorktreeRef,
+    MAX_CHANGED_FILES, PatchEnds, TurnSummary, WorktreeRef,
 };
 use chasm_worktree::history;
 
@@ -57,7 +57,7 @@ pub(crate) fn deadline() -> Instant {
     Instant::now() + DEADLINE
 }
 
-/// Answers `Changes` and `ChangedFile` by `deadline`. Reads git, so on a
+/// Answers `Changes`, `ChangedFile` and `UnchangedLines` by `deadline`. Reads git, so on a
 /// thread of the [`crate::pool::Pool`]'s.
 pub(crate) fn fetch(
     shared: &Shared,
@@ -239,8 +239,57 @@ pub(crate) fn fetch(
                 .map_err(internal)
             })?;
             Ok(FetchBody::ChangedFile {
-                patch: file_patch(patch),
+                patch: file_patch(&tools, &dir, patch, deadline),
             })
+        }
+        FetchReq::UnchangedLines {
+            worktree,
+            scope,
+            path,
+            old_path,
+            ignore_whitespace,
+            ends: shown,
+            start,
+            count,
+        } => {
+            let named = [Some(path), old_path.as_ref()];
+            if !named.into_iter().flatten().all(|p| plain(p))
+                || !hash(&shown.old)
+                || !hash(&shown.new)
+            {
+                return Err(FetchError::NotFound {});
+            }
+            let (catalog, at) = checkout(shared, worktree, deadline)?;
+            let dir = catalog.worktrees[at].path.clone();
+            // What is unchanged is in the version before, which git keeps:
+            // it can be read whatever became of the file since.
+            if !ignore_whitespace {
+                let lines = changes::old_lines(&tools, &dir, &shown.old, *start, *count, deadline)
+                    .map_err(internal)?;
+                return Ok(FetchBody::UnchangedLines { lines });
+            }
+            let steps = shared.steps.count(&dir);
+            let find = || ends(shared, &tools, (&catalog, at), scope, deadline, steps);
+            let blobs = Blobs {
+                old: shown.old.clone(),
+                new: shown.new.clone(),
+            };
+            let lines = settled(find, |found| {
+                let Ends { from, to, .. } = found.map_err(internal)?;
+                changes::kept_lines(
+                    &tools,
+                    &dir,
+                    (&from, &to),
+                    (path, old_path.as_deref()),
+                    &blobs,
+                    *start,
+                    *count,
+                    deadline,
+                )
+                .map_err(internal)
+            })?;
+            let lines = lines.ok_or(FetchError::NotFound {})?;
+            Ok(FetchBody::UnchangedLines { lines })
         }
         _ => unreachable!("only change fetches come here"),
     }
@@ -338,13 +387,15 @@ pub(crate) fn warm_neighbours(
     }
 }
 
-/// The wire form of `patch`.
-fn file_patch(patch: Patch) -> FilePatch {
+/// The wire form of `patch`, of a file in the worktree at `dir`.
+fn file_patch(tools: &Tools, dir: &Path, patch: Patch, deadline: Instant) -> FilePatch {
+    let after = changes::lines_after(tools, dir, &patch, deadline);
     match patch {
         Patch::Hunks {
             hunks,
             within,
             truncated,
+            blobs,
         } => FilePatch::Hunks {
             hunks: (hunks.into_iter())
                 .map(|h| Hunk {
@@ -358,6 +409,7 @@ fn file_patch(patch: Patch) -> FilePatch {
                 false => within,
             },
             truncated,
+            ends: blobs.map(|Blobs { old, new }| PatchEnds { old, new, after }),
         },
         Patch::Binary => FilePatch::Binary {},
         Patch::TooLarge => FilePatch::TooLarge {},
@@ -425,7 +477,7 @@ fn cached_patch(
         let (Some(main), false) = (main, fallback) else {
             return Ok(file
                 .and_then(|(path, old)| diff.as_ref()?.patch(path, old))
-                .map(file_patch));
+                .map(|patch| file_patch(tools, &top, patch, deadline)));
         };
         slot.keep(
             &mut read,
@@ -450,7 +502,7 @@ fn cached_patch(
     let Some(patch) = (read.diff.as_ref()).and_then(|d| d.patch(path, old_path)) else {
         return Ok(None);
     };
-    let patch = file_patch(patch);
+    let patch = file_patch(tools, &top, patch, deadline);
     read.cut.insert(file, patch.clone());
     Ok(Some(patch))
 }

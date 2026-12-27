@@ -175,6 +175,8 @@ fn replacement(old: &str, new: &str) -> Hunk {
 pub(crate) enum Row {
     /// Between hunks.
     Gap,
+    /// Unchanged lines that can be shown.
+    Hidden(Hidden),
     Line {
         sign: Sign,
         /// The new file's line, or the old file's for a removed line.
@@ -194,6 +196,15 @@ pub(crate) enum Row {
         /// was.
         line: Option<u32>,
     },
+}
+
+/// `count` unchanged lines not shown, from line `old` of the old file and
+/// line `new` of the new one on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Hidden {
+    pub old: u32,
+    pub new: u32,
+    pub count: u32,
 }
 
 /// Removed rows and the added ones right after them.
@@ -261,6 +272,9 @@ pub(crate) struct Prepared {
     styled_revision: Option<u64>,
     /// Sides whose highlighting is known, so `tokens` has it.
     ready: usize,
+    /// `styled` holds rows as they were styled before more lines were
+    /// shown, until all of the sides' highlighting is known.
+    carried: bool,
     settled: bool,
 }
 
@@ -275,11 +289,24 @@ impl Prepared {
 
     /// `hunks` of the file at `path`, at most `cap` rows shown.
     pub fn capped(path: &str, hunks: &[Hunk], cap: usize) -> Self {
+        Self::build(path, hunks, None, cap)
+    }
+
+    /// `hunks` of the file at `path`, all rows shown, with the unchanged
+    /// lines `hidden` before each and after the last.
+    pub fn with_hidden(path: &str, hunks: &[Hunk], hidden: &[Option<Hidden>]) -> Self {
+        Self::build(path, hunks, Some(hidden), usize::MAX)
+    }
+
+    fn build(path: &str, hunks: &[Hunk], gaps: Option<&[Option<Hidden>]>, cap: usize) -> Self {
+        let gap = |i: usize| (*gaps?.get(i)?).map(Row::Hidden);
         let mut sides = [String::new(), String::new()];
         let mut rows = Vec::new();
         let (mut added, mut removed, mut hidden) = (0, 0, 0);
         for (i, hunk) in hunks.iter().enumerate() {
-            if i > 0 {
+            if gaps.is_some() {
+                rows.extend(gap(i));
+            } else if i > 0 {
                 if rows.len() < cap {
                     rows.push(Row::Gap);
                 } else {
@@ -345,6 +372,7 @@ impl Prepared {
                 });
             }
         }
+        rows.extend(gap(hunks.len()));
         let [old, new] = sides;
         let old = if removed > 0 {
             old.into()
@@ -364,8 +392,19 @@ impl Prepared {
             styled: HashMap::new(),
             styled_revision: None,
             ready: 0,
+            carried: false,
             settled: false,
         }
+    }
+
+    /// Draws the rows of `old`, which went to `rows` here, as they were
+    /// styled there until this one's highlighting is known.
+    pub(crate) fn carry_styles(&mut self, old: &Prepared, rows: &[Option<usize>]) {
+        self.styled = (old.styled.iter())
+            .filter_map(|(row, styled)| Some(((*rows.get(*row)?)?, styled.clone())))
+            .collect();
+        self.styled_revision = old.styled_revision;
+        self.carried = true;
     }
 
     /// Its rows as a unified diff of the file at `path`.
@@ -509,7 +548,7 @@ impl Prepared {
         }
         // A side ready while the other is pending shows now: the other
         // may come back without tokens, which draws nothing again.
-        if ready != self.ready {
+        if ready != self.ready && !(self.carried && pending) {
             self.tokens = tokens;
             self.styled.clear();
             self.ready = ready;
@@ -673,7 +712,7 @@ impl DiffCache {
             .enumerate()
             .map(|(i, ((row, code), words))| {
                 // A gap between hunks has no text to copy.
-                let select = (!matches!(row, Row::Gap)).then_some(select).flatten();
+                let select = matches!(row, Row::Line { .. }).then_some(select).flatten();
                 let select = select.map(|select| Select {
                     key: (select.key.0, select.key.1 + i),
                     ..select.clone()
@@ -711,7 +750,7 @@ pub(crate) fn draw_row(
     open: Option<OpenLine>,
 ) -> AnyElement {
     let (sign, number, line) = match row {
-        Row::Gap => (Sign::Same, None, None),
+        Row::Gap | Row::Hidden(_) => (Sign::Same, None, None),
         Row::Line {
             sign, number, line, ..
         } => (*sign, *number, *line),
@@ -724,7 +763,7 @@ pub(crate) fn draw_row(
     let mark = mark(sign);
     let over = hovered(sign);
     let number = match (row, number) {
-        (Row::Gap, _) => format!("{:>4} ", "⋯"),
+        (Row::Gap | Row::Hidden(_), _) => format!("{:>4} ", "⋯"),
         (_, Some(n)) => format!("{n:>4} "),
         (_, None) => " ".repeat(5),
     };
@@ -1279,7 +1318,7 @@ mod tests {
     fn numbered(prepared: &Prepared) -> Vec<String> {
         (prepared.rows.iter())
             .map(|row| match row {
-                Row::Gap => "⋯".to_owned(),
+                Row::Gap | Row::Hidden(_) => "⋯".to_owned(),
                 Row::Line {
                     sign,
                     number,

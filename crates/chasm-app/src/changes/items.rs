@@ -200,23 +200,26 @@ impl ChangesView {
                 None => Item::Draft(index),
             }));
         };
-        // Between hunks that can be discarded is their line, not a gap.
-        let bars = self.hunks_of(index).is_some();
+        // Over a hunk that can be discarded is its line, which takes the
+        // place of a gap right above it.
+        let starts = match self.hunks_of(index) {
+            Some(_) => self.hunk_rows(path),
+            None => Vec::new(),
+        };
         let mut hunks = 0;
-        let mut bar = |items: &mut Vec<Item>, row: Option<usize>| {
-            let gap = row.is_none_or(|row| review::line(prepared, row).is_none());
-            if bars && gap {
+        let mut bar = |items: &mut Vec<Item>, row: usize| {
+            if starts.get(hunks).is_some_and(|start| *start <= row) {
                 items.push(Item::Hunk(index, hunks));
                 hunks += 1;
             }
-            bars && gap
+            review::line(prepared, row).is_none() && starts.get(hunks) == Some(&(row + 1))
         };
-        bar(&mut items, None);
         let mut pairs = None;
         if self.split_on {
             let split = review::pairs(prepared);
             for (k, pair) in split.iter().enumerate() {
-                if bar(&mut items, pair.old.or(pair.new)) {
+                let first = pair.old.into_iter().chain(pair.new).min();
+                if first.is_some_and(|row| bar(&mut items, row)) {
                     continue;
                 }
                 items.push(Item::Pair(index, k));
@@ -231,7 +234,7 @@ impl ChangesView {
             pairs = Some(split);
         } else {
             for row in 0..prepared.rows.len() {
-                if bar(&mut items, Some(row)) {
+                if bar(&mut items, row) {
                     continue;
                 }
                 items.push(Item::Row(index, row));

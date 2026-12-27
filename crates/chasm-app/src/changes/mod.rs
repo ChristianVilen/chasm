@@ -50,6 +50,7 @@ mod toolbar;
 mod tray;
 pub mod tree;
 mod tree_split;
+mod unchanged;
 mod whole;
 
 pub use self::acting::{Discards, GitUndo, Standing, rebased};
@@ -68,7 +69,7 @@ use chasm_editor::{Editor, EditorStyle};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     ActResult, ChangeScope, ChangedFile, Changes, FetchBody, FetchId, FetchReq, FilePatch,
-    TurnSummary, WorktreeRef,
+    PatchEnds, TurnSummary, WorktreeRef,
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -255,6 +256,8 @@ enum Patch {
         /// It as chasmd gave it, of uncommitted changes with whitespace
         /// shown.
         source: Option<std::rc::Rc<acting::Source>>,
+        /// The unchanged lines around its hunks, where they can be shown.
+        unchanged: Option<unchanged::Unchanged>,
     },
     /// Why there is no diff to show.
     Note(String),
@@ -452,6 +455,8 @@ pub struct ChangesView {
     patches: HashMap<String, Patch>,
     /// Patches asked for, at most [`FETCHES`].
     asked: Vec<Asked>,
+    /// Unchanged lines asked for and not answered yet.
+    showing_more: Vec<unchanged::Asked>,
     /// Files whose rows showed without their patch while [`FETCHES`]
     /// were out, by index, the first drawn first.
     wanted: Vec<usize>,
@@ -700,6 +705,7 @@ impl ChangesView {
             went_to: None,
             patches: HashMap::new(),
             asked: Vec::new(),
+            showing_more: Vec::new(),
             wanted: Vec::new(),
             generation: 0,
             compares: HashMap::new(),
@@ -1225,6 +1231,7 @@ impl ChangesView {
             || self.state_fetched(fetched, cx)
             || self.history_fetched(fetched, cx)
             || self.ahead_fetched(fetched, cx)
+            || self.more_fetched(fetched, cx)
         {
             return;
         }
@@ -1255,7 +1262,8 @@ impl ChangesView {
             cx.notify();
         } else if let Some(at) = self.asked.iter().position(|a| a.id == fetched.req) {
             let asked = self.asked.remove(at);
-            self.patched(asked, &fetched.body);
+            self.patched(&asked, &fetched.body);
+            self.show_commented(&asked.what, cx);
             self.arrive(cx);
             self.refind(cx);
             self.pump(cx);
@@ -1623,7 +1631,7 @@ impl ChangesView {
 
     /// A patch came back: kept if it is still the one the panel would ask
     /// for, as read before a change if the files changed since it was asked.
-    fn patched(&mut self, asked: Asked, body: &Result<FetchBody, chasm_protocol::FetchError>) {
+    fn patched(&mut self, asked: &Asked, body: &Result<FetchBody, chasm_protocol::FetchError>) {
         let FetchReq::ChangedFile { path, .. } = &asked.what else {
             return;
         };
@@ -1653,19 +1661,31 @@ impl ChangesView {
                 if self.scope == (ChangeScope::Uncommitted {}) && !self.ignore_whitespace {
                     from = acting::Source::of(patch, asked.seen.clone());
                 }
-                prepare(path, patch)
+                // What was shown of the lines around the changes stays.
+                let shown = match self.patches.get(path) {
+                    Some(Patch::Ready {
+                        unchanged: Some(was),
+                        ..
+                    }) => was.kept(patch, self.ignore_whitespace),
+                    _ => Default::default(),
+                };
+                prepare_showing(path, patch, shown)
             }
             Ok(other) => Patch::Note(format!("chasmd answered {other:?}")),
             Err(e) => Patch::Note(format!("It can't be shown: {}", fetch_error(e))),
         };
         let patch = match patch {
             Patch::Ready {
-                prepared, widest, ..
+                prepared,
+                widest,
+                unchanged,
+                ..
             } => Patch::Ready {
                 prepared,
                 widest,
                 stale,
                 source: from,
+                unchanged,
             },
             note => note,
         };
@@ -1816,7 +1836,9 @@ impl ChangesView {
                 // back in the patch read again.
                 return self.set_whitespace(false, cx);
             }
-            if read {
+            // Among the unchanged lines not shown, it shows once those are
+            // read.
+            if read && !self.show_going(cx) {
                 self.going = None;
             }
             return cx.notify();
@@ -1952,16 +1974,31 @@ fn short_oid(oid: &str) -> &str {
 
 /// `patch` of the file at `path`, ready to draw.
 fn prepare(path: &str, patch: &FilePatch) -> Patch {
+    prepare_showing(path, patch, Default::default())
+}
+
+/// `patch` of the file at `path`, ready to draw with the unchanged lines
+/// `shown` that are around its hunks.
+fn prepare_showing(path: &str, patch: &FilePatch, shown: unchanged::Shown) -> Patch {
     match patch {
         FilePatch::Hunks {
-            hunks, truncated, ..
+            hunks,
+            truncated,
+            ends,
+            ..
         } => {
-            let mut prepared = Prepared::capped(path, &diff::patch_hunks(hunks), usize::MAX);
+            let hunks = diff::patch_hunks(hunks);
+            let around = (ends.as_ref())
+                .and_then(|ends| unchanged::Unchanged::new(path, &hunks, ends.clone(), shown));
+            let (mut prepared, around) = match around {
+                Some((prepared, around)) => (prepared, Some(around)),
+                None => (Prepared::capped(path, &hunks, usize::MAX), None),
+            };
             if *truncated {
                 // The cut-off lines aren't counted, only said to be.
                 prepared.hidden = prepared.hidden.max(1);
             }
-            ready(prepared)
+            ready(prepared, around)
         }
         FilePatch::Binary {} => Patch::Note("A binary file: its changes aren't shown.".into()),
         FilePatch::TooLarge {} => Patch::Note("Its changes are too large to show.".into()),
@@ -1972,18 +2009,23 @@ fn prepare(path: &str, patch: &FilePatch) -> Patch {
 }
 
 /// `prepared`, ready to draw.
-fn ready(prepared: Prepared) -> Patch {
-    let widest = (0..prepared.rows.len())
+fn ready(prepared: Prepared, unchanged: Option<unchanged::Unchanged>) -> Patch {
+    Patch::Ready {
+        widest: widest(&prepared),
+        prepared: Box::new(prepared),
+        stale: false,
+        source: None,
+        unchanged,
+    }
+}
+
+/// The longest line of `prepared`, in characters.
+fn widest(prepared: &Prepared) -> usize {
+    (0..prepared.rows.len())
         .filter_map(|row| prepared.text(row))
         .map(|text| text.chars().count())
         .max()
-        .unwrap_or(0);
-    Patch::Ready {
-        prepared: Box::new(prepared),
-        widest,
-        stale: false,
-        source: None,
-    }
+        .unwrap_or(0)
 }
 
 /// The lines of the file at `path` in the worktree at `root`; why not
@@ -2082,7 +2124,7 @@ fn whole(path: &str, lines: Vec<String>) -> Patch {
             .map(|line| (diff::Sign::Same, line))
             .collect(),
     };
-    ready(Prepared::capped(path, &[hunk], usize::MAX))
+    ready(Prepared::capped(path, &[hunk], usize::MAX), None)
 }
 
 /// A selection over the code of the lines in `list`, which the pane draws

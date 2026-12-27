@@ -135,6 +135,7 @@ impl Source {
             hunks,
             within,
             truncated,
+            ..
         } = patch
         else {
             return None;

@@ -517,6 +517,8 @@ impl ChangesView {
             move |this, cx| this.discard_hunk(index, k, cx),
             cx,
         );
+        // The unchanged lines right above it are shown from here.
+        let hidden = self.hidden_over(index, k);
         div()
             .w_full()
             .when(k > 0, |d| d.pt(style::space::S6))
@@ -530,7 +532,8 @@ impl ChangesView {
                     }))
                     .w_full()
                     .h(style::height::H22)
-                    .px(style::space::S12)
+                    .when(hidden.is_none(), |d| d.pl(style::space::S12))
+                    .pr(style::space::S12)
                     .flex()
                     .items_center()
                     .gap(style::space::S8)
@@ -538,8 +541,10 @@ impl ChangesView {
                     .ty(style::ty::CAPTION.code())
                     .text_color(style::faint())
                     .whitespace_nowrap()
+                    .children(hidden.map(|hidden| self.show_more(index, hidden, cx)))
                     .child(
                         div()
+                            .when(hidden.is_some(), |d| d.pl(style::space::S12))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()

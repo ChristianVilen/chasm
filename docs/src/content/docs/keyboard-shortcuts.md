@@ -209,6 +209,7 @@ These work while the Changes panel has focus.
 | Refer to the selection in the chat | `A` |
 | Copy the commit's hash | `Y` |
 | Ask the agent to commit what's uncommitted | `C` |
+| Show 20 more / all of the unchanged lines at the first gap in view | `E` / `⇧E` |
 | Open the whole file (Markdown opens rendered), or go back to the diff | `O` |
 | Scroll the diff | `PageUp` / `PageDown` or `⇧Space` / `Space` |
 | Top / end of the diff | `Home` / `End` |

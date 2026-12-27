@@ -13,6 +13,7 @@ mod drafts;
 mod file_list;
 mod reading;
 mod timeline;
+mod unchanged;
 mod whole;
 
 fn worktree() -> WorktreeRef {
@@ -136,6 +137,7 @@ fn patched(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
         hunks: vec![hunk],
         within: Vec::new(),
         truncated: false,
+        ends: None,
     };
     answer(
         view,
@@ -573,6 +575,7 @@ fn patched_nth(
         hunks: vec![hunk],
         within: Vec::new(),
         truncated: false,
+        ends: None,
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(view, req.expect("the patch asked for"), body, cx);
@@ -1534,6 +1537,7 @@ fn the_row_at_the_top_stays_as_a_patch_is_read_again(cx: &mut TestAppContext) {
                     hunks: vec![hunk],
                     within: Vec::new(),
                     truncated: false,
+                    ends: None,
                 },
             )
         };
@@ -1929,6 +1933,7 @@ fn a_changed_file_switches_between_its_lines_and_its_diff(cx: &mut TestAppContex
         hunks: vec![hunk],
         within: Vec::new(),
         truncated: false,
+        ends: None,
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(&view, req.expect("the patch asked for"), body, cx);

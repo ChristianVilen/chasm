@@ -47,6 +47,7 @@ pub(super) fn patched_a(view: &Entity<ChangesView>, lines: &[&str], cx: &mut Vis
         hunks: vec![hunk],
         within: Vec::new(),
         truncated: false,
+        ends: None,
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(view, req.expect("its patch asked for"), body, cx);

@@ -1,0 +1,12 @@
+{
+  "FetchResult": {
+    "req": 17,
+    "body": {
+      "Ok": {
+        "UnchangedLines": {
+          "lines": ["", "fn floor(x: f64) -> i64 {"]
+        }
+      }
+    }
+  }
+}

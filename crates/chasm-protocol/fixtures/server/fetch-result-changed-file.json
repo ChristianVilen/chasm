@@ -13,7 +13,11 @@
                   "lines": [" fn round(x: f64) -> i64 {", "-    x as i64", "+    x.round() as i64", " }"]
                 }
               ],
-              "truncated": true
+              "truncated": true,
+              "ends": {
+                "old": "8c7e5a667f1b771847fe88c01c3de34413a1b220",
+                "new": "1f7a7a472abf3dd9643fd615f6da379c4acb3e3a"
+              }
             }
           }
         }

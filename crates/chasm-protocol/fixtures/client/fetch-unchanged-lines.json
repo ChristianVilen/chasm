@@ -1,0 +1,26 @@
+{
+  "Fetch": {
+    "req": 17,
+    "what": {
+      "UnchangedLines": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        },
+        "scope": {
+          "Uncommitted": {}
+        },
+        "path": "src/round.rs",
+        "old_path": "src/rounding.rs",
+        "ignore_whitespace": true,
+        "ends": {
+          "old": "8c7e5a667f1b771847fe88c01c3de34413a1b220",
+          "new": "1f7a7a472abf3dd9643fd615f6da379c4acb3e3a",
+          "after": 42
+        },
+        "start": 9,
+        "count": 20
+      }
+    }
+  }
+}

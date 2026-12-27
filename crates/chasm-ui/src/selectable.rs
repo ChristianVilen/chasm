@@ -440,6 +440,28 @@ impl TextSelection {
         }
     }
 
+    /// Has the paragraph at each key go to `to` of it, or be dropped with
+    /// none, for content that moved to other keys in the same order. The
+    /// selection goes with its ends, or is cleared if one is dropped.
+    pub fn move_keys(&mut self, to: impl Fn(Key) -> Option<Key>, cx: &mut Context<Self>) {
+        self.texts = (std::mem::take(&mut self.texts).into_iter())
+            .filter_map(|(key, text)| Some((to(key)?, text)))
+            .collect();
+        let moved = |pos: Option<Pos>| {
+            let pos = pos?;
+            Some(Pos {
+                key: to(pos.key)?,
+                ..pos
+            })
+        };
+        let (anchor, head) = (moved(self.anchor), moved(self.head));
+        if anchor.is_some() && head.is_some() {
+            (self.anchor, self.head) = (anchor, head);
+        } else {
+            self.clear(cx);
+        }
+    }
+
     /// Drops the paragraphs of `bodies`, for a body drawn again with fewer;
     /// those it draws register again as they prepaint.
     pub fn forget_body(&mut self, bodies: Range<usize>) {
@@ -1003,6 +1025,35 @@ fn floor_boundary(text: &str, mut offset: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Content put between the selected paragraphs leaves the selection on
+    /// the same text; a selected paragraph that goes takes it along.
+    #[gpui::test]
+    fn a_selection_goes_with_paragraphs_that_move(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(TextSelection::new);
+        let at = |y: f32| Bounds::new(point(px(0.), px(y)), gpui::size(px(100.), px(10.)));
+        state.update(cx, |s, cx| {
+            for (body, text) in ["one", "two", "three"].into_iter().enumerate() {
+                let at = at(body as f32 * 10.);
+                s.register((body, 0), text.into(), at, at, Rc::new(|_| 0));
+            }
+            let pos = |body, offset| {
+                Some(Pos {
+                    key: (body, 0),
+                    offset,
+                })
+            };
+            (s.anchor, s.head) = (pos(1, 1), pos(2, 3));
+            let before = s.selected_text();
+            assert!(before.starts_with("wo"), "{before}");
+            s.move_keys(|key| Some((key.0 + 5, key.1)), cx);
+            assert_eq!(s.anchor, pos(6, 1));
+            assert_eq!(s.head, pos(7, 3));
+            assert_eq!(s.selected_text(), before);
+            s.move_keys(|key| (key.0 != 7).then_some(key), cx);
+            assert_eq!(s.selected_text(), "");
+        });
+    }
 
     /// A box scrolled inside the surface paints its text past its clip; a
     /// point beside what shows lands in what shows, not in the hidden text.

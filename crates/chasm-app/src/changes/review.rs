@@ -352,7 +352,8 @@ const MOST_ROWS: u64 = 20_000;
 /// lines `(added, deleted)`, before its patch is read: stacked, or side
 /// by side, where a deleted line and an added one share a row. A new or
 /// deleted file is one hunk with no context; a modified one has
-/// [`CONTEXT`] either side of each hunk and a gap between hunks.
+/// [`CONTEXT`] either side of each hunk, and a row for the unchanged lines
+/// between hunks, before the first and after the last.
 pub fn estimated_rows(status: char, (added, deleted): (u64, u64), split: bool) -> usize {
     let changed = match split {
         true => added.max(deleted),
@@ -362,7 +363,7 @@ pub fn estimated_rows(status: char, (added, deleted): (u64, u64), split: bool) -
         'A' | 'D' => changed,
         _ => {
             let hunks = (added + deleted).div_ceil(LINES_PER_HUNK).max(1);
-            changed + hunks * 2 * CONTEXT + (hunks - 1)
+            changed + hunks * 2 * CONTEXT + (hunks + 1)
         }
     };
     rows.clamp(1, MOST_ROWS) as usize
@@ -379,14 +380,14 @@ mod tests {
         assert_eq!(estimated_rows('A', (40, 0), false), 40);
         assert_eq!(estimated_rows('D', (0, 12), true), 12);
         // A small change is one hunk with context either side.
-        assert_eq!(estimated_rows('M', (2, 0), false), 2 + 6);
-        assert_eq!(estimated_rows('M', (1, 1), false), 2 + 6);
+        assert_eq!(estimated_rows('M', (2, 0), false), 2 + 6 + 2);
+        assert_eq!(estimated_rows('M', (1, 1), false), 2 + 6 + 2);
         // Side by side, a deleted line and its replacement share a row.
-        assert_eq!(estimated_rows('M', (1, 1), true), 1 + 6);
-        // A larger one is several hunks, with a gap between each.
-        assert_eq!(estimated_rows('M', (20, 12), false), 32 + 2 * 6 + 1);
+        assert_eq!(estimated_rows('M', (1, 1), true), 1 + 6 + 2);
+        // A larger one is several hunks, with a gap around each.
+        assert_eq!(estimated_rows('M', (20, 12), false), 32 + 2 * 6 + 3);
         // Never nothing, and never past what is read.
-        assert_eq!(estimated_rows('M', (0, 0), false), 6);
+        assert_eq!(estimated_rows('M', (0, 0), false), 6 + 2);
         assert_eq!(estimated_rows('A', (0, 0), false), 1);
         assert_eq!(estimated_rows('A', (90_000, 0), false), 20_000);
     }
@@ -404,7 +405,8 @@ mod tests {
             .collect();
         let hunk: Vec<&str> = hunk.iter().map(String::as_str).collect();
         let patch = rows(&[((10, 10), &hunk), ((200, 200), &hunk)]);
-        assert_eq!(estimated_rows('M', (10, 10), false), patch.rows.len());
+        // And the unchanged lines before the first and after the last.
+        assert_eq!(estimated_rows('M', (10, 10), false), patch.rows.len() + 2);
     }
 
     /// A diff of hunks, each its old and new start and its lines as a
