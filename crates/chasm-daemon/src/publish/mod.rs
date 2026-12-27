@@ -1424,8 +1424,8 @@ pub(super) fn submit_reply<T>(
 /// Ends a `FilesMoved` watch registration on every exit path (queue overload,
 /// disconnect skip, shutdown cancellation, panic, or normal completion).
 struct AskedGuard {
-    watches: Arc<crate::watch::Watches>,
-    asked: crate::watch::Asked,
+    watches: Arc<crate::fs_watch::Watches>,
+    asked: crate::fs_watch::Asked,
 }
 
 impl Drop for AskedGuard {

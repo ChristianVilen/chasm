@@ -4,7 +4,7 @@
 //! Showing a worktree's changes asks several times over which branch it
 //! merges into, where it left it, and what each has committed. Files being
 //! written move none of these. Each answer is kept under the `shared` count
-//! of [`crate::watch::Watches::diff_stamp`] taken before git ran, so one
+//! of [`crate::fs_watch::Watches::diff_stamp`] taken before git ran, so one
 //! read while a branch moved isn't kept as current past it. What the count
 //! doesn't cover, such as the commits a caller has at hand and the
 //! project's config file, is part of the key.

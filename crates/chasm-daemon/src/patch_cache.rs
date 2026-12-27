@@ -4,7 +4,7 @@
 //! The first patch asked of a scope reads every file's changes with one
 //! `git diff`; the rest are cut out of it, so picking file after file in a
 //! review costs the first pick. What was read is kept under the count of
-//! [`crate::watch::Watches::stamp`] taken before git ran: a change to the
+//! [`crate::fs_watch::Watches::stamp`] taken before git ran: a change to the
 //! files, the index or the branches moves the count, and a patch asked
 //! after it reads the scope again. A change made while git ran moves it
 //! too, so what was read is never kept as current past it. The branch's

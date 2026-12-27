@@ -560,7 +560,7 @@ pub(crate) fn files_moved(
     shared: &Shared,
     worktree: &WorktreeRef,
     seen: u64,
-    asked: crate::watch::Asked,
+    asked: crate::fs_watch::Asked,
     gone: &dyn Fn() -> bool,
 ) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };

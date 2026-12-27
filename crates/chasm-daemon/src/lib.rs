@@ -59,6 +59,7 @@ pub(crate) mod folder;
 pub(crate) mod fork;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod freedesktop_trash;
+mod fs_watch;
 mod git_lease;
 mod github_inbox;
 pub(crate) mod handover;
@@ -142,7 +143,6 @@ pub mod titles;
 mod transcripts;
 pub(crate) mod transfer;
 mod usage;
-mod watch;
 pub(crate) mod watches;
 pub mod worktree;
 mod worktree_history;
@@ -318,7 +318,7 @@ pub struct Shared {
     /// What apps show, and the merge-removal checker's wake-up.
     pub(crate) merge_removals: merge_removal::State,
     /// The worktrees clients wait on for their files to change.
-    pub(crate) watches: Arc<watch::Watches>,
+    pub(crate) watches: Arc<fs_watch::Watches>,
     /// Whether each profile's harnesses are signed in.
     pub(crate) logins: Arc<signin::Logins>,
     /// Per-request serialization and cancellation for durable remote launches.

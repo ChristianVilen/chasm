@@ -48,7 +48,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::global::{GlobalMsg, WorktreeDiffs};
 use super::upstream::{Main, UpstreamMsg};
 use crate::asks::{Aside, LIMIT};
-use crate::watch::{RETRY, Stamp, Watches};
+use crate::fs_watch::{RETRY, Stamp, Watches};
 
 /// How long later loads wait for one.
 const PATIENCE: Duration = Duration::from_millis(200);
