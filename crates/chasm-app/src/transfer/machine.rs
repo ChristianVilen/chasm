@@ -2140,6 +2140,18 @@ pub(crate) struct UseCurrentFilesMachine {
     sent: Option<CurrentFiles>,
 }
 
+/// What a preview of the files to send starts from.
+struct PreviewSetup {
+    pairing_id: Option<String>,
+    dest_project: ProjectId,
+    dest_root: String,
+    mode: TransferMode,
+    trust_setup: bool,
+    stale_error: Option<String>,
+    /// The branch named already, if any.
+    branch: Option<String>,
+}
+
 impl UseCurrentFilesMachine {
     pub(crate) fn new(ctx: UseCurrentFilesContext) -> (Self, Vec<Effect>) {
         let query = TransferFetch::ListPairings {
@@ -2333,31 +2345,30 @@ impl UseCurrentFilesMachine {
             Some((_, f)) => (f.token.mode, f.trust_setup, Some(f.branch.clone())),
             None => (TransferMode::WorkingTree {}, false, None),
         };
-        self.enter_preview(
-            Some(pairing_id),
+        self.enter_preview(PreviewSetup {
+            pairing_id: Some(pairing_id),
             dest_project,
             dest_root,
             mode,
             trust_setup,
-            None,
+            stale_error: None,
             branch,
-        )
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn enter_preview(
-        &mut self,
-        pairing_id: Option<String>,
-        dest_project: ProjectId,
-        dest_root: String,
-        mode: TransferMode,
-        trust_setup: bool,
-        stale_error: Option<String>,
-        existing_branch: Option<String>,
-    ) -> Vec<Effect> {
+    fn enter_preview(&mut self, setup: PreviewSetup) -> Vec<Effect> {
+        let PreviewSetup {
+            pairing_id,
+            dest_project,
+            dest_root,
+            mode,
+            trust_setup,
+            stale_error,
+            branch,
+        } = setup;
         self.op_gen += 1;
         let (branch, need_branches) = BranchSelection::from_cached(
-            existing_branch,
+            branch,
             self.ctx.local_branch.as_deref().unwrap_or("task"),
             "remote",
             self.cached_remote_branches.as_deref(),
@@ -2394,29 +2405,15 @@ impl UseCurrentFilesMachine {
         effects
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Back to the preview with what was sent, and why it wasn't.
     fn bounce_to_preview(
         &mut self,
-        pairing_id: Option<String>,
-        dest_project: ProjectId,
-        dest_root: String,
-        mode: TransferMode,
-        branch: String,
+        setup: PreviewSetup,
         prompt: String,
-        trust_setup: bool,
-        stale_error: Option<String>,
         error: Option<String>,
     ) -> Vec<Effect> {
         self.ctx.prompt = prompt;
-        let effects = self.enter_preview(
-            pairing_id,
-            dest_project,
-            dest_root,
-            mode,
-            trust_setup,
-            stale_error,
-            Some(branch),
-        );
+        let effects = self.enter_preview(setup);
         if error.is_some()
             && let UseCurrentFilesState::Previewing { error: slot, .. } = &mut self.state
         {
@@ -2593,15 +2590,15 @@ impl UseCurrentFilesMachine {
                     TransferMode::WorkingTree {}
                 };
                 self.ctx.prompt = prompt;
-                self.enter_preview(
+                self.enter_preview(PreviewSetup {
                     pairing_id,
                     dest_project,
                     dest_root,
-                    next_mode,
+                    mode: next_mode,
                     trust_setup,
-                    None,
-                    Some(branch.name),
-                )
+                    stale_error: None,
+                    branch: Some(branch.name),
+                })
             }
             UseCurrentFilesEvent::ToggleTrustSetup(next) => {
                 if let UseCurrentFilesState::Previewing { trust_setup, .. } = &mut self.state {
@@ -2624,15 +2621,15 @@ impl UseCurrentFilesMachine {
                     return Vec::new();
                 };
                 self.ctx.prompt = prompt;
-                self.enter_preview(
+                self.enter_preview(PreviewSetup {
                     pairing_id,
                     dest_project,
                     dest_root,
                     mode,
                     trust_setup,
-                    None,
-                    Some(branch.name),
-                )
+                    stale_error: None,
+                    branch: Some(branch.name),
+                })
             }
             UseCurrentFilesEvent::PreviewReady { op_gen, result } => {
                 if op_gen != self.op_gen {
@@ -2823,14 +2820,16 @@ impl UseCurrentFilesMachine {
                             other => (None, Some(other.into_message())),
                         };
                         return self.bounce_to_preview(
-                            pairing_id,
-                            dest_project,
-                            dest_root,
-                            mode,
-                            branch,
+                            PreviewSetup {
+                                pairing_id,
+                                dest_project,
+                                dest_root,
+                                mode,
+                                trust_setup,
+                                stale_error: stale,
+                                branch: Some(branch),
+                            },
                             prompt,
-                            trust_setup,
-                            stale,
                             err,
                         );
                     }
@@ -2890,14 +2889,16 @@ impl UseCurrentFilesMachine {
                 };
                 if let Err(error) = result {
                     return self.bounce_to_preview(
-                        pairing_id,
-                        dest_project,
-                        dest_root,
-                        mode,
-                        branch,
+                        PreviewSetup {
+                            pairing_id,
+                            dest_project,
+                            dest_root,
+                            mode,
+                            trust_setup,
+                            stale_error: None,
+                            branch: Some(branch),
+                        },
                         prompt,
-                        trust_setup,
-                        None,
                         Some(error),
                     );
                 }
@@ -2957,14 +2958,16 @@ impl UseCurrentFilesMachine {
                 };
                 if let Err(error) = result {
                     return self.bounce_to_preview(
-                        pairing_id,
-                        dest_project,
-                        dest_root,
-                        mode,
-                        branch,
+                        PreviewSetup {
+                            pairing_id,
+                            dest_project,
+                            dest_root,
+                            mode,
+                            trust_setup,
+                            stale_error: None,
+                            branch: Some(branch),
+                        },
                         prompt,
-                        trust_setup,
-                        None,
                         Some(error),
                     );
                 }
@@ -3014,14 +3017,16 @@ impl UseCurrentFilesMachine {
                 };
                 if let Err(error) = result {
                     return self.bounce_to_preview(
-                        pairing_id,
-                        dest_project,
-                        dest_root,
-                        mode,
-                        branch,
+                        PreviewSetup {
+                            pairing_id,
+                            dest_project,
+                            dest_root,
+                            mode,
+                            trust_setup,
+                            stale_error: None,
+                            branch: Some(branch),
+                        },
                         prompt,
-                        trust_setup,
-                        None,
                         Some(error),
                     );
                 }
