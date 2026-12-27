@@ -12,6 +12,8 @@
 //! | `in.log` | shim | Framed [`InRecord`]s, one per state of each `Write` |
 //! | `exit.json` | shim | [`ExitInfo`], once the child has exited |
 //! | `last_frame.bin` | PTY shim | The screen the child left, as one framed full `Frame` without scrollback, written before `exit.json` |
+//! | `saved` | agent shim | Empty; deleted while output waits for room on a full disk, [`output_held`] |
+//! | `keeps_saved` | agent shim | Empty; says that the shim keeps `saved`. Both are deleted once `exit.json` is written |
 //! | `abandoned` | chasmd | Empty; written by recovery under the lock when a run never recorded a child. A shim refuses a directory that has it |
 //! | `shim.log` | shim | The shim's own diagnostics |
 //! | `pastes/` | terminal viewer | Private clipboard PNGs until the PTY child exits |
@@ -57,6 +59,14 @@ pub const PASTES: &str = "pastes";
 /// [`SpoolBroken`], written once `out.bin` or `out.idx` stops taking the
 /// child's stdout.
 pub const SPOOL_BROKEN: &str = "spool_broken.json";
+
+/// There while the shim holds no stdout that waits for room on a full disk.
+/// Deleting it says that some does: a full file system may refuse a new file,
+/// a new name for one and, if it copies on write, a byte written over
+/// another, but lets files go.
+pub const SAVED: &str = "saved";
+/// There until the run's end is recorded, if its shim keeps [`SAVED`].
+pub const KEEPS_SAVED: &str = "keeps_saved";
 
 /// Only the run's private clipboard directory belongs to the terminal.
 /// A dropped path never enters it.
@@ -359,6 +369,23 @@ pub fn open_append(path: &Path) -> io::Result<File> {
         .append(true)
         .create(true)
         .open(path)
+}
+
+/// Opens `path` for reading and writing at any offset, creating it with mode
+/// 0600.
+pub fn open_anywhere(path: &Path) -> io::Result<File> {
+    chasm_core::os::private_file()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+/// Whether the shim of the run in `dir`, which has no `exit.json`, died
+/// holding stdout it couldn't save ([`SAVED`]).
+pub fn output_held(dir: &Path) -> bool {
+    dir.join(KEEPS_SAVED).exists() && !dir.join(SAVED).exists()
 }
 
 fn create_private(path: &Path) -> io::Result<File> {

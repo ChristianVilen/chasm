@@ -22,7 +22,20 @@
 //! so `HelloAck::out_start` is always 0. `Ack` is ignored: the exit is
 //! finalized once output is drained and synced.
 //!
-//! Locks are taken in the order `in_log`, `redactor`, `spool`, `state`. Holding
+//! # A full disk
+//!
+//! Output is kept in memory until it is known to be on disk ([`Tail`]): a
+//! file system may find out that it is full only as it writes a file back,
+//! and forget what it had taken. While the disk is full nothing more is read,
+//! so the child waits as for any slow reader, and what is kept is written
+//! again until it is on disk. A shim whose child has ended waits too, for as
+//! long as it takes: the end can't be recorded on a full disk either. If it is
+//! killed meanwhile, [`SAVED`] is gone, which says that output is missing.
+//!
+//! # Locks
+//!
+//! Locks are taken in the order `in_log`, `redactor`, `held`, `syncing`,
+//! `spool`, `state`. Holding
 //! `in_log` serializes the write path with controller takeover and with the
 //! child's exit: once a new controller has its `HelloAck`, or `exit.json` is
 //! being written, no earlier `Write` can still be on its way into `in.log`.
@@ -43,6 +56,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chasm_shim_protocol::framing::HEADER_LEN;
 use chasm_shim_protocol::{
     Event, Features, MAX_WRITE, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg,
     write_msg,
@@ -60,11 +74,14 @@ use chasm_run::procs;
 #[cfg(unix)]
 use chasm_run::sample;
 use chasm_run::session_dir::{
-    self, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT,
-    OUT_IDX, RUN_TOKEN_ENV, SPOOL_BROKEN, SpoolBroken,
+    self, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, KEEPS_SAVED,
+    OUT, OUT_IDX, RUN_TOKEN_ENV, SAVED, SPOOL_BROKEN, SpoolBroken,
 };
 
 const CHUNK: usize = 64 * 1024;
+/// Output not known to be on disk is kept in memory up to about this much;
+/// then it is synced before more is read.
+const UNSYNCED_MAX: usize = 8 << 20;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 /// How long until output a full disk didn't take is tried again.
 const FULL_RETRY: Duration = Duration::from_millis(500);
@@ -105,12 +122,15 @@ pub fn run(dir: &Path) -> Result<(), String> {
         out_file: files.out_read,
         idx_file: files.idx_sync,
         err_file: files.err_sync,
+        held: Mutex::new(false),
+        syncing: Mutex::new(()),
         spool: Mutex::new(files.spool),
         in_log: Mutex::new(files.in_log),
         state: Mutex::new(State::default()),
         changed: Condvar::new(),
         stdin_tx: Mutex::new(Some(stdin_tx)),
         stdin_queued: AtomicUsize::new(0),
+        drain_saves: AtomicBool::new(false),
         private: AtomicBool::new(false),
         private_claude: AtomicBool::new(false),
         #[cfg(unix)]
@@ -228,9 +248,8 @@ impl SpoolFiles {
     /// Opens the files of a fresh session, syncing after a stdout line
     /// with one of `markers`.
     fn open(dir: &Path, markers: &[String]) -> Result<Self, String> {
-        let open = |name: &str| -> Result<File, String> {
-            let file = session_dir::open_append(&dir.join(name))
-                .map_err(|e| format!("cannot open {name}: {e}"))?;
+        let open = |name: &str, how: fn(&Path) -> io::Result<File>| -> Result<File, String> {
+            let file = how(&dir.join(name)).map_err(|e| format!("cannot open {name}: {e}"))?;
             match file.metadata() {
                 Ok(m) if m.len() == 0 => Ok(file),
                 Ok(_) => Err(format!("{name} is not empty in a session that never ran")),
@@ -238,26 +257,26 @@ impl SpoolFiles {
             }
         };
         let clone = |file: &File| file.try_clone().map_err(|e| e.to_string());
-        let (out, err, idx, in_log) = (open(OUT)?, open(ERR)?, open(OUT_IDX)?, open(IN_LOG)?);
+        let (append, anywhere) = (session_dir::open_append, session_dir::open_anywhere);
+        let (out, idx) = (open(OUT, anywhere)?, open(OUT_IDX, anywhere)?);
+        let (err, in_log) = (open(ERR, append)?, open(IN_LOG, anywhere)?);
+        // In this order: between the two, nothing is held yet either.
+        open(SAVED, anywhere)?;
+        open(KEEPS_SAVED, anywhere)?;
         Ok(Self {
             out_read: clone(&out)?,
             idx_sync: clone(&idx)?,
             err_sync: clone(&err)?,
             spool: Spool {
-                out,
+                out: Tail::new(out),
                 err,
-                idx,
-                out_end: 0,
-                idx_len: 0,
+                idx: Tail::new(idx),
+                idx_ends: VecDeque::new(),
                 marked: MarkerScan::new(markers),
                 obs_seq: 0,
                 dirty: false,
-                synced_out: 0,
                 err_end: 0,
                 synced_err: 0,
-                unwritten: Vec::new(),
-                #[cfg(test)]
-                room: None,
                 broken: None,
                 broken_recorded: false,
                 closed: false,
@@ -268,6 +287,8 @@ impl SpoolFiles {
                 states: HashMap::new(),
                 unlogged: VecDeque::new(),
                 torn: None,
+                uncut: false,
+                full: false,
             },
         })
     }
@@ -280,6 +301,12 @@ struct Shim {
     out_file: File,
     idx_file: File,
     err_file: File,
+    /// Whether [`SAVED`] is deleted.
+    held: Mutex<bool>,
+    /// Held by each sync of `out.bin`: a failure is told only once, to
+    /// whoever syncs first, and another must not take its own success for
+    /// the output being on disk.
+    syncing: Mutex<()>,
     spool: Mutex<Spool>,
     in_log: Mutex<InLog>,
     state: Mutex<State>,
@@ -292,6 +319,9 @@ struct Shim {
     /// ([`stdin_cost`]), within [`STDIN_BUDGET`]. Raised under the `in.log`
     /// lock.
     stdin_queued: AtomicUsize,
+    /// Whether the reader of the child's stdout waits for what it read to be
+    /// saved, with more perhaps left in the pipe.
+    drain_saves: AtomicBool,
     /// Once a private request goes out, late replies must remain private
     /// for the rest of the run, even across a controller replacement.
     private: AtomicBool,
@@ -325,36 +355,95 @@ struct Settlement {
     outcome: String,
 }
 
-/// The output files. `out_end` here leads `State::out_end`: bytes are
+/// A file that only grows, and the end of it that isn't known to be on disk,
+/// which is kept to be written again. What was written is never cut back: a
+/// reader may have it, and a full disk may refuse that too.
+struct Tail {
+    file: File,
+    /// How much of it is known to be on disk.
+    synced: u64,
+    /// How much of it the file has taken.
+    written: u64,
+    /// All of it from `synced` on, written or not.
+    bytes: Vec<u8>,
+}
+
+impl Tail {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            synced: 0,
+            written: 0,
+            bytes: Vec::new(),
+        }
+    }
+
+    fn end(&self) -> u64 {
+        self.synced + self.bytes.len() as u64
+    }
+
+    fn is_written(&self) -> bool {
+        self.written == self.end()
+    }
+
+    /// Writes what the file hasn't taken, or as much as it takes. `name` is
+    /// the file's for [`full_for_test`].
+    fn write(&mut self, name: &str) -> io::Result<()> {
+        while !self.is_written() {
+            let left = &self.bytes[(self.written - self.synced) as usize..];
+            let left = full_for_test(name).map_or(&left[..left.len() / 2], |()| left);
+            if left.is_empty() {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            match self.file.write_at(left, self.written) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => self.written += n as u64,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Up to `len` of its bytes from `offset` on, unless they are on disk: the
+    /// file may have lost them to a failed sync.
+    fn unsynced(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        let left = self
+            .bytes
+            .get(offset.checked_sub(self.synced)? as usize..)?;
+        Some(&left[..len.min(left.len())])
+    }
+
+    /// The first `len` bytes of the file are on disk.
+    fn synced_to(&mut self, len: u64) {
+        self.bytes.drain(..(len - self.synced) as usize);
+        self.synced = len;
+    }
+}
+
+/// The output files. `out.written` here leads `State::out_end`: bytes are
 /// written here first, then published.
 struct Spool {
-    out: File,
+    out: Tail,
     err: File,
-    idx: File,
-    out_end: u64,
-    idx_len: u64,
+    idx: Tail,
+    /// Where each record of `out.idx` that isn't written ends.
+    idx_ends: VecDeque<u64>,
     /// Whether the stdout line in progress has a sync marker.
     marked: MarkerScan,
     /// Last observation number handed out, shared by `out.idx` and `in.log`.
     /// A number is taken and its record appended under the spool lock, and
-    /// given back if the append fails, so the records hold every number up
+    /// given back if the append fails; while index records wait for room on
+    /// the disk, `in.log` gets none. So the records hold every number up
     /// to this one, and a reader that sees one has every earlier one.
     obs_seq: u64,
     dirty: bool,
-    /// How much of `out.bin` and its index is known to be on disk.
-    synced_out: u64,
     /// Bytes of stderr given to `err.bin`, and how many of them are known
     /// to be on disk.
     err_end: u64,
     synced_err: u64,
-    /// Stdout the full disk didn't take, which goes in before any later. No
-    /// more is read meanwhile, so the child waits once its pipe is full.
-    unwritten: Vec<u8>,
-    /// How much of a write the disk takes, in a test of a full one.
-    #[cfg(test)]
-    room: Option<usize>,
-    /// `out.bin` or `out.idx` failed to take a write, other than for a full
-    /// disk, or a sync. Later stdout is read
+    /// `out.bin` or `out.idx` failed to take a write or a sync, other than
+    /// for a full disk. Later stdout is read
     /// and dropped, so the child never blocks on a full pipe, and writes
     /// are refused: the sender couldn't see their effect.
     broken: Option<SpoolBroken>,
@@ -370,93 +459,85 @@ impl Spool {
         self.obs_seq
     }
 
-    /// Appends stdout bytes and an index record per completed line. Returns
-    /// whether a line with a sync marker completed, which calls for a sync. On a
-    /// failed write, cuts both files back to their last complete state, and
-    /// keeps the bytes as [`Self::unwritten`] if the disk is full.
+    /// Takes stdout bytes, with an index record per completed line, and
+    /// writes them. What a full disk doesn't take [waits](Self::waits).
+    /// Returns whether a line with a sync marker completed, which calls for a
+    /// sync.
     fn append_out(&mut self, bytes: &[u8]) -> bool {
         if self.broken.is_some() {
             return false;
         }
-        let mut kept = std::mem::take(&mut self.unwritten);
-        let bytes = match kept.is_empty() {
-            true => bytes,
-            false => {
-                kept.extend_from_slice(bytes);
-                &kept
-            }
-        };
         let (wall_ms, mono_ns) = (now_us() / 1000, mono_ns());
-        let mut idx = Vec::new();
         let mut result = false;
-        let mut scan = self.marked.clone();
-        let mut obs_seq = self.obs_seq;
         let mut line_start = 0;
-        for (i, &b) in bytes.iter().enumerate() {
-            if b == b'\n' {
-                result |= scan.finish_line(&bytes[line_start..i]);
-                line_start = i + 1;
-                obs_seq += 1;
-                let record = IdxRecord {
-                    out_offset: self.out_end + i as u64 + 1,
-                    wall_ms,
-                    mono_ns,
-                    obs_seq,
-                };
-                idx.extend(encode_msg(&record).expect("index records encode"));
-            }
+        let from = self.out.end();
+        for i in memchr::memchr_iter(b'\n', bytes) {
+            result |= self.marked.finish_line(&bytes[line_start..i]);
+            line_start = i + 1;
+            let record = IdxRecord {
+                out_offset: from + i as u64 + 1,
+                wall_ms,
+                mono_ns,
+                obs_seq: self.next_obs(),
+            };
+            let record = encode_msg(&record).expect("index records encode");
+            self.idx.bytes.extend(record);
+            self.idx_ends.push_back(self.idx.end());
         }
-        scan.feed(&bytes[line_start..]);
-        if let Err(e) = self.write_out(bytes, &idx) {
-            let cut = self.out.set_len(self.out_end);
-            let cut = cut.and(self.idx.set_len(self.idx_len));
-            if cut.is_ok() && is_full(&e) {
-                self.unwritten = bytes.to_vec();
-                return false;
-            }
-            log!("cannot append stdout, dropping further output: {e}");
-            self.broken = Some(SpoolBroken {
-                out_offset: self.out_end,
-                error: e.to_string(),
-            });
-            return false;
-        }
-        self.marked = scan;
-        self.obs_seq = obs_seq;
-        self.out_end += bytes.len() as u64;
-        self.idx_len += idx.len() as u64;
-        self.dirty = true;
+        self.marked.feed(&bytes[line_start..]);
+        self.out.bytes.extend_from_slice(bytes);
+        self.write();
         result
     }
 
-    fn write_out(&mut self, bytes: &[u8], idx: &[u8]) -> io::Result<()> {
-        #[cfg(test)]
-        if let Some(room) = self.room
-            && room < bytes.len()
-        {
-            self.out.write_all(&bytes[..room])?;
-            return Err(io::ErrorKind::StorageFull.into());
+    /// Writes the output taken and not written, then its index.
+    fn write(&mut self) {
+        if self.broken.is_some() || !self.waits() {
+            return;
         }
-        self.out.write_all(bytes)?;
-        self.idx.write_all(idx)
+        self.dirty = true;
+        let written = self
+            .out
+            .write("write")
+            .and_then(|()| self.idx.write("index"));
+        while self
+            .idx_ends
+            .front()
+            .is_some_and(|&end| end <= self.idx.written)
+        {
+            self.idx_ends.pop_front();
+        }
+        if let Err(e) = written
+            && !is_full(&e)
+        {
+            log!("cannot append stdout, dropping further output: {e}");
+            self.obs_seq -= self.idx_ends.len() as u64;
+            self.break_at(self.out.written, e.to_string());
+        }
     }
 
     /// Whether output waits for room on the disk.
     fn waits(&self) -> bool {
-        !self.unwritten.is_empty() && self.broken.is_none() && !self.closed
+        self.broken.is_none() && !(self.out.is_written() && self.idx.is_written())
     }
 
-    /// Takes no more output. What still waits for room is lost, which is
-    /// recorded.
-    fn close(&mut self) {
-        self.append_out(&[]);
-        if self.waits() {
-            self.broken = Some(SpoolBroken {
-                out_offset: self.out_end,
-                error: io::Error::from(io::ErrorKind::StorageFull).to_string(),
-            });
+    fn break_at(&mut self, out_offset: u64, error: String) {
+        self.broken.get_or_insert(SpoolBroken { out_offset, error });
+    }
+
+    /// `out.bin` or its index couldn't be synced. The system may have
+    /// dropped what it had yet to write, and reports the next sync as fine all
+    /// the same. So on a full disk everything since the last sync is written
+    /// again.
+    fn sync_failed(&mut self, name: &str, e: &io::Error) {
+        log!("cannot sync {name}: {e}");
+        if is_full(e) {
+            for file in [&mut self.out, &mut self.idx] {
+                file.written = file.synced;
+            }
+        } else {
+            self.break_at(self.out.synced, format!("cannot sync {name}: {e}"));
         }
-        self.closed = true;
     }
 
     fn append_err(&mut self, bytes: &[u8]) {
@@ -471,13 +552,45 @@ impl Spool {
     /// flushes the disk's own cache for every sync, of an unchanged file
     /// too, which takes milliseconds.
     fn out_synced(&self) -> bool {
-        self.synced_out > 0 && self.synced_out == self.out_end && self.broken.is_none()
+        self.out.synced > 0 && self.out.synced == self.out.end() && self.broken.is_none()
     }
 
     /// Whether `err.bin` is.
     fn err_synced(&self) -> bool {
         self.synced_err == self.err_end
     }
+}
+
+/// Test builds only: a file that makes the disk full while it is there. With
+/// `write` in it, files take only the start of what they are given and can't
+/// be cut back; with `index`, only `out.idx` does so. With `sync`, they take
+/// all of it, and lose it when they are synced. With `log`, `in.log` takes a
+/// record, and then can neither be synced nor be cut back.
+#[cfg(debug_assertions)]
+const TEST_FULL_ENV: &str = "CHASM_SHIM_TEST_FULL";
+
+/// Fails if a test makes the disk full for `what`.
+fn full_for_test(what: &str) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if let Some(file) = std::env::var_os(TEST_FULL_ENV)
+        && std::fs::read(file).is_ok_and(|on| on == what.as_bytes())
+    {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    let _ = what;
+    Ok(())
+}
+
+/// Syncs `file`, whose bytes `unsynced` a full disk in a test loses.
+fn sync(file: &File, unsynced: std::ops::Range<u64>) -> io::Result<()> {
+    if let Err(e) = full_for_test("sync") {
+        file.write_at(
+            &vec![0; (unsynced.end - unsynced.start) as usize],
+            unsynced.start,
+        )?;
+        return Err(e);
+    }
+    file.sync_data()
 }
 
 /// Whether a write failed for want of room, which may come back.
@@ -592,6 +705,11 @@ struct InLog {
     /// Why the file couldn't be cut back after a failed append: it may end
     /// in part of a record, so nothing more goes in.
     torn: Option<String>,
+    /// The full disk refused to have the file cut back, which comes before
+    /// the next append.
+    uncut: bool,
+    /// The last append failed as the disk is full.
+    full: bool,
 }
 
 impl InLog {
@@ -602,22 +720,56 @@ impl InLog {
             return Err(io::Error::other(format!("{IN_LOG} is torn: {torn}")));
         }
         let frame = encode_msg(record).map_err(io::Error::other)?;
-        let result = self
-            .file
-            .write_all(&frame)
-            .and_then(|()| self.file.sync_data());
+        let result = self.cut().and_then(|()| {
+            self.uncut = true;
+            let taken = full_for_test("write").map_or(frame.len() / 2, |()| frame.len());
+            let mut left = &frame[..taken];
+            while !left.is_empty() {
+                let at = self.len + (taken - left.len()) as u64;
+                match self.file.write_at(left, at) {
+                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                    Ok(n) => left = &left[n..],
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            for what in ["write", "sync", "log"] {
+                full_for_test(what)?;
+            }
+            self.file.sync_data()
+        });
+        self.full = result.as_ref().is_err_and(is_full);
         match result {
             Ok(()) => {
+                self.uncut = false;
                 self.len += frame.len() as u64;
                 Ok(())
             }
             Err(e) => {
-                if let Err(cut) = self.file.set_len(self.len) {
-                    self.torn = Some(format!("{e}, then cannot cut it back: {cut}"));
+                if let Err(cut) = self.cut() {
+                    // It may be all of the record: a wrong checksum has it
+                    // read as torn.
+                    let sum = &frame[4..HEADER_LEN];
+                    let wrong: Vec<u8> = sum.iter().map(|b| !b).collect();
+                    let _ = self.file.write_at(&wrong, self.len + 4);
+                    if !is_full(&cut) {
+                        self.torn = Some(format!("{e}, then cannot cut it back: {cut}"));
+                    }
                 }
                 Err(e)
             }
         }
+    }
+
+    /// Cuts off what a failed append left.
+    fn cut(&mut self) -> io::Result<()> {
+        if self.uncut {
+            full_for_test("write")?;
+            full_for_test("log")?;
+            self.file.set_len(self.len)?;
+            self.uncut = false;
+        }
+        Ok(())
     }
 }
 
@@ -661,20 +813,27 @@ impl Shim {
     }
 
     /// Syncs what changed since the last sync, `out.bin` before `out.idx`,
-    /// outside the spool lock. Output that fails to sync may be lost, so
-    /// the spool breaks where the last sync left off.
+    /// outside the spool lock.
     fn sync_spool(&self) {
-        let (end, out_synced, err_end, err_synced) = {
+        let _syncing = self.syncing.lock().unwrap();
+        let (out, idx, out_synced, err_end, err_synced) = {
             let spool = self.spool.lock().unwrap();
-            let (out, err) = (spool.out_synced(), spool.err_synced());
-            (spool.out_end, out, spool.err_end, err)
+            (
+                spool.out.synced..spool.out.written,
+                spool.idx.synced..spool.idx.written,
+                spool.out_synced(),
+                spool.err_end,
+                spool.err_synced(),
+            )
         };
         let mut failed = None;
         if !out_synced {
-            for (name, file) in [(OUT, &self.out_file), (OUT_IDX, &self.idx_file)] {
-                if let Err(e) = file.sync_data() {
-                    log!("cannot sync {name}: {e}");
-                    failed.get_or_insert_with(|| format!("cannot sync {name}: {e}"));
+            for (name, file, unsynced) in
+                [(OUT, &self.out_file, &out), (OUT_IDX, &self.idx_file, &idx)]
+            {
+                if let Err(e) = sync(file, unsynced.clone()) {
+                    failed = Some((name, e));
+                    break;
                 }
             }
         }
@@ -691,15 +850,47 @@ impl Shim {
             spool.synced_err = spool.synced_err.max(err_end);
         }
         match failed {
-            None => spool.synced_out = spool.synced_out.max(end),
-            Some(error) if spool.broken.is_none() => {
-                spool.broken = Some(SpoolBroken {
-                    out_offset: spool.synced_out,
-                    error,
-                });
+            None => {
+                spool.out.synced_to(out.end);
+                spool.idx.synced_to(idx.end);
             }
-            Some(_) => {}
+            Some((name, e)) => spool.sync_failed(name, &e),
         }
+    }
+
+    /// Writes the output that waits for room and syncs all of it. Returns
+    /// whether none waits any more, as [`SAVED`] then says too.
+    fn save(&self) -> bool {
+        let waits = {
+            let mut spool = self.spool.lock().unwrap();
+            spool.write();
+            spool.waits()
+        };
+        if !waits {
+            self.sync_spool();
+        }
+        self.note_held()
+    }
+
+    /// Has [`SAVED`] say whether output waits for room. Returns whether none
+    /// does.
+    fn note_held(&self) -> bool {
+        let mut held = self.held.lock().unwrap();
+        let waits = self.spool.lock().unwrap().waits();
+        if *held != waits {
+            let path = self.dir.join(SAVED);
+            let noted = if waits {
+                std::fs::remove_file(&path)
+            } else {
+                session_dir::open_anywhere(&path).map(drop)
+            };
+            match noted {
+                Ok(()) => *held = waits,
+                Err(e) if is_full(&e) => {}
+                Err(e) => log!("cannot note in {SAVED} whether output waits: {e}"),
+            }
+        }
+        !waits
     }
 
     fn unexpired(expires_us: u64) -> bool {
@@ -854,11 +1045,8 @@ impl Shim {
                             tx.send((None, refusals, None)).expect("stdin open");
                         } else {
                             let mut spool = self.spool.lock().unwrap();
-                            let out_offset = spool.out_end;
-                            spool.broken.get_or_insert(SpoolBroken {
-                                out_offset,
-                                error: "provider request overflow".into(),
-                            });
+                            let out_offset = spool.out.written;
+                            spool.break_at(out_offset, "provider request overflow".into());
                             drop(spool);
                             self.record_broken();
                         }
@@ -897,22 +1085,21 @@ impl Shim {
             match stream {
                 Stream::Err => spool.append_err(&data),
                 Stream::Out => {
-                    let mut result = spool.append_out(&data);
+                    let mut save = spool.append_out(&data);
                     drop(guard);
-                    while spool.waits() {
-                        drop(spool);
-                        thread::sleep(FULL_RETRY);
-                        spool = self.spool.lock().unwrap();
-                        result |= spool.append_out(&[]);
-                    }
-                    let end = spool.out_end;
-                    if result {
+                    save |= spool.waits() || spool.out.bytes.len() > UNSYNCED_MAX;
+                    if save {
                         spool.dirty = false;
                     }
                     drop(spool);
-                    if result {
-                        self.sync_spool();
+                    if save {
+                        self.drain_saves.store(true, Ordering::Release);
+                        while !self.save() {
+                            thread::sleep(FULL_RETRY);
+                        }
+                        self.drain_saves.store(false, Ordering::Release);
                     }
+                    let end = self.spool.lock().unwrap().out.written;
                     self.record_broken();
                     self.publish_end(end);
                 }
@@ -931,10 +1118,14 @@ impl Shim {
             if spool.closed {
                 return;
             }
+            let waits = spool.waits();
             let dirty = std::mem::take(&mut spool.dirty);
             drop(spool);
-            if dirty {
-                self.sync_spool();
+            // What waits may have been taken by another thread than the drain,
+            // which then doesn't publish it.
+            if (dirty || waits) && self.save() && waits {
+                let end = self.spool.lock().unwrap().out.written;
+                self.publish_end(end);
             }
             self.record_broken();
         }
@@ -950,10 +1141,7 @@ impl Shim {
         if spool.broken.is_some() {
             return false;
         }
-        spool.broken = Some(SpoolBroken {
-            out_offset: spool.out_end,
-            error: format!("{IN_LOG}: {torn}"),
-        });
+        spool.break_at(spool.out.written, format!("{IN_LOG}: {torn}"));
         true
     }
 
@@ -977,10 +1165,15 @@ impl Shim {
         let mut spool = self.spool.lock().unwrap();
         if !spool.closed {
             spool.append_out(marker);
-            let end = spool.out_end;
+            let (end, waits) = (spool.out.written, spool.waits());
             drop(spool);
             self.record_broken();
-            self.publish_end(end);
+            // The flusher publishes it once it is written.
+            if waits {
+                self.note_held();
+            } else {
+                self.publish_end(end);
+            }
         }
     }
 
@@ -1128,7 +1321,9 @@ impl Shim {
         while let Some(&(req_id, state)) = log.unlogged.front() {
             let mut spool = self.spool.lock().unwrap();
             // The run's end is out: an outcome now would come after it.
-            if spool.closed {
+            // One while index records wait would be numbered after them and
+            // seen before.
+            if spool.closed || spool.waits() {
                 return;
             }
             let obs_seq = spool.next_obs();
@@ -1327,7 +1522,16 @@ impl Shim {
     /// which `child_exited` can't change without that lock.
     fn accept_write(&self, log: &mut InLog, epoch: u64, req_id: u128, bytes: Vec<u8>) -> Event {
         let mut redactor = self.redactor.lock().unwrap();
+        let syncing = self.syncing.lock().unwrap();
         let mut spool = self.spool.lock().unwrap();
+        // The output the sender could have seen must outlive the record.
+        if spool.broken.is_none()
+            && !spool.waits()
+            && !spool.out_synced()
+            && let Err(e) = sync(&self.out_file, spool.out.synced..spool.out.written)
+        {
+            spool.sync_failed(OUT, &e);
+        }
         if let Some(broken) = &spool.broken {
             let detail = format!("the output spool is broken: {}", broken.error);
             drop(spool);
@@ -1335,20 +1539,21 @@ impl Shim {
             self.record_broken();
             return refused(Refusal::Unavailable, Some(req_id), detail);
         }
+        if spool.waits() {
+            drop((spool, syncing));
+            self.note_held();
+            let detail = "the disk is full, and output waits to be saved";
+            return refused(Refusal::Unavailable, Some(req_id), detail);
+        }
         let record = InRecord::Accepted {
             req_id,
             epoch,
-            out_offset: spool.out_end,
+            out_offset: spool.out.written,
             obs_seq: spool.next_obs(),
             wall_ms: now_us() / 1000,
             payload: bytes,
         };
-        // The output the sender could have seen must outlive the record.
-        let synced = match spool.out_synced() {
-            true => Ok(()),
-            false => self.out_file.sync_data(),
-        };
-        if let Err(e) = synced.and_then(|()| log.append(&record)) {
+        if let Err(e) = log.append(&record) {
             spool.obs_seq -= 1;
             let torn = self.break_if_torn(log, &mut spool);
             drop(spool);
@@ -1359,6 +1564,7 @@ impl Shim {
             return refused(Refusal::Unavailable, Some(req_id), detail);
         }
         drop(spool);
+        drop(syncing);
         log.states.insert(req_id, WriteState::Accepted);
         let InRecord::Accepted { payload, .. } = record else {
             unreachable!()
@@ -1456,16 +1662,24 @@ impl Shim {
                     len,
                     generation,
                 } => {
-                    let bytes = &mut buf[..len];
-                    let sent = self.out_file.read_exact_at(bytes, offset).is_ok()
-                        && write_msg(
-                            &mut stream,
-                            &Event::Data {
-                                offset,
-                                bytes: bytes.to_vec(),
-                            },
-                        )
-                        .is_ok();
+                    let (unsynced, synced) = {
+                        let spool = self.spool.lock().unwrap();
+                        let unsynced = spool.out.unsynced(offset, len).map(<[u8]>::to_vec);
+                        (unsynced, spool.out.synced)
+                    };
+                    let bytes = match unsynced {
+                        Some(bytes) => Some(bytes),
+                        None => {
+                            let len = len.min((synced - offset) as usize);
+                            let bytes = &mut buf[..len];
+                            let read = self.out_file.read_exact_at(bytes, offset);
+                            read.is_ok().then(|| bytes.to_vec())
+                        }
+                    };
+                    let len = bytes.as_ref().map_or(0, Vec::len);
+                    let sent = bytes.is_some_and(|bytes| {
+                        write_msg(&mut stream, &Event::Data { offset, bytes }).is_ok()
+                    });
                     if sent
                         && let Some(conn) = self.state().conns.get_mut(&id)
                         && conn.attach_gen == generation
@@ -1523,7 +1737,10 @@ impl Shim {
 
     /// After the child is reaped: ends leftover descendants, killing those
     /// that outlast SIGTERM, collects the rest of its output, writes
-    /// `exit.json` and lets clients see `Exited`.
+    /// `exit.json` and lets clients see `Exited`. On a full disk it waits for
+    /// room, serving its socket meanwhile, so a chasmd that starts attaches
+    /// to it as to any other: ending without `exit.json` would lose the
+    /// output, and chasmd couldn't record the end either.
     fn finish(
         &self,
         status: std::process::ExitStatus,
@@ -1540,22 +1757,45 @@ impl Shim {
         let strays = std::mem::take(&mut *self.strays.lock().unwrap());
         #[cfg(unix)]
         common::end_leftovers(&self.info, unsafe { libc::getsid(0) }, &strays);
-        let deadline = Instant::now() + DRAIN_GRACE;
-        for _ in 0..3 {
+        let mut deadline = Instant::now() + DRAIN_GRACE;
+        let mut open = 3;
+        while open > 0 {
             let left = deadline.saturating_duration_since(Instant::now());
-            if done.recv_timeout(left).is_err() {
-                log!("output or input still open after the child exited; closing the spool");
-                break;
+            match done.recv_timeout(left.min(FULL_RETRY)) {
+                Ok(()) => open -= 1,
+                // More may be in the pipe behind what waits for the disk.
+                Err(_) if self.spool.lock().unwrap().waits() => {
+                    deadline = Instant::now() + DRAIN_GRACE;
+                }
+                // A slow disk took the time.
+                Err(_) if left.is_zero() && self.drain_saves.load(Ordering::Acquire) => {
+                    deadline = Instant::now() + DRAIN_GRACE;
+                }
+                Err(_) if left.is_zero() => {
+                    log!("output or input still open after the child exited; closing the spool");
+                    break;
+                }
+                Err(_) => {}
             }
         }
-        self.log_outcomes(&mut self.in_log.lock().unwrap());
-        let final_offset = {
+        loop {
+            self.save();
+            let mut log = self.in_log.lock().unwrap();
+            self.log_outcomes(&mut log);
             let mut spool = self.spool.lock().unwrap();
-            spool.close();
-            spool.out_end
-        };
-        self.sync_spool();
+            let unlogged = !log.unlogged.is_empty() && log.full && log.torn.is_none();
+            if !spool.waits() && !unlogged {
+                spool.closed = true;
+                break;
+            }
+            drop((spool, log));
+            thread::sleep(FULL_RETRY);
+        }
+        while !self.save() {
+            thread::sleep(FULL_RETRY);
+        }
         self.record_broken();
+        let final_offset = self.spool.lock().unwrap().out.written;
         let spool_broken_at = self
             .spool
             .lock()
@@ -1574,8 +1814,19 @@ impl Shim {
             ran_ms: None,
             typed: false,
         };
-        session_dir::write_json_atomic(&self.dir, EXIT, &exit)
-            .map_err(|e| format!("cannot write {EXIT}: {e}"))?;
+        loop {
+            let written = full_for_test("write")
+                .and_then(|()| session_dir::write_json_atomic(&self.dir, EXIT, &exit));
+            match written {
+                Ok(()) => break,
+                Err(e) if is_full(&e) => thread::sleep(FULL_RETRY),
+                Err(e) => return Err(format!("cannot write {EXIT}: {e}")),
+            }
+        }
+        // Only for a run without the end just recorded.
+        for name in [KEEPS_SAVED, SAVED] {
+            let _ = std::fs::remove_file(self.dir.join(name));
+        }
         let mut st = self.state();
         st.out_end = final_offset;
         st.exit = Some(exit);
@@ -1782,7 +2033,8 @@ mod tests {
         assert_eq!((spool.out_synced(), spool.err_synced()), (false, true));
         spool.append_out(b"a\nb");
         assert_eq!((spool.out_synced(), spool.err_synced()), (false, true));
-        spool.synced_out = spool.out_end;
+        let end = spool.out.end();
+        spool.out.synced_to(end);
         assert!(spool.out_synced());
         spool.append_err(b"x");
         assert_eq!((spool.out_synced(), spool.err_synced()), (true, false));
@@ -1790,47 +2042,94 @@ mod tests {
         assert!(spool.err_synced());
         spool.append_out(b"c");
         assert!(!spool.out_synced());
-        spool.synced_out = spool.out_end;
-        spool.broken = Some(SpoolBroken {
-            out_offset: spool.out_end,
-            error: String::new(),
-        });
+        let end = spool.out.end();
+        spool.out.synced_to(end);
+        spool.break_at(end, String::new());
         assert!(!spool.out_synced());
     }
 
-    /// Output a full disk doesn't take is kept, in order, and written with
-    /// its index once there is room. What still waits at the end is recorded
-    /// as missing.
+    /// What a full disk takes only the start of goes on from there, in
+    /// `out.bin` and in its index, which only ever grow.
     #[test]
     fn output_waits_for_room_on_a_full_disk() {
         let tmp = tempfile::tempdir().unwrap();
+        let full = tmp.path().join("full");
+        // SAFETY: each test is a process of its own.
+        unsafe { std::env::set_var(TEST_FULL_ENV, &full) };
         let mut spool = SpoolFiles::open(tmp.path(), &["mark".to_owned()])
             .unwrap()
             .spool;
         let read = |name| std::fs::read(tmp.path().join(name)).unwrap();
-        assert!(!spool.append_out(b"one\ntw"));
-        let idx = read(OUT_IDX).len();
-        spool.room = Some(3);
-        assert!(!spool.append_out(b"o mark\n"));
-        assert!(!spool.append_out(b"three\n"));
+        let whole = b"one\ntwo mark\nthree\nfour\n";
+        assert!(!spool.append_out(&whole[..6]));
+        let one = read(OUT_IDX).len();
+        assert!(!spool.waits());
+
+        std::fs::write(&full, "write").unwrap();
+        assert!(spool.append_out(&whole[6..13]), "the marked line is taken");
+        assert!(!spool.append_out(&whole[13..19]));
         assert!(spool.waits() && spool.broken.is_none());
-        assert_eq!((spool.out_end, spool.obs_seq), (6, 1));
-        assert_eq!(read(OUT), b"one\ntw");
-        assert_eq!(read(OUT_IDX).len(), idx);
+        let taken = read(OUT);
+        assert!(taken.len() > 6 && whole.starts_with(&taken));
+        assert_eq!(read(OUT_IDX).len(), one);
 
-        spool.room = None;
-        assert!(spool.append_out(b""), "the marked line is in, to be synced");
-        assert!(!spool.waits());
-        assert_eq!(read(OUT), b"one\ntwo mark\nthree\n");
-        assert_eq!((spool.out_end, spool.obs_seq), (19, 3));
-        assert_eq!(read(OUT_IDX).len(), 3 * idx);
+        std::fs::write(&full, "index").unwrap();
+        spool.write();
+        assert!(spool.waits());
+        assert_eq!(read(OUT), whole[..19]);
+        let taken = read(OUT_IDX);
+        assert!(taken.len() > one && taken.len() < 3 * one);
 
-        spool.room = Some(2);
-        spool.append_out(b"four\n");
-        spool.close();
-        assert!(!spool.waits());
-        assert_eq!(spool.broken.as_ref().unwrap().out_offset, 19);
-        assert_eq!(read(OUT).len(), 19);
+        std::fs::remove_file(&full).unwrap();
+        spool.write();
+        assert!(!spool.waits() && spool.idx_ends.is_empty());
+        assert!(read(OUT_IDX).starts_with(&taken));
+        spool.append_out(&whole[19..]);
+        assert_eq!(read(OUT), whole);
+        let index = session_dir::scan_log::<IdxRecord>(&tmp.path().join(OUT_IDX)).unwrap();
+        assert!(!index.torn());
+        let records: Vec<_> = (index.records.iter())
+            .map(|r| (r.out_offset, r.obs_seq))
+            .collect();
+        assert_eq!(records, [(4, 1), (13, 2), (19, 3), (24, 4)]);
+    }
+
+    /// A record that can't be cut off again isn't read as one: its write was
+    /// refused.
+    #[test]
+    fn a_refused_write_left_whole_in_the_log_is_no_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let full = tmp.path().join("full");
+        // SAFETY: each test is a process of its own.
+        unsafe { std::env::set_var(TEST_FULL_ENV, &full) };
+        let mut log = SpoolFiles::open(tmp.path(), &[]).unwrap().in_log;
+        let read = || session_dir::scan_log::<InRecord>(&tmp.path().join(IN_LOG)).unwrap();
+        let record = |req_id| InRecord::Written { req_id, obs_seq: 1 };
+        log.append(&record(1)).unwrap();
+        std::fs::write(&full, "log").unwrap();
+        log.append(&record(2)).unwrap_err();
+        assert!(log.full && log.torn.is_none());
+        let scan = read();
+        assert!(scan.torn());
+        assert_eq!(scan.records, [record(1)]);
+        std::fs::remove_file(&full).unwrap();
+        log.append(&record(3)).unwrap();
+        let scan = read();
+        assert!(!scan.torn());
+        assert_eq!(scan.records, [record(1), record(3)]);
+    }
+
+    /// An error other than a full disk's breaks the spool, and gives back the
+    /// numbers of the lines that didn't make it into the index.
+    #[test]
+    fn numbers_of_unwritten_index_records_are_given_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut spool = SpoolFiles::open(tmp.path(), &[]).unwrap().spool;
+        spool.append_out(b"one\n");
+        spool.idx.file = File::open(tmp.path().join(OUT_IDX)).unwrap();
+        spool.append_out(b"two\nthree\n");
+        assert_eq!(spool.obs_seq, 1);
+        assert_eq!(spool.broken.unwrap().out_offset, 14);
     }
 
     fn lines(chunks: &[&[u8]]) -> Vec<bool> {

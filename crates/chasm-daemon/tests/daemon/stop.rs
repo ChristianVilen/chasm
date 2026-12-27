@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use chasm_client::ctl::{Request as Ctl, Response, RunState};
 use chasm_client::{Event, View};
+use chasm_daemon::seal;
 use chasm_daemon::stop::{GRACE, Requested};
 use chasm_fake::claude;
 use chasm_model::{RunSeq, SessionId};
@@ -121,6 +122,33 @@ fn term_sent(live: &Live, session: &str, run: &str) -> bool {
         .unwrap()
         .flatten()
         .is_some()
+}
+
+/// A full disk that has no room to record a stop doesn't keep the agent
+/// from being stopped, SIGKILL after SIGTERM included; the stop is recorded
+/// once there is room.
+#[test]
+fn an_agent_is_stopped_while_the_stop_cannot_be_recorded() {
+    let mut live = live();
+    live.kill9();
+    live.vars.push(("CHASM_TEST_DISK_FULL", "/"));
+    live.start();
+    let (session, run) = live.new_session();
+    let pids = processes(&live, &session, &run);
+    let db = live.env.db();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON stop_intents \
+         BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+    )
+    .unwrap();
+    assert_eq!(stop(&live, &session, &run), Requested::Accepted);
+    wait_until("SIGKILL to end the agent", || !alive(pids[0]));
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    wait_until("the stop to complete", || completed(&live, &session, &run));
+    assert_eq!(
+        seal::stopped_by_chasm(&db, &session, &run).unwrap(),
+        Some(seal::ChasmStop::Requested)
+    );
 }
 
 fn index(live: &Live) -> (App, chasm_client::TopicHandle) {

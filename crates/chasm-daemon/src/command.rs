@@ -970,13 +970,18 @@ fn execute_with(
         // Nothing of it is committed.
         return (result, Effects::default());
     }
-    if let Err(e) = store_receipt(&tx, action_id, hash, &result) {
-        return (internal(e), Effects::default());
-    }
     // Committed with the state lock held, so a run checked writable is
     // still attached when its row is.
-    if let Err(e) = tx.commit() {
-        return (internal(e), Effects::default());
+    if let Err(e) = store_receipt(&tx, action_id, hash, &result).and_then(|()| tx.commit()) {
+        drop(st);
+        drop(db);
+        // A full disk doesn't keep an agent from being stopped.
+        let stopped = matches!(action, Action::StopAgent { .. })
+            && !fx.stops.is_empty()
+            && (fx.stops.iter())
+                .all(|(s, run)| crate::stop::unrecorded(shared, s, run, &e.to_string()));
+        let result = if stopped { result } else { internal(e) };
+        return (result, Effects::default());
     }
     let cleanup = match action {
         Action::Interrupt { session, turn } if matches!(result, ActResult::Done { .. }) => Some(

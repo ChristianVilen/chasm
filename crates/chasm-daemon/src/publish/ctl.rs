@@ -556,6 +556,9 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                     }
                     Response::StopRequested(requested)
                 }
+                Err(e) if stop::unrecorded(shared, &session_id, &run_id, &e) => {
+                    Response::StopRequested(stop::Requested::Accepted)
+                }
                 Err(e) => Response::Error(e),
             }
         }

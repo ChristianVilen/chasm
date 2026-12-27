@@ -36,7 +36,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use chasm_core::channel::ChannelPaths;
 use chasm_run::session_dir::{
     self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent,
-    OUT_IDX, SPOOL_BROKEN, SessionLock, SpoolBroken,
+    OUT, OUT_IDX, SPOOL_BROKEN, SessionLock, SpoolBroken,
 };
 use chasm_run::{RUNS_DIR, SESSIONS_DIR, procs};
 use chasm_shim_protocol::{
@@ -310,7 +310,8 @@ enum AttachError {
 /// run as ended once the lock is free. A shim that holds its lock but
 /// can't be attached to leaves the run blocked while a background thread
 /// keeps trying, until it attaches, the lock is free or chasmd stops, so
-/// one slow shim holds up no other run.
+/// one slow shim holds up no other run. So does an end that a full disk
+/// keeps from being recorded.
 fn recover_run(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) {
     let Some(last) = recover_once(shared, session, run, dir) else {
         return;
@@ -336,15 +337,16 @@ fn recover_run(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) {
 }
 
 /// One look at the run's lock: attaches, or handles the run as ended, or
-/// marks it blocked for good. Returns why to try again, while the shim
-/// holds its lock but couldn't be attached to.
+/// marks it blocked for good. Returns why to try again: the shim holds its
+/// lock but couldn't be attached to, or the disk is too full to record the
+/// run's end.
 fn recover_once(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Option<String> {
     if shared.state().closing {
         return None;
     }
     match SessionLock::try_acquire(dir) {
         Err(e) => shared.set_run(blocked(session, run, format!("cannot lock: {e}"))),
-        Ok(Some(lock)) => recover_dead(shared, session, run, dir, &lock),
+        Ok(Some(lock)) => return recover_dead(shared, session, run, dir, &lock),
         Ok(None) => match attach(shared, session, run, dir) {
             Ok(()) => {}
             Err(AttachError::Fatal(e)) => shared.set_run(blocked(session, run, e)),
@@ -673,7 +675,11 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, link: Arc<
                 // Recovery of the ended run, once the shim lets go of its
                 // lock, records it again and tells the engine; until then
                 // nothing is scheduled.
-                let recorded = recorded.inspect_err(|e| shared.error(e.clone())).is_ok();
+                let recorded = recorded.inspect_err(|e| match crate::disk::is_why(shared, e) {
+                    true => eprintln!("chasmd: {e}"),
+                    false => shared.error(e.clone()),
+                });
+                let recorded = recorded.is_ok();
                 let exited = shared.state().runs.get_mut(&key).map(|run| {
                     run.state = RunState::Exited { status, signal };
                     run.clone()
@@ -749,7 +755,10 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, link: Arc<
                 if shared.state().closing {
                     return;
                 }
-                return recover_dead(shared, session, run, dir, &lock);
+                if recover_dead(shared, session, run, dir, &lock).is_none() {
+                    return;
+                }
+                break;
             }
             Ok(None) => thread::sleep(RETRY * 2),
             Err(e) => {
@@ -766,8 +775,16 @@ pub(crate) const NEVER_STARTED: &str = "the shim never started the child";
 
 /// Handles a run whose lock is free: decides how it ended, settles its
 /// pending rows as dead and removes its shim's stale socket. A run already
-/// recorded with nothing pending is not read again.
-fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &SessionLock) {
+/// recorded with nothing pending is not read again. Returns why to try again,
+/// if the disk is too full to record what it decided.
+#[must_use]
+fn recover_dead(
+    shared: &Shared,
+    session: &str,
+    run: &str,
+    dir: &Path,
+    lock: &SessionLock,
+) -> Option<String> {
     let result = (|| -> Result<RunStatus, String> {
         fn err(name: &str) -> impl Fn(io::Error) -> String + '_ {
             move |e| format!("cannot read {name}: {e}")
@@ -830,6 +847,13 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
             Some(offset) => Some(offset),
             None => read_spool_broken(dir)?,
         };
+        // What a shim that was killed still held is gone.
+        let spool_broken_at = match spool_broken_at {
+            None if exit.is_none() && session_dir::output_held(dir) => {
+                Some(spool::out_stat(dir).map_err(err(OUT))?.len)
+            }
+            at => at,
+        };
         let liveness = match end {
             End::SpawnFailed => Run::NeverStarted,
             _ => Run::Dead,
@@ -885,7 +909,12 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
             .map(|intent| intent.kind);
         Ok(status)
     });
-    shared.set_run(result.unwrap_or_else(|e| blocked(session, run, e)));
+    match result {
+        Ok(status) => shared.set_run(status),
+        Err(e) if crate::disk::is_why(shared, &e) => return Some(format!("the disk is full: {e}")),
+        Err(e) => shared.set_run(blocked(session, run, e)),
+    }
+    None
 }
 
 /// Where the run's spool broke, from its [`SPOOL_BROKEN`] marker.
@@ -1070,7 +1099,12 @@ fn record_obs_seq(record: &InRecord) -> u64 {
 /// it is free unless another chasmd's recovery holds it.
 pub(crate) fn recover_launched(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) {
     match SessionLock::try_acquire(dir) {
-        Ok(Some(lock)) => recover_dead(shared, session, run, dir, &lock),
+        Ok(Some(lock)) => {
+            if recover_dead(shared, session, run, dir, &lock).is_some() {
+                drop(lock);
+                recover_run(shared, session, run, dir);
+            }
+        }
         Ok(None) => recover_run(shared, session, run, dir),
         Err(e) => shared.set_run(blocked(session, run, format!("cannot lock: {e}"))),
     }

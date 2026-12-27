@@ -17,8 +17,8 @@ use chasm_core::channel::{CHANNEL_ENV, Channel, ChannelPaths};
 use chasm_fake::claude;
 use chasm_run::sample;
 use chasm_run::session_dir::{
-    self, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT_IDX,
-    SHIM_LOG, SPOOL_BROKEN, SessionLock, SpoolBroken,
+    self, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent,
+    KEEPS_SAVED, OUT_IDX, SHIM_LOG, SPOOL_BROKEN, SessionLock, SpoolBroken,
 };
 use chasm_shim_protocol::{
     Event, Features, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, read_msg,
@@ -886,6 +886,171 @@ fn broken_spool_refuses_writes_and_records_the_gap() {
     assert_eq!(exit.spool_broken_at, Some(broken.out_offset));
 }
 
+/// A disk that is full while its file is there, for a shim started after it
+/// was made (see `CHASM_SHIM_TEST_FULL` in the shim).
+struct FullDisk {
+    tmp: tempfile::TempDir,
+}
+
+impl FullDisk {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        // SAFETY: each test is a process of its own, and has no other thread
+        // yet.
+        unsafe { std::env::set_var("CHASM_SHIM_TEST_FULL", tmp.path().join("full")) };
+        Self { tmp }
+    }
+
+    /// Fills it, for writes, for the index or for syncs.
+    fn fill(&self, what: &str) {
+        fs::write(self.tmp.path().join("full.new"), what).unwrap();
+        fs::rename(
+            self.tmp.path().join("full.new"),
+            self.tmp.path().join("full"),
+        )
+        .unwrap();
+    }
+
+    fn free(&self) {
+        fs::remove_file(self.tmp.path().join("full")).unwrap();
+    }
+
+    /// A child that prints `lines` lines, waits for [`Self::go_on`], prints
+    /// as many more and exits with 3.
+    fn session(&self, lines: usize) -> Session {
+        let script = r#"i=0
+while [ $i -lt $1 ]; do echo "line $i"; i=$((i+1)); done
+while [ ! -e "$0" ]; do sleep 0.02; done
+while [ $i -lt $(($1 * 2)) ]; do echo "line $i"; i=$((i+1)); done
+exit 3"#;
+        let go = self.tmp.path().join("go").to_str().unwrap().to_owned();
+        let argv = ["/bin/sh", "-c", script, &go, &lines.to_string()];
+        Session::start(argv.map(String::from).to_vec(), BTreeMap::new())
+    }
+
+    fn go_on(&self) {
+        fs::write(self.tmp.path().join("go"), "").unwrap();
+    }
+}
+
+fn numbered(lines: usize) -> Vec<u8> {
+    (0..lines)
+        .flat_map(|i| format!("line {i}\n").into_bytes())
+        .collect()
+}
+
+/// The run ended as its child did, with all of its output and an index of it.
+fn ended_whole(s: &mut Session, lines: usize) {
+    let exit = s.wait_exit();
+    assert_eq!((exit.status, exit.spool_broken_at), (Some(3), None));
+    assert!(s.out() == numbered(lines), "{} bytes", s.out().len());
+    let index = session_dir::scan_log::<IdxRecord>(&s.dir().join(OUT_IDX)).unwrap();
+    assert!(!index.torn());
+    let seqs: Vec<u64> = index.records.iter().map(|r| r.obs_seq).collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]) && seqs.len() == lines);
+    assert_eq!(index.records.last().unwrap().out_offset, exit.final_offset);
+    assert!(!s.dir().join(SPOOL_BROKEN).exists());
+    assert!(!s.dir().join(KEEPS_SAVED).exists());
+}
+
+/// A disk whose file system finds out that it is full only as it writes back,
+/// and forgets what it had taken: that is written again.
+#[test]
+fn output_lost_by_a_failed_sync_is_written_again() {
+    let disk = FullDisk::new();
+    disk.fill("sync");
+    let mut s = disk.session(500);
+    wait_until("output to be held", || session_dir::output_held(&s.dir()));
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    c.write(1, "{}\n");
+    let refused = c.next();
+    assert!(
+        matches!(
+            refused,
+            Some(Event::Refused {
+                reason: Refusal::Unavailable,
+                req_id: Some(1),
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert!(!s.dir().join(SPOOL_BROKEN).exists(), "to be tried again");
+    // Not read from the file, which lost it.
+    c.send(&Request::Attach { from_offset: 0 });
+    let mut data = Vec::new();
+    while data.is_empty() {
+        if let Some(Event::Data { bytes, .. }) = c.next() {
+            data = bytes;
+        }
+    }
+    assert!(numbered(500).starts_with(&data), "{data:?}");
+    disk.go_on();
+    std::thread::sleep(Duration::from_millis(1500));
+    disk.free();
+    wait_until("room", || !session_dir::output_held(&s.dir()));
+    drop(c);
+    ended_whole(&mut s, 1000);
+}
+
+/// A child that ends while the disk is full leaves its shim waiting for as
+/// long as it takes, and the shim serves clients meanwhile.
+#[test]
+fn a_shim_waits_for_room_after_its_child_ended() {
+    let disk = FullDisk::new();
+    // The second half fits in a pipe, so the child ends.
+    let mut s = disk.session(1000);
+    wait_until("the first half", || s.out().len() == numbered(1000).len());
+    disk.fill("write");
+    disk.go_on();
+    wait_until("output to be held", || session_dir::output_held(&s.dir()));
+    let child = s.child().pid;
+    wait_until("the child to end", || !alive(child));
+    // Past the time that output may take after the child's end.
+    for _ in 0..7 {
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(s.shim.try_wait().unwrap().is_none(), "{}", s.stderr());
+    }
+    assert!(!s.dir().join(EXIT).exists() && !s.dir().join(SPOOL_BROKEN).exists());
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    c.send(&Request::Attach { from_offset: 0 });
+    disk.free();
+    let mut events = Vec::new();
+    let whole = numbered(2000);
+    let got = c.data_until(0, &mut events, |got| got.len() >= whole.len());
+    assert!(got == whole);
+    let exited = c.next();
+    assert!(
+        matches!(
+            exited,
+            Some(Event::Exited {
+                status: Some(3),
+                ..
+            })
+        ),
+        "{exited:?}"
+    );
+    drop(c);
+    ended_whole(&mut s, 2000);
+}
+
+/// A shim killed while it waits leaves word that output is missing.
+#[test]
+fn a_shim_killed_with_output_held_leaves_word() {
+    let disk = FullDisk::new();
+    let mut s = disk.session(100);
+    disk.fill("write");
+    disk.go_on();
+    wait_until("output to be held", || session_dir::output_held(&s.dir()));
+    let child = s.child().pid;
+    wait_until("the child to end", || !alive(child));
+    s.shim.kill().unwrap();
+    s.shim.wait().unwrap();
+    assert!(session_dir::output_held(&s.dir()));
+    assert!(!s.dir().join(EXIT).exists());
+    assert!(numbered(200).starts_with(&s.out()));
+}
+
 /// Files the shim writes may grow to this many bytes and no more.
 const OUTCOME_LIMIT: u64 = 16 << 10;
 
@@ -1694,10 +1859,10 @@ fn fill(path: &Path) {
 }
 
 /// What an agent printed that a full disk didn't take before the agent ended
-/// is recorded as missing, though the record goes to the same disk.
+/// is saved once there is room, however long after.
 #[cfg(target_os = "linux")]
 #[test]
-fn output_lost_as_an_agent_ends_on_a_full_disk_is_recorded() {
+fn output_of_an_agent_that_ends_on_a_full_disk_is_saved() {
     let _disk = SmallDisk::new("4m");
     let tmp = tempfile::tempdir().unwrap();
     let (go, filler) = (tmp.path().join("go"), tmp.path().join("filler"));
@@ -1709,42 +1874,33 @@ fn output_lost_as_an_agent_ends_on_a_full_disk_is_recorded() {
     let mut s = Session::start(argv, BTreeMap::new());
     fill(&filler);
     File::create(&go).unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    let status = loop {
-        if let Some(status) = s.shim.try_wait().unwrap() {
-            break status;
-        }
-        assert!(Instant::now() < deadline, "the shim still runs");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let answered = s.out().ends_with(b"\"answer\"}\n");
+    // Longer than output may take after an agent's end otherwise.
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(s.shim.try_wait().unwrap().is_none(), "{}", s.stderr());
+    assert!(session_dir::output_held(&s.dir()));
+    assert!(!s.dir().join(EXIT).exists(), "the disk wasn't full");
     fs::remove_file(&filler).unwrap();
-    let exit = session_dir::read_json::<ExitInfo>(&s.dir(), EXIT).unwrap();
-    let broken = session_dir::read_json::<SpoolBroken>(&s.dir(), SPOOL_BROKEN).unwrap();
-    assert!(
-        answered || broken.is_some() || exit.as_ref().is_some_and(|e| e.spool_broken_at.is_some()),
-        "the answer is lost and nothing says so: shim {status}, {EXIT} {exit:?}, \
-         {SPOOL_BROKEN} {broken:?}\n{}",
-        s.stderr()
-    );
+    let exit = s.wait_exit();
+    assert_eq!((exit.status, exit.spool_broken_at), (Some(0), None));
+    assert_eq!(s.out(), b"{\"type\":\"result\",\"result\":\"answer\"}\n");
 }
 
-/// Room that comes back just as the shim stops waiting for the output of an
-/// agent that ended lets part of that output in. The rest is recorded as
-/// missing.
+/// Room that comes back about when output may no longer take after an agent's
+/// end otherwise lets part of that output in. The rest is saved too, or
+/// recorded as missing.
 #[cfg(target_os = "linux")]
 #[test]
 fn output_partly_saved_as_the_wait_for_room_ends_is_recorded() {
     let _disk = SmallDisk::new("4m");
-    const LEN: usize = 65_536 + 50_000;
-    // The shim looks for room every 500 ms, so not every try hits the time
-    // between its last look and the end of its wait.
-    for attempt in 0..6 {
+    // The shim holds the first part, and the rest fits in the pipe.
+    const LEN: usize = 1000 + 50_000;
+    // The shim looks for room every 500 ms, so tries differ.
+    for attempt in 0..2 {
         let tmp = tempfile::tempdir().unwrap();
         let (go, filler) = (tmp.path().join("go"), tmp.path().join("filler"));
         let script = format!(
             "until [ -e {} ]; do sleep 0.05; done; \
-             head -c 65536 /dev/zero | tr '\\0' x; sleep 0.3; \
+             head -c 1000 /dev/zero | tr '\\0' x; sleep 0.3; \
              head -c 50000 /dev/zero | tr '\\0' y",
             go.display()
         );

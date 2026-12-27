@@ -284,6 +284,23 @@ pub fn requested(shared: &Shared, session: &str, run: &str) {
     shared.wake_stop(Wake::Run((session.to_owned(), run.to_owned())));
 }
 
+/// Has the worker make the stop of run `run` of `session` that couldn't be
+/// recorded for `error`, if that is as the disk is full and chasmd is attached to the
+/// run. Returns whether it does.
+///
+/// The worker records it once there is room. If chasmd ends before that, the
+/// agent has at least been sent what it was until then.
+pub(crate) fn unrecorded(shared: &Shared, session: &str, run: &str, error: &str) -> bool {
+    let key = (session.to_owned(), run.to_owned());
+    if live::signal_link(shared, &key, ShimKind::Agent).is_none()
+        || !crate::disk::is_why(shared, error)
+    {
+        return false;
+    }
+    shared.wake_stop(Wake::Unrecorded(key));
+    true
+}
+
 /// Whether a stop of any origin (the user's, an idle one, a restart's or a
 /// failed handshake's) is recorded for run `run` of `session`.
 pub fn is_stopped(db: &Connection, session: &str, run: RunSeq) -> rusqlite::Result<bool> {
@@ -384,6 +401,8 @@ pub enum Wake {
     All,
     /// The stop of a run, if it has one: the run was attached or ended.
     Run(RunKey),
+    /// A stop the user asked for that the full disk had no room to record.
+    Unrecorded(RunKey),
 }
 
 /// Starts the worker, woken by what is sent on the returned channel.
@@ -406,6 +425,11 @@ struct Schedule {
     /// for the first look in this process, so the clock moving meanwhile
     /// can't move it.
     grace: HashMap<RunKey, Instant>,
+    /// When each stop's SIGTERM was sent, by the system clock, if a full disk
+    /// may have had no room to record it.
+    sent: HashMap<RunKey, i64>,
+    /// Stops the full disk had no room to record ([`unrecorded`]).
+    unrecorded: HashSet<RunKey>,
     /// When to read the stops again after failing to.
     reread: Option<Instant>,
 }
@@ -414,8 +438,11 @@ impl Schedule {
     /// When the next stop is due, if one is waiting; after failing to read
     /// them, when to read them again.
     fn next(&self) -> Option<Instant> {
+        // Recorded soon after there is room, as the run's end is too, and
+        // that asks whether its stop was asked for.
+        let record = (!self.unrecorded.is_empty()).then(|| Instant::now() + RETRY);
         self.reread
-            .or_else(|| self.due.values().map(|(at, _)| *at).min())
+            .or_else(|| self.due.values().map(|(at, _)| *at).chain(record).min())
     }
 
     /// The pause before trying `key` again, doubled each time.
@@ -467,6 +494,10 @@ fn work(shared: &Weak<Shared>, rx: &Receiver<Wake>) {
                 Wake::Run(key) => {
                     woken.insert(key);
                 }
+                Wake::Unrecorded(key) => {
+                    schedule.unrecorded.insert(key.clone());
+                    woken.insert(key);
+                }
             }
         }
         let Some(shared) = shared.upgrade() else {
@@ -485,7 +516,10 @@ fn work(shared: &Weak<Shared>, rx: &Receiver<Wake>) {
         let rows = pending_all(&shared.db());
         schedule.reread = None;
         let rows = match rows {
-            Ok(rows) => rows,
+            Ok(mut rows) => {
+                rows.extend(record(&shared, &mut schedule));
+                rows
+            }
             Err(e) => {
                 eprintln!("chasmd: cannot read the stops to make: {e}");
                 schedule.reread = Some(Instant::now() + MAX_RETRY);
@@ -501,6 +535,9 @@ fn work(shared: &Weak<Shared>, rx: &Receiver<Wake>) {
         schedule
             .grace
             .retain(|key, _| rows.iter().any(|r| &r.key == key));
+        schedule
+            .sent
+            .retain(|key, _| rows.iter().any(|r| &r.key == key));
         let now = Instant::now();
         for row in rows {
             let due = schedule.due.get(&row.key).is_none_or(|(at, _)| *at <= now);
@@ -510,6 +547,42 @@ fn work(shared: &Weak<Shared>, rx: &Receiver<Wake>) {
         }
         (all, woken) = (false, HashSet::new());
     }
+}
+
+/// Records the stops that wait for room, and returns them all, to be made
+/// whether recorded or not. The run may have ended meanwhile, with its end
+/// recorded first: that its stop was asked for still counts.
+fn record(shared: &Shared, schedule: &mut Schedule) -> Vec<Pending> {
+    let mut rows = Vec::new();
+    for key in schedule.unrecorded.clone() {
+        let term_ms = schedule.sent.get(&key).copied();
+        let recorded = shared.db().execute(
+            "INSERT INTO stop_intents (session_id, run_id, requested_ms, term_ms) \
+             SELECT session_id, ?2, ?3, ?4 FROM sessions WHERE session_id = ?1 \
+             ON CONFLICT (session_id, run_id) DO UPDATE \
+             SET restart = 0, idle = 0, handshake = 0, cleanup = 0",
+            params![key.0, key.1, now_ms(), term_ms],
+        );
+        match recorded {
+            Ok(_) => {
+                schedule.unrecorded.remove(&key);
+                shared.engine().control_changed(&key.0);
+                publish(shared, &key.0);
+            }
+            // Told once, though it is tried again and again.
+            Err(e) if !schedule.seen.contains_key(&key) => {
+                eprintln!("chasmd: cannot record the stop of run {} yet: {e}", key.1);
+            }
+            Err(_) => {}
+        }
+        rows.push(Pending {
+            key,
+            term_ms,
+            failed: None,
+            cleanup: false,
+        });
+    }
+    rows
 }
 
 /// Takes stop `row` one step and schedules the next.
@@ -522,6 +595,12 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
         .entry(row.key.clone())
         .or_insert_with(Instant::now);
     let ended = seal::ended(&shared.db(), session, run);
+    let sent = schedule.sent.get(&row.key).copied();
+    if let (None, Some(sent)) = (row.term_ms, sent)
+        && let Err(e) = record_term(&shared.db(), &row.key, sent)
+    {
+        eprintln!("chasmd: cannot record the SIGTERM of run {run}: {e}");
+    }
     let detail = match ended {
         // What a crashed run left was sent SIGTERM by recovery: it gets
         // the grace, unless nothing is left.
@@ -548,12 +627,13 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
                 e
             }
         },
-        Ok(None) => match row.term_ms {
+        Ok(None) => match row.term_ms.or(sent) {
             None => {
                 if signal_term(shared, &row.key, now) {
                     schedule
                         .grace
                         .insert(row.key.clone(), Instant::now() + GRACE);
+                    schedule.sent.insert(row.key.clone(), now);
                     schedule.at(&row.key, GRACE);
                 } else {
                     schedule.backoff(&row.key);
@@ -602,6 +682,10 @@ fn grace_left(now: i64, term_ms: i64) -> Duration {
 fn running(shared: &Shared, key: &RunKey, sent: &str) -> String {
     let st = shared.state();
     match st.runs.get(key) {
+        Some(_) if shared.disk_full.load(std::sync::atomic::Ordering::Relaxed) => format!(
+            "the disk is full: run {} ends once there is room for what its agent printed",
+            key.1
+        ),
         Some(status) if matches!(status.state, crate::ctl::RunState::Attached { .. }) => {
             format!("run {} has not ended after {sent}", key.1)
         }
@@ -674,15 +758,19 @@ fn signal_term(shared: &Shared, key: &RunKey, now: i64) -> bool {
     if !writer.signal(chasm_core::os::Signal::Terminate.raw()) {
         return false;
     }
-    let recorded = db.execute(
-        "UPDATE stop_intents SET term_ms = ?3 WHERE session_id = ?1 AND run_id = ?2",
-        params![key.0, key.1, now],
-    );
-    // Unrecorded, SIGTERM goes out again on the next look.
-    if let Err(e) = recorded {
+    // Unrecorded, the next look tries again.
+    if let Err(e) = record_term(&db, key, now) {
         eprintln!("chasmd: cannot record the SIGTERM of run {}: {e}", key.1);
     }
     true
+}
+
+fn record_term(db: &Connection, key: &RunKey, term_ms: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE stop_intents SET term_ms = ?3 WHERE session_id = ?1 AND run_id = ?2",
+        params![key.0, key.1, term_ms],
+    )
+    .map(drop)
 }
 
 fn complete(shared: &Shared, schedule: &mut Schedule, row: &Pending) {

@@ -1085,6 +1085,45 @@ fn broken_spool_is_recorded_with_the_run() {
     }
 }
 
+/// A run whose shim was killed while it held output for a full disk is
+/// recorded with the gap, once the disk has room for the record.
+#[test]
+fn a_shim_killed_holding_output_is_recorded_with_the_gap() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let run = env.run("held");
+    let child = ChildInfo {
+        pid: 1,
+        pgid: 1,
+        boot_uuid: String::new(),
+        start_us: 0,
+        run_id: run.clone(),
+        run_token: String::new(),
+        coalition: None,
+    };
+    let dir = fabricated(&env, &run, child);
+    fs::write(dir.join(session_dir::OUT), "{}\n{").unwrap();
+    fs::write(dir.join(session_dir::KEEPS_SAVED), "").unwrap();
+    fs::File::create(dir.join(session_dir::LOCK)).unwrap();
+    // No new file fits: `life.log` can't be written.
+    let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let full = env.home.path().join("full");
+    fs::write(&full, "").unwrap();
+    // SAFETY: each test is a process of its own.
+    unsafe { std::env::set_var("CHASM_TEST_DISK_FULL", &full) };
+
+    let daemon = env.daemon();
+    let status = run_state(&daemon.status(), &run);
+    assert!(status.retrying, "{status:?}");
+    mode(0o700);
+    fs::remove_file(&full).unwrap();
+    wait_until("the end to be recorded", || {
+        let status = run_state(&daemon.status(), &run);
+        matches!(status.state, RunState::Interrupted { .. }) && status.spool_broken_at == Some(4)
+    });
+}
+
 // A shim whose spool broke refuses writes without logging them, so chasmd
 // settles a refused row as unsent and shows where the spool broke.
 #[test]
@@ -1233,8 +1272,8 @@ impl Drop for SmallDisk {
     }
 }
 
-/// An agent that ended while the disk was full is recorded as ended once
-/// there is room, with what it printed told as missing. Only the run's files
+/// An agent whose shim was killed while it waited for room is recorded as
+/// ended once there is some, with what it printed told as missing. Only the run's files
 /// are on the full disk here, so chasmd's own can still be written.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1260,9 +1299,9 @@ fn a_run_that_ended_on_a_full_disk_is_settled_once_there_is_room() {
     ));
     let filler = disk.fill();
     fs::File::create(&go).unwrap();
-    wait_until("the shim to end", || {
-        shim.process.try_wait().unwrap().is_some()
-    });
+    wait_until("output to be held", || session_dir::output_held(&shim.dir));
+    shim.process.kill().unwrap();
+    shim.process.wait().unwrap();
     // chasmd has looked at the run once the shim was gone.
     std::thread::sleep(std::time::Duration::from_secs(1));
     let full = run_state(&daemon.status(), &run).clone();
