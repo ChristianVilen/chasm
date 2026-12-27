@@ -69,6 +69,12 @@ name = "check-windows"
 mode = "cargo"
 command = ["scripts/check-windows", "--message-format=json", "--locked"]
 
+# check-windows itself reuses a build script's earlier result, so it can pass
+# with a broken windows-cc.
+[[check]]
+name = "windows-cc"
+command = ["scripts/test-windows-cc"]
+
 [[check]]
 name = "prepare-check"
 command = ["scripts/test-prepare-check"]
@@ -194,11 +200,11 @@ checks = ["readonly", "clippy", "test-all"]
 # Linux routes also lint for the macOS target and type-check for Windows.
 [[group]]
 name = "remote-check"
-checks = ["readonly", "shellcheck", "clippy", "clippy-darwin", "check-windows", "test"]
+checks = ["readonly", "shellcheck", "clippy", "clippy-darwin", "check-windows", "windows-cc", "test"]
 
 [[group]]
 name = "remote-check-all"
-checks = ["readonly", "shellcheck", "clippy", "clippy-darwin", "check-windows", "test-all"]
+checks = ["readonly", "shellcheck", "clippy", "clippy-darwin", "check-windows", "windows-cc", "test-all"]
 
 # GitHub Actions' Linux checks; the macOS and app jobs run the rest.
 [[group]]
@@ -236,4 +242,4 @@ checks = ["remote-check", "remote-app"]
 
 [[group]]
 name = "remote-gate-app"
-checks = ["readonly", "shellcheck", "check-windows", "remote-app"]
+checks = ["readonly", "shellcheck", "check-windows", "windows-cc", "remote-app"]

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Tests scripts/windows-cc with the arguments build scripts give it.
+set -euo pipefail
+
+cc="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/windows-cc"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+# As cc asks which compiler it is, and embed-resource reads gpui's .rc file.
+printf '#ifdef _MSC_VER\nis_msvc\n#endif\nNAME\n' >probe.c
+cp probe.c app.rc
+printf 'from_include\n' >part.h
+printf '#include "part.h"\n' >>app.rc
+"$cc" -E probe.c >out 2>err || fail "-E: $(<err)"
+grep -qx is_msvc out || fail "-E doesn't pass for Microsoft's compiler"
+"$cc" -nologo -Z7 -DNAME=defined -I . -E app.rc >out 2>err || fail "-E with cl's options: $(<err)"
+for line in is_msvc defined from_include; do
+  grep -qx "$line" out || fail "$line isn't in what -E printed"
+done
+
+# Every way of naming the output makes that file.
+"$cc" -nologo -c probe.c -o a.obj
+"$cc" -nologo -c probe.c -Fob.obj
+"$cc" /nologo /c probe.c /Foc.obj
+"$cc" -out:d.lib a.obj
+"$cc" /OUT:e.lib a.obj
+for made in a.obj b.obj c.obj d.lib e.lib; do
+  [[ -e $made ]] || fail "$made wasn't made"
+done
+echo "windows-cc: ok"
