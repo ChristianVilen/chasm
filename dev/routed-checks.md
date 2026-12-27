@@ -191,6 +191,13 @@ Mac; agents use them for that only when the user asks. On a machine without
 a worker, default routing and `--remote` run the demo there and say so, and
 `RROUTE=1` fails.
 
+Two tests cover this, and no other check runs them. After changing
+`scripts/demo-app` or what it calls, run `scripts/test-demo-routed` on the
+Mac: it drives a routed demo and checks that nothing of it stays on the
+worker. `scripts/test-demo-lifecycle` runs real demos on Linux and checks
+that interrupted and stale ones are cleaned up. From the Mac, run it with
+`scripts/route-check exec --exclude history -- scripts/test-demo-lifecycle`.
+
 Linux key bindings differ: press `ctrl` where macOS has `cmd`; the
 prefix is `ctrl-f` on both. `front --visible` is refused
 on Linux. Names of files you paste, drop or pick must be distinct and free

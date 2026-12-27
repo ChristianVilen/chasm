@@ -179,6 +179,7 @@ install-hooks:
 
 # checkle 0.1.2 and later stop a group's other checks when one fails,
 # which `just check` relies on to fail fast.
+# The versions are those of scripts/install-worker-tools.
 # Install local tools used by quality gates
 install-quality-tools:
-    cargo install checkle cargo-machete cargo-nextest
+    cargo install --locked checkle@0.1.2 cargo-machete@0.10.1 cargo-nextest@0.9.59
