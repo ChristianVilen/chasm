@@ -3327,7 +3327,6 @@ fn codex_modes_are_each_turn_s_approvals_and_sandbox() {
 /// again, the cache lost and chasmd restarted since. A file written after
 /// its view shows nothing.
 #[test]
-#[ignore = "flaky"]
 fn an_image_codex_viewed_stays_as_it_was() {
     use chasm_protocol::{FetchBody, FetchError, FetchReq};
     let png = |width: u32| {
@@ -3360,14 +3359,24 @@ fn an_image_codex_viewed_stays_as_it_was() {
     let session = new_session(&live, &mut app, false);
     send(&mut app, session, "Ask me which colour.");
     wait_turn(&live, &session.to_string(), RunSeq(1), 1);
-    fs::write(&shot, png(50)).unwrap();
-    fs::write(&late, png(60)).unwrap();
     let items = live.timeline(&session.to_string());
     let views: Vec<_> = (items.iter())
         .filter(|(_, item)| matches!(&item.body, ItemBody::ToolCall { name, .. } if name == "Read"))
         .map(|(_, item)| item.id.clone())
         .collect();
     assert_eq!(views.len(), 2, "{items:#?}");
+    // The clock files are stamped with ticks in steps, so a file written
+    // right after a view can have the view's own time.
+    let viewed_ms = items.iter().map(|(_, item)| item.at_ms).max().unwrap();
+    let probe = dir.path().join("probe");
+    support::wait_until("files to be stamped later than the views", || {
+        fs::write(&probe, "").unwrap();
+        let stamped = fs::metadata(&probe).unwrap().modified().unwrap();
+        let since = stamped.duration_since(std::time::UNIX_EPOCH).unwrap();
+        since.as_millis() as i64 > viewed_ms
+    });
+    fs::write(&shot, png(50)).unwrap();
+    fs::write(&late, png(60)).unwrap();
     let check = |app: &mut App| {
         let [seen, unseen] = [0, 1].map(|n: usize| {
             app.fetch(FetchReq::ToolImage {
@@ -3383,6 +3392,7 @@ fn an_image_codex_viewed_stays_as_it_was() {
         assert_eq!(unseen, Err(FetchError::NotFound {}));
     };
     check(&mut app);
+    drop(app);
     live.kill9();
     fs::remove_file(live.env.paths.data_dir.join("cache.sqlite")).unwrap();
     live.start();

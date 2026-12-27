@@ -2302,7 +2302,6 @@ fn a_rewind_to_before_a_compaction_starts_claude_afresh() {
 /// after chasmd is killed, with the timeline projected again and the chat
 /// resumed.
 #[test]
-#[ignore = "flaky"]
 fn what_a_chat_used_outlasts_a_rewind_a_restart_and_a_resume() {
     // Claude reports its running total, which the resumed run goes on from.
     let mut turns = 0;
@@ -2341,6 +2340,7 @@ fn what_a_chat_used_outlasts_a_rewind_a_restart_and_a_resume() {
     rewind_to(&live, &mut app, session, steer);
     used(&mut app, 2);
 
+    drop(app);
     live.kill9();
     for name in ["cache.sqlite", "cache.sqlite-wal", "cache.sqlite-shm"] {
         let _ = fs::remove_file(live.env.paths.data_dir.join(name));

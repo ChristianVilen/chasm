@@ -24,6 +24,9 @@ pub struct App {
 }
 
 impl App {
+    /// An `App` client. It reconnects by itself, and chasmd refuses a second
+    /// one while it is connected, so drop it before restarting chasmd if
+    /// another is to connect afterwards.
     pub fn new(live: &Live) -> Self {
         Self::with_kind(live, ClientKind::App)
     }
