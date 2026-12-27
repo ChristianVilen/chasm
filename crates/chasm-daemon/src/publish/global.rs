@@ -41,7 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
 use chasm_history::index::INDEX_FILE;
@@ -64,6 +64,7 @@ use self::attention::Attention;
 use self::terminals::Terminals;
 use super::SessionFacts;
 use super::out::{Conn, ConnId};
+use crate::asks::Asks;
 use crate::ctl::RunState;
 use crate::outbox::IntentId;
 use crate::projector::Projector;
@@ -350,10 +351,23 @@ struct SessionEntry {
     start_effort: Option<Preset>,
 }
 
-/// `cwd` with symlinks resolved, if it is there.
+/// `cwd` with symlinks resolved, if it is there. One on a drive that
+/// doesn't answer stays as it is, which sessions' directories mostly are
+/// resolved as.
 fn resolved(cwd: &str) -> PathBuf {
-    chasm_core::os::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd))
+    static ASKS: LazyLock<Asks<String, Option<PathBuf>>> = LazyLock::new(Asks::default);
+    let of = cwd.to_owned();
+    let until = Instant::now() + RESOLVE_WAIT;
+    (ASKS.ask(cwd.to_owned(), until, move |_| {
+        chasm_core::os::canonicalize(&of).ok()
+    }))
+    .flatten()
+    .unwrap_or_else(|| PathBuf::from(cwd))
 }
+
+/// How long the actor, which every app waits on, waits for a session's
+/// directory.
+const RESOLVE_WAIT: Duration = Duration::from_millis(250);
 
 impl SessionEntry {
     fn new(

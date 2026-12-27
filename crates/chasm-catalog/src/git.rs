@@ -125,13 +125,22 @@ impl Catalog {
 /// Lists the project's worktrees, main worktree first. An error if git finds
 /// no repository at its root, even if another repository holds the root.
 pub fn list_worktrees(tools: &Tools, project: &Project) -> Result<Vec<Worktree>, CatalogError> {
+    list_worktrees_by(tools, project, None)
+}
+
+/// [`list_worktrees`], its git stopped at `deadline` if given.
+pub fn list_worktrees_by(
+    tools: &Tools,
+    project: &Project,
+    deadline: Option<Instant>,
+) -> Result<Vec<Worktree>, CatalogError> {
     let mut tools = tools.clone();
     // Git passes over a damaged `.git` directory and searches the
     // directories above, whose repository is another project.
     if let Some(above) = project.root.parent() {
         (tools.env).push(("GIT_CEILING_DIRECTORIES".into(), above.into()));
     }
-    list(&tools, &project.root, &project.git_dir, None)
+    list(&tools, &project.root, &project.git_dir, deadline)
 }
 
 fn list(

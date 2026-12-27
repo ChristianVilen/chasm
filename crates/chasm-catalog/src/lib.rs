@@ -26,7 +26,10 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 pub use diff::{DiffBasis, DiffRead, DiffRequest, DiffStat, WorktreeStat};
-pub use git::{Catalog, CatalogError, Project, Worktree, list_worktrees, parse_worktree_list};
+pub use git::{
+    Catalog, CatalogError, Project, Worktree, list_worktrees, list_worktrees_by,
+    parse_worktree_list,
+};
 pub use proc::Log;
 
 /// Variables that point git at a repository other than the one named by the

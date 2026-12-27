@@ -14,8 +14,8 @@ use chasm_protocol::{
     ProjectId, WorktreeAgent, WorktreeAgentState, WorktreeRef, WorktreeSize, WorktreeTerminal,
 };
 use chasm_run::run_dir;
-use rusqlite::OptionalExtension as _;
 
+use crate::asks::LIMIT;
 use crate::worktree::LoadError;
 use crate::{Shared, now_ms};
 
@@ -290,8 +290,8 @@ pub(crate) fn candidates(shared: &Shared, project: Option<&ProjectId>) -> FetchB
     };
     let mut rows = Vec::new();
     let mut failed = Vec::new();
-    for id in ids {
-        match project_candidates(shared, &id) {
+    for (id, catalog) in catalogs(shared, ids) {
+        match catalog.and_then(|c| project_candidates(shared, &id, c)) {
             Ok(found) => rows.extend(found),
             Err(Unread::NoFolder(_)) if project.is_none() => {}
             Err(e) => failed.push((id, e.to_string())),
@@ -313,8 +313,8 @@ fn shown_projects(db: &rusqlite::Connection, active: &str) -> rusqlite::Result<V
 }
 
 /// Why a project's worktrees can't be listed; displayed, for the user.
-#[derive(Debug, PartialEq, Eq)]
-enum Unread {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Unread {
     /// Its folder isn't there: deleted, moved, or on a disk that isn't
     /// mounted.
     NoFolder(PathBuf),
@@ -355,7 +355,7 @@ impl Unread {
                 {
                     format!("chasm isn't allowed to read the project's folder {folder}")
                 }
-                CatalogError::TimedOut { .. } => format!("git took too long to read {folder}"),
+                CatalogError::TimedOut { .. } => too_slow(root),
                 CatalogError::Git { stderr, .. } if !stderr.is_empty() => {
                     format!("git can't read {folder}: {stderr}")
                 }
@@ -365,24 +365,63 @@ impl Unread {
     }
 }
 
-fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCandidate>, Unread> {
-    let root = shared
-        .with_db(|db| {
-            db.query_row(
-                "SELECT root FROM projects WHERE project_id = ?1",
-                [&id.0],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
+/// The catalogs of projects `ids`, read at once. One that doesn't answer
+/// in time is unread.
+fn catalogs(
+    shared: &Shared,
+    ids: Vec<ProjectId>,
+) -> Vec<(ProjectId, Result<chasm_catalog::Catalog, Unread>)> {
+    let until = Instant::now() + LIMIT;
+    let asks = &shared.listing.catalogs;
+    let asked: Vec<_> = (ids.into_iter())
+        .map(|id| {
+            let asked = match crate::worktree::repository(shared, &id) {
+                Ok(Some(repository)) => {
+                    let root = repository.root.clone();
+                    let asked = asks.begin(id.clone(), until, move |deadline| {
+                        (repository.load(Some(deadline)))
+                            .map_err(|e| Unread::new(&repository.root, e))
+                    });
+                    Ok((root, asked))
+                }
+                Ok(None) => Err(Unread::Other(
+                    "chasm doesn't have this project any more".into(),
+                )),
+                Err(LoadError::Other(why)) => Err(Unread::Other(why)),
+                Err(LoadError::Catalog(e)) => Err(Unread::Other(e.to_string())),
+            };
+            (id, asked)
         })
-        .map_err(|e| Unread::Other(e.to_string()))?
-        .ok_or_else(|| Unread::Other("chasm doesn't have this project any more".into()))?;
-    read_candidates(shared, id).map_err(|e| Unread::new(Path::new(&root), e))
+        .collect();
+    (asked.into_iter())
+        .map(|(id, asked)| {
+            let catalog = asked.and_then(|(root, asked)| {
+                asks.wait(asked)
+                    .unwrap_or_else(|| Err(Unread::Other(too_slow(&root))))
+            });
+            (id, catalog)
+        })
+        .collect()
 }
 
-fn read_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCandidate>, LoadError> {
-    let catalog = crate::worktree::load_catalog(shared, id, None)?
-        .ok_or_else(|| "chasm doesn't have this project any more".to_owned())?;
+fn too_slow(root: &Path) -> String {
+    format!("git took too long to read {}", crate::profile::tilde(root))
+}
+
+fn project_candidates(
+    shared: &Shared,
+    id: &ProjectId,
+    catalog: chasm_catalog::Catalog,
+) -> Result<Vec<CleanupCandidate>, Unread> {
+    let root = catalog.project.root.clone();
+    read_candidates(shared, id, catalog).map_err(|e| Unread::new(&root, e))
+}
+
+fn read_candidates(
+    shared: &Shared,
+    id: &ProjectId,
+    catalog: chasm_catalog::Catalog,
+) -> Result<Vec<CleanupCandidate>, LoadError> {
     let project = catalog.project;
     let tools = crate::worktree::tools(shared)?;
     let config = shared.settings.config();

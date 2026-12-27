@@ -180,8 +180,19 @@ pub(crate) fn sweep_trash(shared: &Shared) {
     });
     match dirs {
         Ok(dirs) => {
-            for dir in dirs {
-                chasm_worktree::trash::sweep(Path::new(&dir));
+            // One on a drive that doesn't answer keeps neither the others
+            // nor chasmd's start waiting.
+            let until = Instant::now() + crate::asks::LATE_WAIT;
+            let asked: Vec<_> = (dirs.into_iter())
+                .map(|dir| {
+                    let dir = PathBuf::from(dir);
+                    (shared.listing.trash).begin(dir.clone(), until, move |_| {
+                        chasm_worktree::trash::sweep(&dir)
+                    })
+                })
+                .collect();
+            for asked in asked {
+                shared.listing.trash.wait(asked);
             }
         }
         Err(e) => eprintln!("chasmd: cannot list projects to empty their trash: {e}"),

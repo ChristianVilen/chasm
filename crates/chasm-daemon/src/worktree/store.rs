@@ -185,7 +185,11 @@ pub(crate) fn catalog_of(
     id: &ProjectId,
     deadline: Option<std::time::Instant>,
 ) -> Result<Option<Catalog>, String> {
-    load_catalog(shared, id, deadline).map_err(|e| match e {
+    let load = || match repository(shared, id)? {
+        Some(repository) => repository.load(deadline).map(Some),
+        None => Ok(None),
+    };
+    load().map_err(|e| match e {
         LoadError::Catalog(e) => e.to_string(),
         LoadError::Other(message) => message,
     })
@@ -205,12 +209,15 @@ impl From<String> for LoadError {
     }
 }
 
-/// [`catalog_of`], with what failed told apart.
-pub(crate) fn load_catalog(
-    shared: &Shared,
-    id: &ProjectId,
-    deadline: Option<std::time::Instant>,
-) -> Result<Option<Catalog>, LoadError> {
+/// A project's repository as registered, to load its catalog from.
+pub(crate) struct Repository {
+    tools: Tools,
+    pub(crate) root: PathBuf,
+    git_dir: PathBuf,
+}
+
+/// The repository of project `id`.
+pub(crate) fn repository(shared: &Shared, id: &ProjectId) -> Result<Option<Repository>, LoadError> {
     let row: Option<(String, Option<String>, String, String)> = shared
         .with_db(|db| {
             db.query_row(
@@ -227,15 +234,28 @@ pub(crate) fn load_catalog(
     let Some(git_dir) = git_dir else {
         return Err(crate::folder::no_git(&name, crate::folder::kind_of(&kind)).into());
     };
-    let tools = tools(shared)?;
-    let catalog =
-        Catalog::load_by(&tools, Path::new(&root), deadline).map_err(LoadError::Catalog)?;
-    if catalog.project.git_dir != Path::new(&git_dir) {
-        return Err(LoadError::Other(format!(
-            "{root} is no longer in the project's repository {git_dir}"
-        )));
+    Ok(Some(Repository {
+        tools: tools(shared)?,
+        root: root.into(),
+        git_dir: git_dir.into(),
+    }))
+}
+
+impl Repository {
+    /// Its catalog, checked to be still the repository registered, its git
+    /// stopped at `deadline` if given.
+    pub(crate) fn load(&self, deadline: Option<std::time::Instant>) -> Result<Catalog, LoadError> {
+        let catalog =
+            Catalog::load_by(&self.tools, &self.root, deadline).map_err(LoadError::Catalog)?;
+        if catalog.project.git_dir != self.git_dir {
+            return Err(LoadError::Other(format!(
+                "{} is no longer in the project's repository {}",
+                self.root.display(),
+                self.git_dir.display()
+            )));
+        }
+        Ok(catalog)
     }
-    Ok(Some(catalog))
 }
 
 /// A stored operation.

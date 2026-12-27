@@ -544,6 +544,8 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             last_picked,
             ..
         } => {
+            // Before anything else looks at it.
+            shared.listing.dir(Path::new(cwd))?;
             // An agent's session goes on in the profile whose files hold
             // it, as known; any other starts in its directory's.
             let known = match resume {

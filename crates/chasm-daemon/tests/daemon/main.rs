@@ -32,6 +32,7 @@ mod reported_finish;
 mod request_outcome;
 mod retention;
 mod side_chat;
+mod silent_projects;
 mod slash;
 mod snooze;
 mod status_bar;

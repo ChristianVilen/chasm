@@ -71,9 +71,11 @@ use chasm_run::session_dir::{self, EXIT, ExitInfo, INTENT, Intent};
 use chasm_shim_protocol::ShimKind;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use crate::asks::LIMIT;
 use crate::command::rejected;
 use crate::ctl::{RunState, RunStatus};
 use crate::launch;
+use crate::listing::Unlisted;
 use crate::publish::global::GlobalMsg;
 use crate::recovery;
 use crate::seal;
@@ -264,12 +266,16 @@ fn listings() -> &'static Mutex<HashMap<String, Listing>> {
     LISTINGS.get_or_init(Mutex::default)
 }
 
-/// The listed path that `wanted` is, itself or through a link.
-fn listed_as<'a>(paths: &'a [PathBuf], wanted: &Path) -> Option<&'a PathBuf> {
-    let canonical = chasm_core::os::canonicalize(wanted).ok();
+/// The listed path that `wanted` is, itself or through a link, `canonical`
+/// being it with those resolved.
+fn listed_as<'a>(
+    paths: &'a [PathBuf],
+    wanted: &Path,
+    canonical: Option<&PathBuf>,
+) -> Option<&'a PathBuf> {
     paths
         .iter()
-        .find(|p| p.as_path() == wanted || canonical.as_ref() == Some(*p))
+        .find(|p| p.as_path() == wanted || canonical == Some(*p))
 }
 
 /// Finds `worktree` among the worktrees git lists for its project. A
@@ -295,21 +301,28 @@ pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target,
         return Ok(Target::Unknown);
     };
     let wanted = Path::new(&worktree.path);
+    let until = Instant::now() + LIMIT;
+    let dir = (shared.listing.looked(shared.listing.look(wanted, until))).ok_or_else(|| {
+        format!(
+            "cannot reach project {root}: {}",
+            crate::listing::silent(wanted)
+        )
+    })?;
+    let canonical = dir.canonical.as_ref();
     let fresh = listings()
         .lock()
         .ok()
         .and_then(|l| l.get(&worktree.project.0).cloned())
         .filter(|(at, _)| at.elapsed() < LISTING_TTL);
     if let Some((_, paths)) = fresh
-        && let Some(path) = listed_as(&paths, wanted).filter(|p| p.is_dir())
+        && let Some(path) = listed_as(&paths, wanted, canonical).filter(|_| dir.is_dir)
         && let Some(path) = path.to_str()
     {
         return Ok(Target::Worktree(path.to_owned()));
     }
     // A folder project's one worktree is its folder.
     let Some(git_dir) = git_dir else {
-        let same = wanted == Path::new(&root)
-            || chasm_core::os::canonicalize(wanted).is_ok_and(|w| w == Path::new(&root));
+        let same = wanted == Path::new(&root) || canonical.is_some_and(|w| w == Path::new(&root));
         return Ok(if same {
             Target::Worktree(root)
         } else {
@@ -320,19 +333,17 @@ pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target,
         git_dir: git_dir.into(),
         root: root.into(),
     };
-    let listed = chasm_catalog::list_worktrees(&crate::worktree::tools(shared)?, &project)
-        .map_err(|e| {
-            format!(
-                "cannot list the worktrees of {}: {e}",
-                project.root.display()
-            )
-        })?;
+    let tools = crate::worktree::tools(shared)?;
+    let listed = (shared.listing)
+        .worktrees(&tools, std::slice::from_ref(&project), until)
+        .remove(0)
+        .map_err(Unlisted::message)?;
     let paths: Vec<PathBuf> = listed
         .into_iter()
         .filter(|w| !w.bare)
         .map(|w| w.path)
         .collect();
-    let found = listed_as(&paths, wanted).cloned();
+    let found = listed_as(&paths, wanted, canonical).cloned();
     if let Ok(mut listings) = listings().lock() {
         listings.insert(worktree.project.0.clone(), (Instant::now(), paths));
     }

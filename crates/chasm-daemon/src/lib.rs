@@ -25,6 +25,7 @@
 
 pub mod account;
 pub mod agy_usage;
+mod asks;
 pub mod attach;
 pub mod auto_continue;
 pub mod cache;
@@ -66,6 +67,7 @@ mod jobs;
 mod last_pick;
 pub mod launch;
 pub mod layout;
+mod listing;
 mod live;
 mod mcp;
 pub(crate) mod merge;
@@ -206,7 +208,7 @@ pub struct Daemon {
 ///      single `LineFeed`)
 ///    - `resuming` (brief set membership checks; `resume::Permit` holds the
 ///      entry, not the mutex)
-///    - `sizes`, `unlisted`, `limited`
+///    - `sizes`, `unlisted`, `limited`, and those within `listing`
 ///    - `continue_pace` (`Pace::state` mutex is a leaf lock, released before
 ///      DB/actor work; however, `Pace::begin` waits on `in_flight` while
 ///      another pass runs DB/actor I/O, so `auto_continue::pass` must never be
@@ -279,6 +281,8 @@ pub struct Shared {
     pub(crate) sizes: Mutex<cleanup::Sizes>,
     /// The projects whose worktrees git can't list, and why, as logged.
     pub(crate) unlisted: Mutex<failures::Failures>,
+    /// Projects being asked for their worktrees.
+    pub(crate) listing: listing::Listing,
     /// What apps show, and the merge-removal checker's wake-up.
     pub(crate) merge_removals: merge_removal::State,
     /// The worktrees clients wait on for their files to change.
@@ -474,6 +478,7 @@ impl Daemon {
             refs: Default::default(),
             sizes: Mutex::default(),
             unlisted: Mutex::default(),
+            listing: Default::default(),
             merge_removals: merge_removal::State::default(),
             watches: Arc::default(),
             logins: Arc::default(),

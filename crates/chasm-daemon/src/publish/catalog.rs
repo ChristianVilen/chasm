@@ -17,6 +17,13 @@
 //! loaded, as its own project. A waiting caller is told the project as last
 //! listed.
 //!
+//! A project's disk may not answer, so its files and git are read on
+//! another thread. A load that takes longer than [`PATIENCE`] is left to
+//! finish there while later ones go on, and one that takes [`LIMIT`] has
+//! failed: what is published of the project stands, and it is tried again
+//! every [`TRY_AGAIN`]. Its git is stopped then, but nothing waits for that,
+//! and its path isn't read again before its thread is done.
+//!
 //! Worktree diff stats are read on a thread of their own after each load,
 //! so a caller waiting on a load never waits on them. A project loaded again
 //! before its stats are read has them read once, from the newer load. Each
@@ -26,7 +33,7 @@
 //! requests.
 
 use chasm_core::os::MetadataExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -39,7 +46,13 @@ use chasm_protocol::{DiffStat, ProjectId, ProjectKind, ProjectRow, WorktreeRow};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::global::{GlobalMsg, WorktreeDiffs};
+use crate::asks::{Aside, LIMIT};
 use crate::watch::{RETRY, Stamp, Watches};
+
+/// How long later loads wait for one.
+const PATIENCE: Duration = Duration::from_millis(200);
+/// How soon a project that didn't answer is read again.
+const TRY_AGAIN: Duration = Duration::from_secs(15);
 
 /// Time for reading one worktree's diff stat.
 const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
@@ -154,8 +167,11 @@ impl Load {
 }
 
 /// A project as the catalog last listed it.
+#[derive(Clone)]
 struct Listed {
     id: ProjectId,
+    /// The number of the load that listed it.
+    load: u64,
     /// Its worktrees' directories, but for those git can prune.
     paths: Vec<PathBuf>,
     root: PathBuf,
@@ -163,7 +179,7 @@ struct Listed {
     stamps: Vec<CheckoutStamp>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct CheckoutStamp {
     available: bool,
     vacant: bool,
@@ -224,35 +240,570 @@ fn restorable(
     (plan.path == Path::new(&former.path)).then(|| newest.reference.clone())
 }
 
-fn refresh_former(
-    db: &Connection,
-    listed: &mut HashMap<PathBuf, Listed>,
-    changed: bool,
-    global: &Sender<GlobalMsg>,
-) {
-    for (git, project) in listed {
-        let mut reload = false;
-        if changed {
-            match held_checkouts(db, &project.id, &project.paths) {
-                Ok(held) if held != project.held => {
-                    project.held = held;
-                    reload = true;
-                }
-                Err(e) => eprintln!("chasmd: reading checkout origins: {e}"),
-                _ => {}
+/// The projects listed, by common git dir, shared with the loads that look
+/// a path up in them.
+type AllListed = Arc<HashMap<PathBuf, Listed>>;
+
+/// What a load read.
+enum Read {
+    /// A worktree of this project, listed before, holds the path.
+    Known(ProjectId),
+    /// A folder project: no git to watch, diff or ask about pull requests.
+    Folder(Box<ProjectRow>, Vec<WorktreeRow>),
+    Git(Box<GitRead>),
+}
+
+/// A git project, and what its disk says of it.
+struct GitRead {
+    row: ProjectRow,
+    worktrees: Vec<WorktreeRow>,
+    catalog: Catalog,
+    /// When git was asked for the worktrees.
+    listed_ms: i64,
+    /// The checkouts there, the main one first.
+    present: Vec<PathBuf>,
+    held: Vec<chasm_protocol::FormerCheckout>,
+    stamps: Vec<CheckoutStamp>,
+    watch: super::trees::Project,
+}
+
+/// What a job of the catalog's comes to.
+enum Outcome {
+    /// A load, and the connection it used.
+    Read(Option<Connection>, Result<Read, String>),
+    /// The stamps of a project's former checkouts, by its common git dir.
+    Stamps(
+        PathBuf,
+        Vec<chasm_protocol::FormerCheckout>,
+        Vec<CheckoutStamp>,
+    ),
+    Checked,
+}
+
+/// A load that takes long.
+struct Slow {
+    /// Its number, and its job's.
+    number: u64,
+    job: u64,
+    path: PathBuf,
+    /// When it has failed.
+    until: Instant,
+    /// It, and later loads of its path; none once it failed.
+    loads: Vec<Load>,
+}
+
+impl Slow {
+    fn failed(&self) -> bool {
+        self.loads.is_empty()
+    }
+}
+
+/// What reads a load's path, on a thread that may get stuck.
+struct Reader {
+    db_path: PathBuf,
+    db: Option<Connection>,
+    tools: Tools,
+    config: Arc<chasm_config::Config>,
+    /// Given if the load is skipped for a path these hold.
+    listed: Option<AllListed>,
+    path: PathBuf,
+    open: bool,
+    project: Option<ProjectId>,
+    deadline: Instant,
+}
+
+impl Reader {
+    fn run(mut self) -> Outcome {
+        let read = self.read();
+        Outcome::Read(self.db, read)
+    }
+
+    fn read(&mut self) -> Result<Read, String> {
+        if let Some(listed) = &self.listed
+            && let Some(id) = listing(listed, &self.path)
+        {
+            return Ok(Read::Known(id.clone()));
+        }
+        let db = match &mut self.db {
+            Some(db) => db,
+            none => none.insert(crate::db::open(&self.db_path).map_err(|e| e.to_string())?),
+        };
+        // Before git lists the worktrees.
+        let listed_ms = system_ms();
+        let (mut row, worktrees, catalog) = register(
+            db,
+            &self.tools,
+            &self.path,
+            self.open,
+            self.project.as_ref(),
+            &self.config,
+            self.deadline,
+        )?;
+        let Some(catalog) = catalog else {
+            return Ok(Read::Folder(Box::new(row), worktrees));
+        };
+        let tools = &self.tools;
+        let present: Vec<PathBuf> = (catalog.worktrees.iter().enumerate())
+            .filter(|&(i, w)| checked_out(i, w))
+            .map(|(_, w)| w.path.clone())
+            .collect();
+        let held = held_checkouts(db, &row.id, &present).unwrap_or_else(|e| {
+            eprintln!("chasmd: reading former checkouts: {e}");
+            Vec::new()
+        });
+        let stamps = checkout_stamps(&catalog.project.git_dir, &held);
+        row.former.clone_from(&held);
+        let mut branches = None;
+        let mut snapshots = None;
+        for (f, stamp) in row.former.iter_mut().zip(&stamps) {
+            f.available = stamp.available;
+            f.can_recreate = stamp.vacant
+                && f.branch.as_ref().is_some_and(|b| {
+                    !catalog
+                        .worktrees
+                        .iter()
+                        .any(|w| w.path == Path::new(&f.path) || w.branch_name() == Some(b))
+                        && branches
+                            .get_or_insert_with(|| {
+                                chasm_worktree::list::branches(tools, &catalog.project)
+                                    .unwrap_or_default()
+                            })
+                            .contains(b)
+                });
+            if stamp.vacant && !f.can_recreate {
+                f.snapshot = restorable(tools, &catalog.project, &mut snapshots, f);
             }
         }
-        let stamps = checkout_stamps(git, &project.held);
-        if reload || stamps != project.stamps {
-            project.stamps = stamps;
-            let _ = global.send(GlobalMsg::Reload(project.root.clone()));
+        // The first is the main checkout, which stays.
+        let linked = present.iter().skip(1).cloned().collect();
+        let watch =
+            super::trees::Project::read(&catalog.project.git_dir, &catalog.project.root, linked);
+        Ok(Read::Git(Box::new(GitRead {
+            row,
+            worktrees,
+            catalog,
+            listed_ms,
+            present,
+            held,
+            stamps,
+            watch,
+        })))
+    }
+}
+
+/// The global actor has stopped.
+struct Stopped;
+
+/// The catalog thread's state.
+struct Projects {
+    db: Connection,
+    db_path: PathBuf,
+    /// Connections for [`Reader`]s: one stuck keeps its own.
+    spare: Option<Connection>,
+    tools: Tools,
+    settings: Arc<crate::config::Settings>,
+    global: Sender<GlobalMsg>,
+    prs: Sender<super::pr::PrMsg>,
+    diffs: Sender<(ProjectId, u64, Catalog)>,
+    images: Sender<super::images::Checkout>,
+    trees: super::trees::Trees,
+    listed: AllListed,
+    aside: Aside<Outcome>,
+    slow: Vec<Slow>,
+    /// Loads to go before those not received yet.
+    next: VecDeque<Load>,
+    /// Loads of directories nobody waits for that a slow load may list.
+    after_slow: Vec<Load>,
+    /// When to read the paths that didn't answer again.
+    again: HashMap<PathBuf, Instant>,
+    unanswered: crate::failures::Failures,
+    /// Projects whose former checkouts are being looked at, by job.
+    stamping: HashMap<u64, PathBuf>,
+    /// The number of the last load.
+    loads: u64,
+    generation: u64,
+}
+
+impl Projects {
+    fn run(&mut self, rx: &Receiver<Load>) -> Result<(), Stopped> {
+        const INTERVAL: Duration = Duration::from_secs(1);
+        let mut checked = Instant::now();
+        let mut version = None;
+        loop {
+            if checked.elapsed() >= INTERVAL {
+                let current = (self.db)
+                    .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+                    .ok();
+                self.refresh_former(current.is_none() || version != current);
+                version = current;
+                checked = Instant::now();
+            }
+            for (job, done) in self.aside.late() {
+                self.late(job, done)?;
+            }
+            self.give_up()?;
+            if !self.slow.iter().any(|s| !s.failed()) {
+                self.next.extend(self.after_slow.drain(..));
+            }
+            if let Some(load) = self.next.pop_front() {
+                self.start(load)?;
+                continue;
+            }
+            // One that finishes late is looked for often.
+            let wait = match self.slow.iter().any(|s| !s.failed()) {
+                true => Duration::from_millis(20),
+                false => INTERVAL.saturating_sub(checked.elapsed()),
+            };
+            match rx.recv_timeout(wait) {
+                Ok(load) => self.next.push_back(load),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Stopped),
+            }
         }
+    }
+
+    /// Reads `load`'s path, for [`PATIENCE`] before later loads go on.
+    fn start(&mut self, load: Load) -> Result<(), Stopped> {
+        if let Some(slow) = self.slow.iter_mut().find(|s| s.path == load.path) {
+            if slow.failed() {
+                return self.unanswered(load);
+            }
+            slow.loads.push(load);
+            return Ok(());
+        }
+        if load.unless_listed && load.done.is_none() && !self.slow.iter().all(Slow::failed) {
+            self.after_slow.push(load);
+            return Ok(());
+        }
+        self.loads += 1;
+        let number = self.loads;
+        let until = Instant::now() + LIMIT;
+        let reader = Reader {
+            db_path: self.db_path.clone(),
+            db: self.spare.take(),
+            tools: self.tools.clone(),
+            config: self.settings.config(),
+            listed: load.unless_listed.then(|| self.listed.clone()),
+            path: load.path.clone(),
+            open: load.open,
+            project: load.project.clone(),
+            deadline: until,
+        };
+        match self.aside.run(PATIENCE, move || reader.run()) {
+            Ok(done) => self.read(number, load, done),
+            Err(job) => {
+                self.slow.push(Slow {
+                    number,
+                    job,
+                    path: load.path.clone(),
+                    until,
+                    loads: vec![load],
+                });
+                Ok(())
+            }
+        }
+    }
+
+    fn read(&mut self, number: u64, load: Load, done: Outcome) -> Result<(), Stopped> {
+        let Outcome::Read(db, read) = done else {
+            return Ok(());
+        };
+        self.spare = self.spare.take().or(db);
+        self.finish(number, load, read)
+    }
+
+    /// What a job left behind came to.
+    fn late(&mut self, job: u64, done: Outcome) -> Result<(), Stopped> {
+        if let Outcome::Stamps(git, held, stamps) = done {
+            self.stamping.remove(&job);
+            self.stamped(&git, &held, stamps);
+            return Ok(());
+        }
+        let Some(at) = self.slow.iter().position(|s| s.job == job) else {
+            return Ok(());
+        };
+        let slow = self.slow.remove(at);
+        // Git was stopped, which this may hear of before the time is up.
+        if matches!(done, Outcome::Read(_, Err(_))) && Instant::now() >= slow.until {
+            for load in slow.loads {
+                self.unanswered(load)?;
+            }
+            return Ok(());
+        }
+        let mut loads = slow.loads.into_iter();
+        if let Some(load) = loads.next() {
+            self.read(slow.number, load, done)?;
+            for load in loads.rev() {
+                self.next.push_front(load);
+            }
+            return Ok(());
+        }
+        // It failed, and whoever waited was told so. It counts all the same
+        // if it could be read after all.
+        match done {
+            Outcome::Read(_, Ok(Read::Known(_))) => {
+                self.again.remove(&slow.path);
+                Ok(())
+            }
+            Outcome::Read(_, Ok(_)) => self.read(slow.number, Load::path(slow.path), done),
+            _ => Ok(()),
+        }
+    }
+
+    /// Fails the loads that had their time, and starts again those that
+    /// failed a while ago.
+    fn give_up(&mut self) -> Result<(), Stopped> {
+        let now = Instant::now();
+        let mut failed = Vec::new();
+        for slow in &mut self.slow {
+            if now >= slow.until {
+                failed.append(&mut slow.loads);
+            }
+        }
+        for load in failed {
+            self.unanswered(load)?;
+        }
+        let due = |at: &mut Instant| now >= *at;
+        let due: Vec<_> = self.again.extract_if(|_, at| due(at)).collect();
+        for (path, _) in due {
+            self.next.push_back(Load::path(path));
+        }
+        Ok(())
+    }
+
+    /// `load`'s path didn't answer in time.
+    fn unanswered(&mut self, load: Load) -> Result<(), Stopped> {
+        let why = crate::listing::silent(&load.path);
+        let key = load.path.to_string_lossy();
+        if self.unanswered.is_news(&key, &why) {
+            eprintln!("chasmd: cannot read a project: {why}");
+        }
+        // One being added isn't once its user was told it can't be.
+        if !load.open {
+            self.again.insert(load.path, Instant::now() + TRY_AGAIN);
+        }
+        if let Some(id) = load.project {
+            self.send(GlobalMsg::Unreadable(id))?;
+        }
+        if let Some(done) = load.done {
+            done.send(Err(why));
+        }
+        Ok(())
+    }
+
+    fn send(&self, msg: GlobalMsg) -> Result<(), Stopped> {
+        self.global.send(msg).map_err(|_| Stopped)
+    }
+
+    /// Publishes what load `number` read.
+    fn finish(
+        &mut self,
+        number: u64,
+        load: Load,
+        read: Result<Read, String>,
+    ) -> Result<(), Stopped> {
+        self.again.remove(&load.path);
+        self.unanswered.clear(&load.path.to_string_lossy());
+        if let Ok(Read::Git(git)) = &read
+            && (self.listed.get(&git.catalog.project.git_dir)).is_some_and(|l| l.load > number)
+        {
+            // A later load, by another path, was faster: its rows stand.
+            if load.done.is_some() {
+                self.next.push_front(load);
+            }
+            return Ok(());
+        }
+        let Load {
+            done,
+            project,
+            rename,
+            ..
+        } = load;
+        let loaded = match read {
+            Ok(Read::Known(id)) => {
+                if let Some(Done::Id(done)) = done {
+                    let _ = done.send(Ok(id));
+                }
+                return Ok(());
+            }
+            Ok(Read::Folder(mut row, worktrees)) => match self.rename(&mut row, rename) {
+                Ok(()) => {
+                    self.generation += 1;
+                    self.send(GlobalMsg::Project {
+                        row: (*row).clone(),
+                        worktrees: worktrees.clone(),
+                        generation: self.generation,
+                    })?;
+                    Ok((*row, worktrees))
+                }
+                Err(e) => Err(e),
+            },
+            Ok(Read::Git(mut git)) => match self.rename(&mut git.row, rename) {
+                Ok(()) => Ok(self.publish(number, *git)?),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        // Its folder may also be another project's by now.
+        if let Some(id) = project
+            && !loaded.as_ref().is_ok_and(|(row, _)| row.id == id)
+        {
+            self.send(GlobalMsg::Unreadable(id))?;
+        }
+        if let Some(done) = done {
+            done.send(loaded);
+        }
+        Ok(())
+    }
+
+    fn rename(
+        &self,
+        row: &mut ProjectRow,
+        rename: Option<crate::project_name::ProjectName>,
+    ) -> Result<(), String> {
+        let Some(rename) = rename else {
+            return Ok(());
+        };
+        match crate::project_name::set_in_tx(&self.db, &row.id, &rename) {
+            Ok(Ok(updated)) => {
+                row.renamed = updated.renamed;
+                Ok(())
+            }
+            Ok(Err(chasm_protocol::Rejection::Unsupported {})) => {
+                Err("Home can't be renamed".into())
+            }
+            Ok(Err(other)) => Err(format!("cannot rename project: {other:?}")),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn publish(
+        &mut self,
+        number: u64,
+        git: GitRead,
+    ) -> Result<(ProjectRow, Vec<WorktreeRow>), Stopped> {
+        let GitRead {
+            row,
+            worktrees,
+            catalog,
+            listed_ms,
+            present,
+            held,
+            stamps,
+            watch,
+        } = git;
+        self.generation += 1;
+        let generation = self.generation;
+        if let Err(e) = remember_branches(&self.db, &row.id, &worktrees) {
+            eprintln!("chasmd: recording checkout branches: {e}");
+        }
+        let registered: Vec<&Path> = (catalog.worktrees.iter())
+            .map(|w| w.path.as_path())
+            .collect();
+        if let Err(e) =
+            crate::github_inbox::prune_issue_links(&self.db, &row.id, &registered, listed_ms)
+        {
+            eprintln!("chasmd: forgetting removed worktrees' issues: {e}");
+        }
+        let known = Listed {
+            id: row.id.clone(),
+            load: number,
+            paths: present,
+            root: catalog.project.root.clone(),
+            held,
+            stamps,
+        };
+        Arc::make_mut(&mut self.listed).insert(catalog.project.git_dir.clone(), known);
+        let registered = catalog.worktrees.len().saturating_sub(1);
+        if let Some(check) = (self.trees).watch(&catalog.project.git_dir, watch, registered) {
+            let _ = self.aside.run(PATIENCE, move || {
+                check();
+                Outcome::Checked
+            });
+        }
+        self.send(GlobalMsg::Project {
+            row: row.clone(),
+            worktrees: worktrees.clone(),
+            generation,
+        })?;
+        // After the rows, so their stats and pull requests find them.
+        let _ = self.prs.send(super::pr::PrMsg::Worktrees {
+            project: row.id.clone(),
+            root: catalog.project.root.clone(),
+            worktrees: worktrees
+                .iter()
+                .map(|w| (w.path.clone(), w.branch.clone()))
+                .collect(),
+        });
+        let _ = self.images.send(super::images::Checkout {
+            project: row.id.clone(),
+            name: row.name.clone(),
+            root: catalog.project.root.clone(),
+            head: worktrees
+                .iter()
+                .find(|w| w.main)
+                .and_then(|w| w.head.clone()),
+        });
+        let _ = self.diffs.send((row.id.clone(), generation, catalog));
+        Ok((row, worktrees))
+    }
+
+    /// Has the projects whose former checkouts changed read again.
+    /// `changed` if the database may hold others than it did.
+    fn refresh_former(&mut self, changed: bool) {
+        let mut look = Vec::new();
+        for (git, project) in self.listed.iter() {
+            let held = match changed {
+                true => held_checkouts(&self.db, &project.id, &project.paths)
+                    .inspect_err(|e| eprintln!("chasmd: reading checkout origins: {e}"))
+                    .ok(),
+                false => None,
+            };
+            let held = held.unwrap_or_else(|| project.held.clone());
+            if held != project.held || !held.is_empty() {
+                look.push((git.clone(), held));
+            }
+        }
+        let busy: HashSet<PathBuf> = self.stamping.values().cloned().collect();
+        for (git, held) in look.into_iter().filter(|(git, _)| !busy.contains(git)) {
+            let of = git.clone();
+            let job = move || {
+                let stamps = checkout_stamps(&of, &held);
+                Outcome::Stamps(of, held, stamps)
+            };
+            match self.aside.run(PATIENCE, job) {
+                Ok(Outcome::Stamps(git, held, stamps)) => self.stamped(&git, &held, stamps),
+                Ok(_) => {}
+                Err(job) => {
+                    self.stamping.insert(job, git);
+                }
+            }
+        }
+    }
+
+    /// The former checkouts of the project at `git`, `held`, are as
+    /// `stamps` say.
+    fn stamped(
+        &mut self,
+        git: &Path,
+        held: &[chasm_protocol::FormerCheckout],
+        stamps: Vec<CheckoutStamp>,
+    ) {
+        let same = |p: &Listed| p.held == held && p.stamps == stamps;
+        if self.listed.get(git).is_none_or(same) {
+            return;
+        }
+        let listed = Arc::make_mut(&mut self.listed);
+        let project = listed.get_mut(git).expect("listed");
+        project.held = held.to_vec();
+        project.stamps = stamps;
+        let _ = (self.global).send(GlobalMsg::Reload(project.root.clone()));
     }
 }
 
 /// Starts the catalog thread, which reads `chasm.sqlite` at `db_path`.
-/// Paths are loaded in order, so a later load's rows are never overtaken
-/// by an earlier one's.
+/// Paths are loaded in order but for the slow ones, and a load's rows are
+/// never overtaken by an earlier one's.
 pub(crate) fn spawn(
     db_path: PathBuf,
     global: Sender<GlobalMsg>,
@@ -273,187 +824,29 @@ pub(crate) fn spawn(
             }
         };
         let tools = Tools::inherit();
-        let diffs = spawn_diffs(tools.clone(), settings.clone(), watches, global.clone());
-        let images = super::images::spawn(tools.clone(), global.clone());
-        let mut trees = super::trees::Trees::new(global.clone());
-        // Each project as last listed, by common git dir.
-        let mut listed: HashMap<PathBuf, Listed> = HashMap::new();
-        let mut generation: u64 = 0;
-        let mut checked = Instant::now();
-        let mut version = None;
-        loop {
-            let interval = Duration::from_secs(1);
-            if checked.elapsed() >= interval {
-                let current = db
-                    .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
-                    .ok();
-                refresh_former(
-                    &db,
-                    &mut listed,
-                    current.is_none() || version != current,
-                    &global,
-                );
-                version = current;
-                checked = Instant::now();
-            }
-            let load = match rx.recv_timeout(interval.saturating_sub(checked.elapsed())) {
-                Ok(load) => load,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return,
-            };
-            let Load {
-                path,
-                done,
-                unless_listed,
-                open,
-                project,
-                rename,
-            } = load;
-            if unless_listed && let Some(id) = listing(&listed, &path) {
-                if let Some(Done::Id(done)) = done {
-                    let _ = done.send(Ok(id.clone()));
-                }
-                continue;
-            }
-            let config = settings.config();
-            // Before git lists the worktrees.
-            let listed_ms = system_ms();
-            let registered = register(&db, &tools, &path, open, project.as_ref(), &config)
-                .and_then(|(mut row, worktrees, catalog)| {
-                    if let Some(rename) = &rename {
-                        match crate::project_name::set_in_tx(&db, &row.id, rename) {
-                            Ok(Ok(updated)) => row.renamed = updated.renamed,
-                            Ok(Err(chasm_protocol::Rejection::Unsupported {})) => {
-                                return Err("Home can't be renamed".into());
-                            }
-                            Ok(Err(other)) => {
-                                return Err(format!("cannot rename project: {other:?}"));
-                            }
-                            Err(e) => return Err(e.to_string()),
-                        }
-                    }
-                    Ok((row, worktrees, catalog))
-                });
-            generation += 1;
-            let loaded = match registered {
-                // A folder project: no git to watch, diff or ask about pull
-                // requests.
-                Ok((row, worktrees, None)) => {
-                    let msg = GlobalMsg::Project {
-                        row: row.clone(),
-                        worktrees: worktrees.clone(),
-                        generation,
-                    };
-                    if global.send(msg).is_err() {
-                        return;
-                    }
-                    Ok((row, worktrees))
-                }
-                Ok((mut row, worktrees, Some(catalog))) => {
-                    if let Err(e) = remember_branches(&db, &row.id, &worktrees) {
-                        eprintln!("chasmd: recording checkout branches: {e}");
-                    }
-                    let registered: Vec<&Path> = (catalog.worktrees.iter())
-                        .map(|w| w.path.as_path())
-                        .collect();
-                    if let Err(e) =
-                        crate::github_inbox::prune_issue_links(&db, &row.id, &registered, listed_ms)
-                    {
-                        eprintln!("chasmd: forgetting removed worktrees' issues: {e}");
-                    }
-                    let present: Vec<&Worktree> = catalog
-                        .worktrees
-                        .iter()
-                        .enumerate()
-                        .filter(|&(i, w)| checked_out(i, w))
-                        .map(|(_, w)| w)
-                        .collect();
-                    let paths: Vec<_> = present.iter().map(|w| w.path.clone()).collect();
-                    let held = held_checkouts(&db, &row.id, &paths).unwrap_or_else(|e| {
-                        eprintln!("chasmd: reading former checkouts: {e}");
-                        Vec::new()
-                    });
-                    let stamps = checkout_stamps(&catalog.project.git_dir, &held);
-                    row.former.clone_from(&held);
-                    let mut branches = None;
-                    let mut snapshots = None;
-                    for (f, stamp) in row.former.iter_mut().zip(&stamps) {
-                        f.available = stamp.available;
-                        f.can_recreate = stamp.vacant
-                            && f.branch.as_ref().is_some_and(|b| {
-                                !catalog.worktrees.iter().any(|w| {
-                                    w.path == Path::new(&f.path) || w.branch_name() == Some(b)
-                                }) && branches
-                                    .get_or_insert_with(|| {
-                                        chasm_worktree::list::branches(&tools, &catalog.project)
-                                            .unwrap_or_default()
-                                    })
-                                    .contains(b)
-                            });
-                        if stamp.vacant && !f.can_recreate {
-                            f.snapshot = restorable(&tools, &catalog.project, &mut snapshots, f);
-                        }
-                    }
-                    let known = Listed {
-                        id: row.id.clone(),
-                        paths,
-                        root: catalog.project.root.clone(),
-                        held,
-                        stamps,
-                    };
-                    listed.insert(catalog.project.git_dir.clone(), known);
-                    // The first is the main checkout, which stays.
-                    let linked = present.iter().skip(1).map(|w| w.path.clone()).collect();
-                    let registered = catalog.worktrees.len().saturating_sub(1);
-                    trees.watch(
-                        &catalog.project.git_dir,
-                        &catalog.project.root,
-                        linked,
-                        registered,
-                    );
-                    let msg = GlobalMsg::Project {
-                        row: row.clone(),
-                        worktrees: worktrees.clone(),
-                        generation,
-                    };
-                    if global.send(msg).is_err() {
-                        return;
-                    }
-                    // After the rows, so their stats and pull requests find
-                    // them.
-                    let _ = prs.send(super::pr::PrMsg::Worktrees {
-                        project: row.id.clone(),
-                        root: catalog.project.root.clone(),
-                        worktrees: worktrees
-                            .iter()
-                            .map(|w| (w.path.clone(), w.branch.clone()))
-                            .collect(),
-                    });
-                    let _ = images.send(super::images::Checkout {
-                        project: row.id.clone(),
-                        name: row.name.clone(),
-                        root: catalog.project.root.clone(),
-                        head: worktrees
-                            .iter()
-                            .find(|w| w.main)
-                            .and_then(|w| w.head.clone()),
-                    });
-                    let _ = diffs.send((row.id.clone(), generation, catalog));
-                    Ok((row, worktrees))
-                }
-                Err(e) => Err(e),
-            };
-            // Its folder may also be another project's by now.
-            if let Some(id) = project
-                && !loaded.as_ref().is_ok_and(|(row, _)| row.id == id)
-                && global.send(GlobalMsg::Unreadable(id)).is_err()
-            {
-                return;
-            }
-            if let Some(done) = done {
-                done.send(loaded);
-            }
-        }
+        let mut projects = Projects {
+            db,
+            db_path,
+            spare: None,
+            diffs: spawn_diffs(tools.clone(), settings.clone(), watches, global.clone()),
+            images: super::images::spawn(tools.clone(), global.clone()),
+            trees: super::trees::Trees::new(global.clone()),
+            tools,
+            settings,
+            global,
+            prs,
+            listed: Arc::default(),
+            aside: Aside::new("chasmd-catalog"),
+            slow: Vec::new(),
+            next: VecDeque::new(),
+            after_slow: Vec::new(),
+            again: HashMap::new(),
+            unanswered: Default::default(),
+            stamping: HashMap::new(),
+            loads: 0,
+            generation: 0,
+        };
+        let _ = projects.run(&rx);
     });
 }
 
@@ -968,7 +1361,7 @@ fn checked_out(i: usize, worktree: &Worktree) -> bool {
 /// the profile its root is in under `config` ([`crate::profile::seed`]),
 /// and reads its worktrees. Their rows have no diff stats yet. A folder
 /// project's rows come with no catalog. `open` and `project` are
-/// [`Load`]'s.
+/// [`Load`]'s. Git is stopped at `deadline`.
 fn register(
     db: &Connection,
     tools: &Tools,
@@ -976,6 +1369,7 @@ fn register(
     open: bool,
     project: Option<&ProjectId>,
     config: &chasm_config::Config,
+    deadline: Instant,
 ) -> Result<(ProjectRow, Vec<WorktreeRow>, Option<Catalog>), String> {
     path.symlink_metadata()
         .map_err(|e| format!("resolve {}: {e}", path.display()))?;
@@ -992,7 +1386,7 @@ fn register(
         // init: the project is that repository's, under the same id.
         if row.kind == ProjectKind::Folder
             && Path::new(&row.root).join(".git").exists()
-            && let Ok(catalog) = Catalog::load(tools, Path::new(&row.root))
+            && let Ok(catalog) = Catalog::load_by(tools, Path::new(&row.root), Some(deadline))
             && catalog.project.root == Path::new(&row.root)
         {
             db.execute(
@@ -1015,7 +1409,7 @@ fn register(
         let worktree = folder_worktree(&row);
         return Ok((row, vec![worktree], None));
     }
-    let loaded = Catalog::load(tools, path);
+    let loaded = Catalog::load_by(tools, path, Some(deadline));
     let at_home = loaded
         .as_ref()
         .is_ok_and(|c| crate::folder::is_home(&crate::profile::canonical(&c.project.root)));
@@ -1705,6 +2099,7 @@ exec git "$@"
         fs::create_dir_all(nested.join("deeper")).unwrap();
         let known = Listed {
             id: ProjectId("p".into()),
+            load: 1,
             paths: vec![worktree.clone()],
             root: base.clone(),
             held: vec![],

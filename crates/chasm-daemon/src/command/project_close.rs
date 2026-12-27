@@ -81,15 +81,12 @@ pub(super) fn prepare(shared: &Shared, keep: Option<&[ProjectId]>) -> Result<Own
             catalog(&db).map_err(|e| e.to_string())?,
         )
     };
-    let owners = crate::layout::owners_of_dirs(
+    let owners = crate::layout::projects_of_dirs(
         shared,
         agents.iter().map(|a| (a.cwd.as_str(), a.profile.as_str())),
     )?;
     Ok(Owners {
-        agents: agents
-            .into_iter()
-            .zip(owners.into_iter().map(|w| w.map(|w| w.project)))
-            .collect(),
+        agents: agents.into_iter().zip(owners).collect(),
         catalog,
     })
 }

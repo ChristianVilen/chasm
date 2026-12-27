@@ -504,6 +504,7 @@ pub(crate) fn new_session(
     if !cwd.is_absolute() {
         return Err(format!("{} is not an absolute path", cwd.display()));
     }
+    shared.listing.dir(cwd)?;
     let profile = crate::profile::for_new(shared, cwd)?;
     let driver = crate::harness::startable(harness, &profile).map_err(|e| e.to_string())?;
     let cwd = chasm_core::os::canonicalize(cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
@@ -560,8 +561,9 @@ pub(crate) fn new_session(
 
 /// The worktree a run of `profile` in `cwd` runs in: the deepest
 /// registered one that holds it, or the profile's Home; or none. Asks git.
+/// Of a project that doesn't answer, the one that last did.
 pub(crate) fn worktree_of(shared: &Shared, cwd: &Path, profile: &str) -> Option<WorktreeRef> {
-    crate::layout::owner_of_dir_in(shared, cwd, Some(profile)).unwrap_or_else(|e| {
+    crate::layout::last_owner_of_dir(shared, cwd, profile).unwrap_or_else(|e| {
         eprintln!("chasmd: cannot find the worktree of {}: {e}", cwd.display());
         None
     })

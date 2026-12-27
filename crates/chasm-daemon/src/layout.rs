@@ -45,6 +45,7 @@
 
 pub(crate) mod panes;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use chasm_model::{DividerId, Harness, PaneId, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{
@@ -58,7 +59,9 @@ use chasm_protocol::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::asks::{LATE_WAIT, LIMIT};
 use crate::command::rejected;
+use crate::listing::{Claim, Dir, Unlisted};
 use crate::terminal::{self, Target};
 use crate::{Shared, now_ms};
 
@@ -354,86 +357,185 @@ pub(crate) fn owner_of_dir_in(
     cwd: &Path,
     profile: Option<&str>,
 ) -> Result<Option<WorktreeRef>, String> {
-    Ok(owner_in(&listed(shared, profile)?.0, cwd))
+    owner_by(shared, cwd, profile, LIMIT).map_err(|silent| silent.message)
 }
 
-/// Resolves a batch of session directories with one worktree listing per profile.
-pub(crate) fn owners_of_dirs<'a>(
+/// The worktree of [`owner_of_dir_in`], or, if a project that doesn't
+/// answer may hold `cwd`, the one of it that did when it last answered.
+pub(crate) fn last_owner_of_dir(
+    shared: &Shared,
+    cwd: &Path,
+    profile: &str,
+) -> Result<Option<WorktreeRef>, String> {
+    owner_by(shared, cwd, Some(profile), LIMIT).or_else(|silent| match silent.worktree {
+        Some(worktree) => Ok(Some(worktree)),
+        None => Err(silent.message),
+    })
+}
+
+/// [`owner_of_dir_in`], each project given `limit` to answer.
+fn owner_by(
+    shared: &Shared,
+    cwd: &Path,
+    profile: Option<&str>,
+    limit: Duration,
+) -> Result<Option<WorktreeRef>, Silent> {
+    let until = Instant::now() + limit;
+    let looked = shared.listing.look(cwd, until);
+    let listed = listed(shared, profile, until);
+    let cwd = canonical(shared.listing.looked(looked), cwd);
+    let listed = listed.map_err(|message| Silent {
+        project: None,
+        worktree: None,
+        message,
+    })?;
+    owner_in(shared, &listed, &cwd)
+}
+
+/// Resolves a batch of session directories with one worktree listing per
+/// profile. One that may be in a project that doesn't answer is taken for
+/// that project's.
+pub(crate) fn projects_of_dirs<'a>(
     shared: &Shared,
     dirs: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> Result<Vec<Option<WorktreeRef>>, String> {
-    let mut listings = std::collections::HashMap::new();
-    dirs.into_iter()
+) -> Result<Vec<Option<ProjectId>>, String> {
+    let until = Instant::now() + LIMIT;
+    let looked: Vec<_> = (dirs.into_iter())
         .map(|(cwd, profile)| {
-            use std::collections::hash_map::Entry;
-            let worktrees = match listings.entry(profile) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(listed(shared, Some(profile))?.0),
-            };
-            Ok(owner_in(worktrees, Path::new(cwd)))
+            let cwd = Path::new(cwd);
+            (cwd, profile, shared.listing.look(cwd, until))
         })
-        .collect()
+        .collect();
+    let mut listings = std::collections::HashMap::new();
+    let found: Vec<_> = looked
+        .into_iter()
+        .map(|(cwd, profile, looked)| {
+            let listed =
+                (listings.entry(profile)).or_insert_with(|| listed(shared, Some(profile), until));
+            // Waited for even if nothing is listed.
+            let cwd = canonical(shared.listing.looked(looked), cwd);
+            let listed = listed.as_ref().map_err(String::clone)?;
+            Ok(match owner_in(shared, listed, &cwd) {
+                Ok(owner) => owner.map(|w| w.project),
+                Err(silent) => silent.project,
+            })
+        })
+        .collect();
+    found.into_iter().collect()
 }
 
-/// The deepest of `listed` that holds `cwd`, as a worktree's key.
-fn owner_in(listed: &[Listed], cwd: &Path) -> Option<WorktreeRef> {
-    let cwd = chasm_core::os::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-    owner(listed, &cwd).and_then(|(project, path, _)| {
+/// `path` with symlinks resolved, or as it is if it isn't there or its
+/// drive doesn't answer.
+fn canonical(looked: Option<Dir>, path: &Path) -> PathBuf {
+    looked
+        .and_then(|dir| dir.canonical)
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// A project that doesn't answer and may hold a directory.
+struct Silent {
+    project: Option<ProjectId>,
+    /// Its worktree that held the directory when it last answered.
+    worktree: Option<WorktreeRef>,
+    /// Why, naming the project.
+    message: String,
+}
+
+/// The deepest of `listed` that holds `cwd`, canonical, as a worktree's
+/// key. A project git can't list has no worktrees, as in the Index, but one
+/// that doesn't answer and may hold `cwd` as deep is an error.
+fn owner_in(shared: &Shared, listed: &Projects, cwd: &Path) -> Result<Option<WorktreeRef>, Silent> {
+    let key = |project: &ProjectId, path: &Path| {
         Some(WorktreeRef {
             project: project.clone(),
             path: path.to_str()?.to_owned(),
         })
-    })
+    };
+    let owner = owner(&listed.worktrees, cwd);
+    let depth = owner.map(|(_, w, _)| w.components().count());
+    if let Some((silent, at)) = listed.unlistable_at(shared, cwd, depth, |u| u.silent) {
+        return Err(Silent {
+            project: Some(silent.project.clone()),
+            worktree: (silent.last.iter().any(|w| w == at))
+                .then(|| key(&silent.project, at))
+                .flatten(),
+            message: silent.message.clone(),
+        });
+    }
+    Ok(owner.and_then(|(project, path, _)| key(project, path)))
 }
 
 /// A registered worktree: its project, its path and the project's kind,
 /// which says whether it holds the directories under it.
 type Listed = (ProjectId, PathBuf, ProjectKind);
 
-/// A registered project whose git directory exists but git can't list.
+/// Every registered project's worktrees, and the projects whose aren't
+/// known.
+struct Projects {
+    worktrees: Vec<Listed>,
+    unlistable: Vec<Unlistable>,
+}
+
+/// A registered project whose git directory exists but git can't list, or
+/// that doesn't answer.
 struct Unlistable {
+    project: ProjectId,
     root: PathBuf,
     git_dir: PathBuf,
     /// Why, naming the project.
     message: String,
+    /// It doesn't answer.
+    silent: bool,
+    /// The worktrees one that doesn't answer had when it last did.
+    last: Vec<PathBuf>,
 }
 
-impl Unlistable {
-    /// Whether `dir`, canonical, is the root of one of its worktrees, as
-    /// far as can be told without git: its main one, or one whose `.git`
+impl Projects {
+    /// The first project `which` allows that may have a worktree holding
+    /// `dir`, canonical, at `depth` or deeper, and where, as far as can be
+    /// told without git: its main one, one it had, or one whose `.git`
     /// names its git directory.
-    fn has_worktree_at(&self, dir: &Path) -> bool {
-        let is_git_dir =
-            |p: &Path| chasm_core::os::canonicalize(p).is_ok_and(|p| p == self.git_dir);
-        if dir == self.root {
-            return true;
+    fn unlistable_at<'a, 'b>(
+        &'a self,
+        shared: &Shared,
+        dir: &'b Path,
+        depth: Option<usize>,
+        which: impl Fn(&Unlistable) -> bool,
+    ) -> Option<(&'a Unlistable, &'b Path)> {
+        let unlistable: Vec<_> = self.unlistable.iter().filter(|u| which(u)).collect();
+        if unlistable.is_empty() {
+            return None;
         }
-        let link = dir.join(".git");
-        // A linked worktree's names `<git dir>/worktrees/<name>`, which may
-        // itself be missing. A submodule's is elsewhere in the git directory.
-        let Ok(text) = std::fs::read_to_string(&link) else {
-            return is_git_dir(&link);
-        };
-        let Some(named) = text.strip_prefix("gitdir: ") else {
-            return false;
-        };
-        let named = dir.join(named.trim_end_matches(['\r', '\n']));
-        is_git_dir(&named)
-            || (named.parent())
-                .filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))
-                .and_then(Path::parent)
-                .is_some_and(is_git_dir)
+        let mut claims: Option<Vec<Claim>> = None;
+        (dir.ancestors())
+            .take_while(|a| Some(a.components().count()) >= depth)
+            .find_map(|at| {
+                let known =
+                    (unlistable.iter()).find(|u| u.root == at || u.last.iter().any(|w| w == at));
+                if let Some(known) = known {
+                    return Some((*known, at));
+                }
+                let until = Instant::now() + LATE_WAIT;
+                let claims = claims.get_or_insert_with(|| shared.listing.claims(dir, until));
+                let named = &claims.iter().find(|c| c.dir == at)?.git_dirs;
+                let is = |git_dir: &Path| unlistable.iter().find(|u| u.git_dir == git_dir);
+                let found = named.iter().find_map(|n| is(n)).or_else(|| {
+                    named.iter().find_map(|n| {
+                        let looked = shared.listing.looked(shared.listing.look(n, until));
+                        is(&looked?.canonical?)
+                    })
+                });
+                found.map(|u| (*u, at))
+            })
     }
 }
 
 /// The non-bare worktrees of every registered project, as git lists them,
 /// and each folder project's folder: of each profile's Home, `profile`'s,
-/// or the active profile's. A project git can't list has none, as in the
-/// Index, and is returned beside them unless its git directory is gone.
-fn listed(
-    shared: &Shared,
-    profile: Option<&str>,
-) -> Result<(Vec<Listed>, Vec<Unlistable>), String> {
+/// or the active profile's. A project git can't list, or that doesn't
+/// answer by `until`, has none, and is returned beside them unless its git
+/// directory is gone.
+fn listed(shared: &Shared, profile: Option<&str>, until: Instant) -> Result<Projects, String> {
     let config = shared.settings.config();
     let db = shared.db();
     let active = match profile {
@@ -454,53 +556,57 @@ fn listed(
         .map_err(|e| e.to_string())?;
     drop(db);
     let tools = crate::worktree::tools(shared)?;
-    let mut listed = Vec::new();
+    let mut worktrees = Vec::new();
     let mut unlistable = Vec::new();
+    let mut ids = Vec::new();
+    let mut repositories = Vec::new();
     for (project, root, git_dir, kind) in projects {
-        let Some(git_dir) = git_dir else {
-            let kind = crate::folder::kind_of(&kind);
-            listed.push((ProjectId(project), PathBuf::from(root), kind));
-            continue;
-        };
-        let catalog = chasm_catalog::Project {
-            git_dir: git_dir.into(),
-            root: root.into(),
-        };
-        let worktrees = match chasm_catalog::list_worktrees(&tools, &catalog) {
-            Ok(worktrees) => {
-                shared.unlisted.lock().unwrap().clear(&project);
-                worktrees
+        match git_dir {
+            Some(git_dir) => {
+                ids.push(project);
+                repositories.push(chasm_catalog::Project {
+                    git_dir: git_dir.into(),
+                    root: root.into(),
+                });
             }
-            Err(e) => {
-                let message = format!(
-                    "cannot list the worktrees of {}: {e}",
-                    catalog.root.display()
+            None => {
+                let kind = crate::folder::kind_of(&kind);
+                worktrees.push((ProjectId(project), PathBuf::from(root), kind));
+            }
+        }
+    }
+    let answers = shared.listing.worktrees(&tools, &repositories, until);
+    for ((project, repository), answer) in ids.into_iter().zip(repositories).zip(answers) {
+        let (message, silent, gone, last) = match answer {
+            Ok(found) => {
+                shared.unlisted.lock().unwrap().clear(&project);
+                worktrees.extend(
+                    (found.into_iter().filter(|w| !w.bare))
+                        .map(|w| (ProjectId(project.clone()), w.path, ProjectKind::Git)),
                 );
-                let gone = matches!(
-                    std::fs::metadata(&catalog.git_dir),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
-                );
-                if shared.unlisted.lock().unwrap().is_news(&project, &message) {
-                    eprintln!("chasmd: {message}");
-                }
-                if !gone {
-                    unlistable.push(Unlistable {
-                        root: catalog.root,
-                        git_dir: catalog.git_dir,
-                        message,
-                    });
-                }
                 continue;
             }
+            Err(Unlisted::Damaged { message, gone }) => (message, false, gone, Vec::new()),
+            Err(Unlisted::Silent { message, last }) => (message, true, false, last),
         };
-        listed.extend(
-            worktrees
-                .into_iter()
-                .filter(|w| !w.bare)
-                .map(|w| (ProjectId(project.clone()), w.path, ProjectKind::Git)),
-        );
+        if shared.unlisted.lock().unwrap().is_news(&project, &message) {
+            eprintln!("chasmd: {message}");
+        }
+        if !gone {
+            unlistable.push(Unlistable {
+                project: ProjectId(project),
+                root: repository.root,
+                git_dir: repository.git_dir,
+                message,
+                silent,
+                last,
+            });
+        }
     }
-    Ok((listed, unlistable))
+    Ok(Projects {
+        worktrees,
+        unlistable,
+    })
 }
 
 /// Where a terminal `chasm terminal create` asks for goes: the worktree,
@@ -519,8 +625,8 @@ pub(crate) struct Resolved {
 /// directory that worktree is the deepest one holding; else in `caller` if
 /// it is, else at the worktree's root. A worktree two projects list equally
 /// deep is an error, and so is a directory that may be in a worktree of a
-/// project git can't list, unless a deeper listed one holds it. Asks git,
-/// so called outside a transaction.
+/// project git can't list or that doesn't answer, unless a deeper listed
+/// one holds it. Asks git, so called outside a transaction.
 pub(crate) fn resolve_target(
     shared: &Shared,
     worktree: Option<&Path>,
@@ -531,12 +637,24 @@ pub(crate) fn resolve_target(
     if let Some(relative) = paths.into_iter().find(|p| !p.is_absolute()) {
         return Err(format!("{} is not an absolute path", relative.display()));
     }
-    if let Some(launch) = launch.filter(|l| !l.is_dir()) {
+    let until = Instant::now() + LIMIT;
+    let look = |path: &Path| shared.listing.look(path, until);
+    let asked = (worktree.map(look), look(caller), launch.map(look));
+    let projects = listed(shared, None, until);
+    let looked = |asked| shared.listing.looked(asked);
+    let worktree_dir = asked.0.and_then(looked);
+    let caller_dir = looked(asked.1);
+    let launch_dir = asked.2.and_then(looked);
+    if let (Some(launch), Some(Dir { is_dir: false, .. })) = (launch, &launch_dir) {
         return Err(format!("{} is not a directory", launch.display()));
     }
-    let (listed, unlistable) = listed(shared, None)?;
-    let canonical = |p: &Path| chasm_core::os::canonicalize(p).unwrap_or_else(|_| p.to_owned());
-    let caller = canonical(caller);
+    let projects = projects?;
+    // A directory with symlinks resolved, and whether its drive answers.
+    let place = |looked: Option<Dir>, path: &Path| {
+        let answers = looked.is_some();
+        (canonical(looked, path), answers)
+    };
+    let caller = place(caller_dir, caller);
     let unique = |found: Vec<&Listed>, what: &Path| match found[..] {
         [] => Err(format!("no registered worktree holds {}", what.display())),
         [one] => Ok(one.clone()),
@@ -545,36 +663,38 @@ pub(crate) fn resolve_target(
             what.display()
         )),
     };
-    // The listed worktrees holding `dir` and the depth of the deepest, or
-    // an error if one git can't list may be as deep.
-    let holding = |dir: &Path| {
-        let holding: Vec<_> = (listed.iter())
+    // The listed worktrees holding a directory and the depth of the
+    // deepest, or an error if one of a project whose worktrees aren't
+    // known may be as deep.
+    let holding = |(dir, answers): &(PathBuf, bool)| {
+        let holding: Vec<_> = (projects.worktrees.iter())
             .filter(|(_, w, kind)| crate::folder::holds(*kind, w, dir))
             .collect();
         let depth = holding.iter().map(|(_, w, _)| w.components().count()).max();
-        let unknown = (dir.ancestors())
-            .take_while(|a| Some(a.components().count()) >= depth)
-            .find_map(|a| unlistable.iter().find(|u| u.has_worktree_at(a)));
-        match unknown {
-            Some(project) => Err(project.message.clone()),
+        match projects.unlistable_at(shared, dir, depth, |_| true) {
+            Some((project, _)) => Err(project.message.clone()),
+            None if !answers => Err(crate::listing::silent(dir)),
             None => Ok((holding, depth)),
         }
     };
-    let deepest = |dir: &Path| {
-        let (holding, depth) = holding(dir)?;
+    let deepest = |place: &(PathBuf, bool)| {
+        let (holding, depth) = holding(place)?;
         unique(
             holding
                 .into_iter()
                 .filter(|(_, w, _)| Some(w.components().count()) == depth)
                 .collect(),
-            dir,
+            &place.0,
         )
     };
     let target = match worktree {
         Some(path) => {
-            let path = canonical(path);
-            holding(&path)?;
-            let found: Vec<_> = listed.iter().filter(|(_, w, _)| *w == path).collect();
+            let place = place(worktree_dir, path);
+            holding(&place)?;
+            let path = place.0;
+            let found: Vec<_> = (projects.worktrees.iter())
+                .filter(|(_, w, _)| *w == path)
+                .collect();
             if found.is_empty() {
                 return Err(format!("{} is not a registered worktree", path.display()));
             }
@@ -582,20 +702,20 @@ pub(crate) fn resolve_target(
         }
         None => deepest(&caller)?,
     };
-    let start = match launch.map(canonical) {
+    let start = match launch.map(|launch| place(launch_dir, launch)) {
         Some(launch) => {
             if deepest(&launch)? != target {
                 return Err(format!(
                     "{} is not in the worktree {}",
-                    launch.display(),
+                    launch.0.display(),
                     target.1.display()
                 ));
             }
-            let launch = launch.into_os_string().into_string();
+            let launch = launch.0.into_os_string().into_string();
             Some(launch.map_err(|l| format!("{} is not UTF-8", Path::new(&l).display()))?)
         }
         None => match deepest(&caller) {
-            Ok(owner) if owner == target => caller.to_str().map(str::to_owned),
+            Ok(owner) if owner == target => caller.0.to_str().map(str::to_owned),
             _ => None,
         },
     };
@@ -708,10 +828,10 @@ pub(crate) fn prepare(
         Some(cwd) => {
             let Some(dir) = Path::new(cwd)
                 .is_absolute()
-                .then(|| chasm_core::os::canonicalize(cwd).ok())
-                .flatten()
-                .filter(|d| d.is_dir())
-                .and_then(|d| d.into_os_string().into_string().ok())
+                .then(|| shared.listing.dir(Path::new(cwd)))
+                .transpose()?
+                .filter(|d| d.is_dir)
+                .and_then(|d| d.canonical?.into_os_string().into_string().ok())
             else {
                 return Ok(Some(Err(Rejection::NotFound {})));
             };
@@ -1668,19 +1788,38 @@ pub(crate) fn lay_out_panes(
 /// the project holding it is registered, as the Index will register it.
 /// Asks git.
 pub(crate) fn owner_of_new(shared: &Shared, cwd: &Path) -> Result<Option<WorktreeRef>, String> {
+    let asked = Instant::now();
+    let dir = shared.listing.dir(cwd);
     // Git finds `cwd` in the innermost repository holding it, so that
     // project's worktree holding it is the deepest of any project's, and
     // the listing registering it is the only one needed.
-    if let Some(Ok((row, worktrees))) = crate::worktree::refresh(shared, cwd) {
+    if let Ok(dir) = &dir
+        && let Some(Ok((row, worktrees))) = crate::worktree::refresh(shared, cwd)
+    {
         let listed: Vec<_> = worktrees
             .into_iter()
             .map(|w| (w.project, PathBuf::from(w.path), row.kind))
             .collect();
-        if let Some(owner) = owner_in(&listed, cwd) {
-            return Ok(Some(owner));
+        let cwd = dir.canonical.as_deref().unwrap_or(cwd);
+        if let Some((project, path, _)) = owner(&listed, cwd)
+            && let Some(path) = path.to_str()
+        {
+            return Ok(Some(WorktreeRef {
+                project: project.clone(),
+                path: path.to_owned(),
+            }));
         }
     }
-    owner_of_dir(shared, cwd)
+    // Its own project had its time already if it didn't answer.
+    let limit = match asked.elapsed() < LIMIT {
+        true => LIMIT,
+        false => LATE_WAIT,
+    };
+    let owner = owner_by(shared, cwd, None, limit).map_err(|silent| silent.message)?;
+    match owner {
+        Some(owner) => Ok(Some(owner)),
+        None => dir.map(|_| None),
+    }
 }
 
 /// What an edit of a layout created, or the rejection it decided.

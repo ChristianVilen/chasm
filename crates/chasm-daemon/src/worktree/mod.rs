@@ -138,7 +138,7 @@ pub(crate) use reconcile::sweep_trash;
 use reconcile::{expire, hook_token, running_removals, taken_by};
 use store::*;
 pub(crate) use store::{
-    LoadError, catalog_of, holds, load_catalog, op_holds, pending, project_of, rows, running_in,
+    LoadError, catalog_of, holds, op_holds, pending, project_of, repository, rows, running_in,
     sets_up, withdraw,
 };
 
