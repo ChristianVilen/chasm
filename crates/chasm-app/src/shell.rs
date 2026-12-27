@@ -8345,7 +8345,7 @@ pub(crate) mod tests {
     }
 
     /// [`serve_chats_with`] for the chats of `hub`'s host.
-    pub(super) fn serve_chats_of(
+    pub(crate) fn serve_chats_of(
         hub: &gpui::Entity<SyncHub>,
         live: chasm_protocol::LiveSnapshot,
         cx: &mut VisualTestContext,

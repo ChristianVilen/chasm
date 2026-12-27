@@ -1085,7 +1085,7 @@ impl ChatView {
             return false;
         }
         let dest = (self.facts.as_ref()).and_then(|facts| {
-            let dest = self.resolve_remote_destination(facts, cx).ok()?;
+            let dest = self.destination(cx)?;
             Some(validate_destination_for_host(&dest, facts, cx))
         });
         let Some(issues) = dest else {
@@ -1130,22 +1130,11 @@ impl ChatView {
             .unwrap_or_else(|| self.host_id(cx))
     }
 
-    /// Whether sending must go through [`Self::submit_destination`] instead of
-    /// falling through to the source chat's own hub/worktree.
+    /// Whether sending goes through [`Self::submit_destination`]. A draft that
+    /// stays on its own machine doesn't, on a server either: it is sent, or
+    /// starts its worktree, through the chat's own hub.
     pub(super) fn should_submit_destination(&self, cx: &App) -> bool {
-        if self.destination(cx).is_some() || self.place_unknown(cx) {
-            return true;
-        }
-        if !self.can_choose_destination(cx) {
-            return false;
-        }
-        // A draft that stays in its own checkout is sent like any prompt; a
-        // launch would start a second session beside it.
-        self.starts_worktree()
-            && matches!(
-                self.effective_destination_host(cx),
-                crate::hosts::HostId::Remote(_)
-            )
+        self.destination(cx).is_some() || self.place_unknown(cx)
     }
 
     /// Whether the composer's text can't be edited now.
@@ -1373,56 +1362,6 @@ pub(super) fn plan_submission(
 }
 
 impl ChatView {
-    fn resolve_remote_destination(
-        &self,
-        facts: &super::facts::Facts,
-        cx: &App,
-    ) -> Result<CrossHostDestination, String> {
-        if let Some(dest) = self.destination(cx) {
-            return Ok(dest);
-        }
-        let host = self.host_id(cx);
-        let Some(server_id) = host.remote_id().filter(|_| !self.place_unknown(cx)) else {
-            return Err("Choose where to run this first.".to_owned());
-        };
-        let server_id = server_id.clone();
-        let Some(project) = facts.project.clone() else {
-            return Err("Choose a remote project and starting point first.".to_owned());
-        };
-        let host_name = crate::hosts::HostRegistry::try_global(cx)
-            .map(|r| {
-                r.read(cx)
-                    .host_display_name(&crate::hosts::HostId::Remote(server_id.clone()))
-                    .to_owned()
-            })
-            .unwrap_or_else(|| server_id.to_string());
-        let target = if let Some(new) = self.launch.new.as_ref().filter(|n| !n.listed) {
-            let typed = new.branch.read(cx).text().trim().to_owned();
-            let base = new.base.read(cx).text().trim().to_owned();
-            CrossHostTarget::NewWorktree {
-                start: facts.worktree.as_ref().map(|(w, _)| w.path.clone()),
-                base: (!base.is_empty()).then_some(base),
-                name: (!typed.is_empty()).then_some(typed),
-            }
-        } else {
-            let path = facts
-                .worktree
-                .as_ref()
-                .map(|(w, _)| w.path.clone())
-                .unwrap_or_else(|| facts.cwd.clone());
-            let branch = facts.worktree.as_ref().and_then(|(_, b)| b.clone());
-            CrossHostTarget::Existing { path, branch }
-        };
-        Ok(CrossHostDestination {
-            host: crate::hosts::HostId::Remote(server_id),
-            host_name,
-            project,
-            project_name: facts.project_name.clone().unwrap_or_default(),
-            target,
-            validation: Vec::new(),
-        })
-    }
-
     fn execute_local_switch_worktree(
         &mut self,
         local_handle: crate::hosts::HostHandle,
@@ -1588,13 +1527,10 @@ impl ChatView {
             .map(|d| d.attachments().to_vec())
             .unwrap_or_default();
         let source_host = self.host_id(cx);
-        let dest = match self.resolve_remote_destination(&facts, cx) {
-            Ok(dest) => dest,
-            Err(err) => {
-                self.launch.remote_error = Some(err);
-                cx.notify();
-                return true;
-            }
+        let Some(dest) = self.destination(cx) else {
+            self.launch.remote_error = Some("Choose where to run this first.".to_owned());
+            cx.notify();
+            return true;
         };
         let capability_issues = validate_destination_for_host(&dest, &facts, cx);
         let plan = match plan_submission(SubmissionInput {
@@ -5061,6 +4997,60 @@ mod tests {
         assert_eq!(shown(cx), here);
     }
 
+    /// A new worktree asked for in a server's own chat is made as on this
+    /// machine, with its name and steps in the composer.
+    #[gpui::test]
+    fn a_server_s_draft_starts_its_worktree_there_as_a_local_one(cx: &mut gpui::TestAppContext) {
+        use crate::hosts::{HostId, HostRegistry, ServerId};
+        use chasm_client::Event;
+        use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
+        let (_, local, build, cx) = beside_a_server(cx);
+        let id = HostId::Remote(ServerId::parse("srv-build").unwrap());
+        let (chat, cx) = cx.add_window_view(|window, cx| {
+            let handle = HostRegistry::global(cx).read(cx).entry(&id).unwrap();
+            let session = "01JEB6Q8Z3M4N5P6Q7R8S9T715".parse().unwrap();
+            ChatView::new_for_host(handle.handle(), session, Mode::Active, window, cx)
+        });
+        let before = local.read_with(cx, |h, _| h.acted().len());
+        crate::shell::tests::serve_chats_of(&build, crate::chat::tests::live(1, ""), cx);
+        build.update(cx, |h, cx| {
+            let handle = h.handle(&Topic::Workspace {}).unwrap();
+            let (sub, seq) = (SubId(900), 0);
+            let body = TopicSnapshot::Workspace {
+                sidebar_projects: Vec::new(),
+                profile: None,
+                ui_state: None,
+                display: None,
+                config: None,
+                rows: Vec::new(),
+            };
+            let msg = ServerMsg::Snapshot { sub, seq, body };
+            let events = vec![
+                Event::Resubscribed { handle, sub },
+                Event::Topic { handle, msg },
+            ];
+            h.apply_events(events, cx);
+        });
+        chat.update(cx, blank);
+        send_blank(&chat, "Fix it", cx);
+        assert!(launches_on(&build, cx).is_empty());
+        assert_eq!(local.read_with(cx, |h, _| h.acted().len()), before);
+        let made = build.read_with(cx, |h, _| {
+            (h.acted().iter())
+                .filter(|(_, a)| {
+                    matches!(a, Action::CreateWorktree { name, prompt, .. }
+                        if name.is_empty() && prompt.as_deref() == Some("Fix it"))
+                })
+                .count()
+        });
+        assert_eq!(made, 1);
+        chat.read_with(cx, |c, cx| {
+            assert!(c.launching());
+            assert!(c.launch.new.as_ref().unwrap().naming);
+            assert!(c.last_launch(cx).is_none());
+        });
+    }
+
     /// A draft on the server itself, whose own form is for its own project,
     /// keeps the other project a failed launch was for.
     #[gpui::test]
@@ -5117,11 +5107,6 @@ mod tests {
                 assert_eq!(c.destination(cx), place);
                 assert_eq!(c.place_unknown(cx), place.is_none());
                 assert!(c.should_submit_destination(cx));
-                assert_eq!(
-                    c.resolve_remote_destination(&facts, cx).ok(),
-                    place,
-                    "never the draft's own checkout"
-                );
             });
         }
     }
