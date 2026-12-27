@@ -749,6 +749,20 @@ impl Driver<'_> {
         })
     }
 
+    /// Does `work` as a step that people can follow, with the leave to act.
+    /// `Err` if it couldn't begin, and then nothing was done.
+    fn as_step(
+        &self,
+        _permit: &Permit,
+        doing: Doing,
+        work: impl FnOnce() -> Early<DeviceReport>,
+    ) -> Early<DeviceReport> {
+        self.begin(doing)?;
+        let done = work().unwrap_or_else(|early| *early);
+        self.tell_step(ended(&done));
+        Ok(done)
+    }
+
     fn tell_awaited(&self, expect: &DeviceExpect) {
         let (text, gone) = match expect {
             DeviceExpect::Appears(text) => (text, false),
@@ -941,28 +955,27 @@ impl Driver<'_> {
         limit_ms: Option<u32>,
     ) -> DeviceReport {
         let _turn = lock(&self.run.shown.acting);
-        let _permit = match self.permit() {
+        let not_begun = |mut early: Box<DeviceReport>| {
+            self.tell_crash(&mut early, self.crash());
+            *early
+        };
+        let permit = match self.permit() {
             Ok(permit) => permit,
-            Err(mut early) => {
-                self.tell_crash(&mut early, self.crash());
-                return *early;
-            }
+            Err(early) => return not_begun(early),
         };
         let had = self.run.state().and_then(|s| s.control);
-        let app = match input {
-            DeviceInput::Launch { bundle, .. } => Some(bundle.clone()),
-            _ => self.run.tree(false).ok().and_then(|tree| tree.app),
-        };
-        let earlier = self.crash();
-        let mut done = match self.begin(self.doing(input)) {
-            Ok(()) => {
-                let done = self
-                    .act_now(input, expect, Self::limit(limit_ms))
-                    .unwrap_or_else(|early| *early);
-                self.tell_step(ended(&done));
-                done
-            }
-            Err(early) => *early,
+        let (mut app, mut earlier) = (None, None);
+        let done = self.as_step(&permit, self.doing(input), || {
+            app = match input {
+                DeviceInput::Launch { bundle, .. } => Some(bundle.clone()),
+                _ => self.run.tree(false).ok().and_then(|tree| tree.app),
+            };
+            earlier = self.crash();
+            self.act_now(input, expect, Self::limit(limit_ms))
+        });
+        let mut done = match done {
+            Ok(done) => done,
+            Err(early) => return not_begun(early),
         };
         let launched = matches!(input, DeviceInput::Launch { .. });
         if !self.app_after(&mut done, app.as_deref(), launched) {
