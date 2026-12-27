@@ -6,7 +6,7 @@
 //! the harnesses' logs into `usage.sqlite` ([`store`]) by a thread of its own
 //! ([`reader`]), at utility priority and only after the history is read. It
 //! goes on where it left off after a restart, reads of a log only what is
-//! new, and keeps the last [`KEEP_MS`]. Another thread answers
+//! new, and keeps all it ever read. Another thread answers
 //! [`FetchReq::Usage`](chasm_protocol::FetchReq::Usage) ([`report`]). Where an
 //! agent doesn't say what a call cost, it goes by a list of prices
 //! ([`prices`]).
@@ -14,11 +14,16 @@
 //! The logs of chasm's own sessions are read too: they say when in a turn
 //! each call was made, which the split of the limit goes by, and hold what
 //! such a session used in a terminal, outside its runs.
+//!
+//! A deleted session loses its title and keeps the rest: what it used that
+//! isn't read yet is read before its files go ([`Usage::keep`]).
 
 mod prices;
 mod reader;
 mod report;
 mod store;
+mod totals;
+mod whose;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,9 +38,6 @@ use rusqlite::{Connection, OpenFlags};
 use crate::Shared;
 use crate::history::Reply;
 
-/// How long what was used is kept: longer than the longest range shown.
-const KEEP_MS: i64 = 40 * 86_400_000;
-
 enum Msg {
     /// A pass was asked for.
     Look,
@@ -44,11 +46,6 @@ enum Msg {
         profile: String,
         harness: Harness,
         usage: PlanUsage,
-    },
-    /// The user deleted a session: what it was called goes with it.
-    Forget {
-        harness: Harness,
-        native_id: String,
     },
     Stop,
 }
@@ -109,7 +106,9 @@ impl Usage {
                 return;
             }
         };
+        let book = prices::Book::open(&shared.paths.data_dir);
         let reader = reader::Reader {
+            prices: book.shared(),
             shared: Arc::downgrade(shared),
             flags: self.flags.clone(),
             inbox,
@@ -123,7 +122,7 @@ impl Usage {
         let titles = self.titles.clone();
         thread::Builder::new()
             .name("usage-report".into())
-            .spawn(move || answer(&weak, &path, &flags, &titles, &asked))
+            .spawn(move || answer(&weak, &path, &flags, &titles, book, &asked))
             .expect("spawn the usage reporter");
     }
 
@@ -149,11 +148,21 @@ impl Usage {
         });
     }
 
-    pub(crate) fn forget(&self, harness: Harness, native_id: &str) {
-        let _ = self.reader.send(Msg::Forget {
-            harness,
-            native_id: native_id.to_owned(),
-        });
+    /// Reads what the harnesses' sessions `natives` and those that chasm's
+    /// `sessions` ran used so far, before they are deleted.
+    pub(crate) fn keep(shared: &Shared, natives: &[String], sessions: &[String]) {
+        if let Err(e) = reader::keep(shared, natives, sessions) {
+            eprintln!("chasmd: cannot keep all that a deleted session used: {e}");
+        }
+    }
+
+    /// Erases what a deleted session was called.
+    pub(crate) fn forget(shared: &Shared, harness: Harness, native_id: &str) {
+        let done = store::open(&shared.paths.data_dir.join(store::FILE))
+            .and_then(|db| store::forget(&db, harness, native_id).map_err(|e| e.to_string()));
+        if let Err(e) = done {
+            eprintln!("chasmd: cannot erase a deleted session's title: {e}");
+        }
     }
 
     /// Keeps chats named as the sidebar names them.
@@ -177,6 +186,7 @@ fn answer(
     path: &std::path::Path,
     flags: &Flags,
     titles: &Mutex<HashMap<SessionId, String>>,
+    mut book: prices::Book,
     asked: &Receiver<Ask>,
 ) {
     let read_only = |path: &std::path::Path| -> rusqlite::Result<Connection> {
@@ -185,7 +195,6 @@ fn answer(
         db.busy_timeout(std::time::Duration::from_secs(1))?;
         Ok(db)
     };
-    let mut book = prices::Book::open(path.parent().expect("it is in the data directory"));
     while let Ok(first) = asked.recv() {
         book.refresh(prices::fetch);
         let mut latest: Vec<Ask> = Vec::new();

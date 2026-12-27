@@ -23,7 +23,16 @@
                 "native_id": "7d0c8a54-2f4e-4a56-9d3c-0a1b2c3d4e5f",
                 "title": "",
                 "cwd": "",
+                "deleted": true,
+                "gone": true,
                 "lead": 0,
+                "last_ms": 1784110000000
+              },
+              {
+                "harness": "Claude",
+                "together": 12,
+                "title": "",
+                "cwd": "/w/tern",
                 "last_ms": 1784110000000
               }
             ],

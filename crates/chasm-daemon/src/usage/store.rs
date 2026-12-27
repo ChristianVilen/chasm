@@ -3,7 +3,8 @@
 //!
 //! It is a file of its own rather than part of `history.sqlite`, which is
 //! built again from the logs that are there: harnesses delete their logs
-//! after some weeks, and what was used then still counts.
+//! after some weeks, and what was used then still counts. Nothing is ever
+//! dropped from it.
 //!
 //! - `sessions`: the sessions logs tell of, with the title, directory and
 //!   profile the history last gave them. `parent` is the harness's ID of the
@@ -12,10 +13,11 @@
 //!   far say of the next ([`State`]).
 //! - `calls`: each model call, once for each session whose logs have it: a
 //!   fork's repeat its source's. A call stays when its log goes or shrinks.
+//! - `totals`, `untotalled` and `sizes`: the calls added up
+//!   ([`super::totals`]).
 //! - `limits`: when each percent of a profile's weekly limit was first
 //!   reported, by the week's end.
-//! - `runs`: when chasm's runs started, and whether their limit reports are
-//!   read.
+//! - `runs`: when chasm's runs started.
 //! - `facts`: what else is to be remembered, by name.
 
 use std::collections::HashMap;
@@ -25,7 +27,7 @@ use std::time::Duration;
 use chasm_history::cursor::Cursor;
 use chasm_history::usage::{Call, State};
 use chasm_model::Harness;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub(crate) const FILE: &str = "usage.sqlite";
 
@@ -39,6 +41,17 @@ CREATE TABLE sessions (
   cwd        TEXT NOT NULL DEFAULT '',
   title      TEXT NOT NULL DEFAULT '',
   profile_id TEXT,
+  -- When the first of its logs was made: a copy's is later than its source's.
+  born_ms    INTEGER NOT NULL,
+  -- The calls it has a copy of were made from the one to the other.
+  first_ms   INTEGER NOT NULL DEFAULT 9223372036854775807,
+  last_ms    INTEGER NOT NULL DEFAULT 0,
+  -- The user deleted it: it has no title again.
+  deleted    INTEGER NOT NULL DEFAULT 0,
+  -- The history has it, so it can be opened.
+  listed     INTEGER NOT NULL DEFAULT 1,
+  -- When chasm ran it, as `totals` takes it.
+  ran        TEXT NOT NULL DEFAULT '{}',
   UNIQUE (harness, native_id)
 );
 CREATE TABLE files (
@@ -63,6 +76,36 @@ CREATE TABLE calls (
   PRIMARY KEY (key, session)
 ) WITHOUT ROWID;
 CREATE INDEX calls_at ON calls (at_ms);
+CREATE TABLE totals (
+  at_ms          INTEGER NOT NULL,
+  session        INTEGER NOT NULL,
+  -- The chasm session whose run made the calls, or ''.
+  owner          TEXT NOT NULL,
+  model          TEXT NOT NULL,
+  -- As in calls, with 2 for NULL.
+  fast           INTEGER NOT NULL,
+  -- The highest of `sizes` that each call's input was over, or 0.
+  over           INTEGER NOT NULL,
+  -- The agent said what they cost.
+  stated         INTEGER NOT NULL,
+  -- 1 if each read from the cache, and 2 more if each wrote to it.
+  cached         INTEGER NOT NULL,
+  -- When the first and the last of them were made.
+  first_ms       INTEGER NOT NULL,
+  last_ms        INTEGER NOT NULL,
+  calls          INTEGER NOT NULL,
+  input          INTEGER NOT NULL,
+  cache_read     INTEGER NOT NULL,
+  cache_write    INTEGER NOT NULL,
+  cache_write_1h INTEGER NOT NULL,
+  output         INTEGER NOT NULL,
+  cost_usd       REAL,
+  PRIMARY KEY (at_ms, session, owner, model, fast, over, stated, cached)
+) WITHOUT ROWID;
+-- The days, counted from the epoch in UTC, whose calls `totals` doesn't have
+-- as they are now.
+CREATE TABLE untotalled (day INTEGER PRIMARY KEY);
+CREATE TABLE sizes (size INTEGER PRIMARY KEY);
 CREATE TABLE limits (
   profile_id TEXT NOT NULL,
   harness    TEXT NOT NULL,
@@ -83,12 +126,16 @@ CREATE TABLE facts (
 ) WITHOUT ROWID;
 "];
 
+pub(crate) const DAY_MS: i64 = 86_400_000;
+
 pub(crate) type Result<T> = rusqlite::Result<T>;
 
 /// Opens the store at `path`, brought up to this build's schema.
 pub(crate) fn open(path: &Path) -> std::result::Result<Connection, String> {
     let text = |e: rusqlite::Error| e.to_string();
     let mut db = Connection::open(path).map_err(text)?;
+    // Several threads write: each waits for the others from the start.
+    db.set_transaction_behavior(TransactionBehavior::Immediate);
     db.busy_timeout(Duration::from_secs(5)).map_err(text)?;
     let version: usize = db
         .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
@@ -140,25 +187,62 @@ pub(crate) fn save_file(
         .map(drop)
 }
 
-/// The row of `harness`'s session `native_id`, made if there is none.
-pub(crate) fn session(
-    tx: &Transaction,
-    harness: Harness,
-    native_id: &str,
-    parent: Option<&str>,
-    cwd: Option<&str>,
-) -> Result<i64> {
+/// What a log says of the session it is of.
+#[derive(Clone, Copy)]
+pub(crate) struct Of<'a> {
+    pub harness: Harness,
+    pub native_id: &'a str,
+    pub parent: Option<&'a str>,
+    pub cwd: Option<&'a str>,
+    /// When the log was made.
+    pub born_ms: i64,
+}
+
+/// The row of the session `of` tells of, made if there is none.
+pub(crate) fn session(tx: &Transaction, of: &Of) -> Result<i64> {
+    let stood: Option<(i64, i64, i64, i64)> = tx
+        .prepare_cached(
+            "SELECT id, born_ms, first_ms, last_ms FROM sessions \
+             WHERE harness = ?1 AND native_id = ?2",
+        )?
+        .query_row([of.harness.as_str(), of.native_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()?;
+    // Which copy of a call is the original goes by when their logs were made.
+    if let Some((_, born, first, last)) = stood
+        && of.born_ms < born
+    {
+        untotal(tx, first, last)?;
+    }
     tx.prepare_cached(
-        "INSERT INTO sessions (harness, native_id, parent, cwd) \
-         VALUES (?1, ?2, ?3, coalesce(?4, '')) \
+        "INSERT INTO sessions (harness, native_id, parent, cwd, born_ms) \
+         VALUES (?1, ?2, ?3, coalesce(?4, ''), ?5) \
          ON CONFLICT (harness, native_id) DO UPDATE SET \
            parent = coalesce(parent, excluded.parent), \
-           cwd = CASE cwd WHEN '' THEN excluded.cwd ELSE cwd END \
+           cwd = CASE cwd WHEN '' THEN excluded.cwd ELSE cwd END, \
+           born_ms = min(born_ms, excluded.born_ms) \
          RETURNING id",
     )?
-    .query_row(params![harness.as_str(), native_id, parent, cwd], |r| {
-        r.get(0)
-    })
+    .query_row(
+        params![
+            of.harness.as_str(),
+            of.native_id,
+            of.parent,
+            of.cwd,
+            of.born_ms
+        ],
+        |r| r.get(0),
+    )
+}
+
+/// Has the days from `from_ms` to `to_ms` totalled again.
+pub(crate) fn untotal(db: &Connection, from_ms: i64, to_ms: i64) -> Result<()> {
+    let mut add = db.prepare_cached("INSERT OR IGNORE INTO untotalled (day) VALUES (?1)")?;
+    for day in from_ms.div_euclid(DAY_MS)..=to_ms.div_euclid(DAY_MS) {
+        add.execute([day])?;
+    }
+    Ok(())
 }
 
 /// Notes the session that started each of `harness`'s subagents, by the
@@ -182,31 +266,77 @@ pub(crate) fn parents(
 /// its tokens so far.
 pub(crate) fn add(tx: &Transaction, session: i64, call: &Call) -> Result<()> {
     let t = &call.tokens;
+    let stood: Option<i64> = tx
+        .prepare_cached("SELECT at_ms FROM calls WHERE key = ?1 AND session = ?2")?
+        .query_row([call.key, session], |r| r.get(0))
+        .optional()?;
+    let changed = tx
+        .prepare_cached(
+            "INSERT INTO calls (key, session, at_ms, model, input, cache_read, cache_write, \
+             cache_write_1h, output, fast, cost_usd) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             ON CONFLICT (key, session) DO UPDATE SET \
+               at_ms = min(at_ms, excluded.at_ms), \
+               input = max(input, excluded.input), \
+               cache_read = max(cache_read, excluded.cache_read), \
+               cache_write = max(cache_write, excluded.cache_write), \
+               cache_write_1h = max(cache_write_1h, excluded.cache_write_1h), \
+               output = max(output, excluded.output), \
+               cost_usd = coalesce(excluded.cost_usd, cost_usd) \
+             WHERE excluded.at_ms < at_ms OR excluded.input > input \
+               OR excluded.cache_read > cache_read OR excluded.cache_write > cache_write \
+               OR excluded.cache_write_1h > cache_write_1h OR excluded.output > output \
+               OR (excluded.cost_usd IS NOT NULL AND excluded.cost_usd IS NOT cost_usd)",
+        )?
+        .execute(params![
+            call.key,
+            session,
+            call.at_ms,
+            call.model,
+            t.input as i64,
+            t.cache_read as i64,
+            t.cache_write as i64,
+            t.cache_write_1h as i64,
+            t.output as i64,
+            call.fast,
+            call.cost_usd,
+        ])?;
+    if changed == 0 {
+        return Ok(());
+    }
+    // It counts on the day of its first copy, which may be another now.
+    if let Some(at) = stood {
+        untotal(tx, at, at)?;
+    }
+    let (first, last): (i64, i64) = tx
+        .prepare_cached("SELECT min(at_ms), max(at_ms) FROM calls WHERE key = ?1")?
+        .query_row([call.key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    untotal(tx, first, first)?;
+    if first != last {
+        let mut days = tx.prepare_cached("SELECT at_ms FROM calls WHERE key = ?1")?;
+        for at in days.query_map([call.key], |r| r.get::<_, i64>(0))? {
+            let at = at?;
+            untotal(tx, at, at)?;
+        }
+    }
     tx.prepare_cached(
-        "INSERT INTO calls (key, session, at_ms, model, input, cache_read, cache_write, \
-         cache_write_1h, output, fast, cost_usd) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
-         ON CONFLICT (key, session) DO UPDATE SET \
-           input = max(input, excluded.input), \
-           cache_read = max(cache_read, excluded.cache_read), \
-           cache_write = max(cache_write, excluded.cache_write), \
-           cache_write_1h = max(cache_write_1h, excluded.cache_write_1h), \
-           output = max(output, excluded.output), \
-           cost_usd = coalesce(excluded.cost_usd, cost_usd)",
+        "UPDATE sessions SET first_ms = min(first_ms, ?2), last_ms = max(last_ms, ?2) \
+         WHERE (first_ms > ?2 OR last_ms < ?2) \
+           AND id IN (SELECT session FROM calls WHERE key = ?1)",
     )?
-    .execute(params![
-        call.key,
-        session,
-        call.at_ms,
-        call.model,
-        t.input as i64,
-        t.cache_read as i64,
-        t.cache_write as i64,
-        t.cache_write_1h as i64,
-        t.output as i64,
-        call.fast,
-        call.cost_usd,
-    ])
+    .execute([call.key, first])
+    .map(drop)
+}
+
+/// Erases what `harness`'s session `native_id` was called, for good. Its
+/// directory and what it used stay.
+pub(crate) fn forget(db: &Connection, harness: Harness, native_id: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO sessions (harness, native_id, born_ms, deleted, listed) \
+         VALUES (?1, ?2, ?3, 1, 0) \
+         ON CONFLICT (harness, native_id) DO UPDATE SET title = '', deleted = 1, listed = 0",
+        params![harness.as_str(), native_id, i64::MAX],
+    )
     .map(drop)
 }
 
@@ -252,11 +382,4 @@ pub(crate) fn set_fact(db: &Connection, name: &str, value: i64) -> Result<()> {
         params![name, value],
     )
     .map(drop)
-}
-
-/// Forgets what was used before `before_ms`, which no range reaches.
-pub(crate) fn prune(db: &Connection, before_ms: i64) -> Result<()> {
-    db.execute("DELETE FROM calls WHERE at_ms < ?1", [before_ms])?;
-    db.execute("DELETE FROM limits WHERE resets_ms < ?1", [before_ms])?;
-    Ok(())
 }

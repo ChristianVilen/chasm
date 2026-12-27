@@ -39,6 +39,8 @@ use rusqlite::{Connection, params};
 
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
+use crate::source::RunSource;
+use crate::usage::Usage;
 use crate::{Shared, now_ms};
 
 /// How long a session must have gone unwritten before it can be deleted:
@@ -294,9 +296,6 @@ const ROWS: &[&str] = &[
     "turn_checkpoints",
 ];
 
-/// Deletes archived, stopped `session` and every row of it, queueing its
-/// checkpoint refs for deletion; whether it did. One restored or running
-/// again since it was planned is kept.
 /// Whether `session` is archived, its stops have completed and its run's
 /// end is recorded: whether [`purge`] deletes it.
 fn purgeable(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
@@ -313,9 +312,16 @@ fn purgeable(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     )
 }
 
-fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
+/// Deletes archived, stopped `session` and every row of it, queueing its
+/// checkpoint refs for deletion; whether it did. One restored or running
+/// again since it was planned is kept. What it used stays, with what its
+/// runs in `source` reported last.
+pub(crate) fn purge(tx: &Connection, source: &RunSource, session: &str) -> rusqlite::Result<bool> {
     if !purgeable(tx, session)? {
         return Ok(false);
+    }
+    if let Err(e) = crate::spent::count_last(tx, source, session) {
+        eprintln!("chasmd: session {session}: cannot count its usage: {e}");
     }
     tx.execute(
         "INSERT OR IGNORE INTO dropped_refs (top, ref) \
@@ -357,7 +363,7 @@ fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
 }
 
 /// The agent sessions that chasm session `session` ran.
-fn natives(db: &Connection, session: &str) -> rusqlite::Result<Vec<String>> {
+pub(crate) fn natives(db: &Connection, session: &str) -> rusqlite::Result<Vec<String>> {
     db.prepare_cached(
         "SELECT provider_session_id FROM provider_sessions WHERE session_id = ?1 \
          UNION SELECT provider_session_id FROM run_jsonl \
@@ -419,7 +425,7 @@ fn side_chat_doomed(
 /// Moves what `doomed` names to the Trash and drops it from the index. A
 /// session whose files can't all be moved stays indexed, and the rest go
 /// on; the first reason is the error.
-fn trash_doomed(index: &mut Index, doomed: Vec<Doomed>) -> Result<(), Rejection> {
+fn trash_doomed(shared: &Shared, index: &mut Index, doomed: Vec<Doomed>) -> Result<(), Rejection> {
     let mut failed = None;
     for d in doomed {
         match d.targets.iter().try_for_each(|t| trash(t)) {
@@ -429,6 +435,7 @@ fn trash_doomed(index: &mut Index, doomed: Vec<Doomed>) -> Result<(), Rejection>
                     .map_err(|e| Rejection::Internal {
                         message: format!("cannot update the history index: {e}"),
                     })?;
+                Usage::forget(shared, d.harness, &d.native);
             }
             Err(reason) => {
                 failed.get_or_insert(reason);
@@ -469,6 +476,7 @@ pub(crate) fn purge_side_chat(
     }
     let searcher = Searcher::open(&shared.paths.data_dir.join(INDEX_FILE))
         .map_err(|e| internal(format!("cannot open the history index: {e}")))?;
+    Usage::keep(shared, &[], &[session.to_owned()]);
     let doomed = {
         let mut db = shared.db();
         let tx = db
@@ -494,11 +502,11 @@ pub(crate) fn purge_side_chat(
             });
         }
         let doomed = side_chat_doomed(&tx, &searcher, index, session)?;
-        purge(&tx, session).map_err(|e| internal(e.to_string()))?;
+        purge(&tx, shared.engine().source(), session).map_err(|e| internal(e.to_string()))?;
         tx.commit().map_err(|e| internal(e.to_string()))?;
         doomed
     };
-    trash_doomed(index, doomed)?;
+    trash_doomed(shared, index, doomed)?;
     Ok(true)
 }
 
@@ -578,6 +586,26 @@ fn delete_now(
     let internal = |message: String| Rejection::Internal { message };
     let searcher = Searcher::open(&shared.paths.data_dir.join(INDEX_FILE))
         .map_err(|e| internal(format!("cannot open the history index: {e}")))?;
+    // Read first, as nothing else gets at the database while it is deleted.
+    let used = shared.with_db(|db| -> rusqlite::Result<_> {
+        let plan = plan(&searcher, db, index.adapters(), harness, native_id)?;
+        let Some(plan) = plan.filter(|p| p.refused.is_none()) else {
+            return Ok(None);
+        };
+        let mut sessions = Vec::new();
+        for session in &plan.archived {
+            let id = session.to_string();
+            sessions.extend(side_chats(db, &id)?);
+            sessions.push(id);
+        }
+        Ok(Some((plan.behind, sessions)))
+    });
+    if let Some((mut natives, sessions)) =
+        used.map_err(|e| internal(format!("cannot read the history: {e}")))?
+    {
+        natives.push(native_id.to_owned());
+        Usage::keep(shared, &natives, &sessions);
+    }
     let mut db = shared.db();
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -609,7 +637,7 @@ fn delete_now(
         index
             .forget(harness, native)
             .map_err(|e| internal(format!("cannot update the history index: {e}")))?;
-        shared.usage.forget(harness, native);
+        Usage::forget(shared, harness, native);
     }
     let mut purged = Vec::new();
     let mut doomed = Vec::new();
@@ -618,7 +646,7 @@ fn delete_now(
         // Found before its rows go: its side chats are deleted with it,
         // as DeleteSideChat would.
         let sides = side_chats(&tx, &id).map_err(|e| internal(e.to_string()))?;
-        if !purge(&tx, &id).map_err(|e| internal(e.to_string()))? {
+        if !purge(&tx, shared.engine().source(), &id).map_err(|e| internal(e.to_string()))? {
             continue;
         }
         purged.push(session);
@@ -628,14 +656,14 @@ fn delete_now(
                 continue;
             }
             doomed.extend(side_chat_doomed(&tx, &searcher, index, &side)?);
-            if purge(&tx, &side).map_err(sql)? {
+            if purge(&tx, shared.engine().source(), &side).map_err(sql)? {
                 purged.extend(side.parse::<SessionId>());
             }
         }
     }
     tx.commit().map_err(|e| internal(e.to_string()))?;
     // Their rows are gone; files that stay can be deleted from History.
-    if let Err(e) = trash_doomed(index, doomed) {
+    if let Err(e) = trash_doomed(shared, index, doomed) {
         eprintln!("chasmd: cannot delete a side chat's transcripts: {e:?}");
     }
     Ok(purged)
@@ -644,6 +672,15 @@ fn delete_now(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_runs(dir: &tempfile::TempDir) -> RunSource {
+        let channel = chasm_core::channel::Channel::parse("test-purge").unwrap();
+        RunSource::new(chasm_core::channel::ChannelPaths::new(
+            channel,
+            dir.path(),
+            501,
+        ))
+    }
 
     fn db() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();
@@ -737,7 +774,7 @@ mod tests {
 
     #[test]
     fn a_purge_deletes_an_archived_session_s_rows_and_queues_its_refs() {
-        let (_dir, db) = db();
+        let (dir, db) = db();
         session(&db, A, Some("r1"), true);
         db.execute(
             "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
@@ -764,7 +801,7 @@ mod tests {
              INSERT INTO watch_findings (watch, run_id, at_ms, body) VALUES ('w', 1, 0, '{{}}');"
         ))
         .unwrap();
-        assert!(purge(&db, A).unwrap());
+        assert!(purge(&db, &no_runs(&dir), A).unwrap());
         for table in ["watches", "watch_items", "watch_runs", "watch_findings"] {
             let n: i64 = db
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -793,7 +830,7 @@ mod tests {
             [("/w".to_owned(), crate::checkpoints::reference(A, "p1"))]
         );
         // One not archived stays.
-        assert!(!purge(&db, B).unwrap());
+        assert!(!purge(&db, &no_runs(&dir), B).unwrap());
         let left: i64 = db
             .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
             .unwrap();

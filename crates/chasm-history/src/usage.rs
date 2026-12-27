@@ -486,6 +486,8 @@ pub struct Stored {
     pub native_id: String,
     pub parent: Option<String>,
     pub cwd: String,
+    /// When it was made: a fork, after its source.
+    pub created_ms: i64,
 }
 
 /// The calls OpenCode's database at `path` holds from `since_ms` on, each
@@ -501,9 +503,8 @@ pub fn opencode(
 ) -> rusqlite::Result<()> {
     struct Session {
         stored: Stored,
-        /// The session it is a fork of, and when it was made.
+        /// The session it is a fork of.
         fork_of: Option<String>,
-        created_ms: i64,
     }
     #[derive(Deserialize)]
     struct Message {
@@ -544,9 +545,9 @@ pub fn opencode(
                     native_id: native_id.clone(),
                     parent: r.get(1)?,
                     cwd: r.get(2)?,
+                    created_ms: r.get(4)?,
                 },
                 fork_of: r.get(3)?,
-                created_ms: r.get(4)?,
             };
             Ok((native_id, session))
         })?
@@ -568,7 +569,7 @@ pub fn opencode(
         // deleted, and still gives the call its key.
         let mut hops = 0;
         while let Some(source) = &session.fork_of
-            && at_ms < session.created_ms
+            && at_ms < session.stored.created_ms
             && hops < sessions.len()
         {
             hops += 1;

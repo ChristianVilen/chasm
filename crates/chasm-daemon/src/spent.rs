@@ -564,6 +564,39 @@ const STOOD: &str = "SELECT run, out_offset, state FROM chat_usage_read WHERE se
 
 /// Counts what `session`'s runs reported since it was last counted.
 pub(crate) fn count(db: &Connection, source: &RunSource, session: &str) -> Result<(), String> {
+    let Some(counted) = read(db, source, session)? else {
+        return Ok(());
+    };
+    let text = |e: rusqlite::Error| e.to_string();
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(text)?;
+    keep(&tx, session, &counted)?;
+    tx.commit().map_err(text)
+}
+
+/// [`count`] in the transaction `tx` that deletes `session` next, so that
+/// nothing it used comes between and is lost.
+pub(crate) fn count_last(tx: &Connection, source: &RunSource, session: &str) -> Result<(), String> {
+    match read(tx, source, session)? {
+        Some(counted) => keep(tx, session, &counted),
+        None => Ok(()),
+    }
+}
+
+type Stood = Option<(u32, i64, String)>;
+
+/// What a session's runs reported since it `stood`.
+struct Counted {
+    stood: Stood,
+    run: RunSeq,
+    offset: u64,
+    state: String,
+    open: BTreeMap<String, Open>,
+    reports: Vec<Report>,
+}
+
+/// Reads what `session`'s runs reported since it was last counted; `None`
+/// if nothing did.
+fn read(db: &Connection, source: &RunSource, session: &str) -> Result<Option<Counted>, String> {
     let text = |e: rusqlite::Error| e.to_string();
     let harness = crate::harness::session_harness(db, session).map_err(text)?;
     let continues: bool = db
@@ -575,7 +608,7 @@ pub(crate) fn count(db: &Connection, source: &RunSource, session: &str) -> Resul
         .optional()
         .map_err(text)?
         .unwrap_or(false);
-    let stood: Option<(u32, i64, String)> = db
+    let stood: Stood = db
         .query_row(STOOD, [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
         .map_err(text)?;
@@ -626,16 +659,39 @@ pub(crate) fn count(db: &Connection, source: &RunSource, session: &str) -> Resul
     let json = serde_json::to_string(&state).expect("the state serializes");
     let (state, open) = (json, state.open);
     if stood == Some((run.0, offset as i64, state.clone())) {
+        return Ok(None);
+    }
+    Ok(Some(Counted {
+        stood,
+        run,
+        offset,
+        state,
+        open,
+        reports,
+    }))
+}
+
+/// Adds `counted` to what `session` used, in the transaction `tx`, unless
+/// another connection counted it since, or counted and deleted it.
+fn keep(tx: &Connection, session: &str, counted: &Counted) -> Result<(), String> {
+    let text = |e: rusqlite::Error| e.to_string();
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)",
+            [session],
+            |r| r.get(0),
+        )
+        .map_err(text)?;
+    if !exists {
         return Ok(());
     }
-    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(text)?;
     // Another connection counting it meanwhile added the same rows, and may
     // have read further.
-    let stands: Option<(u32, i64, String)> = tx
+    let stands: Stood = tx
         .query_row(STOOD, [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
         .map_err(text)?;
-    if stands != stood {
+    if stands != counted.stood {
         return Ok(());
     }
     let add = |place: Place, model: &str, open: bool, at_ms: i64, t: Tokens| {
@@ -660,7 +716,7 @@ pub(crate) fn count(db: &Connection, source: &RunSource, session: &str) -> Resul
         .map(drop)
         .map_err(text)
     };
-    for report in &reports {
+    for report in &counted.reports {
         for (model, t) in &report.used {
             add(report.place, model, false, report.at_ms, *t)?;
         }
@@ -670,7 +726,7 @@ pub(crate) fn count(db: &Connection, source: &RunSource, session: &str) -> Resul
         [session],
     )
     .map_err(text)?;
-    for (model, open) in &open {
+    for (model, open) in &counted.open {
         add(
             open.place,
             model,
@@ -682,10 +738,10 @@ pub(crate) fn count(db: &Connection, source: &RunSource, session: &str) -> Resul
     tx.execute(
         "INSERT OR REPLACE INTO chat_usage_read (session_id, run, out_offset, state) \
          VALUES (?1, ?2, ?3, ?4)",
-        params![session, run.0, offset as i64, state],
+        params![session, counted.run.0, counted.offset as i64, counted.state],
     )
-    .map_err(text)?;
-    tx.commit().map_err(text)
+    .map(drop)
+    .map_err(text)
 }
 
 impl State {

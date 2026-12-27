@@ -416,6 +416,7 @@ impl UsagePage {
             harness: self.tab,
             range: self.range.request(),
             midnights: midnights(sidebar::local_now()),
+            bars: Vec::new(),
         };
         self.req = Some(((self.fetch)(FetchReq::Usage { query }, cx), asked));
     }

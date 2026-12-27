@@ -18,6 +18,11 @@ pub struct UsageQuery {
     /// When each day started where the user is, in Unix milliseconds,
     /// oldest first, today's last. A day before the first is part of none.
     pub midnights: Vec<i64>,
+    /// When each bar of the chart starts, oldest first, where it is longer
+    /// than a day: the weeks or months, as the user's calendar has them. May
+    /// go back further than the range.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bars: Vec<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,18 +34,24 @@ pub enum UsageRange {
     LastLimitWeek {},
     /// Today and the days before it, this many together.
     Days { days: u32 },
+    /// All that is known.
+    All {},
 }
 
 /// What sessions used in a range of time.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageReport {
+    /// For all time, when the first of it was used.
     pub from_ms: i64,
     pub to_ms: i64,
-    /// When each day in the range starts, the first with the range.
+    /// When each day in the range starts, or each of [`UsageQuery::bars`]
+    /// where it has some, the first with the range.
     pub days: Vec<i64>,
     /// The models [`UsageUse::model`] points into; '' for calls whose model
     /// isn't known.
     pub models: Vec<String>,
+    /// Those that used the most, each with the ones it started, then the
+    /// others added up ([`UsageChat::together`]).
     pub chats: Vec<UsageChat>,
     /// At most one for each chat, model and day.
     pub uses: Vec<UsageUse>,
@@ -72,7 +83,8 @@ pub struct UsageReading {
     pub total: u32,
 }
 
-/// A session that used something in the range.
+/// A session that used something in the range, or several of one harness
+/// and project together.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UsageChat {
     pub harness: Harness,
@@ -83,9 +95,20 @@ pub struct UsageChat {
     /// finds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_id: Option<String>,
-    /// Empty when none is known.
+    /// Set for sessions that aren't listed by themselves: how many these
+    /// are. They have neither ID nor title, and used less than those listed
+    /// that no other started or, with a `lead`, than its others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub together: Option<u32>,
+    /// Empty when none is known, and for a deleted session.
     #[serde(default)]
     pub title: String,
+    /// The user deleted it in chasm.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+    /// It can't be opened: it was deleted, or its log is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
     /// Where it ran; empty when unknown.
     #[serde(default)]
     pub cwd: String,
@@ -100,7 +123,26 @@ pub struct UsageChat {
     pub whole: Option<ChatUsage>,
 }
 
-/// What a chat used of a model on a day.
+impl UsageChat {
+    /// One of `harness` of which nothing else is known.
+    pub fn new(harness: Harness) -> Self {
+        Self {
+            harness,
+            session: None,
+            native_id: None,
+            together: None,
+            title: String::new(),
+            deleted: false,
+            gone: false,
+            cwd: String::new(),
+            lead: None,
+            last_ms: 0,
+            whole: None,
+        }
+    }
+}
+
+/// What a chat used of a model on a day, or in a bar of the chart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageUse {
     pub chat: u32,

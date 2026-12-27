@@ -11,7 +11,7 @@
 //! A model is looked up by its exact ID, so one that isn't listed has no
 //! price. One listed at 0 is free.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,8 +132,9 @@ pub(super) struct Tokens {
     pub output: u64,
     /// The provider served them faster, at a price of its own.
     pub fast: bool,
-    /// They are of one call, whose size decides on its price.
-    pub one_call: bool,
+    /// The size of their call, which decides on its price, or one that
+    /// stands for those of several calls ([`Prices::sizes`]).
+    pub context: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -146,7 +147,7 @@ impl Prices {
 
     /// The prices in `json`, unless a provider has none, which no list is
     /// without.
-    fn read(json: &[u8]) -> Option<Self> {
+    pub(super) fn read(json: &[u8]) -> Option<Self> {
         let list: List = serde_json::from_slice(json).ok()?;
         [&list.anthropic, &list.openai, &list.google]
             .iter()
@@ -184,6 +185,20 @@ impl Prices {
         provider.models.get(id)
     }
 
+    /// The sizes of a call's input over which some model has another price.
+    pub fn sizes(&self) -> BTreeSet<u64> {
+        [&self.0.anthropic, &self.0.openai, &self.0.google]
+            .into_iter()
+            .flat_map(|p| p.models.values())
+            .flat_map(|m| {
+                let fast = m.experimental.modes.fast.as_ref();
+                [Some(&m.cost), fast.and_then(|f| f.cost.as_ref())]
+            })
+            .flatten()
+            .flat_map(|cost| cost.tiers.iter().map(|t| t.tier.size))
+            .collect()
+    }
+
     /// What `tokens` of `harness`'s `model` cost, in dollars; `None` if any
     /// of their prices isn't known.
     pub fn cost(&self, harness: Harness, model: &str, tokens: &Tokens) -> Option<f64> {
@@ -192,13 +207,14 @@ impl Prices {
             true => model.experimental.modes.fast.as_ref()?.cost.as_ref()?,
             false => &model.cost,
         };
-        let context = tokens.input + tokens.cache_read + tokens.cache_write;
+        let whole = tokens.input + tokens.cache_read + tokens.cache_write;
+        let context = tokens.context.unwrap_or(whole);
         let over = (cost.tiers.iter())
             .filter(|t| context > t.tier.size)
             .max_by_key(|t| t.tier.size);
         let rates = match over {
             None => &cost.base,
-            Some(tier) if tokens.one_call => &tier.rates,
+            Some(tier) if tokens.context.is_some() => &tier.rates,
             // Whether any of the calls was over it can't be told.
             Some(_) => return None,
         };
@@ -249,6 +265,11 @@ impl Book {
 
     pub fn prices(&self) -> Arc<Prices> {
         self.prices.lock().unwrap().clone()
+    }
+
+    /// Where the prices in use are.
+    pub fn shared(&self) -> Arc<Mutex<Arc<Prices>>> {
+        self.prices.clone()
     }
 
     /// Has the list fetched by a thread of its own if it is due.
@@ -381,11 +402,11 @@ mod tests {
     fn a_large_call_costs_more_and_several_together_are_not_guessed() {
         let mut tokens = Tokens {
             input: 101,
-            one_call: true,
+            context: Some(101),
             ..Tokens::default()
         };
         close(prices().cost(Harness::Claude, "a", &tokens), 808. / 1e6);
-        tokens.one_call = false;
+        tokens.context = None;
         assert_eq!(prices().cost(Harness::Claude, "a", &tokens), None);
         tokens.input = 100;
         close(prices().cost(Harness::Claude, "a", &tokens), 400. / 1e6);

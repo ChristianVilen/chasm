@@ -1468,11 +1468,18 @@ fn deleting_an_archived_parent_from_history_deletes_its_side_chats() {
     let trash = tempfile::tempdir().unwrap();
     let trash_dir: &'static str =
         Box::leak(trash.path().to_str().unwrap().to_owned().into_boxed_str());
+    // Both say what they used.
+    let using = |script: String, sid: &str| {
+        let used = r#""usage":{"input_tokens":40,"output_tokens":2}"#;
+        let total = r#""modelUsage":{"m":{"inputTokens":40,"outputTokens":2,"costUSD":0.5}}"#;
+        let result = result(sid);
+        let told = result.replacen('{', &format!("{{{used},{total},\"total_cost_usd\":0.5,"), 1);
+        script.replacen(&result, &told, 1)
+    };
+    let parent_run = using(parent_script(&dir.path().join("never")), SID);
+    let side_run = using(side_script(FORKS[0], None, "zebra", None), FORKS[0]);
     let live = Live::with_vars(
-        &[
-            &parent_script(&dir.path().join("never")),
-            &side_script(FORKS[0], None, "zebra", None),
-        ],
+        &[&parent_run, &side_run],
         &[("CHASM_TEST_TRASH", trash_dir), HISTORY_TICK],
     );
     let mut app = App::new(&live);
@@ -1556,6 +1563,29 @@ fn deleting_an_archived_parent_from_history_deletes_its_side_chats() {
     assert!(trash.path().join(format!("{SID}.jsonl")).exists());
     assert!(trash.path().join(format!("{}.jsonl", FORKS[0])).exists());
     assert!(!projects.join(format!("{}.jsonl", FORKS[0])).exists());
+
+    // What both used still counts, once, without what they were called.
+    let query = chasm_protocol::UsageQuery {
+        profile: None,
+        harness: None,
+        range: chasm_protocol::UsageRange::All {},
+        midnights: Vec::new(),
+        bars: Vec::new(),
+    };
+    let report = match app.fetch(chasm_protocol::FetchReq::Usage { query }) {
+        Ok(chasm_protocol::FetchBody::Usage { report }) => report,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let sessions: Vec<_> = report.chats.iter().filter_map(|c| c.session).collect();
+    assert!(sessions.contains(&parent) && sessions.contains(&side));
+    assert_eq!(report.chats.len(), 2, "{report:?}");
+    for chat in &report.chats {
+        assert!(chat.deleted && chat.gone && chat.title.is_empty() && !chat.cwd.is_empty());
+    }
+    let used: Vec<_> = (report.uses.iter())
+        .map(|u| (u.input, u.output, u.cost_usd))
+        .collect();
+    assert_eq!(used, [(40, 2, Some(0.5)); 2]);
 }
 
 /// Archiving a parent archives its side chats with it, a busy one stopped,

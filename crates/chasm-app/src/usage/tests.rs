@@ -15,14 +15,12 @@ fn id(n: u8) -> SessionId {
 
 fn chat(n: u8, lead: Option<u32>) -> UsageChat {
     UsageChat {
-        harness: Harness::Claude,
         session: Some(id(n)),
-        native_id: None,
         title: format!("chat {n}"),
         cwd: format!("/w/p{n}"),
         lead,
         last_ms: i64::from(n),
-        whole: None,
+        ..UsageChat::new(Harness::Claude)
     }
 }
 

@@ -5,7 +5,7 @@ use chasm_run::session_dir::{IdxRecord, OUT, OUT_IDX};
 
 use super::*;
 
-const SESSION: &str = "S";
+const SESSION: &str = "01K0A7Z8B4C5D6E7F8G9HJKMNP";
 
 /// A session of `harness` whose runs' stdout tests write.
 struct Chat {
@@ -238,12 +238,12 @@ fn an_upgrade_counts_pi_s_chats_again() {
             .find_map(|dir| Some(dir.join(crate::db::DB_FILE)).filter(|p| p.exists()))
             .unwrap();
         chat.db
-            .execute_batch(
-                "INSERT INTO chat_usage VALUES ('S', 1, 0, '', 0, 0, 1, 1, 1, 1, 0);
-                 INSERT INTO chat_usage_read VALUES ('S', 1, 9, '{}');
+            .execute_batch(&format!(
+                "INSERT INTO chat_usage VALUES ('{SESSION}', 1, 0, '', 0, 0, 1, 1, 1, 1, 0);
+                 INSERT INTO chat_usage_read VALUES ('{SESSION}', 1, 9, '{{}}');
                  DROP TABLE deleted_sessions;
                  PRAGMA user_version = 49;",
-            )
+            ))
             .unwrap();
         let db = crate::db::open(&path).unwrap();
         let rows: i64 = db
@@ -456,4 +456,51 @@ fn antigravity_counts_a_prompt_that_was_never_answered() {
     // The next run's prompt starts from nothing.
     chat.run(2, &so_far(7, 1));
     assert_used(chat.counted(), [42, 0, 8], None);
+}
+
+fn archive(chat: &Chat) {
+    let archived = "INSERT INTO dispositions (session_id, generation, kind, since_ms, action_id) \
+                    VALUES (?1, 1, 'archived', 0, 'a')";
+    chat.db.execute(archived, [SESSION]).unwrap();
+}
+
+/// One connection reads a turn under way, and is slower to add it than
+/// another that read all of it.
+#[test]
+fn a_chat_deleted_while_it_is_counted_is_counted_once() {
+    let chat = Chat::new(Harness::Claude, None);
+    let turn = call("1", None, [2, 300, 5]);
+    chat.run(1, &turn);
+    let stale = super::read(&chat.db, &chat.source, SESSION)
+        .unwrap()
+        .unwrap();
+    chat.run(1, &(turn + &result([2, 300, 5], [2, 300, 5], 3.)));
+    let used = [302, 300, 5];
+    assert_used(chat.counted(), used, Some(3.));
+    archive(&chat);
+    assert!(crate::history_delete::purge(&chat.db, &chat.source, SESSION).unwrap());
+    keep(&chat.db, SESSION, &stale).unwrap();
+    // Its directory is still there.
+    count(&chat.db, &chat.source, SESSION).unwrap();
+    assert_used(total(&chat.db, SESSION).unwrap(), used, Some(3.));
+    assert_eq!(chat.rows(), 1);
+    let read = "SELECT count(*) FROM chat_usage_read";
+    let read: i64 = chat.db.query_row(read, [], |r| r.get(0)).unwrap();
+    assert_eq!(read, 0);
+}
+
+/// What a run wrote after its chat was counted to be deleted counts too.
+#[test]
+fn a_chat_is_counted_to_its_end_as_it_is_deleted() {
+    let chat = Chat::new(Harness::Claude, None);
+    let turn = call("1", None, [2, 300, 5]);
+    chat.run(1, &turn);
+    chat.counted();
+    chat.run(1, &(turn + &result([2, 300, 5], [2, 300, 5], 3.)));
+    archive(&chat);
+    let tx = chat.db.unchecked_transaction().unwrap();
+    crate::history_delete::purge(&tx, &chat.source, SESSION).unwrap();
+    tx.commit().unwrap();
+    assert_used(total(&chat.db, SESSION).unwrap(), [302, 300, 5], Some(3.));
+    assert_eq!(chat.rows(), 1);
 }

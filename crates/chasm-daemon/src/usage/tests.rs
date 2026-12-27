@@ -16,6 +16,16 @@ const T: i64 = 20_000 * DAY;
 const CHAT: &str = "01K0A7Z8B4C5D6E7F8G9HJKMNP";
 const WORKER: &str = "01K0A7Z8B4C5D6E7F8G9HJKMNQ";
 
+fn log_of(harness: Harness, native_id: &str, born_ms: i64) -> store::Of<'_> {
+    store::Of {
+        harness,
+        native_id,
+        parent: None,
+        cwd: None,
+        born_ms,
+    }
+}
+
 struct World {
     dir: tempfile::TempDir,
     usage: Connection,
@@ -30,6 +40,13 @@ impl World {
             chasm: crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap(),
             dir,
         }
+    }
+
+    /// Where the chats' runs would be.
+    fn runs(&self) -> crate::source::RunSource {
+        let channel = chasm_core::channel::Channel::parse("test-usage").unwrap();
+        let paths = chasm_core::channel::ChannelPaths::new(channel, self.dir.path(), 501);
+        crate::source::RunSource::new(paths)
     }
 
     /// A chasm session that ran agent session `native` from `from` to `to`.
@@ -74,8 +91,20 @@ impl World {
     }
 
     fn logged(&mut self, native: &str, key: i64, at_ms: i64, with: impl FnOnce(&mut Call)) {
+        self.logged_in(native, 0, key, at_ms, with);
+    }
+
+    /// A call in a log made at `born_ms`.
+    fn logged_in(
+        &mut self,
+        native: &str,
+        born_ms: i64,
+        key: i64,
+        at_ms: i64,
+        with: impl FnOnce(&mut Call),
+    ) {
         let tx = self.usage.transaction().unwrap();
-        let session = store::session(&tx, Harness::Claude, native, None, None).unwrap();
+        let session = store::session(&tx, &log_of(Harness::Claude, native, born_ms)).unwrap();
         tx.execute(
             "UPDATE sessions SET profile_id = coalesce(profile_id, 'p') WHERE id = ?1",
             [session],
@@ -111,19 +140,17 @@ impl World {
                 .rev()
                 .map(|n| now.div_euclid(DAY) * DAY - n * DAY)
                 .collect(),
+            bars: Vec::new(),
         };
+        self.answer(&query, now, &prices::Prices::shipped())
+    }
+
+    fn answer(&self, query: &UsageQuery, now: i64, prices: &prices::Prices) -> UsageReport {
         let dbs = report::Dbs {
             usage: &self.usage,
             chasm: &self.chasm,
         };
-        report::report(
-            &dbs,
-            &query,
-            now,
-            &HashMap::new(),
-            &prices::Prices::shipped(),
-        )
-        .unwrap()
+        report::report(&dbs, query, now, &HashMap::new(), prices).unwrap()
     }
 }
 
@@ -311,6 +338,7 @@ fn a_pi_chat_s_unknown_costs_are_those_of_the_list() {
             harness: None,
             range: WEEK,
             midnights: Vec::new(),
+            bars: Vec::new(),
         };
         let dbs = report::Dbs {
             usage: &w.usage,
@@ -331,7 +359,7 @@ fn a_pi_chat_s_unknown_costs_are_those_of_the_list() {
     assert!(costs[1].is_some_and(|c| c > 0.), "{costs:?}");
 
     let tx = w.usage.transaction().unwrap();
-    let session = store::session(&tx, Harness::Pi, "n1", None, None).unwrap();
+    let session = store::session(&tx, &log_of(Harness::Pi, "n1", 0)).unwrap();
     for (key, model, input) in [(1, "", 500), (2, "google/gemma-4-31b-it", 100)] {
         let call = Call {
             key,
@@ -378,7 +406,7 @@ fn antigravity_s_subagents_count_for_the_chat_that_started_them() {
         (3, "outside", "gemini-4-neon-high", 20),
         (4, "outside-child", "gemini-4-neon-high", 3),
     ] {
-        let session = store::session(&tx, Harness::Agy, native, None, None).unwrap();
+        let session = store::session(&tx, &log_of(Harness::Agy, native, 0)).unwrap();
         let call = Call {
             key,
             at_ms: T + 10,
@@ -401,6 +429,7 @@ fn antigravity_s_subagents_count_for_the_chat_that_started_them() {
         harness: None,
         range: WEEK,
         midnights: Vec::new(),
+        bars: Vec::new(),
     };
     let dbs = report::Dbs {
         usage: &w.usage,
@@ -453,15 +482,6 @@ fn the_week_before_ends_where_this_one_starts() {
     assert_eq!(used(&now), [("a".into(), 2, 0.)]);
 }
 
-fn reader(w: &World) -> reader::Reader {
-    reader::Reader {
-        shared: Weak::new(),
-        flags: Arc::default(),
-        inbox: channel().1,
-        db: store::open(&w.dir.path().join(store::FILE)).unwrap(),
-    }
-}
-
 fn reply(id: &str, output: u64) -> String {
     format!(
         "{{\"type\":\"assistant\",\"timestamp\":\"2026-12-10T09:00:00Z\",\"message\":\
@@ -483,10 +503,10 @@ fn a_log_is_read_once_however_it_changes() {
         native_id: Some("s1".into()),
     };
     let look = || {
-        let mut reader = reader(&w);
-        let read = store::files(&reader.db).unwrap();
+        let mut db = store::open(&w.dir.path().join(store::FILE)).unwrap();
+        let read = store::files(&db).unwrap();
         let stat = Stat::of(&path).unwrap();
-        let done = reader.log(&source, &stat, &read, 0);
+        let done = reader::log(&mut db, &source, &stat, &read);
         assert!(matches!(done, Ok(Ok(()))));
         let count = "SELECT count(*), sum(output) FROM calls";
         w.usage
@@ -513,4 +533,568 @@ fn a_newer_store_is_left_alone() {
     let db = store::open(&path).unwrap();
     db.pragma_update(None, "user_version", 999).unwrap();
     assert!(store::open(&path).is_err());
+}
+
+impl World {
+    /// Totals all days before `now`'s.
+    fn total(&mut self, prices: &prices::Prices, now: i64) {
+        totals::update(&mut self.usage, &self.chasm, prices, i64::MIN, now).unwrap();
+    }
+
+    fn all(&self, now: i64, bars: Vec<i64>, prices: &prices::Prices) -> UsageReport {
+        let query = UsageQuery {
+            profile: None,
+            harness: None,
+            range: UsageRange::All {},
+            midnights: Vec::new(),
+            bars,
+        };
+        self.answer(&query, now, prices)
+    }
+
+    /// `ask`'s answer, which must be what the calls alone make it.
+    fn same(&self, ask: impl Fn(&World) -> UsageReport) -> UsageReport {
+        let world = World::new();
+        for (from, name) in [
+            (&self.usage, store::FILE),
+            (&self.chasm, crate::db::DB_FILE),
+        ] {
+            let path = world.dir.path().join(format!("copy-{name}"));
+            from.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+                .unwrap();
+        }
+        let open = |name| Connection::open(world.dir.path().join(format!("copy-{name}"))).unwrap();
+        let world = World {
+            usage: open(store::FILE),
+            chasm: open(crate::db::DB_FILE),
+            dir: world.dir,
+        };
+        (world.usage)
+            .execute_batch("DELETE FROM totals; DELETE FROM sizes;")
+            .unwrap();
+        let (by_calls, got) = (ask(&world), ask(self));
+        let uses = |report: &UsageReport| {
+            let mut uses: Vec<_> = (report.uses.iter())
+                .map(|u| {
+                    let chat = &report.chats[u.chat as usize];
+                    let of = (chat.session, chat.native_id.clone());
+                    let cents = u.cost_usd.map(|c| (c * 1e8).round() as i64);
+                    let tokens = (u.input, u.cached, u.output);
+                    let model = report.models[u.model as usize].clone();
+                    (
+                        of,
+                        model,
+                        u.day,
+                        tokens,
+                        cents,
+                        u.cost_partial,
+                        u.cost_listed,
+                    )
+                })
+                .collect();
+            uses.sort();
+            uses
+        };
+        assert_eq!(uses(&got), uses(&by_calls));
+        let times = |report: &UsageReport| {
+            let last = report
+                .chats
+                .iter()
+                .map(|c| (c.session, c.native_id.clone(), c.last_ms));
+            let mut last: Vec<_> = last.collect();
+            last.sort();
+            (report.from_ms, report.days.clone(), last)
+        };
+        assert_eq!(times(&got), times(&by_calls));
+        got
+    }
+}
+
+fn input(report: &UsageReport) -> u64 {
+    report.uses.iter().map(|u| u.input).sum()
+}
+
+/// Whichever log is read first, a call that several have is the chat's whose
+/// log is the oldest, when it was made, with the most tokens any tells of.
+#[test]
+fn a_copied_call_counts_once_for_its_original() {
+    let copies = [
+        ("original", T - 9 * DAY, T - 9 * DAY, 10, 5),
+        ("fork", T, T + 1, 10, 7),
+        ("resumed", T - DAY, T - 9 * DAY, 10, 6),
+    ];
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let mut w = World::new();
+        for (name, born, at, input, output) in order.map(|n| copies[n]) {
+            w.logged_in(name, born, 1, at, |call| {
+                call.tokens.input = input;
+                call.tokens.output = output;
+            });
+        }
+        // The fork's own.
+        w.logged_in("fork", T, 2, T + HOUR, |call| call.tokens.input = 3);
+        for _ in 0..2 {
+            // It was made before the range, whatever time the fork gave it.
+            let week = w.report(WEEK, T + DAY);
+            assert_eq!(used(&week), [("fork".into(), 3, 0.)]);
+            let all = w.same(|w| w.all(T + DAY, Vec::new(), &prices::Prices::shipped()));
+            assert_eq!(used(&all)[1], ("original".into(), 10, 0.));
+            assert_eq!(all.uses.iter().map(|u| u.output).sum::<u64>(), 7);
+            assert_eq!(all.from_ms, T - 9 * DAY);
+            w.total(&prices::Prices::shipped(), T + DAY);
+        }
+    }
+}
+
+/// A run of chasm's made what a fork outside copied, though that has another
+/// time there; a fork in chasm didn't make what it copied from outside.
+#[test]
+fn a_run_has_its_own_calls_and_not_those_it_copied() {
+    let mut w = World::new();
+    w.chat(CHAT, "n1", T, T + HOUR, None);
+    w.reported(CHAT, T + 1, 500, None);
+    w.logged_in("n1", T, 1, T + 1, |call| call.tokens.input = 480);
+    w.logged_in("outside", T + DAY, 1, T + DAY, |call| {
+        call.tokens.input = 480
+    });
+    w.chat(WORKER, "n2", T + 2 * DAY, T + 3 * DAY, None);
+    w.logged_in("source", T, 2, T + 2, |call| call.tokens.input = 30);
+    w.logged_in("n2", T + 2 * DAY, 2, T + 2 * DAY, |call| {
+        call.tokens.input = 30
+    });
+    let report = w.report(WEEK, T + 4 * DAY);
+    assert_eq!(
+        used(&report),
+        [(CHAT.into(), 500, 0.), ("source".into(), 30, 0.)]
+    );
+}
+
+/// Prices of one model with a price for calls over `size`.
+fn tiered(rate: u32, size: u32) -> prices::Prices {
+    let model = |id: &str| {
+        format!(
+            r#"{{"models": {{"{id}": {{"cost": {{"input": {rate}, "output": 10, "cache_read": 1,
+               "cache_write": 5, "tiers": [{{"input": 50, "output": 60, "cache_read": 7,
+               "cache_write": 70, "tier": {{"size": {size}}}}}]}},
+               "experimental": {{"modes": {{"fast": {{"cost": {{"input": 90, "output": 95,
+               "cache_read": 9, "cache_write": 99}}}}}}}}}}}}}}"#
+        )
+    };
+    let json = format!(
+        r#"{{"anthropic": {}, "openai": {}, "google": {}}}"#,
+        model("claude-x"),
+        model("o"),
+        model("g")
+    );
+    prices::Prices::read(json.as_bytes()).unwrap()
+}
+
+/// Totals say what the calls do: of every kind of price, once more is read,
+/// with other prices, in other time zones, and as chasm's runs change.
+#[test]
+fn totals_tell_what_the_calls_do() {
+    let mut w = World::new();
+    let now = T + 100 * DAY;
+    let list = tiered(3, 1000);
+    w.chat(CHAT, "s1", T + 10 * DAY, T + 20 * DAY, None);
+    let mut key = 0;
+    let mut fill = |w: &mut World, sessions: std::ops::Range<i64>| {
+        for session in sessions {
+            for n in 0..200 {
+                key += 1;
+                let at = T + session * DAY + n * 7 * HOUR + n * 61_000;
+                w.logged_in(&format!("s{session}"), T + session, key, at, |call| {
+                    call.tokens = Tokens {
+                        input: 13 * (n as u64 % 11),
+                        cache_read: 97 * (n as u64 % 17),
+                        cache_write: 10 * (n as u64 % 5),
+                        cache_write_1h: 10 * (n as u64 % 3).min(n as u64 % 5),
+                        output: n as u64,
+                    };
+                    call.fast = [Some(true), None, Some(false)][(n as usize % 13).min(2)];
+                    call.cost_usd = (n % 19 == 0).then_some(0.01);
+                });
+            }
+        }
+    };
+    let months = |shift: i64| (0..9).map(|n| T + 11 * n * DAY + shift).collect::<Vec<_>>();
+    fill(&mut w, 1..4);
+    w.total(&list, now);
+    let rows = |w: &World, table: &str| -> i64 {
+        let count = format!("SELECT count(*) FROM {table}");
+        w.usage.query_row(&count, [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(rows(&w, "untotalled"), 0);
+    let first = w.same(|w| w.all(now, months(0), &list));
+    assert!(first.uses.iter().any(|u| u.cost_usd.is_some()));
+    // In a zone 5:45 off, on a day and at an odd time.
+    w.same(|w| w.all(now, months(-23 * HOUR / 4), &list));
+    w.same(|w| w.all(now, months(1234), &list));
+    // With other prices, of the same sizes and of another.
+    w.same(|w| w.all(now, months(0), &tiered(8, 1000)));
+    let other = tiered(8, 500);
+    w.same(|w| w.all(now, months(0), &other));
+    w.total(&other, now);
+    w.same(|w| w.all(now, months(0), &other));
+    // Older logs are read, and an older original of a copied call.
+    fill(&mut w, 0..1);
+    w.logged_in("older", T - 5 * DAY, 1, T - 5 * DAY, |call| {
+        call.tokens.input = 1
+    });
+    let late = w.same(|w| w.all(now, months(0), &other));
+    assert_eq!(late.from_ms, T - 5 * DAY);
+    w.total(&other, now);
+    w.same(|w| w.all(now, months(0), &other));
+    // A run turns out to have ended before.
+    w.chasm
+        .execute("UPDATE runs SET ended_at = ?1", [T + 12 * DAY])
+        .unwrap();
+    let ended = w.same(|w| w.all(now, months(0), &other));
+    assert!(input(&ended) > input(&late));
+    w.total(&other, now);
+    w.same(|w| w.all(now, months(0), &other));
+    // Days that the range starts or ends in.
+    let query = |w: &World| {
+        let query = UsageQuery {
+            profile: None,
+            harness: None,
+            range: UsageRange::Days { days: 3 },
+            midnights: (0..3).map(|n| T + (20 + n) * DAY + 5 * HOUR).collect(),
+            bars: Vec::new(),
+        };
+        w.answer(&query, T + 22 * DAY + 9 * HOUR + 123_456, &other)
+    };
+    assert_eq!(w.same(query).days.len(), 3);
+}
+
+#[test]
+fn a_long_range_has_the_bars_it_is_asked_for() {
+    let mut w = World::new();
+    for n in 0..90 {
+        w.call("a", n, T + n * DAY + HOUR, 1);
+    }
+    let now = T + 89 * DAY + 2 * HOUR;
+    let query = UsageQuery {
+        profile: None,
+        harness: None,
+        range: UsageRange::Days { days: 90 },
+        midnights: (0..90).map(|n| T + n * DAY).collect(),
+        // Weeks from before the range.
+        bars: (0..14).map(|n| T + (7 * n - 3) * DAY).collect(),
+    };
+    let weeks = w.answer(&query, now, &prices::Prices::shipped());
+    assert_eq!((weeks.from_ms, weeks.days.len()), (T, 14));
+    assert_eq!(weeks.days[1], T + 4 * DAY);
+    let of = |report: &UsageReport| report.uses.iter().map(|u| u.input).collect::<Vec<_>>();
+    assert_eq!(of(&weeks)[..3], [4, 7, 7]);
+    // All time starts with the first use, however far back the bars go.
+    let months = (-9..3).map(|n| T + 30 * n * DAY).collect();
+    let all = w.all(now, months, &prices::Prices::shipped());
+    assert_eq!(all.days, [T + HOUR, T + 30 * DAY, T + 60 * DAY]);
+    assert_eq!((all.from_ms, of(&all)), (T + HOUR, vec![30, 30, 30]));
+}
+
+#[test]
+fn a_deleted_chat_keeps_all_but_its_title() {
+    let mut w = World::new();
+    w.chat(CHAT, "n1", T, T + HOUR, None);
+    w.chat(WORKER, "n2", T, T + HOUR, Some(CHAT));
+    w.chasm
+        .execute(
+            "INSERT INTO dispositions (session_id, generation, kind, since_ms, action_id) \
+             SELECT session_id, 1, 'archived', 0, 'a' FROM sessions",
+            [],
+        )
+        .unwrap();
+    w.reported(CHAT, T + 1, 500, Some(0.25));
+    w.reported(WORKER, T + 1, 40, None);
+    w.call("n1", 1, T + 1, 480);
+    w.call("n1", 2, T + 5 * HOUR, 70);
+    let ask = |w: &World| w.report(WEEK, T + 7 * HOUR);
+    let before = ask(&w);
+    assert!(before.chats.iter().all(|c| !c.deleted));
+    assert!(crate::history_delete::purge(&w.chasm, &w.runs(), CHAT).unwrap());
+    store::forget(&w.usage, Harness::Claude, "n1").unwrap();
+    // The log is read once more.
+    w.call("n1", 2, T + 5 * HOUR, 70);
+    let after = ask(&w);
+    assert_eq!(used(&after), used(&before));
+    let cost = |r: &UsageReport| r.uses.iter().filter_map(|u| u.cost_usd).sum::<f64>();
+    assert_eq!(cost(&after), cost(&before));
+    assert_eq!(after.models, before.models);
+    let lead = (after.chats.iter())
+        .position(|c| c.session.is_some_and(|s| s.to_string() == CHAT))
+        .unwrap();
+    let chat = &after.chats[lead];
+    assert_eq!(
+        (chat.deleted, chat.gone, &*chat.cwd),
+        (true, true, "/w/app")
+    );
+    let outside = (after.chats.iter()).find(|c| c.native_id.is_some());
+    assert!(outside.is_some_and(|c| c.deleted && c.gone));
+    let worker = after.chats.iter().find(|c| c.lead.is_some()).unwrap();
+    assert_eq!((worker.lead, worker.deleted), (Some(lead as u32), false));
+}
+
+/// A title goes for good with a session deleted in chasm, and stays with one
+/// whose log went otherwise.
+#[test]
+fn what_the_history_has_is_named_and_can_be_opened() {
+    let mut w = World::new();
+    for (key, native) in [(1, "a"), (2, "b")] {
+        w.call(native, key, T, 5);
+    }
+    let history = w.dir.path().join(chasm_history::index::INDEX_FILE);
+    let index = Connection::open(&history).unwrap();
+    index
+        .execute_batch(
+            "CREATE TABLE sessions (harness, native_id, title, cwd, profile_id); \
+             INSERT INTO sessions VALUES ('claude', 'a', 'One', '/w/a', 'p'), \
+               ('claude', 'b', 'Two', '/w/b', 'p');",
+        )
+        .unwrap();
+    let mut look = |change: &str| {
+        index.execute_batch(change).unwrap();
+        if change.is_empty() {
+            store::forget(&w.usage, Harness::Claude, "a").unwrap();
+        }
+        reader::describe(&mut w.usage, &history, None).unwrap();
+        let mut chats = w.report(WEEK, T + HOUR).chats;
+        chats.sort_by(|a, b| a.native_id.cmp(&b.native_id));
+        (chats.into_iter())
+            .map(|c| (c.title, c.cwd, c.deleted, c.gone))
+            .collect::<Vec<_>>()
+    };
+    let chat = |title: &str, cwd: &str, deleted, gone| (title.into(), cwd.into(), deleted, gone);
+    let named = [
+        chat("One", "/w/a", false, false),
+        chat("Two", "/w/b", false, false),
+    ];
+    assert_eq!(look("SELECT 1"), named);
+    // Deleted, with the history as it was read before.
+    assert_eq!(look("")[0], chat("", "/w/a", true, false));
+    let gone = [
+        chat("", "/w/a", true, true),
+        chat("Two", "/w/b", false, true),
+    ];
+    assert_eq!(look("DELETE FROM sessions"), gone);
+}
+
+/// A report lists so many chats and adds up the rest, which leaves every sum
+/// as it is.
+#[test]
+fn a_report_lists_the_chats_that_used_the_most() {
+    let mut w = World::new();
+    let (lead, workers) = (10_000, report::WORKERS as u64 + 10);
+    w.chat(CHAT, "lead", T, T + HOUR, None);
+    w.reported(CHAT, T + 1, lead, None);
+    for n in 0..workers {
+        let id = format!("01K0A7Z8B4C5D6E7F8G9HJ{n:04}");
+        w.chat(&id, &format!("w{n}"), T, T + HOUR, Some(CHAT));
+        w.reported(&id, T + 1, 1 + n as i64, None);
+    }
+    let others = report::LISTED as i64 + 30;
+    for n in 0..others {
+        w.call(&format!("o{n}"), n, T, 5000 + n as u64);
+        let cwd = format!("/w/{}__worktrees/t{n}/x", ["app", "web"][n as usize % 2]);
+        w.usage
+            .execute(
+                "UPDATE sessions SET cwd = ?1 WHERE native_id = ?2",
+                [cwd, format!("o{n}")],
+            )
+            .unwrap();
+    }
+    let report = w.report(WEEK, T + HOUR);
+    let sum = lead as u64
+        + (1..=workers).sum::<u64>()
+        + (0..others as u64).map(|n| 5000 + n).sum::<u64>();
+    assert_eq!(input(&report), sum);
+    let at = (report.chats.iter()).position(|c| c.session.is_some_and(|s| s.to_string() == CHAT));
+    let of = |chat: usize| -> u64 {
+        let uses = report.uses.iter().filter(|u| u.chat as usize == chat);
+        uses.map(|u| u.input).sum()
+    };
+    let together: Vec<_> = (report.chats.iter().enumerate())
+        .filter_map(|(n, c)| {
+            Some((
+                c.cwd.as_str(),
+                c.together?,
+                c.lead.map(|l| l as usize),
+                of(n),
+            ))
+        })
+        .collect();
+    // Its lead's workers used the least, as did the first of the others.
+    let dropped = |web: i64| {
+        (0..31)
+            .filter(|n| n % 2 == web)
+            .map(|n| 5000 + n as u64)
+            .sum()
+    };
+    assert_eq!(
+        together,
+        [
+            ("/w/app", 10, at, 55),
+            ("/w/app__worktrees", 16, None, dropped(0)),
+            ("/w/web__worktrees", 15, None, dropped(1)),
+        ]
+    );
+    let listed = report.chats.len() - together.len();
+    assert_eq!(listed, report::LISTED + report::WORKERS);
+}
+
+/// A log told of a call at one time and then at an earlier one, in another
+/// file of the session or as it is read once more.
+#[test]
+fn a_call_that_turns_out_older_moves_out_of_its_day_s_total() {
+    let mut w = World::new();
+    let list = prices::Prices::shipped();
+    w.call("a", 1, T + 3 * DAY, 10);
+    w.total(&list, T + 9 * DAY);
+    w.call("a", 1, T + DAY, 10);
+    w.total(&list, T + 9 * DAY);
+    let bars = (0..9).map(|n| T + n * DAY).collect::<Vec<_>>();
+    let all = w.same(|w| w.all(T + 9 * DAY, bars.clone(), &list));
+    assert_eq!(input(&all), 10);
+}
+
+/// A log whose session came after the sessions were read stays to be totalled.
+#[test]
+fn what_is_read_while_a_day_is_totalled_is_not_lost() {
+    let mut w = World::new();
+    w.call("a", 1, T, 10);
+    let mut reader = store::open(&w.dir.path().join(store::FILE)).unwrap();
+    let tx = reader.transaction().unwrap();
+    let whose = whose::Whose::read(&tx, &w.chasm).unwrap();
+    tx.commit().unwrap();
+    w.call("b", 2, T, 20);
+    let sizes = Default::default();
+    assert!(!totals::total(&reader, &whose, &sizes, T / DAY).unwrap());
+    let all = w.same(|w| w.all(T + DAY, Vec::new(), &tiered(1, 1)));
+    assert_eq!(input(&all), 30);
+    let left: i64 = (w.usage)
+        .query_row("SELECT count(*) FROM untotalled", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 1);
+}
+
+#[test]
+fn a_reply_s_parts_make_one_call_at_its_first_time_with_the_most_tokens() {
+    let w = World::new();
+    let path = w.dir.path().join("s1.jsonl");
+    let source = Source {
+        harness: Harness::Claude,
+        path: path.clone(),
+        compressed: false,
+        native_id: Some("s1".into()),
+    };
+    let late = reply("a", 5).replace("09:00:00", "10:00:00");
+    std::fs::write(&path, late + &reply("a", 2)).unwrap();
+    let mut db = store::open(&w.dir.path().join(store::FILE)).unwrap();
+    let stat = Stat::of(&path).unwrap();
+    let done = reader::log(&mut db, &source, &stat, &HashMap::new());
+    assert!(matches!(done, Ok(Ok(()))));
+    let sql = "SELECT at_ms / 3600000 % 24, output FROM calls";
+    let got: (i64, i64) = (w.usage)
+        .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(got, (9, 5));
+}
+
+#[test]
+fn a_deleted_lead_that_used_nothing_still_leads() {
+    let w = World::new();
+    w.chat(CHAT, "n1", T, T + HOUR, None);
+    w.chat(WORKER, "n2", T, T + HOUR, Some(CHAT));
+    w.reported(WORKER, T + 1, 40, None);
+    w.chasm
+        .execute(
+            "INSERT INTO dispositions (session_id, generation, kind, since_ms, action_id) \
+             VALUES (?1, 1, 'archived', 0, 'a')",
+            [CHAT],
+        )
+        .unwrap();
+    assert!(crate::history_delete::purge(&w.chasm, &w.runs(), CHAT).unwrap());
+    let report = w.report(WEEK, T + HOUR);
+    let lead = report.chats.iter().find_map(|c| c.lead).expect("a lead");
+    assert!(report.chats[lead as usize].deleted);
+}
+
+#[test]
+fn chats_in_any_number_of_directories_make_a_report_of_limited_size() {
+    let mut w = World::new();
+    for n in 0..1000 {
+        w.call(&format!("o{n}"), n, T, 1);
+    }
+    (w.usage)
+        .execute("UPDATE sessions SET cwd = '/tmp/' || native_id", [])
+        .unwrap();
+    let report = w.report(WEEK, T + HOUR);
+    assert_eq!(input(&report), 1000);
+    assert!(report.chats.len() <= report::LISTED + 210);
+}
+
+/// Of a model whose list has no price for what is read from the cache or
+/// written to it, only the calls that did either have no cost.
+#[test]
+fn calls_with_a_known_cost_keep_it_beside_those_without() {
+    let model = r#"{"models": {"claude-x": {"cost": {"input": 3, "output": 10,
+        "tiers": [{"input": 6, "output": 20, "tier": {"size": 9000000}}]}}}}"#;
+    let json = format!(r#"{{"anthropic": {model}, "openai": {model}, "google": {model}}}"#);
+    let list = prices::Prices::read(json.as_bytes()).unwrap();
+    let mut w = World::new();
+    for (key, cache_read, cache_write) in [(1, 0, 0), (2, 5, 0), (3, 0, 5), (4, 5, 5)] {
+        w.logged("a", key, T + key, |call| {
+            call.tokens = Tokens {
+                input: 1_000_000,
+                cache_read,
+                cache_write,
+                ..Tokens::default()
+            };
+        });
+    }
+    w.total(&list, T + 2 * DAY);
+    let all = w.same(|w| w.all(T + 2 * DAY, Vec::new(), &list));
+    assert_eq!(
+        (all.uses[0].cost_usd, all.uses[0].cost_partial),
+        (Some(3.), true)
+    );
+}
+
+/// A fork still has what it copied once its source is deleted in OpenCode,
+/// whose calls these stay.
+#[test]
+fn an_opencode_fork_doesn_t_take_over_its_deleted_source_s_calls() {
+    let w = World::new();
+    let path = w.dir.path().join("opencode.db");
+    let opencode = Connection::open(&path).unwrap();
+    let message = r#"{"tokens": {"input": 7}, "model": {"id": "m", "providerID": "openai"}}"#;
+    opencode
+        .execute_batch(&format!(
+            "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, \
+               fork_session_id TEXT, time_created INTEGER);
+             CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, \
+               time_created INTEGER, data TEXT);
+             INSERT INTO session_v2 VALUES ('z', NULL, '/w', NULL, {T});
+             INSERT INTO session_message VALUES ('z1', 'z', 'assistant', 1, {T} + 10, '{message}');"
+        ))
+        .unwrap();
+    let mut reader = reader::Reader {
+        shared: Weak::new(),
+        flags: Arc::default(),
+        inbox: channel().1,
+        db: store::open(&w.dir.path().join(store::FILE)).unwrap(),
+        prices: Arc::new(Mutex::new(Arc::new(prices::Prices::shipped()))),
+    };
+    assert!(reader.database(&path).is_ok());
+    opencode
+        .execute_batch(&format!(
+            "DELETE FROM session_v2; DELETE FROM session_message;
+             INSERT INTO session_v2 VALUES ('a', NULL, '/w', 'z', {T} + 100);
+             INSERT INTO session_message VALUES ('a1', 'a', 'assistant', 1, {T} + 10, '{message}');"
+        ))
+        .unwrap();
+    assert!(reader.database(&path).is_ok());
+    let all = w.all(T + DAY, Vec::new(), &prices::Prices::shipped());
+    assert_eq!(used(&all), [("z".into(), 7, 0.)]);
 }

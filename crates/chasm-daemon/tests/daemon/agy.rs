@@ -1535,3 +1535,89 @@ fn agy_clear_goes_on_in_a_new_session() {
     assert_eq!(live.timeline(&id), timeline, "the rebuilt timeline");
     no_duplicates(&live, &id, "1");
 }
+
+/// Deleting a conversation from History keeps what its subagents used with
+/// it, though nothing had read their transcripts yet: only its own directory
+/// says that it started them.
+#[test]
+fn a_deleted_conversation_keeps_what_its_unread_subagents_used() {
+    const CONVERSATION: &str = "26a1623a-030f-44e1-8f96-32de87640c5b";
+    const CHILD: &str = "26a1623a-0000-4000-8000-0000000000c1";
+    const GRANDCHILD: &str = "26a1623a-0000-4000-8000-0000000000c2";
+    let trash = tempfile::tempdir().unwrap();
+    let dir: &'static str = Box::leak(trash.path().to_str().unwrap().to_owned().into_boxed_str());
+    let live = Live::with_vars(&[], &[("CHASM_TEST_TRASH", dir), HISTORY_TICK]);
+    // The next pass over the logs is an hour away unless one is asked for.
+    wait_until("the first pass over the logs", || {
+        live.log().contains("read what agents used")
+    });
+    let store = live.env.home.path().join(chasm_history::agy::STORE);
+    let transcript = include_str!("../../../chasm-history/fixtures/agy/transcript_full.jsonl");
+    for (id, started) in [
+        (CONVERSATION, Some(CHILD)),
+        (CHILD, Some(GRANDCHILD)),
+        (GRANDCHILD, None),
+    ] {
+        let brain = chasm_history::agy::brain(&store, id);
+        let logs = brain.join(".system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(logs.join("transcript_full.jsonl"), transcript).unwrap();
+        let subagents = chasm_history::agy::subagents_dir(&store, id);
+        fs::create_dir_all(&subagents).unwrap();
+        if let Some(child) = started {
+            fs::write(subagents.join(format!("{child}.json")), "{}").unwrap();
+        }
+        // Old enough that nothing may still be writing to it.
+        let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let mut dirs = vec![brain];
+        while let Some(path) = dirs.pop() {
+            if path.is_dir() {
+                dirs.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            }
+            (fs::File::open(&path).unwrap())
+                .set_modified(an_hour_ago)
+                .unwrap();
+        }
+    }
+    let mut app = App::new(&live);
+    let mut deletion = None;
+    wait_until("the conversation to be deletable", || {
+        let asked = app.fetch(chasm_protocol::FetchReq::HistoryDeletion {
+            harness: Harness::Agy,
+            native_id: CONVERSATION.into(),
+        });
+        if let Ok(chasm_protocol::FetchBody::HistoryDeletion { deletion: plan }) = asked {
+            assert_eq!(plan.refused, None);
+            deletion = Some(plan);
+        }
+        deletion.is_some()
+    });
+    let deletion = deletion.unwrap();
+    let deleted = app.act(Action::DeleteHistory {
+        harness: Harness::Agy,
+        native_id: CONVERSATION.into(),
+        paths: deletion.paths,
+        archived: deletion.archived,
+    });
+    assert!(matches!(deleted, ActResult::Done { .. }), "{deleted:?}");
+    let query = chasm_protocol::UsageQuery {
+        profile: None,
+        harness: None,
+        range: chasm_protocol::UsageRange::All {},
+        midnights: Vec::new(),
+        bars: Vec::new(),
+    };
+    let report = match app.fetch(chasm_protocol::FetchReq::Usage { query }) {
+        Ok(chasm_protocol::FetchBody::Usage { report }) => report,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let chats: Vec<_> = (report.chats.iter())
+        .map(|c| (c.native_id.as_deref(), c.deleted))
+        .collect();
+    assert_eq!(chats, [(Some(CONVERSATION), true)]);
+    let output: u64 = report.uses.iter().map(|u| u.output).sum();
+    let told: u64 = (transcript.lines())
+        .filter_map(|l| serde_json::from_str::<Value>(l).unwrap()["output_tokens"].as_u64())
+        .sum();
+    assert_eq!(output, 3 * told);
+}

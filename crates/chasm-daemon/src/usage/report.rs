@@ -1,13 +1,11 @@
 //! Answers what was used in a range of time.
 //!
 //! A chasm session's use is its rows of `chat_usage`, those its popover adds
-//! up. Every other call of a log is a session's outside chasm. A call that a
-//! chasm session's runs made is counted already, so it is left out of every
-//! log that has it: a run made it if the log is of an agent session the
-//! chasm session ran and the call falls in one of its runs. A call that
-//! several logs have otherwise counts once. Antigravity's runs don't report
-//! what subagents used, so the calls of those count from their logs, for the
-//! chat that started them.
+//! up, which stay when it is deleted. Every other call of a log is a
+//! session's outside chasm: a call that a chasm session's runs made is
+//! counted already ([`super::whose`]). Antigravity's runs don't report what
+//! subagents used, so the calls of those count from their logs, for the chat
+//! that started them.
 //!
 //! A cost is the agent's own where it says one, and otherwise worked out from
 //! the list of prices ([`super::prices`]). What a chasm session's runs
@@ -19,7 +17,12 @@
 //! belongs to the calls since the report before, by their cost, which the
 //! limit follows best. A call whose price isn't known counts by its new
 //! tokens, at what the week's others cost for each. A rise with no call since
-//! goes to the next that has some.
+//! goes to the next that has some. Only a week of the limit needs each call;
+//! any other range is read added up ([`super::totals`]).
+//!
+//! However many sessions there are, a report lists the [`LISTED`] that used
+//! the most, each with those that worked for it, and adds up the rest by
+//! project.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -28,6 +31,8 @@ use chasm_protocol::{UsageChat, UsageQuery, UsageRange, UsageReport, UsageUse, U
 use rusqlite::{Connection, Result, params};
 
 use super::prices::{self, Prices};
+use super::totals;
+use super::whose::{Row, Whose};
 
 pub(super) struct Dbs<'a> {
     pub usage: &'a Connection,
@@ -35,44 +40,13 @@ pub(super) struct Dbs<'a> {
 }
 
 const WEEK_MS: i64 = PlanSpan::SevenDays.duration_ms();
-/// A run may start a moment before its process is noted, and what it wrote
-/// last may be dated after its end.
-const BEFORE_RUN_MS: i64 = 5_000;
-const AFTER_RUN_MS: i64 = 60_000;
-
-/// A chasm session.
-struct Session {
-    harness: Harness,
-    profile: String,
-    cwd: String,
-    created_ms: i64,
-    /// The session that started it, as a worker or side chat.
-    lead: Option<String>,
-    side: bool,
-    /// When its runs started and ended, where known.
-    runs: Vec<(i64, i64)>,
-}
-
-impl Session {
-    /// Whether one of its runs made a call at `at_ms`.
-    fn ran(&self, at_ms: i64) -> bool {
-        match self.runs.is_empty() {
-            true => at_ms >= self.created_ms,
-            false => (self.runs.iter())
-                .any(|(from, to)| (from - BEFORE_RUN_MS..=to + AFTER_RUN_MS).contains(&at_ms)),
-        }
-    }
-}
-
-/// A session some log is of.
-struct Logged {
-    harness: Harness,
-    native_id: String,
-    parent: Option<String>,
-    cwd: String,
-    title: String,
-    profile: Option<String>,
-}
+/// How many chats that no other started are listed, and how many of those
+/// each started.
+pub(super) const LISTED: usize = 150;
+pub(super) const WORKERS: usize = 50;
+/// How many projects the others are added up by at most; those that used the
+/// least go together.
+const PROJECTS: usize = 200;
 
 /// A line of the report's chats.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -95,16 +69,23 @@ pub(super) fn report(
     titles: &HashMap<SessionId, String>,
     prices: &Prices,
 ) -> Result<UsageReport> {
+    // Both as they are now, whatever is written meanwhile.
+    let (_usage, _chasm) = (
+        dbs.usage.unchecked_transaction()?,
+        dbs.chasm.unchecked_transaction()?,
+    );
     let weeks = weeks(dbs.usage, query)?;
     let range = range(query, &weeks, now);
+    let bars = match query.bars.is_empty() {
+        true => &query.midnights,
+        false => &query.bars,
+    };
     let mut days = vec![range.from];
-    days.extend((query.midnights.iter().copied()).filter(|at| *at > range.from && *at < range.to));
+    days.extend((bars.iter().copied()).filter(|at| *at > range.from && *at < range.to));
     let mut to = Builder {
         titles,
         prices,
-        sessions: sessions(dbs)?,
-        natives: natives(dbs.chasm)?,
-        logged: logged(dbs.usage)?,
+        whose: Whose::read(dbs.usage, dbs.chasm)?,
         query,
         days,
         models: Vec::new(),
@@ -112,6 +93,7 @@ pub(super) fn report(
         chats: Vec::new(),
         chat_ids: HashMap::new(),
         uses: BTreeMap::new(),
+        first: i64::MAX,
     };
     let mut calls = to.calls(dbs.usage, &range)?;
     to.reported(dbs.chasm, &range, &mut calls)?;
@@ -149,6 +131,11 @@ fn range(query: &UsageQuery, weeks: &[i64], now: i64) -> Range {
     let latest = weeks.first().copied().filter(|r| *r > now - WEEK_MS);
     match (query.range, latest) {
         (UsageRange::Days { days: n }, _) => days(n),
+        (UsageRange::All {}, _) => Range {
+            from: 0,
+            to: now + 1,
+            resets: None,
+        },
         (UsageRange::LimitWeek {}, Some(resets)) if resets > now => Range {
             from: resets - WEEK_MS,
             to: now + 1,
@@ -180,86 +167,6 @@ fn range(query: &UsageQuery, weeks: &[i64], now: i64) -> Range {
     }
 }
 
-fn sessions(dbs: &Dbs) -> Result<HashMap<String, Session>> {
-    let mut out = HashMap::new();
-    let mut stmt = dbs.chasm.prepare(
-        "SELECT session_id, harness, profile_id, cwd, created_at, \
-         coalesce(side_chat_of, parent_session), side_chat_of IS NOT NULL FROM sessions",
-    )?;
-    let mut rows = stmt.query([])?;
-    while let Some(r) = rows.next()? {
-        let Some(harness) = Harness::parse(&r.get::<_, String>(1)?) else {
-            continue;
-        };
-        out.insert(
-            r.get(0)?,
-            Session {
-                harness,
-                profile: r.get(2)?,
-                cwd: r.get(3)?,
-                created_ms: r.get(4)?,
-                lead: r.get(5)?,
-                side: r.get(6)?,
-                runs: Vec::new(),
-            },
-        );
-    }
-    let mut stmt = dbs
-        .chasm
-        .prepare("SELECT session_id, run_id, ended_at FROM runs")?;
-    let ended: HashMap<(String, String), i64> = stmt
-        .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
-        .collect::<Result<_>>()?;
-    let mut stmt = (dbs.usage)
-        .prepare("SELECT session_id, run, started_ms FROM runs ORDER BY session_id, run")?;
-    let mut rows = stmt.query([])?;
-    while let Some(r) = rows.next()? {
-        let (id, run, started): (String, u32, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        if let Some(session) = out.get_mut(&id) {
-            let end = ended.get(&(id, run.to_string())).copied();
-            session
-                .runs
-                .push((started, end.unwrap_or(i64::MAX - AFTER_RUN_MS)));
-        }
-    }
-    Ok(out)
-}
-
-/// The chasm session that ran each agent session.
-fn natives(chasm: &Connection) -> Result<HashMap<String, String>> {
-    chasm
-        .prepare(
-            "SELECT provider_session_id, session_id FROM run_jsonl \
-             WHERE provider_session_id IS NOT NULL \
-             UNION ALL SELECT provider_session_id, session_id FROM provider_sessions",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect()
-}
-
-fn logged(usage: &Connection) -> Result<HashMap<i64, Logged>> {
-    let mut stmt = usage
-        .prepare("SELECT id, harness, native_id, parent, cwd, title, profile_id FROM sessions")?;
-    let mut rows = stmt.query([])?;
-    let mut out = HashMap::new();
-    while let Some(r) = rows.next()? {
-        if let Some(harness) = Harness::parse(&r.get::<_, String>(1)?) {
-            out.insert(
-                r.get(0)?,
-                Logged {
-                    harness,
-                    native_id: r.get(2)?,
-                    parent: r.get(3)?,
-                    cwd: r.get(4)?,
-                    title: r.get(5)?,
-                    profile: r.get(6)?,
-                },
-            );
-        }
-    }
-    Ok(out)
-}
-
 /// What the logs told: when each chat made calls, for the split, and the
 /// models each called.
 #[derive(Default)]
@@ -280,6 +187,22 @@ struct Told {
     cache_write_1h: u64,
 }
 
+impl Told {
+    /// Gives `row` what it doesn't say from the logged calls it is like.
+    fn tell(&self, row: &mut Row) {
+        row.fast = match self.calls {
+            n if n == self.plain => Some(false),
+            n if n == self.fast => Some(true),
+            _ => None,
+        };
+        row.cache_write_1h = match (row.cache_write, self.cache_write) {
+            (0, _) => Some(0),
+            (_, 0) => None,
+            (n, of) => Some((n as f64 * self.cache_write_1h as f64 / of as f64).round() as u64),
+        };
+    }
+}
+
 struct Event {
     at: i64,
     of: (u32, u32, u32),
@@ -287,7 +210,7 @@ struct Event {
     cost: Option<f64>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Used {
     input: u64,
     cached: u64,
@@ -298,12 +221,26 @@ struct Used {
     limit: Option<f64>,
 }
 
+impl Used {
+    fn add(&mut self, o: &Self) {
+        let sum = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0.) + b.unwrap_or(0.)),
+        };
+        self.input += o.input;
+        self.cached += o.cached;
+        self.output += o.output;
+        self.cost = sum(self.cost, o.cost);
+        self.unknown_cost |= o.unknown_cost;
+        self.listed_cost |= o.listed_cost;
+        self.limit = sum(self.limit, o.limit);
+    }
+}
+
 struct Builder<'a> {
     titles: &'a HashMap<SessionId, String>,
     prices: &'a Prices,
-    sessions: HashMap<String, Session>,
-    natives: HashMap<String, String>,
-    logged: HashMap<i64, Logged>,
+    whose: Whose,
     query: &'a UsageQuery,
     days: Vec<i64>,
     models: Vec<String>,
@@ -312,17 +249,8 @@ struct Builder<'a> {
     chat_ids: HashMap<Who, u32>,
     /// By chat, model and day.
     uses: BTreeMap<(u32, u32, u32), Used>,
-}
-
-/// One log's copy of a call.
-struct Copy {
-    session: i64,
-    /// Whose session the log is of, its subagents' being its own.
-    who: Who,
-    /// A chasm session's run made it.
-    ran: bool,
-    /// What the run reported includes it.
-    reported: bool,
+    /// When the first of it was used.
+    first: i64,
 }
 
 impl Builder<'_> {
@@ -342,167 +270,91 @@ impl Builder<'_> {
         at
     }
 
-    /// The session a log of session `id` counts for: the one that started
-    /// it, if that is a subagent.
-    fn root(
-        &self,
-        by_native: &HashMap<(Harness, &str), i64>,
-        id: i64,
-    ) -> Option<(Harness, String)> {
-        let mut at = self.logged.get(&id)?;
-        let mut seen = 0;
-        while let Some(parent) = &at.parent {
-            seen += 1;
-            match by_native.get(&(at.harness, parent.as_str())) {
-                Some(id) if seen < 16 => at = &self.logged[id],
-                _ => return Some((at.harness, parent.clone())),
-            }
-        }
-        Some((at.harness, at.native_id.clone()))
-    }
-
     /// Reads the logs' calls in `range`: those made outside chasm's runs are
     /// used, and all are told of in what it returns.
     fn calls(&mut self, usage: &Connection, range: &Range) -> Result<Calls> {
-        // Each log's session, once.
-        struct Place {
-            who: Who,
-            outside: Who,
-            shown: bool,
-            /// A run's reports leave out what it used.
-            unreported: bool,
-        }
-        let places: HashMap<i64, Place> = {
-            let by_native: HashMap<(Harness, &str), i64> = (self.logged.iter())
-                .map(|(id, l)| ((l.harness, l.native_id.as_str()), *id))
-                .collect();
-            let profiles: HashMap<(Harness, &str), Option<&str>> = (self.logged.values())
-                .map(|l| ((l.harness, l.native_id.as_str()), l.profile.as_deref()))
-                .collect();
-            let mut out = HashMap::new();
-            for (id, log) in &self.logged {
-                let Some((harness, native)) = self.root(&by_native, *id) else {
-                    continue;
-                };
-                let owner = (self.natives.get(&native))
-                    .filter(|s| self.sessions.get(*s).is_some_and(|s| s.harness == harness));
-                let profile = match owner {
-                    Some(id) => Some(self.sessions[id].profile.as_str()),
-                    None => (profiles.get(&(harness, native.as_str())).copied().flatten())
-                        .or(log.profile.as_deref()),
-                };
-                let shown = self.query.harness.is_none_or(|h| h == harness)
-                    && (self.query.profile.is_none() || self.query.profile.as_deref() == profile);
-                let outside = Who::Outside(harness, native.clone());
-                let who = owner.map_or(outside.clone(), |id| Who::Chasm(id.clone()));
-                out.insert(
-                    *id,
-                    Place {
-                        who,
-                        outside,
-                        shown,
-                        unreported: harness == Harness::Agy && log.native_id != native,
-                    },
-                );
-            }
-            out
-        };
         let mut told = Calls::default();
-        let mut stmt = usage.prepare(
-            "SELECT key, session, at_ms, model, input, cache_read, cache_write, output, cost_usd, \
-             cache_write_1h, fast FROM calls WHERE at_ms >= ?1 AND at_ms < ?2 ORDER BY key, session",
-        )?;
-        let mut rows = stmt.query([range.from, range.to])?;
-        let mut last: Option<(i64, Row, Option<Copy>)> = None;
-        loop {
-            let row = rows.next()?;
-            let key: Option<i64> = row.map(|r| r.get(0)).transpose()?;
-            if last.as_ref().is_some_and(|(k, ..)| Some(*k) != key) {
-                let (_, call, copy) = last.take().expect("there is one");
-                if let Some(copy) = copy
-                    && places[&copy.session].shown
-                {
-                    self.call(&call, copy, &mut told);
-                }
-            }
-            let (Some(row), Some(key)) = (row, key) else {
-                break;
-            };
-            let session: i64 = row.get(1)?;
-            let at: i64 = row.get(2)?;
-            let copy = places.get(&session).map(|place| {
-                let ran = match &place.who {
-                    Who::Chasm(id) => self.sessions[id].ran(at),
-                    Who::Outside(..) => false,
+        let quarters = self.days.iter().all(|at| at % totals::STEP_MS == 0);
+        let (span, prices) = ((range.from, range.to), self.prices);
+        // Taken out so that `self` can be written to meanwhile.
+        let whose = std::mem::take(&mut self.whose);
+        let mut shown: HashMap<(i64, Option<String>), bool> = HashMap::new();
+        let mut each = |session: i64, run: Option<&str>, row: Row| {
+            let place = &whose.places[&session];
+            let shown = *shown
+                .entry((session, run.map(str::to_owned)))
+                .or_insert_with(|| {
+                    let profile = match run {
+                        Some(id) => Some(&whose.sessions[id].profile),
+                        None => place.profile.as_ref(),
+                    };
+                    self.query.harness.is_none_or(|h| h == place.harness)
+                        && (self.query.profile.is_none() || self.query.profile.as_ref() == profile)
+                });
+            if shown {
+                let who = match run {
+                    Some(id) => Who::Chasm(id.to_owned()),
+                    None => Who::Outside(place.harness, place.native_id.clone()),
                 };
-                Copy {
-                    session,
-                    who: if ran { &place.who } else { &place.outside }.clone(),
-                    ran,
-                    reported: ran && !place.unreported,
-                }
-            });
-            match &mut last {
-                None => {
-                    let call = Row {
-                        at,
-                        model: row.get(3)?,
-                        input: row.get(4)?,
-                        cache_read: row.get(5)?,
-                        cache_write: row.get(6)?,
-                        output: row.get(7)?,
-                        cost: row.get(8)?,
-                        cache_write_1h: Some(row.get(9)?),
-                        fast: row.get(10)?,
-                        one_call: true,
-                    };
-                    last = Some((key, call, copy));
-                }
-                // A run's own copy says best whose it is, then the log of a
-                // session chasm never ran: one it ran copied what was before.
-                Some((.., kept)) => {
-                    let rank = |c: &Option<Copy>| {
-                        c.as_ref()
-                            .map_or(0, |c| match (c.ran, &places[&c.session].who) {
-                                (true, _) => 3,
-                                (false, Who::Outside(..)) => 2,
-                                (false, Who::Chasm(_)) => 1,
-                            })
-                    };
-                    if rank(&copy) > rank(kept) {
-                        *kept = copy;
-                    }
-                }
+                let reported = run.is_some() && !place.unreported;
+                let each = range.resets.is_some();
+                self.call(&whose, &row, &who, reported, each, &mut told);
             }
+        };
+        match range.resets.is_none() && quarters {
+            true => totals::read(usage, &whose, prices, span, &mut each)?,
+            false => whose.calls(usage, span.0, span.1, &mut each)?,
         }
+        self.whose = whose;
         Ok(told)
     }
 
-    fn call(&mut self, call: &Row, copy: Copy, told: &mut Calls) {
-        let chat = self.chat(&copy.who);
-        let model = self.model(&call.model);
-        let of = (chat, model, self.day(call.at));
-        if copy.reported {
+    /// `reported`: whether a run's report has it. `each`: whether when it was
+    /// made matters.
+    fn call(
+        &mut self,
+        whose: &Whose,
+        row: &Row,
+        who: &Who,
+        reported: bool,
+        each: bool,
+        told: &mut Calls,
+    ) {
+        let chat = self.chat(whose, who);
+        let model = self.model(&row.model);
+        let of = (chat, model, self.day(row.at));
+        if reported {
             let like = (told.models.entry(chat).or_default().entry(model)).or_default();
-            like.calls += 1;
-            like.fast += u64::from(call.fast == Some(true));
-            like.plain += u64::from(call.fast == Some(false));
-            like.tokens += call.new_tokens() + call.cache_read;
-            like.cache_write += call.cache_write;
-            like.cache_write_1h += call.cache_write_1h.unwrap_or(0);
+            like.calls += row.calls;
+            match row.fast {
+                Some(true) => like.fast += row.calls,
+                Some(false) => like.plain += row.calls,
+                None => {}
+            }
+            like.tokens += row.new_tokens() + row.cache_read;
+            like.cache_write += row.cache_write;
+            like.cache_write_1h += row.cache_write_1h.unwrap_or(0);
         }
-        let cost = self.cost(chat, &call.model, call);
-        told.events.push(Event {
-            at: call.at,
-            of,
-            new_tokens: call.new_tokens(),
-            cost,
-        });
-        if !copy.reported {
-            self.used(of, call, cost);
+        if each || !reported {
+            let cost = self.cost(chat, &row.model, row);
+            if each {
+                told.events.push(Event {
+                    at: row.at,
+                    of,
+                    new_tokens: row.new_tokens(),
+                    cost,
+                });
+            }
+            if !reported {
+                self.used(of, row, cost);
+            }
         }
+        self.last(chat, row.last);
+    }
+
+    fn last(&mut self, chat: u32, at: i64) {
         let last = &mut self.chats[chat as usize].last_ms;
-        *last = (*last).max(call.at);
+        *last = (*last).max(at);
     }
 
     /// What `row` of `chat` cost, by its agent or else at `model`'s price.
@@ -516,13 +368,17 @@ impl Builder<'_> {
                 cache_write_1h: row.cache_write_1h?,
                 output: row.output,
                 fast: row.fast?,
-                one_call: row.one_call,
+                context: row.context,
             };
             self.prices.cost(harness, model, &tokens)
         })
     }
 
     fn used(&mut self, of: (u32, u32, u32), row: &Row, cost: Option<f64>) {
+        // What nothing dates is at 0.
+        if row.at > 0 {
+            self.first = self.first.min(row.at);
+        }
         let used = self.uses.entry(of).or_default();
         used.input += row.input + row.cache_write;
         used.cached += row.cache_read;
@@ -544,10 +400,11 @@ impl Builder<'_> {
             "SELECT session_id, model, at_ms, input, cache_read, cache_write, output, cost_usd \
              FROM chat_usage WHERE at_ms >= ?1 AND at_ms < ?2",
         )?;
+        let whose = std::mem::take(&mut self.whose);
         let mut rows = stmt.query([range.from, range.to])?;
         while let Some(r) = rows.next()? {
             let id: String = r.get(0)?;
-            let shown = self.sessions.get(&id).is_some_and(|s| {
+            let shown = whose.sessions.get(&id).is_some_and(|s| {
                 self.query.harness.is_none_or(|h| h == s.harness)
                     && self.query.profile.as_ref().is_none_or(|p| *p == s.profile)
             });
@@ -556,17 +413,19 @@ impl Builder<'_> {
             }
             let mut row = Row {
                 at: r.get(2)?,
+                last: r.get(2)?,
                 model: r.get(1)?,
                 input: r.get(3)?,
                 cache_read: r.get(4)?,
                 cache_write: r.get(5)?,
                 output: r.get(6)?,
                 cost: r.get(7)?,
+                calls: 1,
                 cache_write_1h: None,
                 fast: None,
-                one_call: false,
+                context: None,
             };
-            let chat = self.chat(&Who::Chasm(id));
+            let chat = self.chat(&whose, &Who::Chasm(id));
             // One the report doesn't name is the one its log names most.
             let model = match row.model.is_empty() {
                 true => (told.models.get(&chat))
@@ -581,7 +440,7 @@ impl Builder<'_> {
             let model = model.unwrap_or_else(|| self.model(&row.model));
             let of = (chat, model, self.day(row.at));
             if let Some(like) = told.models.get(&chat).and_then(|m| m.get(&model)) {
-                row.like(like);
+                like.tell(&mut row);
             }
             let harness = self.chats[chat as usize].harness;
             // Their logs never tell of either.
@@ -589,10 +448,12 @@ impl Builder<'_> {
                 (row.cache_write_1h, row.fast) = (Some(0), Some(false));
             }
             // These report after each call.
-            row.one_call = matches!(harness, Harness::Codex | Harness::Agy | Harness::Pi);
+            if matches!(harness, Harness::Codex | Harness::Agy | Harness::Pi) {
+                row.context = Some(row.whole_input());
+            }
             let cost = self.cost(chat, &self.models[model as usize], &row);
             self.used(of, &row, cost);
-            if !logged.contains(&chat) {
+            if range.resets.is_some() && !logged.contains(&chat) {
                 told.events.push(Event {
                     at: row.at,
                     of,
@@ -600,14 +461,14 @@ impl Builder<'_> {
                     cost,
                 });
             }
-            let last = &mut self.chats[chat as usize].last_ms;
-            *last = (*last).max(row.at);
+            self.last(chat, row.at);
         }
+        self.whose = whose;
         Ok(())
     }
 
     /// The report's line for `who`, with those for its leads.
-    fn chat(&mut self, who: &Who) -> u32 {
+    fn chat(&mut self, whose: &Whose, who: &Who) -> u32 {
         if let Some(at) = self.chat_ids.get(who) {
             return *at;
         }
@@ -616,46 +477,40 @@ impl Builder<'_> {
         let mut lead = None;
         let chat = match who {
             Who::Chasm(id) => {
-                let session = &self.sessions[id];
+                let session = &whose.sessions[id];
                 lead = (session.lead.clone()).filter(|l| {
-                    self.sessions
-                        .get(l)
-                        .is_some_and(|l| l.profile == session.profile)
+                    (whose.sessions.get(l)).is_some_and(|l| l.profile == session.profile)
                 });
                 let id: Option<SessionId> = id.parse().ok();
                 let title = id.and_then(|id| self.titles.get(&id).cloned());
                 UsageChat {
-                    harness: session.harness,
                     session: id,
-                    native_id: None,
-                    title: match session.side {
-                        true => title.unwrap_or_else(|| "Side chat".to_owned()),
-                        false => title.unwrap_or_default(),
+                    title: match (session.deleted, session.side) {
+                        (true, _) => String::new(),
+                        (_, true) => title.unwrap_or_else(|| "Side chat".to_owned()),
+                        (_, false) => title.unwrap_or_default(),
                     },
                     cwd: session.cwd.clone(),
-                    lead: None,
-                    last_ms: 0,
-                    whole: None,
+                    deleted: session.deleted,
+                    gone: session.deleted,
+                    ..UsageChat::new(session.harness)
                 }
             }
             Who::Outside(harness, native) => {
-                let log = (self.logged.values())
-                    .find(|l| l.harness == *harness && l.native_id == *native);
+                let log = whose.log(*harness, native);
                 UsageChat {
-                    harness: *harness,
-                    session: None,
                     native_id: Some(native.clone()),
                     title: log.map(|l| l.title.clone()).unwrap_or_default(),
                     cwd: log.map(|l| l.cwd.clone()).unwrap_or_default(),
-                    lead: None,
-                    last_ms: 0,
-                    whole: None,
+                    deleted: log.is_some_and(|l| l.deleted),
+                    gone: log.is_none_or(|l| !l.listed),
+                    ..UsageChat::new(*harness)
                 }
             }
         };
         self.chats.push(chat);
         if let Some(lead) = lead {
-            let lead = self.chat(&Who::Chasm(lead));
+            let lead = self.chat(whose, &Who::Chasm(lead));
             self.chats[at as usize].lead = Some(lead);
         }
         at
@@ -717,6 +572,131 @@ impl Builder<'_> {
         }
     }
 
+    /// Leaves the chats that used the most and adds up the others: those that
+    /// worked for one that stays with it, the rest by project. The number of
+    /// those left, which come first.
+    fn fold(&mut self, by_limit: bool) -> usize {
+        let count = self.chats.len();
+        let mut score = vec![(0., 0); count];
+        for ((chat, ..), used) in &self.uses {
+            let (limit, tokens) = &mut score[*chat as usize];
+            *limit += used.limit.filter(|_| by_limit).unwrap_or(0.);
+            *tokens += used.input + used.output;
+        }
+        let sum = |chats: &[usize]| {
+            (chats.iter()).fold((0., 0), |(limit, tokens), at| {
+                (limit + score[*at].0, tokens + score[*at].1)
+            })
+        };
+        let more = |a: (f64, u64), b: (f64, u64)| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1));
+        let mut families: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for at in 0..count {
+            let mut root = at;
+            // As many steps as there are chats end even a loop.
+            for _ in 0..count {
+                match self.chats[root].lead {
+                    Some(lead) if lead as usize == at => root = at,
+                    Some(lead) => {
+                        root = lead as usize;
+                        continue;
+                    }
+                    None => {}
+                }
+                break;
+            }
+            families.entry(root).or_default().push(at);
+        }
+        let mut families: Vec<((f64, u64), usize, Vec<usize>)> = (families.into_iter())
+            .map(|(root, chats)| (sum(&chats), root, chats))
+            .collect();
+        families.sort_by(|a, b| more(a.0, b.0));
+        // Where each chat goes: itself, or to the rest of a family or project.
+        let mut kept = Vec::new();
+        let mut rest: Vec<(Option<usize>, Vec<usize>)> = Vec::new();
+        let mut projects: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+        for (n, (_, root, mut chats)) in families.into_iter().enumerate() {
+            if n >= LISTED {
+                for at in chats {
+                    let chat = &self.chats[at];
+                    let of = (chat.harness.as_str(), project_dir(&chat.cwd));
+                    projects.entry(of).or_default().push(at);
+                }
+                continue;
+            }
+            chats.retain(|at| *at != root);
+            chats.sort_by(|a, b| more(score[*a], score[*b]));
+            let others = chats.split_off(chats.len().min(WORKERS));
+            kept.push(root);
+            kept.extend(chats);
+            // By project too: a worker may be in another than its lead.
+            let mut by: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+            for at in others {
+                let chat = &self.chats[at];
+                let of = (chat.harness.as_str(), project_dir(&chat.cwd));
+                by.entry(of).or_default().push(at);
+            }
+            rest.extend(by.into_values().map(|chats| (Some(root), chats)));
+        }
+        rest.extend(projects.into_values().map(|chats| (None, chats)));
+        if rest.is_empty() {
+            return count;
+        }
+        if rest.len() > PROJECTS {
+            rest.sort_by(|(_, a), (_, b)| more(sum(a), sum(b)));
+            let mut least: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+            for (root, chats) in rest.split_off(PROJECTS) {
+                let of = (root, self.chats[chats[0]].harness.as_str());
+                least.entry(of).or_default().extend(chats);
+            }
+            rest.extend(least.into_iter().map(|((root, _), chats)| (root, chats)));
+        }
+        let mut to = vec![None; count];
+        for (new, old) in kept.iter().enumerate() {
+            to[*old] = Some(new as u32);
+        }
+        // The nearest lead that stays.
+        let lead = |chat: &UsageChat| {
+            let mut lead = chat.lead;
+            for _ in 0..count {
+                match lead {
+                    Some(at) if to[at as usize].is_none() => lead = self.chats[at as usize].lead,
+                    _ => break,
+                }
+            }
+            lead.and_then(|at| to[at as usize])
+        };
+        let mut chats: Vec<UsageChat> = (kept.iter())
+            .map(|at| UsageChat {
+                lead: lead(&self.chats[*at]),
+                ..self.chats[*at].clone()
+            })
+            .collect();
+        for (root, others) in &rest {
+            let chat = &self.chats[others[0]];
+            let last = others.iter().map(|at| self.chats[*at].last_ms).max();
+            let cwd = project_dir(&chat.cwd);
+            let one = (others.iter()).all(|at| project_dir(&self.chats[*at].cwd) == cwd);
+            chats.push(UsageChat {
+                cwd: if one { cwd } else { "" }.to_owned(),
+                lead: root.and_then(|at| to[at]),
+                last_ms: last.unwrap_or(0),
+                together: Some(others.len() as u32),
+                ..UsageChat::new(chat.harness)
+            });
+        }
+        for (n, (_, others)) in rest.iter().enumerate() {
+            for at in others {
+                to[*at] = Some((kept.len() + n) as u32);
+            }
+        }
+        for ((chat, model, day), used) in std::mem::take(&mut self.uses) {
+            let chat = to[chat as usize].expect("each goes somewhere");
+            self.uses.entry((chat, model, day)).or_default().add(&used);
+        }
+        self.chats = chats;
+        kept.len()
+    }
+
     fn finish(
         mut self,
         usage: &Connection,
@@ -725,20 +705,37 @@ impl Builder<'_> {
         limit: Option<UsageWeek>,
         last_week: bool,
     ) -> Result<UsageReport> {
+        let kept = self.fold(limit.is_some());
         let mut beyond = chasm.prepare(
             "SELECT EXISTS (SELECT 1 FROM chat_usage \
              WHERE session_id = ?1 AND (at_ms < ?2 OR at_ms >= ?3))",
         )?;
-        for (who, at) in &self.chat_ids {
-            if let Who::Chasm(id) = who
+        for chat in &mut self.chats[..kept] {
+            if let Some(id) = chat.session.map(|id| id.to_string())
                 && beyond.query_row(params![id, range.from, range.to], |r| r.get(0))?
             {
-                self.chats[*at as usize].whole = crate::spent::total(chasm, id)?;
+                chat.whole = crate::spent::total(chasm, &id)?;
             }
         }
         let nothing = self.uses.is_empty()
             && !usage.query_row("SELECT EXISTS (SELECT 1 FROM calls)", [], |r| r.get(0))?
             && !chasm.query_row("SELECT EXISTS (SELECT 1 FROM chat_usage)", [], |r| r.get(0))?;
+        let mut from = range.from;
+        if self.query.range == (UsageRange::All {}) {
+            from = self.first.min(range.to - 1);
+            // The bars before the first use have none.
+            let empty = self.day(from);
+            self.days.drain(..empty as usize);
+            self.days[0] = from;
+            self.uses = (std::mem::take(&mut self.uses).into_iter()).fold(
+                BTreeMap::new(),
+                |mut uses, ((chat, model, day), used)| {
+                    let of = (chat, model, day.saturating_sub(empty));
+                    uses.entry(of).or_insert_with(Used::default).add(&used);
+                    uses
+                },
+            );
+        }
         let uses: Vec<UsageUse> = (self.uses.iter())
             .map(|((chat, model, day), used)| UsageUse {
                 chat: *chat,
@@ -754,7 +751,7 @@ impl Builder<'_> {
             })
             .collect();
         Ok(UsageReport {
-            from_ms: range.from,
+            from_ms: from,
             to_ms: range.to,
             days: self.days,
             models: self.models,
@@ -787,36 +784,15 @@ fn weights(events: &[Event]) -> Vec<f64> {
         .collect()
 }
 
-struct Row {
-    at: i64,
-    model: String,
-    input: u64,
-    cache_read: u64,
-    cache_write: u64,
-    output: u64,
-    cost: Option<f64>,
-    /// Whether these are known depends on where it is from.
-    cache_write_1h: Option<u64>,
-    fast: Option<bool>,
-    one_call: bool,
-}
-
-impl Row {
-    fn new_tokens(&self) -> u64 {
-        self.input + self.cache_write + self.output
+/// The directory that stands for `cwd`'s project: worktrees that chasm made
+/// of one are in a directory together.
+fn project_dir(cwd: &str) -> &str {
+    let mut end = 0;
+    for part in cwd.split_inclusive('/') {
+        end += part.len();
+        if part.trim_end_matches('/').ends_with("__worktrees") {
+            return cwd[..end].trim_end_matches('/');
+        }
     }
-
-    /// Takes what it doesn't say from the logged calls it is `like`.
-    fn like(&mut self, like: &Told) {
-        self.fast = match like.calls {
-            n if n == like.plain => Some(false),
-            n if n == like.fast => Some(true),
-            _ => None,
-        };
-        self.cache_write_1h = match (self.cache_write, like.cache_write) {
-            (0, _) => Some(0),
-            (_, 0) => None,
-            (n, of) => Some((n as f64 * like.cache_write_1h as f64 / of as f64).round() as u64),
-        };
-    }
+    cwd
 }
