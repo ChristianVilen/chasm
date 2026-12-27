@@ -67,6 +67,9 @@ reads and status checks after messages.
   don't send a final reply. Keep your summary brief.
 - The user isn't notified when a worker's finish is reported to you, only when
   you finish. End your turn with what they need to know or do.
-- Leave experiments for inspection. Only remove worktrees when authorised,
-  from outside them. Inspect what `chasm agent remove <agent>` would discard
-  before passing `-f`. See the Chasm skill for details.
+- Leave experiments and prototypes until the user has seen them. Remove your
+  workers' other worktrees once their work is merged or on another branch,
+  without asking, from outside them. If `chasm agent remove <agent>` stops and
+  lists what it would discard, pass `-f` only once you know that each item is
+  elsewhere or can be made again. Ask before removing a worktree that neither
+  you nor your workers made. See the Chasm skill for details.

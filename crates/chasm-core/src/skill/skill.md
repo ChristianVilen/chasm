@@ -99,7 +99,10 @@ snapshot is kept for 30 days (`chasm worktree restore <snapshot>`).
 `handoff` leaves the new agent idle until its first prompt, here or with
 `send`. The old one stays unless you add `--archive`.
 
-Approve, archive and remove only what the user asked you to.
+Approve and archive only what the user asked you to. Remove worktrees that you
+or agents you started made once their work is merged or on another branch,
+without asking. Ask before removing any other worktree, work that exists
+nowhere else, or a prototype the user hasn't seen.
 
 ### Worktrees
 
