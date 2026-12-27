@@ -232,23 +232,4 @@ pub(crate) mod tests {
         }
         assert_eq!(pixel(), before);
     }
-
-    /// How long the GPU takes for a phone's screen.
-    #[test]
-    #[ignore = "it measures"]
-    fn cost() {
-        let picture = picture(2, (1206, 2622), |x, y| [x as u8, y as u8, 9]);
-        for size in [(804, 1748), (603, 1311), (402, 874), (302, 656)] {
-            let mut fitter = Fitter::new().unwrap();
-            let mut took: Vec<_> = (0..100)
-                .map(|id| {
-                    let start = std::time::Instant::now();
-                    fitter.fit(&picture, 2, id, size).unwrap();
-                    start.elapsed().as_micros()
-                })
-                .collect();
-            took.sort_unstable();
-            println!("fit {size:?}: median {} us, 95% {} us", took[50], took[95]);
-        }
-    }
 }

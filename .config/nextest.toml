@@ -93,11 +93,6 @@ setup = "chasm"
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
 
-# These decode half an hour of video.
-[[profile.default.overrides]]
-filter = "package(chasm-device-capture) & test(/seeks_in_half_an_hour_of_a_(phone|tablet)$/)"
-slow-timeout = { period = "60s", terminate-after = 15 }
-
 # This boots simulators, which can take minutes each.
 [[profile.default.overrides]]
 filter = "package(chasm-daemon) & test(live_a_detached_clone_leaves_its_base_alone)"
