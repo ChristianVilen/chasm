@@ -37,7 +37,7 @@ Long pasted text collapses into a chip. Press `⇧⌘V` (macOS) or `Ctrl+Shift+V
 
 ### Chats and worktrees
 
-The `@` list also has other chats and worktrees, after the first few files, so the agent can look them up. It starts with the current project's, latest first. Typing filters by name and also finds archived chats and those of other projects. Leave out the spaces of a name with several: `@fixlogin` finds "Fix the login page". `⌘`-clicking a chat or worktree in the sidebar (`Ctrl`-click on Linux/Windows) adds the same reference.
+The `@` list also has other chats and worktrees, after the first few files, so the agent can look them up. It starts with the current project's, latest first. Typing filters by name and also finds those of other projects. Archived chats aren't listed. Leave out the spaces of a name with several: `@fixlogin` finds "Fix the login page". `⌘`-clicking a chat or worktree in the sidebar (`Ctrl`-click on Linux/Windows) adds the same reference.
 
 ### Issues and pull requests
 

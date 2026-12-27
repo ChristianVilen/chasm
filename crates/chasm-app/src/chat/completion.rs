@@ -10,7 +10,7 @@
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use chasm_core::fuzzy::{positions, score};
+use chasm_core::fuzzy::{Matcher, positions, score};
 use chasm_model::{AgentCommand, CommandKind, CommandSource, Harness};
 
 use super::mentions::mentionable;
@@ -469,20 +469,26 @@ pub fn files(listing: &Listing, query: &str) -> Vec<Entry> {
     if query.ends_with('/') && listing.contains(query) {
         return children(listing, query, heading(query, true));
     }
+    let mut matcher = Matcher::new(query);
     let mut hits: Vec<(i32, &str)> = listing
         .iter()
-        .filter(|p| mentionable(p))
-        .filter_map(|p| Some((path_score(query, p)?, p)))
+        .filter_map(|p| Some((path_score(&mut matcher, p)?, p)))
+        .filter(|(_, p)| mentionable(p))
         .collect();
     let depth = |p: &str| p.trim_end_matches('/').matches('/').count();
-    hits.sort_by(|(a, pa), (b, pb)| {
+    let order = |(a, pa): &(i32, &str), (b, pb): &(i32, &str)| {
         b.cmp(a)
             .then_with(|| depth(pa).cmp(&depth(pb)))
             .then_with(|| pa.len().cmp(&pb.len()))
             .then_with(|| pa.cmp(pb))
-    });
+    };
+    // A letter or two match nearly every path: only the best are sorted.
+    if hits.len() > LIMIT {
+        hits.select_nth_unstable_by(LIMIT, order);
+        hits.truncate(LIMIT);
+    }
+    hits.sort_unstable_by(order);
     hits.into_iter()
-        .take(LIMIT)
         .map(|(_, p)| Entry {
             choice: Choice::File(p.to_owned()),
             heading: None,

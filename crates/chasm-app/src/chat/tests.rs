@@ -11,6 +11,8 @@ use crate::actions::draft::SAVE_DELAY;
 thread_local! {
     /// How many times each chat rendered on this thread.
     pub static RENDERS: RefCell<HashMap<EntityId, usize>> = RefCell::default();
+    /// How many rows of completion menus were built on this thread.
+    pub static MENU_ROWS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// How many times `chat` rendered.

@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use chasm_core::fuzzy::{Fit, find, positions, score};
+use chasm_core::fuzzy::{Fit, Matcher, find, positions, score};
 
 use crate::files::Listing;
 
@@ -64,10 +64,11 @@ impl Query {
 pub fn search(listing: &Listing, words: &[String], recent: &[String]) -> Vec<Found> {
     let paths: Vec<&str> = listing.iter().filter(|p| !p.ends_with('/')).collect();
     let scored = |paths: &[&'_ str]| -> Vec<(i32, usize)> {
+        let mut words: Vec<Word> = words.iter().map(|w| Word::new(w)).collect();
         (paths.iter().enumerate())
             .filter_map(|(ix, path)| {
-                let total = words.iter().try_fold(0i32, |total, word| {
-                    Some(total.saturating_add(word_score(word, path)?))
+                let total = words.iter_mut().try_fold(0i32, |total, word| {
+                    Some(total.saturating_add(word.score(path)?))
                 })?;
                 Some((total, ix))
             })
@@ -125,17 +126,40 @@ pub fn search(listing: &Listing, words: &[String], recent: &[String]) -> Vec<Fou
         .collect()
 }
 
-/// How well a typed word matches a file's path: as [`path_score`], with a
-/// word of the path it starts counting over letters found apart, and what
-/// follows its last `/` counting as the file's name.
-fn word_score(word: &str, path: &str) -> Option<i32> {
-    let found = path_score(word, path)?;
-    let run = if starts_a_word(word, path) { RUN } else { 0 };
-    let named = (word.rsplit_once('/'))
-        .filter(|(_, name)| !name.is_empty())
-        .and_then(|(_, name)| score(name, crate::paths::basename(path)))
-        .unwrap_or(0);
-    Some(found.saturating_add(run).saturating_add(named))
+/// A typed word to match files' paths with.
+struct Word<'a> {
+    text: &'a str,
+    whole: Matcher,
+    /// What follows its last `/`.
+    name: Option<Matcher>,
+}
+
+impl<'a> Word<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            whole: Matcher::new(text),
+            name: (text.rsplit_once('/'))
+                .filter(|(_, name)| !name.is_empty())
+                .map(|(_, name)| Matcher::new(name)),
+        }
+    }
+
+    /// How well it matches a file's path: as [`path_score`], with a word of
+    /// the path it starts counting over letters found apart, and what
+    /// follows its last `/` counting as the file's name.
+    fn score(&mut self, path: &str) -> Option<i32> {
+        let found = path_score(&mut self.whole, path)?;
+        let run = if starts_a_word(self.text, path) {
+            RUN
+        } else {
+            0
+        };
+        let named = (self.name.as_mut())
+            .and_then(|name| name.score(crate::paths::basename(path)))
+            .unwrap_or(0);
+        Some(found.saturating_add(run).saturating_add(named))
+    }
 }
 
 /// Whether one of `path`'s words starts with `word`, ignoring ASCII case.
@@ -159,14 +183,14 @@ fn scattered(word: &str, path: &str) -> bool {
 }
 
 /// How well `query` matches `path`: its name scores higher than the rest.
-pub fn path_score(query: &str, path: &str) -> Option<i32> {
+pub fn path_score(query: &mut Matcher, path: &str) -> Option<i32> {
     // The name is part of the path, so what the path lacks it lacks too.
-    let whole = score(query, path)?;
-    if query.contains('/') {
+    let whole = query.score(path)?;
+    if query.has('/') {
         return Some(whole);
     }
     let name = crate::paths::basename(path.trim_end_matches('/'));
-    Some(match score(query, name) {
+    Some(match query.score(name) {
         Some(s) if whole > s => whole,
         Some(s) => s + NAME,
         None => whole,

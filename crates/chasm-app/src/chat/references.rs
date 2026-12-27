@@ -10,7 +10,7 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use chasm_core::fuzzy::{Fit, find};
+use chasm_core::fuzzy::{Fit, Matcher};
 use chasm_model::config::GithubLevel;
 use chasm_model::{GithubMention, SessionId, WorktreeMention};
 use chasm_protocol::{
@@ -82,7 +82,6 @@ pub struct Reference {
     pub project: String,
     /// A chat's worktree, by its branch.
     pub worktree: Option<String>,
-    pub archived: bool,
     /// What the menu's footer says of it: a chat's agent, a worktree's
     /// path, or a pull request's or issue's repository.
     pub about: String,
@@ -122,7 +121,6 @@ impl Reference {
             }),
             project: project.to_owned(),
             worktree: None,
-            archived: false,
             about: format!("{} in {}", mention.kind(), mention.repo()),
             here: true,
             at_ms: 0,
@@ -178,7 +176,7 @@ fn wanted(query: &str) -> Option<String> {
     (words.chars().count() > 1).then_some(words)
 }
 
-/// Every chat and worktree that can be referred to, the latest first, and
+/// Every chat and worktree an `@` lists, the latest first, and
 /// the project's pull requests and issues Chasm knows of.
 pub struct Known {
     all: Vec<Reference>,
@@ -194,8 +192,8 @@ pub struct Known {
 
 impl Known {
     /// Those `rows`, the `Index`, list, but for `writing`, the chat being
-    /// written in, tabs never sent anything, and what is another
-    /// profile's, which the sidebar doesn't list either.
+    /// written in, archived ones, tabs never sent anything, and what is
+    /// another profile's, which the sidebar doesn't list either.
     pub fn of(rows: &HashMap<Key, Row>, writing: SessionId) -> Self {
         let own = match rows.get(&Key::Session { id: writing }) {
             Some(Row::Session(s)) => Some(s),
@@ -227,7 +225,8 @@ impl Known {
                 *latest = (*latest).max(s.last_activity_ms);
             }
             let theirs = !profile.is_empty() && !s.profile.is_empty() && s.profile != profile;
-            if s.id == writing || theirs || (s.unprompted && s.title.is_none()) {
+            let archived = matches!(s.disposition, Some(Disposition::Archived { .. }));
+            if s.id == writing || archived || theirs || (s.unprompted && s.title.is_none()) {
                 continue;
             }
             let project = s.project.as_ref().and_then(|id| projects.get(id));
@@ -247,7 +246,6 @@ impl Known {
                         None => basename(&at.path).to_owned(),
                     }),
                 item: None,
-                archived: matches!(s.disposition, Some(Disposition::Archived { .. })),
                 about: s.harness.display_name().to_owned(),
                 here: s.project.as_ref() == current,
                 at_ms: s.last_activity_ms,
@@ -273,7 +271,6 @@ impl Known {
                 item: None,
                 project: mention.project,
                 worktree: None,
-                archived: false,
                 about: crate::paths::tilde(&w.path),
                 here: Some(&w.project) == current,
                 at_ms: [active.get(at).copied(), w.created_ms, w.committed_ms]
@@ -361,25 +358,24 @@ impl Known {
     }
 
     /// The chats and worktrees for `query`, under a heading for each group.
-    /// An empty one lists the current project's, without what is archived.
-    /// Any other is looked for in the names of all of them, scattered
-    /// letters aside: the group with the best match comes first, and in it
-    /// the current project's before others, and archived ones last, of
-    /// equals.
+    /// An empty one lists the current project's. Any other is looked for in
+    /// the names of all of them, scattered letters aside: the group with the
+    /// best match comes first, and in it the current project's before
+    /// others, of equals.
     pub fn chats(&self, query: &str, now_ms: i64) -> Vec<Entry> {
         let scoped = query.is_empty();
         if names_nothing(query) {
             return Vec::new();
         }
-        type Rank = (Fit, bool, bool);
+        type Rank = (Fit, bool);
+        let mut matcher = Matcher::new(query);
         let mut hits: Vec<(Rank, &Reference, Vec<usize>)> = (self.all.iter())
             .filter_map(|r| {
                 if scoped {
-                    let rank = (Fit::Whole, true, true);
-                    return (r.here && !r.archived).then_some((rank, r, Vec::new()));
+                    return r.here.then_some(((Fit::Whole, true), r, Vec::new()));
                 }
-                let found = find(query, &r.name).filter(|f| f.fit > Fit::Scattered)?;
-                Some(((found.fit, r.here, !r.archived), r, found.at))
+                let found = (matcher.find(&r.name)).filter(|f| f.fit > Fit::Scattered)?;
+                Some(((found.fit, r.here), r, found.at))
             })
             .collect();
         // Stable, so the latest stay first of equals.
@@ -442,6 +438,7 @@ impl Known {
     fn items_matching(&self, query: &str) -> Vec<(Fit, &Reference, Vec<usize>)> {
         let digits = number(query).is_some();
         let found = wanted(query).and_then(|w| self.found.get(&w));
+        let mut matcher = Matcher::new(query);
         let mut hits: Vec<_> = (self.items.iter())
             .filter_map(|r| {
                 let item = r.item?;
@@ -456,7 +453,7 @@ impl Known {
                 // `#`, the number and a space, a byte each.
                 let before = written.len() + 2;
                 let title = r.name.get(before..).unwrap_or_default();
-                match find(query, title).filter(|f| f.fit > Fit::Scattered) {
+                match matcher.find(title).filter(|f| f.fit > Fit::Scattered) {
                     Some(f) => Some((f.fit, r, f.at.iter().map(|i| i + before).collect())),
                     None => (found.is_some_and(|f| f.contains(&item.number)))
                         .then(|| (Fit::Scattered, r, Vec::new())),
@@ -612,15 +609,8 @@ fn listed(rows: &[&Reference], scoped: bool, now_ms: i64) -> Vec<Listed> {
         .single()
         .map(|now| now.date_naive());
     for time in ["%H:%M", "%H:%M:%S"] {
-        let mut alike: HashMap<(String, String, String, bool), usize> = HashMap::new();
-        let key = |l: &Listed| {
-            (
-                l.reference.name.clone(),
-                l.place.clone(),
-                l.age.clone(),
-                l.reference.archived,
-            )
-        };
+        let mut alike: HashMap<(String, String, String), usize> = HashMap::new();
+        let key = |l: &Listed| (l.reference.name.clone(), l.place.clone(), l.age.clone());
         for l in &out {
             *alike.entry(key(l)).or_default() += 1;
         }
@@ -689,15 +679,7 @@ mod tests {
             let Choice::Reference(l) = e.choice else {
                 unreachable!()
             };
-            let archived = if l.reference.archived {
-                "archived "
-            } else {
-                ""
-            };
-            out.push(format!(
-                "{} | {} | {archived}{}",
-                l.reference.name, l.place, l.age
-            ));
+            out.push(format!("{} | {} | {}", l.reference.name, l.place, l.age));
         }
         out
     }
@@ -725,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn typing_finds_every_project_s_and_archived_ones_by_name() {
+    fn typing_finds_every_project_s_by_name_but_archived_ones() {
         let known = known(vec![
             chat(2, "beacon", "Login form", |_| {}),
             chat(3, "acme", "Login limits", archive),
@@ -740,10 +722,12 @@ mod tests {
                 "login | acme | ",
                 "# Chats",
                 "Login tests | acme · main | 4h",
-                "Login limits | acme · main | archived 3h",
                 "Login form | beacon · main | 2h",
             ]
         );
+        for query in ["loginlimits", "limits"] {
+            assert_eq!(shown(&known, query), [""; 0], "{query}");
+        }
         // The words of a title are found without their spaces; the chat
         // being written in never is.
         assert_eq!(
@@ -834,9 +818,6 @@ mod tests {
                 let row = chat(2, "acme", &format!("{} {n}", title.join(" ")), |s| {
                     s.id = format!("01JEB6Q8Z3M4N5P6Q7R{n:07}").parse().unwrap();
                     s.last_activity_ms = n as i64;
-                    if n % 10 != 0 {
-                        archive(s);
-                    }
                 });
                 rows.insert(row.key(), row);
             }

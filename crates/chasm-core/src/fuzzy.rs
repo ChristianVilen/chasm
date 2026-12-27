@@ -26,11 +26,6 @@ const PREFIX: i32 = 4096;
 /// where ties go to recency.
 pub const STEP: i32 = 32;
 
-/// `text` lowercased without the separators `-`, `_`, `.` and space.
-fn compact(text: &[char]) -> Vec<char> {
-    text.iter().copied().filter(|c| !is_separator(*c)).collect()
-}
-
 /// How well `query` matches `text` as a subsequence, ignoring case: the
 /// best alignment's score, higher for matches at word starts and in runs,
 /// lower for gaps. Ignoring the separators `-`, `_`, `.` and space, the
@@ -38,15 +33,13 @@ fn compact(text: &[char]) -> Vec<char> {
 /// the higher. `None` if it doesn't match; an empty query matches
 /// everything equally.
 pub fn score(query: &str, text: &str) -> Option<i32> {
-    align(query, text, false).map(|(s, _)| s)
+    Matcher::new(query).score(text)
 }
 
 /// Which characters of `text`, by index, the best alignment of `query`
 /// to it matches; none if it doesn't match.
 pub fn positions(query: &str, text: &str) -> Vec<usize> {
-    align(query, text, true)
-        .map(|(_, at)| at)
-        .unwrap_or_default()
+    Matcher::new(query).positions(text)
 }
 
 /// How a query's characters fall in a text, weakest first.
@@ -83,38 +76,7 @@ pub struct Found {
 /// first is; otherwise the characters are [`positions`]'. An empty
 /// query matches everything whole.
 pub fn find(query: &str, text: &str) -> Option<Found> {
-    let (score, aligned) = align(query, text, true)?;
-    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
-    let typed: Vec<char> = query.chars().map(lower).collect();
-    let q = compact(&typed);
-    if q.is_empty() {
-        return Some(Found {
-            fit: Fit::Whole,
-            score,
-            at: Vec::new(),
-        });
-    }
-    let raw: Vec<char> = text.chars().collect();
-    let t: Vec<char> = raw.iter().copied().map(lower).collect();
-    let whole = compact(&t);
-    let runs: Vec<Vec<usize>> = (0..t.len()).filter_map(|s| run(&q, &t, s)).collect();
-    let (fit, at) = match runs.iter().find(|r| boundary(&raw, r[0])) {
-        Some(r) if whole == q => (Fit::Whole, r.clone()),
-        Some(r) if whole.starts_with(&q) && r[0] == runs[0][0] => (Fit::Prefix, r.clone()),
-        Some(r) => (Fit::WordStart, r.clone()),
-        None if !runs.is_empty() => (Fit::Inside, runs[0].clone()),
-        None => {
-            let initials = (aligned.iter().enumerate())
-                .filter(|(i, j)| *i == 0 || aligned[i - 1] + 1 != **j)
-                .all(|(_, j)| boundary(&raw, *j));
-            let fit = match initials {
-                true => Fit::Initials,
-                false => Fit::Scattered,
-            };
-            (fit, aligned)
-        }
-    };
-    Some(Found { fit, score, at })
+    Matcher::new(query).find(text)
 }
 
 /// How well a row of several texts matches a query of several words, the
@@ -164,25 +126,33 @@ pub fn best_first<T>(mut rows: Vec<(Rank, T)>) -> Vec<(Rank, T)> {
     rows
 }
 
-/// The characters of `t` that match `q` in one run from `start`, skipping
-/// separators after its first.
-fn run(q: &[char], t: &[char], start: usize) -> Option<Vec<usize>> {
+/// Whether `t` matches `q` in one run from `start`, skipping separators
+/// after its first. `at` is then the characters it matched.
+fn run(q: &[char], t: &[char], start: usize, at: &mut Vec<usize>) -> bool {
     if t[start] != q[0] {
-        return None;
+        return false;
     }
-    let mut at = vec![start];
+    at.clear();
+    at.push(start);
     let mut j = start + 1;
     for &c in &q[1..] {
         while t.get(j).is_some_and(|x| *x != c && is_separator(*x)) {
             j += 1;
         }
         if t.get(j) != Some(&c) {
-            return None;
+            return false;
         }
         at.push(j);
         j += 1;
     }
-    Some(at)
+    true
+}
+
+fn lower(c: char) -> char {
+    match c.is_ascii() {
+        true => c.to_ascii_lowercase(),
+        false => c.to_lowercase().next().unwrap_or(c),
+    }
 }
 
 fn is_separator(c: char) -> bool {
@@ -197,104 +167,230 @@ fn boundary(raw: &[char], j: usize) -> bool {
         || (raw[j - 1].is_lowercase() && raw[j].is_uppercase())
 }
 
-/// [`score`], and with `trace` the characters it matched.
-fn align(query: &str, text: &str, trace: bool) -> Option<(i32, Vec<usize>)> {
-    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
-    let typed: Vec<char> = query.chars().map(lower).collect();
-    // The query's separators match none of the text's in particular.
-    let q = match compact(&typed) {
-        q if q.is_empty() => typed,
-        q => q,
-    };
-    if q.is_empty() {
-        return Some((0, Vec::new()));
+/// No alignment of the query ends here.
+const NONE: i32 = i32::MIN / 2;
+
+/// A query matched against the texts of a long list: what it works in is
+/// kept from one text to the next, so a text costs no allocation.
+pub struct Matcher {
+    /// The query lowercased without its separators, which match none of the
+    /// text's in particular, or whole if it has nothing else.
+    q: Vec<char>,
+    /// It has nothing but separators.
+    bare: bool,
+    raw: Vec<char>,
+    /// `raw` lowercased.
+    t: Vec<char>,
+    /// `row[j]`: the best score of the query so far with its last character
+    /// matched at `j`.
+    row: Vec<i32>,
+    next: Vec<i32>,
+    /// For each of the query's characters after the first, where the best
+    /// alignment matched the one before, a text's length each.
+    back: Vec<usize>,
+    run: Vec<usize>,
+}
+
+impl Matcher {
+    pub fn new(query: &str) -> Self {
+        let typed: Vec<char> = query.chars().map(lower).collect();
+        let q: Vec<char> = (typed.iter().copied())
+            .filter(|c| !is_separator(*c))
+            .collect();
+        let bare = q.is_empty();
+        Self {
+            q: if bare { typed } else { q },
+            bare,
+            raw: Vec::new(),
+            t: Vec::new(),
+            row: Vec::new(),
+            next: Vec::new(),
+            back: Vec::new(),
+            run: Vec::new(),
+        }
     }
-    // Most texts of a long list don't match: they cost no allocation.
-    let mut rest = text.chars().map(lower);
-    if !q.iter().all(|c| rest.any(|t| t == *c)) {
-        return None;
+
+    /// Whether the query has `c`, a lowercase character.
+    pub fn has(&self, c: char) -> bool {
+        self.q.contains(&c)
     }
-    let raw: Vec<char> = text.chars().collect();
-    let t: Vec<char> = raw.iter().copied().map(lower).collect();
-    let bonus = |j: usize| if boundary(&raw, j) { BOUNDARY } else { 0 };
-    const NONE: i32 = i32::MIN / 2;
-    // `row[j]`: the best score of the query so far with its last
-    // character matched at `j`.
-    let mut row: Vec<i32> = (0..t.len())
-        .map(|j| {
-            if t[j] == q[0] {
-                MATCH + bonus(j) - (j as i32).min(8)
-            } else {
-                NONE
-            }
-        })
-        .collect();
-    // With `trace`, where each character's best alignment matched the
-    // one before.
-    let mut back: Vec<Vec<usize>> = Vec::new();
-    for &qc in &q[1..] {
-        let mut next = vec![NONE; t.len()];
-        let mut from = vec![0; if trace { t.len() } else { 0 }];
-        // The best of `row[k] + GAP * k` for `k` before the previous
-        // character, to score a gap from it in constant time.
-        let (mut far, mut far_at) = (NONE, 0);
-        for j in 1..t.len() {
-            if j >= 2 {
-                let k = row[j - 2].saturating_add(GAP * (j as i32 - 2));
-                if k > far {
-                    (far, far_at) = (k, j - 2);
-                }
-            }
-            if t[j] != qc {
+
+    /// [`score`] of the query and `text`.
+    pub fn score(&mut self, text: &str) -> Option<i32> {
+        if self.q.is_empty() {
+            return Some(0);
+        }
+        self.read(text).then(|| self.align(false).0)
+    }
+
+    /// [`positions`] of the query in `text`.
+    pub fn positions(&mut self, text: &str) -> Vec<usize> {
+        if self.q.is_empty() || !self.read(text) {
+            return Vec::new();
+        }
+        let (_, end) = self.align(true);
+        self.traced(end)
+    }
+
+    /// [`find`] of the query in `text`.
+    pub fn find(&mut self, text: &str) -> Option<Found> {
+        if self.bare {
+            let score = self.score(text)?;
+            return Some(Found {
+                fit: Fit::Whole,
+                score,
+                at: Vec::new(),
+            });
+        }
+        if !self.read(text) {
+            return None;
+        }
+        // The first run, and the first that starts a word.
+        let mut first: Option<Vec<usize>> = None;
+        let mut starting = None;
+        for start in 0..self.t.len() {
+            if !run(&self.q, &self.t, start, &mut self.run) {
                 continue;
             }
-            let run = row[j - 1].saturating_add(CONSECUTIVE);
-            let gap = far.saturating_sub(GAP * (j as i32 - 1));
-            let (best, at) = if run >= gap {
-                (run, j - 1)
-            } else {
-                (gap, far_at)
-            };
-            if best > NONE / 2 {
-                next[j] = best + MATCH + bonus(j);
-                if trace {
-                    from[j] = at;
-                }
+            if boundary(&self.raw, start) {
+                starting = Some(self.run.clone());
+                break;
+            }
+            first.get_or_insert_with(|| self.run.clone());
+        }
+        let (score, end) = self.align(starting.is_none() && first.is_none());
+        let (fit, at) = match (starting, first) {
+            (Some(at), first) => {
+                let fit = match self.starts() {
+                    Some(0) => Fit::Whole,
+                    Some(_) if first.is_none() => Fit::Prefix,
+                    _ => Fit::WordStart,
+                };
+                (fit, at)
+            }
+            (None, Some(at)) => (Fit::Inside, at),
+            (None, None) => {
+                let at = self.traced(end);
+                let initials = (at.iter().enumerate())
+                    .filter(|(i, j)| *i == 0 || at[i - 1] + 1 != **j)
+                    .all(|(_, j)| boundary(&self.raw, *j));
+                let fit = match initials {
+                    true => Fit::Initials,
+                    false => Fit::Scattered,
+                };
+                (fit, at)
+            }
+        };
+        Some(Found { fit, score, at })
+    }
+
+    /// Takes in `text` if it has the query's characters in their order.
+    fn read(&mut self, text: &str) -> bool {
+        let mut rest = text.chars().map(lower);
+        if !self.q.iter().all(|c| rest.any(|t| t == *c)) {
+            return false;
+        }
+        self.raw.clear();
+        self.raw.extend(text.chars());
+        self.t.clear();
+        self.t.extend(self.raw.iter().copied().map(lower));
+        true
+    }
+
+    /// How many characters the text has beyond the query, separators aside,
+    /// if it starts with it.
+    fn starts(&self) -> Option<usize> {
+        let mut text = self.t.iter().filter(|c| !is_separator(**c));
+        let query = self.q.iter().filter(|_| !self.bare);
+        for c in query {
+            if text.next() != Some(c) {
+                return None;
             }
         }
-        row = next;
-        if trace {
-            back.push(from);
-        }
+        Some(text.count())
     }
-    let (end, best) = row
-        .into_iter()
-        .enumerate()
-        .filter(|(_, s)| *s > NONE / 2)
-        .max_by_key(|(j, s)| (*s, std::cmp::Reverse(*j)))?;
-    let mut at = Vec::new();
-    if trace {
-        at.push(end);
+
+    /// The best alignment's score in the text read, and where it ends. With
+    /// `trace`, [`Self::traced`] then tells the characters it matched.
+    fn align(&mut self, trace: bool) -> (i32, usize) {
+        let Self {
+            q,
+            raw,
+            t,
+            row,
+            next,
+            back,
+            ..
+        } = self;
+        let bonus = |j: usize| if boundary(raw, j) { BOUNDARY } else { 0 };
+        row.clear();
+        row.extend((0..t.len()).map(|j| match t[j] == q[0] {
+            true => MATCH + bonus(j) - (j as i32).min(8),
+            false => NONE,
+        }));
+        back.clear();
+        for &qc in &q[1..] {
+            next.clear();
+            next.resize(t.len(), NONE);
+            let from = back.len();
+            if trace {
+                back.resize(from + t.len(), 0);
+            }
+            // The best of `row[k] + GAP * k` for `k` before the previous
+            // character, to score a gap from it in constant time.
+            let (mut far, mut far_at) = (NONE, 0);
+            for j in 1..t.len() {
+                if j >= 2 {
+                    let k = row[j - 2].saturating_add(GAP * (j as i32 - 2));
+                    if k > far {
+                        (far, far_at) = (k, j - 2);
+                    }
+                }
+                if t[j] != qc {
+                    continue;
+                }
+                let run = row[j - 1].saturating_add(CONSECUTIVE);
+                let gap = far.saturating_sub(GAP * (j as i32 - 1));
+                let (best, at) = if run >= gap {
+                    (run, j - 1)
+                } else {
+                    (gap, far_at)
+                };
+                if best > NONE / 2 {
+                    next[j] = best + MATCH + bonus(j);
+                    if trace {
+                        back[from + j] = at;
+                    }
+                }
+            }
+            std::mem::swap(row, next);
+        }
+        let (end, best) = (row.iter().copied().enumerate())
+            .max_by_key(|(j, s)| (*s, std::cmp::Reverse(*j)))
+            .unwrap_or((0, NONE));
+        // An exact or prefix match scores by its tier alone: where
+        // separators fall in the text says nothing about how well it
+        // matches.
+        let base = TIER * self.q.len() as i32;
+        let score = match self.starts() {
+            Some(0) => base + EXACT,
+            Some(beyond) => base + PREFIX - STEP * (beyond as i32).min(PREFIX / STEP / 2),
+            None => best,
+        };
+        (score, end)
+    }
+
+    /// The characters the alignment ending at `end` matched.
+    fn traced(&self, end: usize) -> Vec<usize> {
+        let mut at = vec![end];
         let mut j = end;
-        for from in back.iter().rev() {
+        for from in self.back.chunks_exact(self.t.len()).rev() {
             j = from[j];
             at.push(j);
         }
         at.reverse();
+        at
     }
-    // An exact or prefix match scores by its tier alone: where separators
-    // fall in the text says nothing about how well it matches.
-    let (whole, query) = (compact(&t), compact(&q));
-    let base = TIER * q.len() as i32;
-    let best = if whole == query {
-        base + EXACT
-    } else if whole.starts_with(&query) {
-        let beyond = (whole.len() - query.len()) as i32;
-        base + PREFIX - STEP * beyond.min(PREFIX / STEP / 2)
-    } else {
-        best
-    };
-    Some((best, at))
 }
 
 #[cfg(test)]

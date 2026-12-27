@@ -241,7 +241,7 @@ pub(super) struct Completing {
     /// Where the file menu was last drawn, by its word's start: kept for
     /// a frame whose text the editor hasn't laid out yet.
     left: std::cell::Cell<Option<(usize, gpui::Pixels)>>,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     /// The kind and query the choices are for. Until they are for the
     /// word's, choosing does nothing.
     answered: Option<(Kind, String)>,
@@ -291,6 +291,12 @@ impl Completing {
     pub(super) fn showing(&self) -> bool {
         self.trigger.is_some()
             && (!self.entries.is_empty() || (self.current() && self.kind() != Some(Kind::Item)))
+    }
+
+    /// Whether a word's first search is still under way, before there is a
+    /// list to show. Enter waits for what it finds.
+    fn opening(&self) -> bool {
+        self.trigger.is_some() && self.searching.is_some() && !self.showing()
     }
 
     /// The row Enter chooses, if any.
@@ -881,6 +887,21 @@ impl ChatView {
         self.completing.searching = Some((query, searching));
     }
 
+    /// Finds what the word names now, if a search for it is still under way:
+    /// a key that chooses can come before its answer.
+    fn finish_search(&mut self, cx: &mut Context<Self>) {
+        let menu = &mut self.completing;
+        if menu.current() {
+            return;
+        }
+        let (Some((query, _)), Some(paths)) = (menu.searching.take(), menu.listing.clone()) else {
+            return;
+        };
+        let inside = self.files_root().map(|(_, d)| d).unwrap_or_default();
+        let files = completion::files(&paths, &completion::resolve(&query, &inside));
+        self.show_files((Kind::Mention, query), files, cx);
+    }
+
     /// Shows the `files` found, and the chats and worktrees the same words
     /// name.
     fn show_files(&mut self, answers: (Kind, String), files: Vec<Entry>, cx: &mut Context<Self>) {
@@ -1192,6 +1213,14 @@ impl ChatView {
         });
     }
 
+    /// How far right in the composer the menu of the word at `start` goes,
+    /// once the editor laid out its text.
+    fn menu_left(&self, start: usize, rem: gpui::Pixels, cx: &App) -> Option<gpui::Pixels> {
+        let editor = self.editor.read(cx);
+        let x = editor.offset_bounds(start)?.origin.x - editor.bounds()?.origin.x;
+        Some(x - style::r(FILE_MENU_LEAD).to_pixels(rem))
+    }
+
     /// The completion menu above the composer while the composer has focus
     /// (`.acm`): the choices under their headings, or why there are none,
     /// and a footer naming where the selected one is from and the keys.
@@ -1211,22 +1240,35 @@ impl ChatView {
         let editor = self.editor.read(cx);
         let bounds = editor.bounds();
         let full = bounds.map_or(px(560.), |b| b.size.width);
+        let scale = f32::from(style::r(1.).to_pixels(window.rem_size()));
         let (width, left) = match kind {
             Kind::Command => (full, px(0.)),
             Kind::Mention | Kind::Item => {
                 let rem = window.rem_size();
                 let width = full.min(style::r(FILE_MENU_WIDTH).to_pixels(rem));
                 let start = menu.trigger.as_ref().map_or(0, |t| t.range.start);
-                let x = match (editor.offset_bounds(start), bounds) {
-                    (Some(at), Some(b)) => {
-                        let x = at.origin.x - b.origin.x - style::r(FILE_MENU_LEAD).to_pixels(rem);
+                let x = match self.menu_left(start, rem, cx) {
+                    Some(x) => {
                         menu.left.set(Some((start, x)));
                         x
                     }
-                    _ => {
-                        // The editor lays the new text out in this frame;
-                        // the next one places the menu under it.
-                        window.request_animation_frame();
+                    None => {
+                        // The editor lays the new text out in this frame.
+                        // The next one places the menu under it, if typing
+                        // moved the word.
+                        let chat = cx.weak_entity();
+                        window.on_next_frame(move |window, cx| {
+                            let rem = window.rem_size();
+                            chat.update(cx, |this, cx| {
+                                let menu = &this.completing;
+                                let open = menu.trigger.as_ref().map(|t| t.range.start);
+                                let x = this.menu_left(start, rem, cx).map(|x| (start, x));
+                                if open == Some(start) && (x.is_none() || x != menu.left.get()) {
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        });
                         menu.left
                             .get()
                             .filter(|(at, _)| *at == start)
@@ -1237,7 +1279,24 @@ impl ChatView {
             }
         };
         let harness = self.harness().display_name();
+        let under = |w: f32| width < style::r(w).to_pixels(window.rem_size());
+        let fit = match () {
+            () if under(REFERENCE_WRAP) => Fit::Wrapped,
+            () if under(REFERENCE_LINE) => Fit::TwoLines,
+            () => Fit::OneLine,
+        };
+        let scrolled = -f32::from(menu.scroll.offset().y) / scale;
+        let mut in_view = in_view(&menu.entries, fit, scrolled, menu.selected).into_iter();
         let rows = menu.entries.iter().enumerate().map(|(ix, entry)| {
+            let heading = (entry.heading.as_ref()).map(|h| menu_heading(&h.text, h.code, ix == 0));
+            // A heading belongs to the row under it, so rows scroll into
+            // view with theirs.
+            let with_heading = div().flex_none().flex().flex_col().children(heading);
+            if let Some(Err(height)) = in_view.next() {
+                return with_heading.child(div().flex_none().h(style::r(height)));
+            }
+            #[cfg(test)]
+            super::tests::MENU_ROWS.with(|n| n.set(n.get() + 1));
             let lit = menu.chosen() == Some(ix);
             let row = match &entry.choice {
                 Choice::Command(command) => {
@@ -1247,15 +1306,7 @@ impl ChatView {
                     let change = menu.listing.as_ref().and_then(|l| l.change(path));
                     file_row(path, &entry.hits, change, lit)
                 }
-                Choice::Reference(listed) => {
-                    let under = |w: f32| width < style::r(w).to_pixels(window.rem_size());
-                    let fit = match () {
-                        () if under(REFERENCE_WRAP) => Fit::Wrapped,
-                        () if under(REFERENCE_LINE) => Fit::TwoLines,
-                        () => Fit::OneLine,
-                    };
-                    reference_row(listed, &entry.hits, fit, lit)
-                }
+                Choice::Reference(listed) => reference_row(listed, &entry.hits, fit, lit),
             };
             let row = row
                 .id(("completion", ix))
@@ -1281,19 +1332,7 @@ impl ChatView {
                         this.put(choice.clone(), answered.clone(), false, window, cx);
                     })
                 });
-            // A heading belongs to the row under it, so rows scroll into
-            // view with theirs.
-            div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .children(
-                    entry
-                        .heading
-                        .as_ref()
-                        .map(|h| menu_heading(&h.text, h.code, ix == 0)),
-                )
-                .child(row)
+            with_heading.child(row)
         });
         let list = div()
             .id("completion-menu")
@@ -2701,6 +2740,7 @@ impl ChatView {
 
         let context = match self.completing.showing() {
             _ if self.picked(cx).is_some() => CHIP_CONTEXT,
+            _ if self.completing.opening() => MENU_CONTEXT,
             true if self.completing.entries.is_empty() => EMPTY_MENU_CONTEXT,
             true => MENU_CONTEXT,
             false => CONTEXT,
@@ -2713,13 +2753,17 @@ impl ChatView {
             .on_action(cx.listener(|this, _: &MenuPageDown, _, cx| this.page_in_menu(true, cx)))
             .on_action(cx.listener(|this, _: &MenuChoose, window, cx| {
                 // On to the composer's Enter, which sends.
-                let Some(ix) = this.completing.chosen().filter(|_| !this.typed_in_full(cx)) else {
+                this.finish_search(cx);
+                let chosen = (this.completing.chosen())
+                    .filter(|_| !this.completing.entries.is_empty() && !this.typed_in_full(cx));
+                let Some(ix) = chosen else {
                     cx.propagate();
                     return;
                 };
                 this.choose(ix, false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &MenuOpen, window, cx| {
+                this.finish_search(cx);
                 let ix = this.completing.selected;
                 this.choose(ix, true, window, cx);
             }))
@@ -3949,6 +3993,40 @@ enum Fit {
     Wrapped,
 }
 
+/// The height of a menu row on one line and on two, and about that of a
+/// heading.
+const ROW: f32 = 28.;
+const TWO_LINE_ROW: f32 = 42.;
+const HEADING: f32 = 26.;
+/// How far out of view, and how many rows from the selected one, a menu's
+/// rows are drawn: over what the headings' heights can be off by, and over
+/// the rows that show at once.
+const NEAR: f32 = 4. * ROW;
+const NEAR_ROWS: usize = 14;
+
+/// Which of `entries` a menu scrolled by `scrolled` shows, or would once its
+/// `selected` one scrolls into view, and the height of each other's row:
+/// drawing them all would take longer than a frame.
+fn in_view(entries: &[Entry], fit: Fit, scrolled: f32, selected: usize) -> Vec<Result<(), f32>> {
+    let mut top = 0.;
+    (entries.iter().enumerate())
+        .map(|(ix, entry)| {
+            let height = match (&entry.choice, fit) {
+                (Choice::Reference(_), Fit::Wrapped) => return Ok(()),
+                (Choice::Reference(_), Fit::TwoLines) => TWO_LINE_ROW,
+                _ => ROW,
+            };
+            let from = top;
+            top += height + entry.heading.as_ref().map_or(0., |_| HEADING);
+            let shows = top > scrolled - NEAR && from < scrolled + MENU_LIST_MAX + NEAR;
+            match shows || ix.abs_diff(selected) <= NEAR_ROWS {
+                true => Ok(()),
+                false => Err(height),
+            }
+        })
+        .collect()
+}
+
 /// A reference's row: its name, the query's letters in it marked, where it
 /// is and how old or in what state, laid out so that none hides what tells it from
 /// another of its name.
@@ -3980,17 +4058,13 @@ fn reference_row(listed: &Listed, hits: &[usize], fit: Fit, lit: bool) -> Div {
         .ty(style::ty::CAPTION)
         .text_color(quiet)
         .child(listed.place.clone());
-    let age = match (reference.archived, listed.age.as_str()) {
-        (true, age) => format!("archived {age}").trim_end().to_owned(),
-        (false, age) => age.to_owned(),
-    };
     let age = div()
         .flex_none()
         .min_w(style::r(22.))
         .text_right()
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
-        .child(age);
+        .child(listed.age.clone());
     let row = menu_row(lit).child(
         icon(icon_of, style::icon::I13)
             .flex_none()
@@ -4009,7 +4083,8 @@ fn reference_row(listed: &Listed, hits: &[usize], fit: Fit, lit: bool) -> Div {
                 .gap(style::space::S10)
                 .child(place.flex_1())
                 .child(age);
-            row.h(style::r(42.)).child(body.child(name).child(under))
+            row.h(style::r(TWO_LINE_ROW))
+                .child(body.child(name).child(under))
         }
         Fit::Wrapped => row.h_auto().py(style::space::S4).child(
             (body.child(name))
@@ -4026,7 +4101,7 @@ fn menu_row(lit: bool) -> Div {
         .flex()
         .items_center()
         .gap(style::space::S10)
-        .h(style::r(28.))
+        .h(style::r(ROW))
         .px(style::space::S8)
         .rounded(style::radius::R5)
         .cursor_pointer()
