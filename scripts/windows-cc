@@ -5,8 +5,9 @@
 set -euo pipefail
 for arg in "$@"; do
   case $arg in
-    # cc asks which compiler this is by what it preprocesses.
-    -E) exec clang --target=x86_64-pc-windows-msvc "$@" ;;
+    # cc asks which compiler this is by what it preprocesses, and gpui reads
+    # its resource file that way, with options for cl.
+    -E) exec clang --driver-mode=cl --target=x86_64-pc-windows-msvc "$@" ;;
   esac
 done
 next=
