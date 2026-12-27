@@ -1055,6 +1055,11 @@ fn a_shell_reports_its_commands_ends() {
 /// A command run for the user is typed once its shell is at the prompt,
 /// all of it at once, so what it runs can't read the rest of it.
 fn runs_at_the_prompt(shell: &str, marks: bool) {
+    runs_at_the_prompt_with(shell, marks, "");
+}
+
+/// [`runs_at_the_prompt`], with `inputrc` as readline's configuration.
+fn runs_at_the_prompt_with(shell: &str, marks: bool, inputrc: &str) {
     let shell = Path::new(shell);
     if !shell.exists() {
         return;
@@ -1069,6 +1074,7 @@ fn runs_at_the_prompt(shell: &str, marks: bool) {
     for name in [".zshrc", ".bash_profile"] {
         fs::write(home.join(name), slow).unwrap();
     }
+    fs::write(home.join(".inputrc"), inputrc).unwrap();
     let mut app = fx.app();
     let handle = app.subscribe(Topic::Index {});
     app.wait("the Index snapshot", |app| index(app, handle).is_some());
@@ -1135,6 +1141,41 @@ fn a_command_runs_at_zshs_prompt() {
 fn a_command_runs_at_bashs_prompt() {
     runs_at_the_prompt("/bin/bash", true);
     runs_at_the_prompt("/bin/bash", false);
+}
+
+/// As bash 3.2's never does, which macOS has.
+#[test]
+fn a_command_runs_at_a_prompt_that_takes_no_whole_pastes() {
+    let inputrc = "set enable-bracketed-paste off\n";
+    runs_at_the_prompt_with("/bin/bash", true, inputrc);
+    runs_at_the_prompt_with("/bin/bash", false, inputrc);
+}
+
+/// A startup file that asks for a key isn't answered with a command.
+#[test]
+fn a_command_isnt_typed_into_a_startup_files_question() {
+    let fx = Fixture::with_config(&format!(
+        "{}  shell_integration: false\n",
+        shell_config(Path::new("/bin/bash"))
+    ));
+    let home = fx.live.env.home.path();
+    let asks = "read -rsn1 -p 'go on? ' key; echo \"got-$key\"\n";
+    fs::write(home.join(".bash_profile"), asks).unwrap();
+    fs::write(home.join(".inputrc"), "set enable-bracketed-paste off\n").unwrap();
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
+    app.wait("the Index snapshot", |app| index(app, handle).is_some());
+    let id = terminal(&app.act(Action::CreateShell {
+        worktree: fx.worktree_ref(),
+    }));
+    wait_row(&mut app, handle, id, "Running", |t| {
+        t.lifecycle == TerminalLifecycle::Running {}
+    });
+    let mut viewer = fx.viewer(id, "1");
+    viewer.wait_row("go on?");
+    assert!(!viewer.run("echo into-read", Duration::from_secs(2)));
+    let rows = viewer.screen().unwrap().text().join("\n");
+    assert!(!rows.contains("got-"), "{rows}");
 }
 
 #[test]

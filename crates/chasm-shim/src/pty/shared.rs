@@ -1476,7 +1476,9 @@ impl Shim {
         let settle = match at {
             At::Prompt if !new || whole_pastes => Duration::ZERO,
             At::Prompt => RUN_SETTLE,
-            At::Unmarked if new && whole_pastes && !st.typed => RUN_SETTLE_UNMARKED,
+            At::Unmarked if new && !st.typed && (whole_pastes || self.edits_line()) => {
+                RUN_SETTLE_UNMARKED
+            }
             _ => {
                 st.settling = None;
                 return Some(at);
@@ -1506,19 +1508,39 @@ impl Shim {
     /// the terminal back its line mode for what it runs.
     #[cfg(unix)]
     fn reads_line(&self) -> bool {
-        let fd = self.master.as_raw_fd();
+        // SAFETY: the master is open.
+        (unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) }) == self.info.pgid
+            && (self.termios()).is_some_and(|t| t.c_lflag & libc::ICANON == 0)
+    }
+
+    /// Whether the terminal is as a line editor has it, which also echoes
+    /// keys itself and tells Enter from a line feed. A shell's `read` of a
+    /// key leaves Enter as it is. For editors that don't take whole pastes,
+    /// as bash 3.2's, which macOS has.
+    #[cfg(unix)]
+    fn edits_line(&self) -> bool {
+        self.termios().is_some_and(|t| {
+            t.c_lflag & (libc::ICANON | libc::ECHO) == 0 && t.c_iflag & libc::ICRNL == 0
+        })
+    }
+
+    #[cfg(unix)]
+    fn termios(&self) -> Option<libc::termios> {
         // SAFETY: the master is open, and `termios` is plain data that is
         // read only once filled in.
         unsafe {
             let mut termios = std::mem::zeroed::<libc::termios>();
-            libc::tcgetpgrp(fd) == self.info.pgid
-                && libc::tcgetattr(fd, &mut termios) == 0
-                && termios.c_lflag & libc::ICANON == 0
+            (libc::tcgetattr(self.master.as_raw_fd(), &mut termios) == 0).then_some(termios)
         }
     }
 
     #[cfg(windows)]
     fn reads_line(&self) -> bool {
+        false
+    }
+
+    #[cfg(windows)]
+    fn edits_line(&self) -> bool {
         false
     }
 
