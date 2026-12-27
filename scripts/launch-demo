@@ -49,6 +49,7 @@ for case in "$@"; do
   CHASM_DEMO_LAUNCH_SLOW=$slow CHASM_DEMO_STILL=$still \
     CHASM_DEMO_LAUNCH_RECORD="$raw" CHASM_DEMO_LAUNCH_RECORD_MS=$ms up >"$out/$case.log"
   until [[ -s "$raw/frames.txt" ]]; do sleep 0.2; done
-  python3 -I scripts/lib/encode-launch.py "$raw" "$out/$case" "$ms" ${STILLS:-$stills}
+  read -ra at <<<"${STILLS:-$stills}"
+  python3 -I scripts/lib/encode-launch.py "$raw" "$out/$case" "$ms" "${at[@]}"
   rm -r "$raw"
 done
