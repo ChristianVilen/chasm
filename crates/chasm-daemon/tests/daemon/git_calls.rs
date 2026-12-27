@@ -85,7 +85,12 @@ impl Fixture {
         let path: &'static str = Box::leak(path.into_boxed_str());
         let live = Live::with_vars(
             &["### respond\n"; 8],
-            &[("PATH", path), ("CHASM_TEST_PR_UNIT_MS", "50")],
+            &[
+                ("PATH", path),
+                (chasm_daemon::publish::pr::GH_BIN_ENV, "/nonexistent/gh"),
+                ("CHASM_TEST_PR_UNIT_MS", "50"),
+                ("CHASM_TEST_PR_PROBE_MS", "200"),
+            ],
         );
         for root in &roots {
             match live.ctl(Ctl::ProjectAdd {
@@ -177,7 +182,6 @@ fn cleanup_candidates_list_worktrees_once_per_project() {
 /// every project leaves it out, asking for it says why, and its failures
 /// are logged once however often it is tried.
 #[test]
-#[ignore = "flaky"]
 fn a_project_whose_folder_is_gone_is_said_once() {
     let fx = Fixture::new();
     let mut app = App::new(&fx.live);
@@ -186,6 +190,10 @@ fn a_project_whose_folder_is_gone_is_said_once() {
         app.store.get(index).is_some_and(|t| t.is_current())
     });
     let gone = &fx.roots[1];
+    // Only the refs of a project on GitHub are read again by themselves
+    // once they could be read.
+    let origin = "git@github.com:acme/b.git";
+    git(gone, &["remote", "add", "origin", origin]);
     let project = match fx.live.ctl(Ctl::ProjectAdd {
         path: gone.clone(),
         name: None,
