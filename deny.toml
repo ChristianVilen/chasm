@@ -24,6 +24,9 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant is required by the Linux app's zbus 5 stack" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is required by the Linux app's zbus 5 stack" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is required by the Linux app's zbus 5 stack" },
+    # Vulnerable, and accepted: a program of the same user can cut the Linux
+    # app off from the desktop's D-Bus services. Fixed only in zbus 6.9.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 is required by GPUI, ashpd and accesskit, and has no fixed release" },
 ]
 
 [licenses]
