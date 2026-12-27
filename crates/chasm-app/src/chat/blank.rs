@@ -525,12 +525,17 @@ impl ChatView {
 
     /// Whether the session never ran and holds no prompt.
     fn unstarted(&self, cx: &App) -> bool {
-        self.live_ref(cx).is_none_or(|l| {
-            matches!(l.state.run, chasm_model::RunState::NotStarted {})
-                && l.state.open_requests.is_empty()
-                && l.queued.is_empty()
-                && l.outbox.is_empty()
-        })
+        match self.live_ref(cx) {
+            Some(l) => {
+                matches!(l.state.run, chasm_model::RunState::NotStarted {})
+                    && l.state.open_requests.is_empty()
+                    && l.queued.is_empty()
+                    && l.outbox.is_empty()
+            }
+            None => (self.actions.read(cx).prompts)
+                .opening(self.session)
+                .is_none(),
+        }
     }
 
     /// The harness a handed over session came from while it never ran and

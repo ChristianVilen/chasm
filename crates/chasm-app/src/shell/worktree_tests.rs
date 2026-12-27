@@ -488,6 +488,96 @@ fn a_worktree_sent_before_switching_tabs_discards_the_saved_source(cx: &mut Test
     check_form(&shell, cx, 1, false);
 }
 
+fn listed(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) -> bool {
+    shell.read_with(cx, |shell, _| !shell.gone.sessions.contains(&id(n)))
+}
+
+/// The line of the draft goes with the answer that brings the new agent's,
+/// and comes back if chasmd keeps the session.
+#[gpui::test]
+fn a_used_draft_leaves_the_sidebar_as_its_agent_comes(cx: &mut TestAppContext) {
+    let (shell, cx, op, _) = send_worktree(cx);
+    assert!(listed(&shell, cx, 2));
+    ack(cx, op, worktree_created());
+    let archive = |a: &Action| matches!(a, Action::Archive { .. });
+    assert!(last_acted(cx, archive).is_none());
+    assert!(!listed(&shell, cx, 2));
+    for rev in 2..4 {
+        let (save, _) = last_acted(cx, |a| matches!(a, Action::SetDraft { .. })).unwrap();
+        ack(cx, save, saved(rev));
+        assert!(!listed(&shell, cx, 2));
+    }
+    let (archive, _) = last_acted(cx, archive).unwrap();
+    let reason = Rejection::NotFound {};
+    ack(cx, archive, ActResult::Rejected { reason });
+    assert!(listed(&shell, cx, 2));
+}
+
+#[gpui::test]
+fn a_used_draft_typed_in_again_is_listed_again(cx: &mut TestAppContext) {
+    let (shell, cx, op) = send_and_switch(cx);
+    ack(cx, op, worktree_created());
+    assert!(!listed(&shell, cx, 2));
+    cx.update(|_, cx| Actions::global(cx).update(cx, |a, cx| a.edited(id(2), "next", cx)));
+    cx.run_until_parked();
+    assert!(listed(&shell, cx, 2));
+}
+
+/// The new agent's chat, opened by the answer to its launch, with its
+/// `Live` not in yet. `setup` tells whether its worktree's setup still runs.
+fn opened_before_live(cx: &mut TestAppContext, setup: bool) -> (&mut VisualTestContext, ActionId) {
+    use crate::sidebar::model::tests::setup_row;
+    use chasm_protocol::{WorktreeOpRow, WorktreeOpState};
+    let (shell, cx, op, _) = send_worktree(cx);
+    let mut rows = vec![agent(3, SessionStatus::New {})];
+    if setup {
+        rows.push(Row::WorktreeOp(Box::new(WorktreeOpRow {
+            session: Some(id(3)),
+            ..setup_row(op, "/other", WorktreeOpState::Running {})
+        })));
+    }
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, false, 2, rows), cx);
+    });
+    ack(cx, op, worktree_created());
+    check_form(&shell, cx, 3, false);
+    (cx, op)
+}
+
+/// A session's `Live` with the prompt it was made with still queued.
+fn first_queued(op: ActionId) -> chasm_protocol::LiveSnapshot {
+    chasm_protocol::LiveSnapshot {
+        queued: vec![chasm_protocol::QueuedPrompt {
+            action: op,
+            text: "fix it".into(),
+            attachments: Vec::new(),
+            mode: chasm_protocol::SendMode::Queue,
+            source: None,
+            queued_ms: 0,
+            editable: true,
+        }],
+        ..crate::chat::tests::live(1, "")
+    }
+}
+
+#[gpui::test]
+fn a_started_chat_shows_its_prompt_before_its_state_is_in(cx: &mut TestAppContext) {
+    let (cx, op) = opened_before_live(cx, false);
+    assert!(cx.debug_bounds("prompt-bubble").is_some());
+    super::tests::serve_chats_with(cx, first_queued(op));
+    assert!(cx.debug_bounds("prompt-bubble").is_some());
+}
+
+#[gpui::test]
+fn a_prompt_that_waits_for_the_setup_isnt_shown_as_sent(cx: &mut TestAppContext) {
+    let (cx, op) = opened_before_live(cx, true);
+    assert!(cx.debug_bounds("prompt-bubble").is_none());
+    super::tests::serve_chats_with(cx, first_queued(op));
+    assert!(cx.debug_bounds("prompt-bubble").is_none());
+}
+
 #[gpui::test]
 fn a_launch_in_the_selected_chat_shows_the_new_agent(cx: &mut TestAppContext) {
     let (shell, cx, op, _) = send_worktree(cx);

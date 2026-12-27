@@ -135,10 +135,16 @@ pub(super) struct SidebarActions {
     sending: Vec<SessionId>,
     /// The sessions being archived, sorted, each with its group.
     archiving: Vec<(SessionId, Option<ActionId>)>,
+    /// The blank sessions others were started from, sorted.
+    retiring: Vec<SessionId>,
     pub undo: Option<UndoOffer>,
 }
 
 impl SidebarActions {
+    pub fn retiring(&self) -> &[SessionId] {
+        &self.retiring
+    }
+
     pub fn archiving(&self) -> &[(SessionId, Option<ActionId>)] {
         &self.archiving
     }
@@ -178,11 +184,14 @@ impl ActionsShown {
         sending.sort_unstable();
         let mut archiving: Vec<_> = focus.archiving().collect();
         archiving.sort_unstable();
+        let mut retiring: Vec<_> = actions.retiring().collect();
+        retiring.sort_unstable();
         Self {
             sidebar: SidebarActions {
                 pending,
                 sending,
                 archiving,
+                retiring,
                 undo: focus.undo_offer().cloned(),
             },
             notice: focus.notice().map(str::to_owned),

@@ -57,6 +57,8 @@ pub struct Pending {
     /// to start then, and whether it ran: once a turn started since, or
     /// the one running then, has ended, no echo is coming.
     out: Option<(Option<TurnId>, bool)>,
+    /// Its session was made with it, and `Live` hasn't been read since.
+    opens: bool,
 }
 
 /// What the transcript has of a prompt.
@@ -185,7 +187,31 @@ impl Prompts {
             recovering: false,
             held: false,
             out: None,
+            opens: false,
         });
+    }
+
+    /// Adds the prompt `session` was made with. chasmd queued it, under the
+    /// ID of the action that made the session, before telling of either.
+    pub fn opened(
+        &mut self,
+        session: SessionId,
+        id: ActionId,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) {
+        self.add(session, id, text, attachments, SendMode::Queue);
+        for p in self.sessions.values_mut().flatten() {
+            if p.id == id {
+                (p.seen, p.opens) = (true, true);
+            }
+        }
+    }
+
+    /// The prompt `session` was made with, until its first `Live` tells
+    /// what became of it.
+    pub fn opening(&self, session: SessionId) -> Option<&Pending> {
+        self.all(session).find(|p| p.opens)
     }
 
     /// Notes that chasmd took the prompt `id`: from now on `Live` shows it
@@ -237,6 +263,7 @@ impl Prompts {
                 recovering: false,
                 held: gate.held,
                 out: None,
+                opens: false,
             });
         }
         let idle = matches!(live.state.turn, TurnState::Idle {});
@@ -247,6 +274,7 @@ impl Prompts {
         // A run that ended before a prompt was sent is resumed to take it.
         let run_ended = |p: &Pending| ended_at.is_some_and(|at| at >= p.sent_ms);
         list.retain_mut(|p| {
+            p.opens = false;
             let echo = echo(p.id, p.sent_ms);
             if let Echo::Shown(turn) = echo {
                 // The echo can arrive before `Live` reports the turn it

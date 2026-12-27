@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use chasm_client::View;
-use chasm_model::{ActionId, SessionId};
+use chasm_model::{ActionId, Attachment, SessionId};
 use chasm_protocol::{
     ActResult, Action, Created, Key, Rejection, Row, Topic, WorktreeOpRow, WorktreeStage,
 };
@@ -15,6 +15,8 @@ use crate::sync::{Lease, SyncHub};
 pub(super) struct Launch {
     source: SessionId,
     sent: draft::Body,
+    /// What the new session's agent is asked first.
+    prompt: (String, Vec<Attachment>),
     index: Lease,
     _observe: Subscription,
 }
@@ -84,6 +86,14 @@ impl Actions {
     ) -> ActionId {
         // Keep the exact draft, including whitespace trimmed from the prompt.
         let sent = self.machine(source).body().clone();
+        let prompt = match &action {
+            Action::CreateWorktree {
+                prompt,
+                attachments,
+                ..
+            } => (prompt.clone().unwrap_or_default(), attachments.clone()),
+            _ => Default::default(),
+        };
         let (id, index) = self.hub.update(cx, |hub, cx| {
             (hub.act(action), hub.acquire(Topic::Index {}, cx))
         });
@@ -95,6 +105,7 @@ impl Actions {
             Launch {
                 source,
                 sent,
+                prompt,
                 index,
                 _observe: observe,
             },
@@ -114,9 +125,13 @@ impl Actions {
         let Some(outcome) = launch.outcome(self.hub.read(cx), id, reply) else {
             return;
         };
-        let Launch { source, sent, .. } = self.launches.remove(&id).unwrap();
-        if matches!(outcome, Outcome::Started(_)) {
-            self.retire(source, &sent, cx);
+        let launch = self.launches.remove(&id).unwrap();
+        if let Outcome::Started(session) = outcome {
+            let (text, attachments) = launch.prompt;
+            if !text.is_empty() || !attachments.is_empty() {
+                self.prompts.opened(session, id, text, attachments);
+            }
+            self.retire(launch.source, &launch.sent, cx);
         }
         cx.emit(Finished { id, outcome });
     }
@@ -135,16 +150,26 @@ impl Actions {
                 .machine(source)
                 .clear_if_unchanged(sent, Instant::now())
         {
-            self.archive_when_saved.insert(source);
+            self.retiring.insert(source, None);
             self.poll(cx);
             cx.notify();
         }
     }
 
+    /// The blank sessions another was started from, until chasmd has
+    /// archived them, or refused to, or they are typed in again.
+    pub fn retiring(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.retiring.keys().copied()
+    }
+
     /// Archive discards the blank session only once chasmd has the empty
     /// draft. Any new edits while the save is in flight cancel the archive.
     pub(super) fn archive_saved(&mut self, cx: &mut Context<Self>) {
-        self.archive_when_saved.retain(|session| {
+        let before = self.retiring.len();
+        self.retiring.retain(|session, archive| {
+            if archive.is_some() {
+                return true;
+            }
             let draft = &self.drafts[session];
             if !draft.body().is_empty()
                 || draft.conflict().is_some()
@@ -156,13 +181,16 @@ impl Actions {
             if draft.unsaved() {
                 return true;
             }
-            self.hub.update(cx, |hub, _| {
+            *archive = Some(self.hub.update(cx, |hub, _| {
                 hub.act(Action::Archive {
                     session: *session,
                     force: false,
                 })
-            });
-            false
+            }));
+            true
         });
+        if self.retiring.len() != before {
+            cx.notify();
+        }
     }
 }

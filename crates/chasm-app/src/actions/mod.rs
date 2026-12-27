@@ -182,8 +182,9 @@ pub struct Actions {
     /// each was begun to answer.
     begun: HashMap<SessionId, Option<RequestId>>,
     launches: HashMap<ActionId, worktree::Launch>,
-    /// Sessions to archive once their emptied draft is saved.
-    archive_when_saved: HashSet<SessionId>,
+    /// Sessions to archive once their emptied draft is saved, each with
+    /// the `Archive` once it is sent.
+    retiring: HashMap<SessionId, Option<ActionId>>,
     /// By the `StopPrompt` sent, the session and the prompt it stops.
     stopping_prompts: HashMap<ActionId, (SessionId, ActionId)>,
     /// Prompts on their way whose turn chasmd interrupts as soon as it
@@ -225,7 +226,7 @@ impl Actions {
                 answerable: HashMap::new(),
                 begun: HashMap::new(),
                 launches: HashMap::new(),
-                archive_when_saved: HashSet::new(),
+                retiring: HashMap::new(),
                 stopping_prompts: HashMap::new(),
                 stopped_prompts: HashSet::new(),
                 commits: Default::default(),

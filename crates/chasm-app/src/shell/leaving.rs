@@ -9,6 +9,9 @@
 //!
 //! The lines of sessions archived together go together, once the first of
 //! them does. One chasmd then refuses comes back.
+//!
+//! The line of a blank session another was started from goes as that one's
+//! comes, without waiting for chasmd: the new session stands for it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -87,7 +90,7 @@ impl Shell {
             _ => None,
         };
         let placed = |shows: Selection| view.is_some_and(|v| workspace::find(v, shows).is_some());
-        let sessions = self.leaving.update(
+        let mut sessions = self.leaving.update(
             self.actions_shown.sidebar.archiving(),
             |id| placed(Selection::Agent(id)),
             |id| {
@@ -99,6 +102,7 @@ impl Shell {
                 })
             },
         );
+        sessions.extend(self.actions_shown.sidebar.retiring());
         let terminals: BTreeSet<TerminalId> = (self.closing.values().copied())
             .filter(|&id| rows.is_some_and(|rows| !rows.contains_key(&Key::Terminal { id })))
             .collect();

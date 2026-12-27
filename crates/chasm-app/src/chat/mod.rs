@@ -2328,19 +2328,27 @@ impl ChatView {
 
     /// What ends the main transcript: the prompts on their way that it
     /// doesn't have yet, which it keeps in [`Self::sent`] to draw, and
-    /// what the latest turn does or did.
+    /// what the latest turn does or did. Until `Live` is in, that is the
+    /// prompt the session was made with, if it goes out now.
     fn tail(&mut self, cx: &Context<Self>) -> Tail {
-        let Some(live) = self.live_ref(cx) else {
-            self.sent.clear();
-            self.status = None;
-            return Tail::default();
+        let prompts = &self.actions.read(cx).prompts;
+        let none = chasm_model::LiveState::default();
+        let (state, sent) = match self.live_ref(cx) {
+            Some(live) => (
+                &live.state,
+                prompts.transcript(self.session, live, self.gate()),
+            ),
+            None => {
+                let main = timeline_view(self.hub.read(cx), &self.main);
+                let echoed =
+                    |p: &Pending| main.is_some_and(|m| m.get(&ItemId::for_action(p.id)).is_some());
+                let opening =
+                    (prompts.opening(self.session)).filter(|p| !self.gate().held && !echoed(p));
+                (&none, Vec::from_iter(opening))
+            }
         };
-        let sent: Vec<Pending> = (self.actions.read(cx).prompts)
-            .transcript(self.session, live, self.gate())
-            .into_iter()
-            .cloned()
-            .collect();
-        let mut status = model::status(&live.state, sent.first().map(|p| p.sent_ms));
+        let sent: Vec<Pending> = sent.into_iter().cloned().collect();
+        let mut status = model::status(state, sent.first().map(|p| p.sent_ms));
         // Context commands and queued goals have notices of their own.
         let harness = self.harness();
         let sent: Vec<Pending> = (sent.into_iter())
@@ -2350,7 +2358,7 @@ impl ChatView {
                     && !(harness.caps().goals && goal::send_label(&p.text).is_some())
             })
             .collect();
-        let quiet = (live.state.last_turn)
+        let quiet = (state.last_turn)
             .zip(self.view(self.hub.read(cx), &ScopeId::Main {}))
             .is_some_and(|(turn, view)| model::context_only(view, turn));
         if quiet && sent.is_empty() {
