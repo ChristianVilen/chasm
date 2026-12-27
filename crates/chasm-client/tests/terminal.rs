@@ -376,8 +376,8 @@ struct ProxyState {
     lose_events: bool,
     /// Take no new connection.
     away: bool,
-    /// The viewer's end of each connection, to cut it.
-    viewer_side: Vec<UnixStream>,
+    /// The viewer's end of each connection, until it is cut.
+    viewer_side: Vec<Option<UnixStream>>,
 }
 
 /// Stands between the viewer and the shim, one pair of threads per
@@ -397,7 +397,7 @@ impl Proxy {
         let (ours, theirs) = UnixStream::pair()?;
         let n = {
             let mut st = self.state.lock().unwrap();
-            st.viewer_side.push(ours.try_clone()?);
+            st.viewer_side.push(Some(ours.try_clone()?));
             st.viewer_side.len()
         };
         let state = self.state.clone();
@@ -443,12 +443,14 @@ impl Proxy {
         self.state.lock().unwrap()
     }
 
-    /// Ends the current connection; the next one works.
+    /// Ends the current connection; the next one works. This end is closed
+    /// too: macOS sometimes doesn't wake a reader for a shutdown alone.
     fn cut(&self) {
         let mut st = self.state();
         (st.lose_input, st.lose_events) = (false, false);
-        let current = st.viewer_side.last().unwrap();
-        let _ = current.shutdown(std::net::Shutdown::Both);
+        if let Some(current) = st.viewer_side.last_mut().unwrap().take() {
+            let _ = current.shutdown(std::net::Shutdown::Both);
+        }
     }
 
     /// Waits until the viewer has sent `input`.
