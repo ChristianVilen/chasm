@@ -5,6 +5,9 @@
 //! Until then the composer shows an empty tile in the place each will have
 //! ([`Imports::waiting`]), so that it takes its height once. Files read
 //! within [`GRACE`] show no empty tile at all.
+//!
+//! In a chat on a server, each file read goes on to the server, showing how
+//! far it is, and is added once it is there.
 
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,6 +19,8 @@ use futures_lite::{Stream, StreamExt as _, future, stream};
 use gpui::{App, AppContext as _, Context, Task};
 
 use super::{Pending, images, open_text_read};
+use crate::hosts::HostId;
+use crate::remote_files::{self, Upload};
 
 /// How long files may take before their empty tiles show: about two frames.
 pub(crate) const GRACE: Duration = Duration::from_millis(32);
@@ -47,18 +52,33 @@ pub(crate) fn made_by(task: Task<Vec<Result<Attachment, String>>>) -> Files {
 
 /// What happens to the files of a batch.
 pub(crate) enum Step {
-    /// The file at this index was read, or couldn't be.
+    /// The file at this index was read, and is on its way to the server.
+    Arriving(usize, Upload),
+    /// How far the files on their way are may have changed.
+    Progress,
+    /// The file at this index can be attached, or couldn't be read or sent.
     Read(usize, Result<Attachment, String>),
     /// [`GRACE`] is over.
     Due,
-    /// Every file was read.
+    /// Every file was read. Those on their way to a server still come.
     End,
 }
 
-/// Follows `files`, telling `step` what happens to them. An attachment
+impl Step {
+    /// Ends the upload it is about, for a file nobody wants any more.
+    pub fn cancel(self) {
+        if let Self::Arriving(_, upload) = self {
+            upload.cancel();
+        }
+    }
+}
+
+/// Follows `files`, telling `step` what happens to them, and puts them
+/// where the agents of `host` get them if it is a server. An attachment
 /// comes with what its tile shows of it read too, unless that takes long.
 pub(crate) fn follow<T: 'static>(
     mut files: Files,
+    host: HostId,
     cx: &mut Context<T>,
     step: impl Fn(&mut T, Step, &mut Context<T>) + Clone + 'static,
 ) {
@@ -70,6 +90,26 @@ pub(crate) fn follow<T: 'static>(
         }
     })
     .detach();
+    let uploads = (!host.is_local()).then(|| {
+        let (uploads, sending) = async_channel::unbounded::<(usize, Upload)>();
+        let step = step.clone();
+        cx.spawn(async move |this, cx| {
+            while let Ok((ix, upload)) = sending.recv().await {
+                let sent = cx.update(|cx| remote_files::upload_to(&host, vec![upload], cx));
+                let mut made = remote_files::with_progress(sent, cx, |cx| {
+                    this.update(cx, |this, cx| step(this, Step::Progress, cx))
+                        .ok();
+                })
+                .await;
+                let made = Step::Read(ix, made.remove(0));
+                if this.update(cx, |this, cx| step(this, made, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        uploads
+    });
     cx.spawn(async move |this, cx| {
         let mut ix = 0;
         while let Some(made) = files.next().await {
@@ -79,7 +119,14 @@ pub(crate) fn follow<T: 'static>(
                 let late = cx.background_executor().timer(PREVIEW_WAIT);
                 future::or(preview, late).await;
             }
-            let read = Step::Read(ix, made);
+            let read = match (&uploads, made) {
+                (Some(uploads), Ok(made)) => {
+                    let upload = Upload::new(made);
+                    let _ = uploads.try_send((ix, upload.clone()));
+                    Step::Arriving(ix, upload)
+                }
+                (_, made) => Step::Read(ix, made),
+            };
             if this.update(cx, |this, cx| step(this, read, cx)).is_err() {
                 return;
             }
@@ -105,6 +152,7 @@ pub(crate) fn preview(made: &Attachment, cx: &mut App) -> Option<Task<()>> {
                 drop(text);
             }))
         }
+        Attachment::File { .. } => None,
     }
 }
 
@@ -119,13 +167,20 @@ pub(crate) struct Key {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Waiting {
     pub key: Key,
-    /// The attachment, if only those before it hold it back.
+    /// The attachment, if only those before it hold it back or it is on its
+    /// way to the server.
     pub made: Option<Attachment>,
+    /// Whether it is on its way to the server.
+    pub arriving: bool,
+    /// How much of it is there, for one that takes long.
+    pub percent: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum File {
     Reading,
+    /// Read, and on its way to the server.
+    Arriving(Upload),
     Read(Result<Attachment, String>),
     /// Added to the composer, or removed by the user.
     Gone,
@@ -178,11 +233,21 @@ impl Imports {
 
     pub fn step(&mut self, batch: u64, step: Step) {
         let Some(batch) = self.0.iter_mut().find(|b| b.id == batch) else {
-            return;
+            return step.cancel();
         };
         match step {
+            Step::Arriving(ix, upload) => {
+                // It takes a while, whatever the others do.
+                batch.due = true;
+                match batch.files.get_mut(ix) {
+                    Some(file @ File::Reading) => *file = File::Arriving(upload),
+                    Some(_) => upload.cancel(),
+                    None => batch.files.push(File::Arriving(upload)),
+                }
+            }
+            Step::Progress => {}
             Step::Read(ix, made) => match batch.files.get_mut(ix) {
-                Some(file @ File::Reading) => *file = File::Read(made),
+                Some(file @ (File::Reading | File::Arriving(_))) => *file = File::Read(made),
                 Some(_) => {}
                 None => batch.files.push(File::Read(made)),
             },
@@ -198,11 +263,22 @@ impl Imports {
         }
     }
 
-    /// Drops the file `key`, which the user removed.
+    /// Drops the file `key`, which the user removed, and ends its upload.
     pub fn remove(&mut self, key: Key) {
         let batch = self.0.iter_mut().find(|b| b.id == key.batch);
-        if let Some(file) = batch.and_then(|b| b.files.get_mut(key.ix)) {
-            *file = File::Gone;
+        if let Some(file) = batch.and_then(|b| b.files.get_mut(key.ix))
+            && let File::Arriving(upload) = std::mem::replace(file, File::Gone)
+        {
+            upload.cancel();
+        }
+    }
+
+    /// Ends the uploads of all of them, which nobody wants any more.
+    pub fn cancel(self) {
+        for file in self.0.into_iter().flat_map(|b| b.files) {
+            if let File::Arriving(upload) = file {
+                upload.cancel();
+            }
         }
     }
 
@@ -213,11 +289,18 @@ impl Imports {
         let mut taken = Taken::default();
         // One whose files were all removed holds nothing back.
         for batch in self.0.iter_mut().filter(|b| b.waits()) {
-            if !batch.ended && (whole || !batch.due) {
+            if (whole && !batch.is_over()) || (!batch.ended && !batch.due) {
                 break;
             }
+            // What failed holds nothing back.
             for file in &mut batch.files {
-                if *file == File::Reading {
+                if let File::Read(Err(why)) = file {
+                    batch.failed.push(std::mem::take(why));
+                    *file = File::Gone;
+                }
+            }
+            for file in &mut batch.files {
+                if matches!(file, File::Reading | File::Arriving(_)) {
                     break;
                 }
                 match std::mem::replace(file, File::Gone) {
@@ -225,14 +308,16 @@ impl Imports {
                     File::Read(Ok(_)) => batch.failed.push(format!(
                         "a prompt takes at most {MAX_ATTACHMENTS} attachments"
                     )),
-                    File::Read(Err(why)) => batch.failed.push(why),
-                    File::Reading | File::Gone => {}
+                    _ => {}
                 }
             }
             if !batch.ended {
                 break;
             }
             taken.failed.append(&mut batch.failed);
+            if !batch.is_over() {
+                break;
+            }
         }
         self.0.retain(|b| !b.ended || b.waits());
         taken.failed.dedup();
@@ -243,7 +328,7 @@ impl Imports {
     pub fn into_made(self) -> impl Iterator<Item = Attachment> {
         (self.0.into_iter().flat_map(|b| b.files)).filter_map(|file| match file {
             File::Read(made) => made.ok(),
-            File::Reading | File::Gone => None,
+            File::Reading | File::Arriving(_) | File::Gone => None,
         })
     }
 
@@ -252,19 +337,36 @@ impl Imports {
         let mut waiting = Vec::new();
         for batch in self.0.iter().filter(|b| b.due) {
             for (ix, file) in batch.files.iter().enumerate() {
-                let made = match file {
-                    File::Reading => None,
-                    File::Read(Ok(made)) => Some(made.clone()),
+                let (made, percent) = match file {
+                    File::Reading => (None, None),
+                    File::Arriving(upload) => (Some(upload.file.clone()), upload.percent()),
+                    File::Read(Ok(made)) => (Some(made.clone()), None),
                     File::Read(Err(_)) | File::Gone => continue,
                 };
                 let key = Key {
                     batch: batch.id,
                     ix,
                 };
-                waiting.push(Waiting { key, made });
+                waiting.push(Waiting {
+                    key,
+                    made,
+                    arriving: matches!(file, File::Arriving(_)),
+                    percent,
+                });
             }
         }
         waiting
+    }
+
+    /// Shows the tiles of every file not yet read.
+    #[cfg(test)]
+    pub fn show(&mut self) {
+        self.0.iter_mut().for_each(|b| b.due = true);
+    }
+
+    /// Whether a file is on its way to the server.
+    pub fn is_arriving(&self) -> bool {
+        (self.0.iter().flat_map(|b| &b.files)).any(|f| matches!(f, File::Arriving(_)))
     }
 
     /// Whether nothing is on its way in.
@@ -274,6 +376,11 @@ impl Imports {
 }
 
 impl Batch {
+    /// Whether every file was read and none is on its way to the server.
+    fn is_over(&self) -> bool {
+        self.ended && !(self.files.iter()).any(|f| matches!(f, File::Arriving(_)))
+    }
+
     /// Whether a file, or why one failed, is still to come of it.
     fn waits(&self) -> bool {
         !self.failed.is_empty() || self.files.iter().any(|f| *f != File::Gone)
@@ -362,6 +469,33 @@ mod tests {
         imports.step(first, Step::Read(0, Ok(text(1))));
         imports.step(first, Step::End);
         assert_eq!(take(&mut imports), []);
+        assert!(imports.is_empty());
+    }
+
+    #[test]
+    fn a_file_on_its_way_to_the_server_waits_but_a_failure_is_told() {
+        let mut imports = Imports::default();
+        let batch = imports.begin(3);
+        let uploads = [Upload::new(text(1)), Upload::new(text(2))];
+        for (ix, upload) in uploads.iter().enumerate() {
+            imports.step(batch, Step::Arriving(ix, upload.clone()));
+        }
+        imports.step(batch, Step::Read(2, Err("broken".into())));
+        imports.step(batch, Step::End);
+        let taken = imports.take(9, false);
+        assert_eq!((taken.made.len(), taken.failed), (0, vec!["broken".into()]));
+        let waiting = imports.waiting();
+        assert_eq!(waiting.len(), 2);
+        assert!(waiting[0].arriving && waiting[0].made == Some(text(1)));
+        // The second is there first, and one behind it waits too.
+        imports.step(batch, Step::Read(1, Ok(text(2))));
+        let next = imports.begin(1);
+        imports.step(next, Step::Read(0, Ok(text(3))));
+        imports.step(next, Step::End);
+        assert_eq!(take(&mut imports), []);
+        imports.remove(waiting[0].key);
+        assert!(uploads[0].is_canceled() && !uploads[1].is_canceled());
+        assert_eq!(take(&mut imports), [text(2), text(3)]);
         assert!(imports.is_empty());
     }
 

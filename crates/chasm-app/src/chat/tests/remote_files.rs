@@ -101,8 +101,14 @@ impl Fixture {
     }
 
     fn arriving(&self, cx: &mut VisualTestContext) -> usize {
+        self.on_their_way(cx).len()
+    }
+
+    /// The files being sent to the server.
+    fn on_their_way(&self, cx: &mut VisualTestContext) -> Vec<attachments::importing::Key> {
         let actions = self.chat.read_with(cx, |c, _| c.actions.clone());
-        actions.read_with(cx, |a, _| a.arriving(session(1)).len())
+        let waiting = actions.update(cx, |a, _| a.show_waiting(session(1)));
+        (waiting.iter().filter(|w| w.arriving).map(|w| w.key)).collect()
     }
 
     fn notice(&self, cx: &mut VisualTestContext) -> Option<String> {
@@ -184,14 +190,16 @@ fn a_file_on_its_way_spins_on_its_own_tile(cx: &mut TestAppContext) {
     };
     f.copy(1, cx);
     f.paste(cx);
+    let actions = f.chat.read_with(cx, |c, _| c.actions.clone());
+    actions.update(cx, |a, _| a.show_waiting(session(1)));
     draw(cx);
-    let reading = cx.debug_bounds("attachment-reading").unwrap();
+    let reading = cx.debug_bounds("attachment-waiting-0").unwrap();
     f.until_arriving(cx);
     draw(cx);
     // The tile takes the place of the one that had nothing to show.
     let tile = cx.debug_bounds("attachment-0").unwrap();
     assert_eq!(tile, reading);
-    assert!(cx.debug_bounds("attachment-reading").is_none());
+    assert!(cx.debug_bounds("attachment-waiting-0").is_none());
     let spinner = cx.debug_bounds("attachment-busy-0").unwrap();
     let remove = cx.debug_bounds("attachment-remove-0").unwrap();
     assert!(spinner.left() > tile.left() && spinner.right() < remove.left());
@@ -277,9 +285,9 @@ fn an_image_removed_on_its_way_doesn_t_come_back(cx: &mut TestAppContext) {
     f.copy(1, cx);
     f.paste(cx);
     f.until_arriving(cx);
+    let on_its_way = f.on_their_way(cx).remove(0);
     f.chat.update(cx, |c, cx| {
-        let on_its_way = c.arriving(cx).remove(0).file;
-        c.drop_arriving(&on_its_way, cx);
+        c.remove_waiting(on_its_way, cx);
         assert!(!c.composer_importing(cx), "nothing left to wait for");
     });
     cx.run_until_parked();
@@ -373,9 +381,9 @@ fn removing_a_file_on_its_way_ends_its_upload(cx: &mut TestAppContext) {
         chat.drop_files(&ExternalPaths(vec![path].into()), window, cx)
     });
     f.until_arriving(cx);
+    let on_its_way = f.on_their_way(cx).remove(0);
     f.chat.update(cx, |c, cx| {
-        let on_its_way = c.arriving(cx).remove(0).file;
-        c.drop_arriving(&on_its_way, cx);
+        c.remove_waiting(on_its_way, cx);
         assert!(!c.composer_importing(cx));
     });
     cx.run_until_parked();
@@ -399,7 +407,7 @@ fn an_own_answer_names_its_file_where_the_server_has_it(cx: &mut TestAppContext)
     cx.run_until_parked();
     let sent = f.chat.update(cx, |chat, _| {
         let own = chat.own_mut(&ask_id(), 0).clone();
-        assert_eq!((own.importing, own.arriving.len()), (0, 0));
+        assert!(own.imports.is_empty());
         own.sent(None)
     });
     assert_eq!(sent.as_deref(), Some("/srv/pastes/1/spec.pdf"));

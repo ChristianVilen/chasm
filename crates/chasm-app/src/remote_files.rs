@@ -62,27 +62,16 @@ impl Upload {
         self.transfer.is_canceled()
     }
 
-    /// It as the composer shows it.
-    pub fn shown(&self) -> Arriving {
+    /// How much of it is there, if it has been on its way for long.
+    pub fn percent(&self) -> Option<u8> {
         let bytes = match &self.file {
             Attachment::Video { bytes, .. } | Attachment::File { bytes, .. } => *bytes,
             Attachment::Image { .. } | Attachment::Text { .. } => 0,
         };
         let long = (self.since.get()).is_some_and(|since| since.elapsed() >= PERCENT_AFTER);
-        Arriving {
-            file: self.file.clone(),
-            percent: (long && bytes > 0)
-                .then(|| (self.transfer.arrived().min(bytes) as f64 / bytes as f64 * 100.) as u8),
-        }
+        (long && bytes > 0)
+            .then(|| (self.transfer.arrived().min(bytes) as f64 / bytes as f64 * 100.) as u8)
     }
-}
-
-/// A file on its way to a server, as the composer shows it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Arriving {
-    pub file: Attachment,
-    /// How much of it is there, for one that takes long.
-    pub percent: Option<u8>,
 }
 
 /// `file`, of this machine, as an attachment of its copy on a server at
@@ -147,10 +136,11 @@ impl Batch {
     }
 
     fn shown(&self) -> String {
-        match self.uploads().last().map(Upload::shown) {
-            Some(Arriving { file, percent }) => {
-                let percent = percent.map(|p| format!(" {p}%")).unwrap_or_default();
-                format!("Sending {}…{percent}", file.label())
+        match self.uploads().last() {
+            Some(upload) => {
+                let percent = (upload.percent()).map(|p| format!(" {p}%"));
+                let percent = percent.unwrap_or_default();
+                format!("Sending {}…{percent}", upload.file.label())
             }
             None => "Sending…".into(),
         }

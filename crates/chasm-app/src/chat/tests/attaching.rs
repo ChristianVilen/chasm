@@ -59,6 +59,7 @@ fn the_composer_takes_its_height_once(cx: &mut TestAppContext) {
             path: "/tmp/clip.mp4".into(),
             bytes: 10,
             duration_ms: None,
+            origin: None,
             poster: match image(&paths, 2) {
                 Attachment::Image { blob, .. } => Some(chasm_model::Poster {
                     blob,
@@ -124,6 +125,7 @@ fn several_keep_the_order_they_came_in(cx: &mut TestAppContext) {
         bytes: 10,
         duration_ms: None,
         poster: None,
+        origin: None,
     };
     let (slow, quick) = (image(&paths, 1), image(&paths, 2));
     attach(Ok(clip.clone()), Duration::ZERO, cx);

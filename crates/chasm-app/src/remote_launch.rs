@@ -228,8 +228,8 @@ impl TrackedLaunch {
     /// The attached file on its way that takes long, and how far it is.
     pub fn sending(&self) -> Option<String> {
         let uploads = &self.unsent.as_ref()?.uploads;
-        (uploads.iter().map(Upload::shown))
-            .find_map(|a| Some((a.percent.filter(|p| *p < 100)?, a.file.label())))
+        (uploads.iter())
+            .find_map(|u| Some((u.percent().filter(|p| *p < 100)?, u.file.label())))
             .map(|(percent, name)| format!("{name} {percent}%"))
     }
 }
