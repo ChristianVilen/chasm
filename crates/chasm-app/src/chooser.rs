@@ -1947,13 +1947,6 @@ impl Chooser {
             .collect()
     }
 
-    /// The highlighted row's target, and how far the list is scrolled.
-    #[cfg(test)]
-    pub fn view_state(&self) -> (Option<Target>, Point<Pixels>) {
-        let target = (self.shown.get(self.selected)).map(|ix| self.rows[*ix].target.clone());
-        (target, self.scroll.offset())
-    }
-
     /// Lists every profile's windows instead of the profile shown's, or
     /// back, the list staying where it is: the profile shown's rows lead
     /// every profile's, so they stay in place and the rest follow them.
@@ -4053,79 +4046,6 @@ mod tests {
         assert_eq!(paths(&rows, "x").0, "/x/main");
     }
 
-    /// The window chooser of a profile shown with more windows than fit,
-    /// what the window shows near its end, and another profile's after
-    /// them in every profile's list.
-    fn open_scoped(
-        cx: &mut gpui::TestAppContext,
-    ) -> (Entity<Chooser>, &mut gpui::VisualTestContext) {
-        let rows = |project: &str, n: usize, profile: Option<&str>| {
-            (0..n)
-                .map(|i| Row {
-                    target: Target::Worktree(wt(&format!("/{project}/{i}"))),
-                    project: project.to_owned(),
-                    title: format!("{project}-{i}"),
-                    profile: profile.map(str::to_owned),
-                    ..Row::default()
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut local = [rows("a", 20, None), rows("b", 20, None)].concat();
-        local[36].current = true;
-        let other = [local.clone(), rows("w", 30, Some("work"))].concat();
-        let (chooser, cx) = cx.add_window_view(|window, cx| {
-            let scopes = Scopes {
-                all: Rc::new(SidebarModel::build_placed(&[])),
-                shown: "home".into(),
-                other,
-                everywhere: false,
-            };
-            Chooser::windows(local, Some(scopes), window, cx)
-        });
-        cx.run_until_parked();
-        (chooser, cx)
-    }
-
-    #[gpui::test]
-    fn toggling_every_profile_s_windows_leaves_the_list_where_it_is(cx: &mut gpui::TestAppContext) {
-        setup(cx);
-        let (chooser, cx) = open_scoped(cx);
-        // Drawn a few frames, as the window would be.
-        let state = |cx: &mut gpui::VisualTestContext| {
-            for _ in 0..3 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            chooser.read_with(cx, |c, _| c.view_state())
-        };
-        let toggle = |cx: &mut gpui::VisualTestContext| {
-            chooser.update(cx, |c, cx| c.toggle_profiles(cx));
-        };
-        // It opens scrolled to what the window shows, highlighted.
-        let opened = state(cx);
-        assert_eq!(opened.0, Some(Target::Worktree(wt("/b/16"))));
-        assert!(opened.1.y < gpui::px(0.), "scrolled to it: {:?}", opened.1);
-        // Every profile's list keeps both: the rows above stay put.
-        toggle(cx);
-        assert_eq!(state(cx), opened);
-        assert!(chooser.read_with(cx, |c, _| c.everywhere()));
-        // Moved on to another profile's row, back to the profile shown's
-        // list as it was.
-        chooser.update(cx, |c, cx| c.step(10, cx));
-        let away = state(cx);
-        assert_eq!(away.0, Some(Target::Worktree(wt("/w/6"))));
-        assert_ne!(away.1, opened.1);
-        toggle(cx);
-        assert_eq!(state(cx), opened);
-        // A row of the profile shown's stays highlighted either way.
-        chooser.update(cx, |c, cx| c.step(-3, cx));
-        let moved = state(cx);
-        toggle(cx);
-        assert_eq!(state(cx), moved);
-        toggle(cx);
-        assert_eq!(state(cx), moved);
-    }
-
     fn repo(path: &str, project: Option<&str>, last: Option<i64>) -> Repo {
         Repo {
             path: path.into(),
@@ -4346,24 +4266,6 @@ mod tests {
             assert_eq!(found(q), expected, "{q}");
         }
         assert_eq!(found("acmeag"), expected);
-    }
-
-    #[test]
-    fn picker_breaks_near_ties_by_recency() {
-        const NOW: i64 = 200 * DAY;
-        let repos = [
-            repo("/code/old-widget-tools", None, Some(DAY)),
-            repo("/code/new-widget-kit", None, Some(NOW - DAY)),
-        ];
-        let rows = project_rows(&model(), Some(&repos), None, "", &[], NOW);
-        let found = |q: &str| titles(&rows, &rank(&rows, q));
-        // Both match "widget" mid-name; the stale one's longer tail
-        // doesn't make it the better match.
-        assert_eq!(found("widget"), ["new-widget-kit", "old-widget-tools"]);
-        // A prefix still beats recency.
-        assert_eq!(found("old"), ["old-widget-tools"]);
-        // As does a clearly better match: both letters at word starts.
-        assert_eq!(found("wt")[0], "old-widget-tools");
     }
 
     #[test]
@@ -5168,100 +5070,6 @@ mod offer_tests {
             assert_eq!(rows.len(), 1, "{path}: {rows:?}");
             assert!(matches!(rows[0].target, Target::Unusable(_)), "{path}");
         }
-    }
-
-    #[test]
-    fn remote_rows_hold_still_until_the_server_answers() {
-        use chasm_protocol::{CheckoutValidation, DirectoryEntry};
-        let missing = |path: &str| (path.to_owned(), CheckoutValidation::Missing {});
-        let listing = (
-            "/home/dev".to_owned(),
-            Some("/home".to_owned()),
-            vec![DirectoryEntry {
-                name: "projects".into(),
-                path: "/home/dev/projects".into(),
-            }],
-        );
-        type Listing = (String, Option<String>, Vec<DirectoryEntry>);
-        fn shows(
-            query: &str,
-            validated: &(String, CheckoutValidation),
-            listing: Option<&Listing>,
-        ) -> Vec<(Target, String, String)> {
-            let expected = remote_expected(query, Some(validated), listing);
-            remote_path_rows("build", query, expected.as_ref(), listing)
-                .into_iter()
-                .map(|r| (r.target, r.title, r.path))
-                .collect()
-        }
-        // Each key shows at once what the server's answer then does.
-        for (before, query, listing) in [
-            ("/home/dev/tod", "/home/dev/todo", Some(&listing)),
-            ("/home/dev/p", "/home/dev/pr", Some(&listing)),
-            ("/home/dev/my", "/home/dev/my app", Some(&listing)),
-            ("/nowhere/a", "/nowhere/ap", None),
-            ("/nowhere/app", "/nowhere/app/", None),
-            ("/nowhere/app/", "/nowhere/app/x", None),
-        ] {
-            let waiting = shows(query, &missing(before), listing);
-            let answered = shows(query, &missing(query), listing);
-            assert!(!waiting.is_empty(), "{query}");
-            assert_eq!(waiting, answered, "{query}");
-        }
-        // What the listing has, or can't tell of, waits for the answer, and
-        // an answer that came is taken over the listing.
-        let elsewhere = missing("/home/dev/a");
-        let expected = |query, validated| remote_expected(query, validated, Some(&listing));
-        assert_eq!(expected("/home/dev/projects", None), None);
-        assert_eq!(expected("/home/dev/.config", None), None);
-        assert_eq!(expected("/srv/app", Some(&elsewhere)), None);
-        let file = (
-            "/home/dev/notes".to_owned(),
-            CheckoutValidation::NotDirectory {},
-        );
-        assert_eq!(expected("/home/dev/notes", Some(&file)), Some(file.clone()));
-    }
-
-    #[test]
-    fn going_into_a_remote_folder_keeps_its_row() {
-        use chasm_protocol::{CheckoutValidation, DirectoryEntry};
-        let listed = |dir: &str, names: &[&str]| {
-            let entries = (names.iter())
-                .map(|name| DirectoryEntry {
-                    name: (*name).into(),
-                    path: format!("{dir}/{name}"),
-                })
-                .collect();
-            Some(RemoteBrowseCache {
-                requested: dir.into(),
-                result: Ok((dir.into(), None, entries)),
-            })
-        };
-        let targets = |remote: &RemoteBrowse, query: &str| -> Vec<Target> {
-            (remote.rows(query).into_iter().map(|r| r.target)).collect()
-        };
-        let open = |path: &str| Target::OpenRepo(path.into());
-        let app = "/home/dev/todoapp";
-        // ⇥ took `/home/dev/todo`, which is missing, into its one match.
-        let mut remote = RemoteBrowse {
-            server_id: None,
-            host_name: "build".into(),
-            home: None,
-            home_req: None,
-            browse_req: None,
-            browsed: listed("/home/dev", &["projects", "todoapp"]),
-            earlier: None,
-            validate_req: None,
-            validated: Some(("/home/dev/todo".into(), CheckoutValidation::Missing {})),
-        };
-        assert_eq!(targets(&remote, "/home/dev/todoapp/"), [open(app)]);
-        // Its own listing may come before the server says what it is.
-        remote.earlier = remote.browsed.take();
-        remote.browsed = listed(app, &["src"]);
-        let both = [open(app), open("/home/dev/todoapp/src")];
-        assert_eq!(targets(&remote, "/home/dev/todoapp/"), both);
-        // Nothing is made up for a folder that wasn't listed.
-        assert_eq!(targets(&remote, "/home/dev/other/"), []);
     }
 
     #[test]

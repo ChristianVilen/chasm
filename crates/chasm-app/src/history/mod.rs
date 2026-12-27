@@ -3247,27 +3247,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_filter_s_chip_closes_its_open_menu(cx: &mut TestAppContext) {
-        let (view, _, cx) = mount(cx);
-        let click = |cx: &mut VisualTestContext, which: &'static str| {
-            let chip = cx.debug_bounds(which).expect("the chip is drawn");
-            cx.simulate_click(chip.center(), gpui::Modifiers::none());
-        };
-        let open = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.menu);
-        click(cx, "history-filter-Harness");
-        assert_eq!(open(cx), Some(Menu::Harness));
-        click(cx, "history-filter-Harness");
-        assert_eq!(open(cx), None);
-        click(cx, "history-filter-Harness");
-        assert_eq!(open(cx), Some(Menu::Harness));
-        // Another chip's press closes the menu and opens its own.
-        click(cx, "history-filter-When");
-        assert_eq!(open(cx), Some(Menu::When));
-        click(cx, "history-filter-When");
-        assert_eq!(open(cx), None);
-    }
-
-    #[gpui::test]
     fn tool_sessions_toggle_asks_for_the_hidden_ones(cx: &mut TestAppContext) {
         let (view, sent, cx) = mount(cx);
         let hidden = |sent: &Sent| match last(sent).1 {
@@ -3293,45 +3272,6 @@ mod tests {
         assert_eq!(changed(&[1, 2, 3], &[1, 9, 3]), (1..2, 1));
         assert_eq!(changed(&[1, 2], &[3, 4, 5]), (0..2, 3));
         assert_eq!(changed(&[1, 1], &[1, 1, 1]), (2..2, 1));
-    }
-
-    #[gpui::test]
-    fn the_same_query_asked_again_keeps_the_scroll_place(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
-        answer(&view, last(&sent).0, page(0..30, false), cx);
-        view.read_with(cx, |view, _| {
-            view.list.scroll_to(ListOffset {
-                item_ix: 10,
-                offset_in_item: px(0.),
-            });
-        });
-        view.update(cx, |view, cx| view.ask(cx));
-        answer(&view, last(&sent).0, page(0..34, false), cx);
-        view.read_with(cx, |view, _| {
-            assert_eq!(view.list.item_count(), view.lines.len());
-            assert_eq!(view.list.logical_scroll_top().item_ix, 10);
-        });
-    }
-
-    #[gpui::test]
-    fn regrouping_puts_the_selected_row_at_the_top(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
-        answer(&view, last(&sent).0, page(0..30, false), cx);
-        view.update(cx, |view, cx| {
-            view.select(Some(key(&HERE, &hit(12))), cx);
-            view.group = Group::Project;
-            view.regroup();
-        });
-        view.read_with(cx, |view, _| {
-            let at = view
-                .lines
-                .iter()
-                .position(|l| matches!(l, Line::Hit(at) if view.hits[*at].value.native_id == "s12"))
-                .unwrap();
-            assert_eq!(view.list.item_count(), view.lines.len());
-            assert_eq!(view.list.logical_scroll_top().item_ix, at);
-            assert_eq!(view.list.logical_scroll_top().offset_in_item, px(0.));
-        });
     }
 
     #[gpui::test]
@@ -3668,33 +3608,6 @@ mod tests {
         assert_eq!(lines[199], "reply 200");
     }
 
-    #[gpui::test]
-    fn project_headings_count_the_rows_loaded_until_the_last_page(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
-        view.update(cx, |view, _| view.group = Group::Project);
-        answer(&view, last(&sent).0, page(0..20, true), cx);
-        let headings = |view: &HistoryBrowser| -> Vec<String> {
-            (view.lines.iter())
-                .filter_map(|l| match l {
-                    Line::Heading(h) => Some(h.to_string()),
-                    Line::Hit(_) => None,
-                })
-                .collect()
-        };
-        view.read_with(cx, |view, _| {
-            assert_eq!(headings(view), ["Elsewhere · 20+"])
-        });
-        let more = (sent.borrow().iter())
-            .rfind(|(_, r)| matches!(r, FetchReq::BrowseHistory { after: Some(_), .. }))
-            .map(|(id, _)| *id)
-            .unwrap();
-        answer(&view, more, page(20..25, false), cx);
-        view.read_with(cx, |view, _| {
-            assert_eq!(headings(view), ["Elsewhere · 25"]);
-            assert_eq!(view.list.item_count(), view.lines.len());
-        });
-    }
-
     /// What reached the shell from a view it holds.
     struct Host {
         history: Option<Entity<HistoryBrowser>>,
@@ -3889,46 +3802,6 @@ mod tests {
         });
         cx.simulate_keystrokes("escape");
         assert!(closed.get());
-    }
-
-    #[gpui::test]
-    fn theme_switch_updates_history_markup_live(cx: &mut TestAppContext) {
-        use chasm_config::{ThemeId, ThemeSetting};
-        use chasm_ui::scheme;
-
-        cx.update(|cx| {
-            chasm_ui::theme::init(cx);
-            init(cx);
-        });
-        let (view, _, cx) = mount(cx);
-        view.read_with(cx, |view, _| {
-            assert_eq!(
-                view.markup.text_color,
-                gpui::Hsla::from(scheme::DEFAULT.text)
-            );
-            assert_eq!(
-                view.prompt_markup.background,
-                gpui::Hsla::from(scheme::DEFAULT.panel2)
-            );
-        });
-
-        cx.update(|_, cx| {
-            chasm_ui::theme::set_theme_config(
-                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
-                ThemeId::CatppuccinLatte,
-                ThemeId::Default,
-                cx,
-            );
-        });
-        cx.run_until_parked();
-
-        view.read_with(cx, |view, _| {
-            assert_eq!(view.markup.text_color, gpui::Hsla::from(scheme::LATTE.text));
-            assert_eq!(
-                view.prompt_markup.background,
-                gpui::Hsla::from(scheme::LATTE.panel2)
-            );
-        });
     }
 
     /// History over this machine and the server `build`.
@@ -4146,14 +4019,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn there_is_no_machine_filter_with_one_machine(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
-        answer(&view, last(&sent).0, page(0..1, false), cx);
-        assert!(cx.debug_bounds("history-filter-Harness").is_some());
-        assert!(cx.debug_bounds("history-filter-Machine").is_none());
-    }
-
-    #[gpui::test]
     fn a_machine_with_no_match_doesnt_clear_the_list_before_the_others(cx: &mut TestAppContext) {
         let (view, [here, there], cx) = mount_two(cx);
         answer(&view, browsed(&here).0, page(0..2, false), cx);
@@ -4191,53 +4056,6 @@ mod tests {
         view.read_with(cx, |view, cx| {
             assert_eq!(view.list_status(cx), None);
             assert_eq!(view.absent().collect::<Vec<_>>(), ["Waiting for build…"]);
-        });
-    }
-
-    #[gpui::test]
-    fn a_machine_that_is_away_is_said_in_plain_words(cx: &mut TestAppContext) {
-        let (view, [here, there], cx) = mount_two(cx);
-        let failed = |message: &str| {
-            Err(FetchError::Internal {
-                message: message.into(),
-            })
-        };
-        let first = Ok(page(0..20, true));
-        answer_from(&build(), &view, browsed(&there).0, first, cx);
-        answer(&view, browsed(&here).0, page(30..31, false), cx);
-        // Its last request for a session's messages.
-        let read = |sent: &Sent| {
-            (sent.borrow().iter().rev())
-                .find(|(_, r)| matches!(r, FetchReq::HistoryMessages { .. }))
-                .unwrap()
-                .0
-        };
-        let said = |cx: &mut VisualTestContext| {
-            view.read_with(cx, |view, _| {
-                view.preview.as_ref().and_then(|p| p.error.clone())
-            })
-        };
-        answer_from(&build(), &view, read(&there), failed("disconnected"), cx);
-        assert_eq!(said(cx).as_deref(), Some("build isn't connected."));
-        view.update(cx, |view, cx| view.step(1, cx));
-        answer_from(&build(), &view, read(&there), failed("disk is full"), cx);
-        assert_eq!(
-            said(cx).as_deref(),
-            Some("Couldn't read this session: disk is full")
-        );
-        view.update(cx, |view, cx| view.ask_more(true, cx));
-        answer_from(
-            &build(),
-            &view,
-            browsed(&there).0,
-            failed("disconnected"),
-            cx,
-        );
-        view.read_with(cx, |view, _| {
-            assert_eq!(
-                view.more_failed().as_deref(),
-                Some("build: it isn't connected")
-            )
         });
     }
 

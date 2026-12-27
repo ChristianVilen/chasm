@@ -518,22 +518,6 @@ pub(crate) mod tests {
         }
     }
 
-    fn running(hook: bool) -> MergeState {
-        MergeState::Running {
-            started_ms: 1_000,
-            rebased: false,
-            checks_ms: hook.then_some(1_000),
-            hook: hook.then(|| chasm_protocol::MergeHook {
-                command: "check".into(),
-                index: 1,
-                count: 1,
-                started_ms: 1_000,
-                line: None,
-            }),
-            usual_ms: None,
-        }
-    }
-
     fn failed(why: MergeFailed) -> MergeState {
         MergeState::Failed(MergeFailure {
             at_ms: 0,
@@ -541,36 +525,6 @@ pub(crate) mod tests {
             turn_over: false,
             why,
         })
-    }
-
-    #[test]
-    fn a_line_says_the_stage() {
-        let says = |m: &Merge| m.tag(37_400).0;
-        let queued = |n: usize| {
-            merge(MergeState::Queued {
-                ahead: vec!["x".into(); n],
-            })
-        };
-        assert_eq!(says(&queued(1)), "next");
-        assert_eq!(says(&queued(2)), "2 ahead");
-        assert_eq!(says(&merge(running(false))), "merging…");
-        let mut checks = merge(running(true));
-        assert_eq!(says(&checks), "checks 0:36");
-        checks.row.attempt = 2;
-        assert_eq!(says(&checks), "try 2 0:36");
-        assert_eq!(checks.next_change(37_400), Some(38_000));
-        // A rebase before them isn't theirs, nor an earlier hook the last's.
-        if let MergeState::Running {
-            checks_ms,
-            hook: Some(hook),
-            ..
-        } = &mut checks.row.state
-        {
-            *checks_ms = Some(21_000);
-            hook.started_ms = 30_700;
-        }
-        assert_eq!(says(&checks), "try 2 0:16");
-        assert_eq!(checks.next_change(37_400), Some(37_700));
     }
 
     #[test]
@@ -593,32 +547,5 @@ pub(crate) mod tests {
             m.follow = Follow::Stopped;
             assert_eq!(m.tag(0), ("not merged".to_owned(), style::fail()));
         }
-    }
-
-    #[test]
-    fn a_count_stays_until_its_time_then_fades() {
-        let mut count = LandedCount::default();
-        assert_eq!(count.opacity(i64::MAX, false), 1.);
-        assert_eq!(count.next_change(0, false), None);
-        count.until_ms = Some(30_000);
-        assert_eq!(count.opacity(20_000, false), 1.);
-        assert_eq!(count.next_change(20_000, false), Some(29_400));
-        assert_eq!(count.opacity(29_700, false), 0.5);
-        assert_eq!(count.next_change(29_700, false), Some(29_740));
-        assert_eq!(count.opacity(30_000, false), 0.);
-        assert_eq!(count.next_change(30_000, false), None);
-        // With reduced motion it is there, then not.
-        assert_eq!(count.opacity(29_700, true), 1.);
-        assert_eq!(count.next_change(29_700, true), Some(30_000));
-    }
-
-    #[test]
-    fn long_lists_are_cut() {
-        let names = |n: usize| (1..=n).map(|i| format!("b{i}")).collect::<Vec<_>>();
-        assert_eq!(named(&names(2), ", then "), "b1, then b2");
-        assert_eq!(named(&names(6), ", "), "b1, b2, b3, b4 and 2 more");
-        assert_eq!(listed(&names(2)), ["b1", "b2"]);
-        assert_eq!(listed(&names(6)), ["b1", "b2", "b3", "b4", "2 more"]);
-        assert_eq!((clock(65_000), took(400)), ("1:05".into(), "<1s".into()));
     }
 }

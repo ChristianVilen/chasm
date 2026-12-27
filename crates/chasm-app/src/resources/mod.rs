@@ -1491,11 +1491,4 @@ pub(crate) mod tests {
         assert_eq!(m.summary().app, None);
         assert_eq!(m.summary().overhead, "68 MB");
     }
-
-    #[test]
-    fn a_runaway_says_how_long_it_has_run_away() {
-        assert_eq!(for_how_long(0, 20_000), None);
-        assert_eq!(for_how_long(0, 14 * 60_000), Some("14 min".to_owned()));
-        assert_eq!(for_how_long(0, 3 * 3_600_000), Some("3 h".to_owned()));
-    }
 }

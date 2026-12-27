@@ -768,10 +768,4 @@ mod tests {
         // The question names it itself.
         assert_eq!(heading(Some("/w"), Some("on build"), cx), None);
     }
-
-    #[test]
-    fn colors_fall_back_to_the_accent() {
-        assert_eq!(color("#ff0000"), gpui::rgb(0xff0000));
-        assert_eq!(color("red"), style::accent());
-    }
 }

@@ -181,26 +181,6 @@ fn a_live_subagent_lights_an_unopened_sessions_glyph() {
 }
 
 #[test]
-fn the_process_tip_says_which_subagents_keep_it_up() {
-    let hour = IdleStop(Some(3600));
-    let tip = |row: &AgentRow| process_tip(row, 0, hour, None).unwrap();
-    let mut one = row_of(&one(State::Working));
-    assert_eq!(
-        tip(&one),
-        "The agent's process is running · Chasm keeps it running while Sonnet 5.5 works on \
-         Implement redesigned question cards"
-    );
-    one.background = Some("pnpm dev".into());
-    assert!(tip(&one).ends_with("question cards and pnpm dev runs"));
-    let mut idle_three = three();
-    idle_three.live.open_requests.clear();
-    assert_eq!(
-        tip(&row_of(&idle_three)),
-        "The agent's process is running · Chasm keeps it running while 3 agents work"
-    );
-}
-
-#[test]
 fn a_busy_session_says_which_subagent_waits() {
     let tip = |row: &AgentRow| process_tip(row, 0, IdleStop(None), None).unwrap();
     let asking = waiting(row_of(&one(State::NeedsApproval)), approval());

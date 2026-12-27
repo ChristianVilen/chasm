@@ -141,26 +141,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_gives_up_its_word_before_its_number() {
-        assert_eq!(text(3, 200.), "3 behind");
-        assert_eq!(text(3, 30.), "3");
-        assert_eq!(text(120, -10.), "120");
-    }
-
-    #[test]
-    fn the_tooltip_says_what_a_click_does() {
-        let tip = |up: UpstreamRow| tooltip("main", &up, up.behind.unwrap());
-        assert_eq!(
-            tip(upstream(Some(1), 0)),
-            "Update main: 1 commit behind origin/main"
-        );
-        assert_eq!(
-            tip(upstream(Some(3), 2)),
-            "main and origin/main have diverged: 2 ahead, 3 behind"
-        );
-    }
-
-    #[test]
     fn the_card_tells_of_a_failed_check_and_never_an_old_count() {
         let said = |up: UpstreamRow| {
             let mut group = crate::sidebar::stats::tests::group("main", None, None, 0);

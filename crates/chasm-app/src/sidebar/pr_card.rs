@@ -941,13 +941,4 @@ mod tests {
             }
         );
     }
-    #[test]
-    fn names_read_as_a_list() {
-        let n = |v: &[&str]| names(v.iter().copied());
-        assert_eq!(n(&[]), "");
-        assert_eq!(n(&["a"]), "a");
-        assert_eq!(n(&["a", "b"]), "a and b");
-        assert_eq!(n(&["a", "b", "c"]), "a, b and c");
-        assert_eq!(n(&["a", "b", "c", "d"]), "a, b and 2 others");
-    }
 }

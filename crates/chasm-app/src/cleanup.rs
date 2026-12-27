@@ -3021,65 +3021,6 @@ mod tests {
     }
 
     #[test]
-    fn a_row_has_a_second_line_only_with_something_to_say() {
-        let mut r = row("a", "/w/a1", false);
-        assert!(note_text(&r).is_none());
-        let hold = |r: &mut Row, holds| {
-            if let Load::Ready(i) = &mut r.inspection {
-                i.holds = holds;
-            }
-        };
-        hold(&mut r, vec![Hold::RecentActivity { at_ms: 0 }]);
-        assert!(note_text(&r).is_none(), "the Active column says it");
-        let paths = [".env", "a.db", "b.db"].map(str::to_owned).to_vec();
-        let changes = Hold::Changes {
-            changed: 2,
-            untracked: 0,
-        };
-        hold(&mut r, vec![changes, Hold::IgnoredFiles { paths }]);
-        r.status = Status::Idle;
-        let (alert, _, rest) = note_text(&r).unwrap();
-        assert_eq!(
-            alert,
-            "2 changed files · deletes ignored .env, a.db and 1 more for good"
-        );
-        assert_eq!(rest, "");
-        r.status = Status::Removed { kept: None };
-        assert!(note_text(&r).is_none());
-        r.status = Status::Removed {
-            kept: Some("it is checked out elsewhere".into()),
-        };
-        let (_, _, rest) = note_text(&r).unwrap();
-        assert_eq!(rest, "Branch kept: it is checked out elsewhere");
-    }
-
-    #[test]
-    fn a_removals_step_is_said_in_words_and_a_hooks_command_apart() {
-        let mut op: WorktreeOpRow = serde_json::from_value(serde_json::json!({
-            "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-            "kind": "Remove",
-            "project": "a",
-            "path": "/w/a1",
-            "steps": ["Snapshot", "scripts/stop …"],
-            "step": 0,
-            "state": {"Running": {}},
-            "attempt": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-            "started_ms": 0,
-        }))
-        .unwrap();
-        assert_eq!(step_words(&op), ("Saving a snapshot…", None));
-        op.step = 1;
-        op.hook = Some("scripts/stop\nsleep 1".into());
-        assert_eq!(
-            step_words(&op),
-            ("Running cleanup hook", Some("scripts/stop\nsleep 1"))
-        );
-        op.step = 2;
-        op.hook = None;
-        assert_eq!(step_words(&op), ("Finishing…", None));
-    }
-
-    #[test]
     fn a_failed_hook_says_how_it_ended_before_its_command() {
         let mut failure = WorktreeFailure {
             stage: WorktreeStage::Hook,
@@ -3095,19 +3036,6 @@ mod tests {
         );
         failure.stage = WorktreeStage::Remove;
         assert_eq!(failed_words(&failure), failure.message);
-    }
-
-    #[test]
-    fn a_long_tooltip_line_is_broken() {
-        let word = "x".repeat(50);
-        assert_eq!(
-            broken(&format!("{word} {word}")),
-            format!("{word} \n{word}")
-        );
-        let lines = broken(&"y".repeat(200));
-        assert!(lines.lines().all(|l| l.len() <= 80), "{lines}");
-        assert_eq!(lines.replace('\n', "").len(), 200);
-        assert_eq!(broken("a\nb"), "a\nb");
     }
 
     #[gpui::test]

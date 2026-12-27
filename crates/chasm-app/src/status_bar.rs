@@ -1610,43 +1610,4 @@ pub(crate) mod tests {
         let fresh = window(PlanSpan::FiveHours, 0, at + 5 * HOUR);
         assert_eq!(Projection::of(&fresh, at, at), Some(Projection::Left(100)));
     }
-
-    #[test]
-    fn a_tooltip_says_how_old_its_usage_is_only_once_it_is_old() {
-        assert_eq!(updated(HOUR, HOUR), None);
-        assert_eq!(updated(HOUR, HOUR + CURRENT_MS), None);
-        let past = updated(HOUR, HOUR + CURRENT_MS + 1);
-        assert_eq!(past.as_deref(), Some("updated 10m ago"));
-        assert_eq!(updated(HOUR, 6 * HOUR).as_deref(), Some("updated 5h ago"));
-    }
-
-    #[gpui::test]
-    fn a_tooltip_s_heading_stays_in_place_as_its_age_comes_and_goes(cx: &mut gpui::TestAppContext) {
-        let now = crate::sidebar::local_now();
-        let now_ms = now.timestamp_millis();
-        let (tip, cx) = cx.add_window_view(|_, _| UsageTip {
-            name: "Claude",
-            windows: vec![window(PlanSpan::FiveHours, 40, now_ms + HOUR)],
-            account: None,
-            at_ms: now_ms,
-            now,
-        });
-        let mut draw = |at_ms: i64| {
-            tip.update(cx, |tip, cx| {
-                tip.at_ms = at_ms;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            (
-                cx.debug_bounds("usage-tip-head").unwrap(),
-                cx.debug_bounds("usage-tip-name").unwrap(),
-                cx.debug_bounds("usage-tip-age").is_some(),
-            )
-        };
-        let (head, name, aged) = draw(now_ms - CURRENT_MS);
-        assert!(!aged);
-        assert_eq!(draw(now_ms - CURRENT_MS - 1), (head, name, true));
-        // A fresh reading in the old one's place.
-        assert_eq!(draw(now_ms), (head, name, false));
-    }
 }

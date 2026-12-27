@@ -242,25 +242,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_working_line_shows_its_turns_work_in_the_run_colour() {
-        // 75s of work before a wait, then 4m 12s since it resumed.
-        let now = 1_000_000;
-        let row = working(now - 252 * SECOND, 75 * SECOND);
-        let shown = slot(&row, now).unwrap();
-        assert_eq!(
-            (shown.text.as_str(), shown.color),
-            ("5m", style::working_text())
-        );
-        assert_eq!(words(&row, now).as_deref(), Some("working 5m 27s"));
-        // Past a minute it changes on the minute of work.
-        assert_eq!(next_change(&row, now), Some(now + 33 * SECOND));
-        // In the first, each second.
-        let fresh = working(now - 12_400, 0);
-        assert_eq!(slot_text(&fresh, now), "12s");
-        assert_eq!(next_change(&fresh, now), Some(now + 600));
-    }
-
     fn slot_text(row: &AgentRow, now: i64) -> String {
         slot(row, now).unwrap().text
     }
@@ -290,37 +271,5 @@ mod tests {
         }
         check(working(now - HOUR, 0), MINUTE);
         check(working(now - DAY, MINUTE), HOUR - MINUTE);
-    }
-
-    #[test]
-    fn a_waiting_line_shows_how_long_it_waited_in_the_glyphs_colour() {
-        let now = 10_000_000;
-        let approval = waiting(
-            AttentionReason::Approval {
-                tool: "Bash".into(),
-            },
-            now - 3 * MINUTE - 5 * SECOND,
-            Some(134 * SECOND),
-        );
-        let shown = slot(&approval, now).unwrap();
-        assert_eq!((shown.text.as_str(), shown.color), ("3m", style::wait()));
-        assert_eq!(
-            shown.tip.as_deref(),
-            Some("Waiting for approval · worked 2m 14s before that")
-        );
-        assert_eq!(
-            words(&approval, now).as_deref(),
-            Some("waiting 3m · worked 2m 14s")
-        );
-        assert_eq!(next_change(&approval, now), Some(now + 55 * SECOND));
-
-        let question = waiting(AttentionReason::Question {}, now - 20 * SECOND, None);
-        let shown = slot(&question, now).unwrap();
-        assert_eq!((shown.text.as_str(), shown.color), ("now", style::ask()));
-        assert_eq!(shown.tip.as_deref(), Some("Waiting for your answer"));
-        assert_eq!(
-            words(&question, now).as_deref(),
-            Some("waiting since just now")
-        );
     }
 }

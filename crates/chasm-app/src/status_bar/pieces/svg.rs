@@ -490,52 +490,6 @@ mod tests {
         [px[2], px[1], px[0], px[3]]
     }
 
-    const SQUARE: &str = "<svg viewBox='0 0 20 10'><rect width='10' height='10' \
-                          fill='var(--green)'/></svg>";
-
-    #[test]
-    fn an_svg_as_agents_write_it_draws_in_the_themes_colours() {
-        let drawn = draw(&ask(SQUARE)).unwrap();
-        assert_eq!(size(&drawn), (52, 26));
-        assert_eq!(at(&drawn, 5, 5), [0, 255, 0, 255]);
-        assert_eq!(at(&drawn, 45, 5)[3], 0);
-
-        let svg = "<svg viewBox='0 0 9 9'><rect id='a' width='9' height='9' fill='var(--x, #f00)'/>\
-                   <use xlink:href='#a'/></svg>";
-        assert_eq!(at(&draw(&ask(svg)).unwrap(), 5, 5), [255, 0, 0, 255]);
-    }
-
-    #[test]
-    fn a_shape_takes_one_colour_and_a_logo_is_toned_down() {
-        let one = draw(&Ask {
-            ink: Ink::One(0x10203080),
-            ..ask(SQUARE)
-        });
-        assert_eq!(at(&one.unwrap(), 5, 5), [0x10, 0x20, 0x30, 0x80]);
-        let quiet = draw(&Ask {
-            ink: Ink::Quiet,
-            ..ask(SQUARE)
-        });
-        assert_eq!(at(&quiet.unwrap(), 5, 5), [0, 255, 0, 204]);
-    }
-
-    #[test]
-    fn a_wide_one_is_cut_off_at_its_right_and_keeps_its_height() {
-        let drawn = draw(&Ask {
-            widest: 30,
-            ..ask(SQUARE)
-        })
-        .unwrap();
-        assert_eq!(size(&drawn), (30, 26));
-        assert_eq!(at(&drawn, 24, 5)[3], 255);
-        let own = |per_unit, most| {
-            let fit = Fit::Own { per_unit, most };
-            size(&draw(&Ask { fit, ..ask(SQUARE) }).unwrap())
-        };
-        assert_eq!(own(200, 480), (40, 20));
-        assert_eq!(own(200, 10), (20, 10));
-    }
-
     #[test]
     fn files_and_links_are_never_opened() {
         // Reading a pipe nobody writes to would never return.

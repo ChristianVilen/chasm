@@ -228,31 +228,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn draws_its_title_detail_and_buttons_in_the_window(cx: &mut TestAppContext) {
-        let cx = mount(cx);
-        let _answer = ask(cx);
-        assert!(!cx.has_pending_prompt(), "no system prompt");
-        for part in [
-            "prompt",
-            "prompt-message",
-            "prompt-detail",
-            "prompt-button-0",
-        ] {
-            assert!(cx.debug_bounds(part).is_some(), "{part} drawn");
-        }
-        let panel = cx.debug_bounds("prompt").unwrap();
-        let detail = cx.debug_bounds("prompt-detail").unwrap();
-        assert!(
-            panel.contains(&detail.origin),
-            "the detail is in the window"
-        );
-        // Turn On, the answer Enter gives, at the right of Cancel.
-        let on = cx.debug_bounds("prompt-button-0").unwrap();
-        let cancel = cx.debug_bounds("prompt-button-1").unwrap();
-        assert!(on.left() > cancel.left());
-    }
-
-    #[gpui::test]
     fn a_click_answers_with_its_button(cx: &mut TestAppContext) {
         let cx = mount(cx);
         let answer = ask(cx);

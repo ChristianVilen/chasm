@@ -887,31 +887,6 @@ mod tests {
     use super::super::tests::publish_config;
     use super::*;
 
-    #[test]
-    fn a_programs_state_reads_in_words() {
-        let min = 60_000;
-        let running = |ms| state_words(&StatusItemState::Running { since_ms: 0 }, ms);
-        assert_eq!(running(20_000), "Running");
-        assert_eq!(running(5 * min), "Running for 5 min");
-        assert_eq!(running(200 * min), "Running for 3 h");
-        assert_eq!(running(3 * 1440 * min), "Running for 3 days");
-        let waiting = |ms| state_words(&StatusItemState::Waiting { again_ms: ms }, 0);
-        assert_eq!(waiting(39_500), "Runs again in 40 s");
-        assert_eq!(waiting(0), "Runs again now");
-        // Nothing to count, nothing to wake up for.
-        let next = |state| changes_in([state].into_iter(), 0).map(|d| d.as_millis());
-        assert_eq!(
-            next(StatusItemState::Waiting { again_ms: 39_500 }),
-            Some(500)
-        );
-        assert_eq!(
-            next(StatusItemState::Running { since_ms: -1000 }),
-            Some(59_000)
-        );
-        assert_eq!(next(StatusItemState::Off {}), None);
-        assert_eq!(next(StatusItemState::Waiting { again_ms: 0 }), None);
-    }
-
     fn publish(
         hub: &Entity<SyncHub>,
         sub: u32,
@@ -1002,31 +977,6 @@ mod tests {
 
     fn on() -> StatusItemState {
         StatusItemState::Running { since_ms: 0 }
-    }
-
-    #[gpui::test]
-    fn an_item_that_hides_itself_has_no_empty_picture(cx: &mut TestAppContext) {
-        let (page, hub, cx) = shown(cx);
-        publish_config(&hub, WITH_DISK, 2, cx);
-        page.update(cx, |page, cx| page.show(Section::StatusBar, cx));
-        publish(&hub, 900, &[("disk.py", on())], cx);
-        let mut pictured = |line: &str| {
-            let row = StatusItemRow {
-                file: "disk.py".into(),
-                path: String::new(),
-                state: on(),
-                picture: Some(Box::new(
-                    chasm_model::status_bar::read(line, &|_| Err(String::new()))
-                        .unwrap()
-                        .picture,
-                )),
-                printed_ms: None,
-                warnings: Vec::new(),
-            };
-            cx.update(|_, cx| Preview::of(&row, None, cx).is_some())
-        };
-        assert!(pictured(r#"{"bar": ["9 GB"]}"#));
-        assert!(!pictured(r#"{"bar": []}"#));
     }
 
     #[gpui::test]

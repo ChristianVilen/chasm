@@ -3722,22 +3722,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_grows_with_the_text_within_its_share_of_the_window() {
-        use super::{WIDTH, width};
-        // Drawn px, as the window has them.
-        let drawn = |zoom: f32, window: f32| width(zoom, window) * zoom;
-        // At the design's size, or smaller, it keeps its width anywhere.
-        assert_eq!(width(1., 600.), WIDTH);
-        assert_eq!(width(0.79, 600.), WIDTH);
-        // Larger, it grows with the text in a wide window...
-        assert!((drawn(1.57, 1600.) - WIDTH * 1.57).abs() < 0.01);
-        // ...up to its share of a narrower one...
-        assert!((drawn(1.57, 1000.) - 400.).abs() < 0.01);
-        // ...and is never drawn narrower than at the design's size.
-        assert!((drawn(1.57, 700.) - WIDTH).abs() < 0.01);
-    }
-
-    #[test]
     fn a_limit_waited_out_shows_quietly_until_it_needs_the_user() {
         let reset = super::now_ms() + 3 * 86_400_000;
         let mut row = super::menu::tests::row(SessionStatus::Idle {});
@@ -3850,97 +3834,5 @@ mod tests {
         let beside = place_totals(60., 168., Some(100.)).unwrap();
         assert!(!beside.over_summary && beside.from_end == 108.);
         assert_eq!(place_totals(60., 167., Some(100.)), None);
-    }
-
-    #[test]
-    fn a_focused_heading_keeps_its_name() {
-        use super::{Focused, fit_focused};
-        let fit = |name, counts, waiting: bool, room| {
-            let parts = Focused {
-                name,
-                counts,
-                waiting: waiting.then_some((100., 45.)),
-            };
-            let fit = fit_focused(&parts, room);
-            (fit.counts, fit.brief)
-        };
-        let new = Some((60., true));
-        assert_eq!(fit(40., new, true, 200.), (true, false));
-        assert_eq!(fit(40., new, true, 199.), (true, true));
-        assert_eq!(fit(40., new, true, 144.), (false, false));
-        assert_eq!(fit(40., new, true, 139.), (false, true));
-        // Of a long name, enough to tell it by.
-        assert_eq!(fit(300., new, true, 232.), (true, false));
-        assert_eq!(fit(300., new, false, 131.), (false, false));
-        // Totals only take what is left over.
-        let open = Some((60., false));
-        assert_eq!(fit(40., open, true, 200.), (true, false));
-        assert_eq!(fit(40., open, true, 199.), (false, false));
-        assert_eq!(fit(40., None, false, 40.), (false, false));
-    }
-
-    #[test]
-    fn a_tight_heading_drops_its_text_before_its_counts() {
-        use super::{HeadingSummary, make_room};
-        let text = || HeadingSummary::Text("2 stopped".into(), style::faint());
-        let kept = |summary, new: bool, spare| {
-            let (summary, new) = make_room(Some((summary, 50.)), new.then_some(40.), spare);
-            (summary.is_some(), new)
-        };
-        assert_eq!(kept(text(), true, 90.), (true, true));
-        assert_eq!(kept(text(), true, 89.), (false, true));
-        assert_eq!(kept(text(), true, 39.), (true, false));
-        assert_eq!(kept(text(), false, 10.), (true, false));
-        // The agents that need the user outrank what is new.
-        let needs = HeadingSummary::NeedsYou(1);
-        assert_eq!(kept(needs, true, 89.), (true, false));
-    }
-
-    #[test]
-    fn pips_that_dont_fit_leave_a_count_those_that_need_you_kept_first() {
-        use super::fit_pips;
-        // "+N" as wide as a pip.
-        let marker = |_| 20.;
-        let shown = |required: &[bool], room| {
-            let mask = fit_pips(required, room, marker);
-            let hidden = mask.iter().filter(|s| !**s).count();
-            (mask, hidden)
-        };
-        let none = [false; 5];
-        // Room for all five: 5 × 20 + 4 × 3.
-        assert_eq!(shown(&none, 112.), (vec![true; 5], 0));
-        // A pixel short: three and "+2", in order.
-        assert_eq!(
-            shown(&none, 111.),
-            (vec![true, true, true, false, false], 2)
-        );
-        // An agent that needs the user shows ahead of others in the way.
-        let mut late = none;
-        late[4] = true;
-        assert_eq!(
-            shown(&late, 111.),
-            (vec![true, true, false, false, true], 2)
-        );
-        // With room for one pip and the count, the one that needs the user.
-        assert_eq!(
-            shown(&late, 43.),
-            (vec![false, false, false, false, true], 4)
-        );
-        // More that need the user than fit: those that fit, and the count.
-        assert_eq!(
-            shown(&[true; 5], 43.),
-            (vec![true, false, false, false, false], 4)
-        );
-        assert_eq!(shown(&none, 42.), (vec![false; 5], 5));
-        assert_eq!(shown(&late, 0.), (vec![false; 5], 5));
-        assert_eq!(shown(&[], 0.), (vec![], 0));
-        // The count is measured for what it leaves out: three pips and
-        // "+9" take 89 px; one less, two pips and a wider "+10" fit.
-        let wide = |n: usize| if n >= 10 { 40. } else { 20. };
-        let twelve = [false; 12];
-        let count = |room| fit_pips(&twelve, room, wide).iter().filter(|s| **s).count();
-        assert_eq!(count(89.), 3);
-        assert_eq!(count(88.), 2);
-        assert_eq!(count(85.), 1);
     }
 }

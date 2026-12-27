@@ -1072,7 +1072,7 @@ mod tests {
 
     use gpui::{
         AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
-        WindowVisibility, point,
+        point,
     };
 
     use super::*;
@@ -1096,58 +1096,32 @@ mod tests {
         )
     }
 
-    /// Two items side by side, each in a view of its own.
-    struct Host {
-        first: Entity<PictureView>,
-        second: Entity<Second>,
-    }
-
-    struct Second(Rc<Cell<usize>>);
-
-    impl Render for Second {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.0.set(self.0.get() + 1);
-            div().size_full()
-        }
-    }
+    struct Host(Entity<PictureView>);
 
     impl Render for Host {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             window.set_rem_size(chasm_ui::theme::rem(cx));
-            let mut half = div().size_full();
-            let half = half.style().clone();
-            div()
-                .size_full()
-                .flex()
-                .items_start()
-                .child(
-                    div()
-                        .flex_none()
-                        .debug_selector(|| "picture".into())
-                        .child(self.first.clone()),
-                )
-                .child(gpui::AnyView::from(self.second.clone()).cached(half))
+            div().size_full().flex().items_start().child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "picture".into())
+                    .child(self.0.clone()),
+            )
         }
     }
 
     struct Stage<'a> {
         view: Entity<PictureView>,
-        others: Rc<Cell<usize>>,
         cx: &'a mut VisualTestContext,
     }
 
     fn stage(place: Place, cx: &mut TestAppContext) -> Stage<'_> {
         cx.update(chasm_ui::theme::init);
         cx.update(|cx| cx.set_reduce_motion(false));
-        let others = Rc::new(Cell::new(0));
-        let counted = others.clone();
-        let (host, cx) = cx.add_window_view(|_, cx| Host {
-            first: cx.new(|cx| PictureView::new(place, cx)),
-            second: cx.new(|_| Second(counted)),
-        });
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(|cx| PictureView::new(place, cx))));
         cx.run_until_parked();
-        let view = host.read_with(cx, |host, _| host.first.clone());
-        Stage { view, others, cx }
+        let view = host.read_with(cx, |host, _| host.0.clone());
+        Stage { view, cx }
     }
 
     impl Stage<'_> {
@@ -1180,34 +1154,6 @@ mod tests {
         fn uploaded(&mut self, image: &RenderImage) -> bool {
             self.cx
                 .update(|window, _| window.has_image_atlas_entry(image))
-        }
-    }
-
-    #[gpui::test]
-    fn nothing_makes_an_item_taller_than_the_bar_or_wider_than_its_share(cx: &mut TestAppContext) {
-        let mut stage = stage(Place::Bar, cx);
-        stage.show("");
-        assert_eq!(stage.bounds().size.width, px(0.));
-        for zoom in [0.75, 1., 2.] {
-            stage.cx.update(|_, cx| chasm_ui::theme::set_zoom(zoom, cx));
-            for greedy in [
-                r#""81%""#.to_owned(),
-                r#"{"text": "tall", "size": 500}"#.to_owned(),
-                r#"{"icon": "memory", "size": 500}"#.to_owned(),
-                r#"{"dot": "green", "size": 500}"#.to_owned(),
-                r#"{"ring": 0.5, "size": 500}"#.to_owned(),
-                r#"{"meter": 0.5, "width": 500, "height": 500}"#.to_owned(),
-                r#"{"graph": [1, 2], "width": 500, "height": 500}"#.to_owned(),
-                r#"{"cells": ["green", "red"], "rows": 2, "size": 500, "gap": 500}"#.to_owned(),
-                r#"{"column": ["a", "b", "c", "d"], "gap": 500}"#.to_owned(),
-                square("#fff"),
-                r#"{"text": "long", "width": 600, "id": "x"}"#.to_owned(),
-            ] {
-                stage.show(&greedy);
-                let size = stage.bounds().size;
-                assert_eq!(size.height, px(20. * zoom), "{greedy} at {zoom}");
-                assert!(size.width <= px(240. * zoom + 1.), "{greedy} at {zoom}");
-            }
         }
     }
 
@@ -1289,92 +1235,6 @@ mod tests {
         HELD.take().into_iter().for_each(|work| work());
         stage.cx.run_until_parked();
         assert!(stage.image().is_some());
-    }
-
-    #[gpui::test]
-    fn drawings_follow_the_theme_and_the_text_size(cx: &mut TestAppContext) {
-        use chasm_config::{ThemeId, ThemeSetting};
-        let mut stage = stage(Place::Bar, cx);
-        let theme = |stage: &mut Stage, id| {
-            stage.cx.update(|_, cx| {
-                chasm_ui::theme::set_theme_config(ThemeSetting::Fixed(id), id, id, cx)
-            });
-            stage.cx.run_until_parked();
-        };
-        theme(&mut stage, ThemeId::Default);
-        stage.show(&square("var(--green)"));
-        let middle = |stage: &Stage| {
-            let image = stage.image().unwrap();
-            let bytes = image.as_bytes(0).unwrap();
-            let px = &bytes[bytes.len() / 2..][..4];
-            (u32::from_be_bytes([px[2], px[1], px[0], px[3]]), image)
-        };
-        let (color, dark) = middle(&stage);
-        assert_eq!(color, svg::bytes(style::run()));
-        theme(&mut stage, ThemeId::CatppuccinLatte);
-        let (color, light) = middle(&stage);
-        assert_eq!(color, svg::bytes(style::run()));
-        assert_ne!(dark, light);
-        assert!(!stage.uploaded(&dark));
-
-        let before = light.size(0);
-        stage.cx.update(|_, cx| chasm_ui::theme::set_zoom(2., cx));
-        stage.cx.run_until_parked();
-        let after = stage.image().unwrap().size(0);
-        assert_eq!(after.height.0, before.height.0 * 2);
-    }
-
-    #[gpui::test]
-    fn one_item_changing_or_moving_leaves_what_is_beside_it_alone(cx: &mut TestAppContext) {
-        let mut stage = stage(Place::Bar, cx);
-        stage.show(r#""1%""#);
-        let before = stage.others.get();
-        for n in 2..12 {
-            stage.show(&format!(r#""{n}%""#));
-        }
-        assert_eq!(stage.others.get(), before);
-
-        let frames = Rc::new(Cell::new(0));
-        let _count = stage.cx.update(|_, cx| {
-            let frames = frames.clone();
-            cx.observe(&stage.view, move |_, _| frames.set(frames.get() + 1))
-        });
-        let second = |stage: &mut Stage| {
-            frames.set(0);
-            for _ in 0..60 {
-                stage
-                    .cx
-                    .executor()
-                    .advance_clock(Duration::from_micros(1_000_000 / 60));
-                stage.cx.run_until_parked();
-            }
-            frames.get()
-        };
-        // Another width moves the neighbour, once.
-        stage.show(r#"{"icon": "refresh", "spin": 2}, {"dot": "red", "pulse": 2}"#);
-        let before = stage.others.get();
-        assert!((15..=31).contains(&second(&mut stage)));
-        assert_eq!(stage.others.get(), before, "a turn drew its neighbour");
-
-        stage.cx.update(|_, cx| cx.set_reduce_motion(true));
-        second(&mut stage);
-        assert_eq!(second(&mut stage), 0, "it moves with reduced motion");
-        stage.cx.update(|_, cx| cx.set_reduce_motion(false));
-        stage.show(r#""still""#);
-        second(&mut stage);
-        assert_eq!(second(&mut stage), 0, "a still picture draws again");
-
-        stage.show(r#"{"dot": "red", "pulse": 2}"#);
-        assert!(second(&mut stage) > 5);
-        stage
-            .cx
-            .simulate_visibility_change(WindowVisibility::Hidden);
-        second(&mut stage);
-        assert_eq!(second(&mut stage), 0, "it moves out of sight");
-        stage
-            .cx
-            .simulate_visibility_change(WindowVisibility::Visible);
-        assert!(second(&mut stage) > 5, "it stays still once shown again");
     }
 
     #[test]

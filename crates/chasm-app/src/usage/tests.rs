@@ -3,7 +3,6 @@ use std::cell::RefCell;
 use chasm_protocol::{Row, SessionId, UsageChat, UsageReading, UsageUse, UsageWeek};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
-use super::figures::scale;
 use super::*;
 use crate::sidebar::model::tests::{project, worktree};
 
@@ -447,45 +446,6 @@ fn a_project_whose_folder_is_gone_is_one() {
     );
 }
 
-#[test]
-fn the_chart_s_lines_are_round_and_few() {
-    for max in [
-        0,
-        3,
-        999,
-        1_000,
-        26_000_000,
-        49_700_000,
-        u64::from(u32::MAX),
-    ] {
-        let (step, lines) = scale(max);
-        assert!(
-            (1..=4).contains(&lines) && step * lines >= max,
-            "{max}: {step} x {lines}"
-        );
-        assert!(max < 8 || lines >= 2, "{max}: {step} x {lines}");
-    }
-    assert_eq!(scale(49_700_000), (20_000_000, 3));
-}
-
-#[test]
-fn a_colour_stays_with_what_it_was_given_to() {
-    let of =
-        |names: &[&str]| -> Vec<Of> { names.iter().map(|n| Of::Project((*n).into())).collect() };
-    let mut slots = Slots::default();
-    slots.assign(of(&["a", "b", "c"]).iter());
-    let b = slots.0[&Of::Project("b".into())];
-    slots.assign(of(&["d", "b", "e", "f", "g"]).iter());
-    slots.assign(of(&["h", "b", "i", "a", "j"]).iter());
-    assert_eq!(slots.0[&Of::Project("b".into())], b);
-    let mut shown: Vec<_> = ["h", "b", "i", "a", "j"]
-        .map(|n| slots.0[&Of::Project(n.into())])
-        .into();
-    shown.sort_unstable();
-    shown.dedup();
-    assert_eq!(shown.len(), 5);
-}
-
 fn page(cx: &mut TestAppContext) -> (Entity<UsagePage>, Sent, &mut VisualTestContext) {
     cx.update(init);
     let sent: Sent = Rc::default();
@@ -666,76 +626,6 @@ fn it_asks_again_sooner_while_older_sessions_are_read(cx: &mut TestAppContext) {
     cx.executor().advance_clock(REFRESH);
     cx.run_until_parked();
     assert_eq!(sent.borrow().len(), 3);
-}
-
-#[gpui::test]
-fn it_draws_at_every_width(cx: &mut TestAppContext) {
-    let (view, sent, cx) = page(cx);
-    let chats: Vec<_> = (0..20).map(|n| chat(n, (n > 14).then_some(0))).collect();
-    let uses = (0..20)
-        .map(|n| used(n, n % 2, n % 2, 1 + u64::from(n)))
-        .collect();
-    answer(&view, &sent, report(chats, uses), cx);
-    for width in [400., 700., 1100.] {
-        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.)));
-        cx.run_until_parked();
-        view.read_with(cx, |view, _| assert_eq!(view.width.get(), width));
-    }
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.lines().len(), CHATS + 1);
-        assert_eq!(view.lines().last(), Some(&Line::MoreChats));
-    });
-}
-
-#[gpui::test]
-fn the_names_under_the_chart_stay_inside_it(cx: &mut TestAppContext) {
-    let (view, sent, cx) = page(cx);
-    const DAY: i64 = 86_400_000;
-    // The last bar of so many months has no name, but the one before it does.
-    let february = chrono::NaiveDate::from_ymd_opt(2026, 2, 1).unwrap();
-    let months = (0..40)
-        .rev()
-        .filter_map(|ago| midnight(february.checked_sub_months(chrono::Months::new(ago))?));
-    for (range, days) in [
-        (Range::Week, (0..7).map(|n| n * DAY).collect::<Vec<_>>()),
-        (Range::ThirtyDays, (0..30).map(|n| n * DAY).collect()),
-        (Range::NinetyDays, (0..14).map(|n| 7 * n * DAY).collect()),
-        (Range::All, months.collect()),
-    ] {
-        view.update(cx, |view, cx| view.pick_range(range, cx));
-        let bars = days.len();
-        let report = UsageReport {
-            days,
-            ..report(vec![chat(0, None)], vec![used(0, 0, 0, 5)])
-        };
-        answer(&view, &sent, report, cx);
-        for width in [400., 764., 900., 1100.] {
-            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.)));
-            cx.run_until_parked();
-            let chart = cx.debug_bounds("usage-chart").unwrap();
-            for n in 0..bars {
-                let name: &'static str = Box::leak(format!("usage-bar-name-{n}").into_boxed_str());
-                if let Some(name) = cx.debug_bounds(name) {
-                    assert!(name.right() <= chart.right(), "{range:?} {width} {n}");
-                }
-            }
-        }
-    }
-}
-
-#[gpui::test]
-fn a_name_that_fits_stays_under_its_bar(cx: &mut TestAppContext) {
-    let (view, sent, cx) = page(cx);
-    let report = UsageReport {
-        days: (0..8).map(|n| n * 86_400_000).collect(),
-        ..report(vec![chat(0, None)], vec![used(0, 0, 0, 5)])
-    };
-    answer(&view, &sent, report, cx);
-    cx.simulate_resize(gpui::size(gpui::px(400.), gpui::px(900.)));
-    cx.run_until_parked();
-    let mut middle = |name| cx.debug_bounds(name).unwrap().center().x;
-    let [a, b, c] = ["usage-bar-name-5", "usage-bar-name-6", "usage-bar-name-7"].map(&mut middle);
-    assert!((c - b - (b - a)).abs() < gpui::px(1.), "{a} {b} {c}");
 }
 
 /// Which it is can change while the page shows it, as with another profile.

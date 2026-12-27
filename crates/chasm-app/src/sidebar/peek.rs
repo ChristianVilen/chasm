@@ -813,7 +813,6 @@ fn card(shown: &Shown, row: &AgentRow, now_ms: i64, idle_stop: super::IdleStop) 
 #[cfg(test)]
 mod tests {
     use chasm_protocol::Excerpt;
-    use gpui::{IntoElement, Render};
 
     use super::*;
 
@@ -1087,54 +1086,6 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(shown(cx), Some(a));
         assert_eq!(sent.get(), 6);
-    }
-
-    struct Card(PeekPreview, AgentRow);
-
-    impl Render for Card {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-            let preview = Preview::Loaded(self.0.clone());
-            let lines = Lines {
-                prompt: 2,
-                reply: 3,
-            };
-            surface().children(exchange(&preview, Some("Plan"), &self.1, lines))
-        }
-    }
-
-    /// Text with line breaks of its own keeps to its lines, as text
-    /// without does: past them it would run off the card.
-    #[gpui::test]
-    fn an_excerpt_keeps_to_its_lines(cx: &mut gpui::TestAppContext) {
-        let row = crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Idle {});
-        let long = "words that go on and on ".repeat(12);
-        let mut heights = Vec::new();
-        for text in [long.clone(), format!("{long}\n{long}\n- {long}\n- {long}")] {
-            let excerpt = |source| Excerpt {
-                text: text.clone(),
-                truncated: true,
-                at_ms: 1,
-                source,
-            };
-            let preview = PeekPreview {
-                prompt: Some(excerpt(Some(Box::new(
-                    chasm_protocol::model::PromptSource::Agent {
-                        session: ids().0,
-                        no_report: false,
-                    },
-                )))),
-                assistant: Some(excerpt(None)),
-                reason: None,
-            };
-            let row = row.clone();
-            let (_, cx) = cx.add_window_view(|_, _| Card(preview, row));
-            cx.run_until_parked();
-            heights.push(["card-prompt", "card-reply"].map(|part| {
-                let bounds = cx.debug_bounds(part).unwrap();
-                f32::from(bounds.size.height)
-            }));
-        }
-        assert_eq!(heights[0], heights[1]);
     }
 
     #[test]

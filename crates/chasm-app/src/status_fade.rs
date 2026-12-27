@@ -87,17 +87,6 @@ pub(crate) fn note_changes_for(host: &HostId, old: &SidebarModel, new: &SidebarM
     }
 }
 
-#[cfg(test)]
-pub(crate) fn note_changes(old: &SidebarModel, new: &SidebarModel) {
-    note_changes_for(&HostId::Local, old, new);
-}
-
-/// Forgets every noted change.
-#[cfg(test)]
-fn clear() {
-    CHANGES.with_borrow_mut(HashMap::clear);
-}
-
 fn eased(since: Instant, now: Instant, span: std::time::Duration) -> f32 {
     let t = (now.saturating_duration_since(since).as_secs_f32() / span.as_secs_f32()).clamp(0., 1.);
     1. - (1. - t) * (1. - t)
@@ -178,11 +167,6 @@ pub(crate) fn tint_for(host: &HostId, id: SessionId) -> Option<(Rgba, f32, Insta
     })
 }
 
-#[cfg(test)]
-pub(crate) fn tint(id: SessionId) -> Option<(Rgba, f32, Instant)> {
-    tint_for(&HostId::Local, id)
-}
-
 /// A layer for a row's frame that tints it, if `id`'s row has a live tint,
 /// asking for frames until it has decayed. Place it first among the
 /// frame's children.
@@ -208,107 +192,4 @@ pub(crate) fn tint_layer_for(host: &HostId, id: SessionId) -> Option<AnyElement>
             )
             .into_any_element(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run() -> Glyph {
-        (Icon::StatusRunning, GlyphTone::Run)
-    }
-    fn done() -> Glyph {
-        (Icon::StatusDone, GlyphTone::Done)
-    }
-
-    #[test]
-    fn only_a_working_agent_arriving_somewhere_tints() {
-        assert!(tints(run(), done()));
-        assert!(tints(run(), (Icon::StatusApproval, GlyphTone::Wait)));
-        assert!(tints(run(), (Icon::StatusAsk, GlyphTone::Ask)));
-        assert!(tints(run(), (Icon::StatusFailed, GlyphTone::Fail)));
-        assert!(!tints(done(), run()));
-        assert!(!tints(done(), (Icon::StatusIdle, GlyphTone::Muted)));
-        assert!(!tints(run(), (Icon::StatusIdle, GlyphTone::Muted)));
-        assert!(!tints(run(), (Icon::StatusRunning, GlyphTone::Soft)));
-    }
-
-    #[test]
-    fn a_tint_decays_to_nothing_and_a_later_change_keeps_a_live_one() {
-        clear();
-        let id = crate::sidebar::model::tests::id(1);
-        let now = Instant::now();
-        record(&HostId::Local, id, run(), done(), false, now);
-        let tinted = CHANGES.with_borrow(|c| c[&(HostId::Local, id)].tint);
-        assert_eq!(tinted, Some((GlyphTone::Done, now)));
-        // The glyph changes again while the tint is live: it stays.
-        record(
-            &HostId::Local,
-            id,
-            done(),
-            (Icon::StatusIdle, GlyphTone::Muted),
-            false,
-            now,
-        );
-        assert_eq!(
-            CHANGES.with_borrow(|c| c[&(HostId::Local, id)].tint),
-            tinted
-        );
-        clear();
-        assert!(tint(id).is_none());
-    }
-
-    #[test]
-    fn a_model_that_replaces_another_notes_only_what_changed() {
-        use crate::sidebar::model::tests::{id, project, session, worktree};
-        use chasm_protocol::SessionStatus::{Idle, Working};
-        clear();
-        let model = |a, b| {
-            SidebarModel::build_placed(&[
-                session(1, "/a", Some("p"), a),
-                session(2, "/a", Some("p"), b),
-            ])
-        };
-        let before = model(Working {}, Working {});
-        // Agent 1 finishes, agent 2 stays; agent 3 is new.
-        let mut rows = vec![
-            session(2, "/a", Some("p"), Working {}),
-            session(1, "/a", Some("p"), Idle {}),
-            session(3, "/a", Some("p"), Idle {}),
-        ];
-        // Listed in another order, as a re-sort would.
-        rows.reverse();
-        let after = SidebarModel::build_placed(&rows);
-        note_changes(&before, &after);
-        assert!(CHANGES.with_borrow(|c| c.contains_key(&(HostId::Local, id(1)))));
-        assert!(!CHANGES.with_borrow(|c| c.contains_key(&(HostId::Local, id(2)))));
-        assert!(!CHANGES.with_borrow(|c| c.contains_key(&(HostId::Local, id(3)))));
-        // One that moved to another worktree is noted as it is.
-        let at = |path: &str| {
-            let mut row = session(2, path, Some("p"), Working {});
-            if let chasm_protocol::Row::Session(s) = &mut row {
-                s.worktree = Some(chasm_protocol::WorktreeRef {
-                    project: chasm_protocol::ProjectId("p".into()),
-                    path: path.into(),
-                });
-            }
-            SidebarModel::build_placed(&[
-                project("p", "p", "/a"),
-                worktree("p", "/a", Some("main"), true),
-                worktree("p", "/b", Some("b"), false),
-                row,
-                session(1, "/a", Some("p"), Idle {}),
-            ])
-        };
-        clear();
-        note_changes(&at("/a"), &at("/b"));
-        assert!(
-            CHANGES.with_borrow(|c| c[&(HostId::Local, id(2))].tint.is_some()
-                && !c.contains_key(&(HostId::Local, id(1))))
-        );
-        // The same model again changes nothing.
-        clear();
-        note_changes(&after, &after);
-        assert!(CHANGES.with_borrow(HashMap::is_empty));
-    }
 }

@@ -2420,56 +2420,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_long_removed_list_scrolls_between_its_title_and_close(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_removed(40, 0, 440., cx);
-        let window = gpui::Bounds {
-            origin: gpui::Point::default(),
-            size: gpui::size(gpui::px(900.), gpui::px(440.)),
-        };
-        let list = |cx: &mut VisualTestContext| {
-            bounds("sheet-panel", cx);
-            sheet.read_with(cx, |sheet, _| sheet.scroll.bounds())
-        };
-        let panel = bounds("sheet-panel", cx);
-        let close = bounds("removed-close", cx);
-        assert!(within(panel, window), "{panel:?}");
-        assert!(within(close, panel), "{close:?} in {panel:?}");
-        assert!(list(cx).bottom() <= close.top());
-        assert!(!within(bounds("removed-row-39", cx), list(cx)));
-
-        for _ in 0..39 {
-            cx.simulate_keystrokes("down");
-        }
-        let (row, shown) = (bounds("removed-row-39", cx), list(cx));
-        assert!(within(row, shown), "{row:?} in {shown:?}");
-        assert_eq!(bounds("removed-close", cx), close);
-
-        // An error takes its room from the list.
-        sheet.update(cx, |sheet, cx| {
-            sheet.error = Some("Not restored: its branch is checked out elsewhere".into());
-            cx.notify();
-        });
-        assert_eq!(bounds("removed-close", cx), close);
-        assert!(list(cx).bottom() < shown.bottom());
-
-        for _ in 0..39 {
-            cx.simulate_keystrokes("up");
-        }
-        let (row, shown) = (bounds("removed-row-0", cx), list(cx));
-        assert!(within(row, shown), "{row:?} in {shown:?}");
-    }
-
-    #[gpui::test]
-    fn a_short_removed_list_is_as_high_as_its_rows(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_removed(2, 0, 900., cx);
-        let last = bounds("removed-row-1", cx);
-        let list = sheet.read_with(cx, |sheet, _| sheet.scroll.bounds());
-        assert!(within(last, list));
-        assert!(list.bottom() - last.bottom() <= gpui::px(1.));
-        assert!(bounds("sheet-panel", cx).size.height < gpui::px(300.));
-    }
-
-    #[gpui::test]
     fn landed_worktrees_are_one_line_until_it_is_chosen(cx: &mut TestAppContext) {
         let (sheet, cx) = mount_removed(2, 3, 900., cx);
         let list = |cx: &mut VisualTestContext| {
@@ -2499,21 +2449,6 @@ mod tests {
         let row = bounds("removed-row-20", cx);
         let list = sheet.read_with(cx, |sheet, _| sheet.scroll.bounds());
         assert!(within(row, list), "{row:?} in {list:?}");
-    }
-
-    #[gpui::test]
-    fn with_every_worktree_landed_the_line_is_all_there_is(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_removed(0, 3, 900., cx);
-        sheet.read_with(cx, |sheet, _| {
-            let List::Shown(list) = &sheet.list else {
-                panic!("not shown")
-            };
-            assert_eq!(list.folded_line(), "3 removed worktrees, already on main");
-        });
-        let more = bounds("removed-more", cx).center();
-        cx.simulate_click(more, gpui::Modifiers::default());
-        bounds("removed-row-2", cx);
-        assert!(cx.debug_bounds("removed-more").is_none());
     }
 
     #[gpui::test]

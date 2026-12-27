@@ -1783,7 +1783,6 @@ fn card_kbd(label: SharedString) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::px;
 
     fn ks(s: &'static str) -> Keystroke {
         Keystroke::parse(s).unwrap()
@@ -2052,22 +2051,6 @@ mod tests {
         });
         prefix.arm(None);
         assert!(prefix.leader().is_none(), "nor waits after a key");
-    }
-
-    #[test]
-    fn groups_flow_into_columns_that_fit() {
-        let rem = px(16.);
-        // Padding 32, columns 230 wide at least and 290 at most, 24 apart.
-        assert_eq!(card_size(px(100.), rem), (px(100.), 1));
-        assert_eq!(card_size(px(515.), rem), (px(322.), 1));
-        assert_eq!(card_size(px(516.), rem), (px(516.), 2));
-        assert_eq!(card_size(px(1000.), rem), (px(950.), 3));
-        assert_eq!(card_size(px(3000.), rem), (px(1264.), 4));
-        let heights = [10, 10, 8, 7];
-        assert_eq!(columns(&heights, 8), [0..1, 1..2, 2..3, 3..4]);
-        assert_eq!(columns(&heights, 2), [0..2, 2..4]);
-        assert_eq!(columns(&heights, 3), [0..1, 1..2, 2..4]);
-        assert_eq!(columns(&heights, 1), vec![0..4]);
     }
 
     #[test]

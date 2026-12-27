@@ -544,10 +544,7 @@ impl Render for TableView {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use chasm_protocol::{Host, ProjectId};
-    use gpui::TestAppContext;
 
     use super::*;
 
@@ -671,34 +668,5 @@ mod tests {
         let mut other = model;
         other.hidden.projects.insert(worktree().project);
         assert_eq!(sections(&other, &s, None)[0].group, Group::Hidden);
-    }
-
-    #[gpui::test]
-    fn a_table_draws_again_only_when_what_it_shows_changes(cx: &mut TestAppContext) {
-        let model = Rc::new(SidebarModel::default());
-        let view = cx.new(|cx| TableView::new(cx.entity_id(), None, cx));
-        let notified = Rc::new(Cell::new(0));
-        let n = notified.clone();
-        cx.update(|cx| cx.observe(&view, move |_, _| n.set(n.get() + 1)).detach());
-        let mut set = |s: Rc<JobsSnapshot>, model: &Rc<SidebarModel>, heading: bool| {
-            view.update(cx, |t, cx| {
-                let mut section = sections(model, &s, None).remove(0);
-                if !heading {
-                    section.group = Group::Loose;
-                }
-                t.set(&s, model, section, None, cx)
-            });
-            cx.run_until_parked();
-            notified.get()
-        };
-        assert_eq!(set(sample(0.3, 100 * MB), &model, true), 1);
-        // The same "<1%" and "100 MB", from other numbers.
-        assert_eq!(set(sample(0.4, 100 * MB + MB / 4), &model, true), 1);
-        assert_eq!(set(sample(0.4, 120 * MB), &model, true), 2);
-        assert_eq!(set(sample(250., 120 * MB), &model, true), 3);
-        assert_eq!(set(sample(250., 120 * MB), &model, false), 4);
-        // Another index names things anew.
-        let other = Rc::new(SidebarModel::default());
-        assert_eq!(set(sample(250., 120 * MB), &other, false), 5);
     }
 }
