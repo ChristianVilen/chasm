@@ -188,6 +188,7 @@ pub(crate) fn activity(shared: &Shared, path: &Path, committed_ms: Option<i64>) 
                     // Its output, input, and its end.
                     for name in [
                         chasm_run::session_dir::OUT,
+                        chasm_run::session_dir::OUT_PACKED,
                         chasm_run::session_dir::IN_LOG,
                         chasm_run::session_dir::EXIT,
                     ] {

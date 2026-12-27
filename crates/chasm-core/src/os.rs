@@ -271,6 +271,93 @@ fn cannot_clone(e: rustix::io::Errno) -> std::io::Error {
     }
 }
 
+/// The bytes the user can still write on the file system `path` is on, if it
+/// tells.
+pub fn free_bytes(path: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let stat = rustix::fs::statvfs(path).ok()?;
+        Some(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+    #[cfg(windows)]
+    {
+        windows::free_bytes(path)
+    }
+}
+
+/// Keeps what is read of and written to `file` from here on out of memory
+/// where the system can, so that reading it back reads the disk, and reading
+/// a lot leaves other files in memory. Synced writes only, on Linux.
+pub fn uncached(file: &fs::File) {
+    #[cfg(target_os = "macos")]
+    let _ = rustix::fs::fcntl_nocache(file, true);
+    #[cfg(target_os = "linux")]
+    let _ = rustix::fs::fadvise(file, 0, None, rustix::fs::Advice::DontNeed);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = file;
+}
+
+/// Whether the machine runs on its battery.
+pub fn on_battery() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::on_battery()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(supplies) = fs::read_dir("/sys/class/power_supply") else {
+            return false;
+        };
+        supplies.flatten().any(|supply| {
+            let is = |name: &str, value: &str| {
+                fs::read_to_string(supply.path().join(name)).is_ok_and(|v| v.trim() == value)
+            };
+            // A mouse's or a keyboard's is of scope `Device`.
+            is("type", "Battery") && is("status", "Discharging") && !is("scope", "Device")
+        })
+    }
+    #[cfg(windows)]
+    {
+        windows::on_battery()
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::ffi::{c_char, c_void};
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOPSCopyPowerSourcesInfo() -> *const c_void;
+        fn IOPSGetProvidingPowerSourceType(info: *const c_void) -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringGetCString(s: *const c_void, to: *mut c_char, len: isize, encoding: u32) -> u8;
+        fn CFRelease(cf: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100;
+
+    pub fn on_battery() -> bool {
+        let mut name = [0; 64];
+        // SAFETY: `info` is released once, after the string it owns was
+        // copied into `name`, whose length is passed.
+        let copied = unsafe {
+            let info = IOPSCopyPowerSourcesInfo();
+            if info.is_null() {
+                return false;
+            }
+            let of = IOPSGetProvidingPowerSourceType(info);
+            let copied = !of.is_null()
+                && CFStringGetCString(of, name.as_mut_ptr(), name.len() as isize, UTF8) != 0;
+            CFRelease(info);
+            copied
+        };
+        // SAFETY: CFStringGetCString ended it with a NUL.
+        copied && unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) } == c"Battery Power"
+    }
+}
+
 /// This thread's disk access at the lowest priority while it lives, so that
 /// reading a lot doesn't slow what the user is doing; the priority before
 /// after. Does nothing where a thread has none.

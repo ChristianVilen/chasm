@@ -1,4 +1,5 @@
-//! Streaming reads of a run's spool: `out.bin` by byte range and the framed
+//! Streaming reads of a run's spool: its output by byte range, from
+//! `out.bin` or its compressed form ([`crate::packed`]), and the framed
 //! logs (`in.log`, `out.idx`, `life.log`) record by record, so recovery's
 //! memory doesn't grow with a run's length.
 //!
@@ -12,11 +13,14 @@ use chasm_core::os::FileExt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use chasm_run::session_dir::SessionLock;
+use chasm_run::session_dir::{OUT, OUT_PACKED, SessionLock};
 use chasm_shim_protocol::framing::{self, HEADER_LEN};
 use chasm_shim_protocol::{Error, decode_msg};
 use serde::de::DeserializeOwned;
+
+use crate::packed::Packed;
 
 const CHUNK: usize = 64 * 1024;
 
@@ -260,12 +264,61 @@ impl Read for At<'_> {
     }
 }
 
-/// Calls `chunk` with the bytes of `out.bin` at `path` from offset `from`,
-/// in order, up to `to` or, without it, the end of the file. Returns the
-/// offset reached. A missing file reads as empty; a file that ends before
-/// `to` is an `UnexpectedEof` error.
+/// The output of a run, open for reading.
+enum Out {
+    Raw(File),
+    Packed(Packed),
+}
+
+/// Opens the output of the run in `dir`: `out.bin`, or `out.bin.zst` once it
+/// took its place. `out.bin` is deleted last, so it is looked for first.
+fn open_out(dir: &Path) -> io::Result<Out> {
+    match File::open(dir.join(OUT)) {
+        Ok(file) => Ok(Out::Raw(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Packed::open(File::open(dir.join(OUT_PACKED))?).map(Out::Packed)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// How much output a run has, and when it was last written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutStat {
+    pub len: u64,
+    pub modified: SystemTime,
+}
+
+/// [`OutStat`] of the run in `dir`, compressed or not.
+pub fn out_stat(dir: &Path) -> io::Result<OutStat> {
+    let (len, meta) = match open_out(dir)? {
+        Out::Raw(file) => {
+            let meta = file.metadata()?;
+            (meta.len(), meta)
+        }
+        Out::Packed(packed) => (packed.len(), packed.metadata()?),
+    };
+    Ok(OutStat {
+        len,
+        modified: meta.modified()?,
+    })
+}
+
+/// The file holding the output of the run in `dir`.
+pub fn out_path(dir: &Path) -> PathBuf {
+    let (raw, packed) = (dir.join(OUT), dir.join(OUT_PACKED));
+    if !raw.exists() && packed.exists() {
+        return packed;
+    }
+    raw
+}
+
+/// Calls `chunk` with the output of the run in `dir` from offset `from`, in
+/// order, up to `to` or, without it, the end, whether it is compressed or
+/// not. Returns the offset reached. A missing file reads as empty; output
+/// that ends before `to` is an `UnexpectedEof` error.
 pub fn read_out(
-    path: &Path,
+    dir: &Path,
     from: u64,
     to: Option<u64>,
     mut chunk: impl FnMut(u64, &[u8]) -> io::Result<()>,
@@ -273,12 +326,34 @@ pub fn read_out(
     if to.is_some_and(|to| to <= from) {
         return Ok(from);
     }
-    let file = match File::open(path) {
-        Ok(file) => file,
+    let out = match open_out(dir) {
+        Ok(out) => out,
         Err(e) if e.kind() == io::ErrorKind::NotFound && to.is_none() && from == 0 => {
             return Ok(0);
         }
         Err(e) => return Err(e),
+    };
+    let ends = |at: u64, end: u64| {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("the output ends at {at}, before {end}"),
+        )
+    };
+    let file = match out {
+        Out::Raw(file) => file,
+        Out::Packed(packed) => {
+            let end = to.unwrap_or(packed.len());
+            let reached = packed.read(from, end, |at, block| {
+                for (i, part) in block.chunks(CHUNK).enumerate() {
+                    chunk(at + (i * CHUNK) as u64, part)?;
+                }
+                Ok(())
+            })?;
+            return match reached < end {
+                true => Err(ends(reached, end)),
+                false => Ok(reached),
+            };
+        }
     };
     let end = match to {
         Some(to) => to,
@@ -293,10 +368,7 @@ pub fn read_out(
             n => n?,
         };
         if n == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!("out.bin ends at {offset}, before {end}"),
-            ));
+            return Err(ends(offset, end));
         }
         chunk(offset, &buf[..n])?;
         offset += n as u64;
@@ -526,11 +598,14 @@ mod tests {
     fn out_is_read_by_range() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("out.bin");
-        assert_eq!(read_out(&path, 0, None, |_, _| unreachable!()).unwrap(), 0);
+        assert_eq!(
+            read_out(tmp.path(), 0, None, |_, _| unreachable!()).unwrap(),
+            0
+        );
         let bytes: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
         fs::write(&path, &bytes).unwrap();
         let mut got = Vec::new();
-        let end = read_out(&path, 10, Some(150_000), |offset, chunk| {
+        let end = read_out(tmp.path(), 10, Some(150_000), |offset, chunk| {
             assert_eq!(offset, 10 + got.len() as u64);
             got.extend_from_slice(chunk);
             Ok(())
@@ -539,13 +614,13 @@ mod tests {
         assert_eq!(end, 150_000);
         assert_eq!(got, bytes[10..150_000]);
         let mut rest = 0;
-        let end = read_out(&path, 150_000, None, |_, c| {
+        let end = read_out(tmp.path(), 150_000, None, |_, c| {
             rest += c.len();
             Ok(())
         })
         .unwrap();
         assert_eq!((end, rest), (200_000, 50_000));
-        let err = read_out(&path, 0, Some(200_001), |_, _| Ok(())).unwrap_err();
+        let err = read_out(tmp.path(), 0, Some(200_001), |_, _| Ok(())).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 }

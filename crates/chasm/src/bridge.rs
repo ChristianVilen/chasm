@@ -863,7 +863,7 @@ fn take_incoming(paths: &ChannelPaths, stall: Duration) -> io::Result<BulkStored
         return Err(invalid("the file wasn't named"));
     };
     let mut file = Incoming::new(paths, &name)?;
-    if let Some(free) = free_bytes(&paths.data_dir)
+    if let Some(free) = chasm_core::os::free_bytes(&paths.data_dir)
         && free.saturating_sub(DISK_RESERVE) < bytes
     {
         return Err(io::Error::other(format!(
@@ -1686,7 +1686,7 @@ fn run_transfer_upload(
 
     // Free-disk-space check for remaining bytes (plus small headroom).
     let need = (expected_bytes.saturating_sub(resume_offset)).saturating_add(4 << 20);
-    if let Some(free) = free_bytes(&staging_dir)
+    if let Some(free) = chasm_core::os::free_bytes(&staging_dir)
         && free < need
     {
         emit_error(
@@ -2255,26 +2255,6 @@ fn empty_sha256() -> String {
 fn sync_dir(dir: &Path) {
     if let Ok(f) = File::open(dir) {
         let _ = f.sync_all();
-    }
-}
-
-fn free_bytes(path: &Path) -> Option<u64> {
-    #[cfg(unix)]
-    {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
-        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-            return None;
-        }
-        #[allow(clippy::unnecessary_cast)]
-        Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        None
     }
 }
 

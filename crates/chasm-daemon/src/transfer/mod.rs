@@ -835,7 +835,7 @@ fn stage_begin(
     let dir = staging_dir(shared);
     ensure_private_dir(&dir).map_err(err_internal)?;
     let need = manifest.bundle_bytes.saturating_add(FREE_SPACE_HEADROOM);
-    if let Some(free) = free_bytes(&dir)
+    if let Some(free) = chasm_core::os::free_bytes(&dir)
         && free < need
     {
         return Err(Rejection::Internal {
@@ -2056,26 +2056,6 @@ fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
-}
-
-fn free_bytes(path: &Path) -> Option<u64> {
-    #[cfg(unix)]
-    {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
-        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-            return None;
-        }
-        #[allow(clippy::unnecessary_cast)]
-        Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        None
-    }
 }
 
 pub(super) fn err_internal(e: impl std::fmt::Display) -> Rejection {

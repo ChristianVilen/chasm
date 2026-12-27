@@ -243,6 +243,7 @@ fn an_upgrade_counts_pi_s_chats_again() {
                  INSERT INTO chat_usage_read VALUES ('{SESSION}', 1, 9, '{{}}');
                  DROP TABLE deleted_sessions;
                  ALTER TABLE run_jsonl DROP COLUMN clone_tried;
+                 ALTER TABLE runs DROP COLUMN packed;
                  PRAGMA user_version = 49;",
             ))
             .unwrap();

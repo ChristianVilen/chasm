@@ -823,3 +823,153 @@ fn an_image_a_tool_returned_is_read_back() {
     let dir = live.env.paths.data_dir.join("sessions").join(&session);
     assert!(path.starts_with(dir), "{path:?}");
 }
+
+/// The output of a run is compressed once the run has ended, not before,
+/// and is read as it was: raw lines, the timeline built anew, a tool's whole
+/// output and its image. The session then goes on in a new run.
+#[test]
+fn an_ended_runs_output_is_compressed_and_reads_as_before() {
+    use base64::Engine as _;
+    use chasm_protocol::{FetchBody, FetchReq};
+    use session_dir::{OUT, OUT_PACKED};
+    // Nothing is compressed on a battery.
+    if chasm_core::os::on_battery() {
+        return;
+    }
+    const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a918";
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x20\0\0\0\x10".to_vec();
+    png.extend((0..200_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8));
+    let image = serde_json::json!({"type": "image", "source": {
+        "type": "base64", "media_type": "image/png",
+        "data": base64::engine::general_purpose::STANDARD.encode(&png)}});
+    let long: String = (0..60_000).map(|i| format!("line {i}\n")).collect();
+    let call = |n: u32, name: &str, input: serde_json::Value| {
+        serde_json::json!({"type": "assistant", "message": {"model": "m", "id": format!("msg_{n}"),
+            "type": "message", "role": "assistant", "content": [{"type": "tool_use",
+            "id": format!("tu_{n}"), "name": name, "input": input}]},
+            "parent_tool_use_id": null, "session_id": SID, "uuid": format!("msg_{n}-u")})
+    };
+    let returned = |n: u32, content: serde_json::Value| {
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": format!("tu_{n}"), "content": content}]},
+            "parent_tool_use_id": null, "session_id": SID, "uuid": format!("tr_{n}-u")})
+    };
+    let init = serde_json::json!({"type": "system", "subtype": "init", "cwd": "/tmp",
+        "session_id": SID, "tools": [], "model": "m", "permissionMode": "default",
+        "uuid": "init-u"});
+    let result = serde_json::json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": "ok", "stop_reason": "end_turn", "num_turns": 1, "session_id": SID});
+    let first = [
+        format!(">>> {}", user_line("Look.")),
+        init.to_string(),
+        call(
+            1,
+            "Read",
+            serde_json::json!({"file_path": "/tmp/a/shot.png"}),
+        )
+        .to_string(),
+        returned(1, serde_json::json!([image])).to_string(),
+        call(2, "Bash", serde_json::json!({"command": "seq"})).to_string(),
+        returned(2, serde_json::json!(long)).to_string(),
+        result.to_string(),
+        format!(">>> {}", user_line("Stop.")),
+        format!(
+            "### append $FAKE_CLAUDE_DIR/projects/-tmp/{SID}.jsonl \
+             {{\"type\":\"user\",\"sessionId\":\"{SID}\",\"uuid\":\"u\",\"parentUuid\":null}}"
+        ),
+        "### exit 0\n".to_owned(),
+    ]
+    .join("\n");
+    let second = [
+        format!(">>> {}", user_line("Again.")),
+        init.to_string(),
+        result.to_string(),
+        "### exit 0\n".to_owned(),
+    ]
+    .join("\n");
+    let mut live = Live::with_config(&[&first, &second], &[], "retention:\n  prune_every: 1s\n");
+    let (session, run) = live.new_session();
+    let dir = live.dir(&session, &run);
+    live.sent(&session, &user_line("Look."));
+    wait_until("the turn to end", || {
+        let state = live.live_state(&session);
+        state.last_turn_end.is_some()
+    });
+    // Some passes go by.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(dir.join(OUT).exists() && !dir.join(OUT_PACKED).exists());
+    let raw = fs::read(dir.join(OUT)).unwrap();
+
+    live.sent(&session, &user_line("Stop."));
+    let before = wait_ended(&live, &session);
+    wait_until("the output to be compressed", || !dir.join(OUT).exists());
+    let packed = fs::metadata(dir.join(OUT_PACKED)).unwrap().len();
+    assert!(packed < raw.len() as u64 / 2, "{packed}");
+    let mut out = Vec::new();
+    chasm_daemon::spool::read_out(&dir, 0, None, |_, bytes| {
+        out.extend_from_slice(bytes);
+        Ok(())
+    })
+    .unwrap();
+    assert!(out.starts_with(&raw));
+    let timeline = live.timeline(&session);
+
+    // With what was built of the output before gone.
+    live.kill9();
+    for name in ["cache.sqlite", "cache.sqlite-wal", "cache.sqlite-shm"] {
+        let _ = fs::remove_file(live.env.paths.data_dir.join(name));
+    }
+    live.start();
+    assert_eq!(lines(&live.tail(&session)), lines(&before));
+    wait_until("the timeline", || {
+        live.timeline(&session).len() >= timeline.len()
+    });
+    assert_eq!(live.timeline(&session), timeline);
+    let mut app = support::app::App::new(&live);
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    app.wait("the index", |app| {
+        (app.store.get(index)).is_some_and(|t| t.is_current())
+    });
+    let id: SessionId = session.parse().unwrap();
+    let called = |n: usize| {
+        let calls = timeline
+            .iter()
+            .filter(|(_, i)| matches!(i.body, ItemBody::ToolCall { .. }));
+        calls.map(|(_, i)| i.id.clone()).nth(n).unwrap()
+    };
+    let mut read = String::new();
+    while read.len() < long.len() {
+        let got = app.fetch(FetchReq::ItemContent {
+            session: id,
+            item: called(1),
+            offset: read.len() as u64,
+            max: 1 << 20,
+        });
+        let Ok(FetchBody::ItemContent { text, .. }) = got else {
+            panic!("{got:?}\n{}", live.log());
+        };
+        read += &text;
+    }
+    assert!(read == long);
+    let got = app.fetch(FetchReq::ToolImage {
+        session: id,
+        item: called(0),
+        index: 0,
+    });
+    let Ok(FetchBody::ToolImage { path }) = got else {
+        panic!("{got:?}\n{}", live.log());
+    };
+    assert!(fs::read(&path).unwrap() == png);
+
+    match live.ctl(Ctl::Resume {
+        session_id: session.clone(),
+    }) {
+        Response::Resumed { .. } => {}
+        other => panic!("{other:?}\n{}", live.log()),
+    }
+    live.sent(&session, &user_line("Again."));
+    assert_eq!(wait_ended(&live, &session).run_id, "2");
+    let after = live.timeline(&session);
+    assert_eq!(after[..timeline.len()], timeline[..]);
+    assert!(after.len() > timeline.len());
+}

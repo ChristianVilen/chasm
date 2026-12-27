@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use chasm_core::channel::ChannelPaths;
 use chasm_model::RunSeq;
-use chasm_run::session_dir::{self, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT, OUT_IDX};
+use chasm_run::session_dir::{self, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT_IDX};
 use chasm_run::{RUNS_DIR, SESSIONS_DIR, run_dir};
 
 use crate::spool::{self, Follower, LogEnd};
@@ -87,7 +87,7 @@ impl RunSource {
         to: Option<u64>,
         chunk: &mut dyn FnMut(u64, &[u8]) -> io::Result<()>,
     ) -> io::Result<u64> {
-        spool::read_out(&self.dir(session, run).join(OUT), from, to, chunk)
+        spool::read_out(&self.dir(session, run), from, to, chunk)
     }
 
     /// Up to `limit` records of `out.idx` from position `from`, a `valid_len` an

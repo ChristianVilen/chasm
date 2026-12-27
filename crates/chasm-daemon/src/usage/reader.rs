@@ -7,7 +7,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use chasm_history::{Harness, Source};
 use chasm_model::{PlanSpan, PlanWindow, RunSeq, parse_time};
 use chasm_protocol::UsageReading;
 use chasm_run::lines::{LineSplitter, Record};
-use chasm_run::session_dir::{CHILD, ChildInfo, OUT};
+use chasm_run::session_dir::{CHILD, ChildInfo};
 use memchr::memmem;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -27,6 +27,7 @@ use super::prices::Prices;
 use super::{Flags, Msg, store, totals};
 use crate::Shared;
 use crate::source::RunSource;
+use crate::spool::{self, OutStat};
 
 /// How often it all is looked over while nobody asks: often enough that no
 /// harness deletes a log unread.
@@ -289,7 +290,8 @@ impl Reader {
         for chat in chats.iter().filter(|c| c.harness == Harness::Claude) {
             self.attend()?;
             for run in &chat.runs {
-                if written_ms(&source.dir(&chat.session, *run).join(OUT)) < since {
+                let out = spool::out_stat(&source.dir(&chat.session, *run));
+                if out.map_or(i64::MIN, |out| written_ms(&out)) < since {
                     continue;
                 }
                 let mut found = Vec::new();
@@ -537,8 +539,9 @@ fn limit_report(line: &[u8]) -> Option<(i64, Vec<PlanWindow>)> {
     Some((at, chasm_claude::plan_windows(&line["rate_limit_info"])))
 }
 
-fn written_ms(path: &Path) -> i64 {
-    Stat::of(path).map_or(i64::MIN, |s| s.mtime_ns / 1_000_000)
+fn written_ms(out: &OutStat) -> i64 {
+    let since = out.modified.duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |t| t.as_millis() as i64)
 }
 
 /// Those of `logs` that aren't as they were `read`, latest first.
@@ -588,14 +591,13 @@ fn chats(chasm: &Connection, source: &RunSource) -> Result<Vec<Chat>, Halt> {
         let Some(last) = runs.last() else {
             continue;
         };
-        let end: PathBuf = source.dir(&session, *last).join(OUT);
-        let Ok(stat) = Stat::of(&end) else {
+        let Ok(out_stat) = spool::out_stat(&source.dir(&session, *last)) else {
             continue;
         };
-        let written_ms = stat.mtime_ns / 1_000_000;
+        let written_ms = written_ms(&out_stat);
         let counted: Option<(u32, i64)> = (r.get::<_, Option<u32>>(3)?).zip(r.get(4)?);
         out.push(Chat {
-            stale: counted != Some((last.0, stat.size as i64)),
+            stale: counted != Some((last.0, out_stat.len as i64)),
             profile: r.get(1)?,
             session,
             harness,

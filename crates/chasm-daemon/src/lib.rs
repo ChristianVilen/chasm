@@ -112,6 +112,7 @@ pub mod singleton;
 pub mod sink;
 
 pub use chasm_core::skill;
+mod packed;
 mod refs_memo;
 pub mod report;
 mod script;

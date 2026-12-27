@@ -5,6 +5,9 @@
 //!   same bytes as Claude's own file, or its beginning, become clones of it,
 //!   which share its blocks. A run that ends clones its transcript itself;
 //!   this is for the copies made before it did.
+//! - **The output of runs** that ended, `out.bin`, is compressed to
+//!   `out.bin.zst` ([`crate::packed`]), which [`crate::spool`] reads by the
+//!   same offsets.
 //!
 //! A pass runs on a thread of its own every `retention.prune_every`, one file
 //! at a time, resting after each for longer than it took. What it did is kept
@@ -16,18 +19,37 @@
 //! back equal to it, in one rename. So whatever stops a pass, the old file or
 //! the new is there whole, and the next pass clears what was left half made.
 //! Claude's own files are only read.
+//!
+//! Output is compressed only once its run's end is recorded and its shim has
+//! let go of the run's lock, which a shim of any build holds for its whole
+//! life. Nothing writes to it after that: a session that goes on does so in a
+//! new run. `out.bin` is deleted last, and while it is there it is what is
+//! read.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Weak};
 use std::thread;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
-use chasm_core::os::{ThrottledDisk, clone_file, file_identity};
+use chasm_core::os::{
+    FileExt, ThrottledDisk, clone_file, file_identity, free_bytes, on_battery, uncached,
+};
+use chasm_model::RunSeq;
+use chasm_run::session_dir::{OUT, OUT_PACKED, SessionLock};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Shared;
+use crate::packed::{self, Packed};
+use crate::source::{RunSource, parse_run};
+
+/// Output shorter than this stays as it is: there is little to save.
+const WORTHWHILE: u64 = 64 << 10;
+
+/// Space left free besides the file being made, for everything else that
+/// writes meanwhile.
+const SPARE: u64 = 512 << 20;
 
 /// How many times as long as a file took a pass rests after it.
 const REST: u32 = 4;
@@ -53,6 +75,7 @@ pub(crate) fn spawn(shared: Weak<Shared>) {
                     continue;
                 }
                 clone_transcripts(&shared);
+                pack_outputs(&shared);
             }
         });
 }
@@ -90,6 +113,70 @@ fn clone_transcripts(shared: &Weak<Shared>) {
     if cloned > 0 {
         eprintln!("chasmd: made {cloned} transcript copies clones ({bytes} bytes)");
     }
+}
+
+/// Compresses the output of ended runs not compressed yet, while the machine
+/// isn't on its battery.
+fn pack_outputs(shared: &Weak<Shared>) {
+    let (mut after, mut packed, mut before, mut now) = (0, 0, 0, 0);
+    while let Some(shared) = shared.upgrade() {
+        let files = Files {
+            db: &shared.db,
+            deleting: &shared.pruning,
+        };
+        let run = match files.next_run(after) {
+            Ok(Some(run)) => run,
+            Ok(None) => break,
+            Err(e) => {
+                eprintln!("chasmd: cannot look for output to compress: {e}");
+                break;
+            }
+        };
+        if on_battery() {
+            break;
+        }
+        after = run.row;
+        let started = Instant::now();
+        match files.pack(shared.engine().source(), &run, free_bytes) {
+            Ok(Packing::Done { raw, file }) => {
+                packed += 1;
+                before += raw;
+                now += file;
+            }
+            Ok(_) => {}
+            // Tried again by the next pass.
+            Err(e) => eprintln!(
+                "chasmd: cannot compress the output of run {} of {}: {e}",
+                run.run, run.session
+            ),
+        }
+        drop(shared);
+        thread::sleep(started.elapsed() * REST);
+    }
+    if packed > 0 {
+        eprintln!("chasmd: compressed the output of {packed} runs from {before} to {now} bytes");
+    }
+}
+
+/// A run that ended whose output isn't compressed as far as is known.
+#[derive(Debug)]
+struct Run {
+    row: i64,
+    session: String,
+    run: RunSeq,
+}
+
+/// What became of a run's output.
+#[derive(Debug, PartialEq, Eq)]
+enum Packing {
+    /// It is compressed now, from `raw` bytes to `file`.
+    Done { raw: u64, file: u64 },
+    /// There is nothing to do for good: it is compressed, short or missing.
+    Settled,
+    /// A shim still has it, it changed, or the disk is too full: not now.
+    Later,
+    /// Its session was deleted meanwhile.
+    Gone,
 }
 
 /// A transcript copy that isn't a clone as far as is known.
@@ -151,6 +238,141 @@ impl Files<'_> {
                 },
             )
             .optional()
+    }
+
+    /// The first run of an agent after `row` whose output to look at.
+    fn next_run(&self, mut row: i64) -> rusqlite::Result<Option<Run>> {
+        loop {
+            let next: Option<(i64, String, String)> = self
+                .db()
+                .query_row(
+                    "SELECT r.rowid, r.session_id, r.run_id FROM runs r \
+                     JOIN sessions s ON s.session_id = r.session_id \
+                     WHERE r.rowid > ?1 AND r.packed = 0 ORDER BY r.rowid LIMIT 1",
+                    [row],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((at, session, run)) = next else {
+                return Ok(None);
+            };
+            row = at;
+            if let Some(run) = parse_run(&run) {
+                return Ok(Some(Run { row, session, run }));
+            }
+        }
+    }
+
+    /// Compresses the output of `run` if nothing can write to it any more
+    /// and `free` says that there is room.
+    fn pack(
+        &self,
+        source: &RunSource,
+        run: &Run,
+        free: impl Fn(&Path) -> Option<u64>,
+    ) -> io::Result<Packing> {
+        let dir = source.dir(&run.session, run.run);
+        let done = match self.staged_pack(&dir, run, free)? {
+            Pack::Ready(new) => self.swap_pack(&dir, run, new)?,
+            Pack::Not(done) => done,
+        };
+        if matches!(done, Packing::Done { .. } | Packing::Settled) {
+            self.db()
+                .execute(
+                    "UPDATE runs SET packed = 1 WHERE session_id = ?1 AND run_id = ?2",
+                    params![run.session, run.run.to_string()],
+                )
+                .map_err(io::Error::other)?;
+        }
+        Ok(done)
+    }
+
+    /// The compressed output of the run in `dir`, beside it, synced and read
+    /// back equal to it.
+    fn staged_pack(
+        &self,
+        dir: &Path,
+        run: &Run,
+        free: impl Fn(&Path) -> Option<u64>,
+    ) -> io::Result<Pack> {
+        let _throttled = ThrottledDisk::new();
+        let raw = match File::open(dir.join(OUT)) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Pack::Not(Packing::Settled));
+            }
+            Err(e) => return Err(e),
+        };
+        // A shim that is still there may write it, or read it to a client.
+        if SessionLock::try_acquire(dir)?.is_none() {
+            return Ok(Pack::Not(Packing::Later));
+        }
+        let was = State::of(&raw)?;
+        if was.len < WORTHWHILE {
+            return Ok(Pack::Not(Packing::Settled));
+        }
+        if free(dir).is_some_and(|free| free < was.len + SPARE) {
+            return Ok(Pack::Not(Packing::Later));
+        }
+        let replaces = file_identity(&dir.join(OUT))?;
+        let path = beside(&dir.join(OUT_PACKED))?;
+        let new = {
+            // As for a clone, nothing is added to a session being deleted.
+            let db = self.db();
+            if !ended(&db, run).map_err(io::Error::other)? {
+                return Ok(Pack::Not(Packing::Gone));
+            }
+            remove_if_there(&path)?;
+            chasm_core::os::private_file()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)?
+        };
+        let staged = Temporary(path);
+        uncached(&new);
+        uncached(&raw);
+        packed::compress(&raw, &new, packed::BLOCK)?;
+        // When output was last written says when its worktree was last used.
+        new.set_modified(was.modified)?;
+        new.sync_all()?;
+        // From the disk rather than from memory, where the system can.
+        uncached(&new);
+        let file = new.metadata()?.len();
+        if !unpacks_to(new, &raw)? {
+            return Err(io::Error::other("it doesn't read back the same"));
+        }
+        Ok(Pack::Ready(NewPack {
+            path: staged,
+            file,
+            raw,
+            was,
+            replaces,
+        }))
+    }
+
+    /// Puts `new` in its place and deletes the output it was made of, if that
+    /// is still as it was.
+    fn swap_pack(&self, dir: &Path, run: &Run, new: NewPack) -> io::Result<Packing> {
+        let _deleting = self.deleting.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = dir.join(OUT);
+        {
+            let db = self.db();
+            if !ended(&db, run).map_err(io::Error::other)? {
+                return Ok(Packing::Gone);
+            }
+            if file_identity(&raw).ok() != Some(new.replaces) || State::of(&new.raw)? != new.was {
+                return Ok(Packing::Later);
+            }
+            fs::rename(&new.path.0, dir.join(OUT_PACKED))?;
+        }
+        // Its name is on the disk before the other file goes.
+        chasm_core::os::sync_dir(dir)?;
+        remove_if_there(&raw)?;
+        Ok(Packing::Done {
+            raw: new.was.len,
+            file: new.file,
+        })
     }
 
     /// Replaces `copy` by a clone if it can be one.
@@ -237,6 +459,69 @@ impl Files<'_> {
         }
         crate::claude_jsonl::sync_parent(&copy.path)?;
         Ok(Cloned::Yes(new.len))
+    }
+}
+
+/// Whether `run`'s end is recorded, and its session not deleted.
+fn ended(db: &Connection, run: &Run) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM runs JOIN sessions USING (session_id) \
+         WHERE session_id = ?1 AND run_id = ?2)",
+        params![run.session, run.run.to_string()],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the compressed output `packed` is that of `raw`, all of it.
+fn unpacks_to(packed: File, raw: &File) -> io::Result<bool> {
+    let read = Packed::open(packed).and_then(|packed| {
+        let mut expected = Vec::new();
+        let mut same = packed.len() == raw.metadata()?.len();
+        packed.read(0, packed.len(), |offset, bytes| {
+            if same {
+                expected.resize(bytes.len(), 0);
+                raw.read_exact_at(&mut expected, offset)?;
+                same = expected == bytes;
+            }
+            Ok(())
+        })?;
+        Ok(same)
+    });
+    match read {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(false),
+        read => read,
+    }
+}
+
+enum Pack {
+    Ready(NewPack),
+    Not(Packing),
+}
+
+/// A compressed output ready to take the place of the one it was made of.
+struct NewPack {
+    path: Temporary,
+    /// Its length.
+    file: u64,
+    raw: File,
+    was: State,
+    replaces: (u64, u64),
+}
+
+/// What changes in a file that is written to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct State {
+    len: u64,
+    modified: SystemTime,
+}
+
+impl State {
+    fn of(file: &File) -> io::Result<Self> {
+        let meta = file.metadata()?;
+        Ok(Self {
+            len: meta.len(),
+            modified: meta.modified()?,
+        })
     }
 }
 
@@ -563,5 +848,300 @@ mod tests {
         assert!(!s.tried("s"));
         set("1");
         assert!(s.next().is_some());
+    }
+
+    /// Output as an agent prints it, `len` bytes: lines, some long and some
+    /// said twice.
+    fn output(len: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut x = 7u32;
+        while out.len() < len {
+            let mut long = String::new();
+            for _ in 0..x % 5000 {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                long.push(char::from(b'a' + (x >> 24) as u8 % 26));
+            }
+            x = x.wrapping_add(1);
+            out.extend(format!("{{\"a\":\"{long}\",\"b\":\"{long}\"}}\n").bytes());
+        }
+        out.truncate(len);
+        out
+    }
+
+    impl Setup {
+        fn source(&self) -> RunSource {
+            let channel = chasm_core::channel::Channel::parse("test-slim").unwrap();
+            let paths = chasm_core::channel::ChannelPaths::new(channel, self.tmp.path(), 501);
+            RunSource::new(paths)
+        }
+
+        /// Session `id`, whose run 1 ended after printing `out`; its
+        /// directory.
+        fn ran(&self, id: &str, out: &[u8]) -> PathBuf {
+            let dir = self.source().dir(id, RunSeq(1));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(OUT), out).unwrap();
+            let db = self.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+                 VALUES (?1, 'default', '/', '1', 0)",
+                [id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+                 VALUES (?1, '1', 'exited', 0)",
+                [id],
+            )
+            .unwrap();
+            dir
+        }
+
+        fn run(&self) -> Option<Run> {
+            self.files().next_run(0).unwrap()
+        }
+
+        fn pack(&self) -> io::Result<Packing> {
+            let run = self.run().expect("a run to look at");
+            self.files().pack(&self.source(), &run, |_| None)
+        }
+
+        fn staged(&self, dir: &Path) -> NewPack {
+            let run = self.run().unwrap();
+            match self.files().staged_pack(dir, &run, |_| None).unwrap() {
+                Pack::Ready(new) => new,
+                Pack::Not(why) => panic!("{why:?}"),
+            }
+        }
+    }
+
+    fn read(dir: &Path, from: u64, to: Option<u64>) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        crate::spool::read_out(dir, from, to, |at, bytes| {
+            assert_eq!(at, from + out.len() as u64);
+            out.extend_from_slice(bytes);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    const LEN: usize = packed::BLOCK + 200_000;
+
+    #[test]
+    fn output_is_compressed_and_reads_the_same_by_offset() {
+        let s = Setup::new();
+        let out = output(LEN);
+        let dir = s.ran("s", &out);
+        let then = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let file = File::options().write(true).open(dir.join(OUT)).unwrap();
+        file.set_modified(then).unwrap();
+        let before = crate::spool::out_stat(&dir).unwrap();
+        assert_eq!(crate::spool::out_path(&dir), dir.join(OUT));
+
+        let Packing::Done { raw, file } = s.pack().unwrap() else {
+            panic!("not compressed");
+        };
+        assert_eq!(raw, LEN as u64);
+        assert!(file < raw * 3 / 4, "{file}");
+        assert_eq!(names(&dir), [OUT_PACKED, "shim.lock"]);
+        assert_eq!(crate::spool::out_stat(&dir).unwrap(), before);
+        assert_eq!(crate::spool::out_path(&dir), dir.join(OUT_PACKED));
+        assert!(s.run().is_none());
+
+        assert!(read(&dir, 0, None).unwrap() == out);
+        let block = packed::BLOCK;
+        for (from, to) in [
+            (0, 1),
+            (5000, 90_000),
+            (block - 10, block + 10),
+            (block, LEN),
+            (LEN - 1, LEN),
+            (LEN, LEN),
+        ] {
+            let got = read(&dir, from as u64, Some(to as u64)).unwrap();
+            assert!(got == out[from..to], "{from}..{to}");
+        }
+        assert!(read(&dir, LEN as u64, None).unwrap().is_empty());
+        let past = read(&dir, 0, Some(LEN as u64 + 1)).unwrap_err();
+        assert_eq!(past.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn short_and_missing_output_is_settled_as_it_is() {
+        let s = Setup::new();
+        let short = s.ran("short", b"{}\n");
+        assert_eq!(s.pack().unwrap(), Packing::Settled);
+        assert_eq!(read(&short, 0, None).unwrap(), b"{}\n");
+        let none = s.ran("none", b"");
+        fs::remove_file(none.join(OUT)).unwrap();
+        assert_eq!(s.pack().unwrap(), Packing::Settled);
+        assert!(s.run().is_none());
+        assert!(read(&none, 0, None).unwrap().is_empty());
+    }
+
+    /// Wherever a pass was stopped, the output reads whole and the next pass
+    /// finishes.
+    #[test]
+    fn a_pass_cut_short_anywhere_leaves_output_that_reads() {
+        let out = output(300_000);
+        let whole = |dir: &Path| assert!(read(dir, 0, None).unwrap() == out);
+        let finishes = |s: &Setup, dir: &Path| {
+            assert!(matches!(s.pack().unwrap(), Packing::Done { .. }));
+            whole(dir);
+            assert_eq!(names(dir), [OUT_PACKED, "shim.lock"]);
+            assert!(s.run().is_none());
+        };
+        // While the new file was written.
+        let s = Setup::new();
+        let dir = s.ran("s", &out);
+        fs::write(beside(&dir.join(OUT_PACKED)).unwrap(), b"half").unwrap();
+        whole(&dir);
+        finishes(&s, &dir);
+        // Between the rename and the deletion, the renamed file good or not.
+        for damaged in [false, true] {
+            let s = Setup::new();
+            let dir = s.ran("s", &out);
+            let new = s.staged(&dir);
+            fs::rename(&new.path.0, dir.join(OUT_PACKED)).unwrap();
+            if damaged {
+                fs::write(dir.join(OUT_PACKED), b"").unwrap();
+            }
+            whole(&dir);
+            finishes(&s, &dir);
+        }
+        // Between the deletion and the note of it.
+        let s = Setup::new();
+        let dir = s.ran("s", &out);
+        s.pack().unwrap();
+        let db = s.db.lock().unwrap();
+        db.execute("UPDATE runs SET packed = 0", []).unwrap();
+        drop(db);
+        whole(&dir);
+        assert_eq!(s.pack().unwrap(), Packing::Settled);
+        whole(&dir);
+        assert!(s.run().is_none());
+    }
+
+    #[test]
+    fn a_compressed_file_that_reads_otherwise_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = output(100_000);
+        let path = tmp.path().join("raw");
+        fs::write(&path, &out).unwrap();
+        let raw = File::open(&path).unwrap();
+        let mut good = Vec::new();
+        packed::compress(&out[..], &mut good, 30_000).unwrap();
+        let mut other = out.clone();
+        other[70_000] ^= 1;
+        let mut wrong = Vec::new();
+        packed::compress(&other[..], &mut wrong, 30_000).unwrap();
+        let mut short = Vec::new();
+        packed::compress(&out[..90_000], &mut short, 30_000).unwrap();
+        let mut damaged = good.clone();
+        damaged[good.len() / 2] ^= 1;
+        let cut = good[..good.len() - 1].to_vec();
+        for (bytes, same) in [
+            (&good, true),
+            (&wrong, false),
+            (&short, false),
+            (&damaged, false),
+            (&cut, false),
+        ] {
+            let packed = tmp.path().join("packed");
+            fs::write(&packed, bytes).unwrap();
+            assert_eq!(
+                unpacks_to(File::open(&packed).unwrap(), &raw).unwrap(),
+                same
+            );
+        }
+    }
+
+    /// A shim of any build holds its run's lock until it exits.
+    #[test]
+    fn output_a_shim_still_has_waits() {
+        let s = Setup::new();
+        let out = output(100_000);
+        let dir = s.ran("s", &out);
+        let shim = SessionLock::try_acquire(&dir).unwrap().unwrap();
+        assert_eq!(s.pack().unwrap(), Packing::Later);
+        assert!(fs::read(dir.join(OUT)).unwrap() == out);
+        assert_eq!(names(&dir), [OUT, "shim.lock"]);
+        drop(shim);
+        assert!(matches!(s.pack().unwrap(), Packing::Done { .. }));
+    }
+
+    #[test]
+    fn output_written_to_or_deleted_meanwhile_is_left() {
+        let s = Setup::new();
+        let mut out = output(100_000);
+        let dir = s.ran("s", &out);
+        let run = s.run().unwrap();
+        let new = s.staged(&dir);
+        let mut file = File::options().append(true).open(dir.join(OUT)).unwrap();
+        io::Write::write_all(&mut file, b"more\n").unwrap();
+        out.extend(b"more\n");
+        assert_eq!(
+            s.files().swap_pack(&dir, &run, new).unwrap(),
+            Packing::Later
+        );
+        assert_eq!(names(&dir), [OUT, "shim.lock"]);
+        assert!(read(&dir, 0, None).unwrap() == out);
+
+        let new = s.staged(&dir);
+        s.db.lock()
+            .unwrap()
+            .execute("DELETE FROM sessions", [])
+            .unwrap();
+        assert_eq!(s.files().swap_pack(&dir, &run, new).unwrap(), Packing::Gone);
+        assert_eq!(names(&dir), [OUT, "shim.lock"]);
+        let none = s.files().staged_pack(&dir, &run, |_| None).unwrap();
+        assert!(matches!(none, Pack::Not(Packing::Gone)));
+        assert_eq!(names(&dir), [OUT, "shim.lock"]);
+    }
+
+    #[test]
+    fn a_disk_without_room_is_left_alone() {
+        let s = Setup::new();
+        let dir = s.ran("s", &output(100_000));
+        let run = s.run().unwrap();
+        let little = |_: &Path| Some(100_000 + SPARE - 1);
+        let done = s.files().pack(&s.source(), &run, little).unwrap();
+        assert_eq!(done, Packing::Later);
+        assert_eq!(names(&dir), [OUT, "shim.lock"]);
+        let enough = |_: &Path| Some(100_000 + SPARE);
+        let done = s.files().pack(&s.source(), &run, enough).unwrap();
+        assert!(matches!(done, Packing::Done { .. }));
+    }
+
+    /// A write that fails partway, as on a disk that filled up meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_fills_up_meanwhile_leaves_the_output() {
+        let s = Setup::new();
+        let out = output(400_000);
+        let dir = s.ran("s", &out);
+        let limit = |bytes: libc::rlim_t| {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `limit` outlives both calls. Each test is a process of
+            // its own.
+            unsafe {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit);
+                limit.rlim_cur = bytes.min(limit.rlim_max);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+            }
+        };
+        // SQLite's own files are longer than what the test lets be written.
+        let run = s.run().unwrap();
+        limit(50_000);
+        let failed = s.files().staged_pack(&dir, &run, |_| None);
+        limit(libc::rlim_t::MAX);
+        assert!(failed.is_err());
+        assert_eq!(names(&dir), [OUT, "shim.lock"]);
+        assert!(read(&dir, 0, None).unwrap() == out);
+        assert!(matches!(s.pack().unwrap(), Packing::Done { .. }));
     }
 }

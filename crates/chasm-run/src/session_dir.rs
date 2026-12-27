@@ -6,7 +6,8 @@
 //! | `shim.lock` | shim | Empty; `flock`ed by the shim for its whole life |
 //! | `intent.json` | chasmd | [`Intent`]: what to run |
 //! | `child.json` | shim | [`ChildInfo`], before the child execs: the shim holds it until this is written, and removes it again if the program can't start |
-//! | `out.bin`, `err.bin` | shim | The child's stdout and stderr bytes, addressed by offset. Never reclaimed: `out.bin` keeps all spooled stdout from offset 0 |
+//! | `out.bin`, `err.bin` | shim | The child's stdout and stderr bytes, addressed by offset. The shim never reclaims `out.bin`: it keeps all spooled stdout from offset 0 |
+//! | `out.bin.zst` | chasmd | `out.bin` compressed, in its place once the run has ended and its shim is gone |
 //! | `out.idx` | shim | Framed [`IdxRecord`]s, one per complete stdout line |
 //! | `in.log` | shim | Framed [`InRecord`]s, one per state of each `Write` |
 //! | `exit.json` | shim | [`ExitInfo`], once the child has exited |
@@ -46,6 +47,8 @@ pub const EXIT: &str = "exit.json";
 pub const LAST_FRAME: &str = "last_frame.bin";
 pub const ABANDONED: &str = "abandoned";
 pub const OUT: &str = "out.bin";
+/// What takes the place of [`OUT`] once nothing writes to it any more.
+pub const OUT_PACKED: &str = "out.bin.zst";
 pub const ERR: &str = "err.bin";
 pub const OUT_IDX: &str = "out.idx";
 pub const IN_LOG: &str = "in.log";

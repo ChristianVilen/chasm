@@ -44,6 +44,12 @@ own, on a welcomed connection or right after refusing its `Hello`. Plain
 earlier chasmd to make way. A chasmd that finds a newer database schema
 refuses to start. Downgrades aren't supported.
 
+A new format of the files in `sessions/` needs a migration too, so that an
+older chasmd refuses the data instead of showing it as missing or empty. The
+output of ended runs is one: chasmd compresses `out.bin` to `out.bin.zst`
+once the run's end is recorded and no shim holds the run's lock, so a shim
+of any build only ever sees the `out.bin` it writes.
+
 ### The app restarting itself
 
 A refused app can do nothing, so `crate::relaunch` in chasm-app starts the

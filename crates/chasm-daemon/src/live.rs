@@ -435,7 +435,7 @@ pub(crate) fn replay(
     if feed.off {
         return Ok(from);
     }
-    spool::read_out(&dir.join(OUT), from, to, |offset, chunk| {
+    spool::read_out(dir, from, to, |offset, chunk| {
         feed.push(offset, chunk, |at, record| {
             shared.engine.line(key, at, record)
         })
@@ -603,7 +603,6 @@ pub(crate) fn tail(
     if !dir.is_dir() {
         return Err(format!("session {session} has no run {run}"));
     }
-    let path = dir.join(OUT);
     // Read before the file, so an end recorded after the read is reported
     // with the next request.
     let end = seal::ended(&shared.db(), session, &run).map_err(|e| e.to_string())?;
@@ -613,7 +612,7 @@ pub(crate) fn tail(
     let mut full = false;
     let mut next_offset = from_offset;
     let mut feed = LineFeed::at(from_offset);
-    let read = spool::read_out(&path, from_offset, None, |offset, chunk| {
+    let read = spool::read_out(&dir, from_offset, None, |offset, chunk| {
         feed.push(offset, chunk, |at, record| {
             if full {
                 return;

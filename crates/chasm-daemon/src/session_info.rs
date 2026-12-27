@@ -165,7 +165,7 @@ pub(crate) fn info(shared: &Shared, session: SessionId) -> Result<SessionInfo, F
         data_dir: paths.data_dir.clone(),
         daemon_log: daemon_log(paths, in_journal()),
         event_log: match latest {
-            Some(run) => source.dir(&id, run).join(chasm_run::session_dir::OUT),
+            Some(run) => crate::spool::out_path(&source.dir(&id, run)),
             None => session_dir,
         },
     })

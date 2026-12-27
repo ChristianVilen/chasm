@@ -75,3 +75,29 @@ pub fn file_identity(path: &std::path::Path) -> io::Result<(u64, u64)> {
         u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
     ))
 }
+
+pub fn free_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: `path` ends with a NUL, and `free` outlives the call.
+    let got = unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (got != 0).then_some(free)
+}
+
+pub fn on_battery() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    // SAFETY: a structure of integers, which the call fills in.
+    let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    let got = unsafe { GetSystemPowerStatus(&mut status) };
+    // 0 is a battery, 1 a socket and 255 unknown.
+    got != 0 && status.ACLineStatus == 0
+}
