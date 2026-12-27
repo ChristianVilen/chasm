@@ -1554,6 +1554,13 @@ impl ChatView {
         let gate = self.gate();
         let hub = self.hub.clone();
         let actions = self.actions.clone();
+        let followed = self
+            .actions
+            .read(cx)
+            .prompts
+            .all(session)
+            .last()
+            .map(|p| p.id);
         actions.update(cx, |a, cx| {
             let view = self.view(hub.read(cx), &ScopeId::Main {});
             a.prompts.reconcile(session, &live, gate, |id, sent_ms| {
@@ -1569,6 +1576,11 @@ impl ChatView {
                     false => Echo::Missing,
                 }
             });
+            // One taken up from the queue has the agent at work.
+            let last = a.prompts.all(session).last().map(|p| p.id);
+            if last.is_some() && last != followed {
+                cx.notify();
+            }
         });
         // Shown as it now is, not drawn again for what this changed, but
         // projected again if the prompts changed.

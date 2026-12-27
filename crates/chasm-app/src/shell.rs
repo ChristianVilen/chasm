@@ -114,6 +114,7 @@ pub(crate) mod terminal_links;
 mod terminal_to_chat;
 mod themes;
 mod toasts;
+mod underway;
 #[cfg(test)]
 mod unread_worktrees_tests;
 #[cfg(test)]
@@ -807,6 +808,7 @@ pub struct Shell {
     picker_from: Option<HostId>,
     /// Turns that ended in a chat the user reads, by session.
     reading_along: HashMap<SessionId, read_along::ReadAlong>,
+    underway: underway::Underway,
     /// The sidebar and the layer turning its spinners, created by the
     /// first render, which has the shell's entity.
     sidebar: Option<(Entity<SidebarView>, Entity<Spinners>)>,
@@ -1031,6 +1033,7 @@ impl Shell {
             if this.delivering() {
                 cx.notify();
             }
+            this.prompts_changed(cx);
             // A close waiting on a draft goes once it is saved.
             this.send_layout(cx);
             this.send_project_close(cx);
@@ -1327,6 +1330,7 @@ impl Shell {
             refocus: None,
             picker_from: None,
             reading_along: HashMap::new(),
+            underway: Default::default(),
             sidebar: None,
             setups: setup::Setups::default(),
             moves: moving::Moves::default(),
@@ -1581,11 +1585,13 @@ impl Shell {
         let unmarked: HashMap<&Key, Row> = (rows.iter())
             .filter_map(|(key, row)| Some((key, read_along::without_mark(row, &read_along)?)))
             .collect();
-        let model = SidebarModel::rebuild(
+        let mut model = SidebarModel::rebuild(
             (rows.iter()).map(|(key, row)| unmarked.get(key).unwrap_or(row)),
             reuse.then_some(&self.all.archived),
         );
         self.set_reading_along(read_along, cx);
+        self.follow_prompts(&model, cx);
+        model.mark_underway(&self.underway.sessions);
         self.archive_revision = revision;
         if let Some(server_id) = remote_synced
             && let Some(reg) = HostRegistry::try_global(cx)

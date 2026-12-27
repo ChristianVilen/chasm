@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 
 use chasm_model::{
-    ActionId, Attachment, PromptSource, Request, RunState, SessionId, TurnId, TurnState,
+    ActionId, Attachment, PromptSource, Request, RunState, SessionId, TurnId, TurnState, WorkClock,
 };
 use chasm_protocol::{LiveSnapshot, OutboxRow, OutboxStatus, QueuedPrompt, SendMode};
 
@@ -156,6 +156,12 @@ impl Pending {
             && (self.attachments.iter()).all(|a| live.draft.attachments.contains(a))
     }
 
+    /// Whether the run ended since it was sent. One that ended before is
+    /// resumed to take it.
+    fn run_ended(&self, live: &LiveSnapshot) -> bool {
+        matches!(live.state.run, RunState::Ended { at_ms, .. } if at_ms >= self.sent_ms)
+    }
+
     /// On its way to the agent, or with it: being written, or written.
     fn going(&self, live: &LiveSnapshot) -> bool {
         match self.row(live) {
@@ -267,19 +273,13 @@ impl Prompts {
             });
         }
         let idle = matches!(live.state.turn, TurnState::Idle {});
-        let ended_at = match live.state.run {
-            RunState::Ended { at_ms, .. } => Some(at_ms),
-            _ => None,
-        };
-        // A run that ended before a prompt was sent is resumed to take it.
-        let run_ended = |p: &Pending| ended_at.is_some_and(|at| at >= p.sent_ms);
         list.retain_mut(|p| {
             p.opens = false;
             let echo = echo(p.id, p.sent_ms);
             if let Echo::Shown(turn) = echo {
                 // The echo can arrive before `Live` reports the turn it
                 // starts.
-                return idle && turn > live.state.last_turn && !run_ended(p);
+                return idle && turn > live.state.last_turn && !p.run_ended(live);
             }
             let row = p.row(live);
             if p.queued(live).is_some() || row.is_some() {
@@ -298,11 +298,16 @@ impl Prompts {
             let (last, ran) = *p.out.get_or_insert((live.state.last_turn, !idle));
             // An idle agent that wrote a page since has had its turn.
             let over = ran || echo == Echo::Unloaded || live.state.last_turn != last;
-            !(idle && (over || run_ended(p)))
+            !(idle && (over || p.run_ended(live)))
         });
         if list.is_empty() {
             self.sessions.remove(&session);
         }
+    }
+
+    /// The sessions with prompts still followed.
+    pub fn sessions(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.sessions.keys().copied()
     }
 
     /// Every prompt of the session still followed, in the order sent.
@@ -337,6 +342,97 @@ impl Prompts {
             }
         }
         out
+    }
+}
+
+/// The prompts that have their agent at work before the `Index` says so,
+/// as the chat they are in shows it: from when each goes out until the
+/// `Index` tells of the turn it started. A chat out of view reconciles no
+/// prompts, so each is followed here only that far.
+#[derive(Debug, Default)]
+pub struct Underway {
+    sessions: HashMap<SessionId, HashMap<ActionId, Way>>,
+}
+
+/// How far a prompt has come.
+#[derive(Debug, Default)]
+struct Way {
+    /// The latest turn to start before it was written.
+    before: Option<TurnId>,
+    /// Whether that one ran when `Live` last had the prompt unwritten.
+    ran: bool,
+    /// Written, and whether that turn still ran then.
+    written: Option<bool>,
+    /// The `Index` tells the rest.
+    told: bool,
+}
+
+impl Underway {
+    /// Whether a prompt has `session` at work in the chat's word. `working`:
+    /// the `Index` says that it works. `ends`: a prompt has done its part
+    /// once written, as one that starts no turn.
+    pub fn follow(
+        &mut self,
+        prompts: &Prompts,
+        session: SessionId,
+        live: Option<&LiveSnapshot>,
+        gate: Gate,
+        working: bool,
+        ends: impl Fn(&Pending) -> bool,
+    ) -> bool {
+        let ways = self.sessions.entry(session).or_default();
+        ways.retain(|id, _| prompts.all(session).any(|p| p.id == *id));
+        let shown = live.map(|live| prompts.transcript(session, live, gate));
+        let mut any = false;
+        for p in prompts.all(session) {
+            let new = !ways.contains_key(&p.id);
+            let way = ways.entry(p.id).or_default();
+            if way.told {
+                continue;
+            }
+            let (Some(live), Some(shown)) = (live, &shown) else {
+                any |= p.opens && !gate.held;
+                continue;
+            };
+            let (turn, runs) = match live.state.turn {
+                TurnState::Running { turn, .. } => (Some(turn), true),
+                TurnState::Idle {} => (live.state.last_turn, false),
+            };
+            let written = p.going(live) && p.row(live).is_none();
+            // The session a prompt opens had no turn before it.
+            if !written || (new && !p.opens) {
+                (way.before, way.ran) = (turn, runs);
+            }
+            let started = turn > way.before;
+            if written {
+                let into = *way.written.get_or_insert(runs && !started);
+                way.told = match runs {
+                    true => started && working,
+                    false => {
+                        let steered = into || (way.ran && p.mode == SendMode::Steer);
+                        started || steered || p.run_ended(live) || ends(p)
+                    }
+                };
+            }
+            if way.told {
+                continue;
+            }
+            let at_work = match live.state.turn {
+                TurnState::Running { work, .. } => matches!(work, WorkClock::Running { .. }),
+                TurnState::Idle {} => true,
+            };
+            any |= at_work && (started || shown.iter().any(|s| s.id == p.id));
+        }
+        if ways.is_empty() {
+            self.sessions.remove(&session);
+        }
+        any
+    }
+
+    /// Forgets the sessions without prompts.
+    pub fn retain(&mut self, prompts: &Prompts) {
+        self.sessions
+            .retain(|s, _| prompts.all(*s).next().is_some());
     }
 }
 
@@ -802,5 +898,90 @@ mod tests {
         r.kind = "control".into();
         assert!(!needs_recovery(&r));
         assert!(!needs_recovery(&row(id, OutboxStatus::Pending)));
+    }
+
+    fn follow(u: &mut Underway, p: &Prompts, l: &LiveSnapshot, working: bool) -> bool {
+        u.follow(p, session(), Some(l), GATE, working, |_| false)
+    }
+
+    /// From the send until the `Index` tells of the turn, whichever of it
+    /// and `Live` comes first, and not once the turn is over.
+    #[test]
+    fn a_prompt_is_underway_until_the_index_tells_of_its_turn() {
+        let id = "01JEB6Q8Z3M4N5P6Q7R8S9T0VX".parse::<ActionId>().unwrap();
+        let (mut u, mut p, mut l) = (Underway::default(), Prompts::default(), live());
+        ended(&mut l, 1);
+        assert!(!follow(&mut u, &p, &l, false));
+        p.add(session(), id, "t".into(), vec![], SendMode::Queue);
+        assert!(follow(&mut u, &p, &l, false));
+        l.queued.push(queued(id));
+        p.taken(id);
+        assert!(follow(&mut u, &p, &l, false));
+        l.queued.clear();
+        assert!(follow(&mut u, &p, &l, false), "written");
+        running(&mut l, 2);
+        assert!(follow(&mut u, &p, &l, false), "the Index is late");
+        follow(&mut u, &p, &l, true);
+        ended(&mut l, 2);
+        // The chat may not have dropped the prompt yet, or be closed.
+        assert!(!follow(&mut u, &p, &l, false));
+    }
+
+    #[test]
+    fn a_prompt_that_waits_is_not_underway() {
+        let id = "01JEB6Q8Z3M4N5P6Q7R8S9T0VX".parse::<ActionId>().unwrap();
+        let (mut u, mut p, mut l) = (Underway::default(), Prompts::default(), live());
+        running(&mut l, 1);
+        p.add(session(), id, "t".into(), vec![], SendMode::Queue);
+        l.queued.push(queued(id));
+        p.taken(id);
+        // Behind the running turn, which the `Index` tells of.
+        assert!(!follow(&mut u, &p, &l, true));
+        ended(&mut l, 1);
+        let held = Gate { held: true, ..GATE };
+        assert!(!u.follow(&p, session(), Some(&l), held, false, |_| false));
+        // Its turn to go.
+        assert!(follow(&mut u, &p, &l, false));
+        l.queued.clear();
+        assert!(follow(&mut u, &p, &l, false));
+        // Its run ended without a turn.
+        l.state.run = RunState::Ended {
+            run: RunSeq(1),
+            outcome: chasm_model::RunOutcome::Exited {
+                status: Some(1),
+                signal: None,
+            },
+            at_ms: i64::MAX,
+            cut_turn: None,
+            cut_tasks: false,
+        };
+        assert!(!follow(&mut u, &p, &l, false));
+    }
+
+    #[test]
+    fn a_steered_prompt_ends_with_the_turn_it_went_into() {
+        let id = "01JEB6Q8Z3M4N5P6Q7R8S9T0VX".parse::<ActionId>().unwrap();
+        let (mut u, mut p, mut l) = (Underway::default(), Prompts::default(), live());
+        running(&mut l, 1);
+        p.add(session(), id, "t".into(), vec![], SendMode::Steer);
+        follow(&mut u, &p, &l, true);
+        p.taken(id);
+        follow(&mut u, &p, &l, true);
+        ended(&mut l, 1);
+        assert!(!follow(&mut u, &p, &l, false));
+    }
+
+    #[test]
+    fn the_prompt_a_session_was_made_with_is_underway_unless_held() {
+        let id = "01JEB6Q8Z3M4N5P6Q7R8S9T0VX".parse::<ActionId>().unwrap();
+        let (mut u, mut p, mut l) = (Underway::default(), Prompts::default(), live());
+        p.opened(session(), id, "t".into(), vec![]);
+        let held = Gate { held: true, ..GATE };
+        assert!(!u.follow(&p, session(), None, held, false, |_| false));
+        assert!(u.follow(&p, session(), None, GATE, false, |_| false));
+        assert!(follow(&mut u, &p, &l, false));
+        // Its first turn came and went before `Live` was read.
+        ended(&mut l, 1);
+        assert!(!follow(&mut u, &p, &l, false));
     }
 }

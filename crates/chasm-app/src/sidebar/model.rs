@@ -486,6 +486,9 @@ pub struct AgentRow {
     /// It holds an unsent draft.
     pub draft: bool,
     pub queued: u32,
+    /// A prompt has it at work before the `Index` says so
+    /// ([`crate::actions::prompts::Underway`]).
+    pub underway: bool,
     /// It was never sent a prompt; see [`SessionSummary::unprompted`].
     pub unprompted: bool,
     /// The setup of its new worktree, while that holds its prompts.
@@ -572,6 +575,7 @@ impl AgentRow {
                 .as_deref()
                 .is_some_and(|d| !d.trim().is_empty()),
             queued: s.queued,
+            underway: false,
             unprompted: s.unprompted,
             setup: None,
             armed: s.armed.clone(),
@@ -585,6 +589,25 @@ impl AgentRow {
             model: s.model.clone(),
             subagents: s.subagents.clone(),
         }
+    }
+
+    /// Whether a prompt on its way has it at work, past what it says of an
+    /// earlier turn: only what it still asks of the user stands.
+    pub fn works_on_prompt(&self) -> bool {
+        let asks = || {
+            use chasm_protocol::AttentionReason;
+            self.needs_attention()
+                && (self.effective.as_ref()).is_some_and(|e| {
+                    matches!(
+                        e.reason,
+                        AttentionReason::Approval { .. }
+                            | AttentionReason::Secret {}
+                            | AttentionReason::Question {}
+                            | AttentionReason::UnsupportedRequest { .. }
+                    )
+                })
+        };
+        self.underway && !asks()
     }
 
     /// Whether its session waits on the user, in the Index's word, and
@@ -1129,6 +1152,17 @@ impl SidebarModel {
             .filter(|a| a.disposition.is_none() && a.needs_you)
             .count();
         (needs, agents().count())
+    }
+
+    /// Marks the agents a prompt has at work before the `Index` says so.
+    pub fn mark_underway(&mut self, sessions: &BTreeSet<SessionId>) {
+        let agents = (self.projects.iter_mut())
+            .flat_map(|p| (p.worktrees.iter_mut().flat_map(|w| &mut w.agents)).chain(&mut p.loose))
+            .chain(&mut self.other)
+            .chain(&mut self.side_chats);
+        for agent in agents {
+            agent.underway = sessions.contains(&agent.id);
+        }
     }
 
     /// Every agent row, in display order.

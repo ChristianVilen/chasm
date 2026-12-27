@@ -2627,7 +2627,8 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
     let Some(row) = row else {
         return (Icon::StatusIdle, GlyphTone::Faint);
     };
-    let cause = row.effective.as_ref().filter(|_| row.needs_attention());
+    let works = row.works_on_prompt();
+    let cause = (row.effective.as_ref()).filter(|_| row.needs_attention() && !works);
     let finished = cause.is_some_and(|c| matches!(c.reason, AttentionReason::TurnCompleted {}));
     // A finished turn gives way to what follows it: subagents at work, or
     // a prompt chasmd holds.
@@ -2660,16 +2661,16 @@ pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTon
             AttentionReason::TurnCompleted {} => (Icon::StatusDone, GlyphTone::Done),
         };
     }
-    if row.waited_limit().is_some() {
+    if !works && row.waited_limit().is_some() {
         return (Icon::StatusLimited, GlyphTone::Soft);
     }
-    if row.last_turn_failed {
+    if !works && row.last_turn_failed {
         return (Icon::StatusFailed, GlyphTone::Fail);
     }
     if row.subagents.iter().any(|s| s.needs_approval) {
         return (Icon::StatusApproval, GlyphTone::Wait);
     }
-    if !row.subagents.is_empty() {
+    if works || !row.subagents.is_empty() {
         return (Icon::StatusRunning, GlyphTone::Run);
     }
     match row.status {
@@ -3028,7 +3029,8 @@ pub fn status_label(
         };
         return StatusLabel::plain(glyph, label.into(), color);
     }
-    let cause = row.effective.as_ref().filter(|_| row.needs_attention());
+    let works = row.works_on_prompt();
+    let cause = (row.effective.as_ref()).filter(|_| row.needs_attention() && !works);
     // The subagents speak for the session unless the lead itself waits on
     // something else: an approval may be theirs, a finished turn is the
     // lead's past.
@@ -3056,6 +3058,9 @@ pub fn status_label(
             also: crew.also,
             opens: crew.opens,
         };
+    }
+    if works {
+        return StatusLabel::plain(glyph, "Working".into(), style::working_text());
     }
     let fixed = |label: &str, color| (label.to_owned(), color);
     let limited = |limit: limit::Limit| (limit.label(now_ms()), limit.color());

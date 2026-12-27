@@ -12,5 +12,5 @@ pub mod leases;
 pub mod stages;
 pub mod state;
 
-pub use hub::{Acked, AttentionEdges, Fetched, Lease, SyncHub};
+pub use hub::{Acked, AttentionEdges, Fetched, Lease, SyncHub, TopicCell};
 pub use state::AttentionEdge;

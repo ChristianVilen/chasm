@@ -1804,3 +1804,75 @@ fn losing_chasmd_as_the_agent_comes_leaves_no_locked_composer(cx: &mut TestAppCo
     check_form(&shell, cx, 2, false);
     assert!(cx.debug_bounds("Starting…").is_none());
 }
+
+/// What the header and the glyphs of the tab and the row say of `n`.
+fn says(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) -> (String, bool) {
+    shell.read_with(cx, |shell, _| {
+        let row = shell.model.agent(id(n));
+        let label = sidebar::status_label(row, true, None);
+        let glyph = sidebar::agent_glyph_tone(row).0;
+        (label.text, glyph == Icon::StatusRunning)
+    })
+}
+
+/// They say "Working" with the chat: from the send, through chasmd's queue
+/// and the write, until the `Index` tells of the turn.
+#[gpui::test]
+fn an_agent_works_from_the_moment_its_prompt_is_sent(cx: &mut TestAppContext) {
+    use super::watch_tests::serve_live;
+    use crate::chat::tests::{live, running_live};
+    let working = ("Working".to_owned(), true);
+    let idle = ("Idle".to_owned(), false);
+    let is = |cx: &mut VisualTestContext, seq, status| {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, false, seq, vec![agent(2, status)]), cx);
+        });
+        cx.run_until_parked();
+    };
+    let (shell, cx) = ready_chat(cx);
+    is(cx, 2, SessionStatus::Idle {});
+    assert_eq!(says(&shell, cx, 2), idle);
+    cx.simulate_input("hi");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(says(&shell, cx, 2), working);
+    let (send, _) = last_acted(cx, |a| matches!(a, Action::Send { .. })).unwrap();
+    ack(cx, send, done(None));
+    assert_eq!(says(&shell, cx, 2), working);
+    serve_live(cx, 2, running_live(), 1);
+    assert_eq!(says(&shell, cx, 2), working, "the Index is late");
+    is(cx, 3, SessionStatus::Working {});
+    assert_eq!(says(&shell, cx, 2), working);
+
+    // One queued behind the turn doesn't count, and the turn's end shows.
+    cx.simulate_input("next");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let (send, _) = last_acted(cx, |a| matches!(a, Action::Send { .. })).unwrap();
+    let reason = Rejection::NotFound {};
+    ack(cx, send, ActResult::Rejected { reason });
+    let turn = |l: &chasm_protocol::LiveSnapshot| match l.state.turn {
+        chasm_model::TurnState::Running { turn, .. } => Some(turn),
+        _ => None,
+    };
+    let mut over = live(1, "");
+    over.state.last_turn = turn(&running_live());
+    serve_live(cx, 2, over, 2);
+    is(cx, 4, SessionStatus::Idle {});
+    assert_eq!(says(&shell, cx, 2), idle);
+}
+
+#[gpui::test]
+fn an_agent_whose_prompt_is_refused_is_idle_again(cx: &mut TestAppContext) {
+    let (shell, cx) = ready_chat(cx);
+    cx.simulate_input("hi");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(says(&shell, cx, 2), ("Working".to_owned(), true));
+    let (send, _) = last_acted(cx, |a| matches!(a, Action::Send { .. })).unwrap();
+    let reason = Rejection::NotFound {};
+    ack(cx, send, ActResult::Rejected { reason });
+    assert_eq!(says(&shell, cx, 2), ("Idle".to_owned(), false));
+}
