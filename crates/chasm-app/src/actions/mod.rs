@@ -182,9 +182,8 @@ pub struct Actions {
     /// each was begun to answer.
     begun: HashMap<SessionId, Option<RequestId>>,
     launches: HashMap<ActionId, worktree::Launch>,
-    /// Sessions to archive once their emptied draft is saved, each with
-    /// the `Archive` once it is sent.
-    retiring: HashMap<SessionId, Option<ActionId>>,
+    /// The blank sessions others were started from, until each is archived.
+    retiring: HashMap<SessionId, worktree::Retiring>,
     /// By the `StopPrompt` sent, the session and the prompt it stops.
     stopping_prompts: HashMap<ActionId, (SessionId, ActionId)>,
     /// Prompts on their way whose turn chasmd interrupts as soon as it
@@ -735,6 +734,7 @@ impl Actions {
     }
 
     fn flush_all(&mut self, cx: &mut Context<Self>) {
+        self.let_go_all_used(cx);
         let now = Instant::now();
         for m in self.machines_mut() {
             m.flush(now);

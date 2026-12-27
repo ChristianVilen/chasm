@@ -2391,7 +2391,9 @@ impl ChatView {
         let conflict = draft.is_some_and(|d| d.conflict().is_some());
         let stopping = actions.is_busy(&Busy::Interrupt(self.session))
             || (self.starting_prompt()).is_some_and(|p| actions.prompt_stopped(self.session, p));
-        let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
+        // Handing over, it looks as it did: the keys are the next chat's.
+        let focused = self.editor.read(cx).focus_handle(cx).is_focused(window)
+            || (self.handing_over() && window.is_window_active());
         let harness = self.harness();
         // A harness that cancels at once has no stopping phase to show.
         let lingers = harness.caps().interrupt_turn_scoped;
@@ -2433,7 +2435,9 @@ impl ChatView {
         } else if self.launching() {
             // The draft went with the create; it is in hand until that
             // hands over to the agent's chat or comes back.
-            send_button("send", "Starting…", None, None, Press::Dimmed).into_any_element()
+            send_button("send", "Starting…", None, None, Press::Dimmed)
+                .debug_selector(|| "Starting…".to_owned())
+                .into_any_element()
         } else if follow_up && empty && !editing {
             let enabled = self.stoppable(&turn) && can_act && !stopping;
             if stopping && lingers {

@@ -60,6 +60,9 @@ enum Ahead {
 pub(super) enum Spot {
     /// In a tab of its own.
     Tab,
+    /// In a tab of its own, once it is there: until then the chat it was
+    /// started from stays on screen ([`Passing`]).
+    After,
     /// In the place of a pane.
     In(PaneId),
     /// Beside a pane of the tab that has `panes`.
@@ -69,6 +72,14 @@ pub(super) enum Spot {
         side: Side,
         panes: Vec<PaneId>,
     },
+}
+
+/// A blank chat that stays on screen, as it was sent, until the chat of
+/// the agent it started in a new worktree takes its place.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Passing {
+    from: SessionId,
+    to: SessionId,
 }
 
 /// Where the newest is drawn now.
@@ -165,8 +176,11 @@ impl Shell {
             }
             return None;
         }
-        let late = self.answers_late();
         let brings = self.brings(action, cx);
+        // The chat on screen takes no keys, so even on this machine what is
+        // typed until the next one shows waits for it here.
+        let after = (self.passing).is_some_and(|h| brings == Some(Selection::Agent(h.to)));
+        let late = self.answers_late() || after;
         if let Some(known) = brings
             && self.is_opening(known)
             && let Some(last) = self.openings.last_mut()
@@ -221,6 +235,7 @@ impl Shell {
             Some(Placement::Split {
                 pane, axis, side, ..
             }) => self.beside(*pane, *axis, *side),
+            _ if after => Spot::After,
             _ => Spot::Tab,
         };
         let worktree = target.worktree.clone();
@@ -230,6 +245,31 @@ impl Shell {
             self.type_in_newest(cx);
         }
         Some(id)
+    }
+
+    /// Shows `to`, the agent `from`'s draft was started as, in the place of
+    /// `from`'s chat, which stays as it is until then.
+    pub(super) fn pass_to(&mut self, from: SessionId, to: SessionId, cx: &mut Context<Self>) {
+        self.passing = Some(Passing { from, to });
+        self.show(Selection::Agent(to), cx);
+        self.focus_selected = true;
+        self.settle_passing(cx);
+    }
+
+    /// Lets go of the draft of [`Self::passing`] once its chat has
+    /// given way, or the next one isn't coming: refused, or chasmd is away.
+    pub(super) fn settle_passing(&mut self, cx: &mut Context<Self>) {
+        let Some(Passing { from, to }) = self.passing else {
+            return;
+        };
+        let waits = self.selected() == Some(Selection::Agent(from))
+            && self.ops.showing(Selection::Agent(to))
+            && !self.hub.read(cx).state().offline();
+        if !waits {
+            self.passing = None;
+            self.actions.update(cx, |a, cx| a.let_go_used(from, cx));
+            cx.notify();
+        }
     }
 
     /// The chat or terminal known already that `action` brings into view.
@@ -516,6 +556,7 @@ impl Shell {
             || !last.has_keys()
             || last.refused
             || matches!(last.ahead, Ahead::Terminal { pane: None, .. })
+            || (last.spot == Spot::After && self.passing.is_some())
             || self.panes_covered()
             || self.launch_shown()
         {

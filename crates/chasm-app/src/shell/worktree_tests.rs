@@ -1693,3 +1693,114 @@ fn a_picked_tab_has_the_keys_before_chasmd_answers(cx: &mut TestAppContext) {
     cx.simulate_input("hi");
     assert_eq!(composer_text(&shell, cx), "hi");
 }
+
+/// The answer to a launch from the chat of 2, whose agent is listed in its
+/// new worktree but has no tab yet. Returns the `OpenAgent` that asks for
+/// one.
+fn agent_without_a_tab(
+    cx: &mut TestAppContext,
+) -> (Entity<Shell>, &mut VisualTestContext, ActionId) {
+    let (shell, cx, op, _) = send_worktree(cx);
+    let mut started = session(3, "/other", Some("p"), SessionStatus::New {});
+    if let Row::Session(s) = &mut started {
+        s.worktree = Some(other());
+    }
+    let rows = vec![
+        worktree("p", "/other", Some("new"), false),
+        of("work", started),
+    ];
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, false, 2, rows), cx);
+    });
+    ack(cx, op, worktree_created());
+    let (open, _) = last_acted(cx, |a| {
+        matches!(a, Action::Layout(LayoutAction::OpenAgent { session, .. }) if *session == id(3))
+    })
+    .expect("a tab for the agent");
+    (shell, cx, open)
+}
+
+fn other() -> WorktreeRef {
+    WorktreeRef {
+        path: "/other".into(),
+        ..repo()
+    }
+}
+
+fn archived(cx: &mut VisualTestContext) -> bool {
+    last_acted(cx, |a| matches!(a, Action::Archive { .. })).is_some()
+}
+
+#[gpui::test]
+fn the_prompt_stays_until_its_agents_chat_takes_its_place(cx: &mut TestAppContext) {
+    let (shell, cx, open) = agent_without_a_tab(cx);
+    // As it was sent, though its line went as the agent's came.
+    check_form(&shell, cx, 2, true);
+    check_draft(cx, "  fix it  ", 1);
+    assert!(cx.debug_bounds("Starting…").is_some());
+    assert!(!listed(&shell, cx, 2));
+    // What is typed now is for the agent.
+    cx.simulate_input("and more");
+    cx.run_until_parked();
+    check_draft(cx, "  fix it  ", 1);
+
+    let mut layout = WorktreeLayout::new(other(), LayoutRev(1));
+    layout
+        .open_window(
+            id(20),
+            id(21),
+            Binding::Agent { session: id(3) },
+            None,
+            true,
+        )
+        .unwrap();
+    workspace(cx, layout);
+    ack(cx, open, done(None));
+    serve_chats(cx);
+    check_form(&shell, cx, 3, false);
+    cx.update(|_, cx| {
+        let actions = Actions::global(cx);
+        let actions = actions.read(cx);
+        assert_eq!(actions.draft(id(3)).unwrap().text(), "and more");
+    });
+    check_let_go(cx);
+}
+
+/// The draft of 2 was let go of: it is empty and its session archived.
+fn check_let_go(cx: &mut VisualTestContext) {
+    assert!(cx.debug_bounds("Starting…").is_none());
+    cx.update(|_, cx| {
+        let actions = Actions::global(cx);
+        assert!(actions.read(cx).draft(id(2)).unwrap().is_blank());
+    });
+    for rev in 2..4 {
+        let (save, _) = last_acted(
+            cx,
+            |a| matches!(a, Action::SetDraft { session, .. } if *session == id(2)),
+        )
+        .unwrap();
+        ack(cx, save, saved(rev));
+    }
+    assert!(archived(cx));
+}
+
+#[gpui::test]
+fn a_refused_tab_for_the_agent_leaves_no_locked_composer(cx: &mut TestAppContext) {
+    let (shell, cx, open) = agent_without_a_tab(cx);
+    let refused = |reason| ActResult::Rejected { reason };
+    ack(cx, open, refused(Rejection::WorktreeBusy {}));
+    shell.read_with(cx, |shell, _| assert!(shell.notice.is_some()));
+    check_let_go(cx);
+}
+
+#[gpui::test]
+fn losing_chasmd_as_the_agent_comes_leaves_no_locked_composer(cx: &mut TestAppContext) {
+    let (shell, cx, _) = agent_without_a_tab(cx);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| hub.set_explicitly_disconnected(true, cx));
+    cx.run_until_parked();
+    check_form(&shell, cx, 2, false);
+    assert!(cx.debug_bounds("Starting…").is_none());
+}

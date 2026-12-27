@@ -609,6 +609,13 @@ impl LayoutOps {
         });
     }
 
+    /// Whether an edit that brings `shows` into view waits or is on its way.
+    pub fn showing(&self, shows: Selection) -> bool {
+        (self.sent.values().map(|(_, q)| q))
+            .chain(self.queued.values().flatten())
+            .any(|q| q.shows == Some(shows))
+    }
+
     /// Asks for an edit of its worktree's record at revision `rev`, the
     /// one the user acted on. It is dropped if the record moved on before
     /// it goes, and not sent again if it moved on before chasmd took it: a

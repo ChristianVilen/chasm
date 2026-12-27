@@ -733,6 +733,7 @@ impl ChatView {
                 this.unreconciled = true;
             }
             this.actions_shown = shown;
+            this.unlock_if_let_go(cx);
             this.recheck_attachments(cx);
             // A read-only chat shows no editor; it catches up once shown.
             if this.mode != Mode::ReadOnly {
@@ -750,6 +751,10 @@ impl ChatView {
         cx.on_release(|this, cx| {
             this.release_viewer(cx);
             this.release_markup(cx);
+            if this.launching() {
+                let session = this.session;
+                (this.actions).update(cx, |a, cx| a.let_go_used(session, cx));
+            }
             if this.mode == Mode::Active {
                 let session = this.session;
                 this.actions.update(cx, |a, cx| {

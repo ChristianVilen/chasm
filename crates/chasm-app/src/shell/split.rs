@@ -466,8 +466,9 @@ impl Shell {
             &chat,
             move |this, chat, started: &chat::WorktreeStarted, cx| {
                 if still_selected(this, &chat) {
-                    this.show(Selection::Agent(started.0), cx);
-                    this.focus_selected = true;
+                    this.pass_to(session, started.0, cx);
+                } else {
+                    this.actions.update(cx, |a, cx| a.let_go_used(session, cx));
                 }
             },
         )

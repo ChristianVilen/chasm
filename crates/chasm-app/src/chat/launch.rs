@@ -23,7 +23,7 @@ use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ActionId, Harness, SessionId};
 use chasm_protocol::{
     Action, CheckoutBranch, FetchBody, FetchError, FetchId, FetchReq, ProjectId, SendMode,
-    WorktreeRef,
+    WorktreeOpRow, WorktreeRef,
 };
 use chasm_ui::float::Floats as _;
 use chasm_ui::menu::MenuTrigger as _;
@@ -424,6 +424,9 @@ struct NewWorktree {
     op: Option<ActionId>,
     /// The create names its branch before its operation starts.
     naming: bool,
+    /// The create made its agent: its operation as it was then, which the
+    /// head goes on showing until the agent's chat takes this one's place.
+    started: Option<Option<Box<WorktreeOpRow>>>,
     /// Its naming was asked to stop: a stop's rejection says nothing.
     stopping: bool,
     error: Option<String>,
@@ -731,6 +734,7 @@ impl ChatView {
             existing: None,
             op: None,
             naming: false,
+            started: None,
             stopping: false,
             error: None,
             branches: Remote::default(),
@@ -859,12 +863,27 @@ impl ChatView {
             new.op = op;
             if op.is_none() {
                 new.naming = false;
+                new.started = None;
                 new.stopping = false;
             }
         }
         let locked = self.composer_locked(cx);
         self.editor
             .update(cx, |editor, cx| editor.set_read_only(locked, cx));
+    }
+
+    /// Whether the create made its agent, whose chat is on its way.
+    pub(super) fn handing_over(&self) -> bool {
+        (self.launch.new.as_ref()).is_some_and(|n| n.started.is_some())
+    }
+
+    /// Unlocks the composer once the draft it showed for the agent's chat
+    /// to take over is let go of, as when that chat can't be shown.
+    pub(super) fn unlock_if_let_go(&mut self, cx: &mut Context<Self>) {
+        if self.handing_over() && !self.actions.read(cx).shows_used(self.session) {
+            self.set_launch_op(None, cx);
+            self.dismiss_worktree_form(cx);
+        }
     }
 
     fn launch_done(&mut self, _: &LaunchDone, window: &mut Window, cx: &mut Context<Self>) {
@@ -2561,7 +2580,7 @@ impl ChatView {
         let Some(new) = &mut self.launch.new else {
             return;
         };
-        let (Some(op), false) = (new.op, new.stopping) else {
+        let (Some(op), false) = (new.op, new.stopping || new.started.is_some()) else {
             return;
         };
         new.stopping = true;
@@ -2585,12 +2604,19 @@ impl ChatView {
             return;
         };
         let stopping = new.stopping;
+        if let Outcome::Started(session) = &finished.outcome {
+            let row = worktree::operation(self.hub.read(cx), &self.index.lease, finished.id);
+            let row = row.cloned().map(Box::new);
+            if let Some(new) = &mut self.launch.new {
+                new.started = Some(row);
+            }
+            self.unlock_if_let_go(cx);
+            cx.emit(WorktreeStarted(*session));
+            return cx.notify();
+        }
         self.set_launch_op(None, cx);
         match &finished.outcome {
-            Outcome::Started(session) => {
-                self.dismiss_worktree_form(cx);
-                cx.emit(WorktreeStarted(*session));
-            }
+            Outcome::Started(_) => {}
             Outcome::Existing(path) => {
                 self.dismiss_worktree_form(cx);
                 if let Some(project) = self.project_id() {
@@ -2676,9 +2702,11 @@ impl ChatView {
             })
             .child(div().flex_none().child(project))
             .child(div().flex_none().text_color(style::faint()).child("›"));
-        let row = new
-            .op
-            .and_then(|op| worktree::operation(self.hub.read(cx), &self.index.lease, op));
+        let row = match &new.started {
+            Some(row) => row.as_deref(),
+            None => (new.op)
+                .and_then(|op| worktree::operation(self.hub.read(cx), &self.index.lease, op)),
+        };
         let body = if new.op.is_some() && row.is_none() && new.naming {
             let label = if new.stopping {
                 "Stopping…"

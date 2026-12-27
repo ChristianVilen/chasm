@@ -513,6 +513,8 @@ pub struct Shell {
     /// they move chasmd's selection to doesn't replace it. Each goes with
     /// its Ack, which follows its Workspace update.
     loose_after: Vec<ActionId>,
+    /// The chat an agent was started from, until the agent's is shown.
+    passing: Option<opening::Passing>,
     /// What the user last asked to bring into view, until another pick
     /// replaces it: a late refusal of an older ask doesn't override it.
     showing: Option<Selection>,
@@ -903,7 +905,8 @@ impl Shell {
         )
         .detach();
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
-            this.acked(acked, cx)
+            this.acked(acked, cx);
+            this.settle_passing(cx);
         })
         .detach();
         cx.subscribe(&hub, |this: &mut Self, _, edges: &AttentionEdges, cx| {
@@ -954,6 +957,7 @@ impl Shell {
             this.refresh_status(cx);
             this.take_waiting_clicks(cx);
             this.leave_stale(cx);
+            this.settle_passing(cx);
             this.sync_remote_terminals(cx);
             this.follow_machines(cx);
             cx.notify()
@@ -1178,6 +1182,7 @@ impl Shell {
             dividers: split::Dividers::default(),
             loose: None,
             loose_after: Vec::new(),
+            passing: None,
             showing: None,
             ops: LayoutOps::default(),
             renaming: None,
@@ -7470,6 +7475,7 @@ impl Shell {
             self.open_pending_rename(window, cx);
         }
         self.reopen_kept_changes(window, cx);
+        self.settle_passing(cx);
         self.settle_opening(window, cx);
         self.focus_selection(window, cx);
         if self.lost_focus.is_some() {

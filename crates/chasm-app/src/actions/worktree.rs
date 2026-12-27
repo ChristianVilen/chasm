@@ -17,8 +17,21 @@ pub(super) struct Launch {
     sent: draft::Body,
     /// What the new session's agent is asked first.
     prompt: (String, Vec<Attachment>),
+    /// The chat it was sent from still shows it, and says when the new
+    /// session's has taken its place ([`Actions::let_go_used`]).
+    in_chat: bool,
     index: Lease,
     _observe: Subscription,
+}
+
+/// How far a blank session another was started from is on its way out.
+pub(super) enum Retiring {
+    /// Its chat still shows the draft the other was started with.
+    Shown(draft::Body),
+    /// Its emptied draft is being saved.
+    Saving,
+    /// The `Archive` is sent.
+    Archiving(ActionId),
 }
 
 pub struct Finished {
@@ -106,6 +119,7 @@ impl Actions {
                 source,
                 sent,
                 prompt,
+                in_chat: true,
                 index,
                 _observe: observe,
             },
@@ -131,7 +145,10 @@ impl Actions {
             if !text.is_empty() || !attachments.is_empty() {
                 self.prompts.opened(session, id, text, attachments);
             }
-            self.retire(launch.source, &launch.sent, cx);
+            match launch.in_chat {
+                true => self.keep_used(launch.source, launch.sent, cx),
+                false => self.retire(launch.source, &launch.sent, cx),
+            }
         }
         cx.emit(Finished { id, outcome });
     }
@@ -162,9 +179,46 @@ impl Actions {
                 .machine(source)
                 .clear_if_unchanged(sent, Instant::now())
         {
-            self.retiring.insert(source, None);
+            self.retiring.insert(source, Retiring::Saving);
             self.poll(cx);
             cx.notify();
+        }
+    }
+
+    /// Leaves the draft of the blank session `source` as it was sent, for
+    /// its chat to show until the new session's is there.
+    fn keep_used(&mut self, source: SessionId, sent: draft::Body, cx: &mut Context<Self>) {
+        if !self.importing(source) && *self.machine(source).body() == sent {
+            self.retiring.insert(source, Retiring::Shown(sent));
+            cx.notify();
+        }
+    }
+
+    /// Whether `session`'s draft is what another session was started with,
+    /// kept for its chat to show.
+    pub fn shows_used(&self, session: SessionId) -> bool {
+        matches!(self.retiring.get(&session), Some(Retiring::Shown(_)))
+    }
+
+    /// The chat of `source` no longer shows what a launch took from it:
+    /// empties and archives the session now, or once the launch is through.
+    pub fn let_go_used(&mut self, source: SessionId, cx: &mut Context<Self>) {
+        for launch in self.launches.values_mut() {
+            launch.in_chat &= launch.source != source;
+        }
+        if self.shows_used(source)
+            && let Some(Retiring::Shown(sent)) = self.retiring.remove(&source)
+        {
+            self.retire(source, &sent, cx);
+            cx.notify();
+        }
+    }
+
+    /// Lets go of every draft kept to show, as the window closes.
+    pub(super) fn let_go_all_used(&mut self, cx: &mut Context<Self>) {
+        let used: Vec<_> = self.retiring().filter(|s| self.shows_used(*s)).collect();
+        for source in used {
+            self.let_go_used(source, cx);
         }
     }
 
@@ -178,11 +232,13 @@ impl Actions {
     /// draft. Any new edits while the save is in flight cancel the archive.
     pub(super) fn archive_saved(&mut self, cx: &mut Context<Self>) {
         let before = self.retiring.len();
-        self.retiring.retain(|session, archive| {
-            if archive.is_some() {
-                return true;
-            }
+        self.retiring.retain(|session, retiring| {
             let draft = &self.drafts[session];
+            match retiring {
+                Retiring::Archiving(_) => return true,
+                Retiring::Shown(sent) => return draft.body() == sent,
+                Retiring::Saving => {}
+            }
             if !draft.body().is_empty()
                 || draft.conflict().is_some()
                 || draft.sending()
@@ -193,7 +249,7 @@ impl Actions {
             if draft.unsaved() {
                 return true;
             }
-            *archive = Some(self.hub.update(cx, |hub, _| {
+            *retiring = Retiring::Archiving(self.hub.update(cx, |hub, _| {
                 hub.act(Action::Archive {
                     session: *session,
                     force: false,
