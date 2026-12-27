@@ -3,7 +3,7 @@ title: Worktrees
 description: Run parallel tasks in isolated git worktrees, check out pull requests, rebase and merge cleanly, and restore removed worktrees from 30-day snapshots.
 ---
 
-Git worktrees let you work on several branches of the same repository at once without stashing or switching branches. Chasm is built around this workflow: every worktree gets its own card in the sidebar, its own [agent sessions](/agents/), and its own [terminal tabs](/terminals/).
+Git worktrees let you work on several branches of the same repository at once without stashing or switching branches. Chasm is built around this workflow: every worktree gets its own card in the sidebar, its own [agent sessions](/agents/), and its own [terminal tabs](/terminals/). On macOS, each local worktree can also have its own iOS Simulator (see [Devices](/devices/)).
 
 ## Projects and worktrees in the sidebar
 

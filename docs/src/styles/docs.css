@@ -127,6 +127,32 @@ h1#_top,
   margin: 0;
 }
 
+/*
+ * A picture whose name ends in `-side` stands to the right of the text that
+ * follows it, up to the next section. Where the column has no room for both,
+ * it is centred above that text.
+ */
+.sl-markdown-content img[src*='-side'] {
+  max-width: min(320px, 100%);
+  margin-inline: auto;
+}
+
+@media (min-width: 40rem) {
+  .sl-markdown-content :is(.image-zoom-trigger:has(> img[src*='-side']), p > img[src*='-side']) {
+    float: right;
+    width: 320px;
+    margin: 0.35rem 0 0.25rem 1.75rem;
+  }
+
+  .sl-markdown-content p:has(img[src*='-side']) + * {
+    margin-top: 0;
+  }
+
+  .sl-markdown-content .sl-heading-wrapper.level-h2 {
+    clear: both;
+  }
+}
+
 .image-zoom-trigger:focus-visible {
   outline: 2px solid var(--sl-color-accent);
   outline-offset: 4px;

@@ -7,6 +7,8 @@ Chasm puts Claude Code, Codex, Antigravity, Pi, and OpenCode behind a single nat
 
 Session transcripts are stored locally and stay visible and searchable at all times, while the underlying agent process starts only when needed, such as when you send a prompt or a [background watch](/watches/) wakes it. You can keep dozens of sessions open across [worktrees](/worktrees/) without idle agents eating memory.
 
+On macOS, agents can also build, launch, and test iOS apps on a per-worktree [device](/devices/) shown beside the chat.
+
 ## Harness, model and permissions
 
 Before sending your first message in a new session, pick which harness to run from the agent selector in the composer. Once a conversation is underway, you can still change settings from the composer footer or the command palette:

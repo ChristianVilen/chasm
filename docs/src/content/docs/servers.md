@@ -5,7 +5,7 @@ description: Run agents and terminals on a Linux server over SSH, send work ther
 
 You can start an agent on a Linux server from a new chat on your computer. The agent keeps working if you close Chasm, put your computer to sleep or lose your connection.
 
-Each server has its own section in the sidebar, alongside your local projects. You can open projects there, create worktrees, run terminals and review changes. The files and chat history stay on the server.
+Each server has its own section in the sidebar, alongside your local projects. You can open projects there, create worktrees, run terminals and review changes. The files and chat history stay on the server. Servers don't have [devices](/devices/): iOS Simulators run only for local worktrees on macOS.
 
 Only one Chasm window can be connected to a given server at a time. To switch computers, disconnect the server in the first window and reconnect it in the other.
 

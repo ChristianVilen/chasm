@@ -97,6 +97,11 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Maximise changes panel | `⌃E` | `⇧⌘B` | - |
 | Maximise browser preview | *(bind `maximise-browser` in config)* | - | - |
 | Clear the project's browser data | *(bind `clear-browser-data` in config)* | - | - |
+| Show / hide device | *(bind `toggle-device` in config)* | - | - |
+| Open device… | *(bind `choose-device` in config)* | - | - |
+| Inspect device | *(bind `inspect-device` in config)* | - | - |
+| Look back on device | *(bind `look-back-device` in config)* | - | - |
+| Close device | *(bind `close-device` in config)* | - | - |
 | Open project | - | `⌘O` | `Ctrl+Shift+O` |
 | [Open a file by name](#opening-a-file-by-name) | `f` | `⌘E` | `Ctrl+Alt+E` (Linux), `Ctrl+Shift+U` (Windows) |
 | [Search the files' text](#searching-the-files) | `/` | `⇧⌘F` | `Ctrl+Alt+F` (Linux), `Ctrl+Shift+F3` (Windows) |

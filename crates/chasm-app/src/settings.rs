@@ -672,7 +672,7 @@ impl Section {
                 "/configuration/#keyboard-shortcuts-and-prefix-key",
             )),
             Self::StatusBar => Some(("Learn about the status bar", "/status-bar/")),
-            Self::Devices => Some(("Learn about devices", "/configuration/#devices")),
+            Self::Devices => Some(("Learn about devices", "/devices/")),
             Self::Projects => Some(("Learn about worktrees", "/worktrees/")),
             Self::All => Some(("Learn about config.yaml", "/configuration/")),
             _ => None,
