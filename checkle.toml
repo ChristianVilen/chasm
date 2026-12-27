@@ -136,6 +136,12 @@ name = "clippy-darwin-app"
 mode = "cargo"
 command = ["scripts/with-gpui-packages", "scripts/clippy-darwin", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
+# CI runs this in its "Public shell fixtures" jobs, so only the worker's
+# groups do, where the version is pinned.
+[[check]]
+name = "shellcheck"
+command = ["just", "shellcheck"]
+
 [[check]]
 name = "claude-cargo-guard"
 command = ["python3", "-I", "scripts/test-claude-cargo-guard"]
@@ -182,11 +188,11 @@ checks = ["readonly", "clippy", "test-all"]
 # Linux routes also lint for the macOS target.
 [[group]]
 name = "remote-check"
-checks = ["readonly", "clippy", "clippy-darwin", "test"]
+checks = ["readonly", "shellcheck", "clippy", "clippy-darwin", "test"]
 
 [[group]]
 name = "remote-check-all"
-checks = ["readonly", "clippy", "clippy-darwin", "test-all"]
+checks = ["readonly", "shellcheck", "clippy", "clippy-darwin", "test-all"]
 
 # GitHub Actions' Linux checks; the macOS and app jobs run the rest.
 [[group]]
@@ -224,4 +230,4 @@ checks = ["remote-check", "remote-app"]
 
 [[group]]
 name = "remote-gate-app"
-checks = ["readonly", "remote-app"]
+checks = ["readonly", "shellcheck", "remote-app"]

@@ -15,7 +15,7 @@ if [[ ${1-} == --bin-dir ]]; then
   exit 0
 fi
 
-for tool in bash clang llvm-ar python3 jq rustup flock bun; do
+for tool in bash clang llvm-ar python3 jq rustup flock bun just curl tar; do
   command -v "$tool" >/dev/null || {
     echo "install-worker-tools: missing $tool" >&2
     exit 1
@@ -50,3 +50,23 @@ ensure checkle 0.1.2 'checkle 0.1.2'
 ensure cargo-nextest 0.9.59 'cargo-nextest 0.9.59'
 ensure cargo-machete 0.10.1 '0.10.1'
 ensure workmux 0.1.286 'workmux 0.1.286'
+
+# The one tool that isn't a crate. CI's "Public shell fixtures" uses this version too.
+if ! "$tools/bin/shellcheck" --version 2>/dev/null | grep -qxF 'version: 0.11.0'; then
+  case $(uname -m) in
+    x86_64) sum=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6 ;;
+    aarch64) sum=68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc ;;
+    *)
+      echo "install-worker-tools: no shellcheck for $(uname -m)" >&2
+      exit 1
+      ;;
+  esac
+  unpacked=$(mktemp -d)
+  trap 'rm -rf "$unpacked"' EXIT
+  curl -fsSL -o "$unpacked/shellcheck.tar.gz" \
+    "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.$(uname -m).tar.gz"
+  sha256sum -c --quiet - <<<"$sum  $unpacked/shellcheck.tar.gz"
+  tar -xzf "$unpacked/shellcheck.tar.gz" -C "$unpacked"
+  mkdir -p "$tools/bin"
+  install -m 755 "$unpacked/shellcheck-v0.11.0/shellcheck" "$tools/bin/shellcheck"
+fi

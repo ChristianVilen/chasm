@@ -233,7 +233,7 @@ Install client and worker builds from the same rroute revision, including
 named routes and their replay policy. Follow rroute's machine setup
 instructions for the mirror root, SSH, mbx and its Cargo shim, slots, cache,
 and optional idle timer. Worker setup needs Rustup and a C toolchain.
-Install Bash, Python 3.11 or newer, jq, clang, llvm-ar and
+Install Bash, Python 3.11 or newer, jq, just, curl, clang, llvm-ar and
 [Bun](https://bun.sh) 1.5 or newer on the worker, and link `bun` from
 `~/.local/bin`, which routed commands have on PATH.
 Install fd and fzf to exercise the file-picker tests.
@@ -249,7 +249,7 @@ RROUTE=1 just check
 `just install-worker-tools` runs the same provisioner from a Chasm checkout
 on the worker. It installs the Rust version in `rust-toolchain.toml` with
 Clippy, rustfmt and the Darwin target. It installs the pinned checkle,
-cargo-nextest, cargo-machete and workmux in
+cargo-nextest, cargo-machete, workmux and shellcheck in
 `~/.local/share/chasm/check-tools/`. Each set of pins has its own directory.
 Routed checks select that directory while keeping the worker's mbx Cargo
 shim first. Rerun provisioning when the Chasm tool pins change.
