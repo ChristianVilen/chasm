@@ -1,0 +1,301 @@
+use std::io::Write;
+use std::path::PathBuf;
+
+use chasm_history::Source;
+use chasm_history::cursor::Stat;
+use chasm_history::usage::{Call, Tokens};
+use chasm_protocol::{UsageRange, UsageReport};
+use rusqlite::params;
+
+use super::*;
+
+const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
+/// When the tests' days are: one that starts at a midnight.
+const T: i64 = 20_000 * DAY;
+const CHAT: &str = "01K0A7Z8B4C5D6E7F8G9HJKMNP";
+const WORKER: &str = "01K0A7Z8B4C5D6E7F8G9HJKMNQ";
+
+struct World {
+    dir: tempfile::TempDir,
+    usage: Connection,
+    chasm: Connection,
+}
+
+impl World {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        Self {
+            usage: store::open(&dir.path().join(store::FILE)).unwrap(),
+            chasm: crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap(),
+            dir,
+        }
+    }
+
+    /// A chasm session that ran agent session `native` from `from` to `to`.
+    fn chat(&self, id: &str, native: &str, from: i64, to: i64, lead: Option<&str>) {
+        self.chasm
+            .execute(
+                "INSERT INTO sessions (session_id, profile_id, cwd, created_at, harness, \
+                 parent_session) VALUES (?1, 'p', '/w/app', ?2, 'claude', ?3)",
+                params![id, from, lead],
+            )
+            .unwrap();
+        self.chasm
+            .execute(
+                "INSERT INTO provider_sessions VALUES (?1, ?2)",
+                [native, id],
+            )
+            .unwrap();
+        self.chasm
+            .execute(
+                "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+                 VALUES (?1, '1', 'exited', ?2)",
+                params![id, to],
+            )
+            .unwrap();
+        self.usage
+            .execute("INSERT INTO runs VALUES (?1, 1, ?2)", params![id, from])
+            .unwrap();
+    }
+
+    fn reported(&self, id: &str, at: i64, input: i64, cost: Option<f64>) {
+        self.chasm
+            .execute(
+                "INSERT INTO chat_usage VALUES (?1, 1, ?2, 'claude-x[1m]', 0, ?2, ?3, 1000, 0, \
+                 10, ?4)",
+                params![id, at, input, cost],
+            )
+            .unwrap();
+    }
+
+    fn call(&mut self, native: &str, key: i64, at_ms: i64, input: u64) {
+        let tx = self.usage.transaction().unwrap();
+        let session = store::session(&tx, Harness::Claude, native, None, None).unwrap();
+        tx.execute(
+            "UPDATE sessions SET profile_id = coalesce(profile_id, 'p') WHERE id = ?1",
+            [session],
+        )
+        .unwrap();
+        let call = Call {
+            key,
+            at_ms,
+            model: "claude-x".into(),
+            tokens: Tokens {
+                input,
+                ..Tokens::default()
+            },
+            cost_usd: None,
+        };
+        store::add(&tx, session, &call).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn limit(&self, resets: i64, pct: u16, at: i64) {
+        store::limit(&self.usage, "p", Harness::Claude, resets, pct, at).unwrap();
+    }
+
+    fn report(&self, range: UsageRange, now: i64) -> UsageReport {
+        self.report_of("p", range, now)
+    }
+
+    fn report_of(&self, profile: &str, range: UsageRange, now: i64) -> UsageReport {
+        let query = UsageQuery {
+            profile: Some(profile.into()),
+            harness: Some(Harness::Claude),
+            range,
+            midnights: (0..40)
+                .rev()
+                .map(|n| now.div_euclid(DAY) * DAY - n * DAY)
+                .collect(),
+        };
+        let dbs = report::Dbs {
+            usage: &self.usage,
+            chasm: &self.chasm,
+        };
+        report::report(&dbs, &query, now, &HashMap::new()).unwrap()
+    }
+}
+
+/// Each chat's name in the tests, uncached input, and points of the limit.
+fn used(report: &UsageReport) -> Vec<(String, u64, f64)> {
+    let mut out: Vec<_> = (report.chats.iter().enumerate())
+        .map(|(at, chat)| {
+            let uses = report.uses.iter().filter(|u| u.chat == at as u32);
+            let (input, limit) = uses.fold((0, 0.), |(input, limit), u| {
+                (input + u.input, limit + u.limit.unwrap_or(0.))
+            });
+            let name = (chat.session.map(|s| s.to_string()))
+                .or(chat.native_id.clone())
+                .unwrap();
+            (name, input, limit)
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+const WEEK: UsageRange = UsageRange::Days { days: 7 };
+
+#[test]
+fn a_chat_uses_what_its_runs_reported_and_its_log_adds_only_what_ran_outside() {
+    let mut w = World::new();
+    w.chat(CHAT, "n1", T, T + HOUR, None);
+    w.reported(CHAT, T + 1, 500, Some(0.25));
+    // The same turn as the log tells it, then a turn in a terminal.
+    w.call("n1", 1, T + 1, 480);
+    w.call("n1", 2, T + 5 * HOUR, 70);
+    // A fork outside chasm repeats both and adds one.
+    w.call("fork", 1, T + 1, 480);
+    w.call("fork", 2, T + 5 * HOUR, 70);
+    w.call("fork", 3, T + 6 * HOUR, 5);
+    let report = w.report(WEEK, T + 7 * HOUR);
+    let total: u64 = used(&report).iter().map(|(_, n, _)| n).sum();
+    assert_eq!(total, 575);
+    assert_eq!(used(&report)[0], (CHAT.into(), 500, 0.));
+    assert_eq!(report.uses[0].cached, 1000);
+    assert_eq!(report.models, ["claude-x"]);
+    let chat = report.chats.iter().find(|c| c.session.is_some()).unwrap();
+    assert_eq!(chat.whole, None);
+}
+
+#[test]
+fn a_chat_used_before_the_range_says_what_all_of_it_used() {
+    let w = World::new();
+    w.chat(CHAT, "n1", T - 20 * DAY, T + HOUR, None);
+    w.reported(CHAT, T - 20 * DAY, 100, Some(1.));
+    w.reported(CHAT, T, 10, Some(1.));
+    let report = w.report(WEEK, T + HOUR);
+    assert_eq!(used(&report), [(CHAT.into(), 10, 0.)]);
+    let whole = report.chats[0].whole.as_ref().unwrap();
+    assert_eq!((whole.input, whole.cost_usd), (2110, Some(2.)));
+}
+
+#[test]
+fn a_worker_names_its_lead_even_if_that_used_nothing() {
+    let w = World::new();
+    w.chat(CHAT, "n1", T, T + HOUR, None);
+    w.chat(WORKER, "n2", T, T + HOUR, Some(CHAT));
+    w.reported(WORKER, T + 1, 10, None);
+    let report = w.report(WEEK, T + HOUR);
+    let worker = (report.chats.iter())
+        .find(|c| c.lead.is_some())
+        .expect("the worker");
+    let lead = &report.chats[worker.lead.unwrap() as usize];
+    assert_eq!(lead.session.unwrap().to_string(), CHAT);
+}
+
+#[test]
+fn only_the_profile_asked_about_shows() {
+    let mut w = World::new();
+    w.chat(CHAT, "n1", T, T + HOUR, None);
+    w.reported(CHAT, T + 1, 10, None);
+    w.call("o", 9, T, 5);
+    w.limit(T + DAY, 40, T);
+    assert_eq!(w.report(WEEK, T + HOUR).chats.len(), 2);
+    let other = w.report_of("other", UsageRange::LimitWeek {}, T + HOUR);
+    assert!(other.chats.is_empty() && other.limit.is_none());
+}
+
+/// Each rise goes to the calls since the report before, and one with none
+/// to the calls after it; together they make up what was reported.
+#[test]
+fn a_rise_of_the_limit_is_split_between_the_chats_that_ran() {
+    let mut w = World::new();
+    let resets = T + 7 * DAY;
+    w.call("a", 1, T + HOUR, 300);
+    w.call("b", 2, T + HOUR, 100);
+    w.limit(resets, 4, T + 2 * HOUR);
+    // Nothing ran: the rise is the next calls'.
+    w.limit(resets, 5, T + 3 * HOUR);
+    w.call("b", 3, T + 4 * HOUR, 10);
+    // Reported a second later, of the same week.
+    w.limit(resets + 1000, 10, T + 5 * HOUR);
+    w.limit(resets, 10, T + 6 * HOUR);
+    w.call("a", 4, T + 7 * HOUR, 1000);
+    let report = w.report(UsageRange::LimitWeek {}, T + DAY);
+    assert_eq!(report.from_ms, T);
+    let limit = report.limit.clone().unwrap();
+    assert_eq!((limit.used_pct, limit.resets_at_ms), (10, resets));
+    assert_eq!(
+        used(&report),
+        [("a".into(), 1300, 3.), ("b".into(), 110, 7.)]
+    );
+}
+
+#[test]
+fn the_week_before_ends_where_this_one_starts() {
+    let mut w = World::new();
+    w.call("a", 1, T - DAY, 1);
+    w.call("a", 2, T + DAY, 2);
+    w.limit(T, 80, T - HOUR);
+    let before = w.report(UsageRange::LastLimitWeek {}, T + 2 * DAY);
+    assert_eq!((before.from_ms, before.to_ms), (T - 7 * DAY, T));
+    assert_eq!(used(&before), [("a".into(), 1, 80.)]);
+    // It reset, and nothing was reported since.
+    let now = w.report(UsageRange::LimitWeek {}, T + 2 * DAY);
+    assert_eq!((now.from_ms, now.limit.is_none()), (T, true));
+    assert_eq!(used(&now), [("a".into(), 2, 0.)]);
+}
+
+fn reader(w: &World) -> reader::Reader {
+    reader::Reader {
+        shared: Weak::new(),
+        flags: Arc::default(),
+        inbox: channel().1,
+        db: store::open(&w.dir.path().join(store::FILE)).unwrap(),
+    }
+}
+
+fn reply(id: &str, output: u64) -> String {
+    format!(
+        "{{\"type\":\"assistant\",\"timestamp\":\"2026-12-10T09:00:00Z\",\"message\":\
+         {{\"id\":\"{id}\",\"model\":\"m\",\"usage\":{{\"input_tokens\":1,\
+         \"output_tokens\":{output}}}}}}}\n"
+    )
+}
+
+/// A log is read on from where it was left, also by the next chasmd; one
+/// read again whole adds nothing, and one cut short or gone takes nothing.
+#[test]
+fn a_log_is_read_once_however_it_changes() {
+    let w = World::new();
+    let path: PathBuf = w.dir.path().join("s1.jsonl");
+    let source = Source {
+        harness: Harness::Claude,
+        path: path.clone(),
+        compressed: false,
+        native_id: Some("s1".into()),
+    };
+    let look = || {
+        let mut reader = reader(&w);
+        let read = store::files(&reader.db).unwrap();
+        let stat = Stat::of(&path).unwrap();
+        let done = reader.log(&source, &stat, &read, 0);
+        assert!(matches!(done, Ok(Ok(()))));
+        let count = "SELECT count(*), sum(output) FROM calls";
+        w.usage
+            .query_row(count, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    };
+    std::fs::write(&path, reply("a", 1) + &reply("a", 5)).unwrap();
+    assert_eq!(look(), (1, 5));
+    let mut file = std::fs::File::options().append(true).open(&path).unwrap();
+    // The end of a reply, then one still being written.
+    file.write_all((reply("a", 6) + &reply("b", 2)[..40]).as_bytes())
+        .unwrap();
+    assert_eq!(look(), (1, 6));
+    file.write_all(&reply("b", 2).as_bytes()[40..]).unwrap();
+    assert_eq!(look(), (2, 8));
+    std::fs::write(&path, reply("b", 2)).unwrap();
+    assert_eq!(look(), (2, 8));
+}
+
+#[test]
+fn a_newer_store_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(store::FILE);
+    let db = store::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 999).unwrap();
+    assert!(store::open(&path).is_err());
+}

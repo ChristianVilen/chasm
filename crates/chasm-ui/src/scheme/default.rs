@@ -4,8 +4,8 @@ use chasm_config::ThemeId;
 
 use super::presets::ansi;
 use super::{
-    ColorScheme, DIFF_ADDED_TINT, DIFF_REMOVED_TINT, HighlightScheme, MarkupScheme, SyntaxScheme,
-    TerminalScheme, alpha, diff_mark, rgb, rgb_bytes, rgba,
+    ChartScheme, ColorScheme, DIFF_ADDED_TINT, DIFF_REMOVED_TINT, HighlightScheme, MarkupScheme,
+    SyntaxScheme, TerminalScheme, alpha, diff_mark, rgb, rgb_bytes, rgba,
 };
 
 const BLACK: gpui::Rgba = rgb(0x000000);
@@ -117,6 +117,8 @@ pub static DEFAULT: ColorScheme = ColorScheme {
     float_shadow: alpha(BLACK, 0.50),
     quote_shadow: alpha(BLACK, 0.45),
     annotate_veil: WELL,
+
+    chart: ChartScheme::DARK,
 
     highlights: HighlightScheme {
         selection: alpha(ACCENT, 0.35),

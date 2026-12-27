@@ -1100,6 +1100,12 @@ impl Actor {
                             return;
                         }
                         let usage = entry.facts.plan_usage != facts.plan_usage;
+                        if usage
+                            && let Some(plan) = &facts.plan_usage
+                            && let Some(shared) = self.setup.shared.upgrade()
+                        {
+                            shared.usage.limits(&entry.profile, entry.harness, plan);
+                        }
                         let agy_turn_ended = entry.harness == Harness::Agy
                             && entry.facts.turn_since_ms.is_some()
                             && facts.turn_since_ms.is_none();
@@ -1243,6 +1249,9 @@ impl Actor {
                         super::usage::write(&self.setup.db, &key.0, harness, account, &usage)
                 {
                     eprintln!("chasmd: cannot store the plan usage: {e}");
+                }
+                if let Some(shared) = self.setup.shared.upgrade() {
+                    shared.usage.limits(&key.0, harness, &usage);
                 }
                 self.polled.insert(key, usage);
                 self.update_usage();
@@ -1438,6 +1447,7 @@ impl Actor {
                     && let Some(shared) = self.setup.shared.upgrade()
                 {
                     shared.history.set_title(id, None);
+                    shared.usage.set_title(id, None);
                 }
                 ops.push(Op::Remove(Key::Session { id }));
             }
@@ -1775,6 +1785,7 @@ impl Actor {
                 != summary.title.as_ref().map(|t| (t, &summary.profile))
             && let Some(shared) = self.setup.shared.upgrade()
         {
+            shared.usage.set_title(id, summary.title.clone());
             shared.history.set_title(
                 id,
                 summary

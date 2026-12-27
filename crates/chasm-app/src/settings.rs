@@ -3555,7 +3555,7 @@ fn stop(el: Stateful<Div>) -> Stateful<Div> {
 
 /// How far to scroll for `item` to be in `view`, `margin` from its edges;
 /// the top of one too tall for it.
-fn scroll_by(item: Bounds<Pixels>, view: Bounds<Pixels>, margin: Pixels) -> Pixels {
+pub(crate) fn scroll_by(item: Bounds<Pixels>, view: Bounds<Pixels>, margin: Pixels) -> Pixels {
     let above = view.top() + margin - item.top();
     let below = item.bottom() + margin - view.bottom();
     if above > px(0.) {

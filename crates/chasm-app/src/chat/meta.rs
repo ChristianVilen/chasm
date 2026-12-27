@@ -542,7 +542,7 @@ fn usage_section(usage: &ChatUsage) -> Div {
         )
 }
 
-fn usage_rows(usage: &ChatUsage) -> Vec<(&'static str, String)> {
+pub(crate) fn usage_rows(usage: &ChatUsage) -> Vec<(&'static str, String)> {
     let mut rows = vec![("Tokens in", ktok(usage.input))];
     if usage.cached > 0 {
         rows.push(("Of those, cached", ktok(usage.cached)));
@@ -574,19 +574,21 @@ fn usage_notes(usage: &ChatUsage) -> Vec<&'static str> {
     cost.into_iter().chain(continued).collect()
 }
 
-/// Tokens in thousands, or tenths of millions from a million up, rounded:
-/// `148k`, `1M`, `1.2M`; fewer than 500 as they are.
-fn ktok(n: u64) -> String {
+/// Tokens in thousands, or tenths of millions or billions from one up,
+/// rounded: `148k`, `1M`, `1.2M`, `4.1B`; fewer than 500 as they are.
+pub(crate) fn ktok(n: u64) -> String {
+    let tenths = |tenth: u64, unit: &str| {
+        let tenths = (n + tenth / 2) / tenth;
+        match tenths % 10 {
+            0 => format!("{}{unit}", tenths / 10),
+            t => format!("{}.{t}{unit}", tenths / 10),
+        }
+    };
     match n {
         0..500 => n.to_string(),
         500..999_500 => format!("{}k", (n + 500) / 1_000),
-        _ => {
-            let tenths = (n + 50_000) / 100_000;
-            match tenths % 10 {
-                0 => format!("{}M", tenths / 10),
-                t => format!("{}.{t}M", tenths / 10),
-            }
-        }
+        999_500..999_950_000 => tenths(100_000, "M"),
+        _ => tenths(100_000_000, "B"),
     }
 }
 

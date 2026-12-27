@@ -1,0 +1,14 @@
+{
+  "Fetch": {
+    "req": 72,
+    "what": {
+      "Usage": {
+        "query": {
+          "harness": "Claude",
+          "range": { "LastLimitWeek": {} },
+          "midnights": [1784073600000, 1784160000000]
+        }
+      }
+    }
+  }
+}

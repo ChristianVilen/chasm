@@ -254,6 +254,16 @@ impl History {
             .map_err(|_| "chasmd cannot open the history index".to_owned())
     }
 
+    /// The directories sessions are listed from.
+    pub(crate) fn stores(&self) -> Stores {
+        self.stores.clone()
+    }
+
+    /// Whether every session was listed once, or never will be.
+    pub(crate) fn settled(&self) -> bool {
+        self.flags.indexed.load(Ordering::Acquire) || self.flags.failed.load(Ordering::Acquire)
+    }
+
     /// Keep search in step with the names published to the sidebar.
     pub(crate) fn set_title(&self, id: SessionId, title: Option<DisplayTitle>) {
         self.flags.titles.lock().unwrap().insert(id, title);
@@ -280,7 +290,7 @@ impl Drop for History {
 }
 
 /// Runs below the threads serving clients and agents.
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     #[cfg(target_os = "macos")]
     // SAFETY: changes only the calling thread's QoS class.
     unsafe {

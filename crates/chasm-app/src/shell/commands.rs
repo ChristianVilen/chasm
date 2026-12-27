@@ -132,6 +132,7 @@ impl Shell {
         if self.page_open() && over_history(cmd) == OverHistory::Waits {
             return why(match self.settings.is_some() {
                 _ if self.diagnostics.is_some() => "Diagnostics covers the tabs. Esc closes it.",
+                _ if self.usage.is_some() => "Usage covers the tabs. Esc closes it.",
                 _ if self.archive.is_some() => {
                     "The archived session covers the tabs. Esc closes it."
                 }
@@ -151,7 +152,11 @@ impl Shell {
                 return self.project_blocked(cmd, cx).and_then(why);
             }
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
-            Cmd::ShowSettings | Cmd::ShowDiagnostics | Cmd::AddProjectRoot | Cmd::AddServer => {
+            Cmd::ShowSettings
+            | Cmd::ShowDiagnostics
+            | Cmd::ShowUsage
+            | Cmd::AddProjectRoot
+            | Cmd::AddServer => {
                 return None;
             }
             Cmd::RevealLogs

@@ -88,6 +88,7 @@ mod toast;
 mod tooltip;
 mod transfer;
 mod updates;
+mod usage;
 mod visits;
 mod window_state;
 mod workspace;

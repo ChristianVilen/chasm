@@ -220,6 +220,11 @@ pub enum FetchReq {
     ///
     /// [`Action::DeleteHistory`]: crate::Action::DeleteHistory
     HistoryDeletion { harness: Harness, native_id: String },
+    /// What sessions used, those run outside chasm included. Asking has
+    /// what they wrote since the last ask read, for the next answer.
+    /// chasmd answers only a connection's latest; one it skips fails as
+    /// [`FetchError::Superseded`].
+    Usage { query: crate::UsageQuery },
     /// What removing `worktree` would lose, and the token a
     /// [`RemoveWorktree`](crate::Action::RemoveWorktree) names it by.
     InspectWorktree { worktree: WorktreeRef },
@@ -560,6 +565,9 @@ pub enum FetchBody {
     },
     HistoryDeletion {
         deletion: HistoryDeletion,
+    },
+    Usage {
+        report: Box<crate::UsageReport>,
     },
     InspectWorktree {
         inspection: Box<WorktreeInspection>,

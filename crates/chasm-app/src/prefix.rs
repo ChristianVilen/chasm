@@ -203,6 +203,8 @@ pub enum Cmd {
     ShowSettings,
     /// Checks the local installation and daemon.
     ShowDiagnostics,
+    /// Shows what used up the plans, by project, model and chat.
+    ShowUsage,
     /// Shows the daemon log in the file manager.
     RevealLogs,
     /// Opens the daemon log in the system's app for it.
@@ -646,6 +648,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
         &[
             row(&["command-palette"], &["⇧⌘P"], "commands"),
             row(&["show-history"], &[], "history"),
+            row(&["show-usage"], &[], "usage"),
             row(&["search"], &["⌘K"], "search past sessions"),
             row(&["find"], &["⌘F"], "find"),
             row(

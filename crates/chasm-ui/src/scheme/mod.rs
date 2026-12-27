@@ -155,6 +155,7 @@ pub struct ColorScheme {
     pub annotate_veil: Rgba,
 
     // Domain sub-schemes
+    pub chart: ChartScheme,
     pub highlights: HighlightScheme,
     /// Code in chats.
     pub syntax: SyntaxScheme,
@@ -164,6 +165,52 @@ pub struct ColorScheme {
     pub well_syntax: SyntaxScheme,
     pub markup: MarkupScheme,
     pub terminal: TerminalScheme,
+}
+
+/// The colours of a chart's series, told apart by people with any colour
+/// vision when they lie next to each other in this order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChartScheme {
+    pub series: [Rgba; ChartScheme::SERIES],
+    /// All series that have no colour of their own.
+    pub rest: Rgba,
+}
+
+impl ChartScheme {
+    pub const SERIES: usize = 7;
+
+    pub const DARK: Self = Self {
+        series: [
+            rgb(0x338ced),
+            rgb(0xe76624),
+            rgb(0x00a888),
+            rgb(0xd28e05),
+            rgb(0xe24d8b),
+            rgb(0x0aac23),
+            rgb(0x9887ef),
+        ],
+        rest: rgb(0x5b5f69),
+    };
+
+    pub const LIGHT: Self = Self {
+        series: [
+            rgb(0x257de0),
+            rgb(0xf47230),
+            rgb(0x00b894),
+            rgb(0xf2a600),
+            rgb(0xee7fac),
+            rgb(0x008a17),
+            rgb(0x6a4ce2),
+        ],
+        rest: rgb(0x9ca0b0),
+    };
+
+    pub const fn on(is_dark: bool) -> Self {
+        match is_dark {
+            true => Self::DARK,
+            false => Self::LIGHT,
+        }
+    }
 }
 
 impl ColorScheme {

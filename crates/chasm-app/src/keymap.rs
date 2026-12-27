@@ -654,6 +654,7 @@ impl Cmd {
             "whats-new" => WhatsNew,
             "show-settings" => ShowSettings,
             "show-diagnostics" => ShowDiagnostics,
+            "show-usage" => ShowUsage,
             "reveal-logs" => RevealLogs,
             "open-daemon-log" => OpenDaemonLog,
             "reveal-data-folder" => RevealDataFolder,
@@ -855,6 +856,7 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
     crate::transfer::sheet::init(cx);
     crate::history::init(cx);
     crate::settings::init(cx);
+    crate::usage::init(cx);
     crate::history::delete::init(cx);
     crate::tabs::init(cx);
     crate::shell::bind_static(cx);

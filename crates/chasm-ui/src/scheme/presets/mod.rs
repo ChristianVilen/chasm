@@ -69,8 +69,8 @@ use super::contrast::{
     cap_highlight_alpha, composite_over, ensure_contrast_on_all, ensure_readable,
 };
 use super::{
-    ColorScheme, HighlightScheme, MarkupScheme, SyntaxScheme, TerminalScheme, alpha, mix, rgb,
-    rgb_bytes, rgba, rgba_to_bytes,
+    ChartScheme, ColorScheme, HighlightScheme, MarkupScheme, SyntaxScheme, TerminalScheme, alpha,
+    mix, rgb, rgb_bytes, rgba, rgba_to_bytes,
 };
 use super::{DIFF_ADDED_TINT, DIFF_REMOVED_TINT, diff_mark};
 
@@ -511,6 +511,8 @@ pub(crate) const fn build_preset(id: ThemeId, p: &PresetPalette) -> ColorScheme 
             alpha(text, 0.12)
         },
         annotate_veil: if is_dark { s.well } else { light_veil },
+
+        chart: ChartScheme::on(is_dark),
 
         highlights,
 

@@ -282,6 +282,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             SEP,
             cmd("Command Palette…", "command-palette"),
             cmd("History", "show-history"),
+            cmd("Usage", "show-usage"),
             cmd("Search Past Sessions…", "search"),
             SEP,
             cmd("Make Text Bigger", "text-larger"),

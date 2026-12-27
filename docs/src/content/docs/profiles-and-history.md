@@ -75,6 +75,15 @@ The right side of the bottom status bar shows live plan usage meters for the **a
 - **Stays current automatically**: Claude Code and Antigravity usage is polled in the background as well as after turns, so meters reflect activity even from sessions outside Chasm.
 - **Bar style**: Set `status_bar.usage.style` in `config.yaml` to `columns` (vertical bars, default) or `stacked` (horizontal bars with a percentage readout).
 
+### What used up a plan
+
+Click a provider's meter, or run **Show usage** from the command palette, to see which chats, projects and models used up its weekly limit, day by day. Another tab shows all agents together.
+
+- **Tokens**: The bars and the **New** column count uncached input and output. Input read from the cache has a column of its own.
+- **Share of the limit**: For Claude Code, each chat shows roughly how much of the weekly limit it took, marked `~`. It is an estimate: Claude only reports the total, so each rise is split between the chats that ran since the last report.
+- **Sessions outside Chasm**: Older sessions, and those run in a terminal, are read from the agents' own logs in the background. Clicking one opens it in History.
+- **Workers**: Agents that a chat started count towards it. You can also list every chat by itself.
+
 ## Session history & search
 
 In a terminal multiplexer, keeping past agent chats handy usually means leaving idle agent processes sitting in RAM, or closing them and hunting down session IDs later.

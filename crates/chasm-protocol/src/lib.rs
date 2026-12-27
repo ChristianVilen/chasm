@@ -82,6 +82,7 @@ mod session_info;
 mod status_bar;
 mod topic;
 mod transfer;
+mod usage;
 mod watch;
 pub mod wire;
 
@@ -103,6 +104,7 @@ pub use session_info::*;
 pub use status_bar::*;
 pub use topic::*;
 pub use transfer::*;
+pub use usage::*;
 pub use watch::*;
 
 /// Version of this protocol, exchanged in `Hello` and `Welcome`.
@@ -112,4 +114,4 @@ pub use watch::*;
 /// and refuses a `Hello` whose range lacks it, so a client built for
 /// another version is stopped at the handshake instead of failing on rows
 /// it can't decode.
-pub const PROTOCOL: u16 = 157;
+pub const PROTOCOL: u16 = 158;

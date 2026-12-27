@@ -53,6 +53,7 @@ impl Shell {
         self.settings = None;
         self.history = None;
         self.archive = None;
+        self.usage = None;
         let config = self.app_config(cx);
         let view = cx.new(|cx| Page::new(self.paths.clone(), self.hub.clone(), config, cx));
         let events = cx.subscribe(&view, |this, _, event: &Event, cx| match event {

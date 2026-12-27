@@ -117,6 +117,7 @@ mod toasts;
 mod underway;
 #[cfg(test)]
 mod unread_worktrees_tests;
+mod usage;
 #[cfg(test)]
 mod view_file_tests;
 #[cfg(test)]
@@ -660,6 +661,10 @@ pub struct Shell {
     /// The settings page, shown in the main area as History is.
     settings: Option<keys::OpenSettings>,
     diagnostics: Option<diagnostics::Open>,
+    /// The usage page, shown in the main area as History is.
+    usage: Option<usage::Open>,
+    /// A session to show in History in the next frame.
+    history_wanted: Option<crate::search::SearchResults>,
     /// An archived session's transcript, shown in the main area as
     /// History is.
     archive: Option<archive::Open>,
@@ -1137,6 +1142,14 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &status_bar,
+            window,
+            |this: &mut Self, _, e: &status_bar::OpenUsage, window, cx| {
+                this.open_usage(Some(e.0), window, cx)
+            },
+        )
+        .detach();
         if is_local {
             cx.subscribe(&status_bar, |_, _, _: &status_bar::OpenUpdate, cx| {
                 if let Some(updates) = crate::updates::Updates::try_global(cx) {
@@ -1262,6 +1275,8 @@ impl Shell {
             history: None,
             settings: None,
             diagnostics: None,
+            usage: None,
+            history_wanted: None,
             archive: None,
             archive_wanted: None,
             opener: open_links::Opener::default(),
@@ -1666,6 +1681,7 @@ impl Shell {
             self.workspace_changed(cx);
         }
         self.follow_machines(cx);
+        self.usage_model_changed(cx);
         if current {
             // Only chasmd's current word removes a shell: a stale view may
             // miss one created since, and its shim still answers.
@@ -2321,6 +2337,7 @@ impl Shell {
         }
         if rescoped {
             self.jobs_model_changed(cx);
+            self.usage_model_changed(cx);
         }
         self.send_layout(cx);
         self.run_pending_jump(cx);
@@ -4774,6 +4791,10 @@ impl Shell {
             self.focus_selected = false;
             return window.focus(&open.view.focus_handle(cx), cx);
         }
+        if let Some(open) = &self.usage {
+            self.focus_selected = false;
+            return window.focus(&open.view.focus_handle(cx), cx);
+        }
         if let Some(open) = &self.archive {
             self.focus_selected = false;
             return window.focus(&open.chat.read(cx).transcript_focus(cx), cx);
@@ -5564,6 +5585,14 @@ impl Shell {
                 .when(self.controls.is_client(), |a| {
                     a.children(self.title_row(cx))
                 })
+                .children(self.crash_banner(cx))
+                .children(self.banner(cx))
+                .child(edge(self.main_edge.clone()))
+                .child(div().flex_1().min_h_0().child(open.view.clone()));
+        }
+        if let Some(open) = &self.usage {
+            return area
+                .children(self.title_row(cx))
                 .children(self.crash_banner(cx))
                 .children(self.banner(cx))
                 .child(edge(self.main_edge.clone()))
@@ -7370,6 +7399,7 @@ struct PaneStamp {
     history: Option<EntityId>,
     settings: Option<EntityId>,
     diagnostics: Option<EntityId>,
+    usage: Option<EntityId>,
     archive: Option<EntityId>,
     changes: Option<EntityId>,
     renaming: Option<EntityId>,
@@ -7417,6 +7447,7 @@ impl Shell {
             history: self.history.as_ref().map(|h| h.view.entity_id()),
             settings: self.settings.as_ref().map(|s| s.view.entity_id()),
             diagnostics: self.diagnostics.as_ref().map(|s| s.view.entity_id()),
+            usage: self.usage.as_ref().map(|s| s.view.entity_id()),
             archive: self.archive.as_ref().map(|a| a.chat.entity_id()),
             recent: self.recent.as_ref().map(projects::Recent::stamp),
             worktree_log: self.worktree_log.as_ref().map(worktree_log::Shown::stamp),
@@ -7461,6 +7492,7 @@ impl Shell {
         self.open_pending_message(cx);
         self.open_queued(window, cx);
         self.open_wanted_archive(window, cx);
+        self.open_wanted_history(window, cx);
         self.run_pending_cmd(cx);
         self.flush_insert(window, cx);
         self.park_hidden(cx);

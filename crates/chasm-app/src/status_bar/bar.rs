@@ -27,7 +27,7 @@ use gpui::{
 
 use super::agents::{Agents, Machine, Told};
 use super::pieces::{Clicked, PictureView, Place};
-use super::{BarState, OpenProcesses, OpenUpdate, Own, PartView, Slot};
+use super::{BarState, OpenProcesses, OpenUpdate, OpenUsage, Own, PartView, Slot};
 use crate::hosts::{HostRegistry, Hosted};
 use crate::icons::{Icon, beside_text, icon};
 use crate::sidebar::peek::DWELL;
@@ -158,7 +158,7 @@ type Natural = Option<(Pixels, Size<Pixels>)>;
 struct OwnPart {
     view: Entity<PartView>,
     size: Natural,
-    _view: [Subscription; 3],
+    _view: [Subscription; 4],
 }
 
 struct Item {
@@ -264,6 +264,7 @@ pub struct StatusBar {
 impl EventEmitter<Asked> for StatusBar {}
 impl EventEmitter<OpenProcesses> for StatusBar {}
 impl EventEmitter<OpenUpdate> for StatusBar {}
+impl EventEmitter<OpenUsage> for StatusBar {}
 
 /// Something in the bar as it is laid out.
 struct Drawn {
@@ -364,10 +365,11 @@ impl StatusBar {
                 cx.emit(OpenProcesses { x: e.x })
             });
             let update = cx.subscribe(&view, |_, _, _: &OpenUpdate, cx| cx.emit(OpenUpdate));
+            let usage = cx.subscribe(&view, |_, _, e: &OpenUsage, cx| cx.emit(OpenUsage(e.0)));
             let part = OwnPart {
                 view,
                 size: None,
-                _view: [drawn, processes, update],
+                _view: [drawn, processes, update, usage],
             };
             self.own.insert(own, part);
         }

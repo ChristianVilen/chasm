@@ -33,7 +33,7 @@ use chasm_model::{Harness, RunSeq};
 use chasm_protocol::ChatUsage;
 use chasm_run::lines::{LineSplitter, Record};
 use memchr::memmem;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -548,6 +548,8 @@ struct Report {
     used: Used,
 }
 
+const STOOD: &str = "SELECT run, out_offset, state FROM chat_usage_read WHERE session_id = ?1";
+
 /// Counts what `session`'s runs reported since it was last counted.
 pub(crate) fn count(db: &Connection, source: &RunSource, session: &str) -> Result<(), String> {
     let text = |e: rusqlite::Error| e.to_string();
@@ -562,11 +564,7 @@ pub(crate) fn count(db: &Connection, source: &RunSource, session: &str) -> Resul
         .map_err(text)?
         .unwrap_or(false);
     let stood: Option<(u32, i64, String)> = db
-        .query_row(
-            "SELECT run, out_offset, state FROM chat_usage_read WHERE session_id = ?1",
-            [session],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+        .query_row(STOOD, [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
         .map_err(text)?;
     let (mut run, mut offset, mut state) = match &stood {
@@ -618,7 +616,16 @@ pub(crate) fn count(db: &Connection, source: &RunSource, session: &str) -> Resul
     if stood == Some((run.0, offset as i64, state.clone())) {
         return Ok(());
     }
-    let tx = db.unchecked_transaction().map_err(text)?;
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(text)?;
+    // Another connection counting it meanwhile added the same rows, and may
+    // have read further.
+    let stands: Option<(u32, i64, String)> = tx
+        .query_row(STOOD, [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()
+        .map_err(text)?;
+    if stands != stood {
+        return Ok(());
+    }
     let add = |place: Place, model: &str, open: bool, at_ms: i64, t: Tokens| {
         tx.execute(
             "INSERT OR IGNORE INTO chat_usage (session_id, run, out_offset, model, open, at_ms, \

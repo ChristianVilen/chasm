@@ -1,0 +1,1645 @@
+//! Draws the usage page.
+
+use chasm_protocol::{Harness, UsageReport};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
+use chasm_ui::scroll_edges::scroll_edges;
+use chasm_ui::tip::Beside as _;
+use chrono::{DateTime, Datelike as _, Local};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba, SharedString, Stateful,
+    Window, canvas, div, point, prelude::*, px, relative,
+};
+
+use super::figures::{Chat, ChatKey, Figures, Led, Series, Split, Sum, scale};
+use super::tip::{Figure, Section, UsageTip, figure};
+use super::{Asked, Drawn, KEY_CONTEXT, Line, Menu, Range, UsageEvent, UsagePage, midnight};
+use super::{Expand, FocusNext, FocusPrevious, NextTab, PreviousTab, WORKERS};
+use crate::chat::{ktok, usage_rows};
+use crate::chooser::{Confirm, Dismiss, Next, Previous, key_hint};
+use crate::dev_control::maybe_target;
+use crate::harness;
+use crate::icons::{Icon, icon};
+use crate::settings::scroll_by;
+use crate::sidebar;
+use crate::status_bar::{Pace, Standing, current_windows};
+use crate::style::{self, Pressable as _, Typed as _};
+
+/// Widths of the page, in design px, from which it shows more: the limits
+/// beside each other, every column of the chats, and the chart beside its
+/// table.
+const CARDS: f32 = 600.;
+const COLUMNS: f32 = 760.;
+const BESIDE: f32 = 820.;
+/// The widest its content gets.
+const WIDEST: f32 = 1080.;
+
+/// The chart's height without the days under it, and the room for the
+/// figures beside its lines.
+const PLOT: f32 = 140.;
+const AXIS: f32 = 44.;
+/// Days a chart names each of; one with more names one a week.
+const NAMED_DAYS: usize = 14;
+
+/// What fits at the page's width.
+#[derive(Clone, Copy)]
+struct Fits {
+    cards: bool,
+    columns: bool,
+    beside: bool,
+}
+
+type Now = DateTime<Local>;
+
+fn at(ms: i64) -> Option<Now> {
+    DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local))
+}
+
+/// A part of the limit, as an estimate.
+fn points(p: f64) -> String {
+    match p {
+        ..=0. => "–".to_owned(),
+        ..0.1 => "<0.1%".to_owned(),
+        ..9.95 => format!("~{p:.1}%"),
+        _ => format!("~{p:.0}%"),
+    }
+}
+
+fn dollars(sum: &Sum) -> String {
+    let Some(cost) = sum.cost else {
+        return "–".to_owned();
+    };
+    let cost = match cost {
+        ..0.005 => return "<$0.01".to_owned(),
+        ..99.995 => format!("${cost:.2}"),
+        _ => {
+            let whole = format!("{cost:.0}");
+            let mut out = String::new();
+            for (at, digit) in whole.chars().enumerate() {
+                if at > 0 && (whole.len() - at).is_multiple_of(3) {
+                    out.push(',');
+                }
+                out.push(digit);
+            }
+            format!("${out}")
+        }
+    };
+    match sum.partial() {
+        true => format!("≥ {cost}"),
+        false => cost,
+    }
+}
+
+fn counted(n: usize, one: &str) -> String {
+    match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    }
+}
+
+/// `sum` as the context meter's popover tells it.
+fn usage_figures(sum: &Sum) -> Vec<Figure> {
+    (usage_rows(&sum.usage()).into_iter())
+        .map(|(label, value)| figure(label, value))
+        .collect()
+}
+
+/// The time a report is of, after its range's name.
+fn period(asked: Asked, report: &UsageReport) -> Option<String> {
+    let from = at(report.from_ms)?;
+    let to = at(report.to_ms - 1)?;
+    let days = match (from.year(), from.month()) == (to.year(), to.month()) {
+        true if from.day() == to.day() => to.format("%-d %b").to_string(),
+        true => format!("{}–{}", from.format("%-d"), to.format("%-d %b")),
+        false => format!("{} – {}", from.format("%-d %b"), to.format("%-d %b")),
+    };
+    Some(match asked.range {
+        Range::Week => format!("since {}", from.format("%a %-d %b, %-H:%M")),
+        Range::LastWeek => format!("{days}, reset to reset"),
+        Range::SevenDays | Range::ThirtyDays => days,
+    })
+}
+
+fn heading(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .ty(style::ty::LABEL)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::strong())
+        .child(text.into())
+}
+
+fn note(text: impl Into<SharedString>) -> Div {
+    div()
+        .px(style::space::S12)
+        .py(style::space::S9)
+        .rounded(style::radius::R8)
+        .border_1()
+        .border_color(style::border())
+        .ty(style::ty::LABEL)
+        .text_color(style::muted())
+        .child(text.into())
+}
+
+/// Text on the right of a column `width` wide.
+fn cell(width: f32, color: Rgba, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .w(style::r(width))
+        .flex()
+        .justify_end()
+        .whitespace_nowrap()
+        .text_color(color)
+        .child(text.into())
+}
+
+/// The mark of how much of a window has passed.
+fn tick() -> Div {
+    div()
+        .w(style::r(2.))
+        .rounded(style::radius::R1)
+        .bg(style::strong())
+}
+
+/// One of a few choices side by side.
+fn segment(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .h(style::r(22.))
+        .px(style::r(8.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(style::space::S6)
+        .rounded(style::radius::R5)
+        .ty(style::ty::LABEL)
+        .whitespace_nowrap()
+        .text_color(if on { style::text() } else { style::faint() })
+        .when(on, |d| d.bg(style::panel2()))
+        .when(!on, |d| d.hover(|s| s.text_color(style::text())))
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(|s| s.bg(style::sel()))
+}
+
+fn segments() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .p(px(2.))
+        .rounded(style::radius::R6)
+        .border_1()
+        .border_color(style::border())
+}
+
+impl UsagePage {
+    fn fits(&self, window: &Window) -> Fits {
+        let width = match self.width.get() {
+            // Not drawn yet: the window less a sidebar of the usual width.
+            0. => window.viewport_size().width / px(1.) - 336.,
+            width => width,
+        };
+        Fits {
+            cards: width >= CARDS,
+            columns: width >= COLUMNS,
+            beside: width >= BESIDE,
+        }
+    }
+
+    fn chip(&self, which: Menu, label: &'static str, cx: &Context<Self>) -> Div {
+        let open = self.menu == Some(which);
+        let item = |label: &str, on: bool, pick: Pick| {
+            MenuItem::action(label.to_owned(), pick).checked(on)
+        };
+        let items: Vec<MenuItem<Pick>> = match which {
+            Menu::Range => {
+                let past = (self.drawn.as_ref()).is_some_and(|d| d.report.last_week);
+                let ranges: &[Range] = match self.tab {
+                    Some(Harness::Claude) if past || self.range == Range::LastWeek => {
+                        &[Range::Week, Range::LastWeek, Range::ThirtyDays]
+                    }
+                    Some(Harness::Claude) => &[Range::Week, Range::ThirtyDays],
+                    _ => &[Range::SevenDays, Range::ThirtyDays],
+                };
+                (ranges.iter())
+                    .map(|r| item(r.label(), self.range == *r, Pick::Range(*r)))
+                    .collect()
+            }
+            Menu::Workers => [true, false]
+                .map(|with| {
+                    item(
+                        workers_label(with),
+                        self.workers_with_lead == with,
+                        Pick::Workers(with),
+                    )
+                })
+                .into(),
+        };
+        let this = cx.entity().downgrade();
+        let dismiss = this.clone();
+        let owner = cx.entity_id();
+        let menu = open.then(|| {
+            let panel = menu_panel(
+                &items,
+                move |pick: Pick, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        window.focus(&this.focus, cx);
+                        match pick {
+                            Pick::Range(range) => this.pick_range(range, cx),
+                            Pick::Workers(with) => this.pick_workers(with, cx),
+                        }
+                    });
+                },
+                move |window, cx| {
+                    let _ = dismiss.update(cx, |this, cx| {
+                        window.focus(&this.focus, cx);
+                        this.menu = None;
+                        cx.notify();
+                    });
+                },
+            );
+            anchored_menu(panel.owner((owner, which)))
+                .anchor(gpui::Anchor::TopLeft)
+                .offset_y(style::r(4.))
+        });
+        let id = SharedString::from(format!("usage-{which:?}").to_lowercase());
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                div()
+                    .id(id.clone())
+                    .relative()
+                    .children(maybe_target(|| id))
+                    .h(style::height::H24)
+                    .px(style::r(9.))
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S7)
+                    .rounded(style::radius::R6)
+                    .border_1()
+                    .border_color(style::border())
+                    .ty(style::ty::LABEL)
+                    .text_color(style::text2())
+                    .cursor_pointer()
+                    .tinted()
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_color(style::accent()))
+                    .on_menu_click(
+                        (owner, which),
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = match this.menu {
+                                Some(open) if open == which => None,
+                                _ => Some(which),
+                            };
+                            cx.notify();
+                        }),
+                    )
+                    .child(label)
+                    .child(icon(Icon::ChevronDown, style::icon::I11).text_color(style::faint())),
+            )
+            .children(menu.map(|m| div().absolute().bottom_0().left_0().child(m)))
+    }
+
+    fn toolbar(&self, fits: Fits, empty: bool, cx: &Context<Self>) -> Div {
+        let tabs = (self.tabs().into_iter().map(Some))
+            .chain([None])
+            .map(|tab| {
+                let on = self.tab == tab;
+                let name = tab.map_or("All", harness::short_name);
+                let id = SharedString::from(format!("usage-tab-{}", name.to_lowercase()));
+                segment(id.clone(), on)
+                    .children(maybe_target(|| id))
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_tab(tab, cx)),
+                    )
+                    .children(tab.map(|h| harness::mark(h, style::icon::I14, style::muted(), 1.)))
+                    .when(fits.cards || on || tab.is_none(), |d| d.child(name))
+                    .when(!fits.cards && !on && tab.is_some(), |d| {
+                        d.tooltip_beside(move |_, cx| crate::tooltip::text(name, cx))
+                    })
+            });
+        let splits: &[Split] = match self.tab {
+            Some(_) => &[Split::Project, Split::Model],
+            None => &[Split::Agent, Split::Project, Split::Model],
+        };
+        let splits = splits.iter().map(|&split| {
+            let id = SharedString::from(format!("usage-by-{}", split.label().to_lowercase()));
+            segment(id.clone(), self.split == split)
+                .children(maybe_target(|| id))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_split(split, cx)),
+                )
+                .child(split.label())
+        });
+        let asked = Asked {
+            tab: self.tab,
+            range: self.range,
+        };
+        let period = (self.drawn.as_ref())
+            .filter(|d| d.asked == asked)
+            .and_then(|d| period(asked, &d.report));
+        div()
+            .flex_none()
+            .px(style::space::S16)
+            .pt(style::space::S12)
+            .pb(style::space::S10)
+            .flex()
+            .flex_col()
+            .gap(style::space::S10)
+            .border_b_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S12)
+                    .child(
+                        div()
+                            .flex_none()
+                            .ty(style::ty::TITLE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(style::strong())
+                            .child("Usage"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .child(segments().children(tabs)),
+                    )
+                    .child(
+                        div()
+                            .id("usage-close")
+                            .relative()
+                            .children(maybe_target(|| "usage-close"))
+                            .flex_none()
+                            .cursor_pointer()
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .on_click(
+                                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(UsageEvent::Close)),
+                            )
+                            .child(key_hint(&["esc"], "close")),
+                    ),
+            )
+            .when(!empty, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(style::space::S8)
+                        .child(self.chip(Menu::Range, self.range.label(), cx))
+                        .children(period.map(|period| {
+                            div()
+                                .text_color(style::faint())
+                                .whitespace_nowrap()
+                                .child(period)
+                                .beside(style::ty::CAPTION, style::ty::LABEL)
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .ml_auto()
+                                .flex()
+                                .items_center()
+                                .gap(style::space::S8)
+                                .when(fits.cards, |d| {
+                                    d.child(
+                                        div()
+                                            .text_color(style::faint())
+                                            .child("Split by")
+                                            .beside(style::ty::CAPTION, style::ty::LABEL),
+                                    )
+                                })
+                                .child(segments().children(splits)),
+                        ),
+                )
+            })
+    }
+
+    /// The limit over the figures, and what there is to say about it.
+    fn limits_of(&self, drawn: &Drawn, fits: Fits, now: Now) -> Vec<AnyElement> {
+        let report = &*drawn.report;
+        let mut out: Vec<AnyElement> = Vec::new();
+        let Some(harness) = drawn.asked.tab else {
+            let cards = self.cards(now);
+            if !cards.is_empty() {
+                let row = div().flex().gap(style::r(20.));
+                let row = if fits.cards { row } else { row.flex_col() };
+                out.push(row.children(cards).into_any_element());
+            }
+            return out;
+        };
+        if drawn.asked.range == Range::ThirtyDays {
+            return out;
+        }
+        let name = harness::short_name(harness);
+        if harness == Harness::Claude {
+            let Some(limit) = &report.limit else {
+                let why = match report.last_week || self.weekly(harness, now).next().is_some() {
+                    true => {
+                        "Nothing was reported about this week's limit yet, so it can't be split."
+                    }
+                    false => {
+                        "Claude hasn't said how much of a weekly limit is used, so this is the \
+                         last 7 days."
+                    }
+                };
+                out.push(note(why).into_any_element());
+                return out;
+            };
+            let past = drawn.asked.range == Range::LastWeek;
+            let standing = (self.weekly(harness, now).next()).filter(|_| !past);
+            let reset = at(limit.resets_at_ms).map(|t| t.format("%a %-d %b %-H:%M").to_string());
+            let (title, foot, gone) = match (past, standing) {
+                (true, _) => (
+                    format!("{name}'s limit last week"),
+                    reset.map(|r| caption(format!("Reset {r}"))),
+                    None,
+                ),
+                (false, Some((_, s))) => (format!("{name}'s weekly limit"), s.foot(), s.gone),
+                (false, None) => (
+                    format!("{name}'s weekly limit"),
+                    reset.map(|r| caption(format!("Resets {r}"))),
+                    None,
+                ),
+            };
+            let parts = (drawn.figures.series.iter())
+                .filter(|s| s.sum.limit.unwrap_or(0.) >= 0.05)
+                .map(|s| self.limit_part(s, &drawn.figures))
+                .collect();
+            let used = u32::from(limit.used_pct);
+            out.push(
+                limit_bar(title, used, Pace::Within, gone, foot, parts, fits).into_any_element(),
+            );
+            return out;
+        }
+        let mut any = false;
+        for (group, standing) in self.weekly(harness, now) {
+            any = true;
+            let title = match group {
+                Some(group) => format!("{name}'s weekly limit, {group}"),
+                None => format!("{name}'s weekly limit"),
+            };
+            let fill = div()
+                .h_full()
+                .flex_none()
+                .w(relative(standing.used.min(100) as f32 / 100.))
+                .rounded(style::radius::R3)
+                .bg(standing.pace.fill())
+                .into_any_element();
+            out.push(
+                limit_bar(
+                    title,
+                    standing.used,
+                    standing.pace,
+                    standing.gone,
+                    standing.foot(),
+                    vec![fill],
+                    fits,
+                )
+                .into_any_element(),
+            );
+        }
+        let why = match harness {
+            Harness::Codex if any => Some(
+                "Codex's limit can't be split between chats: how far it moves doesn't follow the \
+                 tokens that Codex reports closely enough. The lists below go by tokens.",
+            ),
+            Harness::Agy if any => Some(
+                "Antigravity gives its limit per group of models and only now and then, so it \
+                 can't be split between chats. The lists below go by tokens.",
+            ),
+            Harness::Pi | Harness::OpenCode => None,
+            _ => return out,
+        };
+        out.push(
+            match why {
+                Some(why) => note(why),
+                None => note(format!(
+                    "{name} reports no plan limit. It uses the API keys and accounts you gave it, \
+                     so its tokens may count towards another agent's limit."
+                )),
+            }
+            .into_any_element(),
+        );
+        out
+    }
+
+    /// `harness`'s weekly limits, and the models each is for.
+    fn weekly(
+        &self,
+        harness: Harness,
+        now: Now,
+    ) -> impl Iterator<Item = (Option<String>, Standing)> + use<'_> {
+        (self.limits.iter())
+            .filter(move |u| u.harness == harness)
+            .flat_map(move |u| {
+                current_windows(u, now.timestamp_millis())
+                    .filter(|w| w.span == chasm_model::PlanSpan::SevenDays)
+                    .map(move |w| (w.group.clone(), Standing::of(w, u.usage.at_ms, now)))
+            })
+    }
+
+    /// Each agent's weekly limit, small.
+    fn cards(&self, now: Now) -> Vec<Div> {
+        let fullest = |h: Harness| self.weekly(h, now).max_by_key(|(_, s)| s.used);
+        (super::TABS.into_iter())
+            .filter_map(|h| fullest(h).map(|w| (h, w)))
+            .map(|(h, (group, standing))| {
+                let name = match group {
+                    Some(group) => format!("{} · Weekly, {group}", harness::short_name(h)),
+                    None => format!("{} · Weekly", harness::short_name(h)),
+                };
+                let level = match standing.pace {
+                    Pace::Within => style::text(),
+                    off => off.color(),
+                };
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .ty(style::ty::LABEL)
+                    .text_color(style::muted())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(style::space::S8)
+                            .child(harness::mark(h, style::icon::I14, style::muted(), 1.))
+                            .child(div().flex_1().min_w_0().truncate().child(name))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(level)
+                                    .child(format!("{}%", standing.used)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .h(style::r(5.))
+                            .my(style::space::S5)
+                            .rounded(style::radius::R3)
+                            .bg(style::wash())
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left_0()
+                                    .w(relative(standing.used.min(100) as f32 / 100.))
+                                    .rounded(style::radius::R3)
+                                    .bg(standing.pace.fill()),
+                            )
+                            .children(standing.gone.map(|gone| {
+                                tick()
+                                    .absolute()
+                                    .top(style::r(-3.))
+                                    .h(style::r(11.))
+                                    .left(relative(gone as f32 / 100.))
+                                    .ml(px(-1.))
+                            })),
+                    )
+                    .children(standing.foot())
+            })
+            .collect()
+    }
+
+    /// A series' part of the limit's bar.
+    fn limit_part(&self, series: &Series, figures: &Figures) -> AnyElement {
+        let part = series.sum.limit.unwrap_or(0.);
+        let all = figures.total.limit.unwrap_or(part).max(part);
+        let tip = UsageTip {
+            title: series.name.clone().into(),
+            sections: vec![Section {
+                heading: None,
+                figures: vec![
+                    figure("Weekly limit", points(part)),
+                    figure("Of what was used", format!("{:.0}%", part / all * 100.)),
+                    figure("New tokens", ktok(series.sum.new_tokens())),
+                ],
+            }],
+            ..UsageTip::default()
+        };
+        div()
+            .id(SharedString::from(format!("usage-limit-{}", series.name)))
+            .h_full()
+            .flex_none()
+            .w(relative(part as f32 / 100.))
+            .pr(px(2.))
+            .tooltip_beside(move |_, cx| tip.view(cx))
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(2.))
+                    .bg(self.slots.color(&series.of)),
+            )
+            .into_any_element()
+    }
+
+    fn chart(&self, drawn: &Drawn, fits: Fits, now: Now) -> Div {
+        let (report, figures) = (&*drawn.report, &*drawn.figures);
+        let most = (figures.days.iter()).map(Sum::new_tokens).max();
+        let (step, lines) = scale(most.unwrap_or(0));
+        let top = step * lines;
+        let height = |tokens: u64| PLOT * (tokens as f64 / top as f64) as f32;
+        let lines = (0..=lines).map(|n| {
+            let y = PLOT - height(n * step);
+            let line = match n {
+                0 => style::edge(),
+                _ => style::border(),
+            };
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(style::r(y))
+                .child(
+                    div()
+                        .absolute()
+                        .left(style::r(AXIS))
+                        .right_0()
+                        .h(style::border::HAIRLINE)
+                        .bg(line),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(style::r(-8.))
+                        .w(style::r(AXIS - 8.))
+                        .flex()
+                        .justify_end()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child(ktok(n * step)),
+                )
+        });
+        // A week of the limit shows to its end.
+        let mut days: Vec<Option<Now>> = report.days.iter().map(|ms| at(*ms)).collect();
+        if drawn.asked.range == Range::Week
+            && let (Some(limit), Some(last)) = (&report.limit, days.last().copied().flatten())
+        {
+            let mut day = last.date_naive();
+            while let Some(next) = day.succ_opt()
+                && let Some(ms) = midnight(next)
+                && ms < limit.resets_at_ms
+            {
+                days.push(at(ms));
+                day = next;
+            }
+        }
+        let count = days.len();
+        let columns = days.into_iter().enumerate().map(|(n, day)| {
+            let used = figures.days.get(n);
+            let shown: Vec<&Series> = (figures.series.iter())
+                .filter(|s| s.days.get(n).is_some_and(|d| d.new_tokens() > 0))
+                .collect();
+            let last = shown.len().saturating_sub(1);
+            let bars = shown.iter().enumerate().filter_map(|(at, series)| {
+                let full = height(series.days[n].new_tokens());
+                // One too thin to see would leave a gap in its place.
+                if full < 1. && at != last {
+                    return None;
+                }
+                let tall = if at == last {
+                    full.max(1.)
+                } else {
+                    (full - 2.).max(1.)
+                };
+                Some(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .h(style::r(tall))
+                        .when(at != last, |d| d.mt(style::r(full - tall)))
+                        .when(at == last, |d| d.rounded_t(px(tall.min(4.))))
+                        .bg(self.slots.color(&series.of)),
+                )
+            });
+            let title = match day {
+                Some(day) => {
+                    let whole = midnight(day.date_naive()) == Some(day.timestamp_millis());
+                    let name = day.format("%a %-d %b");
+                    match (whole, day.date_naive() == now.date_naive()) {
+                        (false, _) => format!("{name}, from {}", day.format("%-H:%M")),
+                        (true, true) => format!("{name}, until now"),
+                        (true, false) => name.to_string(),
+                    }
+                }
+                None => String::new(),
+            };
+            let tip = match used {
+                None => UsageTip {
+                    title: title.into(),
+                    foot: Some("Still to come".into()),
+                    ..UsageTip::default()
+                },
+                Some(used) => {
+                    let of = (shown.iter())
+                        .map(|s| Figure {
+                            color: Some(self.slots.color(&s.of)),
+                            ..figure(s.name.clone(), ktok(s.days[n].new_tokens()))
+                        })
+                        .collect();
+                    let mut all = vec![
+                        figure("New tokens", ktok(used.new_tokens())),
+                        figure("Cached", ktok(used.cached)),
+                    ];
+                    if let Some(part) = used.limit.filter(|_| figures.split_limit) {
+                        all.push(figure("Weekly limit", points(part)));
+                    }
+                    let section = |figures| Section {
+                        heading: None,
+                        figures,
+                    };
+                    UsageTip {
+                        title: title.into(),
+                        sections: [section(of), section(all)]
+                            .into_iter()
+                            .filter(|s: &Section| !s.figures.is_empty())
+                            .collect(),
+                        ..UsageTip::default()
+                    }
+                }
+            };
+            let named = count <= NAMED_DAYS || (count - 1 - n).is_multiple_of(7);
+            let label = day.filter(|_| named).map(|day| {
+                let form = match (count <= NAMED_DAYS, fits.cards) {
+                    (true, true) => "%a %-d",
+                    (true, false) => "%a",
+                    (false, _) => "%-d %b",
+                };
+                day.format(form).to_string()
+            });
+            div()
+                .id(("usage-day", n))
+                .relative()
+                .children(maybe_target(|| format!("usage-day-{n}")))
+                .flex_1()
+                .min_w_0()
+                .h(style::r(PLOT + 20.))
+                .hover(|s| s.bg(style::wash()))
+                .tooltip_beside(move |_, cx| tip.view(cx))
+                .child(
+                    div()
+                        .h(style::r(PLOT))
+                        .flex()
+                        .justify_center()
+                        .items_end()
+                        .child(
+                            div()
+                                .w(relative(0.62))
+                                .max_w(style::r(24.))
+                                .min_w(style::r(4.))
+                                .h_full()
+                                .flex()
+                                .flex_col_reverse()
+                                .children(bars),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(style::r(20.))
+                        .pt(style::space::S4)
+                        .flex()
+                        .justify_center()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .whitespace_nowrap()
+                        .children(label.map(|label| div().flex_none().child(label))),
+                )
+        });
+        div()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(style::space::S12)
+                    .child(heading("New tokens per day"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(style::faint())
+                            .child(format!(
+                                "{}, and {} cached",
+                                ktok(figures.total.new_tokens()),
+                                ktok(figures.total.cached)
+                            ))
+                            .beside(style::ty::CAPTION, style::ty::LABEL),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .mt(style::r(12.))
+                    .h(style::r(PLOT + 20.))
+                    .children(lines)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(style::r(AXIS))
+                            .right_0()
+                            .flex()
+                            .children(columns),
+                    ),
+            )
+    }
+
+    fn breakdown(&self, drawn: &Drawn) -> Div {
+        let figures = &*drawn.figures;
+        let limit = figures.split_limit;
+        let row = || {
+            div()
+                .flex()
+                .items_center()
+                .gap(style::space::S10)
+                .ty(style::ty::LABEL)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                row()
+                    .h(style::r(22.))
+                    .border_b_1()
+                    .border_color(style::border())
+                    .ty(style::ty::CAPTION)
+                    .child(div().flex_none().w(style::r(9.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(style::faint())
+                            .child(drawn.split.label()),
+                    )
+                    .when(limit, |d| d.child(cell(64., style::faint(), "Of limit")))
+                    .child(cell(58., style::faint(), "New"))
+                    .child(cell(58., style::faint(), "Cached")),
+            )
+            .children(figures.series.iter().map(|series| {
+                let tip = UsageTip {
+                    title: series.name.clone().into(),
+                    sections: vec![Section {
+                        heading: None,
+                        figures: std::iter::once(figure("Chats", series.chats.to_string()))
+                            .chain(usage_figures(&series.sum))
+                            .collect(),
+                    }],
+                    ..UsageTip::default()
+                };
+                row()
+                    .id(SharedString::from(format!("usage-series-{}", series.name)))
+                    .h(style::height::H28)
+                    .tooltip_beside(move |_, cx| tip.view(cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(style::r(9.))
+                            .rounded(px(2.5))
+                            .bg(self.slots.color(&series.of)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(style::text())
+                            .child(series.name.clone()),
+                    )
+                    .when(limit, |d| {
+                        let part = points(series.sum.limit.unwrap_or(0.));
+                        d.child(cell(64., style::strong(), part))
+                    })
+                    .child(cell(58., style::text(), ktok(series.sum.new_tokens())))
+                    .child(cell(58., style::muted(), ktok(series.sum.cached)))
+            }))
+    }
+
+    fn chat_list(&self, drawn: &Drawn, fits: Fits, cx: &Context<Self>) -> Div {
+        let figures = &*drawn.figures;
+        let limit = figures.split_limit;
+        let total = figures.chats.len();
+        let with_workers = figures.chats.iter().any(|c| !c.workers.is_empty());
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(style::space::S12)
+            .mb(style::space::S6)
+            .child(heading(match limit {
+                true => "Chats that used the most of it",
+                false => "Chats that used the most",
+            }))
+            .when(fits.columns, |d| {
+                d.child(
+                    div()
+                        .text_color(style::faint())
+                        .child(match with_workers {
+                            true => format!("{}, with their workers", counted(total, "chat")),
+                            false => counted(total, "chat"),
+                        })
+                        .beside(style::ty::CAPTION, style::ty::LABEL),
+                )
+            })
+            .child(
+                self.chip(Menu::Workers, workers_label(self.workers_with_lead), cx)
+                    .ml_auto(),
+            );
+        let columns = line(false)
+            .h(style::height::H24)
+            .border_b_1()
+            .border_color(style::border())
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child(div().flex_none().w(style::r(16.)))
+            .child(div().flex_none().w(style::icon::I14))
+            .child(div().flex_1().min_w_0().child("Chat"))
+            .when(limit, |d| {
+                let width = if fits.columns {
+                    LIMIT + BAR + 8.
+                } else {
+                    LIMIT
+                };
+                d.child(cell(width, style::faint(), "Of limit"))
+            })
+            .child(cell(NEW, style::faint(), "New"))
+            .when(fits.columns, |d| {
+                d.child(cell(CACHED, style::faint(), "Cached"))
+                    .child(cell(COST, style::faint(), "Est. cost"))
+                    .child(cell(LAST, style::faint(), "Last"))
+            });
+        let most = (figures.chats.iter())
+            .map(|c| c.sum.score(limit))
+            .fold(0., f64::max);
+        let now_ms = sidebar::now_ms();
+        let rows = Rows {
+            page: self,
+            limit,
+            most,
+            fits,
+            now_ms,
+        };
+        let mut out: Vec<AnyElement> = Vec::new();
+        for led in figures.chats.iter().take(self.chats) {
+            out.push(rows.lead(led, cx));
+            let Some(all) = (self.open.get(&led.chat.key)).filter(|_| !led.workers.is_empty())
+            else {
+                continue;
+            };
+            let key = &led.chat.key;
+            if !led.chat.sum.is_empty() {
+                out.push(rows.own(led, cx));
+            }
+            let shown = if *all { led.workers.len() } else { WORKERS };
+            for worker in led.workers.iter().take(shown) {
+                out.push(rows.worker(key, worker, cx));
+            }
+            if led.workers.len() > shown {
+                let left = counted(led.workers.len() - shown, "more worker");
+                out.push(rows.more(Line::MoreWorkers(key.clone()), left, true, cx));
+            }
+        }
+        if total > self.chats {
+            out.push(rows.more(Line::MoreChats, "Show more".to_owned(), false, cx));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(columns)
+            .children(out)
+    }
+
+    /// The page under its toolbar.
+    fn content(&self, drawn: &Drawn, fits: Fits, cx: &Context<Self>) -> Div {
+        let now = sidebar::local_now();
+        let report = &*drawn.report;
+        let page = div()
+            .w_full()
+            .max_w(style::r(WIDEST))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(style::space::S20)
+            .children(report.reading.map(|reading| {
+                note(format!(
+                    "Reading older sessions: {} of {}. Figures grow until it is done.",
+                    reading.done, reading.total
+                ))
+            }))
+            .children(self.limits_of(drawn, fits, now));
+        if drawn.figures.chats.is_empty() {
+            return page.child(
+                div()
+                    .py(style::r(48.))
+                    .flex()
+                    .justify_center()
+                    .ty(style::ty::LABEL)
+                    .text_color(style::faint())
+                    .child("Nothing used in this time."),
+            );
+        }
+        let two = match fits.beside {
+            true => div()
+                .flex()
+                .gap(style::r(28.))
+                .child(self.chart(drawn, fits, now).flex_1().min_w_0())
+                .child(self.breakdown(drawn).flex_none().w(relative(0.43))),
+            false => div()
+                .flex()
+                .flex_col()
+                .gap(style::space::S20)
+                .child(self.chart(drawn, fits, now))
+                .child(self.breakdown(drawn)),
+        };
+        page.child(two)
+            .child(self.chat_list(drawn, fits, cx))
+            .child(
+                div()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(explained(drawn.figures.split_limit)),
+            )
+    }
+}
+
+/// What the figures are and aren't.
+fn explained(split_limit: bool) -> String {
+    let split = match split_limit {
+        true => {
+            "Shares of the limit are estimates. Each time Claude reported a higher percentage, \
+             the rise is split between the chats that ran since the last report, by their new \
+             tokens. Claude used elsewhere, such as on claude.ai or another computer, is counted \
+             in with them. "
+        }
+        false => "",
+    };
+    format!(
+        "{split}New tokens are input that wasn't read from the cache, and output. Cost is the \
+         agent's estimate at API prices, not what a subscription charges; “≥” means that some of \
+         it isn't known."
+    )
+}
+
+fn caption(text: String) -> Div {
+    div()
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .child(text)
+}
+
+fn workers_label(with_lead: bool) -> &'static str {
+    match with_lead {
+        true => "Workers with their lead",
+        false => "Every chat by itself",
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Pick {
+    Range(Range),
+    Workers(bool),
+}
+
+/// A limit across the page, `parts` filling its bar from the left.
+fn limit_bar(
+    title: String,
+    used: u32,
+    pace: Pace,
+    gone: Option<u32>,
+    foot: Option<Div>,
+    parts: Vec<AnyElement>,
+    fits: Fits,
+) -> Div {
+    let color = match used {
+        90.. => style::fail(),
+        _ if matches!(pace, Pace::Within) => style::strong(),
+        _ => pace.color(),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(style::space::S8)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(heading(title))
+                .child(
+                    div()
+                        .flex_none()
+                        .ty(style::ty::TITLE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(format!("{used}% used")),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .h(style::r(10.))
+                .flex()
+                .rounded(style::radius::R3)
+                .bg(style::wash())
+                .children(parts)
+                .children(gone.filter(|g| *g < 100).map(|gone| {
+                    tick()
+                        .absolute()
+                        .top(style::r(-3.))
+                        .h(style::r(16.))
+                        .left(relative(gone as f32 / 100.))
+                        .ml(px(-1.))
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(div().children(foot))
+                .when(fits.cards && gone.is_some_and(|g| g < 100), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(style::space::S7)
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child(tick().h(style::r(9.)))
+                            .child("time passed in the week"),
+                    )
+                }),
+        )
+}
+
+const LIMIT: f32 = 44.;
+const BAR: f32 = 60.;
+const NEW: f32 = 60.;
+const CACHED: f32 = 60.;
+const COST: f32 = 74.;
+const LAST: f32 = 34.;
+
+/// A line of the chats, whose columns are the same in every one.
+fn line(clicks: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(style::space::S10)
+        .when(clicks, |d| {
+            // Its tint reaches past the text's edges.
+            d.h(style::height::H32)
+                .px(style::space::S8)
+                .mx(style::r(-8.))
+                .rounded(style::radius::R6)
+        })
+}
+
+struct Rows<'a> {
+    page: &'a UsagePage,
+    limit: bool,
+    /// What the chat that used the most did.
+    most: f64,
+    fits: Fits,
+    now_ms: i64,
+}
+
+/// What a row shows of its chat.
+struct Shown<'a> {
+    line: Line,
+    chat: &'a Chat,
+    title: SharedString,
+    sum: &'a Sum,
+    last_ms: i64,
+    workers: usize,
+    /// Under its lead.
+    under: bool,
+}
+
+impl Rows<'_> {
+    fn lead(&self, led: &Led, cx: &Context<UsagePage>) -> AnyElement {
+        self.row(
+            Shown {
+                line: Line::Chat(led.chat.key.clone()),
+                chat: &led.chat,
+                title: led.chat.title.clone().into(),
+                sum: &led.sum,
+                last_ms: led.last_ms,
+                workers: led.workers.len(),
+                under: false,
+            },
+            cx,
+        )
+    }
+
+    fn own(&self, led: &Led, cx: &Context<UsagePage>) -> AnyElement {
+        self.row(
+            Shown {
+                line: Line::Own(led.chat.key.clone()),
+                chat: &led.chat,
+                title: "The lead itself".into(),
+                sum: &led.chat.sum,
+                last_ms: led.chat.last_ms,
+                workers: 0,
+                under: true,
+            },
+            cx,
+        )
+    }
+
+    fn worker(&self, lead: &ChatKey, chat: &Chat, cx: &Context<UsagePage>) -> AnyElement {
+        self.row(
+            Shown {
+                line: Line::Worker(lead.clone(), chat.key.clone()),
+                chat,
+                title: chat.title.clone().into(),
+                sum: &chat.sum,
+                last_ms: chat.last_ms,
+                workers: 0,
+                under: true,
+            },
+            cx,
+        )
+    }
+
+    fn row(&self, shown: Shown, cx: &Context<UsagePage>) -> AnyElement {
+        let Shown {
+            line: of,
+            chat,
+            title,
+            sum,
+            last_ms,
+            workers,
+            under,
+        } = shown;
+        let tip = self.tip(chat, sum, workers);
+        let open = self.page.open.contains_key(&chat.key);
+        let (toggled, clicked) = (of.clone(), of.clone());
+        let name = row_name(&of);
+        let chevron = match workers {
+            0 => div().flex_none().w(style::r(16.)).into_any_element(),
+            _ => {
+                let glyph = if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                };
+                let id = format!("{name}-workers");
+                div()
+                    .id(SharedString::from(id.clone()))
+                    .relative()
+                    .children(maybe_target(|| id))
+                    .flex_none()
+                    .w(style::r(16.))
+                    .h(style::height::H20)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(style::radius::R4)
+                    .hover(|s| s.bg(style::wash()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle(&toggled, cx);
+                    }))
+                    .child(icon(glyph, style::icon::I11).text_color(style::faint()))
+                    .into_any_element()
+            }
+        };
+        let share = (sum.score(self.limit) / self.most.max(f64::MIN_POSITIVE)) as f32;
+        let selected = self.page.selected.as_ref() == Some(&of);
+        line(true)
+            .id(SharedString::from(name.clone()))
+            .relative()
+            .children(maybe_target(|| name))
+            .when(selected, |d| d.bg(style::sel()).child(self.revealing()))
+            .cursor_pointer()
+            .tinted()
+            .ty(if under {
+                style::ty::LABEL
+            } else {
+                style::ty::UI
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.act(clicked.clone(), cx);
+            }))
+            .tooltip_beside(move |_, cx| tip.view(cx))
+            .child(chevron)
+            .child(harness::mark(
+                chat.harness,
+                style::icon::I14,
+                style::muted(),
+                1.,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if under {
+                                style::text2()
+                            } else {
+                                style::strong()
+                            })
+                            .child(title),
+                    )
+                    .when(!under && self.fits.columns, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_color(style::faint())
+                                .child(chat.project.clone())
+                                .beside(style::ty::CAPTION, style::ty::UI),
+                        )
+                    })
+                    .when(workers > 0, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_color(style::faint())
+                                .child(format!("+ {}", counted(workers, "worker")))
+                                .beside(style::ty::CAPTION, style::ty::UI),
+                        )
+                    }),
+            )
+            .when(self.limit, |d| {
+                d.when(self.fits.columns, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .w(style::r(BAR))
+                            .mr(style::r(-2.))
+                            .h(style::r(4.))
+                            .rounded(px(2.))
+                            .bg(style::wash())
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(share.clamp(0.02, 1.)))
+                                    .rounded(px(2.))
+                                    .bg(style::muted()),
+                            ),
+                    )
+                })
+                .child(cell(
+                    LIMIT,
+                    style::strong(),
+                    points(sum.limit.unwrap_or(0.)),
+                ))
+            })
+            .child(cell(NEW, style::text(), ktok(sum.new_tokens())))
+            .when(self.fits.columns, |d| {
+                d.child(cell(CACHED, style::muted(), ktok(sum.cached)))
+                    .child(cell(COST, style::muted(), dollars(sum)))
+                    .child(
+                        cell(LAST, style::faint(), sidebar::ago(last_ms, self.now_ms))
+                            .ty(style::ty::CAPTION),
+                    )
+            })
+            .into_any_element()
+    }
+
+    fn tip(&self, chat: &Chat, sum: &Sum, workers: usize) -> UsageTip {
+        let mut place = vec![
+            harness::short_name(chat.harness).to_owned(),
+            chat.project.clone(),
+        ];
+        place.extend(chat.models.iter().take(2).cloned());
+        let mut used = usage_figures(sum);
+        if self.limit {
+            used.push(figure("Weekly limit", points(sum.limit.unwrap_or(0.))));
+        }
+        let whole = chat.whole.as_ref().filter(|_| workers == 0);
+        let heading = match (workers, whole) {
+            (0, None) => "Used by this chat",
+            (0, Some(_)) => "Used by this chat in this time",
+            _ => "Used by this chat and its workers",
+        };
+        let mut sections = vec![Section {
+            heading: Some(heading.into()),
+            figures: used,
+        }];
+        sections.extend(whole.map(|whole| {
+            Section {
+                heading: Some("Used by this chat in all".into()),
+                figures: (usage_rows(whole).into_iter())
+                    .map(|(label, value)| figure(label, value))
+                    .collect(),
+            }
+        }));
+        UsageTip {
+            title: chat.title.clone().into(),
+            place: Some(place.join(" · ").into()),
+            sections,
+            foot: Some(
+                match chat.key {
+                    ChatKey::Chasm(_) => "Opens the chat",
+                    ChatKey::Outside(..) => "Ran outside Chasm. Opens in History",
+                }
+                .into(),
+            ),
+        }
+    }
+
+    /// A line that shows more of the list.
+    fn more(&self, of: Line, text: String, under: bool, cx: &Context<UsagePage>) -> AnyElement {
+        let selected = self.page.selected.as_ref() == Some(&of);
+        let name = row_name(&of);
+        line(true)
+            .id(SharedString::from(name.clone()))
+            .relative()
+            .children(maybe_target(|| name))
+            .when(selected, |d| d.bg(style::sel()).child(self.revealing()))
+            .cursor_pointer()
+            .tinted()
+            .ty(style::ty::LABEL)
+            .text_color(style::muted())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.act(of.clone(), cx)))
+            .when(under, |d| {
+                d.child(div().flex_none().w(style::r(16. + 10. + 14.)))
+            })
+            .child(text)
+            .into_any_element()
+    }
+
+    /// Scrolls the line it is in into view once the keyboard gets there.
+    fn revealing(&self) -> impl IntoElement + use<> {
+        let reveal = self.page.reveal.clone();
+        let scroll = self.page.scroll.clone();
+        canvas(
+            move |bounds, window, _| {
+                if !reveal.replace(false) {
+                    return;
+                }
+                let margin = style::r(24.).to_pixels(window.rem_size());
+                let by = scroll_by(bounds, scroll.bounds(), margin);
+                if by != px(0.) {
+                    let at = scroll.offset();
+                    let y = (at.y + by).clamp(-scroll.max_offset().y, px(0.));
+                    scroll.set_offset(point(at.x, y));
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+}
+
+/// What a line is called among the page's elements.
+fn row_name(line: &Line) -> String {
+    let key = |key: &ChatKey| match key {
+        ChatKey::Chasm(id) => id.to_string(),
+        ChatKey::Outside(harness, id) => format!("{}-{id}", harness.as_str()),
+    };
+    match line {
+        Line::Chat(of) => format!("usage-chat-{}", key(of)),
+        Line::Own(of) => format!("usage-own-{}", key(of)),
+        Line::Worker(_, of) => format!("usage-worker-{}", key(of)),
+        Line::MoreWorkers(of) => format!("usage-more-{}", key(of)),
+        Line::MoreChats => "usage-more".to_owned(),
+    }
+}
+
+impl Render for UsagePage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fits = self.fits(window);
+        let empty =
+            (self.drawn.as_ref()).is_some_and(|d| d.report.nothing && d.report.reading.is_none());
+        let plain = |title: Option<&'static str>, text: SharedString| {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(style::space::S4)
+                .p(style::r(24.))
+                .children(
+                    title.map(|t| div().ty(style::ty::UI).text_color(style::strong()).child(t)),
+                )
+                .child(
+                    div()
+                        .max_w(style::r(360.))
+                        .text_center()
+                        .ty(style::ty::LABEL)
+                        .text_color(style::faint())
+                        .child(text),
+                )
+                .into_any_element()
+        };
+        let body = match (&self.drawn, &self.error) {
+            (Some(_), _) if empty => plain(
+                Some("No usage yet"),
+                "What your agents use shows up here after their first turn, by day, project and \
+                 chat."
+                    .into(),
+            ),
+            (Some(drawn), _) => div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .children(maybe_target(|| "usage-shown"))
+                .child(
+                    div()
+                        .id("usage-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .px(style::space::S16)
+                        .pt(style::space::S16)
+                        .pb(style::r(24.))
+                        .child(self.content(drawn, fits, cx)),
+                )
+                .child(scroll_edges("usage-edges", &self.scroll))
+                .into_any_element(),
+            (None, Some(why)) => plain(None, format!("Usage couldn't be read: {why}").into()),
+            (None, None) => plain(None, "Adding up…".into()),
+        };
+        div()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.step_tab(-1, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
+            .on_action(cx.listener(|this, _: &Expand, window, cx| this.expand(window, cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| window.focus_prev(cx)))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .ty(style::ty::UI)
+            .text_color(style::text())
+            .child(self.measure(cx))
+            .child(self.toolbar(fits, empty, cx))
+            .child(body)
+    }
+}
+
+impl UsagePage {
+    /// Notes the page's width, drawing it again when another layout fits.
+    fn measure(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let width = self.width.clone();
+        let this = cx.entity().downgrade();
+        canvas(
+            move |bounds, window, cx: &mut App| {
+                let now = bounds.size.width / style::r(1.).to_pixels(window.rem_size());
+                if width.replace(now) != now {
+                    let this = this.clone();
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    fn cost(cost: Option<f64>) -> String {
+        dollars(&Sum {
+            cost,
+            ..Sum::default()
+        })
+    }
+
+    #[test]
+    fn figures_read_as_people_write_them() {
+        assert_eq!(
+            [0., 0.04, 0.12, 9.94, 9.96, 37.2].map(points),
+            ["–", "<0.1%", "~0.1%", "~9.9%", "~10%", "~37%"]
+        );
+        assert_eq!(
+            [None, Some(0.001), Some(2.5), Some(99.996), Some(12345.6)].map(cost),
+            ["–", "<$0.01", "$2.50", "$100", "$12,346"]
+        );
+    }
+}

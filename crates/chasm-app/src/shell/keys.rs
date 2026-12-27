@@ -138,6 +138,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::WhatsNew
         | Cmd::ShowSettings
         | Cmd::ShowDiagnostics
+        | Cmd::ShowUsage
         | Cmd::RevealLogs
         | Cmd::OpenDaemonLog
         | Cmd::RevealDataFolder
@@ -398,6 +399,7 @@ impl Shell {
             }
             Cmd::ShowSettings => return self.open_settings(window, cx),
             Cmd::ShowDiagnostics => return self.open_diagnostics(window, cx),
+            Cmd::ShowUsage => return self.open_usage(None, window, cx),
             Cmd::RevealLogs => return self.reveal_logs(cx),
             Cmd::OpenDaemonLog => return self.open_daemon_log(cx),
             Cmd::RevealDataFolder => return self.reveal_data_folder(cx),
@@ -1110,7 +1112,7 @@ impl Shell {
         }
     }
 
-    fn show_history(
+    pub(super) fn show_history(
         &mut self,
         results: Option<search::SearchResults>,
         window: &mut Window,
@@ -1129,6 +1131,7 @@ impl Shell {
         }
         self.settings = None;
         self.diagnostics = None;
+        self.usage = None;
         self.archive = None;
         let machines = self.history_machines(cx);
         let own = self.host.id().clone();
@@ -1183,6 +1186,7 @@ impl Shell {
         }
         self.history = None;
         self.diagnostics = None;
+        self.usage = None;
         self.archive = None;
         let hub = self.hub.clone();
         let view = cx.new(|cx| SettingsPage::new(hub, window, cx));
@@ -1294,6 +1298,7 @@ impl Shell {
         self.history.is_some()
             || self.settings.is_some()
             || self.diagnostics.is_some()
+            || self.usage.is_some()
             || self.archive.is_some()
     }
 
@@ -1740,6 +1745,7 @@ impl Shell {
             let had_settings = self.settings.take().is_some();
             self.history = None;
             self.diagnostics = None;
+            self.usage = None;
             self.archive = None;
             self.focus_selected = true;
             if had_settings {

@@ -126,6 +126,7 @@ pub mod terminal;
 mod test_time;
 pub mod titles;
 pub(crate) mod transfer;
+mod usage;
 mod watch;
 pub(crate) mod watches;
 pub mod worktree;
@@ -259,6 +260,8 @@ pub struct Shared {
     schedule_wake: Sender<()>,
     /// Indexes and searches every harness's past sessions.
     history: history::History,
+    /// What agents used, in chasm and outside.
+    pub(crate) usage: usage::Usage,
     /// The config file's settings in force.
     pub(crate) settings: Arc<config::Settings>,
     /// The lease the git this daemon runs on worktrees' files holds open
@@ -484,6 +487,7 @@ impl Daemon {
             stops,
             schedule_wake,
             history,
+            usage: usage::Usage::new(),
             settings,
             steps: Default::default(),
             lease: OnceLock::new(),
@@ -626,6 +630,7 @@ impl Daemon {
             Some(history_owners::Owners::of(&db, &config, claude))
         };
         self.shared.history.index(hidden, owners);
+        self.shared.usage.start(&self.shared);
         blockers
     }
 

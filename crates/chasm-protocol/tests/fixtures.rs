@@ -522,6 +522,7 @@ fn fixtures_cover_every_variant() {
             variants::<chasm_protocol::TransferErrorCode>(),
         ),
         ("AnsweredBy", variants::<chasm_protocol::AnsweredBy>()),
+        ("UsageRange", variants::<chasm_protocol::UsageRange>()),
         ("Result", &["Ok", "Err"][..]),
     ]);
     let unlisted: Vec<_> = seen

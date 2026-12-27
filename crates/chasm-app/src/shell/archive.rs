@@ -78,6 +78,7 @@ impl Shell {
         self.history = None;
         self.settings = None;
         self.diagnostics = None;
+        self.usage = None;
         let links = Self::web_links(super::web_links::LinkFrom::Chat(session), cx);
         let host = self.host.clone();
         let chat = cx.new(|cx| {

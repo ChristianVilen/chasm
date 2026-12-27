@@ -1,0 +1,52 @@
+{
+  "FetchResult": {
+    "req": 71,
+    "body": {
+      "Ok": {
+        "Usage": {
+          "report": {
+            "from_ms": 1784100000000,
+            "to_ms": 1784200000000,
+            "days": [1784100000000, 1784160000000],
+            "models": ["claude-opus-5-5"],
+            "chats": [
+              {
+                "harness": "Claude",
+                "session": "01K0A7Z8B4C5D6E7F8G9HJKMNP",
+                "title": "Fix the flaky import test",
+                "cwd": "/w/tern",
+                "last_ms": 1784190000000,
+                "whole": { "input": 900000, "cached": 800000, "output": 30000, "cost_usd": 1.25 }
+              },
+              {
+                "harness": "Claude",
+                "native_id": "7d0c8a54-2f4e-4a56-9d3c-0a1b2c3d4e5f",
+                "title": "",
+                "cwd": "",
+                "lead": 0,
+                "last_ms": 1784110000000
+              }
+            ],
+            "uses": [
+              {
+                "chat": 0,
+                "model": 0,
+                "day": 1,
+                "input": 40000,
+                "cached": 300000,
+                "output": 9000,
+                "cost_usd": 0.5,
+                "cost_partial": true,
+                "limit": 1.5
+              },
+              { "chat": 1, "model": 0, "day": 0, "input": 10, "cached": 0, "output": 5 }
+            ],
+            "limit": { "used_pct": 2, "resets_at_ms": 1784700000000 },
+            "last_week": true,
+            "reading": { "done": 12, "total": 340 }
+          }
+        }
+      }
+    }
+  }
+}

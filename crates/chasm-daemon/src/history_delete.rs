@@ -589,6 +589,7 @@ fn delete_now(
         index
             .forget(harness, native)
             .map_err(|e| internal(format!("cannot update the history index: {e}")))?;
+        shared.usage.forget(harness, native);
     }
     let mut purged = Vec::new();
     let mut doomed = Vec::new();

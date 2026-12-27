@@ -834,6 +834,12 @@ const SPECS: &[Spec] = &[
         "account previous recent toggle back",
     ),
     spec(
+        "show-usage",
+        "Show usage",
+        Group::App,
+        "limit plan weekly quota tokens cost price spent statistics dashboard",
+    ),
+    spec(
         "show-diagnostics",
         "Open Diagnostics",
         Group::App,

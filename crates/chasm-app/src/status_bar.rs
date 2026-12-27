@@ -189,6 +189,9 @@ pub struct OpenProcesses {
 /// A click on the update item: the update sheet.
 pub struct OpenUpdate;
 
+/// A click on an agent's plan usage: the usage page, at its tab.
+pub struct OpenUsage(pub Harness);
+
 /// The connection to chasmd, as the bar names it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Conn {
@@ -335,7 +338,7 @@ impl Pace {
         }
     }
 
-    fn color(self) -> Rgba {
+    pub(crate) fn color(self) -> Rgba {
         match self {
             Self::Within => style::text2(),
             Self::Ahead => style::wait(),
@@ -344,7 +347,7 @@ impl Pace {
     }
 
     /// A level bar's fill.
-    fn fill(self) -> Rgba {
+    pub(crate) fn fill(self) -> Rgba {
         match self {
             Self::Within => style::muted(),
             off => off.color(),
@@ -407,10 +410,7 @@ fn meters(usage: &[HarnessUsage], now_ms: i64) -> Vec<Meter> {
     usage
         .iter()
         .filter_map(|u| {
-            let windows: Vec<PlanWindow> = (u.usage.windows.iter())
-                .filter(|w| ends_ms(w, u.usage.at_ms) > now_ms)
-                .cloned()
-                .collect();
+            let windows: Vec<PlanWindow> = current_windows(u, now_ms).cloned().collect();
             // The fullest; the shorter of two as full, then the faster pace.
             let fullness = |w: &&PlanWindow| {
                 (
@@ -469,6 +469,7 @@ struct PartView {
 
 impl gpui::EventEmitter<OpenProcesses> for PartView {}
 impl gpui::EventEmitter<OpenUpdate> for PartView {}
+impl gpui::EventEmitter<OpenUsage> for PartView {}
 
 impl PartView {
     fn new(shown: Shown, cx: &mut Context<Self>) -> Self {
@@ -519,9 +520,12 @@ impl Render for PartView {
                 )
             }
             Shown::Update(item) => part.child(update_item(item, cx)),
-            Shown::Usage(meters, bars) => part
-                .gap(style::space::S12)
-                .children(meters.iter().map(|m| meter_view(m, *bars, cx))),
+            Shown::Usage(meters, bars) => {
+                let meters: Vec<_> = (meters.iter())
+                    .map(|m| meter_view(m, *bars, cx).into_any_element())
+                    .collect();
+                part.gap(style::space::S12).children(meters)
+            }
         }
     }
 }
@@ -707,7 +711,12 @@ fn sep() -> Div {
 
 /// A provider's mark and a bar for each span it reports, the shorter
 /// first: so a provider with one window has one bar.
-fn meter_view(m: &Meter, bars: UsageMeters, cx: &App) -> impl IntoElement {
+fn meter_view(
+    m: &Meter,
+    bars: UsageMeters,
+    cx: &mut Context<PartView>,
+) -> impl IntoElement + use<> {
+    let harness = m.harness;
     let name = crate::harness::short_name(m.harness);
     let windows = m.windows.clone();
     let account = m.account.clone();
@@ -718,6 +727,11 @@ fn meter_view(m: &Meter, bars: UsageMeters, cx: &App) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(style::space::S6)
+        .cursor_pointer()
+        .children(crate::dev_control::maybe_target(|| {
+            format!("usage-meter-{name}")
+        }))
+        .on_click(cx.listener(move |_, _: &gpui::ClickEvent, _, cx| cx.emit(OpenUsage(harness))))
         // Built when shown, so each window's pace is current.
         .tooltip_beside(move |_, cx| {
             let tip = UsageTip {
@@ -907,6 +921,12 @@ impl Render for UsageTip {
                     .child("time passed in the window"),
             )
         })
+        .child(
+            div()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child("Click to see what used it"),
+        )
     }
 }
 
@@ -970,6 +990,74 @@ impl Projection {
     }
 }
 
+/// Where a window stands.
+pub(crate) struct Standing {
+    pub used: u32,
+    /// How much of it has passed, in percent.
+    pub gone: Option<u32>,
+    pub pace: Pace,
+    /// When its allowance runs out at its pace, if before its reset.
+    pub runs_out: Option<String>,
+    /// The rest of the line about its end.
+    pub end: Option<String>,
+}
+
+impl Standing {
+    /// Of `w`, as reported at `at_ms`, at `now`.
+    pub fn of(w: &PlanWindow, at_ms: i64, now: chrono::DateTime<chrono::Local>) -> Self {
+        let at: fn(&chrono::DateTime<chrono::Local>) -> String = match w.span {
+            PlanSpan::FiveHours => |t| t.format("%-H:%M").to_string(),
+            PlanSpan::SevenDays => |t| t.format("%a %-H:%M").to_string(),
+        };
+        let span = w.span.duration_ms();
+        let now_ms = now.timestamp_millis();
+        let reset = w.resets_at_ms.map(|r| r.max(now_ms));
+        let when = |ms: i64| at(&(now + chrono::Duration::milliseconds(ms - now_ms)));
+        let (runs_out, end) = match (reset, Projection::of(w, at_ms, now_ms)) {
+            (None, _) => (None, None),
+            (Some(r), Some(Projection::RunsOut(out))) => (
+                Some(format!("Runs out ~{}", when(out))),
+                Some(format!("resets {}", when(r))),
+            ),
+            (Some(r), Some(Projection::Left(left))) => {
+                (None, Some(format!("~{left}% left at reset · {}", when(r))))
+            }
+            (Some(r), None) => (None, Some(format!("Resets {}", when(r)))),
+        };
+        Self {
+            used: u32::from(w.used_pct),
+            gone: reset.map(|r| ((span - (r - now_ms)).clamp(0, span) * 100 / span) as u32),
+            pace: Pace::of(w, at_ms),
+            runs_out,
+            end,
+        }
+    }
+
+    /// The line about its end.
+    pub fn foot(&self) -> Option<Div> {
+        let end = self.end.clone()?;
+        let foot = div()
+            .flex()
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .whitespace_nowrap();
+        Some(match self.runs_out.clone() {
+            Some(out) => foot
+                .child(div().text_color(style::wait()).child(out))
+                .child(format!("\u{a0}· {end}")),
+            None => foot.child(end),
+        })
+    }
+}
+
+/// `usage`'s windows not reset by `now_ms`.
+pub(crate) fn current_windows(
+    usage: &HarnessUsage,
+    now_ms: i64,
+) -> impl Iterator<Item = &PlanWindow> {
+    (usage.usage.windows.iter()).filter(move |w| ends_ms(w, usage.usage.at_ms) > now_ms)
+}
+
 /// One window of a [`UsageTip`], as reported at `at_ms`, at `now`.
 fn window_row(
     w: &PlanWindow,
@@ -978,41 +1066,17 @@ fn window_row(
     tick: impl Fn() -> Div,
     cx: &App,
 ) -> Div {
-    let (name, at): (_, fn(&chrono::DateTime<chrono::Local>) -> String) = match w.span {
-        PlanSpan::FiveHours => ("5-hour window", |t| t.format("%-H:%M").to_string()),
-        PlanSpan::SevenDays => ("Weekly", |t| t.format("%a %-H:%M").to_string()),
+    let name = match w.span {
+        PlanSpan::FiveHours => "5-hour window",
+        PlanSpan::SevenDays => "Weekly",
     };
-    let used = u32::from(w.used_pct);
-    let span = w.span.duration_ms();
-    let now_ms = now.timestamp_millis();
-    let reset = w.resets_at_ms.map(|r| r.max(now_ms));
-    // How much of the window has passed.
-    let gone = reset.map(|r| ((span - (r - now_ms)).clamp(0, span) * 100 / span) as u32);
-    let level = match Pace::of(w, at_ms) {
+    let standing = Standing::of(w, at_ms, now);
+    let (used, gone) = (standing.used, standing.gone);
+    let level = match standing.pace {
         Pace::Within => style::text(),
         off => off.color(),
     };
-    let foot = reset.map(|r| {
-        let when = |ms: i64| at(&(now + chrono::Duration::milliseconds(ms - now_ms)));
-        let foot = div()
-            .flex()
-            .ty(style::ty::CAPTION)
-            .text_color(style::faint())
-            .whitespace_nowrap();
-        match Projection::of(w, at_ms, now_ms) {
-            Some(Projection::RunsOut(out)) => foot
-                .child(
-                    div()
-                        .text_color(style::wait())
-                        .child(format!("Runs out ~{}", when(out))),
-                )
-                .child(format!("\u{a0}· resets {}", when(r))),
-            Some(Projection::Left(left)) => {
-                foot.child(format!("~{left}% left at reset · {}", when(r)))
-            }
-            None => foot.child(format!("Resets {}", when(r))),
-        }
-    });
+    let foot = standing.foot();
     div()
         .flex()
         .flex_col()

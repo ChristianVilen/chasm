@@ -22,6 +22,7 @@ pub mod cursor;
 pub mod index;
 pub mod opencode;
 mod snippet;
+pub mod usage;
 
 use std::path::{Path, PathBuf};
 

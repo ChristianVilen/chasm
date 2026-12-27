@@ -2062,7 +2062,7 @@ fn context_split(answer: &Value) -> Option<CanonicalEvent> {
 /// `unifiedWindows` it names, else the one its `rateLimitType` names, with
 /// its top-level `utilization`. A window without a utilization is left
 /// out.
-fn plan_windows(info: &Value) -> Vec<PlanWindow> {
+pub fn plan_windows(info: &Value) -> Vec<PlanWindow> {
     let window = |span, w: &Value| {
         let used = w["utilization"]
             .as_f64()

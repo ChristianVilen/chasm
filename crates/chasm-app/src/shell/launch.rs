@@ -55,6 +55,7 @@ impl Shell {
     pub(super) fn paged(&self) -> bool {
         self.history.is_some()
             || self.diagnostics.is_some()
+            || self.usage.is_some()
             || self.archive.is_some()
             || self.settings.is_some()
     }

@@ -569,6 +569,11 @@ impl HistoryBrowser {
         cx.notify();
     }
 
+    /// The session it was given to show is there, wherever it ran.
+    pub fn found(&mut self) {
+        self.missing = false;
+    }
+
     pub fn restored(&mut self, hit: &HistoryHit, path: &str, cx: &mut Context<Self>) {
         if self.selected.as_ref() == Some(&key(&HostId::Local, hit))
             && hit.cwd.as_deref() == Some(path)

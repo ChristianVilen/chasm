@@ -254,6 +254,12 @@ pub mod color {
         }
     }
 
+    /// The colour of a chart's series `slot`, or of the rest without one.
+    pub fn chart(slot: Option<usize>) -> Rgba {
+        let chart = current().chart;
+        slot.map_or(chart.rest, |slot| chart.series[slot % chart.series.len()])
+    }
+
     /// Ring and drop-shadow colours for elevated surfaces.
     pub mod shadows {
         use gpui::Rgba;
