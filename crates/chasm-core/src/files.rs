@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// The most paths a list holds.
+/// The most files a list holds, besides their directories.
 pub const CAP: usize = 200_000;
 
 /// A file changed in the worktree.
@@ -29,8 +29,8 @@ pub fn list(root: &Path) -> Vec<String> {
             dirs.insert(&file[..end]);
         }
     }
-    let mut out: Vec<String> = dirs.into_iter().take(CAP).map(str::to_owned).collect();
-    out.extend(files.into_iter().take(CAP - out.len()));
+    let mut out: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
+    out.extend(files);
     out
 }
 

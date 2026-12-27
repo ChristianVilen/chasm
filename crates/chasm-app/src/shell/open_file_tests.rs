@@ -5,7 +5,7 @@ use std::path::Path;
 
 use gpui::{TestAppContext, VisualTestContext};
 
-use super::subagent_tests::shown;
+use super::subagent_tests::shown_at;
 use super::*;
 use crate::keymap::Keymap;
 
@@ -16,7 +16,7 @@ pub(super) fn start<'a>(
     root: &Path,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, cx) = shown_at(root.to_str().unwrap(), cx);
     let parsed = chasm_config::parse(
         &format!(
             "keys:\n  direct:\n    cmd-e: open-file\n    shift-cmd-f: search-files\n    {EDITOR}: open-in-editor\n"
@@ -29,20 +29,12 @@ pub(super) fn start<'a>(
         ..Default::default()
     });
     cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
-    let at = root.to_str().unwrap().to_owned();
     shell.update(cx, |shell, cx| {
         shell.test_editor = Some(crate::open_in::Planned {
             argv: vec!["/bin/vim".into()],
             terminal: true,
         });
-        let model = Rc::make_mut(&mut shell.model);
-        model.projects[0].worktrees[0].path = at.clone();
-        let worktree = WorktreeRef {
-            project: model.projects[0].id.clone(),
-            path: at,
-        };
         shell.loose = None;
-        shell.worktree = Some(worktree);
         cx.notify();
     });
     cx.run_until_parked();

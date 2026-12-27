@@ -14,16 +14,25 @@ use crate::subagents::OpenSubagent;
 
 /// Agents 0 and 1 in one worktree, agent 0 shown by itself.
 pub(super) fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-    shown_with(cx, Vec::new())
+    shown_at("/repo", cx)
+}
+
+/// [`shown`], the project's folder being `root`.
+pub(super) fn shown_at<'a>(
+    root: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    shown_with(cx, root, Vec::new())
 }
 
 /// [`shown`], with agent 1's `subagents` at work.
-fn shown_with(
-    cx: &mut TestAppContext,
+fn shown_with<'a>(
+    cx: &'a mut TestAppContext,
+    root: &str,
     subagents: Vec<chasm_protocol::SubagentSummary>,
-) -> (Entity<Shell>, &mut VisualTestContext) {
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let (shell, cx) = mount(cx);
-    let mut second = session(1, "/repo", Some("p"), SessionStatus::Idle {});
+    let mut second = session(1, root, Some("p"), SessionStatus::Idle {});
     if let Row::Session(s) = &mut second {
         s.subagents = subagents;
     }
@@ -36,19 +45,16 @@ fn shown_with(
             usage: vec![],
             plugin_problem: None,
         }),
-        of("work", project("p", "Repo", "/repo")),
-        worktree("p", "/repo", Some("main"), true),
-        of(
-            "work",
-            session(0, "/repo", Some("p"), SessionStatus::Idle {}),
-        ),
+        of("work", project("p", "Repo", root)),
+        worktree("p", root, Some("main"), true),
+        of("work", session(0, root, Some("p"), SessionStatus::Idle {})),
         of("work", second),
     ];
     let selected = Row::WorkspaceSelection(WorkspaceSelection {
         rev: LayoutRev(1),
         worktree: Some(WorktreeRef {
             project: ProjectId("p".into()),
-            path: "/repo".into(),
+            path: root.into(),
         }),
     });
     let workspace = workspace_events_for_profile(cx, 0, vec![selected], Some("work".into()));
@@ -109,7 +115,7 @@ fn a_sidebar_row_of_an_unopened_sessions_agent_opens_it(cx: &mut TestAppContext)
         started_ms: Some(0),
         item: Some(chasm_model::ItemId::tool(chasm_model::RunSeq(1), "launch")),
     };
-    let (shell, cx) = shown_with(cx, vec![agent]);
+    let (shell, cx) = shown_with(cx, "/repo", vec![agent]);
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     let row = format!("subagent-{}-t1", id::<SessionId>(1));

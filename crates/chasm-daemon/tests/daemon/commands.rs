@@ -10808,6 +10808,9 @@ fn a_resumed_session_brings_the_images_of_its_transcript() {
         resume: Some(SID.to_owned()),
         fork: false,
         ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
         last_picked: false,
     })
     else {

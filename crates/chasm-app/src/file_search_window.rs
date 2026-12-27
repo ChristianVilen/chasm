@@ -1025,6 +1025,7 @@ impl Render for FileSearch {
                 align: crate::sheet::ModalAlign::Top(TOP),
                 clip: true,
                 stop_panel_click: true,
+                in_place: false,
             },
             window,
             |panel| {
