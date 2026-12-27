@@ -228,18 +228,6 @@ pub(crate) fn settle_steers(shared: &Shared, session: &str) -> Result<(), String
     Ok(())
 }
 
-/// Waits before a steer goes out, for a test to act meanwhile. Debug
-/// builds only.
-fn delay_steer() {
-    if cfg!(debug_assertions)
-        && let Some(ms) = std::env::var("CHASM_TEST_STEER_DELAY_MS")
-            .ok()
-            .and_then(|ms| ms.parse().ok())
-    {
-        thread::sleep(std::time::Duration::from_millis(ms));
-    }
-}
-
 /// Sessions the scheduler is looking at on a thread of their own, each
 /// with what came for it meanwhile.
 #[derive(Default)]
@@ -547,7 +535,7 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             return Ok(());
         };
         if turn.steer_only {
-            delay_steer();
+            crate::delay_env("CHASM_TEST_STEER_DELAY_MS");
             match dispatch(shared, session, &run, &turn)? {
                 Committed::No => return Ok(()),
                 Committed::Yes | Committed::Again => continue,

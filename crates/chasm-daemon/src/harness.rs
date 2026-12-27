@@ -383,7 +383,20 @@ pub(crate) trait HarnessDriver: Sync {
         session: &str,
         run: RunSeq,
         provider: Option<&str>,
-    ) -> Result<(), String>;
+    ) -> Result<(), String> {
+        let env = crate::profile::run_harness_env(db, source, config, session, run)?;
+        let file = provider
+            .filter(|p| self.valid_native_id(p))
+            .and_then(|p| self.native_file(&env, p));
+        crate::transcripts::record_linked(db, session, run, provider, file.as_deref())
+    }
+
+    /// The file the harness keeps its session `id` in, with `env`, for one
+    /// whose own file is what a resume reads: [`capture`](Self::capture)
+    /// then records where it is, without copying it.
+    fn native_file(&self, _env: &BTreeMap<String, String>, _id: &str) -> Option<PathBuf> {
+        None
+    }
 
     /// Whether chasmd can offer a generated title while the turn started
     /// by `cause` is still running: the turn is one a prompt chasm wrote

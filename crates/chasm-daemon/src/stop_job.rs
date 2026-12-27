@@ -197,16 +197,7 @@ fn terminate(shared: &Shared, t: &Target, members: &[(i32, u64)]) -> Result<(), 
     if found.is_empty() && members.iter().any(alive) {
         return Err(Rejection::Unsupported {});
     }
-    match left.as_slice() {
-        [] => Ok(()),
-        left => Err(internal(format!(
-            "still running after SIGKILL: {}",
-            left.iter()
-                .map(i32::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))),
-    }
+    crate::removal::all_gone(&left)
 }
 
 /// Those of `members` still running after waiting up to `grace` for

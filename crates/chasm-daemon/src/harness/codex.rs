@@ -34,7 +34,6 @@ use chasm_model::{
     RunSeq, TaskId, TurnCause,
 };
 use memchr::memmem;
-use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::{
@@ -577,22 +576,8 @@ impl HarnessDriver for Codex {
         Ok(Some(format!("{BEFORE}{turn}")))
     }
 
-    /// Records where Codex keeps the thread `provider`, without copying
-    /// it: Codex's own rollout is what a resume reads.
-    fn capture(
-        &self,
-        db: &Connection,
-        source: &RunSource,
-        config: &chasm_config::Config,
-        session: &str,
-        run: RunSeq,
-        provider: Option<&str>,
-    ) -> Result<(), String> {
-        let env = crate::profile::run_harness_env(db, source, config, session, run)?;
-        let file = provider
-            .filter(|p| self.valid_native_id(p))
-            .and_then(|p| rollout(&env, p));
-        crate::claude_jsonl::record_linked(db, session, run, provider, file.as_deref())
+    fn native_file(&self, env: &BTreeMap<String, String>, id: &str) -> Option<PathBuf> {
+        rollout(env, id)
     }
 
     fn observer(

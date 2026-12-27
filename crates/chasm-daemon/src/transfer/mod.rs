@@ -807,6 +807,18 @@ fn prepare_outgoing_locked(
     Ok((record, manifest_wire))
 }
 
+fn validate_bundle_size(manifest: &TransferManifest) -> Result<(), Rejection> {
+    if manifest.bundle_bytes == 0 || manifest.bundle_bytes > MAX_TRANSFER_BUNDLE_BYTES {
+        return Err(Rejection::Internal {
+            message: format!(
+                "bundle size {} exceeds cap {MAX_TRANSFER_BUNDLE_BYTES}",
+                manifest.bundle_bytes
+            ),
+        });
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stage_begin(
     shared: &Shared,
@@ -819,14 +831,7 @@ fn stage_begin(
     departure_tip: Option<&str>,
 ) -> Result<TransferRecord, Rejection> {
     wt::validate_transfer_id(&transfer_id.0).map_err(err_internal)?;
-    if manifest.bundle_bytes == 0 || manifest.bundle_bytes > MAX_TRANSFER_BUNDLE_BYTES {
-        return Err(Rejection::Internal {
-            message: format!(
-                "bundle size {} exceeds cap {MAX_TRANSFER_BUNDLE_BYTES}",
-                manifest.bundle_bytes
-            ),
-        });
-    }
+    validate_bundle_size(manifest)?;
     let dir = staging_dir(shared);
     ensure_private_dir(&dir).map_err(err_internal)?;
     let need = manifest.bundle_bytes.saturating_add(FREE_SPACE_HEADROOM);
@@ -926,14 +931,7 @@ fn import_staged_locked(
     if manifest.transfer_id != *transfer_id {
         return Err(Rejection::PayloadMismatch {});
     }
-    if manifest.bundle_bytes == 0 || manifest.bundle_bytes > MAX_TRANSFER_BUNDLE_BYTES {
-        return Err(Rejection::Internal {
-            message: format!(
-                "bundle size {} exceeds cap {MAX_TRANSFER_BUNDLE_BYTES}",
-                manifest.bundle_bytes
-            ),
-        });
-    }
+    validate_bundle_size(manifest)?;
     let expected_prefix = if expected_ref.starts_with(RETURNS_PREFIX) {
         RETURNS_PREFIX
     } else if expected_ref.starts_with(INCOMING_PREFIX) {

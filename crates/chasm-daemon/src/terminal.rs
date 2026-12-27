@@ -1400,27 +1400,7 @@ fn login_shell() -> Option<PathBuf> {
 }
 #[cfg(unix)]
 fn login_shell() -> Option<PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-    // SAFETY: getpwuid_r writes only into `pwd` and `buf`, both sized as
-    // passed, and the strings it points `pwd` at live in `buf`.
-    unsafe {
-        let mut pwd = std::mem::zeroed::<libc::passwd>();
-        let mut buf = vec![0 as libc::c_char; 4096];
-        let mut out = std::ptr::null_mut();
-        let rc = libc::getpwuid_r(
-            libc::geteuid(),
-            &mut pwd,
-            buf.as_mut_ptr(),
-            buf.len(),
-            &mut out,
-        );
-        if rc != 0 || out.is_null() || pwd.pw_shell.is_null() {
-            return None;
-        }
-        let shell = CStr::from_ptr(pwd.pw_shell).to_bytes();
-        (!shell.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(shell)))
-    }
+    chasm_core::os::account_shell()
 }
 
 /// Hangs up run `run` of closed terminal `terminal`, and kills it if it

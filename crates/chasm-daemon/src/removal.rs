@@ -1060,16 +1060,17 @@ fn stop(shared: &Shared, action: &Action) -> Result<(), chasm_protocol::Rejectio
     let spare = |p: &sample::Proc| kept(shared, p.pid);
     let (_, left) = procs::stop_trees(&roots, spare, procs::STOP_GRACE)
         .map_err(|e| internal(format!("cannot list processes: {e}")))?;
-    match left.as_slice() {
-        [] => Ok(()),
-        left => Err(internal(format!(
-            "still running after SIGKILL: {}",
-            left.iter()
-                .map(i32::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))),
+    all_gone(&left)
+}
+
+/// Refuses while processes `left` run on after [`procs::stop_trees`].
+pub(crate) fn all_gone(left: &[i32]) -> Result<(), chasm_protocol::Rejection> {
+    if left.is_empty() {
+        return Ok(());
     }
+    let left: Vec<_> = left.iter().map(i32::to_string).collect();
+    let message = format!("still running after SIGKILL: {}", left.join(", "));
+    Err(chasm_protocol::Rejection::Internal { message })
 }
 
 fn busy(state: WorktreeAgentState) -> bool {

@@ -22,6 +22,18 @@ pub fn home_dir() -> Option<std::path::PathBuf> {
 /// The user's home as their account has it, whatever `HOME` says.
 #[cfg(unix)]
 pub fn account_home() -> Option<std::path::PathBuf> {
+    account_path(|user| user.pw_dir)
+}
+
+/// The user's login shell as their account has it, whatever `SHELL` says.
+#[cfg(unix)]
+pub fn account_shell() -> Option<std::path::PathBuf> {
+    account_path(|user| user.pw_shell)
+}
+
+/// The path `field` picks of the user's account, unless it is empty.
+#[cfg(unix)]
+fn account_path(field: fn(&libc::passwd) -> *mut libc::c_char) -> Option<std::path::PathBuf> {
     use std::ffi::{CStr, OsStr};
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: an all-zero passwd is valid.
@@ -39,12 +51,13 @@ pub fn account_home() -> Option<std::path::PathBuf> {
             &mut found,
         )
     };
-    if failed != 0 || found.is_null() || pwd.pw_dir.is_null() {
+    let path = field(&pwd);
+    if failed != 0 || found.is_null() || path.is_null() {
         return None;
     }
-    // SAFETY: `pw_dir` is a string in `buf`, which is still there.
-    let dir = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes();
-    (!dir.is_empty()).then(|| OsStr::from_bytes(dir).into())
+    // SAFETY: `path` is a string in `buf`, which is still there.
+    let path = unsafe { CStr::from_ptr(path) }.to_bytes();
+    (!path.is_empty()).then(|| OsStr::from_bytes(path).into())
 }
 
 #[cfg(unix)]

@@ -28,7 +28,6 @@ use chasm_model::{
 };
 use chasm_pi::launch::Resume;
 use chasm_pi::wire;
-use rusqlite::Connection;
 use serde_json::Value;
 
 use super::{
@@ -393,22 +392,8 @@ impl HarnessDriver for Pi {
         })
     }
 
-    /// Records where Pi keeps the session `provider`, without copying it:
-    /// Pi's own file is what a resume reads.
-    fn capture(
-        &self,
-        db: &Connection,
-        source: &RunSource,
-        config: &chasm_config::Config,
-        session: &str,
-        run: RunSeq,
-        provider: Option<&str>,
-    ) -> Result<(), String> {
-        let env = crate::profile::run_harness_env(db, source, config, session, run)?;
-        let file = provider
-            .filter(|p| self.valid_native_id(p))
-            .and_then(|p| session_file(&env, p));
-        crate::claude_jsonl::record_linked(db, session, run, provider, file.as_deref())
+    fn native_file(&self, env: &BTreeMap<String, String>, id: &str) -> Option<PathBuf> {
+        session_file(env, id)
     }
 
     fn observer(
