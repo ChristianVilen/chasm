@@ -11,7 +11,7 @@ You never have to memorize everything up front:
 
 - **All shortcuts card:** Press `⌘/` (macOS) or `Ctrl+Shift+I` (Linux/Windows) to open a live cheat sheet of your active bindings.
 - **Prefix help card:** Press `<prefix> ?` while the prefix is armed to see every prefix key (actions that don't apply to the current pane are dimmed).
-- **Command palette:** Press `⇧⌘P` (macOS), `Ctrl+Shift+P` (Linux/Windows), or `<prefix> :` to fuzzy-search every action and configured popup, with its shortcut shown right beside it.
+- **Command palette:** Press `⇧⌘P` (macOS), `Ctrl+Shift+P` (Linux/Windows), or `<prefix> :` to search every action and configured popup, with its shortcut shown right beside it.
 
 ![Command palette filtering worktree actions with shortcuts shown beside each entry](../../assets/screenshots/command-palette.png)
 
