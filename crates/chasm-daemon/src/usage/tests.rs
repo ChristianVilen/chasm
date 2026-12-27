@@ -70,6 +70,10 @@ impl World {
     }
 
     fn call(&mut self, native: &str, key: i64, at_ms: i64, input: u64) {
+        self.logged(native, key, at_ms, |call| call.tokens.input = input);
+    }
+
+    fn logged(&mut self, native: &str, key: i64, at_ms: i64, with: impl FnOnce(&mut Call)) {
         let tx = self.usage.transaction().unwrap();
         let session = store::session(&tx, Harness::Claude, native, None, None).unwrap();
         tx.execute(
@@ -77,16 +81,15 @@ impl World {
             [session],
         )
         .unwrap();
-        let call = Call {
+        let mut call = Call {
             key,
             at_ms,
             model: "claude-x".into(),
-            tokens: Tokens {
-                input,
-                ..Tokens::default()
-            },
+            tokens: Tokens::default(),
+            fast: false,
             cost_usd: None,
         };
+        with(&mut call);
         store::add(&tx, session, &call).unwrap();
         tx.commit().unwrap();
     }
@@ -113,7 +116,14 @@ impl World {
             usage: &self.usage,
             chasm: &self.chasm,
         };
-        report::report(&dbs, &query, now, &HashMap::new()).unwrap()
+        report::report(
+            &dbs,
+            &query,
+            now,
+            &HashMap::new(),
+            &prices::Prices::shipped(),
+        )
+        .unwrap()
     }
 }
 
@@ -221,6 +231,64 @@ fn a_rise_of_the_limit_is_split_between_the_chats_that_ran() {
         used(&report),
         [("a".into(), 1300, 3.), ("b".into(), 110, 7.)]
     );
+}
+
+#[test]
+fn a_cost_the_agent_does_not_say_is_worked_out_as_its_log_tells() {
+    const OPUS: &str = "claude-opus-5-6";
+    let mut w = World::new();
+    w.chat(CHAT, "n1", T, T + HOUR, None);
+    let write = |w: &World, at: i64, cost: Option<f64>| {
+        w.chasm
+            .execute(
+                "INSERT INTO chat_usage VALUES (?1, 1, ?2, ?3, 0, ?2, 0, 0, 1000000, 0, ?4)",
+                params![CHAT, at, OPUS, cost],
+            )
+            .unwrap();
+    };
+    write(&w, T + 10, Some(1.));
+    write(&w, T + 20, None);
+    let cost = |w: &World| {
+        let report = w.report(WEEK, T + 2 * HOUR);
+        let used = report.uses[0];
+        (used.cost_usd.unwrap(), used.cost_listed, used.cost_partial)
+    };
+    // Nothing tells how long the cache writes last.
+    assert_eq!(cost(&w), (1., false, true));
+    // Half of them, an hour.
+    w.logged("n1", 1, T + 20, |call| {
+        call.model = OPUS.into();
+        call.tokens = Tokens {
+            cache_write: 100,
+            cache_write_1h: 50,
+            ..Tokens::default()
+        };
+    });
+    let (sum, listed, partial) = cost(&w);
+    assert!((sum - (1. + 2.5 + 4.)).abs() < 1e-6, "{sum}");
+    assert_eq!((listed, partial), (true, false));
+}
+
+#[test]
+fn the_limit_is_split_by_cost_and_by_tokens_where_that_is_not_known() {
+    let mut w = World::new();
+    for (key, native, model) in [
+        (1, "opus", "claude-opus-5-6"),
+        (2, "sonnet", "claude-sonnet-5-6"),
+        (3, "new", "claude-unheard-of"),
+    ] {
+        w.logged(native, key, T + key, |call| {
+            call.model = model.into();
+            call.tokens.input = 1000;
+        });
+    }
+    w.limit(T + 7 * DAY, 9, T + HOUR);
+    let report = w.report(UsageRange::LimitWeek {}, T + DAY);
+    let part = |name: &str| used(&report).iter().find(|u| u.0 == name).unwrap().2;
+    // At $4 and $2 for a million, and at what those two come to together.
+    assert!((part("opus") - 4.).abs() < 1e-6);
+    assert!((part("sonnet") - 2.).abs() < 1e-6);
+    assert!((part("new") - 3.).abs() < 1e-6);
 }
 
 #[test]

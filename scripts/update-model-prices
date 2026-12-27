@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Write the model prices chasm ships from https://models.dev/api.json, or
+# from a copy of it given as an argument.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+out=crates/chasm-daemon/src/usage/prices.json
+new=$(mktemp)
+trap 'rm -f "$new"' EXIT
+
+if [[ $# -gt 0 ]]; then
+    cat -- "$1"
+else
+    curl -fsSL --compressed https://models.dev/api.json
+fi | jq -S '
+    def prices: {input, output, cache_read, cache_write} | with_entries(select(.value != null));
+    def cost: prices + if .tiers then {tiers: [.tiers[] | prices + {tier}]} else {} end;
+    {anthropic, openai, google} | map_values({models: (
+        .models | map_values(
+            select(.cost.input != null and .cost.output != null)
+            | {cost: (.cost | cost)}
+              + if .experimental.modes.fast.cost
+                then {experimental: {modes: {fast: {cost: (.experimental.modes.fast.cost | cost)}}}}
+                else {} end
+        )
+    )})' >"$new"
+# jq has nothing to say about a list without models.
+jq -e 'all(.[]; .models | length > 0)' "$new" >/dev/null
+cat "$new" >"$out"
+echo "wrote $(jq '[.[].models | length] | add' "$out") models' prices to $out"

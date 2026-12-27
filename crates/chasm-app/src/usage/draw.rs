@@ -1,6 +1,6 @@
 //! Draws the usage page.
 
-use chasm_protocol::{Harness, UsageReport};
+use chasm_protocol::{ChatUsage, Harness, UsageReport};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::scroll_edges::scroll_edges;
 use chasm_ui::tip::Beside as _;
@@ -14,7 +14,7 @@ use super::figures::{Chat, ChatKey, Figures, Led, Series, Split, Sum, scale};
 use super::tip::{Figure, Section, UsageTip, figure};
 use super::{Asked, Drawn, KEY_CONTEXT, Line, Menu, Range, UsageEvent, UsagePage, midnight};
 use super::{Expand, FocusNext, FocusPrevious, NextTab, PreviousTab, WORKERS};
-use crate::chat::{ktok, usage_rows};
+use crate::chat::{cost_amount, cost_in_words, ktok, usage_rows};
 use crate::chooser::{Confirm, Dismiss, Next, Previous, key_hint};
 use crate::dev_control::maybe_target;
 use crate::harness;
@@ -29,7 +29,7 @@ use crate::style::{self, Pressable as _, Typed as _};
 /// table.
 const CARDS: f32 = 600.;
 const COLUMNS: f32 = 760.;
-const BESIDE: f32 = 820.;
+const BESIDE: f32 = 900.;
 /// The widest its content gets.
 const WIDEST: f32 = 1080.;
 
@@ -64,29 +64,24 @@ fn points(p: f64) -> String {
     }
 }
 
+/// The cost in a column of them.
 fn dollars(sum: &Sum) -> String {
-    let Some(cost) = sum.cost else {
-        return "–".to_owned();
-    };
-    let cost = match cost {
-        ..0.005 => return "<$0.01".to_owned(),
-        ..99.995 => format!("${cost:.2}"),
-        _ => {
-            let whole = format!("{cost:.0}");
-            let mut out = String::new();
-            for (at, digit) in whole.chars().enumerate() {
-                if at > 0 && (whole.len() - at).is_multiple_of(3) {
-                    out.push(',');
-                }
-                out.push(digit);
-            }
-            format!("${out}")
-        }
-    };
-    match sum.partial() {
-        true => format!("≥ {cost}"),
-        false => cost,
+    match sum.cost {
+        None => "–".to_owned(),
+        // As `cost_in_words`: free as far as is known says nothing.
+        Some(..=0.) if sum.partial() => "–".to_owned(),
+        Some(..0.005) if sum.partial() => "≥ <$0.01".to_owned(),
+        Some(cost) if sum.partial() => format!("≥ {}", cost_amount(cost)),
+        Some(..0.005) => "<$0.01".to_owned(),
+        Some(cost) => cost_amount(cost),
     }
+}
+
+/// What a tooltip says of a cost that is partly from the price list.
+fn listed(sum: &Sum) -> Option<&'static str> {
+    (sum.listed).then_some(
+        "The agent doesn't say what all of it cost, so the rest is from models.dev's prices.",
+    )
 }
 
 fn counted(n: usize, one: &str) -> String {
@@ -101,6 +96,15 @@ fn usage_figures(sum: &Sum) -> Vec<Figure> {
     (usage_rows(&sum.usage()).into_iter())
         .map(|(label, value)| figure(label, value))
         .collect()
+}
+
+/// What a chat used in all, without a cost if part of its `sum` has a listed
+/// one: the cost here is the agent's alone, which would seem to be less.
+fn agents_own(whole: &ChatUsage, sum: &Sum) -> ChatUsage {
+    ChatUsage {
+        cost_usd: whole.cost_usd.filter(|_| !sum.listed),
+        ..whole.clone()
+    }
 }
 
 /// The time a report is of, after its range's name.
@@ -750,6 +754,7 @@ impl UsagePage {
                         figure("New tokens", ktok(used.new_tokens())),
                         figure("Cached", ktok(used.cached)),
                     ];
+                    all.extend(cost_in_words(&used.usage()).map(|cost| figure("Cost", cost)));
                     if let Some(part) = used.limit.filter(|_| figures.split_limit) {
                         all.push(figure("Weekly limit", points(part)));
                     }
@@ -763,6 +768,7 @@ impl UsagePage {
                             .into_iter()
                             .filter(|s: &Section| !s.figures.is_empty())
                             .collect(),
+                        foot: listed(used).map(Into::into),
                         ..UsageTip::default()
                     }
                 }
@@ -820,7 +826,8 @@ impl UsagePage {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(style::space::S12)
+                    .flex_wrap()
+                    .gap_x(style::space::S12)
                     .child(heading("New tokens per day"))
                     .child(
                         div()
@@ -828,9 +835,11 @@ impl UsagePage {
                             .truncate()
                             .text_color(style::faint())
                             .child(format!(
-                                "{}, and {} cached",
+                                "{}, and {} cached{}",
                                 ktok(figures.total.new_tokens()),
-                                ktok(figures.total.cached)
+                                ktok(figures.total.cached),
+                                cost_in_words(&figures.total.usage())
+                                    .map_or_else(String::new, |cost| format!(", for {cost}"))
                             ))
                             .beside(style::ty::CAPTION, style::ty::LABEL),
                     ),
@@ -854,9 +863,12 @@ impl UsagePage {
             )
     }
 
-    fn breakdown(&self, drawn: &Drawn) -> Div {
+    fn breakdown(&self, drawn: &Drawn, fits: Fits) -> Div {
         let figures = &*drawn.figures;
         let limit = figures.split_limit;
+        const TOKENS: f32 = 48.;
+        // The names need the room more.
+        let cached = fits.cards || !limit;
         let row = || {
             div()
                 .flex()
@@ -881,9 +893,10 @@ impl UsagePage {
                             .text_color(style::faint())
                             .child(drawn.split.label()),
                     )
-                    .when(limit, |d| d.child(cell(64., style::faint(), "Of limit")))
-                    .child(cell(58., style::faint(), "New"))
-                    .child(cell(58., style::faint(), "Cached")),
+                    .when(limit, |d| d.child(cell(LIMIT, style::faint(), "Of limit")))
+                    .child(cell(TOKENS, style::faint(), "New"))
+                    .when(cached, |d| d.child(cell(TOKENS, style::faint(), "Cached")))
+                    .child(cell(COST, style::faint(), "Est. cost")),
             )
             .children(figures.series.iter().map(|series| {
                 let tip = UsageTip {
@@ -894,6 +907,7 @@ impl UsagePage {
                             .chain(usage_figures(&series.sum))
                             .collect(),
                     }],
+                    foot: listed(&series.sum).map(Into::into),
                     ..UsageTip::default()
                 };
                 row()
@@ -917,10 +931,13 @@ impl UsagePage {
                     )
                     .when(limit, |d| {
                         let part = points(series.sum.limit.unwrap_or(0.));
-                        d.child(cell(64., style::strong(), part))
+                        d.child(cell(LIMIT, style::strong(), part))
                     })
-                    .child(cell(58., style::text(), ktok(series.sum.new_tokens())))
-                    .child(cell(58., style::muted(), ktok(series.sum.cached)))
+                    .child(cell(TOKENS, style::text(), ktok(series.sum.new_tokens())))
+                    .when(cached, |d| {
+                        d.child(cell(TOKENS, style::muted(), ktok(series.sum.cached)))
+                    })
+                    .child(cell(COST, style::muted(), dollars(&series.sum)))
             }))
     }
 
@@ -1052,13 +1069,13 @@ impl UsagePage {
                 .flex()
                 .gap(style::r(28.))
                 .child(self.chart(drawn, fits, now).flex_1().min_w_0())
-                .child(self.breakdown(drawn).flex_none().w(relative(0.43))),
+                .child(self.breakdown(drawn, fits).flex_none().w(relative(0.46))),
             false => div()
                 .flex()
                 .flex_col()
                 .gap(style::space::S20)
                 .child(self.chart(drawn, fits, now))
-                .child(self.breakdown(drawn)),
+                .child(self.breakdown(drawn, fits)),
         };
         page.child(two)
             .child(self.chat_list(drawn, fits, cx))
@@ -1076,16 +1093,17 @@ fn explained(split_limit: bool) -> String {
     let split = match split_limit {
         true => {
             "Shares of the limit are estimates. Each time Claude reported a higher percentage, \
-             the rise is split between the chats that ran since the last report, by their new \
-             tokens. Claude used elsewhere, such as on claude.ai or another computer, is counted \
+             the rise is split between the chats that ran since the last report, by their cost, or \
+             their new tokens where that isn't known. Claude used elsewhere, such as on claude.ai or another computer, is counted \
              in with them. "
         }
         false => "",
     };
     format!(
-        "{split}New tokens are input that wasn't read from the cache, and output. Cost is the \
-         agent's estimate at API prices, not what a subscription charges; “≥” means that some of \
-         it isn't known."
+        "{split}New tokens are input that wasn't read from the cache, and output. Cost is an \
+         estimate at API prices, not what a subscription charges: the agent's own where it gives \
+         one, otherwise from models.dev's price list, which a chat's context meter leaves out. \
+         “≥” means that some of it isn't known."
     )
 }
 
@@ -1435,7 +1453,7 @@ impl Rows<'_> {
         sections.extend(whole.map(|whole| {
             Section {
                 heading: Some("Used by this chat in all".into()),
-                figures: (usage_rows(whole).into_iter())
+                figures: (usage_rows(&agents_own(whole, sum)).into_iter())
                     .map(|(label, value)| figure(label, value))
                     .collect(),
             }
@@ -1445,9 +1463,13 @@ impl Rows<'_> {
             place: Some(place.join(" · ").into()),
             sections,
             foot: Some(
-                match chat.key {
-                    ChatKey::Chasm(_) => "Opens the chat",
-                    ChatKey::Outside(..) => "Ran outside Chasm. Opens in History",
+                match (&chat.key, sum.listed) {
+                    (ChatKey::Chasm(_), false) => "Opens the chat",
+                    (ChatKey::Chasm(_), true) => {
+                        "The agent doesn't say what all of it cost, so the rest is from \
+                         models.dev's prices. Its context meter leaves that out. Opens the chat"
+                    }
+                    (ChatKey::Outside(..), _) => "Ran outside Chasm. Opens in History",
                 }
                 .into(),
             ),
@@ -1641,5 +1663,18 @@ pub(super) mod tests {
             [None, Some(0.001), Some(2.5), Some(99.996), Some(12345.6)].map(cost),
             ["–", "<$0.01", "$2.50", "$100", "$12,346"]
         );
+        // What is known may be next to nothing of it.
+        for (cost, column, text) in [
+            (0.001, "≥ <$0.01", "at least a fraction of a cent"),
+            (12345.6, "≥ $12,346", "at least $12,346"),
+        ] {
+            let sum = Sum {
+                cost: Some(cost),
+                unpriced: true,
+                ..Sum::default()
+            };
+            assert_eq!(dollars(&sum), column);
+            assert_eq!(cost_in_words(&sum.usage()).unwrap(), text);
+        }
     }
 }

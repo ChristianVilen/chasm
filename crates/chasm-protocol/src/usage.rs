@@ -114,6 +114,10 @@ pub struct UsageUse {
     /// The cost at API prices, as far as it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Some of the cost is worked out from a list of prices, as the agent
+    /// doesn't say what it cost.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_listed: bool,
     /// The cost of some of it isn't known.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cost_partial: bool,

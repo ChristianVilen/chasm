@@ -39,6 +39,8 @@ pub struct Sum {
     pub cost: Option<f64>,
     /// The cost of some of them isn't known.
     pub(super) unpriced: bool,
+    /// Some of the cost is worked out from a list of prices.
+    pub listed: bool,
     /// The part of the weekly limit, in points, where it is split.
     pub limit: Option<f64>,
 }
@@ -65,6 +67,7 @@ impl Sum {
             cost: used.cost_usd,
             unpriced: used.cost_partial
                 || used.cost_usd.is_none() && used.input + used.cached + used.output > 0,
+            listed: used.cost_listed,
             limit: used.limit,
         }
     }
@@ -79,6 +82,7 @@ impl Sum {
         self.output += other.output;
         self.cost = sum(self.cost, other.cost);
         self.unpriced |= other.unpriced;
+        self.listed |= other.listed;
         self.limit = sum(self.limit, other.limit);
     }
 

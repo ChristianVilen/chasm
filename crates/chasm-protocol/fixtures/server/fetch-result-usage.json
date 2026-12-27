@@ -36,6 +36,7 @@
                 "cached": 300000,
                 "output": 9000,
                 "cost_usd": 0.5,
+                "cost_listed": true,
                 "cost_partial": true,
                 "limit": 1.5
               },

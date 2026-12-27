@@ -7,15 +7,25 @@
 //! chasm session ran and the call falls in one of its runs. A call that
 //! several logs have otherwise counts once.
 //!
+//! A cost is the agent's own where it says one, and otherwise worked out from
+//! the list of prices ([`super::prices`]). What a chasm session's runs
+//! reported doesn't say how long its cache writes last or whether it was
+//! served faster, which prices depend on, so that is taken from its logged
+//! calls of the same model.
+//!
 //! The split of the weekly limit goes over the reports in order: each rise
-//! belongs to the calls since the report before, by their weight. A rise
-//! with no call since goes to the next that has some.
+//! belongs to the calls since the report before, by their cost, which the
+//! limit follows best. A call whose price isn't known counts by its new
+//! tokens, at what the week's others cost for each. A rise with no call since
+//! goes to the next that has some.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_model::{Harness, PlanSpan, SessionId, canonical_model_id};
 use chasm_protocol::{UsageChat, UsageQuery, UsageRange, UsageReport, UsageUse, UsageWeek};
 use rusqlite::{Connection, Result, params};
+
+use super::prices::{self, Prices};
 
 pub(super) struct Dbs<'a> {
     pub usage: &'a Connection,
@@ -81,6 +91,7 @@ pub(super) fn report(
     query: &UsageQuery,
     now: i64,
     titles: &HashMap<SessionId, String>,
+    prices: &Prices,
 ) -> Result<UsageReport> {
     let weeks = weeks(dbs.usage, query)?;
     let range = range(query, &weeks, now);
@@ -88,6 +99,7 @@ pub(super) fn report(
     days.extend((query.midnights.iter().copied()).filter(|at| *at > range.from && *at < range.to));
     let mut to = Builder {
         titles,
+        prices,
         sessions: sessions(dbs)?,
         natives: natives(dbs.chasm)?,
         logged: logged(dbs.usage)?,
@@ -251,14 +263,24 @@ fn logged(usage: &Connection) -> Result<HashMap<i64, Logged>> {
 #[derive(Default)]
 struct Calls {
     events: Vec<Event>,
-    /// The tokens of each model, by chat.
-    models: HashMap<u32, HashMap<u32, u64>>,
+    /// What each chat's calls of each model were like.
+    models: HashMap<u32, HashMap<u32, Told>>,
+}
+
+#[derive(Default)]
+struct Told {
+    calls: u64,
+    fast: u64,
+    tokens: u64,
+    cache_write: u64,
+    cache_write_1h: u64,
 }
 
 struct Event {
     at: i64,
     of: (u32, u32, u32),
-    weight: f64,
+    new_tokens: u64,
+    cost: Option<f64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -268,11 +290,13 @@ struct Used {
     output: u64,
     cost: Option<f64>,
     unknown_cost: bool,
+    listed_cost: bool,
     limit: Option<f64>,
 }
 
 struct Builder<'a> {
     titles: &'a HashMap<SessionId, String>,
+    prices: &'a Prices,
     sessions: HashMap<String, Session>,
     natives: HashMap<String, String>,
     logged: HashMap<i64, Logged>,
@@ -376,8 +400,8 @@ impl Builder<'_> {
         };
         let mut told = Calls::default();
         let mut stmt = usage.prepare(
-            "SELECT key, session, at_ms, model, input, cache_read, cache_write, output, cost_usd \
-             FROM calls WHERE at_ms >= ?1 AND at_ms < ?2 ORDER BY key, session",
+            "SELECT key, session, at_ms, model, input, cache_read, cache_write, output, cost_usd, \
+             cache_write_1h, fast FROM calls WHERE at_ms >= ?1 AND at_ms < ?2 ORDER BY key, session",
         )?;
         let mut rows = stmt.query([range.from, range.to])?;
         let mut last: Option<(i64, Row, Option<Copy>)> = None;
@@ -418,6 +442,9 @@ impl Builder<'_> {
                         cache_write: row.get(6)?,
                         output: row.get(7)?,
                         cost: row.get(8)?,
+                        cache_write_1h: Some(row.get(9)?),
+                        fast: Some(row.get(10)?),
+                        one_call: true,
                     };
                     last = Some((key, call, copy));
                 }
@@ -445,27 +472,53 @@ impl Builder<'_> {
         let chat = self.chat(&copy.who);
         let model = self.model(&call.model);
         let of = (chat, model, self.day(call.at));
-        let new = call.input + call.cache_write + call.output;
-        *(told.models.entry(chat).or_default().entry(model)).or_default() += new + call.cache_read;
+        let like = (told.models.entry(chat).or_default().entry(model)).or_default();
+        like.calls += 1;
+        like.fast += u64::from(call.fast == Some(true));
+        like.tokens += call.new_tokens() + call.cache_read;
+        like.cache_write += call.cache_write;
+        like.cache_write_1h += call.cache_write_1h.unwrap_or(0);
+        let cost = self.cost(chat, &call.model, call);
         told.events.push(Event {
             at: call.at,
             of,
-            weight: new as f64,
+            new_tokens: call.new_tokens(),
+            cost,
         });
         if !copy.ran {
-            self.used(of, call);
+            self.used(of, call, cost);
         }
         let last = &mut self.chats[chat as usize].last_ms;
         *last = (*last).max(call.at);
     }
 
-    fn used(&mut self, of: (u32, u32, u32), row: &Row) {
+    /// What `row` of `chat` cost, by its agent or else at `model`'s price.
+    fn cost(&self, chat: u32, model: &str, row: &Row) -> Option<f64> {
+        row.cost.or_else(|| {
+            let harness = self.chats[chat as usize].harness;
+            let tokens = prices::Tokens {
+                input: row.input,
+                cache_read: row.cache_read,
+                cache_write: row.cache_write,
+                cache_write_1h: row.cache_write_1h?,
+                output: row.output,
+                fast: row.fast?,
+                one_call: row.one_call,
+            };
+            self.prices.cost(harness, model, &tokens)
+        })
+    }
+
+    fn used(&mut self, of: (u32, u32, u32), row: &Row, cost: Option<f64>) {
         let used = self.uses.entry(of).or_default();
         used.input += row.input + row.cache_write;
         used.cached += row.cache_read;
         used.output += row.output;
-        match row.cost {
-            Some(cost) => *used.cost.get_or_insert(0.) += cost,
+        match cost {
+            Some(cost) => {
+                *used.cost.get_or_insert(0.) += cost;
+                used.listed_cost |= row.cost.is_none();
+            }
             None => used.unknown_cost = true,
         }
     }
@@ -488,7 +541,7 @@ impl Builder<'_> {
             if !shown {
                 continue;
             }
-            let row = Row {
+            let mut row = Row {
                 at: r.get(2)?,
                 model: r.get(1)?,
                 input: r.get(3)?,
@@ -496,23 +549,36 @@ impl Builder<'_> {
                 cache_write: r.get(5)?,
                 output: r.get(6)?,
                 cost: r.get(7)?,
+                cache_write_1h: None,
+                fast: None,
+                one_call: false,
             };
             let chat = self.chat(&Who::Chasm(id));
             // One the report doesn't name is the one its log names most.
             let model = match row.model.is_empty() {
                 true => (told.models.get(&chat))
-                    .and_then(|m| m.iter().max_by_key(|(at, n)| (**n, **at)))
+                    .and_then(|m| m.iter().max_by_key(|(at, n)| (n.tokens, **at)))
                     .map(|(at, _)| *at),
                 false => None,
             };
             let model = model.unwrap_or_else(|| self.model(&row.model));
             let of = (chat, model, self.day(row.at));
-            self.used(of, &row);
+            if let Some(like) = told.models.get(&chat).and_then(|m| m.get(&model)) {
+                row.like(like);
+            }
+            // Codex and Antigravity report after each call.
+            row.one_call = matches!(
+                self.chats[chat as usize].harness,
+                Harness::Codex | Harness::Agy
+            );
+            let cost = self.cost(chat, &self.models[model as usize], &row);
+            self.used(of, &row, cost);
             if !logged.contains(&chat) {
                 told.events.push(Event {
                     at: row.at,
                     of,
-                    weight: (row.input + row.cache_write + row.output) as f64,
+                    new_tokens: row.new_tokens(),
+                    cost,
                 });
             }
             let last = &mut self.chats[chat as usize].last_ms;
@@ -600,7 +666,8 @@ impl Builder<'_> {
         // Only Claude's follows what its chats use closely enough.
         if harness == Harness::Claude {
             events.sort_by_key(|e| e.at);
-            events.retain(|e| e.weight > 0.);
+            events.retain(|e| e.new_tokens > 0);
+            let weights = weights(&events);
             let (mut next, mut top, mut owed) = (0, 0., 0.);
             for (at, pct) in &reports {
                 let pct = f64::from(*pct);
@@ -608,13 +675,13 @@ impl Builder<'_> {
                 top = pct.max(top);
                 let end = next + events[next..].partition_point(|e| e.at <= *at);
                 if end > next && owed > 0. {
-                    self.share(&events[next..end], owed);
+                    self.share(&events[next..end], &weights[next..end], owed);
                     owed = 0.;
                     next = end;
                 }
             }
             if owed > 0. {
-                self.share(&events, owed);
+                self.share(&events, &weights, owed);
             }
         }
         Ok(Some(UsageWeek {
@@ -623,11 +690,11 @@ impl Builder<'_> {
         }))
     }
 
-    fn share(&mut self, events: &[Event], points: f64) {
-        let sum: f64 = events.iter().map(|e| e.weight).sum();
-        for event in events {
+    fn share(&mut self, events: &[Event], weights: &[f64], points: f64) {
+        let sum: f64 = weights.iter().sum();
+        for (event, weight) in events.iter().zip(weights) {
             let used = self.uses.entry(event.of).or_default();
-            *used.limit.get_or_insert(0.) += points * event.weight / sum;
+            *used.limit.get_or_insert(0.) += points * weight / sum;
         }
     }
 
@@ -662,6 +729,7 @@ impl Builder<'_> {
                 cached: used.cached,
                 output: used.output,
                 cost_usd: used.cost,
+                cost_listed: used.listed_cost,
                 cost_partial: used.cost.is_some() && used.unknown_cost,
                 limit: used.limit,
             })
@@ -681,6 +749,25 @@ impl Builder<'_> {
     }
 }
 
+/// How much of the limit each of `events` is taken to have used, by the
+/// others.
+fn weights(events: &[Event]) -> Vec<f64> {
+    let (cost, tokens) = (events.iter())
+        .filter_map(|e| Some((e.cost?, e.new_tokens)))
+        .fold((0., 0), |(cost, tokens), (c, t)| (cost + c, tokens + t));
+    let each = match cost > 0. {
+        true => cost / tokens as f64,
+        false => 1.,
+    };
+    (events.iter())
+        .map(|e| {
+            e.cost
+                .filter(|c| *c > 0.)
+                .unwrap_or(e.new_tokens as f64 * each)
+        })
+        .collect()
+}
+
 struct Row {
     at: i64,
     model: String,
@@ -689,4 +776,28 @@ struct Row {
     cache_write: u64,
     output: u64,
     cost: Option<f64>,
+    /// Whether these are known depends on where it is from.
+    cache_write_1h: Option<u64>,
+    fast: Option<bool>,
+    one_call: bool,
+}
+
+impl Row {
+    fn new_tokens(&self) -> u64 {
+        self.input + self.cache_write + self.output
+    }
+
+    /// Takes what it doesn't say from the logged calls it is `like`.
+    fn like(&mut self, like: &Told) {
+        self.fast = match like.fast {
+            0 => Some(false),
+            n if n == like.calls => Some(true),
+            _ => None,
+        };
+        self.cache_write_1h = match (self.cache_write, like.cache_write) {
+            (0, _) => Some(0),
+            (_, 0) => None,
+            (n, of) => Some((n as f64 * like.cache_write_1h as f64 / of as f64).round() as u64),
+        };
+    }
 }

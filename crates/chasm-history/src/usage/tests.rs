@@ -29,7 +29,7 @@ fn a_claude_message_is_one_call_with_its_hour_long_cache_writes() {
             "timestamp": "2026-12-10T09:00:00.000Z", "requestId": "r1",
             "message": {"id": "m1", "model": "claude-opus-5-5", "role": "assistant", "usage": {
                 "input_tokens": 3, "cache_read_input_tokens": 100,
-                "cache_creation_input_tokens": 20, "output_tokens": output,
+                "cache_creation_input_tokens": 20, "output_tokens": output, "speed": "fast",
                 "cache_creation": {"ephemeral_5m_input_tokens": 5, "ephemeral_1h_input_tokens": 15},
             }},
         })
@@ -48,6 +48,7 @@ fn a_claude_message_is_one_call_with_its_hour_long_cache_writes() {
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].key, calls[1].key);
     assert_eq!(state.cwd.as_deref(), Some("/w/app"));
+    assert!(calls[1].fast);
     assert_eq!(
         calls[1].tokens,
         Tokens {
@@ -73,6 +74,10 @@ fn a_codex_call_is_told_by_its_totals() {
             "type": "token_count",
             "info": {"total_token_usage": usage(total), "last_token_usage": usage(last)}}})
     };
+    let tier = |tier: &str| {
+        json!({"type": "event_msg", "payload": {"type": "thread_settings_applied",
+            "thread_settings": {"service_tier": tier}}})
+    };
     let (calls, state) = read(
         Harness::Codex,
         &[
@@ -84,6 +89,10 @@ fn a_codex_call_is_told_by_its_totals() {
             count(100, 100),
             count(100, 100),
             count(300, 200),
+            tier("priority"),
+            count(400, 100),
+            tier("default"),
+            count(500, 100),
         ],
     );
     assert_eq!(state.parent.as_deref(), Some("lead"));
@@ -94,6 +103,8 @@ fn a_codex_call_is_told_by_its_totals() {
     assert_eq!(calls[2].model, "gpt-6.3");
     let t = calls[2].tokens;
     assert_eq!((t.input, t.cache_read, t.output), (100, 100, 10));
+    let fast: Vec<bool> = calls.iter().map(|c| c.fast).collect();
+    assert_eq!(fast, [false, false, false, true, false]);
 }
 
 #[test]

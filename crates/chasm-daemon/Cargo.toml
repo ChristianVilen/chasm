@@ -29,6 +29,7 @@ base64 = "0.22"
 chrono = { workspace = true, features = ["clock"] }
 memchr.workspace = true
 notify = "8.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { workspace = true, features = ["bundled", "fallible_uint"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -37,6 +38,7 @@ tempfile.workspace = true
 unicode-segmentation.workspace = true
 url.workspace = true
 toml.workspace = true
+ureq = { version = "3", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 ulid = { workspace = true, features = ["std"] }
 zstd = "0.13"
 

@@ -51,6 +51,15 @@ pub fn split(id: &str, name: &str) -> (String, String, Option<String>) {
     }
 }
 
+/// The model that `id` is a variant of, which calls are logged with: its ID
+/// without its thinking level.
+pub fn without_level(id: &str) -> &str {
+    match id.rsplit_once('-') {
+        Some((base, level)) if !base.is_empty() && LEVELS.contains(&level) => base,
+        _ => id,
+    }
+}
+
 /// The models of agy's listed variants (ID, name), in the order the list
 /// first names each, with their levels as efforts, lowest first.
 pub fn group<'a>(variants: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<ModelOption> {

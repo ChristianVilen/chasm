@@ -39,12 +39,14 @@ percent-encoding = "2"
 rand = "0.10"
 rusqlite = { workspace = true, features = ["bundled", "fallible_uint", "modern_sqlite"] }
 rustix = { workspace = true, features = ["event", "pipe", "process", "pty", "stdio", "termios", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { workspace = true, features = ["derive", "alloc"] }
 serde_core = { version = "1", features = ["alloc"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 smallvec = { version = "1", features = ["const_generics", "const_new"] }
 thiserror = "2"
 ulid = { workspace = true, features = ["std"] }
+ureq = { version = "3", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 
 # Build scripts and proc macros are built for the host, with features of their
 # own.
@@ -70,6 +72,6 @@ thiserror = "2"
 ignored = [
     "cc", "chasm-build", "chrono", "crc32fast", "digest", "fastrand", "getrandom", "hashbrown", "http",
     "httparse", "libc", "memchr", "mio", "num-traits", "once_cell", "percent-encoding",
-    "proc-macro2", "quote", "rand", "rusqlite", "rustix", "serde", "serde_core", "serde_json",
-    "smallvec", "syn", "thiserror", "ulid",
+    "proc-macro2", "quote", "rand", "rusqlite", "rustix", "rustls", "serde", "serde_core",
+    "serde_json", "smallvec", "syn", "thiserror", "ulid", "ureq",
 ]

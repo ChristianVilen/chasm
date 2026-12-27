@@ -59,7 +59,7 @@ mod mcp;
 mod mentions;
 mod message_link;
 mod meta;
-pub(crate) use meta::{ktok, usage_rows};
+pub(crate) use meta::{cost_amount, cost_in_words, ktok, usage_rows};
 pub mod minimap;
 pub mod model;
 pub mod new_chat;

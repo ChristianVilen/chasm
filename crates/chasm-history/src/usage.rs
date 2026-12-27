@@ -57,6 +57,8 @@ pub struct Call {
     /// '' where the log doesn't name it.
     pub model: String,
     pub tokens: Tokens,
+    /// The provider served it faster, at a price of its own.
+    pub fast: bool,
     /// What the harness says it cost.
     pub cost_usd: Option<f64>,
 }
@@ -72,6 +74,9 @@ pub struct State {
     /// Codex: the model of the calls that follow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    /// Codex: the calls that follow are served faster.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fast: bool,
 }
 
 /// Every log there is, of the harnesses that keep files, with the ID of the
@@ -180,6 +185,7 @@ fn claude(line: &[u8], state: &mut State) -> Option<Call> {
         cache_creation_input_tokens: u64,
         output_tokens: u64,
         cache_creation: Option<Writes>,
+        speed: Option<String>,
     }
     #[derive(Default, Deserialize)]
     #[serde(default)]
@@ -199,6 +205,7 @@ fn claude(line: &[u8], state: &mut State) -> Option<Call> {
         state.cwd = line.cwd.map(Cow::into_owned);
     }
     let usage = message.usage;
+    let fast = usage.speed.as_deref() == Some("fast");
     Some(Call {
         key: key(&["claude", &message.id]),
         at_ms: parse_time(&line.timestamp)?,
@@ -214,6 +221,7 @@ fn claude(line: &[u8], state: &mut State) -> Option<Call> {
                 .min(usage.cache_creation_input_tokens),
             output: usage.output_tokens,
         },
+        fast,
         cost_usd: None,
     })
 }
@@ -238,6 +246,13 @@ fn codex(line: &[u8], state: &mut State) -> Option<Call> {
         parent_thread_id: Option<Cow<'a, str>>,
         #[serde(default)]
         info: Option<Info>,
+        #[serde(borrow, default)]
+        thread_settings: Option<Settings<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Settings<'a> {
+        #[serde(borrow, default)]
+        service_tier: Option<Cow<'a, str>>,
     }
     #[derive(Deserialize)]
     struct Info {
@@ -253,9 +268,14 @@ fn codex(line: &[u8], state: &mut State) -> Option<Call> {
         output_tokens: u64,
         reasoning_output_tokens: u64,
     }
-    if !["\"token_count\"", "\"turn_context\"", "\"session_meta\""]
-        .iter()
-        .any(|kind| has(line, kind))
+    if ![
+        "\"token_count\"",
+        "\"turn_context\"",
+        "\"session_meta\"",
+        "\"thread_settings_applied\"",
+    ]
+    .iter()
+    .any(|kind| has(line, kind))
     {
         return None;
     }
@@ -275,6 +295,10 @@ fn codex(line: &[u8], state: &mut State) -> Option<Call> {
             None
         }
         _ => {
+            if let Some(settings) = payload.thread_settings {
+                state.fast = settings.service_tier.as_deref() == Some("priority");
+                return None;
+            }
             let Info {
                 total_token_usage: total,
                 last_token_usage: last,
@@ -291,6 +315,7 @@ fn codex(line: &[u8], state: &mut State) -> Option<Call> {
                     cache_write_1h: 0,
                     output: last.output_tokens,
                 },
+                fast: state.fast,
                 cost_usd: None,
             })
         }
@@ -360,6 +385,7 @@ fn pi(line: &[u8], state: &mut State) -> Option<Call> {
             cache_write_1h: 0,
             output: usage.output,
         },
+        fast: false,
         cost_usd: usage.cost.map(|c| c.total),
     })
 }
@@ -387,6 +413,7 @@ fn agy(source: &Source, line: &[u8]) -> Option<Call> {
             cache_write_1h: 0,
             output: call.output_tokens.unwrap_or(0),
         },
+        fast: false,
         cost_usd: None,
     })
 }
@@ -458,6 +485,7 @@ pub fn opencode(
                 cache_write_1h: 0,
                 output: used.output + used.reasoning,
             },
+            fast: false,
             // It says nothing for a model whose price it doesn't know.
             cost_usd: message.cost.filter(|c| *c > 0.),
         };

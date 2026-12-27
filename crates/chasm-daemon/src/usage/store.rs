@@ -57,6 +57,7 @@ CREATE TABLE calls (
   -- What of cache_write was written to be kept for an hour.
   cache_write_1h INTEGER NOT NULL,
   output         INTEGER NOT NULL,
+  fast           INTEGER NOT NULL,
   cost_usd       REAL,
   PRIMARY KEY (key, session)
 ) WITHOUT ROWID;
@@ -165,8 +166,8 @@ pub(crate) fn add(tx: &Transaction, session: i64, call: &Call) -> Result<()> {
     let t = &call.tokens;
     tx.prepare_cached(
         "INSERT INTO calls (key, session, at_ms, model, input, cache_read, cache_write, \
-         cache_write_1h, output, cost_usd) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+         cache_write_1h, output, fast, cost_usd) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
          ON CONFLICT (key, session) DO UPDATE SET \
            input = max(input, excluded.input), \
            cache_read = max(cache_read, excluded.cache_read), \
@@ -185,6 +186,7 @@ pub(crate) fn add(tx: &Transaction, session: i64, call: &Call) -> Result<()> {
         t.cache_write as i64,
         t.cache_write_1h as i64,
         t.output as i64,
+        call.fast,
         call.cost_usd,
     ])
     .map(drop)

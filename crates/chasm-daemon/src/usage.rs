@@ -7,12 +7,15 @@
 //! ([`reader`]), at utility priority and only after the history is read. It
 //! goes on where it left off after a restart, reads of a log only what is
 //! new, and keeps the last [`KEEP_MS`]. Another thread answers
-//! [`FetchReq::Usage`](chasm_protocol::FetchReq::Usage) ([`report`]).
+//! [`FetchReq::Usage`](chasm_protocol::FetchReq::Usage) ([`report`]). Where an
+//! agent doesn't say what a call cost, it goes by a list of prices
+//! ([`prices`]).
 //!
 //! The logs of chasm's own sessions are read too: they say when in a turn
 //! each call was made, which the split of the limit goes by, and hold what
 //! such a session used in a terminal, outside its runs.
 
+mod prices;
 mod reader;
 mod report;
 mod store;
@@ -182,7 +185,9 @@ fn answer(
         db.busy_timeout(std::time::Duration::from_secs(1))?;
         Ok(db)
     };
+    let mut book = prices::Book::open(path.parent().expect("it is in the data directory"));
     while let Ok(first) = asked.recv() {
+        book.refresh(prices::fetch);
         let mut latest: Vec<Ask> = Vec::new();
         for ask in std::iter::once(first).chain(asked.try_iter()) {
             if let Some(at) = latest.iter().position(|a| a.conn == ask.conn) {
@@ -200,7 +205,14 @@ fn answer(
                     usage: &read_only(path)?,
                     chasm: &read_only(&chasm)?,
                 };
-                report::report(&dbs, &query, crate::now_ms(), &titles.lock().unwrap())
+                let prices = book.prices();
+                report::report(
+                    &dbs,
+                    &query,
+                    crate::now_ms(),
+                    &titles.lock().unwrap(),
+                    &prices,
+                )
             })();
             reply(match report {
                 Ok(mut report) => {

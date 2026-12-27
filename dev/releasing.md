@@ -128,7 +128,10 @@ git worktree add --detach ../chasm__worktrees/release-vX.Y.Z COMMIT
 cd ../chasm__worktrees/release-vX.Y.Z
 ```
 
-There, write the `## Unreleased` section of `CHANGELOG.md` from the commits
+There, run `scripts/update-model-prices` and commit what it changes: the
+prices the usage page uses until chasmd has fetched newer ones.
+
+Then write the `## Unreleased` section of `CHANGELOG.md` from the commits
 since the last tag (`git log vX.Y.Z..HEAD`), reading their `Changelog:`
 trailers, and commit it. Feature commits don't touch the changelog (see
 `AGENTS.md`). Push it to a branch of its own,

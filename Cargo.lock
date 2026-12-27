@@ -1111,6 +1111,7 @@ dependencies = [
  "rand 0.10.4",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_core",
  "serde_json",
@@ -1118,6 +1119,7 @@ dependencies = [
  "syn 3.0.9",
  "thiserror 2.0.21",
  "ulid",
+ "ureq",
 ]
 
 [[package]]
@@ -1227,6 +1229,7 @@ dependencies = [
  "proptest",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1234,6 +1237,7 @@ dependencies = [
  "toml 0.8.23",
  "ulid",
  "unicode-segmentation",
+ "ureq",
  "url",
  "windows-sys 0.61.2",
  "zstd",
@@ -7192,6 +7196,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
  "log",
  "percent-encoding",
  "rustls",
