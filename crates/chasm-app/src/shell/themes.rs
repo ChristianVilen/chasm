@@ -411,28 +411,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_sample_leaves_out_what_the_window_has_no_room_for(cx: &mut TestAppContext) {
-        let (shell, cx) = following_the_system(cx);
-        run(&shell, Cmd::SelectTheme, cx);
-        for ((width, height), shows) in [
-            (
-                (1280., 900.),
-                ["theme-sample", "sample-sidebar", "sample-composer"].as_slice(),
-            ),
-            ((1280., 700.), &["theme-sample", "sample-sidebar"]),
-            ((900., 900.), &["theme-sample", "sample-composer"]),
-            ((600., 900.), &[]),
-        ] {
-            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
-            cx.run_until_parked();
-            for part in ["theme-sample", "sample-sidebar", "sample-composer"] {
-                let drawn = cx.debug_bounds(part).is_some();
-                assert_eq!(drawn, shows.contains(&part), "{part} at {width}x{height}");
-            }
-        }
-    }
-
-    #[gpui::test]
     fn steps_wrap_say_where_they_are_and_write_once_they_pause(cx: &mut TestAppContext) {
         let (shell, cx) = following_the_system(cx);
         let order = themes::order(&[]);

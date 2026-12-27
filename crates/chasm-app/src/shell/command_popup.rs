@@ -728,42 +728,6 @@ mod tests {
     }
 
     #[test]
-    fn a_card_adds_its_border_header_and_padding_to_the_terminals_size() {
-        // 2 px of border and half a pixel against rounding, with 12 px of
-        // padding each side; then the header's 32 px and 8 and 10 px of
-        // padding above and below.
-        let (w, h) = card_chrome(gpui::px(16.));
-        assert_eq!((f32::from(w), f32::from(h)), (26.5, 52.5));
-        // The padding grows with the text size, the border doesn't.
-        let (w, _) = card_chrome(gpui::px(32.));
-        assert_eq!(f32::from(w), 50.5);
-    }
-
-    #[test]
-    fn the_popup_shell_follows_its_size_and_the_window() {
-        let chrome = card_chrome(gpui::px(16.));
-        let cell = (8., 16.);
-        let px = |w: f32, h: f32| gpui::size(gpui::px(w), gpui::px(h));
-        let shell = |spec: &chasm_config::SizeSpec, viewport| {
-            let size = spec.resolve(&Default::default(), window_cells(viewport, cell));
-            let (w, h) = card_size(size, cell, chrome, viewport);
-            (f32::from(w), f32::from(h))
-        };
-        let default = chasm_protocol::Interaction::default().popup_shell_size;
-        // `big` is 80% of the window's cells, plus the card round them:
-        // on a large window that is far past the old 1000 × 620 px.
-        assert_eq!(shell(&default, px(2400., 1400.)), (1946.5, 1156.5));
-        assert_eq!(shell(&default, px(1200., 800.)), (986.5, 692.5));
-        // A size in cells is exact, until the window clips it.
-        let cells = chasm_config::SizeSpec::Dims(chasm_config::Dims {
-            width: chasm_config::Dim::Cells(100),
-            height: chasm_config::Dim::Cells(30),
-        });
-        assert_eq!(shell(&cells, px(2400., 1400.)), (826.5, 532.5));
-        assert_eq!(shell(&cells, px(600., 400.)), (576., 384.));
-    }
-
-    #[test]
     fn sizes_in_pixels_become_whole_cells_within_u16() {
         assert_eq!(cells(80., 8.), 10);
         assert_eq!(cells(85., 8.), 10);

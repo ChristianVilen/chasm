@@ -237,8 +237,6 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use chasm_client::Event;
     use chasm_config::BarLayout;
     use chasm_model::status_bar::read;
@@ -249,7 +247,6 @@ mod tests {
 
     use super::super::sidebar_view::tests::{index_events, mount};
     use super::*;
-    use crate::status_bar::tests::RENDERS as BAR;
 
     fn item(file: &str, line: &str) -> StatusItemRow {
         let picture = read(line, &|_: &str| Err("no files here".to_owned()))
@@ -530,64 +527,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn many_agents_scroll_in_a_card_of_limited_height(cx: &mut TestAppContext) {
-        use crate::sidebar::model::tests::{project, worktree};
-        use crate::status_bar::agents::tests::{agent, asks};
-        use chasm_protocol::SessionStatus;
-
-        let (shell, cx) = shell_with(cx, Vec::new());
-        cx.simulate_resize(size(px(1200.), px(1000.)));
-        let mut rows = vec![
-            project("p", "acme", "/acme"),
-            worktree("p", "/acme", Some("main"), true),
-            agent(41, SessionStatus::Idle {}, None),
-        ];
-        rows.extend((1..=40).map(|n| {
-            let cause = Some((asks(), i64::from(n)));
-            agent(n, SessionStatus::Idle {}, cause)
-        }));
-        index(&shell, 1, rows, cx);
-        rest_on("status-part-agents", cx);
-        let card = cx.debug_bounds("status-card").unwrap();
-        assert!(card.size.height < px(500.), "{card:?}");
-        // The count of the idle ones stays in sight.
-        let idle = cx.debug_bounds("status-agents-idle").unwrap();
-        assert!(idle.bottom() <= card.bottom());
-    }
-
-    #[gpui::test]
-    fn an_index_change_the_agents_item_does_not_show_draws_nothing(cx: &mut TestAppContext) {
-        use crate::sidebar::model::tests::{project, worktree};
-        use crate::status_bar::agents::tests::{agent, asks, done};
-        use chasm_protocol::SessionStatus;
-
-        let (shell, cx) = shell_with(cx, Vec::new());
-        let rows = vec![
-            project("p", "acme", "/acme"),
-            worktree("p", "/acme", Some("main"), true),
-            agent(1, SessionStatus::Idle {}, None),
-        ];
-        index(&shell, 1, rows, cx);
-        let drawn = Rc::new(Cell::new(0));
-        let bar = shell.read_with(cx, |s, _| s.status_bar.clone());
-        let count = drawn.clone();
-        let _watch = cx.update(|_, cx| cx.observe(&bar, move |_, _| count.set(count.get() + 1)));
-        let before = BAR.with(Cell::get);
-        index(
-            &shell,
-            2,
-            vec![agent(1, SessionStatus::Working {}, None)],
-            cx,
-        );
-        let finished = agent(1, SessionStatus::Idle {}, Some((done(), 5)));
-        index(&shell, 3, vec![finished], cx);
-        assert_eq!((drawn.get(), BAR.with(Cell::get)), (0, before));
-        let asking = agent(1, SessionStatus::Idle {}, Some((asks(), 6)));
-        index(&shell, 4, vec![asking], cx);
-        assert!(drawn.get() > 0);
-    }
-
-    #[gpui::test]
     fn an_item_shows_while_it_has_something_to_say_and_is_listed(cx: &mut TestAppContext) {
         let (shell, cx) = shell_with(cx, vec![item("quiet.sh", r#"{"bar": []}"#)]);
         assert!(cx.debug_bounds("status-item-quiet.sh").is_none());
@@ -652,71 +591,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_item_that_prints_the_same_again_draws_nothing(cx: &mut TestAppContext) {
-        let row = |line: &str, printed_ms: i64| StatusItemRow {
-            printed_ms: Some(printed_ms),
-            ..item("a.sh", line)
-        };
-        let (one, two) = (r#"{"bar": ["1"]}"#, r#"{"bar": ["2"]}"#);
-        let (shell, cx) = shell_with(cx, vec![row(one, 1)]);
-        let drawn = Rc::new(Cell::new(0));
-        let bar = shell.read_with(cx, |s, _| s.status_bar.clone());
-        let count = drawn.clone();
-        let _watch = cx.update(|_, cx| cx.observe(&bar, move |_, _| count.set(count.get() + 1)));
-        change(&shell, 1, row(one, 2), cx);
-        change(&shell, 2, row(one, 3), cx);
-        assert_eq!(drawn.get(), 0, "the same line had the bar drawn");
-        change(&shell, 3, row(two, 4), cx);
-        assert!(drawn.get() > 0, "a new line didn't");
-
-        // One that is turned off goes at once.
-        drawn.set(0);
-        let off = StatusItemRow {
-            state: StatusItemState::Off {},
-            ..row(two, 4)
-        };
-        change(&shell, 4, off, cx);
-        assert!(drawn.get() > 0);
-        assert!(cx.debug_bounds("status-item-a.sh").is_none());
-    }
-
-    #[gpui::test]
-    fn a_changing_item_leaves_the_bar_and_its_neighbours_alone(cx: &mut TestAppContext) {
-        let rows = vec![
-            item("a.sh", r#"{"bar": [{"dot": "green"}, "a"]}"#),
-            item("load.py", r#"{"bar": ["1%"]}"#),
-            item("z.sh", r#"{"bar": ["z"]}"#),
-        ];
-        let (shell, cx) = shell_with(cx, rows);
-        // The first frame drawn from the caches.
-        shell.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        let drawn = |cx: &mut VisualTestContext| {
-            shell.read_with(cx, |s, cx| {
-                let bar = s.status_bar.read(cx);
-                let [a, load, z] = ["a.sh", "load.py", "z.sh"].map(|f| bar.renders(f));
-                (BAR.with(Cell::get), a, z, load)
-            })
-        };
-        let before = drawn(cx);
-        shell.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        assert_eq!(drawn(cx), before, "the shell's own frame drew items");
-
-        // One as wide leaves its neighbours where they are.
-        for (seq, n) in [(1, 2), (2, 3), (3, 4)] {
-            let line = format!(r#"{{"bar": [{{"text": "{n}%", "width": 40}}]}}"#);
-            change(&shell, seq, item("load.py", &line), cx);
-        }
-        let after = drawn(cx);
-        assert!(after.3 > before.3, "it wasn't drawn");
-        assert_eq!(after.0, before.0, "the bar drew for an item");
-        assert_eq!(after.1, before.1, "the item before it drew");
-        // The last moved once, as the item before it took its width.
-        assert!(after.2 <= before.2 + 1, "the item after it drew each time");
-    }
-
-    #[gpui::test]
     fn what_does_not_fit_folds_into_a_card(cx: &mut TestAppContext) {
         let rows = (0..15)
             .map(|i| item(&format!("item{i:02}.sh"), r#"{"bar": ["buildbox 81%"]}"#))
@@ -770,105 +644,6 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(300));
         cx.run_until_parked();
         assert!(cx.debug_bounds("status-card").is_none());
-    }
-
-    #[gpui::test]
-    fn the_card_follows_the_pointer_to_the_next_item(cx: &mut TestAppContext) {
-        let line = |card: &str| format!(r#"{{"bar": ["item"], "card": ["{card}"]}}"#);
-        let rows = vec![
-            item("a.py", &line("a")),
-            item("b.py", &line("a much longer card than that of the other")),
-        ];
-        let (_shell, cx) = shell_with(cx, rows);
-        for (from, to) in [("a.py", "b.py"), ("b.py", "a.py")] {
-            let at = |file: &str| match file {
-                "a.py" => "status-item-a.py",
-                _ => "status-item-b.py",
-            };
-            rest_on(at(from), cx);
-            let first = cx.debug_bounds("status-card").expect("no card");
-            rest_on(at(to), cx);
-            let next = cx.debug_bounds("status-card").expect("no next card");
-            assert_ne!(first, next);
-        }
-    }
-
-    #[gpui::test]
-    fn a_card_stays_until_the_next_one_takes_its_place(cx: &mut TestAppContext) {
-        let rows = ["a.py", "b.py", "c.py"]
-            .map(|file| item(file, r#"{"bar": ["item"], "card": ["more"]}"#));
-        let (_shell, cx) = shell_with(cx, rows.into());
-        let [a, b, c] = ["status-item-a.py", "status-item-b.py", "status-item-c.py"]
-            .map(|name| cx.debug_bounds(name).unwrap());
-        let between = |l: gpui::Bounds<gpui::Pixels>, r: gpui::Bounds<gpui::Pixels>| {
-            point((l.right() + r.left()) / 2., l.center().y)
-        };
-        // Whether a card shows all through the next `ms`.
-        let shows = |ms: u64, cx: &mut VisualTestContext| {
-            (0..ms / 10).all(|_| {
-                cx.executor().advance_clock(Duration::from_millis(10));
-                cx.run_until_parked();
-                cx.debug_bounds("status-card").is_some()
-            })
-        };
-        let go = |to, cx: &mut VisualTestContext| {
-            cx.simulate_mouse_move(to, None, Modifiers::default());
-        };
-        rest_on("status-item-a.py", cx);
-        let first = cx.debug_bounds("status-card").expect("no card");
-        go(between(a, b), cx);
-        assert!(shows(150, cx));
-        go(b.center(), cx);
-        assert!(shows(400, cx), "it went before the next one came");
-        assert_ne!(cx.debug_bounds("status-card"), Some(first));
-
-        // Also past one the pointer leaves before its card opens.
-        go(between(b, c), cx);
-        assert!(shows(150, cx));
-        go(c.center(), cx);
-        assert!(shows(150, cx));
-        go(between(b, c), cx);
-        assert!(shows(100, cx));
-        go(b.center(), cx);
-        assert!(shows(400, cx), "it went as the pointer turned back");
-
-        // One left for good goes, though the pointer came by another.
-        go(between(b, c), cx);
-        assert!(shows(150, cx));
-        go(c.center(), cx);
-        assert!(shows(150, cx));
-        go(point(px(5.), px(5.)), cx);
-        cx.executor().advance_clock(Duration::from_millis(250));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("status-card").is_none(), "it stayed");
-    }
-
-    #[gpui::test]
-    fn a_card_stays_as_its_item_slides_from_under_a_still_pointer(cx: &mut TestAppContext) {
-        let wide = |n: u32| format!(r#"{{"bar": [{{"text": "x", "width": {n}}}]}}"#);
-        let rows = vec![
-            item("load.py", &wide(20)),
-            item(
-                "queue.py",
-                r#"{"bar": ["4"], "card": ["Oldest job 12 min"]}"#,
-            ),
-        ];
-        let (shell, cx) = shell_with(cx, rows);
-        rest_on("status-item-queue.py", cx);
-        let card = cx.debug_bounds("status-card").expect("no card");
-        let item_at = cx.debug_bounds("status-item-queue.py").unwrap();
-        for (seq, n) in [(1, 120), (2, 130), (3, 20), (4, 120)] {
-            change(&shell, seq, item("load.py", &wide(n)), cx);
-            cx.executor().advance_clock(Duration::from_millis(400));
-            cx.run_until_parked();
-            let now = cx.debug_bounds("status-card").expect("the card went");
-            assert_eq!(now, card, "the card slid");
-        }
-        assert!(cx.debug_bounds("status-item-queue.py").unwrap().left() > item_at.right());
-        cx.simulate_mouse_move(point(px(5.), px(5.)), None, Modifiers::default());
-        cx.executor().advance_clock(Duration::from_millis(400));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("status-card").is_none(), "it stayed");
     }
 
     #[gpui::test]

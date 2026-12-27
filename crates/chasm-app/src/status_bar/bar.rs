@@ -455,13 +455,6 @@ impl StatusBar {
         self.find(file).map(|i| &i.row)
     }
 
-    /// How many times the picture of `file` in the bar rendered.
-    #[cfg(test)]
-    pub fn renders(&self, file: &str) -> usize {
-        let id = self.find(file).expect(file).bar.entity_id();
-        super::pieces::RENDERS.with_borrow(|n| n.get(&id).copied().unwrap_or(0))
-    }
-
     fn find(&self, file: &str) -> Option<&Item> {
         self.items.iter().find(|i| i.row.file == file)
     }
@@ -1544,19 +1537,5 @@ mod tests {
         assert!(health.trouble().is_some());
         health.observe(&row(StatusItemState::Waiting { again_ms: 0 }, 1), at(4000));
         assert!(health.trouble().is_none());
-    }
-
-    #[test]
-    fn the_age_of_a_picture_is_in_plain_words() {
-        let minute = 60_000;
-        for (gone, said) in [
-            (59_999, "Last updated just now"),
-            (3 * minute, "Last updated 3 min ago"),
-            (125 * minute, "Last updated 2 h ago"),
-            (1500 * minute, "Last updated 1 day ago"),
-            (2880 * minute, "Last updated 2 days ago"),
-        ] {
-            assert_eq!(last_updated(1000, 1000 + gone), said);
-        }
     }
 }

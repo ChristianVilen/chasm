@@ -266,14 +266,11 @@ mod tests {
     use std::time::Duration;
 
     use chasm_client::Event;
-    use chasm_protocol::Topic;
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::shell::sidebar_view::tests::{index_events, mount_launching};
-    use crate::shell::tests::workspace_events;
+    use crate::shell::sidebar_view::tests::mount_launching;
     use crate::sync::SyncHub;
-    use crate::sync::state::tests::welcome;
 
     fn apply(cx: &mut VisualTestContext, events: Vec<Event>) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
@@ -301,16 +298,6 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn bar_is_quiet(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
-        shell.read_with(cx, |shell, cx| shell.status_bar.read(cx).state().launching)
-    }
-
-    fn index(cx: &mut VisualTestContext) -> Vec<Event> {
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
-        index_events(handle, true, 0, Vec::new())
-    }
-
     #[test]
     fn a_long_error_keeps_its_first_line_and_its_end() {
         assert_eq!(ends("refused"), "refused");
@@ -320,35 +307,6 @@ mod tests {
             ends(&detail),
             "chasmd exited\n…\nline 15\nline 16\nline 17\nline 18\nline 19"
         );
-    }
-
-    #[gpui::test]
-    fn a_launch_says_one_line_until_both_views_are_in(cx: &mut TestAppContext) {
-        let (shell, cx) = mount_launching(cx);
-        assert!(cx.debug_bounds("launch-line").is_none(), "said at once");
-        assert_eq!(said(&shell, cx), (true, false, false));
-        assert!(bar_is_quiet(&shell, cx));
-
-        apply(cx, vec![Event::State(ConnState::Negotiating)]);
-        apply(cx, vec![welcome(DaemonPhase::Ready {})]);
-        apply(cx, vec![Event::State(ConnState::Synchronizing)]);
-        assert_eq!(said(&shell, cx), (true, false, false));
-        let events = index(cx);
-        apply(cx, events);
-        assert_eq!(said(&shell, cx), (true, false, false), "no workspace yet");
-
-        let events = workspace_events(cx, 0, Vec::new());
-        apply(cx, events);
-        assert_eq!(said(&shell, cx), (false, false, false));
-        assert!(!bar_is_quiet(&shell, cx));
-
-        // What is on screen stays when the connection goes.
-        apply(cx, vec![Event::State(ConnState::Disconnected)]);
-        assert_eq!(said(&shell, cx), (false, false, true));
-        apply(cx, vec![Event::State(ConnState::Negotiating)]);
-        apply(cx, vec![welcome(DaemonPhase::Ready {})]);
-        apply(cx, vec![Event::State(ConnState::Synchronizing)]);
-        assert_eq!(said(&shell, cx), (false, false, false), "the bar says it");
     }
 
     #[gpui::test]

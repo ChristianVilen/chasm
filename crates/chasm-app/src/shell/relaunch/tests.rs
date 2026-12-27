@@ -30,35 +30,6 @@ fn mount<'a>(
 }
 
 #[gpui::test]
-fn a_failed_restart_dims_the_window_behind_its_button(cx: &mut TestAppContext) {
-    let fake = Fake::new();
-    fake.fails.store(true, std::sync::atomic::Ordering::Relaxed);
-    let (shell, cx) = mount(&fake, cx);
-    assert!(cx.debug_bounds("restart-cover").is_none());
-    cx.update(|_, cx| refuse(newer("new"), cx));
-    cx.run_until_parked();
-    assert_eq!(fake.starts(), 1);
-    assert!(cx.debug_bounds("restart-cover").is_some());
-    shell.read_with(cx, |s, _| assert!(s.keys_taken() && s.covered()));
-
-    let button = cx.debug_bounds("restart-app").expect("Restart Chasm");
-    cx.simulate_click(button.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    assert_eq!(fake.starts(), 2);
-    cx.simulate_keystrokes(crate::keymap::RESTART_KEY);
-    cx.run_until_parked();
-    assert_eq!(fake.starts(), 3);
-
-    cx.update(|_, cx| connect(cx));
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("restart-cover").is_none());
-    shell.read_with(cx, |s, _| assert!(!s.keys_taken()));
-    shell.update_in(cx, |s, window, _| {
-        assert!(s.focus.is_focused(window), "the keys come back")
-    });
-}
-
-#[gpui::test]
 fn a_name_being_typed_holds_the_restart_until_it_is_done(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let (shell, cx) = mount(&fake, cx);

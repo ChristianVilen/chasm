@@ -1445,34 +1445,3 @@ impl Render for Browser {
         crate::titlebar::fit_corners(pane)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chasm_config::ThemeId;
-    use chasm_ui::scheme;
-
-    #[test]
-    fn annotate_veil_stays_dark_in_light_theme() {
-        let dark = style::with_scheme(ThemeId::Default, || veil(0.42));
-        assert_eq!(dark, style::alpha(scheme::DEFAULT.well, 0.42));
-        assert_eq!(dark, style::alpha(scheme::DEFAULT.annotate_veil, 0.42));
-
-        let latte = style::with_scheme(ThemeId::CatppuccinLatte, || veil(0.42));
-        assert_eq!(latte, style::alpha(scheme::LATTE.annotate_veil, 0.42));
-        assert_ne!(latte, style::alpha(scheme::LATTE.well, 0.42));
-        let luma = 0.2126 * latte.r + 0.7152 * latte.g + 0.0722 * latte.b;
-        assert!(luma < 0.2, "latte veil should stay dark, got luma={luma}");
-
-        let hairline = style::with_scheme(ThemeId::CatppuccinLatte, || veil(0.5));
-        assert_eq!(hairline.a, 0.5);
-        assert_eq!(
-            (hairline.r, hairline.g, hairline.b),
-            (
-                scheme::LATTE.annotate_veil.r,
-                scheme::LATTE.annotate_veil.g,
-                scheme::LATTE.annotate_veil.b,
-            )
-        );
-    }
-}

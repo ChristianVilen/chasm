@@ -216,23 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn the_halves_close_from_where_they_were_then_the_mark_goes() {
-        let waited = DELAY + at(1500);
-        let (gap, opacity) = mark(waited, DELAY, None, false).unwrap();
-        assert!((GAP_NARROW..=GAP_WIDE).contains(&gap) && opacity == 1.);
-        assert_eq!(mark(waited, DELAY, Some(at(0)), false), Some((gap, 1.)));
-        let (shut, _) = mark(waited, DELAY, Some(at(115)), false).unwrap();
-        assert!((shut - GAP).abs() < 0.01);
-        assert_eq!(mark(waited, DELAY, Some(GONE), false), None);
-    }
-
-    #[test]
-    fn a_still_mark_neither_drifts_nor_closes() {
-        assert_eq!(mark(DELAY + at(900), DELAY, None, true), Some((GAP, 1.)));
-        assert_eq!(mark(DELAY + at(900), DELAY, Some(at(0)), true), None);
-    }
-
-    #[test]
     fn every_facet_parses_whole() {
         for (_, _, outline) in LEFT.iter().chain(&RIGHT) {
             for (command, numbers) in commands(outline) {

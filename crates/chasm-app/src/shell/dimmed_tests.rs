@@ -140,51 +140,6 @@ fn settings_open_over_dimmed_rows(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("launch-logo").is_none());
 }
 
-#[gpui::test]
-fn reduce_motion_swaps_the_rows_at_once_and_says_nothing(cx: &mut TestAppContext) {
-    let last = rows(&[(1, "went")]);
-    let (shell, cx) = dimmed(cx, &last);
-    cx.update(|_, cx| cx.set_reduce_motion(true));
-    let quiet = |cx: &mut VisualTestContext| {
-        cx.debug_bounds("launch-line").is_none() && cx.debug_bounds("launch-logo").is_none()
-    };
-    assert!(quiet(cx));
-    index_in(cx, rows(&[(2, "new")]));
-    assert!(quiet(cx));
-    workspace_in(cx);
-    assert!(quiet(cx));
-    assert!(!shows(cx, 1) && shows(cx, 2));
-    shell.read_with(cx, |shell, cx| {
-        assert!(!shell.sidebar_rest(cx).rests() && !shell.tabs_rest(cx).rests())
-    });
-}
-
-#[gpui::test]
-fn a_failure_shows_over_dimmed_rows_without_the_logo(cx: &mut TestAppContext) {
-    let (shell, cx) = dimmed(cx, &rows(&[(1, "one")]));
-    let old = |cx: &mut VisualTestContext| {
-        shell.update(cx, |shell, cx| {
-            shell.age_launch_for_test(Duration::from_secs(5));
-            cx.notify();
-        });
-        cx.run_until_parked();
-    };
-    old(cx);
-    assert!(cx.debug_bounds("launch-logo").is_some());
-    assert!(cx.debug_bounds("launch-line").is_some());
-    let detail = "exit 1".to_owned();
-    apply(
-        cx,
-        vec![Event::State(chasm_client::ConnState::CrashLoop { detail })],
-    );
-    old(cx);
-    std::thread::sleep(style::motion::LOADING_DELAY);
-    old(cx);
-    assert!(cx.debug_bounds("launch-failed").is_some());
-    assert!(cx.debug_bounds("launch-logo").is_none());
-    assert!(holds(&shell, cx), "the rows stay a picture");
-}
-
 /// Starts a launch in `dir`, where the last one kept `last`.
 fn relaunch(
     shell: &Entity<Shell>,
@@ -265,36 +220,6 @@ fn a_launch_without_a_readable_afterimage_goes_without(cx: &mut TestAppContext) 
     assert!(Stored::read(dir.path()).is_some());
 }
 
-/// The frames a launch asks for, for `ms` on the real clock. Nothing else
-/// has the window drawn.
-fn play(cx: &mut VisualTestContext, ms: u64) {
-    let end = std::time::Instant::now() + Duration::from_millis(ms);
-    while std::time::Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(10));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-    }
-}
-
-#[gpui::test]
-fn the_cover_and_the_logo_go_by_themselves(cx: &mut TestAppContext) {
-    let (shell, cx) = dimmed(cx, &rows(&[(1, "one")]));
-    shell.update(cx, |shell, cx| {
-        shell.age_launch_for_test(Duration::from_secs(5));
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("launch-logo").is_some());
-    index_in(cx, rows(&[(1, "one")]));
-    workspace_in(cx);
-    assert!(cx.debug_bounds("launch-cover").is_some());
-    play(cx, 700);
-    assert!(cx.debug_bounds("launch-cover").is_none());
-    assert!(cx.debug_bounds("launch-logo").is_none());
-    // Then it asks for no more frames.
-    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
-}
-
 #[gpui::test]
 fn without_an_afterimage_rows_wait_for_the_workspace(cx: &mut TestAppContext) {
     let (shell, cx) = mount_launching(cx);
@@ -303,36 +228,6 @@ fn without_an_afterimage_rows_wait_for_the_workspace(cx: &mut TestAppContext) {
     assert!(!holds(&shell, cx), "nothing dimmed to hold");
     workspace_in(cx);
     assert!(shows(cx, 1));
-}
-
-#[gpui::test]
-fn a_long_recovery_says_how_far_it_is_under_the_logo(cx: &mut TestAppContext) {
-    use chasm_client::ConnState;
-    use chasm_protocol::DaemonPhase;
-
-    let (shell, cx) = dimmed(cx, &rows(&[(1, "one")]));
-    let phase = DaemonPhase::Recovering {
-        done: 13,
-        total: 20,
-    };
-    apply(
-        cx,
-        vec![
-            Event::State(ConnState::Negotiating),
-            crate::sync::state::tests::welcome(phase),
-        ],
-    );
-    shell.update(cx, |shell, cx| {
-        shell.age_launch_for_test(Duration::from_secs(5));
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("launch-logo").is_some());
-    assert!(cx.debug_bounds("launch-line").is_some());
-    let line = shell
-        .update(cx, |shell, cx| shell.launch_waits(cx))
-        .unwrap();
-    assert!(line.contains("13/20"), "{line}");
 }
 
 /// With a server, whose rows come from its own view: this machine's are

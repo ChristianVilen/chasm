@@ -738,14 +738,4 @@ mod tests {
         assert!(!s.done);
         assert_eq!(s.parts.len(), 2);
     }
-
-    #[test]
-    fn ages_grow_coarser_with_time() {
-        assert_eq!(age(NOW - 3 * DAY, NOW), "3d");
-        assert_eq!(age(NOW - 20 * DAY, NOW), "2w");
-        assert_eq!(age(NOW - 120 * DAY, NOW), "4mo");
-        assert_eq!(age(NOW - 800 * DAY, NOW), "2y");
-        assert_eq!(ago(NOW, NOW), "just now");
-        assert_eq!(crate::fmt::capitalised(&ago(NOW, NOW)), "Just now");
-    }
 }

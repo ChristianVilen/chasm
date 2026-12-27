@@ -33,8 +33,6 @@ pub(super) use appearance::PageAppearance;
 use capture::{Crop, Frame};
 use chasm_protocol::SendMode;
 use chasm_protocol::layout::Direction;
-#[cfg(test)]
-use divider::split_layout;
 pub(super) use divider::{Beside, Divider};
 use gpui::{Bounds, EventEmitter, Size};
 use host::Host;

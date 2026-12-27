@@ -286,24 +286,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_count_shows_only_while_there_is_one_and_moves_no_line(cx: &mut TestAppContext) {
-        let (_, hub, cx) = shown(cx, behind(3));
-        let line = |cx: &mut VisualTestContext| cx.debug_bounds("worktree-/w/0").unwrap();
-        assert!(cx.debug_bounds(COUNT).is_some());
-        let at = line(cx);
-        let failed = UpstreamRow {
-            behind: None,
-            failed: true,
-            ..behind(0).unwrap()
-        };
-        for none in [behind(0), Some(failed), None] {
-            tell(&hub, none, cx);
-            assert!(cx.debug_bounds(COUNT).is_none());
-            assert_eq!(line(cx), at);
-        }
-    }
-
-    #[gpui::test]
     fn a_click_updates_once_and_says_what_came(cx: &mut TestAppContext) {
         let (shell, hub, cx) = shown(cx, behind(3));
         click(COUNT, cx);

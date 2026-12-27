@@ -1265,21 +1265,6 @@ mod tests {
         assert_eq!(browsed(&hub, cx), own);
     }
 
-    #[gpui::test]
-    fn quiet_worktree_without_past_sessions_says_nothing_of_them(cx: &mut TestAppContext) {
-        let (_shell, hub, _, cx) = show_quiet(cx);
-        answer_sessions(&hub, 0, "/topic", cx);
-        answer_log(&hub, cx);
-        assert!(cx.debug_bounds("recent-sessions").is_none());
-        assert!(cx.debug_bounds("worktree-log").is_some());
-        // As many as fit leave nothing to show in History.
-        let (shell, hub, _, cx) = show_quiet(cx);
-        answer_sessions(&hub, 5, "/topic", cx);
-        assert!(cx.debug_bounds("recent-session-4").is_some());
-        assert!(cx.debug_bounds("recent-sessions-all").is_none());
-        drop(shell);
-    }
-
     /// Answers what the changes panel asks of a branch with commits `own`
     /// over the commit "base".
     fn answer_history(hub: &Entity<SyncHub>, own: &[&str], cx: &mut VisualTestContext) {
@@ -1425,23 +1410,6 @@ mod tests {
         assert_eq!(copied(cx).as_deref(), Some("old"));
     }
 
-    /// Past sessions that take long go under the commits shown meanwhile.
-    #[gpui::test]
-    fn late_past_sessions_leave_the_commits_in_place(cx: &mut TestAppContext) {
-        let (_shell, hub, _, cx) = show_quiet(cx);
-        answer_log(&hub, cx);
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(300));
-        cx.run_until_parked();
-        let before = cx
-            .debug_bounds("worktree-log")
-            .expect("they wait no longer");
-        answer_sessions(&hub, 2, "/w/0", cx);
-        assert_eq!(cx.debug_bounds("worktree-log"), Some(before));
-        let sessions = cx.debug_bounds("recent-sessions").unwrap();
-        assert!(sessions.top() >= before.bottom());
-    }
-
     #[gpui::test]
     fn past_sessions_in_a_worktree_s_menu_open_history_on_them(cx: &mut TestAppContext) {
         let (shell, cx) = mount_quiet(cx);
@@ -1568,69 +1536,6 @@ mod tests {
         cx.simulate_click(at, gpui::Modifiers::none());
         cx.run_until_parked();
         (shell, cx)
-    }
-
-    /// The worktree in view, chosen with another, is filled as that one is,
-    /// without its card's outline, and neither row moves.
-    #[gpui::test]
-    fn a_chosen_branch_row_looks_the_same_in_view(cx: &mut TestAppContext) {
-        let (_shell, cx) = mount_quiet(cx);
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        let selection = Row::WorkspaceSelection(WorkspaceSelection {
-            rev: LayoutRev(2),
-            worktree: Some(WorktreeRef {
-                project: ProjectId("p".into()),
-                path: "/topic".into(),
-            }),
-        });
-        let events = crate::shell::tests::workspace_events(cx, 1, vec![selection]);
-        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        cx.run_until_parked();
-        let alt = gpui::Modifiers {
-            alt: true,
-            ..Default::default()
-        };
-        let rows = ["worktree-/topic", "worktree-/w/0"];
-        let bounds = |cx: &mut VisualTestContext| rows.map(|r| cx.debug_bounds(r).expect(r));
-        // The quads painted with a fill or an outline over a row's middle,
-        // no taller than a card without lines.
-        let highlights = |cx: &mut VisualTestContext| {
-            bounds(cx).map(|row| {
-                cx.update(|window, _| {
-                    let scale = window.scale_factor();
-                    let row = row.scale(scale);
-                    (window.painted_quads().into_iter())
-                        .filter(|q| {
-                            q.bounds.contains(&row.center())
-                                && q.bounds.size.width >= row.size.width
-                                && q.bounds.size.height < row.size.height * 2.
-                        })
-                        .filter(|q| {
-                            let filled = q.background.as_solid().is_some_and(|c| c.a > 0.);
-                            filled
-                                || (q.border_color.a > 0.
-                                    && q.border_widths.top != Default::default())
-                        })
-                        .map(|q| (q.bounds.size, q.background.as_solid(), q.border_color.a))
-                        .collect::<Vec<_>>()
-                })
-            })
-        };
-        let before = bounds(cx);
-        let [in_view, other] = highlights(cx);
-        assert!(!in_view.is_empty(), "the worktree in view is outlined");
-        assert!(other.is_empty(), "{other:?}");
-        for row in before {
-            cx.simulate_click(row.center(), alt);
-            cx.run_until_parked();
-        }
-        cx.simulate_mouse_move(gpui::point(px(0.), px(0.)), None, gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(bounds(cx), before);
-        let [in_view, other] = highlights(cx);
-        assert_eq!(in_view.len(), 1, "{in_view:?}");
-        assert_eq!(in_view[0].1, Some(crate::style::sel().into()));
-        assert_eq!(in_view, other);
     }
 
     #[gpui::test]

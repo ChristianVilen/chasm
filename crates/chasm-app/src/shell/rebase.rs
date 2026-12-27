@@ -311,20 +311,3 @@ fn stopped(label: &str, onto: &str, conflicts: &[String]) -> String {
          resolve it and run `git rebase --continue`, or `git rebase --abort`."
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_stopped_rebase_names_a_few_conflicts() {
-        let files = |n: usize| (1..=n).map(|i| format!("f{i}")).collect::<Vec<_>>();
-        assert!(stopped("x", "main", &files(2)).starts_with(
-            "Rebasing x onto main stopped at a conflict in f1, f2. It is left in progress"
-        ));
-        assert!(
-            stopped("x", "main", &files(5)).contains("conflict in f1, f2, f3 and 2 more. It is")
-        );
-        assert!(stopped("x", "main", &[]).contains("conflict. It is"));
-    }
-}

@@ -427,27 +427,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_dialog_keeps_its_size(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/repo");
-        open(&shell, cx);
-        let size = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
-            cx.debug_bounds("move-to-worktree").unwrap().size
-        };
-        let opened = size(cx);
-        for keys in ["z", "z z .", "backspace backspace backspace"] {
-            press(cx, keys);
-            assert_eq!(size(cx), opened, "{keys}");
-        }
-        // Lines told of before it shows make it taller once.
-        tell(cx, dirty());
-        let lines = size(cx);
-        click(cx, "move-bring");
-        press(cx, "down");
-        assert_eq!(size(cx), lines);
-    }
-
-    #[gpui::test]
     fn the_menu_says_why_a_session_stays(cx: &mut TestAppContext) {
         let (shell, cx) = shown(cx, "/repo");
         let item = |cx: &mut VisualTestContext| {

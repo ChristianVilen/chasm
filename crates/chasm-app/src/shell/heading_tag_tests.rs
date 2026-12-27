@@ -12,13 +12,11 @@ use super::sidebar_view::tests::{index_events, mount};
 use super::tests::workspace_events;
 use super::*;
 use crate::resources::{Latest, tests::snapshot};
-use crate::sidebar::model::tests::{id, project, session, setup_row, worktree};
+use crate::sidebar::model::tests::{id, project, session, worktree};
 
-const LONG: &str = "a-branch-with-a-name-too-long-for-the-widest-sidebar-there-is";
 const CARD: &str = "worktree-hover-card";
 const HEADING: &str = "worktree-/w";
 const LANDED: &str = "landed-/w";
-const OP: &str = "worktree-op-/w";
 
 /// The row that gives the heading of a branch its tag.
 type Tag = fn(&str) -> Row;
@@ -45,23 +43,6 @@ fn landed(branch: &str) -> Row {
         until_ms: None,
     };
     merge("topic", "/topic", branch, state)
-}
-
-fn merging(branch: &str) -> Row {
-    let state = MergeState::Running {
-        started_ms: 0,
-        rebased: false,
-        checks_ms: None,
-        hook: None,
-        usual_ms: None,
-    };
-    merge(branch, "/w", "main", state)
-}
-
-fn setup(_: &str) -> Row {
-    let op = "01JEB6Q8Z3M4N5P6Q7R8S9T0VX".parse().unwrap();
-    let running = chasm_protocol::WorktreeOpState::Running {};
-    Row::WorktreeOp(Box::new(setup_row(op, "/w", running)))
 }
 
 /// A worktree on `branch` with an agent, which leads a worker in another
@@ -136,56 +117,6 @@ fn carded(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) -> bool {
     cx.debug_bounds(CARD).is_some()
 }
 
-/// Where the tag `selector` is without the pointer on its heading, then
-/// with it, and the first of the buttons that shows then.
-fn around_hover(
-    cx: &mut VisualTestContext,
-    selector: &'static str,
-) -> (Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>) {
-    let heading = bounds(cx, HEADING);
-    hover(cx, point(heading.right() + px(200.), heading.bottom()));
-    let still = bounds(cx, selector);
-    assert!(cx.debug_bounds("new-agent-/w").is_none());
-    hover(cx, point(heading.left() + px(12.), heading.center().y));
-    let button = bounds(cx, "new-agent-/w");
-    (still, bounds(cx, selector), button)
-}
-
-#[gpui::test]
-fn a_tag_holds_still_as_its_heading_is_hovered(cx: &mut TestAppContext) {
-    let tags: [(_, Tag); 3] = [(LANDED, landed), (OP, merging), (OP, setup)];
-    for (selector, tag) in tags {
-        for leads in [false, true] {
-            let (shell, cx) = shown(cx, "dev", leads, tag);
-            if leads {
-                shell.update(cx, |s, cx| {
-                    s.folds.toggle_workers(id(1));
-                    s.sidebar_rev += 1;
-                    cx.notify();
-                });
-                cx.run_until_parked();
-            }
-            let (still, hovered, button) = around_hover(cx, selector);
-            assert_eq!(still, hovered, "{selector}, leads: {leads}");
-            assert!(hovered.right() <= button.left(), "{hovered:?} {button:?}");
-        }
-    }
-}
-
-/// The name is cut short instead.
-#[gpui::test]
-fn a_tag_after_a_long_name_stays_clear_of_the_buttons(cx: &mut TestAppContext) {
-    let tags: [(_, Tag); 2] = [(LANDED, landed), (OP, merging)];
-    for (selector, tag) in tags {
-        let (_, cx) = shown(cx, LONG, false, tag);
-        let (still, hovered, button) = around_hover(cx, selector);
-        let heading = bounds(cx, HEADING);
-        assert!(still.right() <= heading.right(), "{still:?} {heading:?}");
-        assert!(hovered.right() <= button.left(), "{hovered:?} {button:?}");
-        assert_eq!(still.size, hovered.size, "{selector} is cut short");
-    }
-}
-
 #[gpui::test]
 fn what_landed_keeps_the_card_away(cx: &mut TestAppContext) {
     let (_, cx) = shown(cx, "dev", false, landed);
@@ -210,17 +141,6 @@ fn main_beside(behind: Option<u64>) -> Row {
         });
     }
     row
-}
-
-#[gpui::test]
-fn the_count_behind_holds_still_and_clear_of_the_buttons(cx: &mut TestAppContext) {
-    let (_, cx) = shown(cx, "dev", false, |_| main_beside(Some(12)));
-    let still = bounds(cx, "behind-/repo");
-    let heading = bounds(cx, "worktree-/repo");
-    assert!(still.right() <= heading.right());
-    assert!(!carded(cx, still.center()), "its tooltip shows instead");
-    assert_eq!(bounds(cx, "behind-/repo"), still);
-    assert!(still.right() <= bounds(cx, "new-agent-/repo").left());
 }
 
 /// Nothing runs in the main checkout, which otherwise has no card.

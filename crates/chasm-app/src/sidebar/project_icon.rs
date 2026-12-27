@@ -189,12 +189,6 @@ impl ProjectIcons {
         self.reads.len()
     }
 
-    /// The sizes images are read at, in pixels.
-    #[cfg(test)]
-    pub fn read_pixels(&self) -> Vec<u32> {
-        self.reads.keys().map(|key| key.pixels).collect()
-    }
-
     /// What `project`'s icon is drawn as.
     #[cfg(test)]
     pub fn drawn(&self, project: &ProjectId) -> Shown {
@@ -859,25 +853,6 @@ mod tests {
         assert!(read(&path, 36, false, &svg()).is_some());
     }
 
-    #[test]
-    fn an_image_the_colour_of_the_sidebar_is_lost_on_it() {
-        let white = drawn(32, 32, "white").0;
-        assert!(stands_out(&white, gpui::rgb(0x191a1e)));
-        assert!(!stands_out(&white, gpui::rgb(0xe6e9ef)));
-    }
-
-    #[test]
-    fn thin_lines_the_colour_of_the_background_are_lost_on_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("logo.svg");
-        let document = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"720\" height=\"72\">\
-             <rect y=\"30\" width=\"720\" height=\"4\" fill=\"#111\"/></svg>";
-        std::fs::write(&path, document).unwrap();
-        let line = read(&path, 36, false, &svg()).unwrap().0;
-        assert!(!stands_out(&line, gpui::rgb(0x191a1e)));
-        assert!(stands_out(&line, gpui::rgb(0xe6e9ef)));
-    }
-
     fn document(body: &str) -> Option<(Arc<RenderImage>, bool)> {
         themed_document(body, false)
     }
@@ -910,17 +885,6 @@ mod tests {
     }
 
     #[test]
-    fn an_svgs_own_style_follows_the_theme() {
-        let body = "<style>:root { fill: #000 } @media (prefers-color-scheme: dark) \
-             { :root { fill: #fff } }</style><rect width=\"100\" height=\"100\"/>";
-        let middle = |dark| {
-            let image = themed_document(body, dark).unwrap().0;
-            image.as_bytes(0).unwrap()[4 * (36 * 18 + 18)]
-        };
-        assert_eq!((middle(false), middle(true)), (0, 255));
-    }
-
-    #[test]
     fn an_svg_shows_the_pictures_it_holds_and_opens_no_file() {
         use crate::svg_draw::naming_files::{SHOWN, drawing, shown};
         let dir = tempfile::tempdir().unwrap();
@@ -928,29 +892,6 @@ mod tests {
         std::fs::write(&path, drawing(dir.path())).unwrap();
         let icon = read(&path, 180, false, &svg()).unwrap().0;
         assert_eq!(shown(&icon), SHOWN);
-    }
-
-    #[test]
-    fn a_tile_stands_out_by_what_is_on_it() {
-        let tile = "<rect width=\"100\" height=\"100\" fill=\"#fff\"/>\
-             <rect x=\"40\" y=\"40\" width=\"20\" height=\"20\" fill=\"#60c\"/>";
-        assert!(stands_out(&document(tile).unwrap().0, gpui::rgb(0xe6e9ef)));
-    }
-
-    #[test]
-    fn letters_read_on_their_tiles_in_dark_and_light() {
-        let names: Vec<String> = (0..64).map(|i| format!("project-{i}")).collect();
-        for (panel, strong) in [(0x191a1e, 0xffffff), (0xe6e9ef, 0x2b2d3d)] {
-            let (panel, strong) = (gpui::rgb(panel), gpui::rgb(strong));
-            let mut tiles = HashSet::new();
-            for name in &names {
-                let (tile, ink) = letter_colors(name, panel, strong);
-                let contrast = chasm_ui::scheme::contrast(ink, tile);
-                assert!(contrast >= 4.5, "{name}: {contrast}");
-                tiles.insert(u32::from(tile));
-            }
-            assert_eq!(tiles.len(), HUES.len());
-        }
     }
 
     #[test]

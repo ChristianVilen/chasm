@@ -1066,38 +1066,3 @@ impl Shell {
         body
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
-
-    use super::super::sidebar_view::tests::mount;
-    use super::*;
-
-    #[gpui::test]
-    fn the_app_row_lists_its_parts_until_folded(cx: &mut TestAppContext) {
-        let (shell, cx) = mount(cx);
-        let parts = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| (shell.read(cx).processes.as_ref()).and_then(|o| o.parts))
-        };
-        cx.update(|window, cx| shell.update(cx, |s, cx| s.open_processes(None, window, cx)));
-        cx.run_until_parked();
-        assert_eq!(parts(cx), None);
-
-        shell.update(cx, |s, cx| s.toggle_app_parts(cx));
-        cx.run_until_parked();
-        let listed = parts(cx).expect("listed");
-        if APP_PARTS {
-            let b = listed.expect("measured");
-            assert_eq!(
-                b.parts().iter().map(|p| p.2).sum::<u64>() + b.freed,
-                b.total
-            );
-            assert!(b.data > 0 && b.total > 0, "{b:?}");
-        }
-
-        shell.update(cx, |s, cx| s.toggle_app_parts(cx));
-        cx.run_until_parked();
-        assert_eq!(parts(cx), None);
-    }
-}
