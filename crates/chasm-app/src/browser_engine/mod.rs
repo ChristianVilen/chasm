@@ -37,7 +37,8 @@ pub(crate) const LOADING: &str = "Loading…";
 /// What Annotate reads of a page's layout, for checks that freeze one.
 const LAYOUT: &str = include_str!("../shell/browser/layout.js");
 
-/// The helper `build.rs` compiled, when WebKitGTK 4.1 was there to build it.
+/// The helper `build.rs` compiled, when WebKitGTK 4.1 was there to build it,
+/// from the Cargo profile directory.
 const HELPER: Option<&str> = option_env!("CHASM_WEBKIT_HELPER");
 
 /// The SHA-256 of that helper, which the installer checks the helper it
@@ -52,10 +53,21 @@ const STARTUP_ERROR_BYTES: usize = 4096;
 
 /// The helper `build.rs` compiled for this build of chasm-app, which an
 /// installation puts beside it as `chasm-webkit`.
-pub(crate) fn built_helper() -> io::Result<&'static Path> {
-    HELPER.map(Path::new).ok_or_else(|| {
+pub(crate) fn built_helper() -> io::Result<PathBuf> {
+    let helper = HELPER.ok_or_else(|| {
         io::Error::other("this build has no WebKitGTK 4.1 2.42 or later, which the page needs")
-    })
+    })?;
+    let exe = chasm_core::executable()?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| io::Error::other(format!("no directory holds {}", exe.display())))?;
+    // Tests run from `<profile>/deps`.
+    let profile = if dir.ends_with("deps") {
+        dir.parent().unwrap_or(dir)
+    } else {
+        dir
+    };
+    Ok(profile.join(helper))
 }
 
 /// The SHA-256, in hex, of the helper [`built_helper`] names.
@@ -71,7 +83,7 @@ pub(crate) fn built_helper_sha256() -> io::Result<&'static str> {
 fn helper_path() -> io::Result<PathBuf> {
     let built = built_helper()?;
     let exe = chasm_core::executable()?;
-    resolve_helper(&exe, built)
+    resolve_helper(&exe, &built)
 }
 
 /// Whether the helper can show a page with the libraries installed here.
@@ -111,6 +123,7 @@ fn resolve_helper(exe: &Path, built: &Path) -> io::Result<PathBuf> {
     // run from `<profile>/deps`.
     let profile = built.ancestors().nth(4).and_then(|p| p.canonicalize().ok());
     if let Some(profile) = profile
+        && built.is_file()
         && (dir == profile || dir == profile.join("deps"))
     {
         return Ok(built.to_owned());

@@ -635,15 +635,11 @@ mod tests {
 
     #[test]
     fn chunks_parse_like_the_whole_text() {
-        let text = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/fixtures/markdown-kitchen-sink.md"
-        ))
-        .unwrap();
+        let text = include_str!("../../fixtures/markdown-kitchen-sink.md");
         let mut cache = MarkdownCache::default();
-        assert!(chunks(&text, false).len() > 10);
-        let parsed = cache.get(&ItemId::user("k"), &text, false);
-        assert_eq!(*parsed.settled, markup::github::parse(&text));
+        assert!(chunks(text, false).len() > 10);
+        let parsed = cache.get(&ItemId::user("k"), text, false);
+        assert_eq!(*parsed.settled, markup::github::parse(text));
     }
 
     #[test]

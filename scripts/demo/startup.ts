@@ -56,9 +56,9 @@ async function stage(fixture: string, channel: string, { headless, binaries }: O
   }
   // Like an installation, the staged app runs only the page helper beside
   // it. A build without WebKitGTK has none, so none from an earlier build
-  // stays.
+  // stays. Only the app where it was built finds the helper built with it.
   if (linux && !headless) {
-    const helper = await capture([`${dir}/chasm-app`, "--print-webkit-helper"], { stderr: "null" });
+    const helper = await capture([`${built}/chasm-app`, "--print-webkit-helper"], { stderr: "null" });
     if (helper.status === 0) {
       await must(["cp", "--reflink=auto", helper.out, `${dir}/.chasm-webkit.new`]);
       await must(["mv", "-f", `${dir}/.chasm-webkit.new`, `${dir}/chasm-webkit`]);

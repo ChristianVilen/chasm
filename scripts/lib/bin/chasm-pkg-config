@@ -1,0 +1,13 @@
+#!/bin/sh
+# The pkg-config of the checks' builds on Linux, which name it in PKG_CONFIG.
+#
+# The pkg-config crate asks for system directories too, which puts
+# `-L native=/usr/lib` on the compiler's command line. The linker searches
+# that anyway, but the build cache can't key a directory that large and that
+# often changed, so it never stored the font crates, nor GPUI's Linux half
+# and chasm-app above them.
+#
+# Build scripts rerun when PKG_CONFIG changes. It holds this name without a
+# path, so that every checkout has the same.
+unset PKG_CONFIG_ALLOW_SYSTEM_LIBS
+exec pkg-config "$@"

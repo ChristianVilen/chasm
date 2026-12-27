@@ -258,6 +258,13 @@ def pin_build_id() -> None:
             os.environ[var] = value
 
 
+def cacheable_pkg_config() -> None:
+    """Uses scripts/lib/bin/chasm-pkg-config on Linux; it says why."""
+    if sys.platform == "linux":
+        os.environ["PATH"] = f"{ROOT / 'scripts/lib/bin'}:{os.environ['PATH']}"
+        os.environ["PKG_CONFIG"] = "chasm-pkg-config"
+
+
 def leave_channel() -> None:
     """Drops the caller's channel. A terminal of the installed app names the
     user's own there, and tests and what they start would inherit it."""
@@ -269,6 +276,7 @@ def main() -> int:
     args = with_shared_features(sys.argv[1:])
     leave_channel()
     pin_build_id()
+    cacheable_pkg_config()
     # Tests run git, which must not follow this user's settings, such as a
     # global ignore file or `push.default`.
     os.environ["GIT_CONFIG_GLOBAL"] = os.devnull

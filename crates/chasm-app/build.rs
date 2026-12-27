@@ -64,7 +64,12 @@ fn linux_page_helper() {
     );
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let helper = out.join("chasm-webkit");
-    let compiler = cc::Build::new().cargo_metadata(false).get_compiler();
+    // Debug info would name this checkout, and so give the helper, whose digest
+    // the app holds, other bytes in each one.
+    let compiler = cc::Build::new()
+        .cargo_metadata(false)
+        .debug(false)
+        .get_compiler();
     let status = compiler
         .to_command()
         .args(["-std=gnu11", "-O2", "-Wall", "-Wno-deprecated-declarations"])
@@ -80,7 +85,17 @@ fn linux_page_helper() {
         .status()
         .expect("run the C compiler");
     assert!(status.success(), "compiling {source} failed");
-    println!("cargo:rustc-env=CHASM_WEBKIT_HELPER={}", helper.display());
+    // Relative to the profile directory, `<profile>/build/<package>-<hash>/out`:
+    // a checkout's own path in here would keep the crate's build from being
+    // shared with other checkouts.
+    let profile = out
+        .ancestors()
+        .nth(3)
+        .expect("OUT_DIR is in a profile directory");
+    let name = helper
+        .strip_prefix(profile)
+        .expect("the helper is in OUT_DIR");
+    println!("cargo:rustc-env=CHASM_WEBKIT_HELPER={}", name.display());
     // Ties the installed helper to this app even where it can't run.
     let bytes = std::fs::read(&helper).expect("read the page helper");
     let digest = sha2::Sha256::digest(&bytes);

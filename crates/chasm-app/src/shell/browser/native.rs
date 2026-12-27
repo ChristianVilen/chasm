@@ -645,12 +645,12 @@ mod tests {
     fn web_view_test(args: &[&str]) {
         let dir = tempfile::tempdir().unwrap();
         let test = dir.path().join("web-view-test");
-        let source = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/shell/browser/WebViewTest.m"
-        );
+        // Read as the test runs: built in, the path would keep the crate's
+        // build from being shared with other checkouts.
+        let source =
+            std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/src/shell/browser/WebViewTest.m";
         let built = std::process::Command::new("xcrun")
-            .args(["clang", "-fobjc-arc", "-fblocks", source, "-o"])
+            .args(["clang", "-fobjc-arc", "-fblocks", &source, "-o"])
             .arg(&test)
             .args(["-framework", "AppKit", "-framework", "WebKit"])
             .args(["-framework", "QuartzCore", "-framework", "Carbon"])
@@ -703,7 +703,7 @@ mod tests {
 
     #[test]
     fn a_wait_finds_what_the_page_shows() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/shell/browser/");
+        let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/src/shell/browser/";
         let files = ["wait.js", "wait_page.html", "wait_cases.json"].map(|f| format!("{dir}{f}"));
         web_view_test(&["look", &files[0], &files[1], &files[2]]);
     }
