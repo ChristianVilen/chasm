@@ -2113,6 +2113,28 @@ fn beside(right: bool, card: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
+impl ChangesView {
+    /// The text selected in the diff or the file shown, if it has focus.
+    pub fn focused_text(&self, window: &Window, cx: &App) -> Option<String> {
+        let selection = self.shown_selection();
+        (selection.focus_handle(cx).contains_focused(window, cx))
+            .then(|| selection.read(cx).selected_text())
+    }
+
+    fn shown_selection(&self) -> &Entity<TextSelection> {
+        match (self.rendered(), self.whole()) {
+            (Some(rendered), _) => &rendered.selection,
+            (None, Some(viewing)) => &viewing.selection,
+            (None, None) => &self.selection,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn file_selection(&self) -> Entity<TextSelection> {
+        self.shown_selection().clone()
+    }
+}
+
 /// An icon button of the controls row, as [`timeline::bar_button`], lit
 /// while `on`.
 fn control(

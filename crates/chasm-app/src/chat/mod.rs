@@ -1140,6 +1140,14 @@ impl ChatView {
         self.selection.focus_handle(cx)
     }
 
+    /// The text selected in the transcript or the agent pane, if it has
+    /// focus.
+    pub(crate) fn focused_text(&self, window: &Window, cx: &App) -> Option<String> {
+        let selection = self.pressed_selection();
+        (selection.focus_handle(cx).contains_focused(window, cx))
+            .then(|| selection.read(cx).selected_text())
+    }
+
     pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
         self.selection.focus_handle(cx).contains_focused(window, cx)
             || self.agent_pane_focused(window, cx)

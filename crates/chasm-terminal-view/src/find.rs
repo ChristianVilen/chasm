@@ -53,14 +53,16 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let field = format!("{FIND_CONTEXT} > Editor");
     for ctx in [Some(FIND_CONTEXT), Some(field.as_str())] {
         cx.bind_keys([
-            KeyBinding::new(REGEX, ToggleRegex, ctx),
-            KeyBinding::new(CASE, ToggleCase, ctx),
+            KeyBinding::new(REGEX_KEY, ToggleRegex, ctx),
+            KeyBinding::new(CASE_KEY, ToggleCase, ctx),
         ]);
     }
 }
 
-const REGEX: &str = chasm_editor::by_platform!("alt-cmd-r", "alt-r");
-const CASE: &str = chasm_editor::by_platform!("alt-cmd-c", "alt-c");
+/// The key of [`ToggleRegex`] in a find bar.
+pub const REGEX_KEY: &str = chasm_editor::by_platform!("alt-cmd-r", "alt-r");
+/// The key of [`ToggleCase`] in a find bar.
+pub const CASE_KEY: &str = chasm_editor::by_platform!("alt-cmd-c", "alt-c");
 
 /// A match's first cell, which orders matches.
 type At = (u64, u16);
@@ -548,7 +550,7 @@ impl TerminalPane {
                 toggles: vec![
                     tipped(
                         find_bar::toggle("find-case", "Aa", bar.case_sensitive),
-                        Tip::Fixed("Match case", CASE),
+                        Tip::Fixed("Match case", CASE_KEY),
                     )
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.toggle_case(&ToggleCase, window, cx)
@@ -556,7 +558,7 @@ impl TerminalPane {
                     .into_any_element(),
                     tipped(
                         find_bar::toggle("find-regex", ".*", bar.regex),
-                        Tip::Fixed("Regular expression", REGEX),
+                        Tip::Fixed("Regular expression", REGEX_KEY),
                     )
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.toggle_regex(&ToggleRegex, window, cx)

@@ -618,6 +618,7 @@ impl Cmd {
             "next-attention" => NextAttention,
             "search" => Search,
             "open-file" => OpenFile,
+            "search-files" => SearchFiles,
             "open-in-editor" => OpenInEditor,
             "remove-worktree" => RemoveWorktree,
             "clean-up-worktrees" => CleanUpWorktrees,
@@ -846,6 +847,7 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
     crate::updates::sheet::init(cx);
     crate::changes::init(cx);
     crate::chooser::init(cx);
+    crate::file_search_window::init(cx);
     crate::theme_picker::init(cx);
     crate::history::init(cx);
     crate::settings::init(cx);
@@ -913,11 +915,14 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
                 bind(cx, key, crate::chooser::ToggleProfiles, ctx);
             }
         }
-        // In the file picker, the editor's key opens the chosen file there.
+        // In the file picker and the search of the files, the editor's key
+        // opens what is chosen there.
         if *cmd == Cmd::OpenInEditor
             && let Ok(pressed) = parse_key(key)
         {
-            for ctx in crate::file_picker::EDIT_CONTEXTS {
+            let contexts = (crate::file_picker::EDIT_CONTEXTS.iter())
+                .chain(&crate::file_search_window::CONTEXTS);
+            for ctx in contexts {
                 let edit = crate::file_picker::EditFile(pressed.key.clone());
                 bind(cx, key, edit, ctx);
             }

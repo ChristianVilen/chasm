@@ -1,5 +1,5 @@
-//! The files of the worktrees, for the composer's `@` mentions and the file
-//! picker.
+//! The files of the worktrees, for the composer's `@` mentions, the file
+//! picker and the search of their text.
 //!
 //! Each worktree's list is read off the main thread, git's view of it
 //! where it is a git checkout (tracked files and untracked ones it doesn't
@@ -21,7 +21,7 @@ const STALE: Duration = Duration::from_secs(5);
 /// Worktrees kept; the least recently used goes first.
 const KEPT: usize = 8;
 /// The most files a list holds, besides their directories.
-const CAP: usize = 200_000;
+pub const CAP: usize = 200_000;
 
 /// What a worktree holds.
 pub type Paths = Arc<Listing>;

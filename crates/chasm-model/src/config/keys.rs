@@ -275,6 +275,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "next-attention",
     "search",
     "open-file",
+    "search-files",
     "open-in-editor",
     "remove-worktree",
     "clean-up-worktrees",
@@ -486,6 +487,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("$", "rename-session"),
     ("ctrl-a", "archive-session"),
     ("f", "open-file"),
+    ("/", "search-files"),
     ("e", "open-in-editor"),
     ("d", "toggle-changes"),
     ("ctrl-e", "maximise-changes"),
@@ -527,8 +529,13 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-alt-n", "new-worktree"),
     #[cfg(not(windows))]
     ("ctrl-alt-e", "open-file"),
+    #[cfg(not(windows))]
+    ("ctrl-alt-f", "search-files"),
     #[cfg(windows)]
     ("ctrl-shift-u", "open-file"),
+    // The letters are used up there too.
+    #[cfg(windows)]
+    ("ctrl-shift-f3", "search-files"),
     ("ctrl-shift-w", "close-pane"),
     ("ctrl-shift-b", "toggle-changes"),
     ("ctrl-shift-x", "toggle-sidebar"),
@@ -639,6 +646,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-y", "show-history"),
     ("cmd-o", "open-project"),
     ("cmd-e", "open-file"),
+    ("shift-cmd-f", "search-files"),
     ("shift-cmd-o", "open-in-editor"),
     ("cmd-n", "new-worktree"),
     ("shift-cmd-n", "open-branch"),

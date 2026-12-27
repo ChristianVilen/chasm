@@ -1,8 +1,9 @@
 //! Opening a file of the worktree in view by name, and remembering the
 //! files opened.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use chasm_protocol::WorktreeRef;
 use gpui::{AppContext, Context, Window};
 
 use super::Shell;
@@ -51,19 +52,7 @@ impl Shell {
                     }
                 }
                 if let FilePickerEvent::Chose { path, line, .. } = event {
-                    let path = root.join(path);
-                    if edit {
-                        this.note_opened(&path, cx);
-                        this.edit_file(path, *line, Some(&worktree), cx);
-                    } else {
-                        this.unmaximise_browser(cx);
-                        let view = crate::chat::ViewFile {
-                            worktree: Some(worktree.clone()),
-                            path,
-                            line: *line,
-                        };
-                        this.view_file(&view, window, cx);
-                    }
+                    this.open_in_worktree(root.join(path), *line, edit, &worktree, window, cx);
                 }
                 this.mark_seen();
                 cx.notify();
@@ -71,6 +60,30 @@ impl Shell {
         );
         self.chooser = Some(Open::new(picker.into(), restore, self.selected(), events));
         cx.notify();
+    }
+
+    /// Opens the file at `path` of `worktree` at `line`, in the editor with
+    /// `edit`, else in the viewer.
+    pub(super) fn open_in_worktree(
+        &mut self,
+        path: PathBuf,
+        line: Option<u32>,
+        edit: bool,
+        worktree: &WorktreeRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if edit {
+            self.note_opened(&path, cx);
+            return self.edit_file(path, line, Some(worktree), cx);
+        }
+        self.unmaximise_browser(cx);
+        let view = crate::chat::ViewFile {
+            worktree: Some(worktree.clone()),
+            path,
+            line,
+        };
+        self.view_file(&view, window, cx);
     }
 
     /// Remembers the file at `path` as opened in the worktree holding it,

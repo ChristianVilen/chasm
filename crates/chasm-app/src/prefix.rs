@@ -116,6 +116,8 @@ pub enum Cmd {
     Search,
     /// Picks a file of the selected worktree by name, to view it.
     OpenFile,
+    /// Searches the text of the selected worktree's files.
+    SearchFiles,
     /// Opens the selected worktree in the user's editor.
     OpenInEditor,
     /// Asks to remove the selected worktree, as its menu's "Remove
@@ -487,6 +489,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["toggle-sidebar"], &["⌃S"], "show / hide sidebar"),
             row(&["maximise-changes"], &["⌃E"], "maximise changes"),
             row(&["open-file"], &["f"], "open file…"),
+            row(&["search-files"], &["/"], "search files…"),
             row(&["open-in-editor"], &["e"], "open in editor"),
             row(&["switch-project"], &["⌃J"], "switch project…"),
             row(&["last-project"], &["⌃L"], "last project"),
@@ -621,6 +624,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             row(&["maximise-changes"], &["⇧⌘B"], "maximise changes"),
             row(&["open-project"], &["⌘O"], "open project…"),
             row(&["open-file"], &["⌘E"], "open file…"),
+            row(&["search-files"], &["⇧⌘F"], "search files…"),
             row(&["open-in-editor"], &["⇧⌘O"], "open in editor"),
             row(&["switch-project"], &["⌘J"], "switch project…"),
             row(
@@ -2091,6 +2095,7 @@ mod tests {
             (typed("d", none, Some("d")), ToggleChanges),
             (typed("e", none, Some("e")), OpenInEditor),
             (typed("f", none, Some("f")), OpenFile),
+            (typed("/", none, Some("/")), SearchFiles),
             (typed(":", none, Some(":")), CommandPalette),
             // A symbol typed with a modifier on another layout matches
             // by what it types.

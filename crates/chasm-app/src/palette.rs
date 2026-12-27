@@ -634,6 +634,12 @@ const SPECS: &[Spec] = &[
         Group::Worktrees,
         "find go to quick name path view",
     ),
+    spec(
+        "search-files",
+        "Search files…",
+        Group::Worktrees,
+        "find in text content grep regex code",
+    ),
     // Not a toggle: titled by what is selected.
     toggle(
         "open-in-editor",

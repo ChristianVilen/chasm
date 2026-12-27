@@ -130,6 +130,10 @@ impl Shell {
                 return (self.selected_worktree().is_none())
                     .then(|| "No worktree is selected to open a file from.".into());
             }
+            Cmd::SearchFiles => {
+                return (self.selected_worktree().is_none())
+                    .then(|| "No worktree is selected to search the files of.".into());
+            }
             Cmd::OpenConfig => {
                 return self
                     .app_config(cx)

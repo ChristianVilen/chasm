@@ -77,6 +77,9 @@ mod rename;
 #[cfg(test)]
 mod reopen_tests;
 mod replay;
+mod search_files;
+#[cfg(test)]
+mod search_files_tests;
 mod session_commands;
 mod setup;
 #[cfg(test)]
@@ -674,6 +677,8 @@ pub struct Shell {
     visits: Visits,
     /// The files opened lately in each worktree, kept in the `ui_state`.
     opened_files: crate::opened_files::OpenedFiles,
+    /// The last search of a worktree's files.
+    file_search: Rc<std::cell::RefCell<crate::file_search_window::Last>>,
     navigation: navigation::Navigation,
     /// The project the user is in, as last noted in [`Self::visits`].
     visiting: Option<ProjectId>,
@@ -1179,6 +1184,7 @@ impl Shell {
             terminal_size: TerminalSize::default(),
             visits: Visits::default(),
             opened_files: Default::default(),
+            file_search: Rc::default(),
             navigation: navigation::Navigation::default(),
             visiting: None,
             recent: None,

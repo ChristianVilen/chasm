@@ -9,16 +9,18 @@ use super::subagent_tests::shown;
 use super::*;
 use crate::keymap::Keymap;
 
-const EDITOR: &str = "shift-cmd-o";
+pub(super) const EDITOR: &str = "shift-cmd-o";
 
 /// The shell on a worktree at `root`, with macOS's keys on every platform.
-fn start<'a>(
+pub(super) fn start<'a>(
     root: &Path,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let (shell, cx) = shown(cx);
     let parsed = chasm_config::parse(
-        &format!("keys:\n  direct:\n    cmd-e: open-file\n    {EDITOR}: open-in-editor\n"),
+        &format!(
+            "keys:\n  direct:\n    cmd-e: open-file\n    shift-cmd-f: search-files\n    {EDITOR}: open-in-editor\n"
+        ),
         "",
         Path::new("/"),
     );
@@ -57,7 +59,7 @@ fn folder(files: &[&str]) -> tempfile::TempDir {
     dir
 }
 
-fn press(key: &str, cx: &mut VisualTestContext) {
+pub(super) fn press(key: &str, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(key);
     cx.run_until_parked();
 }
@@ -69,7 +71,10 @@ fn open(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     assert!(shell.read_with(cx, |s, _| s.chooser.is_some()));
 }
 
-fn in_view(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<(String, Option<u32>)> {
+pub(super) fn in_view(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> Option<(String, Option<u32>)> {
     shell.read_with(cx, |s, cx| {
         let (path, line, _) = s.file_in_view(cx)?;
         Some((path.file_name()?.to_str()?.to_owned(), line))

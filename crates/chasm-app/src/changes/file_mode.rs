@@ -1413,9 +1413,15 @@ impl ChangesView {
                 .ty(style::ty::CAPTION)
                 .text_color(style::muted())
                 .child(format!(
-                    "The file is {}: only its first {} are read and shown.",
+                    "The file is {}: only its first {} are read and shown.{}",
                     crate::fmt::bytes(size),
                     crate::fmt::bytes(VIEW_BYTES),
+                    match (viewing.line, &viewing.patch) {
+                        (Some(line), Some(Patch::Ready { prepared, .. }))
+                            if line as usize > prepared.rows.len() =>
+                            format!(" Line {line} is past that."),
+                        _ => String::new(),
+                    },
                 ))
         });
         let body = match &viewing.patch {

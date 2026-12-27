@@ -28,7 +28,8 @@ mod viewport;
 pub use chasm_shim_protocol::Rgb;
 pub use element::{TerminalElement, font_metrics};
 pub use find::{
-    CloseFind, FIND_CONTEXT, Find, FindKeys, FindNewer, FindOlder, ToggleCase, ToggleRegex,
+    CASE_KEY, CloseFind, FIND_CONTEXT, Find, FindKeys, FindNewer, FindOlder, REGEX_KEY, ToggleCase,
+    ToggleRegex,
 };
 pub use geometry::{CellGeometry, FontMetrics};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

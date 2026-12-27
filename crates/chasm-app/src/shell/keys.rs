@@ -99,6 +99,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         Cmd::NewShellTab | Cmd::NewAgentTab | Cmd::ReopenSideChat => OverHistory::Closes,
         Cmd::ToggleFocus
         | Cmd::OpenFile
+        | Cmd::SearchFiles
         | Cmd::OpenInEditor
         | Cmd::RemoveWorktree
         | Cmd::CleanUpWorktrees
@@ -391,6 +392,7 @@ impl Shell {
             Cmd::CopySupportInfo => return self.copy_support_info(cx),
             Cmd::AddProjectRoot => return self.add_project_root(window, cx),
             Cmd::OpenFile => return self.pick_file(window, cx),
+            Cmd::SearchFiles => return self.search_files(window, cx),
             Cmd::OpenInEditor => {
                 let worktree = self.selected_worktree();
                 let in_view = self.file_in_view(cx).is_some();

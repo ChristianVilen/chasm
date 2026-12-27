@@ -41,12 +41,18 @@ chasm-update = { path = "../chasm-update" }
 chasm-worktree = { path = "../chasm-worktree" }
 markup = { package = "chasm-markup", path = "../chasm-markup" }
 emojis.workspace = true
+globset = { version = "0.4", default-features = false }
 gpui.workspace = true
+grep-matcher = "0.1"
+grep-regex = "0.1"
+grep-searcher = "0.1"
 gpui_platform = { workspace = true, features = ["font-kit"] }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico"] }
 # The version gpui draws paths with: names the ends of a line.
 lyon = "1.0"
+memchr.workspace = true
 png = "0.18"
+regex-syntax = "0.8"
 # The version gpui draws SVGs with: flattens image markup.
 resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts"] }
 self_cell = "1.3"
