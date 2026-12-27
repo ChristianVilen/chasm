@@ -2099,9 +2099,7 @@ mod replay_tests {
     fn prepare_outgoing_replay_allows_natural_seed_fallback() {
         let home = tempfile::tempdir().unwrap();
         let channel = Channel::parse(&format!("test-tx-replay-{}", std::process::id())).unwrap();
-        // SAFETY: no preconditions.
-        let uid = unsafe { libc::getuid() };
-        let paths = ChannelPaths::new(channel, home.path(), uid);
+        let paths = ChannelPaths::new(channel, home.path(), crate::test_uid());
         let _guard = chasm_run::procs::ChannelGuard::new(paths.clone());
         let daemon = crate::Daemon::start(paths).unwrap();
         let shared = daemon.shared();

@@ -1026,4 +1026,15 @@ fn kill_point(name: &str) {
     }
 }
 
+/// The user a test's channel paths are for.
+#[cfg(test)]
+pub(crate) fn test_uid() -> u32 {
+    #[cfg(unix)]
+    // SAFETY: no preconditions.
+    let uid = unsafe { libc::getuid() };
+    #[cfg(not(unix))]
+    let uid = 0;
+    uid
+}
+
 pub(crate) use chasm_core::clock::now_ms;

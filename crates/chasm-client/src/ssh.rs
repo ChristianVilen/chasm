@@ -1877,6 +1877,7 @@ impl ActiveProxy {
 
     /// When the connection counts as lost unless the server is heard before.
     /// It is past once a write has stalled.
+    #[cfg(unix)]
     fn deadline(&self, timing: &BridgeTiming) -> Instant {
         if self.heartbeat.write_stalled(timing.write_timeout) {
             return Instant::now();

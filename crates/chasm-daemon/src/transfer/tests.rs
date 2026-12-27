@@ -14,9 +14,7 @@ fn test_daemon(
 ) {
     let home = tempfile::tempdir().unwrap();
     let channel = Channel::parse(&format!("test-tx-{tag}-{}", std::process::id())).unwrap();
-    // SAFETY: no preconditions.
-    let uid = unsafe { libc::getuid() };
-    let paths = ChannelPaths::new(channel, home.path(), uid);
+    let paths = ChannelPaths::new(channel, home.path(), crate::test_uid());
     let guard = chasm_run::procs::ChannelGuard::new(paths.clone());
     let daemon = crate::Daemon::start(paths).unwrap();
     // Install a disposable fake `claude` on a configured `default` profile's
