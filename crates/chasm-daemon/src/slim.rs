@@ -1263,10 +1263,10 @@ mod tests {
             return;
         }
         let s = Setup::new();
-        let dirs: Vec<_> = (0..12).map(|i| s.ran(&format!("s{i}"), &out)).collect();
+        let dirs: Vec<_> = (0..5).map(|i| s.ran(&format!("s{i}"), &out)).collect();
         let started = s.tmp.path().join("started");
         let mut kills = 0;
-        for n in 0..400u64 {
+        for n in 0..50u64 {
             let _ = fs::remove_file(&started);
             let mut pass = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture"])

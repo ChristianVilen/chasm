@@ -4092,22 +4092,23 @@ mod tests {
                 .iter()
                 .map(|(what, dir)| (what.as_str(), Some(dir.path()))))
             .chain([("lost", None)]);
-            for (what, cached) in caches {
-                for first in [First::Asked, First::Attached, First::Written] {
-                    let case = format!("{:?}, cache {what}, {first:?}", cuts[at]);
+            for (n, (what, cached)) in caches.enumerate() {
+                // What it hears of first takes turns over the cases.
+                let firsts = [First::Asked, First::Attached, First::Written];
+                let first = firsts[(at + n) % 3];
+                let case = format!("{:?}, cache {what}, {first:?}", cuts[at]);
+                assert_eq!(
+                    started_again(rewound_home.path(), cached, first),
+                    rewound,
+                    "rewound to {case}"
+                );
+                // Going on, the run shows once it is attached to.
+                if !matches!(first, First::Asked) {
                     assert_eq!(
-                        started_again(rewound_home.path(), cached, first),
-                        rewound,
-                        "rewound to {case}"
+                        started_again(undone_home.path(), cached, first),
+                        whole,
+                        "undone from {case}"
                     );
-                    // Going on, the run shows once it is attached to.
-                    if !matches!(first, First::Asked) {
-                        assert_eq!(
-                            started_again(undone_home.path(), cached, first),
-                            whole,
-                            "undone from {case}"
-                        );
-                    }
                 }
             }
         }

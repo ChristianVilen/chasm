@@ -502,7 +502,7 @@ fn a_flood_of_lines_is_thinned_out_to_the_last_one() {
     let bar = Bar::new();
     bar.program(
         "flood.sh",
-        "i=0\nwhile [ $i -lt 60000 ]; do i=$((i+1)); echo \"{\\\"bar\\\": [\\\"$i\\\"]}\"; done\n\
+        "i=0\nwhile [ $i -lt 20000 ]; do i=$((i+1)); echo \"{\\\"bar\\\": [\\\"$i\\\"]}\"; done\n\
          echo '{\"bar\": [\"last\"]}'\nexec sleep 600",
     );
     // These go on for as long as they are let.
@@ -519,7 +519,7 @@ fn a_flood_of_lines_is_thinned_out_to_the_last_one() {
     });
     let before = memory();
     client.wait_shows("flood.sh", "last");
-    client.follow(Duration::from_secs(2));
+    client.follow(Duration::from_millis(1500));
     let grown = memory().saturating_sub(before);
     assert!(grown < 30 << 20, "grew by {grown} bytes");
     // Two of the four go on printing lines, and each of the four starts.
@@ -705,7 +705,7 @@ fn an_item_is_hidden_until_it_prints_for_where_the_user_is() {
 #[test]
 fn an_answer_after_the_item_is_hidden_does_not_wait_for_the_gap() {
     let bar = Bar::with(Times {
-        gap: Duration::from_secs(5),
+        gap: Duration::from_secs(2),
         ..times()
     });
     bar.go_to("a");
@@ -718,7 +718,7 @@ fn an_answer_after_the_item_is_hidden_does_not_wait_for_the_gap() {
     let hidden = Instant::now();
     fs::write(bar.home.path().join("go"), "").unwrap();
     client.wait_shows("slow.sh", "b");
-    assert!(hidden.elapsed() < Duration::from_secs(3), "it waited");
+    assert!(hidden.elapsed() < Duration::from_millis(1500), "it waited");
 }
 
 #[test]

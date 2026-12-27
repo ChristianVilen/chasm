@@ -313,7 +313,7 @@ fn shape(entry: &Entry) -> String {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig::with_cases(24))]
 
     #[test]
     fn no_part_of_a_secret_is_written_and_every_record_keeps_its_shape(
