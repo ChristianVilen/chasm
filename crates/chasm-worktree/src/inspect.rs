@@ -159,7 +159,7 @@ impl Token {
         }
         for process in &now.processes {
             if !self.processes.contains(process) {
-                changes.push(format!("process {} started in it", process.0));
+                changes.push(crate::remove::process_started(process.0));
             }
         }
         changes

@@ -1167,11 +1167,11 @@ pub(crate) fn changes_before_stop(
     }
     for process in &now_token.git.processes {
         if !shown.git.processes.contains(process) {
-            changes.push(format!("process {} started in it", process.0));
+            changes.push(chasm_worktree::remove::process_started(process.0));
         }
     }
     if changes.is_empty() && !allow_processes && !now.processes.is_empty() {
-        changes.push("processes chasm didn't start are running in it".to_owned());
+        changes.push(chasm_worktree::remove::OTHERS_RUN.to_owned());
     }
     Ok(changes)
 }

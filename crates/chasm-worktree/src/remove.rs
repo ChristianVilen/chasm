@@ -104,6 +104,23 @@ pub struct RemovePlan {
 /// What a scan that couldn't read every process is, as a change.
 pub const SCAN_INCOMPLETE: &str = "some processes couldn't be checked";
 
+/// What processes that aren't chasm's are, as a change.
+pub const OTHERS_RUN: &str = "processes chasm didn't start are running in it";
+
+/// What process `pid`, new since the worktree was shown, is as a change.
+pub fn process_started(pid: i32) -> String {
+    format!("process {pid} started in it")
+}
+
+/// Whether `change` is only of processes working in the worktree, which
+/// end by themselves, as [`process_started`] and [`OTHERS_RUN`] say it.
+pub fn of_processes(change: &str) -> bool {
+    change == OTHERS_RUN
+        || (change.strip_prefix("process "))
+            .and_then(|rest| rest.strip_suffix(" started in it"))
+            .is_some_and(|pid| pid.parse::<i32>().is_ok())
+}
+
 /// The branch's outcome.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BranchOutcome {
@@ -394,7 +411,7 @@ impl RemovePlan {
                     }
                     for process in &now_token.processes {
                         if !token.processes.contains(process) {
-                            changes.push(format!("process {} started in it", process.0));
+                            changes.push(process_started(process.0));
                         }
                     }
                     // The snapshot keeps no ignored file: one a hook made

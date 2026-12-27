@@ -1414,7 +1414,11 @@ fn a_merge_for_an_agent_that_is_done_removes_its_worktree_at_once() {
 /// A chasmd whose agent `proj` started the worker `kid` in a worktree,
 /// which merges it in the foreground, then runs `after` in the same turn.
 fn merging(name: &str, after: &str) -> Chasm {
-    let chasm = Chasm::start(name, 2);
+    merging_in(Chasm::start(name, 2), after)
+}
+
+/// [`merging`], with the chasmd of `chasm`, just started.
+fn merging_in(chasm: Chasm, after: &str) -> Chasm {
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
     let fake = chasm.fake.path().display().to_string();
     let merge = format!(
@@ -1490,6 +1494,75 @@ fn a_merged_worktree_changed_since_stays() {
         std::thread::sleep(std::time::Duration::from_secs(3));
         assert!(kid_stays(&chasm), "{change}");
     }
+}
+
+/// Starts `sleep` working in the worktree at `path`, as a shell or an
+/// editor of the user's would be.
+fn work_in(path: &str) -> std::process::Child {
+    Command::new("sleep")
+        .arg("60")
+        .current_dir(path)
+        .spawn()
+        .unwrap()
+}
+
+/// A process working in the worktree as its agent gets done, though only
+/// for that moment, puts the removal off instead of calling it off. So does
+/// one that is still there when chasmd restarts.
+#[test]
+fn a_merged_worktree_goes_once_no_process_works_in_it() {
+    let after = "touch FAKE/merged; while [ ! -e FAKE/go ]; do sleep 0.05; done";
+    for (name, restart) in [("merge-busy", false), ("merge-busy-restart", true)] {
+        let chasm = merging(name, after);
+        let began = std::time::Instant::now();
+        while !chasm.fake.path().join("merged").exists() {
+            assert!(began.elapsed().as_secs() < 30, "it didn't merge");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let mut working = work_in(chasm.ok(&["worktree", "path", "kid"]).trim());
+        std::fs::write(chasm.fake.path().join("go"), "").unwrap();
+        let read = read_until(&chasm, "proj", FINISHED);
+        assert!(read.contains("Done."), "{read}");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if restart {
+            chasm.ok(&["ctl", "restart"]);
+        }
+        let stayed = kid_stays(&chasm);
+        working.kill().unwrap();
+        working.wait().unwrap();
+        assert!(stayed, "removed under a process");
+        wait_until_gone(&chasm);
+    }
+}
+
+/// So does a process found only by the check after the worktree's hooks,
+/// when its agent is archived already.
+#[test]
+fn a_merged_worktree_goes_once_what_its_hook_started_ended() {
+    let chasm = Chasm::prepare("merge-hook", 2);
+    let ran = chasm.fake.path().join("ran");
+    // Its first run leaves a process behind, in a session of its own.
+    let hooks = format!(
+        "pre_remove:\n  - |\n    echo run >> '{ran}'\n    \
+         [ $(wc -l < '{ran}') -gt 1 ] || \
+         perl -MPOSIX -e 'exit if fork; setsid; exec qw(sleep 2)' >/dev/null 2>&1\n",
+        ran = ran.display()
+    );
+    let config = chasm_worktree::workmux::convert(&hooks, None).unwrap();
+    std::fs::write(chasm.repo.join(".chasm.yaml"), config.project).unwrap();
+    let committed = Command::new("sh")
+        .args([
+            "-c",
+            "git add -A && git -c user.name=t -c user.email=t@t commit -q -m hooks",
+        ])
+        .current_dir(&chasm.repo)
+        .status()
+        .unwrap();
+    assert!(committed.success());
+    chasm.up();
+    let chasm = merging_in(chasm, "true");
+    wait_until_gone(&chasm);
+    assert_eq!(std::fs::read_to_string(ran).unwrap(), "run\nrun\n");
 }
 
 /// Waits in `pre_merge` for the test's `verdict`, having told the fake
@@ -1626,7 +1699,6 @@ fn a_background_merge_that_keeps_the_worktree_leaves_the_turns_report() {
 /// Another agent than the worker's parent that asked for the work gets the
 /// report.
 #[test]
-#[ignore = "flaky"]
 fn a_background_merge_is_reported_to_the_agent_that_asked() {
     let chasm = landing("land-other", 2, "");
     judge(&chasm, "pass");
