@@ -1538,7 +1538,6 @@ fn a_merged_worktree_goes_once_no_process_works_in_it() {
 /// So does a process found only by the check after the worktree's hooks,
 /// when its agent is archived already.
 #[test]
-#[ignore = "flaky"]
 fn a_merged_worktree_goes_once_what_its_hook_started_ended() {
     let chasm = Chasm::prepare("merge-hook", 2);
     let ran = chasm.fake.path().join("ran");
@@ -1562,6 +1561,14 @@ fn a_merged_worktree_goes_once_what_its_hook_started_ended() {
     assert!(committed.success());
     chasm.up();
     let chasm = merging_in(chasm, "true");
+    // Listing the worktrees runs git in each, and a process there at the
+    // removal's last check puts it off, so that its hooks run once more.
+    let kid = chasm.repo.with_file_name("proj__worktrees").join("kid");
+    let began = std::time::Instant::now();
+    while !ran.exists() || kid.exists() {
+        assert!(began.elapsed().as_secs() < 60, "the worktree stays");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     wait_until_gone(&chasm);
     assert_eq!(std::fs::read_to_string(ran).unwrap(), "run\nrun\n");
 }
