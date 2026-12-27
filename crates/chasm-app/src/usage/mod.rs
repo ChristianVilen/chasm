@@ -1,5 +1,6 @@
 //! Usage: what used up the plan, in the main area. One tab for each agent
-//! and one for all of them, each with the weekly limit, the tokens by day
+//! and one for all of them, each with the weekly limit, the tokens by day,
+//! week or month
 //! and the chats that used the most.
 //!
 //! The page asks chasmd for a [`UsageReport`] as the tab or range changes and
@@ -20,7 +21,7 @@ use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, Harness, HarnessUsage, Key, Row, UsageQuery,
     UsageRange, UsageReport,
 };
-use chrono::Local;
+use chrono::{Datelike as _, Local};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, ScrollHandle, Task,
     Window, actions,
@@ -31,15 +32,18 @@ use crate::harness;
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::sync::{Fetched, SyncHub};
-use figures::{ChatKey, Figures, Of, Split, figures};
+use figures::{ChatKey, Figures, Of, Opens, Split, figures};
 
 /// How often the figures are asked for again, and while older sessions are
 /// still being read.
 const REFRESH: Duration = Duration::from_secs(15);
 const READING: Duration = Duration::from_secs(2);
-/// The days a report can go back: the longest range, or two weeks of the
-/// limit.
-const DAYS: u64 = 31;
+/// The days whose starts a report gets: those of the longest range that is
+/// counted in days, which is more than two weeks of the limit.
+const DAYS: u32 = 90;
+/// How many months back the chart of all time can go. What is older counts
+/// in the first.
+const MONTHS: u32 = 120;
 /// Chats shown at first, and with each "Show more".
 const CHATS: usize = 10;
 const MORE_CHATS: usize = 30;
@@ -84,6 +88,16 @@ enum Range {
     LastWeek,
     SevenDays,
     ThirtyDays,
+    NinetyDays,
+    All,
+}
+
+/// How long a bar of the chart is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bar {
+    Day,
+    Week,
+    Month,
 }
 
 impl Range {
@@ -93,6 +107,8 @@ impl Range {
             Self::LastWeek => "Last limit week",
             Self::SevenDays => "Last 7 days",
             Self::ThirtyDays => "Last 30 days",
+            Self::NinetyDays => "Last 90 days",
+            Self::All => "All time",
         }
     }
 
@@ -102,6 +118,22 @@ impl Range {
             Self::LastWeek => UsageRange::LastLimitWeek {},
             Self::SevenDays => UsageRange::Days { days: 7 },
             Self::ThirtyDays => UsageRange::Days { days: 30 },
+            Self::NinetyDays => UsageRange::Days { days: DAYS },
+            Self::All => UsageRange::All {},
+        }
+    }
+
+    /// It is about as long as a week of the limit, and which one depends on
+    /// the tab.
+    fn is_week(self) -> bool {
+        matches!(self, Self::Week | Self::LastWeek | Self::SevenDays)
+    }
+
+    fn bar(self) -> Bar {
+        match self {
+            Self::NinetyDays => Bar::Week,
+            Self::All => Bar::Month,
+            _ => Bar::Day,
         }
     }
 }
@@ -337,9 +369,8 @@ impl UsagePage {
         self.chosen = true;
         self.menu = None;
         if self.tab != tab {
-            let month = self.range == Range::ThirtyDays;
             self.tab = tab;
-            if !month {
+            if self.range.is_week() {
                 self.range = first_range(tab);
             }
             self.split = match (tab, self.split) {
@@ -411,12 +442,17 @@ impl UsagePage {
         {
             self.draw(asked, report);
         }
+        let now = sidebar::local_now();
         let query = UsageQuery {
             profile: self.profile.clone(),
             harness: self.tab,
             range: self.range.request(),
-            midnights: midnights(sidebar::local_now()),
-            bars: Vec::new(),
+            midnights: midnights(now),
+            bars: match self.range.bar() {
+                Bar::Day => Vec::new(),
+                Bar::Week => weeks(now),
+                Bar::Month => months(now),
+            },
         };
         self.req = Some(((self.fetch)(FetchReq::Usage { query }, cx), asked));
     }
@@ -440,6 +476,10 @@ impl UsagePage {
                     {
                         return self.show(first, cx);
                     }
+                }
+                // It was offered before.
+                if asked.range == Range::LastWeek && !report.last_week {
+                    return self.pick_range(Range::Week, cx);
                 }
                 self.reports.insert(asked, report.clone());
                 self.draw(asked, report);
@@ -554,7 +594,9 @@ impl UsagePage {
     fn act(&mut self, line: Line, cx: &mut Context<Self>) {
         match line {
             Line::Chat(key) | Line::Own(key) | Line::Worker(_, key) => {
-                cx.emit(UsageEvent::Open(key))
+                if self.opens(&key) {
+                    cx.emit(UsageEvent::Open(key))
+                }
             }
             Line::MoreWorkers(lead) => {
                 self.keep_place(&Line::MoreWorkers(lead.clone()), |this| {
@@ -567,6 +609,14 @@ impl UsagePage {
                 cx.notify();
             }
         }
+    }
+
+    /// The chat shown as `key` can be opened.
+    fn opens(&self, key: &ChatKey) -> bool {
+        (self.drawn.iter())
+            .flat_map(|d| &d.figures.chats)
+            .flat_map(|led| std::iter::once(&led.chat).chain(&led.workers))
+            .any(|chat| chat.key == *key && chat.opens == Opens::Yes)
     }
 
     /// Has `change` put more lines where `line` is; the first of them is
@@ -668,7 +718,29 @@ fn midnights(now: chrono::DateTime<Local>) -> Vec<i64> {
     let today = now.date_naive();
     (0..DAYS)
         .rev()
-        .filter_map(|ago| today.checked_sub_days(chrono::Days::new(ago)))
+        .filter_map(|ago| today.checked_sub_days(chrono::Days::new(ago.into())))
+        .filter_map(midnight)
+        .collect()
+}
+
+/// When each week that has one of the last days started, oldest first. As
+/// elsewhere in the app, they start on Mondays.
+fn weeks(now: chrono::DateTime<Local>) -> Vec<i64> {
+    let today = now.date_naive();
+    let monday = today - chrono::Days::new(today.weekday().num_days_from_monday().into());
+    (0..=DAYS.div_ceil(7))
+        .rev()
+        .filter_map(|ago| monday.checked_sub_days(chrono::Days::new(u64::from(ago) * 7)))
+        .filter_map(midnight)
+        .collect()
+}
+
+/// When each of the last months started, oldest first.
+fn months(now: chrono::DateTime<Local>) -> Vec<i64> {
+    let first = now.date_naive().with_day(1);
+    (0..MONTHS)
+        .rev()
+        .filter_map(|ago| first?.checked_sub_months(chrono::Months::new(ago)))
         .filter_map(midnight)
         .collect()
 }

@@ -154,6 +154,150 @@ fn series_past_the_first_few_fold_into_one() {
 }
 
 #[test]
+fn chats_that_aren_t_listed_come_last_and_count() {
+    let others = |n: u32, lead| UsageChat {
+        together: Some(n),
+        lead,
+        cwd: "/w/p0".into(),
+        ..UsageChat::new(Harness::Claude)
+    };
+    let chats = vec![
+        chat(0, None),
+        chat(1, Some(0)),
+        others(4, Some(0)),
+        others(30, None),
+        UsageChat {
+            cwd: "/w/p1".into(),
+            ..others(1, None)
+        },
+    ];
+    let uses = vec![
+        used(0, 0, 0, 1),
+        used(1, 0, 0, 2),
+        used(2, 0, 0, 50),
+        used(3, 0, 0, 100),
+        used(3, 1, 1, 100),
+        used(4, 1, 1, 3),
+    ];
+    let report = report(chats, uses);
+    let led = worked_out(&report, Split::Project, true);
+    assert_eq!(titles(&led), ["chat 0", "30 other chats", "1 other chat"]);
+    let workers: Vec<_> = (led.chats[0].workers.iter())
+        .map(|w| w.title.as_str())
+        .collect();
+    assert_eq!(workers, ["chat 1", "4 other workers"]);
+    assert_eq!(led.chats[0].worker_count(), 5);
+    assert_eq!(led.total.new_tokens(), 2 * 256);
+    let chats = |f: &Figures| -> Vec<(String, usize, bool)> {
+        (f.series.iter())
+            .map(|s| (s.name.clone(), s.chats, s.at_most))
+            .collect()
+    };
+    assert_eq!(
+        chats(&led),
+        [("p0".into(), 35, false), ("p1".into(), 2, false)]
+    );
+    // Which of the 30 used which model isn't known.
+    let alone = worked_out(&report, Split::Model, false);
+    assert_eq!(
+        titles(&alone),
+        [
+            "chat 1",
+            "chat 0",
+            "30 other chats",
+            "4 other chats",
+            "1 other chat"
+        ]
+    );
+    assert_eq!(
+        chats(&alone),
+        [
+            ("Opus 5.5".into(), 36, true),
+            ("Sonnet 5.5".into(), 31, true)
+        ]
+    );
+    let mut keys: Vec<_> = alone.chats.iter().map(|c| &c.chat.key).collect();
+    keys.dedup();
+    assert_eq!(keys.len(), 5);
+}
+
+/// chasmd adds chats up by folder, and several can be of one project.
+#[test]
+fn others_of_one_project_are_one_line() {
+    let others = |n: u32, cwd: &str, lead, last_ms| UsageChat {
+        together: Some(n),
+        lead,
+        cwd: cwd.into(),
+        last_ms,
+        ..UsageChat::new(Harness::Claude)
+    };
+    let (root, trees) = ("/w/tern", "/w/tern__worktrees");
+    let chats = vec![
+        chat(0, None),
+        others(2, root, Some(0), 3),
+        others(3, trees, Some(0), 4),
+        others(1, root, None, 5),
+        others(1, trees, None, 9),
+        UsageChat {
+            harness: Harness::Codex,
+            ..others(1, trees, None, 6)
+        },
+        others(1, "/z/tern", None, 7),
+        // Leads that used nothing themselves.
+        others(4, "/w/tern/crates", None, 10),
+    ];
+    let part = |used: UsageUse, cost_usd, points| UsageUse {
+        cost_usd,
+        limit: Some(points),
+        ..used
+    };
+    let uses = vec![
+        used(0, 0, 0, 1),
+        used(1, 0, 0, 10),
+        used(2, 0, 1, 20),
+        part(used(3, 0, 0, 100), Some(2.), 1.),
+        part(used(4, 0, 0, 200), None, 2.),
+        part(used(4, 1, 1, 300), Some(3.), 4.),
+        used(5, 0, 0, 40),
+        used(6, 0, 0, 30),
+    ];
+    let mut report = report(chats, uses);
+    report.limit = Some(UsageWeek {
+        used_pct: 9,
+        resets_at_ms: 604_800_000,
+    });
+    let all = worked_out(&report, Split::Project, true);
+    let lines: Vec<_> = (all.chats.iter())
+        .map(|c| (c.chat.title.as_str(), c.chat.harness, c.sum.new_tokens()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("chat 0", Harness::Claude, 62),
+            ("2 other chats", Harness::Claude, 1200),
+            ("1 other chat", Harness::Codex, 80),
+            ("1 other chat", Harness::Claude, 60),
+        ]
+    );
+    let workers: Vec<_> = (all.chats[0].workers.iter())
+        .map(|w| (w.title.as_str(), w.count, w.sum.new_tokens(), w.last_ms))
+        .collect();
+    assert_eq!(workers, [("5 other workers", 5, 60, 4)]);
+    let both = &all.chats[1];
+    assert_eq!((both.chat.count, both.last_ms), (2, 9));
+    assert_eq!((both.sum.cost, both.sum.partial()), (Some(5.), true));
+    assert_eq!((both.sum.cached, both.sum.limit), (6000, Some(7.)));
+    assert_eq!(both.chat.models, ["Opus 5.5", "Sonnet 5.5"]);
+    // The table counts the same chats.
+    assert_eq!(all.series.iter().map(|s| s.chats).sum::<usize>(), 10);
+    assert_eq!(all.total.new_tokens(), 2 * 701);
+    // By themselves, those of a lead stay apart from the rest.
+    let alone = worked_out(&report, Split::Project, false);
+    let counts: Vec<_> = alone.chats.iter().map(|c| c.chat.count).collect();
+    assert_eq!(counts, [1, 2, 1, 1, 5]);
+}
+
+#[test]
 fn a_chat_belongs_to_the_project_it_ran_in() {
     let at = |n, cwd: &str| UsageChat {
         cwd: cwd.into(),
@@ -393,6 +537,78 @@ fn the_keys_choose_a_tab_and_open_a_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn only_what_can_be_opened_is_a_link(cx: &mut TestAppContext) {
+    let (view, sent, cx) = page(cx);
+    let gone = UsageChat {
+        gone: true,
+        ..chat(1, None)
+    };
+    let deleted = UsageChat {
+        title: String::new(),
+        deleted: true,
+        ..gone.clone()
+    };
+    let deleted = UsageChat {
+        session: Some(id(0)),
+        ..deleted
+    };
+    let others = UsageChat {
+        together: Some(9),
+        ..UsageChat::new(Harness::Claude)
+    };
+    let chats = vec![deleted, gone, chat(2, None), others];
+    let uses = (0..4).map(|n| used(n, 0, 0, 9 - u64::from(n))).collect();
+    answer(&view, &sent, report(chats, uses), cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            titles(&view.drawn.as_ref().unwrap().figures),
+            ["Deleted chat", "chat 1", "chat 2", "9 other chats"]
+        );
+    });
+    let opened: Rc<RefCell<Vec<ChatKey>>> = Rc::default();
+    let log = opened.clone();
+    let _events = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &UsageEvent, _| {
+            if let UsageEvent::Open(chat) = event {
+                log.borrow_mut().push(chat.clone());
+            }
+        })
+    });
+    cx.simulate_keystrokes("down enter down enter down enter down enter");
+    assert_eq!(*opened.borrow(), [ChatKey::Chasm(id(2))]);
+}
+
+#[gpui::test]
+fn longer_ranges_are_asked_for_by_week_and_month(cx: &mut TestAppContext) {
+    let (view, sent, cx) = page(cx);
+    let first = report(vec![chat(0, None)], vec![used(0, 0, 0, 5)]);
+    answer(&view, &sent, first, cx);
+    let query = |sent: &Sent| match &sent.borrow().last().unwrap().1 {
+        FetchReq::Usage { query } => query.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(query(&sent).bars.is_empty());
+    for (range, wanted, bars) in [
+        (Range::NinetyDays, UsageRange::Days { days: 90 }, 14),
+        (Range::All, UsageRange::All {}, 120),
+    ] {
+        view.update(cx, |view, cx| view.pick_range(range, cx));
+        let query = query(&sent);
+        assert_eq!((query.range, query.midnights.len()), (wanted, 90));
+        assert_eq!(query.bars.len(), bars);
+        assert!(query.bars.is_sorted());
+        assert!(range != Range::NinetyDays || query.bars[0] <= query.midnights[0]);
+        // What showed stays until the answer comes.
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.shown().unwrap().range, Range::Week);
+        });
+    }
+    // Every tab has it, so it stays.
+    cx.simulate_keystrokes("right");
+    assert_eq!(asked(&sent), (None, UsageRange::All {}));
+}
+
+#[gpui::test]
 fn it_asks_again_sooner_while_older_sessions_are_read(cx: &mut TestAppContext) {
     let (view, sent, cx) = page(cx);
     let reading = UsageReport {
@@ -434,4 +650,76 @@ fn it_draws_at_every_width(cx: &mut TestAppContext) {
         assert_eq!(view.lines().len(), CHATS + 1);
         assert_eq!(view.lines().last(), Some(&Line::MoreChats));
     });
+}
+
+#[gpui::test]
+fn the_names_under_the_chart_stay_inside_it(cx: &mut TestAppContext) {
+    let (view, sent, cx) = page(cx);
+    const DAY: i64 = 86_400_000;
+    // The last bar of so many months has no name, but the one before it does.
+    let february = chrono::NaiveDate::from_ymd_opt(2026, 2, 1).unwrap();
+    let months = (0..40)
+        .rev()
+        .filter_map(|ago| midnight(february.checked_sub_months(chrono::Months::new(ago))?));
+    for (range, days) in [
+        (Range::Week, (0..7).map(|n| n * DAY).collect::<Vec<_>>()),
+        (Range::ThirtyDays, (0..30).map(|n| n * DAY).collect()),
+        (Range::NinetyDays, (0..14).map(|n| 7 * n * DAY).collect()),
+        (Range::All, months.collect()),
+    ] {
+        view.update(cx, |view, cx| view.pick_range(range, cx));
+        let bars = days.len();
+        let report = UsageReport {
+            days,
+            ..report(vec![chat(0, None)], vec![used(0, 0, 0, 5)])
+        };
+        answer(&view, &sent, report, cx);
+        for width in [400., 764., 900., 1100.] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.)));
+            cx.run_until_parked();
+            let chart = cx.debug_bounds("usage-chart").unwrap();
+            for n in 0..bars {
+                let name: &'static str = Box::leak(format!("usage-bar-name-{n}").into_boxed_str());
+                if let Some(name) = cx.debug_bounds(name) {
+                    assert!(name.right() <= chart.right(), "{range:?} {width} {n}");
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_name_that_fits_stays_under_its_bar(cx: &mut TestAppContext) {
+    let (view, sent, cx) = page(cx);
+    let report = UsageReport {
+        days: (0..8).map(|n| n * 86_400_000).collect(),
+        ..report(vec![chat(0, None)], vec![used(0, 0, 0, 5)])
+    };
+    answer(&view, &sent, report, cx);
+    cx.simulate_resize(gpui::size(gpui::px(400.), gpui::px(900.)));
+    cx.run_until_parked();
+    let mut middle = |name| cx.debug_bounds(name).unwrap().center().x;
+    let [a, b, c] = ["usage-bar-name-5", "usage-bar-name-6", "usage-bar-name-7"].map(&mut middle);
+    assert!((c - b - (b - a)).abs() < gpui::px(1.), "{a} {b} {c}");
+}
+
+/// Which it is can change while the page shows it, as with another profile.
+#[gpui::test]
+fn the_last_limit_week_gives_way_once_there_is_none(cx: &mut TestAppContext) {
+    let (view, sent, cx) = page(cx);
+    view.update(cx, |view, cx| view.pick_range(Range::LastWeek, cx));
+    let with = UsageReport {
+        last_week: true,
+        ..report(vec![chat(0, None)], vec![used(0, 0, 0, 5)])
+    };
+    answer(&view, &sent, with.clone(), cx);
+    view.read_with(cx, |view, _| assert_eq!(view.range, Range::LastWeek));
+    let without = UsageReport {
+        last_week: false,
+        ..with
+    };
+    view.update(cx, |view, cx| view.ask(cx));
+    answer(&view, &sent, without, cx);
+    let week = (Some(Harness::Claude), UsageRange::LimitWeek {});
+    assert_eq!(asked(&sent), week);
 }

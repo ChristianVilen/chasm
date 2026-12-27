@@ -101,7 +101,8 @@ pub(super) fn report(
         Some(resets) => to.split(dbs.usage, resets, calls.events)?,
         None => None,
     };
-    to.finish(dbs.usage, dbs.chasm, &range, limit, weeks.len() > 1)
+    let last_week = last_week(&weeks, now).is_some();
+    to.finish(dbs.usage, dbs.chasm, &range, limit, last_week)
 }
 
 /// The ends of the weeks of the limit asked about, latest first.
@@ -116,6 +117,20 @@ fn weeks(usage: &Connection, query: &UsageQuery) -> Result<Vec<i64>> {
         )?
         .query_map(params![harness.as_str(), query.profile], |r| r.get(0))?
         .collect()
+}
+
+/// The week before the current one, or the one that just ended while nothing
+/// is known of the next; `None` if a week or more went by since.
+fn last_week(weeks: &[i64], now: i64) -> Option<Range> {
+    let current = weeks.first().filter(|r| **r > now);
+    let start = current.map_or(now, |resets| resets - WEEK_MS);
+    let resets = *weeks.get(usize::from(current.is_some()))?;
+    (resets > start - WEEK_MS).then(|| Range {
+        from: resets - WEEK_MS,
+        // One that was reset early ended when the next began.
+        to: resets.min(start),
+        resets: Some(resets),
+    })
 }
 
 fn range(query: &UsageQuery, weeks: &[i64], now: i64) -> Range {
@@ -148,22 +163,7 @@ fn range(query: &UsageQuery, weeks: &[i64], now: i64) -> Range {
             resets: None,
         },
         (UsageRange::LimitWeek {}, None) => days(7),
-        (UsageRange::LastLimitWeek {}, latest) => {
-            let current = latest.filter(|r| *r > now);
-            let last = match current {
-                Some(_) => weeks.get(1),
-                None => weeks.first(),
-            };
-            match last {
-                Some(resets) => Range {
-                    from: resets - WEEK_MS,
-                    // One that was reset early ended when the next began.
-                    to: current.map_or(*resets, |c| (c - WEEK_MS).min(*resets)),
-                    resets: Some(*resets),
-                },
-                None => days(7),
-            }
-        }
+        (UsageRange::LastLimitWeek {}, _) => last_week(weeks, now).unwrap_or_else(|| days(7)),
     }
 }
 

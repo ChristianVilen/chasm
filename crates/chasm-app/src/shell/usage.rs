@@ -87,6 +87,8 @@ impl Shell {
                     self.hint(why, cx);
                 }
             }
+            // They have no link.
+            ChatKey::Together(_) => {}
             ChatKey::Outside(harness, native_id) => {
                 let me = cx.weak_entity();
                 let what = FetchReq::HistorySession {

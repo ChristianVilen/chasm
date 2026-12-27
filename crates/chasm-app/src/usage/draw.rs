@@ -10,9 +10,9 @@ use gpui::{
     Window, canvas, div, point, prelude::*, px, relative,
 };
 
-use super::figures::{Chat, ChatKey, Figures, Led, Series, Split, Sum, scale};
+use super::figures::{Chat, ChatKey, Figures, Led, Opens, Series, Split, Sum, counted, scale};
 use super::tip::{Figure, Section, UsageTip, figure};
-use super::{Asked, Drawn, KEY_CONTEXT, Line, Menu, Range, UsageEvent, UsagePage, midnight};
+use super::{Asked, Bar, Drawn, KEY_CONTEXT, Line, Menu, Range, UsageEvent, UsagePage, midnight};
 use super::{Expand, FocusNext, FocusPrevious, NextTab, PreviousTab, WORKERS};
 use crate::chat::{cost_amount, cost_in_words, ktok, usage_rows};
 use crate::chooser::{Confirm, Dismiss, Next, Previous, key_hint};
@@ -20,7 +20,7 @@ use crate::dev_control::maybe_target;
 use crate::harness;
 use crate::icons::{Icon, icon};
 use crate::settings::scroll_by;
-use crate::sidebar;
+use crate::sidebar::{self, text_width};
 use crate::status_bar::{Pace, Standing, current_windows};
 use crate::style::{self, Pressable as _, Typed as _};
 
@@ -33,12 +33,20 @@ const BESIDE: f32 = 900.;
 /// The widest its content gets.
 const WIDEST: f32 = 1080.;
 
-/// The chart's height without the days under it, and the room for the
+/// The chart's height without the labels under it, and the room for the
 /// figures beside its lines.
 const PLOT: f32 = 140.;
 const AXIS: f32 = 44.;
 /// Days a chart names each of; one with more names one a week.
 const NAMED_DAYS: usize = 14;
+/// The room that the name of a week needs, and a month's.
+const WEEK_NAME: f32 = 44.;
+const MONTH_NAME: f32 = 34.;
+/// The page's margins, the space between the chart and its table where they
+/// are beside each other, and the table's part of the width there.
+const MARGIN: f32 = 16.;
+const BETWEEN: f32 = 28.;
+const TABLE: f32 = 0.46;
 
 /// What fits at the page's width.
 #[derive(Clone, Copy)]
@@ -46,6 +54,8 @@ struct Fits {
     cards: bool,
     columns: bool,
     beside: bool,
+    /// The width of the chart's bars together.
+    bars: f32,
 }
 
 type Now = DateTime<Local>;
@@ -72,6 +82,7 @@ fn dollars(sum: &Sum) -> String {
         Some(..=0.) if sum.partial() => "–".to_owned(),
         Some(..0.005) if sum.partial() => "≥ <$0.01".to_owned(),
         Some(cost) if sum.partial() => format!("≥ {}", cost_amount(cost)),
+        Some(..=0.) => "$0".to_owned(),
         Some(..0.005) => "<$0.01".to_owned(),
         Some(cost) => cost_amount(cost),
     }
@@ -79,16 +90,16 @@ fn dollars(sum: &Sum) -> String {
 
 /// What a tooltip says of a cost that is partly from the price list.
 fn listed(sum: &Sum) -> Option<&'static str> {
-    (sum.listed).then_some(
-        "The agent doesn't say what all of it cost, so the rest is from models.dev's prices.",
-    )
-}
-
-fn counted(n: usize, one: &str) -> String {
-    match n {
-        1 => format!("1 {one}"),
-        n => format!("{n} {one}s"),
-    }
+    let shown = sum.listed && cost_in_words(&sum.usage()).is_some();
+    shown.then_some(match sum.partial() {
+        false => {
+            "The agent doesn't say what all of it cost, so the rest is from models.dev's prices."
+        }
+        true => {
+            "The agent doesn't say what all of it cost. Some of the rest has no known price, and \
+             some is from models.dev's prices."
+        }
+    })
 }
 
 /// `sum` as the context meter's popover tells it.
@@ -111,16 +122,86 @@ fn agents_own(whole: &ChatUsage, sum: &Sum) -> ChatUsage {
 fn period(asked: Asked, report: &UsageReport) -> Option<String> {
     let from = at(report.from_ms)?;
     let to = at(report.to_ms - 1)?;
-    let days = match (from.year(), from.month()) == (to.year(), to.month()) {
-        true if from.day() == to.day() => to.format("%-d %b").to_string(),
-        true => format!("{}–{}", from.format("%-d"), to.format("%-d %b")),
-        false => format!("{} – {}", from.format("%-d %b"), to.format("%-d %b")),
-    };
+    let days = dates(from, to);
     Some(match asked.range {
         Range::Week => format!("since {}", from.format("%a %-d %b, %-H:%M")),
         Range::LastWeek => format!("{days}, reset to reset"),
-        Range::SevenDays | Range::ThirtyDays => days,
+        Range::SevenDays | Range::ThirtyDays | Range::NinetyDays => days,
+        Range::All => format!("since {}", from.format("%-d %b %Y")),
     })
+}
+
+fn dates(from: Now, to: Now) -> String {
+    match (from.year(), from.month()) == (to.year(), to.month()) {
+        true if from.day() == to.day() => to.format("%-d %b").to_string(),
+        true => format!("{}–{}", from.format("%-d"), to.format("%-d %b")),
+        false => format!("{} – {}", from.format("%-d %b"), to.format("%-d %b")),
+    }
+}
+
+/// What a bar that starts at `from` is of, up to the `next` one or `now`, or
+/// the range's `end` if that is over. One that the range cuts off says so.
+fn bar_title(bar: Bar, from: Now, next: Option<Now>, end: Option<Now>, now: Now) -> String {
+    let whole = midnight(from.date_naive()) == Some(from.timestamp_millis());
+    let day = |form: &str| from.format(form).to_string();
+    match bar {
+        Bar::Day => {
+            let name = day("%a %-d %b");
+            let on_it = |at: &Now| at.date_naive() == from.date_naive();
+            let until = end
+                .filter(on_it)
+                .map(|end| end.format("until %-H:%M").to_string());
+            match (whole, until) {
+                (false, None) => format!("{name}, from {}", from.format("%-H:%M")),
+                (false, Some(until)) => format!("{name}, from {} {until}", from.format("%-H:%M")),
+                (true, Some(until)) => format!("{name}, {until}"),
+                (true, None) if on_it(&now) => format!("{name}, until now"),
+                (true, None) => name,
+            }
+        }
+        Bar::Week => {
+            let last = next.map_or(now, |next| next - chrono::Duration::milliseconds(1));
+            let days = (last.date_naive() - from.date_naive()).num_days() + 1;
+            match next {
+                None => format!("{}, until now", dates(from, last)),
+                Some(_) if days < 7 => {
+                    format!("{}, {}", dates(from, last), counted(days as usize, "day"))
+                }
+                Some(_) => dates(from, last),
+            }
+        }
+        Bar::Month => {
+            let name = day("%B %Y");
+            match (from.day() == 1, next) {
+                (true, Some(_)) => name,
+                (true, None) => format!("{name}, until now"),
+                (false, Some(_)) => format!("{name}, from {}", day("%-d %b")),
+                (false, None) => format!("{name}, from {} until now", day("%-d %b")),
+            }
+        }
+    }
+}
+
+/// The names under bars that start at `starts` in `width` for them all, as
+/// many as fit. January goes by its year.
+fn bar_names(bar: Bar, starts: &[Option<Now>], width: f32, wide: bool) -> Vec<Option<String>> {
+    let count = starts.len();
+    // Every how many of them have a name of `room`.
+    let step = |room: f32| (room * count as f32 / width.max(1.)).ceil().max(1.) as usize;
+    let form = |n: usize, at: &Now| match bar {
+        Bar::Day if count <= NAMED_DAYS => Some(if wide { "%a %-d" } else { "%a" }),
+        Bar::Day => (count - 1 - n).is_multiple_of(7).then_some("%-d %b"),
+        Bar::Week => ((count - 1 - n).is_multiple_of(step(WEEK_NAME))).then_some("%-d %b"),
+        Bar::Month => {
+            // So many that the same months have one each year.
+            let step = [1, 2, 3, 4, 6].into_iter().find(|s| *s >= step(MONTH_NAME));
+            let named = (at.month0() as usize).is_multiple_of(step.unwrap_or(12));
+            named.then_some(if at.month() == 1 { "%Y" } else { "%b" })
+        }
+    };
+    (starts.iter().enumerate())
+        .map(|(n, at)| at.and_then(|at| Some(at.format(form(n, &at)?).to_string())))
+        .collect()
 }
 
 fn heading(text: impl Into<SharedString>) -> Div {
@@ -203,10 +284,17 @@ impl UsagePage {
             0. => window.viewport_size().width / px(1.) - 336.,
             width => width,
         };
+        let beside = width >= BESIDE;
+        let content = (width - 2. * MARGIN).min(WIDEST);
+        let chart = match beside {
+            true => content * (1. - TABLE) - BETWEEN,
+            false => content,
+        };
         Fits {
             cards: width >= CARDS,
             columns: width >= COLUMNS,
-            beside: width >= BESIDE,
+            beside,
+            bars: chart - AXIS,
         }
     }
 
@@ -218,14 +306,15 @@ impl UsagePage {
         let items: Vec<MenuItem<Pick>> = match which {
             Menu::Range => {
                 let past = (self.drawn.as_ref()).is_some_and(|d| d.report.last_week);
-                let ranges: &[Range] = match self.tab {
+                let weeks: &[Range] = match self.tab {
                     Some(Harness::Claude) if past || self.range == Range::LastWeek => {
-                        &[Range::Week, Range::LastWeek, Range::ThirtyDays]
+                        &[Range::Week, Range::LastWeek]
                     }
-                    Some(Harness::Claude) => &[Range::Week, Range::ThirtyDays],
-                    _ => &[Range::SevenDays, Range::ThirtyDays],
+                    Some(Harness::Claude) => &[Range::Week],
+                    _ => &[Range::SevenDays],
                 };
-                (ranges.iter())
+                (weeks.iter())
+                    .chain(&[Range::ThirtyDays, Range::NinetyDays, Range::All])
                     .map(|r| item(r.label(), self.range == *r, Pick::Range(*r)))
                     .collect()
             }
@@ -342,6 +431,8 @@ impl UsagePage {
         };
         let period = (self.drawn.as_ref())
             .filter(|d| d.asked == asked)
+            // Without any, all time starts nowhere.
+            .filter(|d| asked.range != Range::All || !d.report.uses.is_empty())
             .and_then(|d| period(asked, &d.report));
         div()
             .flex_none()
@@ -437,7 +528,7 @@ impl UsagePage {
             }
             return out;
         };
-        if drawn.asked.range == Range::ThirtyDays {
+        if !drawn.asked.range.is_week() {
             return out;
         }
         let name = harness::short_name(harness);
@@ -645,7 +736,7 @@ impl UsagePage {
             .into_any_element()
     }
 
-    fn chart(&self, drawn: &Drawn, fits: Fits, now: Now) -> Div {
+    fn chart(&self, drawn: &Drawn, fits: Fits, now: Now, window: &Window) -> Div {
         let (report, figures) = (&*drawn.report, &*drawn.figures);
         let most = (figures.days.iter()).map(Sum::new_tokens).max();
         let (step, lines) = scale(most.unwrap_or(0));
@@ -697,8 +788,24 @@ impl UsagePage {
                 day = next;
             }
         }
+        let bar = drawn.asked.range.bar();
+        let widest = match bar {
+            Bar::Day => 24.,
+            Bar::Week | Bar::Month => 40.,
+        };
+        let names = bar_names(bar, &days, fits.bars, fits.cards);
+        let nexts: Vec<Option<Now>> = days.iter().skip(1).copied().chain([None]).collect();
+        let end = (at(report.to_ms)).filter(|_| drawn.asked.range == Range::LastWeek);
+        // Under the middle of its bar, the name of one of the last may stick
+        // out of the chart.
         let count = days.len();
-        let columns = days.into_iter().enumerate().map(|(n, day)| {
+        let width = fits.bars / count.max(1) as f32;
+        let sticks_out = |n: usize, name: &str| {
+            let room = text_width(window, name, style::ty::CAPTION, FontWeight::NORMAL);
+            width * ((count - n) as f32 - 0.5) < room / 2.
+        };
+        let bars = days.into_iter().zip(nexts).zip(names).enumerate();
+        let columns = bars.map(|(n, ((day, next), label))| {
             let used = figures.days.get(n);
             let shown: Vec<&Series> = (figures.series.iter())
                 .filter(|s| s.days.get(n).is_some_and(|d| d.new_tokens() > 0))
@@ -725,18 +832,7 @@ impl UsagePage {
                         .bg(self.slots.color(&series.of)),
                 )
             });
-            let title = match day {
-                Some(day) => {
-                    let whole = midnight(day.date_naive()) == Some(day.timestamp_millis());
-                    let name = day.format("%a %-d %b");
-                    match (whole, day.date_naive() == now.date_naive()) {
-                        (false, _) => format!("{name}, from {}", day.format("%-H:%M")),
-                        (true, true) => format!("{name}, until now"),
-                        (true, false) => name.to_string(),
-                    }
-                }
-                None => String::new(),
-            };
+            let title = day.map_or_else(String::new, |day| bar_title(bar, day, next, end, now));
             let tip = match used {
                 None => UsageTip {
                     title: title.into(),
@@ -773,15 +869,6 @@ impl UsagePage {
                     }
                 }
             };
-            let named = count <= NAMED_DAYS || (count - 1 - n).is_multiple_of(7);
-            let label = day.filter(|_| named).map(|day| {
-                let form = match (count <= NAMED_DAYS, fits.cards) {
-                    (true, true) => "%a %-d",
-                    (true, false) => "%a",
-                    (false, _) => "%-d %b",
-                };
-                day.format(form).to_string()
-            });
             div()
                 .id(("usage-day", n))
                 .relative()
@@ -800,7 +887,7 @@ impl UsagePage {
                         .child(
                             div()
                                 .w(relative(0.62))
-                                .max_w(style::r(24.))
+                                .max_w(style::r(widest))
                                 .min_w(style::r(4.))
                                 .h_full()
                                 .flex()
@@ -813,11 +900,21 @@ impl UsagePage {
                         .h(style::r(20.))
                         .pt(style::space::S4)
                         .flex()
-                        .justify_center()
+                        .map(
+                            |d| match label.as_ref().is_some_and(|name| sticks_out(n, name)) {
+                                true => d.justify_end(),
+                                false => d.justify_center(),
+                            },
+                        )
                         .ty(style::ty::CAPTION)
                         .text_color(style::faint())
                         .whitespace_nowrap()
-                        .children(label.map(|label| div().flex_none().child(label))),
+                        .children(label.map(|label| {
+                            div()
+                                .flex_none()
+                                .debug_selector(|| format!("usage-bar-name-{n}"))
+                                .child(label)
+                        })),
                 )
         });
         div()
@@ -828,7 +925,11 @@ impl UsagePage {
                     .justify_between()
                     .flex_wrap()
                     .gap_x(style::space::S12)
-                    .child(heading("New tokens per day"))
+                    .child(heading(match bar {
+                        Bar::Day => "New tokens per day",
+                        Bar::Week => "New tokens per week",
+                        Bar::Month => "New tokens per month",
+                    }))
                     .child(
                         div()
                             .min_w_0()
@@ -849,6 +950,7 @@ impl UsagePage {
                     .relative()
                     .mt(style::r(12.))
                     .h(style::r(PLOT + 20.))
+                    .debug_selector(|| "usage-chart".to_owned())
                     .children(lines)
                     .child(
                         div()
@@ -899,11 +1001,15 @@ impl UsagePage {
                     .child(cell(COST, style::faint(), "Est. cost")),
             )
             .children(figures.series.iter().map(|series| {
+                let chats = match series.at_most {
+                    true => format!("up to {}", series.chats),
+                    false => series.chats.to_string(),
+                };
                 let tip = UsageTip {
                     title: series.name.clone().into(),
                     sections: vec![Section {
                         heading: None,
-                        figures: std::iter::once(figure("Chats", series.chats.to_string()))
+                        figures: std::iter::once(figure("Chats", chats))
                             .chain(usage_figures(&series.sum))
                             .collect(),
                     }],
@@ -944,12 +1050,14 @@ impl UsagePage {
     fn chat_list(&self, drawn: &Drawn, fits: Fits, cx: &Context<Self>) -> Div {
         let figures = &*drawn.figures;
         let limit = figures.split_limit;
-        let total = figures.chats.len();
+        let total = figures.chats.iter().map(|c| c.chat.count).sum();
         let with_workers = figures.chats.iter().any(|c| !c.workers.is_empty());
         let head = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(style::space::S12)
+            .gap_x(style::space::S12)
+            .gap_y(style::space::S6)
             .mb(style::space::S6)
             .child(heading(match limit {
                 true => "Chats that used the most of it",
@@ -994,6 +1102,7 @@ impl UsagePage {
                     .child(cell(LAST, style::faint(), "Last"))
             });
         let most = (figures.chats.iter())
+            .filter(|c| c.chat.opens != Opens::Together)
             .map(|c| c.sum.score(limit))
             .fold(0., f64::max);
         let now_ms = sidebar::now_ms();
@@ -1020,11 +1129,12 @@ impl UsagePage {
                 out.push(rows.worker(key, worker, cx));
             }
             if led.workers.len() > shown {
-                let left = counted(led.workers.len() - shown, "more worker");
+                let left = led.workers[shown..].iter().map(|w| w.count).sum();
+                let left = counted(left, "more worker");
                 out.push(rows.more(Line::MoreWorkers(key.clone()), left, true, cx));
             }
         }
-        if total > self.chats {
+        if figures.chats.len() > self.chats {
             out.push(rows.more(Line::MoreChats, "Show more".to_owned(), false, cx));
         }
         div()
@@ -1036,7 +1146,7 @@ impl UsagePage {
     }
 
     /// The page under its toolbar.
-    fn content(&self, drawn: &Drawn, fits: Fits, cx: &Context<Self>) -> Div {
+    fn content(&self, drawn: &Drawn, fits: Fits, window: &Window, cx: &Context<Self>) -> Div {
         let now = sidebar::local_now();
         let report = &*drawn.report;
         let page = div()
@@ -1067,14 +1177,14 @@ impl UsagePage {
         let two = match fits.beside {
             true => div()
                 .flex()
-                .gap(style::r(28.))
-                .child(self.chart(drawn, fits, now).flex_1().min_w_0())
-                .child(self.breakdown(drawn, fits).flex_none().w(relative(0.46))),
+                .gap(style::r(BETWEEN))
+                .child(self.chart(drawn, fits, now, window).flex_1().min_w_0())
+                .child(self.breakdown(drawn, fits).flex_none().w(relative(TABLE))),
             false => div()
                 .flex()
                 .flex_col()
                 .gap(style::space::S20)
-                .child(self.chart(drawn, fits, now))
+                .child(self.chart(drawn, fits, now, window))
                 .child(self.breakdown(drawn, fits)),
         };
         page.child(two)
@@ -1251,7 +1361,7 @@ impl Rows<'_> {
                 title: led.chat.title.clone().into(),
                 sum: &led.sum,
                 last_ms: led.last_ms,
-                workers: led.workers.len(),
+                workers: led.worker_count(),
                 under: false,
             },
             cx,
@@ -1338,16 +1448,18 @@ impl Rows<'_> {
             .relative()
             .children(maybe_target(|| name))
             .when(selected, |d| d.bg(style::sel()).child(self.revealing()))
-            .cursor_pointer()
-            .tinted()
+            .when(chat.opens == Opens::Yes, |d| {
+                d.cursor_pointer().tinted().on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.act(clicked.clone(), cx);
+                    },
+                ))
+            })
             .ty(if under {
                 style::ty::LABEL
             } else {
                 style::ty::UI
             })
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.act(clicked.clone(), cx);
-            }))
             .tooltip_beside(move |_, cx| tip.view(cx))
             .child(chevron)
             .child(harness::mark(
@@ -1367,22 +1479,26 @@ impl Rows<'_> {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_color(if under {
-                                style::text2()
-                            } else {
-                                style::strong()
+                            .text_color(match (chat.opens, under) {
+                                (Opens::Deleted | Opens::Together, _) => style::muted(),
+                                (_, true) => style::text2(),
+                                (_, false) => style::strong(),
                             })
                             .child(title),
                     )
-                    .when(!under && self.fits.columns, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .text_color(style::faint())
-                                .child(chat.project.clone())
-                                .beside(style::ty::CAPTION, style::ty::UI),
-                        )
-                    })
+                    // Its lead may have others from several projects.
+                    .when(
+                        self.fits.columns && (!under || chat.opens == Opens::Together),
+                        |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(style::faint())
+                                    .child(chat.project.clone())
+                                    .beside(style::ty::CAPTION, style::ty::UI),
+                            )
+                        },
+                    )
                     .when(workers > 0, |d| {
                         d.child(
                             div()
@@ -1409,7 +1525,9 @@ impl Rows<'_> {
                                     .w(relative(share.clamp(0.02, 1.)))
                                     .rounded(px(2.))
                                     .bg(style::muted()),
-                            ),
+                            )
+                            // Several together don't compare to one.
+                            .when(chat.opens == Opens::Together, |d| d.invisible()),
                     )
                 })
                 .child(cell(
@@ -1442,6 +1560,7 @@ impl Rows<'_> {
         }
         let whole = chat.whole.as_ref().filter(|_| workers == 0);
         let heading = match (workers, whole) {
+            _ if chat.count > 1 => "Used by these together",
             (0, None) => "Used by this chat",
             (0, Some(_)) => "Used by this chat in this time",
             _ => "Used by this chat and its workers",
@@ -1452,7 +1571,11 @@ impl Rows<'_> {
         }];
         sections.extend(whole.map(|whole| {
             Section {
-                heading: Some("Used by this chat in all".into()),
+                heading: Some(match chat.harness {
+                    // As its context meter has it.
+                    Harness::Agy => "In all, without any subagents".into(),
+                    _ => "Used by this chat in all".into(),
+                }),
                 figures: (usage_rows(&agents_own(whole, sum)).into_iter())
                     .map(|(label, value)| figure(label, value))
                     .collect(),
@@ -1462,17 +1585,7 @@ impl Rows<'_> {
             title: chat.title.clone().into(),
             place: Some(place.join(" · ").into()),
             sections,
-            foot: Some(
-                match (&chat.key, sum.listed) {
-                    (ChatKey::Chasm(_), false) => "Opens the chat",
-                    (ChatKey::Chasm(_), true) => {
-                        "The agent doesn't say what all of it cost, so the rest is from \
-                         models.dev's prices. Its context meter leaves that out. Opens the chat"
-                    }
-                    (ChatKey::Outside(..), _) => "Ran outside Chasm. Opens in History",
-                }
-                .into(),
-            ),
+            foot: Some(foot(chat, sum).into()),
         }
     }
 
@@ -1524,11 +1637,38 @@ impl Rows<'_> {
     }
 }
 
+/// What a chat's tooltip says of its figures, where they aren't those of its
+/// context meter, and of opening it.
+fn foot(chat: &Chat, sum: &Sum) -> String {
+    let metered = matches!(chat.key, ChatKey::Chasm(_)) && chat.opens == Opens::Yes;
+    let mut out = Vec::new();
+    if matches!(chat.key, ChatKey::Outside(..)) {
+        out.push("Ran outside Chasm.");
+    } else {
+        if let Some(why) = listed(sum) {
+            out.push(why);
+            out.extend(metered.then_some("Its context meter leaves that out."));
+        }
+    }
+    if metered && chat.harness == Harness::Agy {
+        out.push("Subagents it ran are counted here, but not in its context meter.");
+    }
+    out.push(match (chat.opens, &chat.key) {
+        (Opens::Yes, ChatKey::Outside(..)) => "Opens in History",
+        (Opens::Yes, _) => "Opens the chat",
+        (Opens::Deleted, _) => "You deleted it, so only what it used is kept.",
+        (Opens::Gone, _) => "Its log is gone, so it can't be opened.",
+        (Opens::Together, _) => "Only those that used the most are listed by themselves.",
+    });
+    out.join(" ")
+}
+
 /// What a line is called among the page's elements.
 fn row_name(line: &Line) -> String {
     let key = |key: &ChatKey| match key {
         ChatKey::Chasm(id) => id.to_string(),
         ChatKey::Outside(harness, id) => format!("{}-{id}", harness.as_str()),
+        ChatKey::Together(at) => format!("others-{at}"),
     };
     match line {
         Line::Chat(of) => format!("usage-chat-{}", key(of)),
@@ -1584,10 +1724,10 @@ impl Render for UsagePage {
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
-                        .px(style::space::S16)
+                        .px(style::r(MARGIN))
                         .pt(style::space::S16)
                         .pb(style::r(24.))
-                        .child(self.content(drawn, fits, cx)),
+                        .child(self.content(drawn, fits, window, cx)),
                 )
                 .child(scroll_edges("usage-edges", &self.scroll))
                 .into_any_element(),
@@ -1660,9 +1800,22 @@ pub(super) mod tests {
             ["–", "<0.1%", "~0.1%", "~9.9%", "~10%", "~37%"]
         );
         assert_eq!(
-            [None, Some(0.001), Some(2.5), Some(99.996), Some(12345.6)].map(cost),
-            ["–", "<$0.01", "$2.50", "$100", "$12,346"]
+            [
+                None,
+                Some(0.),
+                Some(0.001),
+                Some(2.5),
+                Some(99.996),
+                Some(12345.6)
+            ]
+            .map(cost),
+            ["–", "$0", "<$0.01", "$2.50", "$100", "$12,346"]
         );
+        let free = Sum {
+            cost: Some(0.),
+            ..Sum::default()
+        };
+        assert_eq!(cost_in_words(&free.usage()).unwrap(), "$0");
         // What is known may be next to nothing of it.
         for (cost, column, text) in [
             (0.001, "≥ <$0.01", "at least a fraction of a cent"),
@@ -1675,6 +1828,128 @@ pub(super) mod tests {
             };
             assert_eq!(dollars(&sum), column);
             assert_eq!(cost_in_words(&sum.usage()).unwrap(), text);
+        }
+    }
+
+    fn on(y: i32, m: u32, d: u32, hour: u32) -> Now {
+        let day = chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        (day.and_hms_opt(hour, 0, 0).unwrap())
+            .and_local_timezone(Local)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_bar_says_what_it_is_of() {
+        let now = on(2026, 12, 23, 15);
+        let title = |bar, from, next| bar_title(bar, from, next, None, now);
+        let today = on(2026, 12, 23, 0);
+        assert_eq!(title(Bar::Day, today, None), "Wed 23 Dec, until now");
+        // The last limit week ended today, some day before, or at midnight.
+        let ended = |from, end| bar_title(Bar::Day, from, None, Some(end), now);
+        assert_eq!(ended(today, on(2026, 12, 23, 9)), "Wed 23 Dec, until 9:00");
+        let monday = on(2026, 12, 21, 0);
+        assert_eq!(ended(monday, on(2026, 12, 21, 9)), "Mon 21 Dec, until 9:00");
+        assert_eq!(ended(monday, on(2026, 12, 22, 0)), "Mon 21 Dec");
+        assert_eq!(
+            ended(on(2026, 12, 21, 8), on(2026, 12, 21, 9)),
+            "Mon 21 Dec, from 8:00 until 9:00"
+        );
+        let week = |from, next| title(Bar::Week, from, next);
+        let monday = on(2026, 10, 5, 0);
+        assert_eq!(week(monday, Some(on(2026, 10, 12, 0))), "5–11 Oct");
+        // Cut off by the range's start, and by now.
+        assert_eq!(
+            week(on(2026, 9, 30, 0), Some(monday)),
+            "30 Sep – 4 Oct, 5 days"
+        );
+        assert_eq!(week(on(2026, 12, 21, 0), None), "21–23 Dec, until now");
+        let month = |from, next| title(Bar::Month, from, next);
+        let december = on(2026, 12, 1, 0);
+        assert_eq!(month(on(2026, 11, 1, 0), Some(december)), "November 2026");
+        assert_eq!(
+            month(on(2026, 11, 12, 9), Some(december)),
+            "November 2026, from 12 Nov"
+        );
+        assert_eq!(month(december, None), "December 2026, until now");
+        assert_eq!(
+            month(on(2026, 12, 2, 9), None),
+            "December 2026, from 2 Dec until now"
+        );
+    }
+
+    #[test]
+    fn as_many_bars_are_named_as_fit() {
+        let names = |bar, starts: &[Now], width| -> Vec<String> {
+            let starts: Vec<_> = starts.iter().copied().map(Some).collect();
+            (bar_names(bar, &starts, width, true).into_iter())
+                .map(Option::unwrap_or_default)
+                .collect()
+        };
+        let months: Vec<Now> = (0..15)
+            .map(|n| on(2025 + (9 + n) / 12, (9 + n) as u32 % 12 + 1, 1, 0))
+            .collect();
+        assert_eq!(
+            names(Bar::Month, &months[..4], 500.),
+            ["Oct", "Nov", "Dec", "2026"]
+        );
+        let few: Vec<_> = (names(Bar::Month, &months, 200.).into_iter())
+            .filter(|n| !n.is_empty())
+            .collect();
+        assert_eq!(few, ["Oct", "2026", "Apr", "Jul", "Oct"]);
+        let weeks: Vec<Now> = [5, 12, 19, 26].map(|d| on(2026, 10, d, 0)).into();
+        assert_eq!(
+            names(Bar::Week, &weeks, 500.),
+            ["5 Oct", "12 Oct", "19 Oct", "26 Oct"]
+        );
+        assert_eq!(names(Bar::Week, &weeks, 100.), ["", "12 Oct", "", "26 Oct"]);
+    }
+
+    #[test]
+    fn a_tooltip_says_why_a_chat_differs_or_doesn_t_open() {
+        let chat = Chat {
+            key: ChatKey::Together(0),
+            opens: Opens::Yes,
+            count: 1,
+            harness: Harness::Agy,
+            title: String::new(),
+            project: String::new(),
+            sum: Sum::default(),
+            models: Vec::new(),
+            last_ms: 0,
+            whole: None,
+        };
+        let of = |key: ChatKey, opens| {
+            let chat = Chat {
+                key,
+                opens,
+                ..chat.clone()
+            };
+            foot(&chat, &Sum::default())
+        };
+        let chasm = ChatKey::Chasm("01K0A7Z8B4C5D6E7F8G9HJKM00".parse().unwrap());
+        let outside = ChatKey::Outside(Harness::Agy, "x".into());
+        let priced = |cost| Sum {
+            cost: Some(cost),
+            unpriced: true,
+            listed: true,
+            ..Sum::default()
+        };
+        let whole = Sum {
+            unpriced: false,
+            ..priced(1.)
+        };
+        assert!(listed(&whole).unwrap().contains("the rest is from"));
+        // Not all of the rest has a price.
+        assert!(listed(&priced(1.)).unwrap().contains("no known price"));
+        // No cost shows.
+        assert_eq!(dollars(&priced(0.)), "–");
+        assert!(listed(&priced(0.)).is_none());
+        assert!(of(chasm.clone(), Opens::Yes).contains("Subagents"));
+        assert!(!of(outside.clone(), Opens::Yes).contains("Subagents"));
+        for key in [chasm, outside] {
+            for opens in [Opens::Deleted, Opens::Gone] {
+                assert!(!of(key.clone(), opens).contains("Opens"));
+            }
         }
     }
 }

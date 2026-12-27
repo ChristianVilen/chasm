@@ -79,10 +79,15 @@ The right side of the bottom status bar shows live plan usage meters for the **a
 
 Click a provider's meter, or run **Show usage** from the command palette, to see which chats, projects and models used up its weekly limit, day by day. Another tab shows all agents together.
 
+Choose the time from the menu at the top left: the current or last week of Claude Code's limit, the last 7 days for the other agents, and for all of them the last 30 or 90 days or all time. The chart shows days, or weeks for 90 days and months for all time.
+
 - **Tokens**: The bars and the **New** column count uncached input and output. Input read from the cache has a column of its own.
 - **Share of the limit**: For Claude Code, each chat shows roughly how much of the weekly limit it took, marked `~`. It is an estimate: Claude only reports the total, so each rise is split between the chats that ran since the last report, by what they cost.
 - **Cost**: An estimate at API prices, which isn't what a subscription charges. It is the agent's own where it gives one, and otherwise worked out from the prices on [models.dev](https://models.dev). Chasm ships a copy of them and fetches newer ones at most once a day, while you use the page. A model without a known price shows no cost.
 - **Sessions outside Chasm**: Older sessions, and those run in a terminal, are read from the agents' own logs in the background. Clicking one opens it in History.
+- **How far back it goes**: As far as the agents' logs do when Chasm first reads them. From then on Chasm keeps the figures itself, on your computer and without a time limit, so they stay when an agent cleans up its old logs. Such a chat keeps its title, but can't be opened any more.
+- **Deleted sessions**: Deleting one in History erases its title. What it used still counts, for the same project, and it is listed as **Deleted chat**.
+- **Long lists**: The chats that used the most are listed one by one. The rest are added up by project at the end of the list.
 - **Workers**: Agents that a chat started count towards it. You can also list every chat by itself.
 
 ## Session history & search

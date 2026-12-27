@@ -30,7 +30,8 @@ pub enum UsageRange {
     /// Since the harness's weekly limit last reset; the last seven days
     /// while that isn't known.
     LimitWeek {},
-    /// The week that ended with that reset.
+    /// The week that ended with that reset, if [`UsageReport::last_week`];
+    /// else the last seven days.
     LastLimitWeek {},
     /// Today and the days before it, this many together.
     Days { days: u32 },
@@ -61,7 +62,8 @@ pub struct UsageReport {
     /// The weekly limit of the range, when the range is a week of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<UsageWeek>,
-    /// The week before the current one can be asked for.
+    /// [`UsageRange::LastLimitWeek`] can be asked for: the week before the
+    /// current one, or the one that just ended, is known.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last_week: bool,
     /// Older sessions are still being read, so figures grow.

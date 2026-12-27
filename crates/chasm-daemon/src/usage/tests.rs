@@ -1061,6 +1061,37 @@ fn calls_with_a_known_cost_keep_it_beside_those_without() {
     );
 }
 
+#[test]
+fn the_last_limit_week_is_offered_when_there_is_one() {
+    let offered = |resets: &[i64], now: i64| {
+        let mut w = World::new();
+        w.call("a", 1, T - 100 * DAY, 1);
+        for at in resets {
+            w.limit(*at, 50, at - HOUR);
+        }
+        let last = w.report(UsageRange::LastLimitWeek {}, now);
+        for range in [UsageRange::LimitWeek {}, WEEK] {
+            assert_eq!(w.report(range, now).last_week, last.last_week);
+        }
+        assert_eq!(last.last_week, last.limit.is_some());
+        last.limit
+            .map(|l| (l.resets_at_ms, last.from_ms, last.to_ms))
+    };
+    let week = |at: i64| Some((at, at - 7 * DAY, at));
+    assert_eq!(offered(&[], T), None);
+    assert_eq!(offered(&[T + DAY], T), None);
+    // It just ended, and nothing is known of the next yet.
+    assert_eq!(offered(&[T], T + HOUR), week(T));
+    assert_eq!(offered(&[T - 7 * DAY, T], T + HOUR), week(T));
+    assert_eq!(offered(&[T, T + 7 * DAY], T + HOUR), week(T));
+    // The next began some days after it.
+    assert_eq!(offered(&[T, T + 10 * DAY], T + 4 * DAY), week(T));
+    // A week or more went by with none.
+    assert_eq!(offered(&[T, T + 14 * DAY], T + 8 * DAY), None);
+    assert_eq!(offered(&[T - 7 * DAY, T], T + 7 * DAY), None);
+    assert_eq!(offered(&[T - 107 * DAY, T - 100 * DAY], T), None);
+}
+
 /// A fork still has what it copied once its source is deleted in OpenCode,
 /// whose calls these stay.
 #[test]

@@ -127,6 +127,8 @@ pub struct Series {
     /// For each of the report's days.
     pub days: Vec<Sum>,
     pub chats: usize,
+    /// It may be fewer: of some chats only what they used together is known.
+    pub at_most: bool,
 }
 
 /// A session as it stays the same from one report to the next.
@@ -134,21 +136,40 @@ pub struct Series {
 pub enum ChatKey {
     Chasm(SessionId),
     Outside(Harness, String),
+    /// Several that aren't listed by themselves, by their place in the
+    /// report.
+    Together(u32),
 }
 
 impl ChatKey {
-    fn of(chat: &UsageChat) -> Self {
+    fn of(at: usize, chat: &UsageChat) -> Self {
         match chat.session {
+            _ if chat.together.is_some() => Self::Together(at as u32),
             Some(id) => Self::Chasm(id),
             None => Self::Outside(chat.harness, chat.native_id.clone().unwrap_or_default()),
         }
     }
 }
 
-/// What a chat used, without its workers.
+/// Whether a chat can be opened, or why not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    Yes,
+    /// The user deleted it.
+    Deleted,
+    /// Its log is gone.
+    Gone,
+    /// It is several chats.
+    Together,
+}
+
+/// What a chat used, without its workers, or several chats together.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chat {
     pub key: ChatKey,
+    pub opens: Opens,
+    /// How many chats it is.
+    pub count: usize,
     pub harness: Harness,
     pub title: String,
     pub project: String,
@@ -166,8 +187,15 @@ pub struct Led {
     /// With its workers'.
     pub sum: Sum,
     pub last_ms: i64,
-    /// The one that used the most first.
+    /// The one that used the most first, those that aren't listed by
+    /// themselves last.
     pub workers: Vec<Chat>,
+}
+
+impl Led {
+    pub fn worker_count(&self) -> usize {
+        self.workers.iter().map(|w| w.count).sum()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -176,7 +204,8 @@ pub struct Figures {
     pub days: Vec<Sum>,
     /// The one that used the most first, the rest folded into the last.
     pub series: Vec<Series>,
-    /// The one that used the most first.
+    /// The one that used the most first, those that aren't listed by
+    /// themselves last.
     pub chats: Vec<Led>,
     /// The chats' parts of the limit are known.
     pub split_limit: bool,
@@ -200,6 +229,18 @@ pub fn figures(
         days: vec![Sum::default(); report.days.len()],
         split_limit,
         ..Figures::default()
+    };
+    // Of several chats together, each may have used only some of the models.
+    let mut models: HashMap<u32, HashSet<u32>> = HashMap::new();
+    if split == Split::Model {
+        for used in &report.uses {
+            models.entry(used.chat).or_default().insert(used.model);
+        }
+    }
+    let count_all = |by: &[u32]| {
+        let counts = || by.iter().map(|at| (at, count(&report.chats[*at as usize])));
+        let at_most = counts().any(|(at, n)| n > 1 && models.get(at).is_some_and(|m| m.len() > 1));
+        (counts().map(|(_, n)| n).sum(), at_most)
     };
     let mut series: HashMap<Of, (Series, Vec<u32>)> = HashMap::new();
     for used in &report.uses {
@@ -236,6 +277,7 @@ pub fn figures(
                 sum: Sum::default(),
                 days,
                 chats: 0,
+                at_most: false,
             };
             (series, Vec::new())
         });
@@ -248,11 +290,12 @@ pub fn figures(
             .map(|(mut series, mut by)| {
                 by.sort_unstable();
                 by.dedup();
-                series.chats = by.len();
+                (series.chats, series.at_most) = count_all(&by);
                 (series, by)
             })
             .collect(),
         split_limit,
+        count_all,
     );
     out.chats = match workers_with_lead {
         true => led(report, chats),
@@ -266,13 +309,24 @@ pub fn figures(
             .collect(),
     };
     out.chats.retain(|c| !c.sum.is_empty());
-    out.chats
-        .sort_by(|a, b| rank(&a.sum, &b.sum, split_limit).then(b.last_ms.cmp(&a.last_ms)));
+    let together = |chat: &Chat| chat.opens == Opens::Together;
+    out.chats.sort_by(|a, b| {
+        (together(&a.chat).cmp(&together(&b.chat)))
+            .then(rank(&a.sum, &b.sum, split_limit))
+            .then(b.last_ms.cmp(&a.last_ms))
+    });
     for led in &mut out.chats {
         led.workers.retain(|c| !c.sum.is_empty());
-        (led.workers).sort_by(|a, b| rank(&a.sum, &b.sum, split_limit));
+        (led.workers).sort_by(|a, b| {
+            (together(a).cmp(&together(b))).then(rank(&a.sum, &b.sum, split_limit))
+        });
     }
     out
+}
+
+/// How many chats a line of the report is.
+fn count(chat: &UsageChat) -> usize {
+    chat.together.unwrap_or(1) as usize
 }
 
 fn rank(a: &Sum, b: &Sum, split_limit: bool) -> std::cmp::Ordering {
@@ -281,7 +335,12 @@ fn rank(a: &Sum, b: &Sum, split_limit: bool) -> std::cmp::Ordering {
 }
 
 /// `all` in order, those after the first few as one if there are several.
-fn fold(mut all: Vec<(Series, Vec<u32>)>, split_limit: bool) -> Vec<Series> {
+/// `count` tells how many chats those at some places in the report are.
+fn fold(
+    mut all: Vec<(Series, Vec<u32>)>,
+    split_limit: bool,
+    count: impl Fn(&[u32]) -> (usize, bool),
+) -> Vec<Series> {
     all.retain(|(s, _)| !s.sum.is_empty());
     all.sort_by(|(a, _), (b, _)| {
         rank(&a.sum, &b.sum, split_limit).then_with(|| a.name.cmp(&b.name))
@@ -298,6 +357,7 @@ fn fold(mut all: Vec<(Series, Vec<u32>)>, split_limit: bool) -> Vec<Series> {
             sum: Sum::default(),
             days: vec![Sum::default(); first.days.len()],
             chats: 0,
+            at_most: false,
         };
         let mut chats: Vec<u32> = Vec::new();
         for (series, by) in &rest {
@@ -309,27 +369,39 @@ fn fold(mut all: Vec<(Series, Vec<u32>)>, split_limit: bool) -> Vec<Series> {
         }
         chats.sort_unstable();
         chats.dedup();
-        folded.chats = chats.len();
+        (folded.chats, folded.at_most) = count(&chats);
         out.push(folded);
     }
     out
 }
 
-/// Each of the report's chats with what it used itself.
+/// Each of the report's chats with what it used itself. Several added up are
+/// all in the first of their agent, project and lead, and the others are
+/// empty: the report has them by folder, and a project can have more than one.
 fn chats(
     report: &UsageReport,
     model: &SidebarModel,
     places: &[(String, String)],
     title: &impl Fn(&str) -> String,
 ) -> Vec<Chat> {
-    let mut out: Vec<Chat> = (report.chats.iter().zip(places))
-        .map(|(chat, (_, project))| {
+    let mut out: Vec<Chat> = (report.chats.iter().zip(places).enumerate())
+        .map(|(at, (chat, (_, project)))| {
+            let opens = match chat {
+                c if c.together.is_some() => Opens::Together,
+                c if c.deleted => Opens::Deleted,
+                c if c.gone => Opens::Gone,
+                _ => Opens::Yes,
+            };
             let row = chat.session.and_then(|id| model.agent(id));
             let named = row.map(|r| r.title.as_str()).unwrap_or(&chat.title);
             Chat {
-                key: ChatKey::of(chat),
+                key: ChatKey::of(at, chat),
+                opens,
+                count: count(chat),
                 harness: chat.harness,
                 title: match named.trim() {
+                    _ if opens == Opens::Together => counted(count(chat), "other chat"),
+                    _ if opens == Opens::Deleted => "Deleted chat".to_owned(),
                     "" => format!("Untitled {} chat", harness::short_name(chat.harness)),
                     named => title(named),
                 },
@@ -349,6 +421,29 @@ fn chats(
                 if !chat.models.contains(&name) {
                     chat.models.push(name);
                 }
+            }
+        }
+    }
+    let mut firsts = HashMap::new();
+    for (at, (chat, (project, _))) in report.chats.iter().zip(places).enumerate() {
+        if chat.together.is_none() || out[at].sum.is_empty() {
+            continue;
+        }
+        let first = *(firsts.entry((chat.harness, project, chat.lead))).or_insert(at);
+        if first == at {
+            continue;
+        }
+        let sum = std::mem::take(&mut out[at].sum);
+        let models = std::mem::take(&mut out[at].models);
+        let (count, last_ms) = (out[at].count, out[at].last_ms);
+        let first = &mut out[first];
+        first.sum.add(&sum);
+        first.count += count;
+        first.last_ms = first.last_ms.max(last_ms);
+        first.title = counted(first.count, "other chat");
+        for model in models {
+            if !first.models.contains(&model) {
+                first.models.push(model);
             }
         }
     }
@@ -381,7 +476,10 @@ fn led(report: &UsageReport, chats: Vec<Chat>) -> Vec<Led> {
             })
         })
         .collect();
-    for (at, chat) in chats.into_iter().enumerate() {
+    for (at, mut chat) in chats.into_iter().enumerate() {
+        if roots[at] != at && chat.opens == Opens::Together {
+            chat.title = counted(chat.count, "other worker");
+        }
         if roots[at] != at
             && let Some(lead) = &mut out[roots[at]]
         {
@@ -496,6 +594,13 @@ fn project(model: &SidebarModel, chat: &UsageChat) -> Place {
     }
 }
 
+pub fn counted(n: usize, one: &str) -> String {
+    match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    }
+}
+
 pub fn model_name(id: &str) -> String {
     match id {
         "" => "Not named".to_owned(),
@@ -504,7 +609,7 @@ pub fn model_name(id: &str) -> String {
 }
 
 /// The step between the chart's lines, and how many lines there are above
-/// zero, for days of at most `max` tokens.
+/// zero, for bars of at most `max` tokens.
 pub fn scale(max: u64) -> (u64, u64) {
     let max = max.max(4);
     let mut power = 1;
