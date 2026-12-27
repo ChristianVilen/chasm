@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use chasm_client::{TopicHandle, View};
-use chasm_model::{ActionId, Harness, Item, ItemBody, Notice, SessionId, TurnState};
+use chasm_model::{ActionId, Harness, Item, ItemBody, Notice, SessionId, TurnId, TurnState};
 use chasm_protocol::layout::{
     Axis, Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placed, Placement, Side,
     WorktreeLayout,
@@ -76,8 +76,7 @@ fn send(app: &mut App, session: SessionId, text: &str) {
 
 /// Has the agent note the directory it is in, and waits for the turn's end.
 fn note_dir(fx: &Fixture, app: &mut App, session: SessionId) -> String {
-    let live = || fx.live.live_state(&session.to_string());
-    let (before, last) = (dirs(fx).len(), live().last_turn);
+    let (before, last) = (dirs(fx).len(), last_turn(fx, session));
     send(
         app,
         session,
@@ -86,9 +85,7 @@ fn note_dir(fx: &Fixture, app: &mut App, session: SessionId) -> String {
     wait_until("the agent to note its directory", || {
         dirs(fx).len() > before
     });
-    // The note may be there before chasmd has read that the turn began.
-    wait_until("the turn to begin", || live().last_turn != last);
-    idle(fx, session);
+    idle_after(fx, session, last);
     dirs(fx).pop().unwrap()
 }
 
@@ -107,6 +104,18 @@ fn idle(fx: &Fixture, session: SessionId) {
         let state = fx.live.live_state(&id);
         state.turn == TurnState::Idle {} && state.last_turn.is_some()
     });
+}
+
+fn last_turn(fx: &Fixture, session: SessionId) -> Option<TurnId> {
+    fx.live.live_state(&session.to_string()).last_turn
+}
+
+/// Waits for the end of the turn after `last`. What the agent does in a turn
+/// can show before chasmd has read that the turn began, while the session
+/// still looks idle from the turn before.
+fn idle_after(fx: &Fixture, session: SessionId, last: Option<TurnId>) {
+    wait_until("the turn to begin", || last_turn(fx, session) != last);
+    idle(fx, session);
 }
 
 fn to_new(session: SessionId, name: &str) -> Action {
@@ -231,9 +240,10 @@ fn an_idle_session_moves_to_a_new_branch_with_what_is_its_own() {
     assert_eq!(note_dir(&fx, &mut app, id), root);
     let pid = fx.dir.join("task.pid");
     let task = format!("background echo $$ > {}; exec sleep 300", pid.display());
+    let last = last_turn(&fx, id);
     send(&mut app, id, &task);
     let sleeper = wait_for_pid("the background task", &pid);
-    idle(&fx, id);
+    idle_after(&fx, id, last);
     done(&app.act(Action::RenameSession {
         session: id,
         title: "Mobile".into(),
@@ -279,12 +289,13 @@ fn an_idle_session_moves_to_a_new_branch_with_what_is_its_own() {
         &format!("run pwd -P >> {}/dirs", fx.dir.display()),
     );
     assert_eq!(fx.queued(id).len(), 1, "it waits for the setup");
+    let last = last_turn(&fx, id);
     fx.touch("release");
     assert_eq!(created(&app.ack(op)), (path.clone(), Some(id)));
     wait_until("the prompt to run there", || {
         dirs(&fx) == [root.as_str(), path.as_str()]
     });
-    idle(&fx, id);
+    idle_after(&fx, id, last);
 
     // Its agent was told once, and the chat doesn't show that.
     note_dir(&fx, &mut app, id);
@@ -593,7 +604,6 @@ fn what_cannot_move_is_refused_with_its_reason() {
 }
 
 #[test]
-#[ignore = "flaky"]
 fn a_restart_before_the_move_leaves_the_session_and_after_it_the_setup() {
     let mut fx = Fixture::with_origin("", "topic");
     for n in 0..3 {
@@ -649,6 +659,7 @@ fn a_restart_before_the_move_leaves_the_session_and_after_it_the_setup() {
     let path = fx.path("topic").to_str().unwrap().to_owned();
     assert_eq!(cwd(&fx, id), path);
     assert_eq!(fx.queued(id).len(), 1);
+    let last = last_turn(&fx, id);
     created(&app.act(Action::RetryWorktreeOp {
         op,
         attempt: row.attempt,
@@ -656,7 +667,7 @@ fn a_restart_before_the_move_leaves_the_session_and_after_it_the_setup() {
     wait_until("the prompt to run there", || {
         dirs(&fx).last() == Some(&path)
     });
-    idle(&fx, id);
+    idle_after(&fx, id, last);
     let prompt = format!("run pwd -P >> {}/dirs", fx.dir.display());
     assert_eq!(
         story(&fx, id),
