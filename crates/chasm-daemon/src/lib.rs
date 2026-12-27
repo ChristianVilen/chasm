@@ -100,6 +100,7 @@ mod remote;
 mod remote_launch;
 mod removal;
 mod repos;
+mod request_guard;
 pub mod resume;
 pub(crate) mod rewind;
 pub mod schedule;
@@ -316,9 +317,9 @@ pub struct Shared {
     /// Whether each profile's harnesses are signed in.
     pub(crate) logins: Arc<signin::Logins>,
     /// Per-request serialization and cancellation for durable remote launches.
-    pub(crate) launches: remote_launch::LaunchGuard,
+    pub(crate) launches: request_guard::RequestGuard<chasm_model::ActionId>,
     /// Per-transfer serialization and cancellation for durable file transfers.
-    pub(crate) transfers: transfer::TransferGuard,
+    pub(crate) transfers: request_guard::RequestGuard<String>,
     /// The simulators worktrees have.
     pub(crate) devices: devices::Devices,
 }
@@ -528,8 +529,8 @@ impl Daemon {
             merge_removals: merge_removal::State::default(),
             watches: Arc::default(),
             logins: Arc::default(),
-            launches: remote_launch::LaunchGuard::default(),
-            transfers: transfer::TransferGuard::default(),
+            launches: Default::default(),
+            transfers: Default::default(),
             devices,
         });
         shared.engine.secrets.start(Arc::downgrade(&shared));

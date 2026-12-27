@@ -39,11 +39,9 @@ use serde::{Deserialize, Serialize};
 use crate::command::{internal, rejected};
 use crate::{Shared, now_ms};
 
-mod guard;
 mod manifest;
 mod store;
 
-pub(crate) use self::guard::TransferGuard;
 #[cfg(test)]
 use self::manifest::sha256_hex;
 use self::manifest::{
@@ -619,22 +617,19 @@ fn prepare_outgoing(
     is_return: bool,
 ) -> Result<(TransferRecord, TransferManifest), Rejection> {
     wt::validate_transfer_id(&transfer_id.0).map_err(err_internal)?;
-    let guard_entry = shared.transfers.entry(&transfer_id.0);
-    let _guard = guard_entry.exec.lock().unwrap_or_else(|e| e.into_inner());
-    let res = prepare_outgoing_locked(
-        shared,
-        transfer_id,
-        project,
-        worktree,
-        token,
-        force_seed,
-        candidate_bases,
-        departure_transfer_id,
-        is_return,
-    );
-    drop(_guard);
-    shared.transfers.remove_if_idle(&transfer_id.0);
-    res
+    shared.transfers.run(&transfer_id.0, |_| {
+        prepare_outgoing_locked(
+            shared,
+            transfer_id,
+            project,
+            worktree,
+            token,
+            force_seed,
+            candidate_bases,
+            departure_transfer_id,
+            is_return,
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -916,12 +911,9 @@ fn import_staged(
     manifest: &TransferManifest,
 ) -> Result<TransferRecord, Rejection> {
     wt::validate_transfer_id(&transfer_id.0).map_err(err_internal)?;
-    let guard_entry = shared.transfers.entry(&transfer_id.0);
-    let _guard = guard_entry.exec.lock().unwrap_or_else(|e| e.into_inner());
-    let res = import_staged_locked(shared, transfer_id, project, expected_ref, manifest);
-    drop(_guard);
-    shared.transfers.remove_if_idle(&transfer_id.0);
-    res
+    shared.transfers.run(&transfer_id.0, |_| {
+        import_staged_locked(shared, transfer_id, project, expected_ref, manifest)
+    })
 }
 
 fn import_staged_locked(
@@ -1302,19 +1294,9 @@ fn reserve_and_setup(
     trust_setup: bool,
 ) -> Result<(TransferRecord, Vec<String>), Rejection> {
     wt::validate_transfer_id(&transfer_id.0).map_err(err_internal)?;
-    let guard_entry = shared.transfers.entry(&transfer_id.0);
-    let _guard = guard_entry.exec.lock().unwrap_or_else(|e| e.into_inner());
-    let res = reserve_and_setup_locked(
-        shared,
-        transfer_id,
-        project,
-        branch,
-        trust_setup,
-        &guard_entry.stop,
-    );
-    drop(_guard);
-    shared.transfers.remove_if_idle(&transfer_id.0);
-    res
+    shared.transfers.run(&transfer_id.0, |stop| {
+        reserve_and_setup_locked(shared, transfer_id, project, branch, trust_setup, stop)
+    })
 }
 
 fn reserve_and_setup_locked(
@@ -1710,12 +1692,9 @@ fn create_return_worktree(
     branch: &str,
 ) -> Result<TransferRecord, Rejection> {
     wt::validate_transfer_id(&transfer_id.0).map_err(err_internal)?;
-    let guard_entry = shared.transfers.entry(&transfer_id.0);
-    let _guard = guard_entry.exec.lock().unwrap_or_else(|e| e.into_inner());
-    let res = create_return_worktree_locked(shared, transfer_id, project, branch);
-    drop(_guard);
-    shared.transfers.remove_if_idle(&transfer_id.0);
-    res
+    shared.transfers.run(&transfer_id.0, |_| {
+        create_return_worktree_locked(shared, transfer_id, project, branch)
+    })
 }
 
 fn create_return_worktree_locked(

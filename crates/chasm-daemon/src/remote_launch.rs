@@ -13,10 +13,9 @@
 //! - `refused` / `canceled`: terminal outcomes; `canceled` excludes any later
 //!   acceptance, and `CancelLaunch` after `accepted` leaves it accepted.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use chasm_model::{ActionId, ApprovalMode, Attachment};
 use chasm_protocol::{
@@ -32,49 +31,6 @@ use sha2::{Digest, Sha256};
 use crate::command::{self, Prompt, allocate, rejected};
 use crate::publish::global::GlobalMsg;
 use crate::{Shared, now_ms};
-
-/// Per-daemon registry serializing concurrent attempts for the same logical
-/// [`LaunchRequestId`] and propagating cancellation flags to active runners.
-#[derive(Default)]
-pub(crate) struct LaunchGuard {
-    entries: Mutex<HashMap<ActionId, Arc<Entry>>>,
-}
-
-struct Entry {
-    exec: Mutex<()>,
-    stop: Arc<AtomicBool>,
-}
-
-impl LaunchGuard {
-    fn entry(&self, request_id: LaunchRequestId) -> Arc<Entry> {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(request_id.0)
-            .or_insert_with(|| {
-                Arc::new(Entry {
-                    exec: Mutex::new(()),
-                    stop: Arc::new(AtomicBool::new(false)),
-                })
-            })
-            .clone()
-    }
-
-    pub(crate) fn signal_cancel(&self, request_id: LaunchRequestId) {
-        let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = map.get(&request_id.0) {
-            entry.stop.store(true, Ordering::Release);
-        }
-    }
-
-    /// True if a launch runner is currently executing on `path`.
-    fn remove_if_idle(&self, request_id: LaunchRequestId) {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = map.get(&request_id.0)
-            && Arc::strong_count(entry) == 2
-        {
-            map.remove(&request_id.0);
-        }
-    }
-}
 
 /// Durable reservation stored in `launch_requests.reservation_json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -233,7 +189,7 @@ pub(crate) fn cancel(
     match res {
         Ok(status) => {
             if matches!(status, LaunchStatus::Canceled { .. }) {
-                shared.launches.signal_cancel(request_id);
+                shared.launches.signal_cancel(&request_id.0);
             }
             launch_act_result(request_id, status)
         }
@@ -255,11 +211,9 @@ pub(crate) fn launch(shared: &Arc<Shared>, launch: &RemoteLaunch) -> (ActResult,
     {
         return (rejected(Rejection::PayloadMismatch {}), true);
     }
-    let entry = shared.launches.entry(launch.request_id);
-    let _guard = entry.exec.lock().unwrap_or_else(|e| e.into_inner());
-    // Clear any stale flag only when we have verified the row is not canceled.
-    let outcome = run_launch(shared, launch, &digest, &entry.stop);
-    shared.launches.remove_if_idle(launch.request_id);
+    let outcome = shared.launches.run(&launch.request_id.0, |stop| {
+        run_launch(shared, launch, &digest, stop)
+    });
     // The worktree a launch left is listed, for the user to open it.
     let left = match &outcome {
         Ok(LaunchStatus::Refused { left, .. } | LaunchStatus::Canceled { left }) => left.is_some(),
