@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use chasm_shim_protocol::framing::{HEADER_LEN, MAX_FRAME_LEN};
+use chasm_shim_protocol::framing::{self, HEADER_LEN, MAX_FRAME_LEN};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -849,15 +849,21 @@ pub fn validate_sha256_hex(digest: &str) -> Result<String, String> {
     Ok(digest.to_ascii_lowercase())
 }
 
+fn json_payload(tag: u8, v: &impl Serialize) -> io::Result<Vec<u8>> {
+    let mut payload = vec![tag];
+    serde_json::to_writer(&mut payload, v)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Ok(payload)
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(json: &[u8]) -> io::Result<T> {
+    serde_json::from_slice(json).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
 /// Encodes a [`BulkFrame`] using the checksummed bridge framing envelope.
 pub fn encode_bulk_frame(frame: &BulkFrame) -> io::Result<Vec<u8>> {
-    let mut payload = Vec::new();
-    match frame {
-        BulkFrame::Resume(v) => {
-            payload.push(TAG_BULK_RESUME);
-            serde_json::to_writer(&mut payload, v)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        }
+    let payload = match frame {
+        BulkFrame::Resume(v) => json_payload(TAG_BULK_RESUME, v)?,
         BulkFrame::Chunk { offset, data } => {
             if data.is_empty() || data.len() > MAX_BULK_CHUNK_LEN {
                 return Err(io::Error::new(
@@ -865,60 +871,23 @@ pub fn encode_bulk_frame(frame: &BulkFrame) -> io::Result<Vec<u8>> {
                     format!("bulk chunk length {} out of bounds", data.len()),
                 ));
             }
-            payload.reserve(1 + 8 + data.len());
+            let mut payload = Vec::with_capacity(1 + 8 + data.len());
             payload.push(TAG_BULK_CHUNK);
             payload.extend_from_slice(&offset.to_le_bytes());
             payload.extend_from_slice(data);
+            payload
         }
-        BulkFrame::Ack(v) => {
-            payload.push(TAG_BULK_ACK);
-            serde_json::to_writer(&mut payload, v)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        }
-        BulkFrame::Finish(v) => {
-            payload.push(TAG_BULK_FINISH);
-            serde_json::to_writer(&mut payload, v)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        }
-        BulkFrame::Complete(v) => {
-            payload.push(TAG_BULK_COMPLETE);
-            serde_json::to_writer(&mut payload, v)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        }
-        BulkFrame::Error(v) => {
-            payload.push(TAG_BULK_ERROR);
-            serde_json::to_writer(&mut payload, v)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        }
-        BulkFrame::File(v) => {
-            payload.push(TAG_BULK_FILE);
-            serde_json::to_writer(&mut payload, v)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        }
-        BulkFrame::Stored(v) => {
-            payload.push(TAG_BULK_STORED);
-            serde_json::to_writer(&mut payload, v)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        }
-        BulkFrame::Read(v) => {
-            payload.push(TAG_BULK_READ);
-            serde_json::to_writer(&mut payload, v)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        }
-        BulkFrame::Found(v) => {
-            payload.push(TAG_BULK_FOUND);
-            serde_json::to_writer(&mut payload, v)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        }
-        BulkFrame::Ping(seq) => {
-            payload.push(TAG_PING);
-            payload.extend_from_slice(&seq.to_le_bytes());
-        }
-        BulkFrame::Pong(seq) => {
-            payload.push(TAG_PONG);
-            payload.extend_from_slice(&seq.to_le_bytes());
-        }
-    }
+        BulkFrame::Ack(v) => json_payload(TAG_BULK_ACK, v)?,
+        BulkFrame::Finish(v) => json_payload(TAG_BULK_FINISH, v)?,
+        BulkFrame::Complete(v) => json_payload(TAG_BULK_COMPLETE, v)?,
+        BulkFrame::Error(v) => json_payload(TAG_BULK_ERROR, v)?,
+        BulkFrame::File(v) => json_payload(TAG_BULK_FILE, v)?,
+        BulkFrame::Stored(v) => json_payload(TAG_BULK_STORED, v)?,
+        BulkFrame::Read(v) => json_payload(TAG_BULK_READ, v)?,
+        BulkFrame::Found(v) => json_payload(TAG_BULK_FOUND, v)?,
+        BulkFrame::Ping(seq) => return Ok(encode_ping_frame(*seq)),
+        BulkFrame::Pong(seq) => return Ok(encode_pong_frame(*seq)),
+    };
     encode_bounded_frame(&payload, MAX_BULK_CHUNK_LEN as u32 + 9)
 }
 
@@ -934,11 +903,8 @@ pub fn decode_bulk_frame(payload: &[u8]) -> io::Result<BulkFrame> {
     let (&tag, rest) = payload
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "empty bulk frame payload"))?;
-    let json_err = |e: serde_json::Error| io::Error::new(io::ErrorKind::InvalidData, e);
     match tag {
-        TAG_BULK_RESUME => Ok(BulkFrame::Resume(
-            serde_json::from_slice(rest).map_err(json_err)?,
-        )),
+        TAG_BULK_RESUME => Ok(BulkFrame::Resume(from_json(rest)?)),
         TAG_BULK_CHUNK => {
             if rest.len() <= 8 || rest.len() > 8 + MAX_BULK_CHUNK_LEN {
                 return Err(io::Error::new(
@@ -952,47 +918,16 @@ pub fn decode_bulk_frame(payload: &[u8]) -> io::Result<BulkFrame> {
                 data: rest[8..].to_vec(),
             })
         }
-        TAG_BULK_ACK => Ok(BulkFrame::Ack(
-            serde_json::from_slice(rest).map_err(json_err)?,
-        )),
-        TAG_BULK_FINISH => Ok(BulkFrame::Finish(
-            serde_json::from_slice(rest).map_err(json_err)?,
-        )),
-        TAG_BULK_COMPLETE => Ok(BulkFrame::Complete(
-            serde_json::from_slice(rest).map_err(json_err)?,
-        )),
-        TAG_BULK_ERROR => Ok(BulkFrame::Error(
-            serde_json::from_slice(rest).map_err(json_err)?,
-        )),
-        TAG_BULK_FILE => Ok(BulkFrame::File(
-            serde_json::from_slice(rest).map_err(json_err)?,
-        )),
-        TAG_BULK_STORED => Ok(BulkFrame::Stored(
-            serde_json::from_slice(rest).map_err(json_err)?,
-        )),
-        TAG_BULK_READ => Ok(BulkFrame::Read(
-            serde_json::from_slice(rest).map_err(json_err)?,
-        )),
-        TAG_BULK_FOUND => Ok(BulkFrame::Found(
-            serde_json::from_slice(rest).map_err(json_err)?,
-        )),
-        TAG_PING | TAG_PONG => {
-            let seq = match rest.len() {
-                0 => 0,
-                8 => u64::from_le_bytes(rest.try_into().expect("8 bytes")),
-                n => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("invalid heartbeat payload length {n}"),
-                    ));
-                }
-            };
-            Ok(if tag == TAG_PING {
-                BulkFrame::Ping(seq)
-            } else {
-                BulkFrame::Pong(seq)
-            })
-        }
+        TAG_BULK_ACK => Ok(BulkFrame::Ack(from_json(rest)?)),
+        TAG_BULK_FINISH => Ok(BulkFrame::Finish(from_json(rest)?)),
+        TAG_BULK_COMPLETE => Ok(BulkFrame::Complete(from_json(rest)?)),
+        TAG_BULK_ERROR => Ok(BulkFrame::Error(from_json(rest)?)),
+        TAG_BULK_FILE => Ok(BulkFrame::File(from_json(rest)?)),
+        TAG_BULK_STORED => Ok(BulkFrame::Stored(from_json(rest)?)),
+        TAG_BULK_READ => Ok(BulkFrame::Read(from_json(rest)?)),
+        TAG_BULK_FOUND => Ok(BulkFrame::Found(from_json(rest)?)),
+        TAG_PING => Ok(BulkFrame::Ping(heartbeat_seq(rest)?)),
+        TAG_PONG => Ok(BulkFrame::Pong(heartbeat_seq(rest)?)),
         other => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unknown bulk frame tag {other:#04x}"),
@@ -1048,35 +983,28 @@ pub fn validate_store_id(store_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Computes the IEEE CRC-32 used by `chasm_shim_protocol::framing`.
-fn frame_checksum(len_bytes: &[u8; 4], payload: &[u8]) -> u32 {
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(len_bytes);
-    hasher.update(payload);
-    hasher.finalize()
-}
-
 /// Encodes `payload` into a checksummed frame with `max_len` payload bound.
 pub fn encode_bounded_frame(payload: &[u8], max_len: u32) -> io::Result<Vec<u8>> {
-    let len = u32::try_from(payload.len())
-        .ok()
-        .filter(|&l| (1..=max_len).contains(&l))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "bridge frame payload length {} out of bounds",
-                    payload.len()
-                ),
-            )
-        })?;
-    let len_bytes = len.to_le_bytes();
-    let crc = frame_checksum(&len_bytes, payload).to_le_bytes();
-    let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
-    out.extend_from_slice(&len_bytes);
-    out.extend_from_slice(&crc);
-    out.extend_from_slice(payload);
-    Ok(out)
+    encode_frame(&[payload], max_len).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "bridge frame payload length {} out of bounds",
+                payload.len()
+            ),
+        )
+    })
+}
+
+/// A checksummed frame whose payload is `parts` one after the other, if that
+/// is within `1..=max_len` long.
+fn encode_frame(parts: &[&[u8]], max_len: u32) -> Option<Vec<u8>> {
+    let len: usize = parts.iter().map(|p| p.len()).sum();
+    let mut out = Vec::with_capacity(HEADER_LEN + len);
+    out.extend_from_slice(&[0; HEADER_LEN]);
+    parts.iter().for_each(|p| out.extend_from_slice(p));
+    framing::seal_within(&mut out, max_len).ok()?;
+    Some(out)
 }
 
 /// Writes a [`BridgeHandshake`] frame and flushes `w`.
@@ -1159,28 +1087,16 @@ pub fn decode_handshake(payload: &[u8]) -> io::Result<BridgeHandshake> {
 
 /// Encodes a verbatim IPC payload as a tagged bridge data frame.
 pub fn encode_data_frame(payload: &[u8]) -> io::Result<Vec<u8>> {
-    let len = u32::try_from(payload.len())
-        .ok()
-        .filter(|&l| (1..=MAX_DATA_PAYLOAD_LEN).contains(&l))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("bridge data payload length {} out of bounds", payload.len()),
-            )
-        })?;
-    let total = len + 1;
-    let len_bytes = total.to_le_bytes();
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(&len_bytes);
-    hasher.update(&[TAG_DATA]);
-    hasher.update(payload);
-    let crc = hasher.finalize().to_le_bytes();
-    let mut out = Vec::with_capacity(HEADER_LEN + 1 + payload.len());
-    out.extend_from_slice(&len_bytes);
-    out.extend_from_slice(&crc);
-    out.push(TAG_DATA);
-    out.extend_from_slice(payload);
-    Ok(out)
+    let frame = match payload {
+        [] => None,
+        _ => encode_frame(&[&[TAG_DATA], payload], MAX_BRIDGE_PAYLOAD_LEN),
+    };
+    frame.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("bridge data payload length {} out of bounds", payload.len()),
+        )
+    })
 }
 
 /// Encodes a bridge heartbeat ping frame.
@@ -1198,6 +1114,18 @@ fn encode_heartbeat(tag: u8, seq: u64) -> Vec<u8> {
     payload[0] = tag;
     payload[1..].copy_from_slice(&seq.to_le_bytes());
     encode_bounded_frame(&payload, MAX_BRIDGE_PAYLOAD_LEN).expect("9-byte heartbeat fits")
+}
+
+/// The sequence number of a ping's or pong's payload after its tag.
+fn heartbeat_seq(rest: &[u8]) -> io::Result<u64> {
+    match rest.len() {
+        0 => Ok(0),
+        8 => Ok(u64::from_le_bytes(rest.try_into().expect("8 bytes"))),
+        n => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid bridge heartbeat payload length {n}"),
+        )),
+    }
 }
 
 /// Encodes a [`BridgeFrame`] into wire bytes.
@@ -1231,23 +1159,8 @@ pub fn decode_bridge_frame(payload: &[u8]) -> io::Result<BridgeFrame> {
             }
             Ok(BridgeFrame::Data(rest.to_vec()))
         }
-        TAG_PING | TAG_PONG => {
-            let seq = match rest.len() {
-                0 => 0,
-                8 => u64::from_le_bytes(rest.try_into().expect("8 bytes")),
-                n => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("invalid bridge heartbeat payload length {n}"),
-                    ));
-                }
-            };
-            Ok(if tag == TAG_PING {
-                BridgeFrame::Ping(seq)
-            } else {
-                BridgeFrame::Pong(seq)
-            })
-        }
+        TAG_PING => Ok(BridgeFrame::Ping(heartbeat_seq(rest)?)),
+        TAG_PONG => Ok(BridgeFrame::Pong(heartbeat_seq(rest)?)),
         other => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unknown bridge frame tag {other:#04x}"),
@@ -1281,8 +1194,7 @@ pub fn read_bounded_payload(r: &mut impl Read, max_len: u32) -> io::Result<Optio
             Err(e) => return Err(e),
         }
     }
-    let (len, expected) = parse_header(&header, max_len)?;
-    let len_bytes: [u8; 4] = header[..4].try_into().unwrap();
+    let len = frame_len(&header, max_len)?;
     let mut payload = Vec::new();
     r.take(u64::from(len)).read_to_end(&mut payload)?;
     if payload.len() < len as usize {
@@ -1291,37 +1203,26 @@ pub fn read_bounded_payload(r: &mut impl Read, max_len: u32) -> io::Result<Optio
             "bridge stream ended inside frame payload",
         ));
     }
-    verify_checksum(&len_bytes, expected, &payload)?;
+    verify_checksum(&header, &payload)?;
     Ok(Some(payload))
 }
 
-fn parse_header(header: &[u8; HEADER_LEN], max_len: u32) -> io::Result<(u32, u32)> {
-    let len_bytes: [u8; 4] = header[..4].try_into().unwrap();
-    let expected = u32::from_le_bytes(header[4..].try_into().unwrap());
-    let len = u32::from_le_bytes(len_bytes);
-    if len == 0 || len > max_len {
-        return Err(io::Error::new(
+fn frame_len(header: &[u8; HEADER_LEN], max_len: u32) -> io::Result<u32> {
+    framing::frame_len(header, max_len).map_err(|_| {
+        let len = u32::from_le_bytes(header[..4].try_into().unwrap());
+        io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
                 "invalid bridge frame length {len} (max {max_len}; startup output={})",
                 sanitize_snippet(header)
             ),
-        ));
-    }
-    Ok((len, expected))
+        )
+    })
 }
 
-fn verify_checksum(len_bytes: &[u8; 4], expected: u32, payload: &[u8]) -> io::Result<()> {
-    let actual = frame_checksum(len_bytes, payload);
-    if actual != expected {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "bridge frame checksum mismatch: expected {expected:#010x}, got {actual:#010x}"
-            ),
-        ));
-    }
-    Ok(())
+fn verify_checksum(header: &[u8; HEADER_LEN], payload: &[u8]) -> io::Result<()> {
+    framing::verify(header, payload)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bridge {e}")))
 }
 
 /// Returns a bounded, printable excerpt of raw bytes for error messages.
@@ -1422,7 +1323,7 @@ pub mod polled {
     use super::{
         BridgeFrame, BridgeHandshake, BulkFrame, MAX_BRIDGE_PAYLOAD_LEN, MAX_BULK_CHUNK_LEN,
         MAX_HANDSHAKE_FRAME_LEN, decode_bridge_frame, decode_bulk_frame, decode_handshake,
-        parse_header, skip_noise, verify_checksum,
+        frame_len, skip_noise, verify_checksum,
     };
 
     const POLL_SLICE: Duration = Duration::from_millis(100);
@@ -1527,8 +1428,7 @@ pub mod polled {
                 }
             }
         }
-        let (len, expected) = parse_header(&header, max_len)?;
-        let len_bytes: [u8; 4] = header[..4].try_into().unwrap();
+        let len = frame_len(&header, max_len)?;
         // Grow incrementally as bytes arrive instead of trusting `len` upfront.
         let mut payload = Vec::with_capacity((len as usize).min(64 << 10));
         let mut remaining = len as usize;
@@ -1549,7 +1449,7 @@ pub mod polled {
                 }
             }
         }
-        verify_checksum(&len_bytes, expected, &payload)?;
+        verify_checksum(&header, &payload)?;
         Ok(Some(payload))
     }
 

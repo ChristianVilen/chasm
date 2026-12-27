@@ -137,7 +137,7 @@ pub fn decode_msg<T: DeserializeOwned>(payload: &[u8]) -> Result<T, Error> {
 
 /// Writes `payload` as one frame with a single `write_all`. Doesn't flush.
 pub fn write_frame(w: &mut impl Write, payload: &[u8]) -> Result<(), Error> {
-    payload_len(payload.len())?;
+    payload_len(payload.len(), MAX_FRAME_LEN)?;
     let mut buf = Vec::with_capacity(HEADER_LEN + payload.len());
     buf.extend_from_slice(&[0; HEADER_LEN]);
     buf.extend_from_slice(payload);
@@ -160,12 +160,7 @@ pub fn read_frame(r: &mut impl Read) -> Result<Option<Vec<u8>>, Error> {
             Err(e) => return Err(e.into()),
         }
     }
-    let len_bytes: [u8; 4] = header[..4].try_into().unwrap();
-    let expected = u32::from_le_bytes(header[4..].try_into().unwrap());
-    let len = u32::from_le_bytes(len_bytes);
-    if len == 0 || len > MAX_FRAME_LEN {
-        return Err(Error::BadLength(len.into()));
-    }
+    let len = frame_len(&header, MAX_FRAME_LEN)?;
 
     // Grow the buffer as bytes arrive rather than trusting the unverified
     // length for one large allocation.
@@ -175,11 +170,27 @@ pub fn read_frame(r: &mut impl Read) -> Result<Option<Vec<u8>>, Error> {
         return Err(Error::Truncated);
     }
 
-    let actual = checksum(&len_bytes, &payload);
+    verify(&header, &payload)?;
+    Ok(Some(payload))
+}
+
+/// The payload length that `header` gives, if it is within `1..=max_len`.
+pub fn frame_len(header: &[u8; HEADER_LEN], max_len: u32) -> Result<u32, Error> {
+    let len = u32::from_le_bytes(header[..4].try_into().unwrap());
+    if len == 0 || len > max_len {
+        return Err(Error::BadLength(len.into()));
+    }
+    Ok(len)
+}
+
+/// Checks `payload` against the checksum in `header`.
+pub fn verify(header: &[u8; HEADER_LEN], payload: &[u8]) -> Result<(), Error> {
+    let expected = u32::from_le_bytes(header[4..].try_into().unwrap());
+    let actual = checksum(&header[..4], payload);
     if actual != expected {
         return Err(Error::Checksum { expected, actual });
     }
-    Ok(Some(payload))
+    Ok(())
 }
 
 /// Fills in the header of `buf`, a frame whose payload starts at
@@ -187,7 +198,12 @@ pub fn read_frame(r: &mut impl Read) -> Result<Option<Vec<u8>>, Error> {
 /// the payload is empty or longer than [`MAX_FRAME_LEN`], or `buf` is
 /// shorter than a header.
 pub fn seal(buf: &mut [u8]) -> Result<(), Error> {
-    let len = payload_len(buf.len().saturating_sub(HEADER_LEN))?;
+    seal_within(buf, MAX_FRAME_LEN)
+}
+
+/// [`seal`] for a stream whose payloads may be up to `max_len` long.
+pub fn seal_within(buf: &mut [u8], max_len: u32) -> Result<(), Error> {
+    let len = payload_len(buf.len().saturating_sub(HEADER_LEN), max_len)?;
     let (header, payload) = buf.split_at_mut(HEADER_LEN);
     let len_bytes = len.to_le_bytes();
     header[..4].copy_from_slice(&len_bytes);
@@ -195,14 +211,14 @@ pub fn seal(buf: &mut [u8]) -> Result<(), Error> {
     Ok(())
 }
 
-fn payload_len(len: usize) -> Result<u32, Error> {
+fn payload_len(len: usize, max_len: u32) -> Result<u32, Error> {
     match u32::try_from(len) {
-        Ok(len) if (1..=MAX_FRAME_LEN).contains(&len) => Ok(len),
+        Ok(len) if (1..=max_len).contains(&len) => Ok(len),
         _ => Err(Error::BadPayloadLen(len as u64)),
     }
 }
 
-fn checksum(len_bytes: &[u8; 4], payload: &[u8]) -> u32 {
+fn checksum(len_bytes: &[u8], payload: &[u8]) -> u32 {
     let mut hasher = crc32fast::Hasher::new();
     hasher.update(len_bytes);
     hasher.update(payload);
