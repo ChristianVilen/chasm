@@ -316,7 +316,7 @@ impl HarnessDriver for Agy {
                 .filter(|b| b.is_dir()),
             None => None,
         };
-        crate::claude_jsonl::record_linked(db, session, run, provider, brain.as_deref())
+        crate::transcripts::record_linked(db, session, run, provider, brain.as_deref())
     }
 
     /// Reads the store of the session's profile, where its agy keeps the

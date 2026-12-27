@@ -508,7 +508,7 @@ impl HarnessDriver for Codex {
                 None,
             ));
         }
-        let linked = crate::claude_jsonl::last_linked_transcript(&shared.db(), session, native)
+        let linked = crate::transcripts::last_linked_transcript(&shared.db(), session, native)
             .map_err(|e| e.to_string())?;
         Ok(match linked {
             Some(path) => (

@@ -139,6 +139,7 @@ pub mod terminal;
 mod test_daemon;
 mod test_time;
 pub mod titles;
+mod transcripts;
 pub(crate) mod transfer;
 mod usage;
 mod watch;

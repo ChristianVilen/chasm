@@ -932,7 +932,7 @@ impl Engine {
         let running = self.actors.lock().unwrap().contains_key(&run.0);
         let recorded = || {
             let db = self.db.lock().unwrap();
-            crate::claude_jsonl::is_recorded(&db, &run.0, &run.1)
+            crate::transcripts::is_recorded(&db, &run.0, &run.1)
                 .inspect_err(|e| eprintln!("chasmd: {e}"))
                 .unwrap_or(false)
         };
@@ -2321,7 +2321,7 @@ impl Actor {
                     self.db()?;
                     let db = self.db.as_ref().unwrap();
                     let recorded =
-                        crate::claude_jsonl::is_recorded(db, &self.session, &run.to_string())
+                        crate::transcripts::is_recorded(db, &self.session, &run.to_string())
                             .map_err(|e| e.to_string())?;
                     if !recorded {
                         self.capture(run, end)?;
@@ -3566,7 +3566,7 @@ mod tests {
         actor.catch_up().unwrap();
         assert_eq!(actor.projector().cursor().run, Some(RunSeq(3)));
         assert!(actor.projector().cursor().ended);
-        assert!(crate::claude_jsonl::is_recorded(actor.db().unwrap(), SESSION, "1").unwrap());
+        assert!(crate::transcripts::is_recorded(actor.db().unwrap(), SESSION, "1").unwrap());
     }
 
     #[test]
@@ -3948,7 +3948,7 @@ mod tests {
         let mut live = actor(&engine);
         let cuts = two_runs(&engine, &mut live);
         let recorded = |actor: &mut Actor| {
-            crate::claude_jsonl::is_recorded(actor.db().unwrap(), SESSION, "2").unwrap()
+            crate::transcripts::is_recorded(actor.db().unwrap(), SESSION, "2").unwrap()
         };
         insert_rewind(&mut live, 1, *cuts.last().unwrap());
         live.reproject().unwrap();

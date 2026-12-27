@@ -316,7 +316,7 @@ impl HarnessDriver for OpenCode {
         run: RunSeq,
         provider: Option<&str>,
     ) -> Result<(), String> {
-        crate::claude_jsonl::record_linked(db, session, run, provider, None)
+        crate::transcripts::record_linked(db, session, run, provider, None)
     }
 }
 
