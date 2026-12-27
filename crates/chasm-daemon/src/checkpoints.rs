@@ -703,9 +703,11 @@ mod tests {
         let outcome = capture(&tools, "s", "p", &dir, Duration::from_millis(500));
         assert!(started.elapsed() < Duration::from_secs(5));
         match outcome {
-            // The git subprocess and the caller race to report the same deadline.
+            // The git subprocess and the caller race to report the same
+            // deadline. On a busy machine it may come while the top is found.
             Err(Unavailable::Failed { message, .. }) => assert!(
-                message == SLOW || message == "git diff --name-only --diff-filter=U took too long",
+                message == SLOW
+                    || (message.starts_with("git ") && message.ends_with(" took too long")),
                 "{message}"
             ),
             other => panic!("{other:?}"),
