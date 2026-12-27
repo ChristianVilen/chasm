@@ -4,7 +4,7 @@
 
 use chasm_model::browser_note::Kind;
 use chasm_ui::selectable::Select;
-use gpui::{AnyElement, ClickEvent, Context, SharedString, div, prelude::*};
+use gpui::{AnyElement, ClickEvent, Context, Div, SharedString, Stateful, div, prelude::*};
 use serde_json::Value;
 
 use super::ChatView;
@@ -162,58 +162,11 @@ impl ChatView {
     ) -> AnyElement {
         let disclosure = Disclosure::Layout(image);
         let open = self.disclosed.contains(&(key.clone(), disclosure));
-        let toggled = key.clone();
-        let summary = match numbered {
-            true => format!("image {image} · {}", summary(layout)),
-            false => summary(layout),
+        let label = match Kind::of(layout) {
+            Kind::Page => "Layout data",
+            Kind::Device => "Device view",
         };
-        let header = div()
-            .id(("layout", image))
-            .debug_selector(move || match numbered {
-                true => format!("layout-line-{image}"),
-                false => "layout-line".to_owned(),
-            })
-            .self_end()
-            .max_w_full()
-            .min_h(style::height::H20)
-            .flex()
-            .items_center()
-            .gap(style::space::S6)
-            .ty(style::ty::CAPTION)
-            .text_color(style::muted())
-            .cursor_pointer()
-            .hover(|s| s.text_color(style::text()))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if !this.dragged(cx) {
-                    this.toggle_disclosure(toggled.clone(), disclosure, cx)
-                }
-            }))
-            .child(icon(Icon::Region, style::icon::I12).text_color(style::faint()))
-            .child(
-                div()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .child(match Kind::of(layout) {
-                        Kind::Page => "Layout data",
-                        Kind::Device => "Device view",
-                    }),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(style::faint())
-                    .child(SharedString::from(summary)),
-            )
-            .child(ui::chevron(open, style::icon::I12));
-        // Its own ID keeps the panel's controls apart from another crop's.
-        let mut line = div()
-            .id(("layout-note", image))
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(style::space::S4)
-            .child(header);
+        let mut line = self.note_line(key, disclosure, numbered, label, summary(layout), cx);
         if open {
             line = line.child(self.layout_panel(key, image, layout, select, cx));
         }
@@ -316,34 +269,32 @@ impl ChatView {
 }
 
 impl ChatView {
-    /// The line under a prompt on row `key` for the `callouts` drawn on
-    /// its image number `image`, which it names if `numbered`. Open, it
-    /// lists them, one paragraph each from `select` on.
-    pub(super) fn callouts_line(
-        &mut self,
+    /// A line under a note on row `key` that opens `disclosure`: `label`,
+    /// then `summary`, after the number of its image if `numbered`.
+    fn note_line(
+        &self,
         key: &RowKey,
-        image: usize,
+        disclosure: Disclosure,
         numbered: bool,
-        callouts: &[String],
-        select: Select,
+        label: &'static str,
+        summary: String,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let disclosure = Disclosure::Callouts(image);
+    ) -> Stateful<Div> {
+        let (id, note_id, image, glyph) = match disclosure {
+            Disclosure::Layout(image) => ("layout", "layout-note", image, Icon::Region),
+            Disclosure::Callouts(image) => ("callouts", "callouts-note", image, Icon::Pencil),
+        };
         let open = self.disclosed.contains(&(key.clone(), disclosure));
         let toggled = key.clone();
-        let count = match callouts.len() {
-            1 => "1 callout".to_owned(),
-            n => format!("{n} callouts"),
-        };
         let summary = match numbered {
-            true => format!("image {image} · {count}"),
-            false => count,
+            true => format!("image {image} · {summary}"),
+            false => summary,
         };
         let header = div()
-            .id(("callouts", image))
+            .id((id, image))
             .debug_selector(move || match numbered {
-                true => format!("callouts-line-{image}"),
-                false => "callouts-line".to_owned(),
+                true => format!("{id}-line-{image}"),
+                false => format!("{id}-line"),
             })
             .self_end()
             .max_w_full()
@@ -360,8 +311,8 @@ impl ChatView {
                     this.toggle_disclosure(toggled.clone(), disclosure, cx)
                 }
             }))
-            .child(icon(Icon::Pencil, style::icon::I12).text_color(style::faint()))
-            .child(div().flex_none().whitespace_nowrap().child("Markup"))
+            .child(icon(glyph, style::icon::I12).text_color(style::faint()))
+            .child(div().flex_none().whitespace_nowrap().child(label))
             .child(
                 div()
                     .min_w_0()
@@ -370,13 +321,35 @@ impl ChatView {
                     .child(SharedString::from(summary)),
             )
             .child(ui::chevron(open, style::icon::I12));
-        let mut line = div()
-            .id(("callouts-note", image))
+        // Its own ID keeps the panel's controls apart from another image's.
+        div()
+            .id((note_id, image))
             .w_full()
             .flex()
             .flex_col()
             .gap(style::space::S4)
-            .child(header);
+            .child(header)
+    }
+
+    /// The line under a prompt on row `key` for the `callouts` drawn on
+    /// its image number `image`, which it names if `numbered`. Open, it
+    /// lists them, one paragraph each from `select` on.
+    pub(super) fn callouts_line(
+        &mut self,
+        key: &RowKey,
+        image: usize,
+        numbered: bool,
+        callouts: &[String],
+        select: Select,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let disclosure = Disclosure::Callouts(image);
+        let open = self.disclosed.contains(&(key.clone(), disclosure));
+        let count = match callouts.len() {
+            1 => "1 callout".to_owned(),
+            n => format!("{n} callouts"),
+        };
+        let mut line = self.note_line(key, disclosure, numbered, "Markup", count, cx);
         if open {
             let at = |n: usize| Select {
                 key: (select.key.0, select.key.1 + n),

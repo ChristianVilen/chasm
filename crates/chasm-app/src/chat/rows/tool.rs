@@ -172,20 +172,7 @@ impl ChatView {
                 text(lines, style::faint())
             }
         };
-        let outcome = match state {
-            ToolState::Running | ToolState::Done => None,
-            ToolState::Failed => Some(
-                icon(Icon::X, style::icon::I11)
-                    .text_color(style::fail())
-                    .into_any_element(),
-            ),
-            ToolState::Interrupted => Some(
-                icon(Icon::Square, style::icon::I12)
-                    .text_color(style::wait())
-                    .into_any_element(),
-            ),
-        };
-        let slot = self.glyph_slot(&item.id, state == ToolState::Running, outcome, cx);
+        let slot = self.glyph_slot(&item.id, state == ToolState::Running, state.outcome(), cx);
         let head_group = group_name("tool-head", key);
         // A command copies as it was run, lines and all.
         let command = (*tool == ToolKind::Bash)
@@ -492,6 +479,18 @@ pub(in crate::chat) enum ToolState {
     Failed,
     /// The run ended before a result arrived, or the user stopped it.
     Interrupted,
+}
+
+impl ToolState {
+    /// The glyph of a call that didn't end well.
+    pub(in crate::chat) fn outcome(self) -> Option<AnyElement> {
+        let (glyph, size, tone) = match self {
+            Self::Running | Self::Done => return None,
+            Self::Failed => (Icon::X, style::icon::I11, style::fail()),
+            Self::Interrupted => (Icon::Square, style::icon::I12, style::wait()),
+        };
+        Some(icon(glyph, size).text_color(tone).into_any_element())
+    }
 }
 
 pub(in crate::chat) fn tool_state(status: ItemStatus, result: Option<&ToolResult>) -> ToolState {

@@ -6,13 +6,13 @@
 
 use chasm_model::ItemBody;
 use chasm_protocol::TimelineRow;
-use chasm_ui::fade::Hover;
 use chasm_ui::selectable::Select;
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*};
+use gpui::{AnyElement, Context, Div, div, prelude::*};
 
 use super::ChatView;
 use super::model::RowKey;
-use super::rows::{DOT, ToolState, Well, ellipsis, plain, toggle, tool_state};
+use super::rows::{DOT, ToolState, Well, ellipsis, plain, tool_state};
+use super::skill::{LineHead, line_error, line_panel};
 use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -136,48 +136,19 @@ impl ChatView {
                 .ty(style::ty::CAPTION)
                 .text_color(style::faint())
         });
-        let group = SharedString::from(format!("subagent-type-{key:?}"));
-        let header = div()
-            .id("subagent-type")
-            .debug_selector(|| "subagent-type".to_owned())
-            .group(group.clone())
-            .child(Hover::probe(group.clone()))
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_h(style::height::H24)
-            .pl(style::space::S2)
-            .max_w_full()
-            .ty(style::ty::LABEL)
-            .text_color(style::muted())
-            .when(opens, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.text_color(style::text()))
-                    .on_click(cx.listener(toggle(key)))
-            })
-            .child(glyph)
-            .child(div().flex_none().whitespace_nowrap().child(verb))
-            .child(
-                div()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if failed {
-                        style::text()
-                    } else {
-                        style::strong()
-                    })
-                    .child(SharedString::from(agent.name.to_owned())),
-            )
-            .children(gist)
-            .when(opens, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .when(!is_open, |d| Hover::revealed(d, &group))
-                        .child(ui::chevron(is_open, style::icon::I12)),
-                )
-            });
+        let header = LineHead {
+            id: "subagent-type",
+            group: format!("subagent-type-{key:?}").into(),
+            opens: opens.then_some((key, is_open)),
+            ty: style::ty::LABEL,
+            glyph,
+            verb,
+            name: agent.name,
+            failed,
+            tail: gist.map(IntoElement::into_any_element),
+        }
+        .render(cx)
+        .debug_selector(|| "subagent-type".to_owned());
         let mut line = div().flex().flex_col().w_full().child(header);
         if is_open {
             line = line.child(self.subagent_type_panel(agent, key, select, cx));
@@ -198,23 +169,9 @@ impl ChatView {
             key: (select.key.0, select.key.1 + n),
             ..select.clone()
         };
-        let panel = div()
-            .flex()
-            .flex_col()
-            .gap(style::space::S6)
-            .mt(style::space::S4)
-            .ml(style::space::S7)
-            .pl(style::space::S14)
-            .py(style::space::S2)
-            .border_l_1()
-            .border_color(style::border());
+        let panel = line_panel();
         if let State::Failed(error) = &agent.state {
-            return panel.child(
-                div()
-                    .ty(style::ty::CAPTION.code())
-                    .text_color(style::fail())
-                    .child(plain(error.clone()).selectable(Some(at(0)))),
-            );
+            return panel.child(line_error(error, at(0)));
         }
         let description = agent.description.map(|d| {
             div()

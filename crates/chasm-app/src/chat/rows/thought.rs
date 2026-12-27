@@ -82,23 +82,13 @@ impl ChatView {
         };
         let state = self.call_state(item.status, result.as_ref());
         let running = state == ToolState::Running;
-        let outcome = match state {
-            ToolState::Failed => Some(
-                icon(Icon::X, style::icon::I11)
-                    .text_color(style::fail())
-                    .into_any_element(),
-            ),
-            ToolState::Interrupted => Some(
-                icon(Icon::Square, style::icon::I12)
-                    .text_color(style::wait())
-                    .into_any_element(),
-            ),
-            ToolState::Running | ToolState::Done => Some(
+        let outcome = state.outcome().or_else(|| {
+            Some(
                 icon(Icon::Agent, style::icon::I12)
                     .text_color(style::faint())
                     .into_any_element(),
-            ),
-        };
+            )
+        });
         let slot = self.glyph_slot(&item.id, running, outcome, cx);
         let time = match ended_ms {
             _ if running => ticking(

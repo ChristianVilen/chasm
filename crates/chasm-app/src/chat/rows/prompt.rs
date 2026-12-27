@@ -197,15 +197,7 @@ impl ChatView {
             // Copying the whole prompt copies it as typed.
             let source = SharedString::from(shown.clone());
             (self.row_selection()).update(cx, |s, _| s.set_source(ix * 2, Some(source)));
-            let doc = self.prompt_docs.get(&shown);
-            let decorations = self.prompt_decorations(&doc, cx);
-            chasm_markup_view::render_decorated(
-                &doc,
-                &self.markup_prompt,
-                ElementId::Name("prompt".into()),
-                Some(self.select_body(ix, 0)),
-                &|text: &str| decorations.get(&text.as_ptr()).cloned(),
-            )
+            self.prompt_doc(ix, &shown, cx)
         });
         let kind = match &from {
             Some(Sender::Agent(_)) => Bubble::Agent,
@@ -458,15 +450,7 @@ impl ChatView {
             // Copying the whole report copies it as sent.
             let source = SharedString::from(report.body.to_owned());
             (self.row_selection()).update(cx, |s, _| s.set_source(ix * 2, Some(source)));
-            let doc = self.prompt_docs.get(report.body);
-            let decorations = self.prompt_decorations(&doc, cx);
-            chasm_markup_view::render_decorated(
-                &doc,
-                &self.markup_prompt,
-                ElementId::Name("prompt".into()),
-                Some(self.select_body(ix, 0)),
-                &|text: &str| decorations.get(&text.as_ptr()).cloned(),
-            )
+            self.prompt_doc(ix, report.body, cx)
         } else {
             crate::chat::subagent_cards::paragraph(report.gist.clone()).into_any_element()
         };
@@ -524,6 +508,19 @@ impl ChatView {
             .children(actions)
             .child(card)
             .into_any_element()
+    }
+
+    /// `text` as a prompt's markup, in row `ix`.
+    fn prompt_doc(&mut self, ix: usize, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let doc = self.prompt_docs.get(text);
+        let decorations = self.prompt_decorations(&doc, cx);
+        chasm_markup_view::render_decorated(
+            &doc,
+            &self.markup_prompt,
+            ElementId::Name("prompt".into()),
+            Some(self.select_body(ix, 0)),
+            &|text: &str| decorations.get(&text.as_ptr()).cloned(),
+        )
     }
 
     /// How far into landing prompt `id` is, from 0 to 1 eased out, while

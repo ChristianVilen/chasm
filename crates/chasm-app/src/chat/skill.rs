@@ -6,7 +6,7 @@
 use chasm_model::{ItemBody, ScopeId};
 use chasm_protocol::TimelineRow;
 use chasm_ui::fade::Hover;
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*};
 
 use super::ChatView;
 use super::model::RowKey;
@@ -85,6 +85,91 @@ fn reason(error: &str) -> String {
     }
 }
 
+/// The head of a call's line that opens below it, as a skill's or a
+/// subagent type's.
+pub(super) struct LineHead<'a> {
+    pub id: &'static str,
+    /// The hover group of its chevron.
+    pub group: SharedString,
+    /// The row that opens it, and whether it is open; `None` if there is
+    /// nothing to open.
+    pub opens: Option<(&'a RowKey, bool)>,
+    pub ty: style::ty::Type,
+    pub glyph: AnyElement,
+    /// What was done, before what it was done to.
+    pub verb: &'static str,
+    pub name: &'a str,
+    pub failed: bool,
+    pub tail: Option<AnyElement>,
+}
+
+impl LineHead<'_> {
+    pub(super) fn render(self, cx: &mut Context<ChatView>) -> Stateful<Div> {
+        let group = self.group;
+        div()
+            .id(self.id)
+            .group(group.clone())
+            .child(Hover::probe(group.clone()))
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_h(style::height::H24)
+            .pl(style::space::S2)
+            .max_w_full()
+            .ty(self.ty)
+            .text_color(style::muted())
+            .when_some(self.opens, |d, (key, _)| {
+                d.cursor_pointer()
+                    .hover(|s| s.text_color(style::text()))
+                    .on_click(cx.listener(toggle(key)))
+            })
+            .child(self.glyph)
+            .child(div().flex_none().whitespace_nowrap().child(self.verb))
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(match self.failed {
+                        true => style::text(),
+                        false => style::strong(),
+                    })
+                    .child(SharedString::from(self.name.to_owned())),
+            )
+            .children(self.tail)
+            .when_some(self.opens, |d, (_, open)| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .when(!open, |d| Hover::revealed(d, &group))
+                        .child(ui::chevron(open, style::icon::I12)),
+                )
+            })
+    }
+}
+
+/// What an open line shows is in this.
+pub(super) fn line_panel() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(style::space::S6)
+        .mt(style::space::S4)
+        .ml(style::space::S7)
+        .pl(style::space::S14)
+        .py(style::space::S2)
+        .border_l_1()
+        .border_color(style::border())
+}
+
+/// The error that a line's call failed with.
+pub(super) fn line_error(error: &str, select: Select) -> Div {
+    div()
+        .ty(style::ty::CAPTION.code())
+        .text_color(style::fail())
+        .child(plain(error.to_owned()).selectable(Some(select)))
+}
+
 impl ChatView {
     /// The line of `skill`, opened by `open`. Its instructions' well is
     /// keyed by the row it is drawn in, `row`; its text is the paragraphs
@@ -142,53 +227,23 @@ impl ChatView {
                     .beside(style::ty::CAPTION.mono(), style::ty::LABEL)
             }),
         };
-        let group = SharedString::from(format!("skill-{row:?}"));
-        let header = div()
-            .id("skill")
-            .group(group.clone())
-            .child(Hover::probe(group.clone()))
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_h(style::height::H24)
-            .pl(style::space::S2)
-            .max_w_full()
-            .ty(if typed {
-                style::ty::CAPTION
-            } else {
-                style::ty::LABEL
-            })
-            .text_color(style::muted())
-            .when(opens, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.text_color(style::text()))
-                    .on_click(cx.listener(toggle(open)))
-            })
-            // Under the prompt, at its right edge.
-            .when(typed, |d| d.self_end())
-            .child(glyph)
-            .child(div().flex_none().whitespace_nowrap().child(verb))
-            .child(
-                div()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if failed {
-                        style::text()
-                    } else {
-                        style::strong()
-                    })
-                    .child(SharedString::from(skill.name.to_owned())),
-            )
-            .children(tail)
-            .when(opens, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .when(!is_open, |d| Hover::revealed(d, &group))
-                        .child(ui::chevron(is_open, style::icon::I12)),
-                )
-            });
+        let header = LineHead {
+            id: "skill",
+            group: format!("skill-{row:?}").into(),
+            opens: opens.then_some((open, is_open)),
+            ty: match typed {
+                true => style::ty::CAPTION,
+                false => style::ty::LABEL,
+            },
+            glyph,
+            verb,
+            name: skill.name,
+            failed,
+            tail: tail.map(IntoElement::into_any_element),
+        }
+        .render(cx)
+        // Under the prompt, at its right edge.
+        .when(typed, |d| d.self_end());
         let mut line = div().flex().flex_col().w_full().child(header);
         if is_open {
             line = line.child(self.skill_panel(skill, description, row, select, cx));
@@ -210,23 +265,9 @@ impl ChatView {
             key: (select.key.0, select.key.1 + n),
             ..select.clone()
         };
-        let panel = div()
-            .flex()
-            .flex_col()
-            .gap(style::space::S6)
-            .mt(style::space::S4)
-            .ml(style::space::S7)
-            .pl(style::space::S14)
-            .py(style::space::S2)
-            .border_l_1()
-            .border_color(style::border());
+        let panel = line_panel();
         if let State::Failed(error) = &skill.state {
-            return panel.child(
-                div()
-                    .ty(style::ty::CAPTION.code())
-                    .text_color(style::fail())
-                    .child(plain(error.clone()).selectable(Some(at(0)))),
-            );
+            return panel.child(line_error(error, at(0)));
         }
         let description = description.map(|d| {
             div()

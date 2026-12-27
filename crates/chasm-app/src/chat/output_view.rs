@@ -74,8 +74,13 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", CloseOutput, Some(CONTEXT))]);
     super::pasted_view::bind_keys(cx);
     chasm_ui::find_bar::bind_keys(cx, FIND_CONTEXT, FindNext, FindPrevious, CloseOutput);
-    let text = Some(TEXT_CONTEXT);
-    cx.bind_keys([
+    cx.bind_keys(scroll_keys(TEXT_CONTEXT));
+}
+
+/// The keys that move the lines of a view that [`scrolls`], in `context`.
+pub(super) fn scroll_keys(context: &'static str) -> [KeyBinding; 8] {
+    let text = Some(context);
+    [
         KeyBinding::new("home", OutputTop, text),
         KeyBinding::new(chasm_editor::secondary!("up"), OutputTop, text),
         KeyBinding::new("end", OutputBottom, text),
@@ -84,7 +89,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pagedown", OutputPageDown, text),
         KeyBinding::new("up", OutputLineUp, text),
         KeyBinding::new("down", OutputLineDown, text),
-    ]);
+    ]
 }
 
 /// The room the view leaves at the window's sides and below it, and above
@@ -94,11 +99,11 @@ const MARGIN_TOP: gpui::Rems = style::r(44.);
 /// The most lines of a command shown before it scrolls.
 const COMMAND_LINES: f32 = 6.;
 /// How many lines an arrow key moves the output.
-pub(super) const KEY_LINES: f32 = 3.;
+const KEY_LINES: f32 = 3.;
 /// The lines kept above a match scrolled to.
 const FOUND_ABOVE: usize = 3;
 /// The width of a digit of a line's number, as the changes panel's.
-pub(super) const DIGIT: f32 = 7.25;
+const DIGIT: f32 = 7.25;
 
 /// Where the view shows its output first.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -618,76 +623,6 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Moves the output `screens` of its view down, or up if negative.
-    fn page_output(&mut self, screens: f32, cx: &mut Context<Self>) {
-        if let Some(view) = &self.output_view {
-            page(&view.list, screens);
-            cx.notify();
-        }
-    }
-
-    /// Moves the output `lines` down, or up if negative.
-    fn step_output(&mut self, lines: f32, window: &Window, cx: &mut Context<Self>) {
-        if let Some(view) = &self.output_view {
-            step(&view.list, lines, window);
-            cx.notify();
-        }
-    }
-
-    /// Shows the output's start, or its end.
-    fn end_output(&mut self, bottom: bool, cx: &mut Context<Self>) {
-        if let Some(view) = &self.output_view {
-            to_end(&view.list, bottom);
-            cx.notify();
-        }
-    }
-
-    /// Line `ix` of the viewed output in `color`, numbered from one if
-    /// `numbered`.
-    fn output_line(&self, ix: usize, numbered: bool, color: gpui::Rgba) -> AnyElement {
-        let Some(view) = &self.output_view else {
-            return div().into_any_element();
-        };
-        let Some(text) = view.lines.get(ix) else {
-            return div().into_any_element();
-        };
-        let ty = style::ty::CAPTION.code();
-        let select = Select {
-            state: view.selection.clone(),
-            key: (0, ix),
-            color: chasm_ui::theme::Palette::current().selection,
-            registry: None,
-        };
-        let digits = view.lines.len().to_string().len().max(3);
-        div()
-            .flex()
-            .items_start()
-            .pl(style::space::S12)
-            .pr(style::space::S16)
-            .min_h(ty.line)
-            .ty(ty)
-            .when(numbered, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .w(style::r(DIGIT * digits as f32))
-                        .mr(style::space::S12)
-                        .flex()
-                        .justify_end()
-                        .text_color(style::faint())
-                        .child(SharedString::from((ix + 1).to_string())),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(color)
-                    .child(rows::plain(text.clone()).selectable(Some(select))),
-            )
-            .into_any_element()
-    }
-
     /// The open output view, over the window, brought up to date with its
     /// call first; a call that is gone closes it.
     pub(super) fn render_output(
@@ -706,19 +641,7 @@ impl ChatView {
         let failed = shown.state == ToolState::Failed;
 
         // Its status glyph, as the card's.
-        let outcome = match shown.state {
-            ToolState::Running | ToolState::Done => None,
-            ToolState::Failed => Some(
-                icon(Icon::X, style::icon::I11)
-                    .text_color(style::fail())
-                    .into_any_element(),
-            ),
-            ToolState::Interrupted => Some(
-                icon(Icon::Square, style::icon::I12)
-                    .text_color(style::wait())
-                    .into_any_element(),
-            ),
-        };
+        let outcome = shown.state.outcome();
         let slot =
             (running || outcome.is_some()).then(|| self.glyph_slot(&item, running, outcome, cx));
         let view = self.output_view.as_ref()?;
@@ -861,7 +784,10 @@ impl ChatView {
         } else {
             list(
                 view.list.clone(),
-                cx.processor(move |this, ix: usize, _, _| this.output_line(ix, numbered, color)),
+                cx.processor(move |this, ix: usize, _, _| match &this.output_view {
+                    Some(view) => line(&view.lines, &view.selection, ix, numbered, color),
+                    None => div().into_any_element(),
+                }),
             )
             .size_full()
             .py(style::space::S8)
@@ -905,19 +831,8 @@ impl ChatView {
                 .right(style::space::S12)
                 .child(bar)
         });
-        let output = div()
-            .id("output-text")
-            .key_context(TEXT_CONTEXT)
-            .on_action(cx.listener(|this, _: &OutputTop, _, cx| this.end_output(false, cx)))
-            .on_action(cx.listener(|this, _: &OutputBottom, _, cx| this.end_output(true, cx)))
-            .on_action(cx.listener(|this, _: &OutputPageUp, _, cx| this.page_output(-0.9, cx)))
-            .on_action(cx.listener(|this, _: &OutputPageDown, _, cx| this.page_output(0.9, cx)))
-            .on_action(cx.listener(|this, _: &OutputLineUp, window, cx| {
-                this.step_output(-KEY_LINES, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &OutputLineDown, window, cx| {
-                this.step_output(KEY_LINES, window, cx)
-            }))
+        let output = div().id("output-text").key_context(TEXT_CONTEXT);
+        let output = scrolls(output, |chat| Some(&chat.output_view.as_ref()?.list), cx)
             .relative()
             .flex_1()
             .min_h_0()
@@ -1004,21 +919,101 @@ impl ChatView {
     }
 }
 
+/// `el` with the actions of [`scroll_keys`], which move the open view's
+/// `list`.
+pub(super) fn scrolls<E: InteractiveElement>(
+    el: E,
+    list: fn(&ChatView) -> Option<&ListState>,
+    cx: &mut Context<ChatView>,
+) -> E {
+    let go = move |chat: &ChatView, cx: &mut Context<ChatView>, by: &dyn Fn(&ListState)| {
+        if let Some(list) = list(chat) {
+            by(list);
+            cx.notify();
+        }
+    };
+    el.on_action(cx.listener(move |chat, _: &OutputTop, _, cx| go(chat, cx, &|l| to_end(l, false))))
+        .on_action(
+            cx.listener(move |chat, _: &OutputBottom, _, cx| go(chat, cx, &|l| to_end(l, true))),
+        )
+        .on_action(
+            cx.listener(move |chat, _: &OutputPageUp, _, cx| go(chat, cx, &|l| page(l, -0.9))),
+        )
+        .on_action(
+            cx.listener(move |chat, _: &OutputPageDown, _, cx| go(chat, cx, &|l| page(l, 0.9))),
+        )
+        .on_action(cx.listener(move |chat, _: &OutputLineUp, window, cx| {
+            go(chat, cx, &|l| step(l, -KEY_LINES, window))
+        }))
+        .on_action(cx.listener(move |chat, _: &OutputLineDown, window, cx| {
+            go(chat, cx, &|l| step(l, KEY_LINES, window))
+        }))
+}
+
+/// Line `ix` of `lines` in `color`, numbered from one if `numbered`. Each is
+/// a paragraph of `selection`.
+pub(super) fn line(
+    lines: &[SharedString],
+    selection: &Entity<TextSelection>,
+    ix: usize,
+    numbered: bool,
+    color: gpui::Rgba,
+) -> AnyElement {
+    let Some(text) = lines.get(ix) else {
+        return div().into_any_element();
+    };
+    let ty = style::ty::CAPTION.code();
+    let select = Select {
+        state: selection.clone(),
+        key: (0, ix),
+        color: chasm_ui::theme::Palette::current().selection,
+        registry: None,
+    };
+    let digits = lines.len().to_string().len().max(3);
+    div()
+        .flex()
+        .items_start()
+        .pl(style::space::S12)
+        .pr(style::space::S16)
+        .min_h(ty.line)
+        .ty(ty)
+        .when(numbered, |row| {
+            row.child(
+                div()
+                    .flex_none()
+                    .w(style::r(DIGIT * digits as f32))
+                    .mr(style::space::S12)
+                    .flex()
+                    .justify_end()
+                    .text_color(style::faint())
+                    .child(SharedString::from((ix + 1).to_string())),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(color)
+                .child(rows::plain(text.clone()).selectable(Some(select))),
+        )
+        .into_any_element()
+}
+
 /// Moves the lines of `list` `screens` of it down, or up if negative.
-pub(super) fn page(list: &ListState, screens: f32) {
+fn page(list: &ListState, screens: f32) {
     let height = list.viewport_bounds().size.height;
     list.scroll_by(height * screens);
 }
 
 /// Moves the lines of `list`, in the code caption role, `lines` down, or
 /// up if negative.
-pub(super) fn step(list: &ListState, lines: f32, window: &Window) {
+fn step(list: &ListState, lines: f32, window: &Window) {
     let line = style::ty::CAPTION.code().line.to_pixels(window.rem_size());
     list.scroll_by(line * lines);
 }
 
 /// Shows the start of `list`, or its end.
-pub(super) fn to_end(list: &ListState, bottom: bool) {
+fn to_end(list: &ListState, bottom: bool) {
     if bottom {
         list.set_follow_mode(FollowMode::Tail);
     } else {
@@ -1503,7 +1498,10 @@ mod tests {
             c.open_output(&key, id.clone(), window, cx)
         });
         frames(cx);
-        chat.update(cx, |chat, cx| chat.end_output(false, cx));
+        chat.update(cx, |chat, cx| {
+            to_end(&chat.output_view.as_ref().unwrap().list, false);
+            cx.notify();
+        });
         frames(cx);
         assert_eq!(top(&chat, cx), 0);
 

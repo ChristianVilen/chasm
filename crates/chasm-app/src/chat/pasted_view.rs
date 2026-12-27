@@ -9,7 +9,7 @@ use crate::chat::viewer::ImageHost as _;
 use std::rc::Rc;
 
 use chasm_model::Attachment;
-use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
+use chasm_ui::selectable::{self, Scroller, TextSelection};
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding,
@@ -19,10 +19,7 @@ use gpui::{
 
 use super::attachments::{self, Pasted, TextPreview};
 use super::output::CopyOf;
-use super::output_view::{
-    self, DIGIT, KEY_LINES, OutputBottom, OutputLineDown, OutputLineUp, OutputPageDown,
-    OutputPageUp, OutputTop,
-};
+use super::output_view;
 use super::{ChatView, Mode, rows};
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -44,18 +41,8 @@ const TEXT_CONTEXT: &str = "ChatPastedText";
 /// Binds the view's keys: esc, and the output view's keys that move its
 /// lines.
 pub(super) fn bind_keys(cx: &mut App) {
-    let text = Some(TEXT_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("escape", ClosePasted, Some(CONTEXT)),
-        KeyBinding::new("home", OutputTop, text),
-        KeyBinding::new(chasm_editor::secondary!("up"), OutputTop, text),
-        KeyBinding::new("end", OutputBottom, text),
-        KeyBinding::new(chasm_editor::secondary!("down"), OutputBottom, text),
-        KeyBinding::new("pageup", OutputPageUp, text),
-        KeyBinding::new("pagedown", OutputPageDown, text),
-        KeyBinding::new("up", OutputLineUp, text),
-        KeyBinding::new("down", OutputLineDown, text),
-    ]);
+    cx.bind_keys([KeyBinding::new("escape", ClosePasted, Some(CONTEXT))]);
+    cx.bind_keys(output_view::scroll_keys(TEXT_CONTEXT));
 }
 
 /// The pasted text shown, and how.
@@ -193,49 +180,6 @@ impl ChatView {
         view.lines = lines.into();
     }
 
-    /// Line `ix` of the viewed text, numbered from one.
-    fn pasted_line(&self, ix: usize) -> AnyElement {
-        let Some(view) = &self.pasted_view else {
-            return div().into_any_element();
-        };
-        let Some(text) = view.lines.get(ix) else {
-            return div().into_any_element();
-        };
-        let ty = style::ty::CAPTION.code();
-        let select = Select {
-            state: view.selection.clone(),
-            key: (0, ix),
-            color: chasm_ui::theme::Palette::current().selection,
-            registry: None,
-        };
-        let digits = view.lines.len().to_string().len().max(3);
-        div()
-            .flex()
-            .items_start()
-            .pl(style::space::S12)
-            .pr(style::space::S16)
-            .min_h(ty.line)
-            .ty(ty)
-            .child(
-                div()
-                    .flex_none()
-                    .w(style::r(DIGIT * digits as f32))
-                    .mr(style::space::S12)
-                    .flex()
-                    .justify_end()
-                    .text_color(style::faint())
-                    .child(SharedString::from((ix + 1).to_string())),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(style::soft())
-                    .child(rows::plain(text.clone()).selectable(Some(select))),
-            )
-            .into_any_element()
-    }
-
     /// The open pasted text's view, over the window. One whose tile the
     /// composer no longer has closes.
     pub(super) fn render_pasted(
@@ -355,7 +299,12 @@ impl ChatView {
             Pasted::Gone => say(attachments::TEXT_GONE),
             Pasted::Shown(_) => list(
                 view.list.clone(),
-                cx.processor(|this, ix: usize, _, _| this.pasted_line(ix)),
+                cx.processor(|this, ix: usize, _, _| match &this.pasted_view {
+                    Some(view) => {
+                        output_view::line(&view.lines, &view.selection, ix, true, style::soft())
+                    }
+                    None => div().into_any_element(),
+                }),
             )
             .size_full()
             .py(style::space::S8)
@@ -367,25 +316,8 @@ impl ChatView {
         let text = div()
             .id("pasted-text")
             .debug_selector(|| "pasted-text".to_owned())
-            .key_context(TEXT_CONTEXT)
-            .on_action(cx.listener(|this, _: &OutputTop, _, cx| {
-                this.move_pasted(cx, |l| output_view::to_end(l, false))
-            }))
-            .on_action(cx.listener(|this, _: &OutputBottom, _, cx| {
-                this.move_pasted(cx, |l| output_view::to_end(l, true))
-            }))
-            .on_action(cx.listener(|this, _: &OutputPageUp, _, cx| {
-                this.move_pasted(cx, |l| output_view::page(l, -0.9))
-            }))
-            .on_action(cx.listener(|this, _: &OutputPageDown, _, cx| {
-                this.move_pasted(cx, |l| output_view::page(l, 0.9))
-            }))
-            .on_action(cx.listener(|this, _: &OutputLineUp, window, cx| {
-                this.move_pasted(cx, |l| output_view::step(l, -KEY_LINES, window))
-            }))
-            .on_action(cx.listener(|this, _: &OutputLineDown, window, cx| {
-                this.move_pasted(cx, |l| output_view::step(l, KEY_LINES, window))
-            }))
+            .key_context(TEXT_CONTEXT);
+        let text = output_view::scrolls(text, |chat| Some(&chat.pasted_view.as_ref()?.list), cx)
             .relative()
             .flex_1()
             .min_h_0()
@@ -439,13 +371,5 @@ impl ChatView {
         (self.pasted_view.iter())
             .flat_map(|view| view.lines.iter().map(|line| line.to_string()))
             .collect()
-    }
-
-    /// Moves the viewed lines by `by`.
-    fn move_pasted(&mut self, cx: &mut Context<Self>, by: impl FnOnce(&ListState)) {
-        if let Some(view) = &self.pasted_view {
-            by(&view.list);
-            cx.notify();
-        }
     }
 }

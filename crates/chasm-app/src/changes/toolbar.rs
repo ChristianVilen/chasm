@@ -44,23 +44,8 @@ impl ChangesView {
                 true => "Show commits without their turns",
                 false => "Group commits by the agent turn that made them",
             };
-            div()
-                .id("changes-by-turn")
-                .relative()
-                .flex_none()
-                .h(style::height::H22)
-                .px(style::space::S8)
-                .mr(style::space::S4)
-                .flex()
-                .items_center()
-                .rounded(style::radius::R6)
-                .ty(style::ty::CAPTION)
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .map(|d| match by_turn {
-                    true => d.bg(style::sel()).text_color(style::text()),
-                    false => d.text_color(style::muted()).tinted_to(style::text()),
-                })
+            chip("changes-by-turn")
+                .map(|d| toggled(d, by_turn))
                 .tooltip_beside(move |_, cx| crate::tooltip::keyed(tip, Some("T"), cx))
                 .child("By turn")
                 .children(crate::dev_control::maybe_target(|| "changes-by-turn"))
@@ -75,23 +60,8 @@ impl ChangesView {
                     crate::hosts::local_name_in_text()
                 ),
             };
-            div()
-                .id("changes-since-departure")
-                .relative()
-                .flex_none()
-                .h(style::height::H22)
-                .px(style::space::S8)
-                .mr(style::space::S4)
-                .flex()
-                .items_center()
-                .rounded(style::radius::R6)
-                .ty(style::ty::CAPTION)
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .map(|d| match active {
-                    true => d.bg(style::sel()).text_color(style::text()),
-                    false => d.text_color(style::muted()).tinted_to(style::text()),
-                })
+            chip("changes-since-departure")
+                .map(|d| toggled(d, active))
                 .tooltip_beside(move |_, cx| crate::tooltip::keyed(tip.clone(), None::<&str>, cx))
                 .child("Since departure")
                 .on_click(cx.listener(move |this, _, _, cx| this.set_since_departure(!active, cx)))
@@ -100,19 +70,7 @@ impl ChangesView {
             .then(|| self.worktree.clone())
             .flatten()
             .map(|wt| {
-                div()
-                    .id("changes-bring-back")
-                    .relative()
-                    .flex_none()
-                    .h(style::height::H22)
-                    .px(style::space::S8)
-                    .mr(style::space::S4)
-                    .flex()
-                    .items_center()
-                    .rounded(style::radius::R6)
-                    .ty(style::ty::CAPTION)
-                    .whitespace_nowrap()
-                    .cursor_pointer()
+                chip("changes-bring-back")
                     .text_color(style::muted())
                     .tinted_to(style::text())
                     .tooltip_beside(|_, cx| {
@@ -484,4 +442,29 @@ fn bar() -> gpui::Div {
         .px(style::space::S6)
         .border_b_1()
         .border_color(style::border())
+}
+
+/// A button of the header that is only words.
+fn chip(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .h(style::height::H22)
+        .px(style::space::S8)
+        .mr(style::space::S4)
+        .flex()
+        .items_center()
+        .rounded(style::radius::R6)
+        .ty(style::ty::CAPTION)
+        .whitespace_nowrap()
+        .cursor_pointer()
+}
+
+/// A [`chip`] that is `on` or off.
+fn toggled(chip: gpui::Stateful<gpui::Div>, on: bool) -> gpui::Stateful<gpui::Div> {
+    match on {
+        true => chip.bg(style::sel()).text_color(style::text()),
+        false => chip.text_color(style::muted()).tinted_to(style::text()),
+    }
 }

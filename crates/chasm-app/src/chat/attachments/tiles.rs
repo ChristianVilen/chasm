@@ -243,13 +243,11 @@ pub(in crate::chat) fn waiting(
     }
     filling(id, false, window, cx);
     let group: SharedString = format!("attachment-tile-{id}").into();
-    let remove = theme_button(("attachment-remove", id), Icon::X, style::panel())
-        .debug_selector(move || format!("attachment-remove-{id}"))
-        .tooltip(|_, cx| crate::tooltip::text("Remove", cx))
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            on_remove(cx)
-        });
+    let remove = removes(
+        id,
+        theme_button(("attachment-remove", id), Icon::X, style::panel()),
+        on_remove,
+    );
     empty(id)
         .debug_selector(move || format!("attachment-waiting-{id}"))
         .group(group.clone())
@@ -268,6 +266,21 @@ fn theme_button(id: (&'static str, usize), glyph: Icon, ground: gpui::Rgba) -> S
         style::mix(style::text(), 0.16, ground),
         style::mix(style::text(), 0.3, ground),
     )
+}
+
+/// `button`, removing attachment `id`.
+fn removes(
+    id: usize,
+    button: Stateful<Div>,
+    on_remove: impl Fn(&mut App) + 'static,
+) -> Stateful<Div> {
+    button
+        .debug_selector(move || format!("attachment-remove-{id}"))
+        .tooltip(|_, cx| crate::tooltip::text("Remove", cx))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            on_remove(cx)
+        })
 }
 
 /// A composer tile for image or video `a`: what [`super::chip`] is for
@@ -343,13 +356,8 @@ pub(in crate::chat) fn tile(
         over::ink(),
         over::scrim(),
         over::scrim_hover(),
-    )
-    .debug_selector(move || format!("attachment-remove-{id}"))
-    .tooltip(|_, cx| crate::tooltip::text("Remove", cx))
-    .on_click(move |_, _, cx| {
-        cx.stop_propagation();
-        on_remove(cx)
-    });
+    );
+    let remove = removes(id, remove, on_remove);
     // It shows on hover, and stays, in the accent, once the image has marks.
     let pencil = markup.map(|marks| {
         let on_pencil = on_open.clone();
@@ -436,19 +444,11 @@ pub(in crate::chat) fn file_tile(
     let name: SharedString = name.into();
     let tip = name.clone();
     let ground = style::panel2();
-    let remove = round_button(
-        ("attachment-remove", id),
-        Icon::X,
-        style::text(),
-        style::mix(style::text(), 0.16, ground),
-        style::mix(style::text(), 0.3, ground),
-    )
-    .debug_selector(move || format!("attachment-remove-{id}"))
-    .tooltip(|_, cx| crate::tooltip::text("Remove", cx))
-    .on_click(move |_, _, cx| {
-        cx.stop_propagation();
-        on_remove(cx)
-    });
+    let remove = removes(
+        id,
+        theme_button(("attachment-remove", id), Icon::X, ground),
+        on_remove,
+    );
     let foot = div()
         .absolute()
         .left_0()
@@ -628,13 +628,11 @@ pub(in crate::chat) fn text_tile(
         tip.push_str(". Too long to send in full: the agent gets a file and an excerpt.");
     }
     let tip = SharedString::from(tip);
-    let remove = theme_button(("attachment-remove", id), Icon::X, ground)
-        .debug_selector(move || format!("attachment-remove-{id}"))
-        .tooltip(|_, cx| crate::tooltip::text("Remove", cx))
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            on_remove(cx)
-        });
+    let remove = removes(
+        id,
+        theme_button(("attachment-remove", id), Icon::X, ground),
+        on_remove,
+    );
     let pencil = on_edit.map(|on_edit| {
         let pencil = theme_button(("attachment-edit", id), Icon::Pencil, ground)
             .debug_selector(move || format!("attachment-edit-{id}"))
