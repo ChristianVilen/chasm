@@ -2,20 +2,24 @@
 //! acts on what is selected when it runs, through the same edits as the
 //! tab strip, the pane headers and the sidebar.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use chasm_client::View;
+use chasm_model::ActionId;
 use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
 use chasm_protocol::{
-    Action, AttentionRank, FetchBody, FetchReq, HistoryHit, Interaction, SessionStatus, WorktreeRef,
+    ActResult, Action, AttentionRank, Created, FetchBody, FetchReq, HistoryHit, Interaction,
+    SessionStatus, WorktreeRef,
 };
 use gpui::{
     AnyView, App, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString,
     Subscription, Task, Window,
 };
 
+use super::opening::{ChatAhead, Spot};
 use super::rebase::BranchBusy;
 use super::toasts::ToastAction;
 use super::{Notice, PendingSheet, Shell};
@@ -28,10 +32,10 @@ use crate::palette::List;
 use crate::prefix::{Cmd, Held};
 use crate::search::{self, SearchEvent, SearchPalette};
 use crate::settings::{SettingsEvent, SettingsPage};
-use crate::sidebar::SidebarEvent;
 use crate::sidebar::menu::OpenIn;
 use crate::sidebar::model::AgentRow;
 use crate::sidebar::traversal::{self, Step};
+use crate::sidebar::{self, SidebarEvent};
 use crate::tabs::TabEvent;
 use crate::themes;
 use crate::workspace::{self, AgentIntent, Selection};
@@ -45,6 +49,19 @@ impl gpui::Global for OwnInteraction {}
 
 /// How long a hint shows in the bar's place.
 const HINT: Duration = Duration::from_millis(1800);
+
+/// `row` as someone comments can go to.
+fn recipient(row: &AgentRow) -> Recipient {
+    Recipient {
+        id: row.id,
+        title: row.title.clone(),
+        working: matches!(
+            row.status,
+            SessionStatus::Working {} | SessionStatus::Blocked {}
+        ),
+        harness: Some(row.harness),
+    }
+}
 
 /// The open History view.
 pub(super) struct OpenHistory {
@@ -1392,6 +1409,9 @@ impl Shell {
                 ChangesEvent::CreatePullRequest(worktree) => {
                     this.create_pull_request_in(worktree.clone(), cx)
                 }
+                ChangesEvent::ChatStarting(id, worktree) => {
+                    this.show_starting(*id, worktree.clone(), cx)
+                }
                 ChangesEvent::StartToCommit(worktree) => this.start_to_commit(worktree.clone(), cx),
                 ChangesEvent::ChangeBase(worktree, at) => {
                     this.ask_base_branches(worktree.clone(), *at, cx)
@@ -1672,22 +1692,18 @@ impl Shell {
         let worktree = worktree.filter(|_| folder.is_none());
         let selected = self.selected().and_then(Selection::agent);
         let recipient = worktree.as_ref().and_then(|w| {
-            let here = |a: &&AgentRow| a.worktree.as_ref() == Some(w);
+            let here = |a: &&AgentRow| self.takes_comments(a, w);
             let row = (selected.and_then(|id| self.model.agent(id)))
                 .filter(here)
                 .or_else(|| {
                     (self.model.agents().filter(here)).max_by_key(|a| a.last_activity_ms)
                 })?;
-            Some(Recipient {
-                id: row.id,
-                title: row.title.clone(),
-                working: matches!(
-                    row.status,
-                    SessionStatus::Working {} | SessionStatus::Blocked {}
-                ),
-                harness: Some(row.harness),
-            })
+            Some(recipient(row))
         });
+        let offered = (worktree.as_ref())
+            .filter(|_| view.read(cx).has_comments())
+            .map(|w| self.offered(w, cx))
+            .unwrap_or_default();
         let titles = (self.model.agents())
             .filter(|a| a.worktree.is_some() && a.worktree == worktree)
             .map(|a| (a.id, a.title.clone()))
@@ -1698,10 +1714,72 @@ impl Shell {
             .unwrap_or_default();
         view.update(cx, |view, cx| {
             view.set_agents(titles, chat, cx);
+            view.set_offered(offered, cx);
             let asked = view.set_target(worktree, recipient, cx);
             view.set_standing(standing, cx);
             asked
         })
+    }
+
+    /// Whether `agent` can get comments on `worktree`'s changes: it works
+    /// there and isn't being archived.
+    fn takes_comments(&self, agent: &AgentRow, worktree: &WorktreeRef) -> bool {
+        agent.worktree.as_ref() == Some(worktree)
+            && !agent.archived()
+            && !self.gone.sessions.contains(&agent.id)
+    }
+
+    /// Who can get comments on `worktree`'s changes: its chats, in the
+    /// sidebar's order and then those it doesn't list, such as snoozed ones,
+    /// or a new one.
+    fn offered(&self, worktree: &WorktreeRef, cx: &App) -> crate::changes::Offered {
+        let mut rows = self.focus_model(cx).agents_in(worktree);
+        rows.extend(self.model.agents());
+        let mut seen = HashSet::new();
+        rows.retain(|a| self.takes_comments(a, worktree) && seen.insert(a.id));
+        let now = sidebar::now_ms();
+        let chats = rows.into_iter().map(|row| crate::changes::Chat {
+            to: recipient(row),
+            glyph: sidebar::agent_glyph(Some(row)),
+            detail: match row.status {
+                SessionStatus::Working {} => "working".to_owned(),
+                SessionStatus::Blocked {} => "waiting".to_owned(),
+                _ => sidebar::ago(row.last_activity_ms, now),
+            },
+            worker: row.parent.is_some(),
+        });
+        crate::changes::Offered {
+            chats: chats.collect(),
+            new: Some(self.new_harness(Some(&worktree.project), cx)),
+        }
+    }
+
+    /// Shows the chat that action `id` starts in `worktree`, unless the user
+    /// has gone elsewhere by then.
+    fn show_starting(&mut self, id: ActionId, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        self.notice = None;
+        if self.shown_worktree() == Some(&worktree) {
+            let ahead = ChatAhead::new(&AgentIntent::Chat);
+            self.await_chat(Some(id), ahead, Spot::Tab, cx);
+        }
+        let me = cx.weak_entity();
+        self.hub.update(cx, |hub, _| {
+            hub.on_acked(id, me, move |this: &mut Self, id, result, cx| {
+                match result {
+                    ActResult::Done {
+                        created: Some(Created::Session { session }),
+                        ..
+                    } => {
+                        this.chat_made(id, session);
+                        if this.shown_worktree() == Some(&worktree) {
+                            this.show(Selection::Agent(session), cx);
+                        }
+                    }
+                    _ => this.ask_refused(id, cx),
+                }
+                cx.notify();
+            })
+        });
     }
 
     /// What the changes panel can't tell of `worktree` by itself.

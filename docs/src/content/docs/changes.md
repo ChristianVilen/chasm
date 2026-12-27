@@ -37,9 +37,11 @@ Commit hashes in an agent's reply are links too, short or full. Point at one to 
 
 ## Send feedback to an agent
 
-To give targeted feedback, click any line in the diff to write an inline comment. Press `↩` or click **Add comment** to collect it. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send to** followed by the agent's name to deliver all of them as one structured prompt.
+To give targeted feedback, click any line in the diff to write an inline comment. Press `↩` or click **Add comment** to collect it. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send comments** at the bottom of the panel, or press `⌘↩` (`Ctrl+Enter` on Linux/Windows) while the panel has focus, to deliver all of them as one structured prompt.
 
-To send a single comment right away, press `⌘↩` (`Ctrl+Enter` on Linux/Windows) or click **Send** in the comment box. Comments you've already collected stay unsent. Either way, the prompt is queued automatically if the agent is still busy.
+The line above the button says which chat gets them. To choose another chat in the worktree, or **New chat**, click it or press `S`. Chats that other chats started are listed last. Your choice stays until those comments are sent; if the chosen chat is archived or moved to another worktree first, the line shows the chat that gets them instead. In a worktree without a chat, sending starts a new one with your comments as its first prompt, using the agent, model and mode you last picked.
+
+To send a single comment right away, press `⌘↩` or click **Send** in the comment box. It goes to the same chat, and comments you've already collected stay unsent. Either way, the prompt is queued automatically if the agent is still busy.
 
 To ask an agent about a commit, a turn or a range, choose it and press `A`, or `⌘`-click it (`Ctrl`-click on Linux/Windows). A reference to it is added to your draft.
 

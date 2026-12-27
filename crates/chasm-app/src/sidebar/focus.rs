@@ -893,6 +893,17 @@ impl<'a> FocusModel<'a> {
         self.shown().filter_map(Line::agent)
     }
 
+    /// The agents working in `worktree`, in the order of their lines,
+    /// folded or not.
+    pub fn agents_in(&self, worktree: &WorktreeRef) -> Vec<&'a AgentRow> {
+        (self.projects.iter())
+            .flat_map(|p| &p.cards)
+            .flat_map(Card::all_lines)
+            .filter_map(Line::agent)
+            .filter(|a| a.worktree.as_ref() == Some(worktree))
+            .collect()
+    }
+
     /// The lead whose folded workers hide the line showing `selected`.
     pub fn folded_lead_of(&self, selected: Selection) -> Option<SessionId> {
         (self.projects.iter())

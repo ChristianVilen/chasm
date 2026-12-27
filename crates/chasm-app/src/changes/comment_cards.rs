@@ -168,19 +168,12 @@ impl ChangesView {
     /// says why it can't.
     fn send_comment_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let sending = self.sending.is_some();
-        let enabled = self.recipient.is_some() && !sending && self.draft_has_text(cx);
-        let tip = match &self.recipient {
+        let goes = self.goes();
+        let enabled = goes.is_some() && !sending && self.draft_has_text(cx);
+        let tip = match &goes {
             None => "No agent works in this worktree".to_owned(),
             Some(_) if sending => "Other comments are still on their way".to_owned(),
-            Some(to) => format!(
-                "Send only this comment to {}{}",
-                to.title,
-                if to.working {
-                    ", queued until it finishes"
-                } else {
-                    ""
-                }
-            ),
+            Some(goes) => goes.tip("only this comment"),
         };
         button("changes-send-one", "Send", Tone::Secondary, enabled)
             .debug_selector(|| "changes-send-one".to_owned())

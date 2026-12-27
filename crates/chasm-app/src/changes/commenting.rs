@@ -335,13 +335,19 @@ impl ChangesView {
         };
         let saved = self.pending().iter().position(|c| c.id == comment.id);
         let at = saved.unwrap_or(self.pending().len());
-        let sent = match &self.recipient {
+        let left = self.pending().len() - usize::from(saved.is_some());
+        let sent = match self.goes() {
             None => Err("no agent works in this worktree"),
             Some(_) if self.sending.is_some() => Err("other comments are still on their way"),
             Some(to) => {
-                let (id, to) = (to.id, to.title.clone());
-                self.dispatch(id, to, worktree.clone(), vec![comment.clone()], at, cx)
-                    .map_err(|_| "it can't be sent now")
+                // A new chat shows, which a maximised panel would cover.
+                let uncovers = self.maximised && matches!(to, Goes::New(_));
+                let comments = vec![comment.clone()];
+                let sent = self.dispatch(to, worktree.clone(), comments, at, left == 0, cx);
+                if sent.is_ok() && uncovers {
+                    cx.emit(ChangesEvent::Maximise(false));
+                }
+                sent.map_err(|_| "it can't be sent now")
             }
         };
         if let Err(why) = sent {
@@ -370,6 +376,13 @@ impl ChangesView {
             return;
         };
         let comment = list.remove(at);
+        if list.is_empty()
+            && self.sending.is_none()
+            && let Some(worktree) = self.worktree.clone()
+        {
+            self.unpick_recipient(&worktree);
+        }
+        self.close_stale_menu();
         // Its edit goes with it, or saving it would add it back.
         if self.drafting.as_ref().is_some_and(|d| d.edit == Some(id)) {
             self.drafting = None;
@@ -397,9 +410,8 @@ impl ChangesView {
     /// Sends this worktree's comments as one prompt. They leave the list
     /// while on their way, and come back if chasmd refuses them. Not while
     /// one of them is being edited.
-    pub(super) fn send(&mut self, cx: &mut Context<Self>) {
-        let (Some(recipient), Some(worktree)) = (self.recipient.clone(), self.worktree.clone())
-        else {
+    pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
+        let (Some(to), Some(worktree)) = (self.goes(), self.worktree.clone()) else {
             return;
         };
         if self.pending().is_empty() || self.sending.is_some() || self.editing() {
@@ -407,8 +419,7 @@ impl ChangesView {
         }
         let comments = self.comments.remove(&worktree).unwrap_or_default();
         self.relist();
-        let (id, to) = (recipient.id, recipient.title);
-        match self.dispatch(id, to, worktree.clone(), comments, 0, cx) {
+        match self.dispatch(to, worktree.clone(), comments, 0, true, cx) {
             Ok(()) => {
                 if self.maximised {
                     cx.emit(ChangesEvent::Maximise(false));
@@ -423,57 +434,99 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// Sends `comments` on `worktree` to the agent `id`, titled `to`, as
-    /// one prompt; refused by chasmd, they join the saved ones at `at`.
-    /// Gives them back if they can't be sent now.
+    /// Sends `comments` on `worktree` to `to` as one prompt, starting the
+    /// chat first if it is a new one; refused by chasmd, they join the saved
+    /// ones at `at`. `all` of the worktree's comments are among them. Gives
+    /// them back if they can't be sent now.
     fn dispatch(
         &mut self,
-        id: SessionId,
-        to: String,
+        to: Goes,
         worktree: WorktreeRef,
         comments: Vec<Comment>,
         at: usize,
+        all: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), Vec<Comment>> {
-        let text = comments::prompt(&comments);
-        let Some(id) = self.actions.update(cx, |a, cx| a.send_text(id, text, cx)) else {
+        let id = match &to {
+            Goes::Chat(chat) => {
+                let text = comments::prompt(&comments);
+                (self.actions).update(cx, |a, cx| a.send_text(chat.id, text, cx))
+            }
+            Goes::New(harness) => {
+                let id = (self.actions).update(cx, |a, cx| a.start_chat(&worktree, *harness, cx));
+                if let Some(id) = id {
+                    cx.emit(ChangesEvent::ChatStarting(id, worktree.clone()));
+                }
+                id
+            }
+        };
+        let Some(id) = id else {
             return Err(comments);
         };
         self.sending = Some(Sending {
             id,
             worktree,
-            to,
+            to: match &to {
+                Goes::Chat(chat) => chat.title.clone(),
+                Goes::New(_) => "a new chat".to_owned(),
+            },
             comments,
             at,
+            all,
+            starting: matches!(to, Goes::New(_)),
         });
+        self.close_stale_menu();
         Ok(())
     }
 
     pub(super) fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
-        let Some(sending) = self.sending.take_if(|s| s.id == acked.id) else {
+        let Some(mut sending) = self.sending.take_if(|s| s.id == acked.id) else {
             return;
         };
-        let outcome = match &acked.result {
-            ActResult::Done { .. } => (
-                format!(
-                    "Sent {} to {}.",
-                    plural(sending.comments.len(), "comment", "comments"),
-                    sending.to
-                ),
-                true,
-            ),
+        let worktree = sending.worktree.clone();
+        let refused = match &acked.result {
+            ActResult::Done {
+                created: Some(Created::Session { session }),
+                ..
+            } if sending.starting => {
+                // If its prompt is refused, sending again goes to this chat
+                // rather than starting another.
+                self.pick_recipient(worktree.clone(), SendTo::Chat(*session));
+                let text = comments::prompt(&sending.comments);
+                sending.id = (self.actions).update(cx, |a, cx| a.send_first(*session, text, cx));
+                sending.starting = false;
+                self.sending = Some(sending);
+                return cx.notify();
+            }
+            ActResult::Done { .. } if sending.starting => {
+                Some("Not sent: no chat was started".to_owned())
+            }
+            ActResult::Done { .. } => None,
             ActResult::Rejected { reason } => {
-                let list = self.comments.entry(sending.worktree.clone()).or_default();
+                let why = crate::actions::draft::describe(reason);
+                Some(match sending.starting {
+                    true => format!("Not sent, as no chat started: {why}"),
+                    false => format!("Not sent: {why}"),
+                })
+            }
+        };
+        let outcome = match refused {
+            None => {
+                if sending.all {
+                    self.unpick_recipient(&worktree);
+                }
+                let sent = plural(sending.comments.len(), "comment", "comments");
+                (format!("Sent {sent} to {}.", sending.to), true)
+            }
+            Some(why) => {
+                let list = self.comments.entry(worktree.clone()).or_default();
                 let at = sending.at.min(list.len());
                 list.splice(at..at, sending.comments);
                 self.relist();
-                (
-                    format!("Not sent: {}", crate::actions::draft::describe(reason)),
-                    false,
-                )
+                (why, false)
             }
         };
-        if self.worktree.as_ref() == Some(&sending.worktree) {
+        if self.worktree.as_ref() == Some(&worktree) {
             self.outcome = Some(outcome);
         }
         cx.notify();

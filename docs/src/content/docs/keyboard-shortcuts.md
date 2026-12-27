@@ -209,6 +209,8 @@ These work while the Changes panel has focus.
 | Show / hide the commit list | `H` |
 | Show / hide the file list | `F` |
 | Refer to the selection in the chat | `A` |
+| Choose which chat gets your comments | `S` |
+| Send your comments | `⌘↩` (macOS) / `Ctrl+Enter` (Linux/Windows) |
 | Copy the commit's hash | `Y` |
 | Ask the agent to commit what's uncommitted | `C` |
 | Show 20 more / all of the unchanged lines at the first gap in view | `E` / `⇧E` |

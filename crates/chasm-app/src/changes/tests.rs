@@ -13,6 +13,7 @@ mod columns;
 mod drafts;
 mod file_list;
 mod reading;
+pub(crate) mod recipient;
 mod server;
 mod timeline;
 mod unchanged;

@@ -93,7 +93,7 @@ pub(in crate::changes) fn bindings() -> Vec<KeyBinding> {
 }
 
 /// The keys as the sheet lists them, each key a cap of its own.
-fn listed() -> [(&'static str, Vec<String>); 16] {
+fn listed() -> [(&'static str, Vec<String>); 18] {
     let keys = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect();
     let refer = chasm_editor::by_platform!("⌘", "Ctrl");
     [
@@ -112,6 +112,11 @@ fn listed() -> [(&'static str, Vec<String>); 16] {
         ("Refer to what is selected", keys(&["A"])),
         ("Copy the commit's hash", keys(&["Y"])),
         ("Ask the agent to commit", keys(&["C"])),
+        ("Choose who gets the comments", keys(&["S"])),
+        (
+            "Send the comments",
+            keys(&[chasm_editor::by_platform!("⌘↵", "Ctrl+↵")]),
+        ),
         ("Open the whole file", keys(&[WHOLE_KEY])),
         (
             "Show more unchanged lines, all of them",
@@ -171,6 +176,16 @@ impl ChangesView {
             .on_action(cx.listener(|this, _: &AskToCommit, _, cx| {
                 if this.keys_apply() {
                     this.key_commit(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ChooseRecipient, _, cx| {
+                if !this.timeline.keys_open {
+                    this.choose_recipient(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SendAll, _, cx| {
+                if !this.timeline.keys_open {
+                    this.send(cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &WholeFile, window, cx| this.toggle_whole(window, cx)))

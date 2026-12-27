@@ -21,9 +21,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chasm_model::{
-    ActionId, Attachment, MAX_ATTACHMENTS, OpenRequest, RequestId, SessionId, TaskId, TurnId,
+    ActionId, Attachment, Harness, MAX_ATTACHMENTS, OpenRequest, RequestId, SessionId, TaskId,
+    TurnId,
 };
-use chasm_protocol::{ActResult, Action, Draft, Rejection, SendMode};
+use chasm_protocol::{ActResult, Action, Draft, Rejection, SendMode, WorktreeRef};
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 
 use crate::chat::attachments;
@@ -1017,6 +1018,59 @@ impl Actions {
             SendMode::Queue,
             cx,
         )
+    }
+
+    /// Starts a chat of `harness` in `worktree`, as the user's own new chat
+    /// starts: with the model and effort they last picked. `None` if chasmd
+    /// can't take actions now.
+    pub fn start_chat(
+        &mut self,
+        worktree: &WorktreeRef,
+        harness: Harness,
+        cx: &mut Context<Self>,
+    ) -> Option<ActionId> {
+        if !self.can_act(cx) {
+            return None;
+        }
+        let action = Action::NewSession {
+            cwd: worktree.path.clone(),
+            harness,
+            resume: None,
+            fork: false,
+            ask_approvals: false,
+            parent: None,
+            model: None,
+            effort: None,
+            mode: None,
+            last_picked: true,
+        };
+        Some(self.hub.update(cx, |hub, _| hub.act(action)))
+    }
+
+    /// Sends `text` as the first prompt of `session`, which
+    /// [`Self::start_chat`] started. It goes even while views are read, as
+    /// the new chat's own are by then; the hub keeps it until chasmd
+    /// answers.
+    pub fn send_first(
+        &mut self,
+        session: SessionId,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> ActionId {
+        let action = Action::Send {
+            session,
+            text: text.clone(),
+            attachments: Vec::new(),
+            mode: SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+            no_report: false,
+        };
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.busy.insert(id, Busy::Comments(session));
+        (self.prompts).add(session, id, text, Vec::new(), SendMode::Queue);
+        cx.notify();
+        id
     }
 
     pub fn send_prompt(

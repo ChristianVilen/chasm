@@ -54,6 +54,9 @@ pub struct MenuItem<A> {
     pub swatch: Option<Hsla>,
     /// An emoji before the label, in a column of its own.
     pub emoji: Option<SharedString>,
+    /// Drawn between the icon and the label, such as a product's logo
+    /// beside a state; told whether the item is enabled.
+    pub mark: Option<Mark>,
     /// Lowercase words, spaces between, that a filter finds the row by,
     /// each from its start, in place of its label.
     pub words: Option<SharedString>,
@@ -63,6 +66,9 @@ pub struct MenuItem<A> {
     /// The item opens another menu in this one's place, or goes back to it.
     pub leads: Option<Leads>,
 }
+
+/// Draws a [`MenuItem::mark`].
+pub type Mark = Rc<dyn Fn(bool) -> AnyElement>;
 
 /// Which way an item that opens another menu goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +107,7 @@ impl<A> MenuItem<A> {
             spinner: None,
             swatch: None,
             emoji: None,
+            mark: None,
             words: None,
             unlisted: false,
             leads: None,
@@ -126,6 +133,7 @@ impl<A> MenuItem<A> {
             spinner: None,
             swatch: None,
             emoji: None,
+            mark: None,
             words: None,
             unlisted: false,
             leads: None,
@@ -151,6 +159,7 @@ impl<A> MenuItem<A> {
             spinner: None,
             swatch: None,
             emoji: None,
+            mark: None,
             words: None,
             unlisted: false,
             leads: None,
@@ -209,6 +218,11 @@ impl<A> MenuItem<A> {
 
     pub fn swatch(mut self, color: impl Into<Hsla>) -> Self {
         self.swatch = Some(color.into());
+        self
+    }
+
+    pub fn mark(mut self, mark: impl Fn(bool) -> AnyElement + 'static) -> Self {
+        self.mark = Some(Rc::new(mark));
         self
     }
 
@@ -1318,6 +1332,13 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             .children(
                                 lead_width.map(|width| lead_slot(item, false, width, enabled)),
                             )
+                            // Closer to the icon than the columns are to
+                            // each other: the two read as one.
+                            .children(
+                                item.mark
+                                    .as_ref()
+                                    .map(|mark| div().flex_none().ml(r(-6.)).child(mark(enabled))),
+                            )
                             .child(
                                 div()
                                     .id(("menu-label", ix))
@@ -1369,6 +1390,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             .children(
                                 lead_width.map(|width| lead_slot(item, checks, width, enabled)),
                             )
+                            .children(item.mark.as_ref().map(|mark| mark(enabled)))
                             .children(
                                 item.emoji
                                     .clone()

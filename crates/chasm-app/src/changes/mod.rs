@@ -22,9 +22,10 @@
 //! file or the diff shown ([`find`]).
 //!
 //! A click on a line opens a comment on it under the diff; Enter adds it,
-//! Esc drops it. Comments are kept per worktree until sent: "Send N
-//! comments" sends them as one prompt ([`comments::prompt`]) to the agent,
-//! queued while it works, without touching its composer.
+//! Esc drops it. Comments are kept per worktree until sent: "Send to"
+//! sends them as one prompt ([`comments::prompt`]) to the chat [`recipient`]
+//! tells, queued while it works, without touching its composer, or to one
+//! started for them.
 
 mod acting;
 mod ahead;
@@ -44,6 +45,7 @@ mod kept;
 mod picture;
 mod prefs;
 mod reading;
+mod recipient;
 mod rendered;
 pub mod review;
 mod timeline;
@@ -57,6 +59,8 @@ mod whole;
 pub use self::acting::{Discards, GitUndo, Standing, rebased};
 pub use self::kept::KeptComments;
 pub use self::prefs::ChangesPrefs;
+use self::recipient::Goes;
+pub use self::recipient::{Chat, Offered, SendTo};
 pub use self::timeline::CommitMenu;
 pub use self::tree_split::TreeShare;
 pub(crate) use self::whole::WHOLE_KEY;
@@ -69,7 +73,7 @@ use std::ops::Range;
 use chasm_editor::{Editor, EditorStyle};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    ActResult, ChangeScope, ChangedFile, Changes, FetchBody, FetchId, FetchReq, FilePatch,
+    ActResult, ChangeScope, ChangedFile, Changes, Created, FetchBody, FetchId, FetchReq, FilePatch,
     PatchEnds, TurnSummary, WorktreeRef,
 };
 use gpui::{
@@ -141,6 +145,10 @@ actions!(
         AddComment,
         /// Sends the comment being written by itself.
         SendComment,
+        /// Sends the saved ones.
+        SendAll,
+        /// Opens the menu of who gets them.
+        ChooseRecipient,
         CancelComment,
         PageUp,
         PageDown,
@@ -157,6 +165,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pageup", PageUp, panel),
         KeyBinding::new("pagedown", PageDown, panel),
         KeyBinding::new("ctrl-g", GoToLine, panel),
+        KeyBinding::new("s", ChooseRecipient, panel),
+        KeyBinding::new(chasm_editor::secondary!("enter"), SendAll, panel),
         KeyBinding::new("enter", AddComment, Some(comment.as_str())),
         KeyBinding::new(
             chasm_editor::secondary!("enter"),
@@ -220,13 +230,16 @@ pub enum ChangesEvent {
     CreatePullRequest(WorktreeRef),
     /// Choose another base for the worktree, there.
     ChangeBase(WorktreeRef, gpui::Point<Pixels>),
+    /// This action starts a chat in the worktree, which gets comments.
+    ChatStarting(ActionId, WorktreeRef),
     /// Start an agent in the worktree and ask it to commit.
     StartToCommit(WorktreeRef),
     /// Open this file of the worktree in the editor, at the line.
     EditAt(std::path::PathBuf, Option<u32>, WorktreeRef),
 }
 
-/// The agent comments go to, whose turns the panel offers.
+/// An agent comments can go to. The panel is aimed at one, whose turns it
+/// offers and which gets them unless another is picked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recipient {
     pub id: SessionId,
@@ -376,6 +389,10 @@ struct Sending {
     comments: Vec<Comment>,
     /// Where among the saved comments they go back if refused.
     at: usize,
+    /// They were all the worktree had.
+    all: bool,
+    /// `id` starts the chat they go to: they aren't sent yet.
+    starting: bool,
 }
 
 /// A folder project's folder, which has no changes to show.
@@ -396,6 +413,8 @@ pub struct ChangesView {
     /// folder.
     folder: Option<NoGit>,
     recipient: Option<Recipient>,
+    /// Who else can get the comments, and who was picked to.
+    recipients: recipient::Recipients,
     /// Only the selected chat, never the fallback recipient for comments.
     quote_target: Option<SessionId>,
     quote: crate::chat::quote::QuoteUi,
@@ -708,6 +727,7 @@ impl ChangesView {
             worktree: None,
             folder: None,
             recipient: None,
+            recipients: Default::default(),
             quote_target: None,
             quote: Default::default(),
             scope: ChangeScope::Branch {},
@@ -960,6 +980,7 @@ impl ChangesView {
             self.reset_acting();
             self.collapsed.clear();
             self.outcome = None;
+            self.recipients.close();
             self.moved = None;
             self.unwatch(cx);
             self.park(left, cx);
@@ -2282,16 +2303,6 @@ fn bubble() -> gpui::Div {
                 .rounded_l(style::radius::R6)
                 .bg(style::accent()),
         )
-}
-
-/// `text` cut to `max` characters, an ellipsis ending it if cut.
-fn short(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_owned();
-    }
-    let mut out: String = text.chars().take(max - 1).collect();
-    out.push('…');
-    out
 }
 
 /// The comment editor's text: two rows, growing to eight.

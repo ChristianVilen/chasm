@@ -106,12 +106,25 @@ impl ChangesView {
                 .text_color(if *ok { style::done() } else { style::fail() })
                 .child(SharedString::from(text.clone()))
         });
-        // Beside the count and the button it would be cut short.
+        // Beside the count it would be cut short.
         let (above, beside) = match n {
             0 => (None, outcome),
             _ => (outcome, None),
         };
-        let send = (n > 0).then(|| self.send_button(n, cx));
+        // The chat's title has a line of its own, so neither it nor what
+        // the button does is cut short beside the count.
+        let to = (n > 0).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
+                .h(style::r(40.))
+                .pb(style::space::S6)
+                .pl(style::space::S6)
+                .pr(style::space::S10)
+                .child(self.recipient_line(cx).unwrap_or_else(|| div().flex_1()))
+                .child(self.send_button(n, cx))
+        });
         Some(
             div()
                 .flex_none()
@@ -134,13 +147,13 @@ impl ChangesView {
                         .flex()
                         .items_center()
                         .gap(style::space::S8)
-                        .h(style::r(42.))
+                        .h(style::r(if n > 0 { 36. } else { 42. }))
                         .pl(style::space::S6)
                         .pr(style::space::S10)
                         .children(toggle)
-                        .child(div().flex_1().min_w_0().flex().children(beside))
-                        .children(send),
+                        .child(div().flex_1().min_w_0().flex().children(beside)),
                 )
+                .children(to)
                 .into_any_element(),
         )
     }
@@ -210,6 +223,7 @@ impl ChangesView {
         let open = self.tray_open;
         div()
             .id("changes-tray")
+            .flex_none()
             .flex()
             .items_center()
             .gap(style::space::S6)
@@ -257,30 +271,23 @@ impl ChangesView {
             })
     }
 
-    /// The button that sends the `n` comments to the agent working in the
-    /// worktree, and says why it can't.
+    /// The button that sends the `n` comments, and says why it can't.
     fn send_button(&self, n: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let sending = self.sending.is_some();
-        let to = self.recipient.as_ref().map(|r| r.title.clone());
-        let label = match (&to, sending) {
-            (_, true) => "Sending…".to_owned(),
-            (Some(to), false) => format!("Send to {}", short(to, 34)),
-            (None, false) => "Send to agent".to_owned(),
+        let goes = self.goes();
+        let label = match sending {
+            true => "Sending…".to_owned(),
+            false => format!("Send {}", plural(n, "comment", "comments")),
         };
         let editing = self.editing();
-        let enabled = to.is_some() && !sending && !editing;
-        let tip = match (&to, self.recipient.as_ref().is_some_and(|r| r.working)) {
-            (None, _) => "No agent works in this worktree".to_owned(),
-            (Some(_), _) if editing => "Save or cancel the comment being edited first".to_owned(),
-            (Some(to), busy) => format!(
-                "Send the {} to {to} as one prompt{}",
-                if n == 1 { "comment" } else { "comments" },
-                if busy {
-                    ", queued until it finishes"
-                } else {
-                    ""
-                }
-            ),
+        let enabled = goes.is_some() && !sending && !editing;
+        let tip = match &goes {
+            None => "No agent works in this worktree".to_owned(),
+            Some(_) if editing => "Save or cancel the comment being edited first".to_owned(),
+            Some(goes) => goes.tip(match n {
+                1 => "the comment",
+                _ => "the comments as one prompt",
+            }),
         };
         crate::chat::ui::button(
             "changes-send",
@@ -288,7 +295,13 @@ impl ChangesView {
             crate::chat::ui::Tone::Primary,
             enabled,
         )
-        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .relative()
+        .debug_selector(|| "changes-send".to_owned())
+        .children(crate::dev_control::maybe_target(|| "changes-send"))
+        .tooltip_beside(move |_, cx| {
+            let key = chasm_editor::by_platform!("⌘↵", "Ctrl+↵");
+            crate::tooltip::keyed(tip.clone(), enabled.then_some(key), cx)
+        })
         .when(enabled, |b| {
             b.on_click(cx.listener(|this, _, _, cx| this.send(cx)))
         })
