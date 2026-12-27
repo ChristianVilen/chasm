@@ -90,6 +90,15 @@ pub enum HostId {
 }
 
 impl HostId {
+    /// Parses what [`Display`](fmt::Display) writes.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        if raw == "local" {
+            return Ok(Self::Local);
+        }
+        let id = (raw.strip_prefix("remote:")).ok_or_else(|| format!("invalid host {raw:?}"))?;
+        ServerId::parse(id).map(Self::Remote)
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Local)
     }
@@ -224,13 +233,7 @@ impl PendingLaunch {
         };
         let origin_host = match item.get("origin_host") {
             None | Some(Value::Null) => None,
-            Some(Value::String(s)) if s == "local" => Some(HostId::Local),
-            Some(Value::String(s)) => {
-                let raw = s
-                    .strip_prefix("remote:")
-                    .ok_or_else(|| format!("invalid pending launch origin_host {s:?}"))?;
-                Some(HostId::Remote(ServerId::parse(raw)?))
-            }
+            Some(Value::String(s)) => Some(HostId::parse(s)?),
             Some(_) => {
                 return Err("pending launch origin_host must be a string".to_owned());
             }

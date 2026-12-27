@@ -16,7 +16,7 @@ use chasm_protocol::{LaunchRequestId, ProjectId, TransferId, WorktreeRef};
 use gpui::{App, BorrowAppContext as _, Global};
 use serde_json::{Value, json};
 
-use crate::hosts::{HostId, ServerId};
+use crate::hosts::HostId;
 
 const ORIGINS_FILE: &str = "transfer-origins.json";
 const ORIGINS_VERSION: u64 = 1;
@@ -78,21 +78,6 @@ impl TransferOrigin {
     }
 }
 
-fn encode_host(host: &HostId) -> String {
-    match host {
-        HostId::Local => "local".to_owned(),
-        HostId::Remote(id) => format!("remote:{id}"),
-    }
-}
-
-fn decode_host(raw: &str) -> Option<HostId> {
-    if raw == "local" {
-        return Some(HostId::Local);
-    }
-    let id = raw.strip_prefix("remote:")?;
-    ServerId::parse(id.to_owned()).ok().map(HostId::Remote)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct OriginKey {
     host: String,
@@ -103,7 +88,7 @@ struct OriginKey {
 impl OriginKey {
     fn new(host: &HostId, wt: &WorktreeRef) -> Self {
         Self {
-            host: encode_host(host),
+            host: host.to_string(),
             project: wt.project.0.clone(),
             worktree: wt.path.clone(),
         }
@@ -177,7 +162,7 @@ impl TransferOriginStore {
                 let Some(host) = item.get("host").and_then(Value::as_str) else {
                     continue;
                 };
-                if decode_host(host).is_none() {
+                if HostId::parse(host).is_err() {
                     continue;
                 }
                 let Some(project) = item.get("project").and_then(Value::as_str) else {
@@ -208,7 +193,7 @@ impl TransferOriginStore {
                 let Some(host) = item.get("host").and_then(Value::as_str) else {
                     continue;
                 };
-                if decode_host(host).is_none() {
+                if HostId::parse(host).is_err() {
                     continue;
                 }
                 let Some(origin) = item.get("origin").and_then(TransferOrigin::from_json) else {
@@ -240,7 +225,7 @@ impl TransferOriginStore {
         origin: TransferOrigin,
     ) {
         self.pending_launches
-            .insert(request_id.0.to_string(), (encode_host(host), origin));
+            .insert(request_id.0.to_string(), (host.to_string(), origin));
         let _ = self.save();
     }
 
@@ -254,7 +239,7 @@ impl TransferOriginStore {
         let Some((recorded_host, origin)) = self.pending_launches.remove(&key) else {
             return false;
         };
-        if recorded_host != encode_host(host) {
+        if recorded_host != host.to_string() {
             return false;
         }
         self.entries.insert(OriginKey::new(host, wt), origin);
@@ -273,7 +258,7 @@ impl TransferOriginStore {
     }
 
     pub(crate) fn remove_host(&mut self, host: &HostId) {
-        let encoded = encode_host(host);
+        let encoded = host.to_string();
         let before = self.entries.len() + self.pending_launches.len();
         self.entries.retain(|k, _| k.host != encoded);
         self.pending_launches.retain(|_, (h, _)| h != &encoded);
