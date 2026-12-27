@@ -223,3 +223,162 @@ fn counting_again_or_from_any_point_gives_the_same() {
         .unwrap();
     assert_eq!(times, 3);
 }
+
+/// A model call of Claude's as its messages tell of it, the first with only
+/// some of its output.
+fn call(id: &str, of: Option<&str>, [input, cached, output]: [u64; 3]) -> String {
+    let line = |output: u64| {
+        let message = serde_json::json!({
+            "type": "assistant",
+            "parent_tool_use_id": of,
+            "message": {"id": id, "model": "m", "usage": {
+                "input_tokens": input,
+                "cache_read_input_tokens": cached,
+                "output_tokens": output,
+            }},
+        });
+        format!("{message}\n")
+    };
+    line(1) + &line(output) + &line(output)
+}
+
+/// The result of a turn that used `turn`, with the total so far.
+fn result(turn: [u64; 3], total: [u64; 3], cost: f64) -> String {
+    let result = serde_json::json!({
+        "type": "result",
+        "usage": {"input_tokens": turn[0], "cache_read_input_tokens": turn[1],
+            "output_tokens": turn[2]},
+        "total_cost_usd": cost,
+        "modelUsage": {"m": {"inputTokens": total[0], "cacheReadInputTokens": total[1],
+            "outputTokens": total[2], "costUSD": cost}},
+    });
+    format!("{result}\n")
+}
+
+#[test]
+fn a_stopped_claude_turn_counts_its_calls_until_a_total_has_them() {
+    let chat = Chat::new(Harness::Claude, None);
+    let stopped = call("1", None, [2, 100, 30]) + &call("2", None, [2, 200, 40]);
+    chat.run(1, &stopped);
+    assert_used(chat.counted(), [304, 300, 70], None);
+    assert_eq!(chat.rows(), 1);
+    // The resumed process's total has them, with their cost.
+    chat.run(
+        2,
+        &(call("3", None, [2, 300, 5]) + &result([2, 300, 5], [6, 600, 75], 3.)),
+    );
+    let usage = chat.counted();
+    assert_used(usage.clone(), [606, 600, 75], Some(3.));
+    assert!(!usage.unwrap().cost_partial);
+    // Stopped again, the known cost is only part of it.
+    chat.run(3, &call("4", None, [2, 400, 6]));
+    let usage = chat.counted();
+    assert_used(usage.clone(), [1008, 1000, 81], Some(3.));
+    assert!(usage.unwrap().cost_partial);
+    // A total that starts from nothing has only its own.
+    chat.run(
+        4,
+        &(call("5", None, [2, 50, 7]) + &result([2, 50, 7], [2, 50, 7], 1.)),
+    );
+    let usage = chat.counted();
+    assert_used(usage.clone(), [1060, 1050, 88], Some(4.));
+    assert!(usage.unwrap().cost_partial);
+}
+
+#[test]
+fn a_subagent_s_call_under_way_at_a_result_is_in_the_next_total() {
+    let chat = Chat::new(Harness::Claude, None);
+    let first = call("1", None, [2, 100, 30])
+        + &call("2", Some("toolu_1"), [2, 40, 1])
+        + &result([2, 100, 30], [2, 100, 30], 1.);
+    chat.run(1, &first);
+    let usage = chat.counted();
+    assert_used(usage.clone(), [144, 140, 31], Some(1.));
+    assert!(usage.unwrap().cost_partial);
+    let second = call("3", None, [2, 200, 5]) + &result([2, 200, 5], [6, 340, 50], 2.);
+    chat.run(1, &(first + &second));
+    let usage = chat.counted();
+    assert_used(usage.clone(), [346, 340, 50], Some(2.));
+    assert!(!usage.unwrap().cost_partial);
+}
+
+#[test]
+fn a_call_an_interrupt_cut_off_counts_without_a_cost() {
+    let chat = Chat::new(Harness::Claude, None);
+    chat.run(1, &claude("stdio/interrupt.stdout.jsonl"));
+    let usage = chat.counted();
+    let used = [
+        6 + 40_929 + 21_013 + 2 + 21_013 + 47,
+        40_929 + 21_013,
+        488 + 7,
+    ];
+    assert_used(usage.clone(), used, Some(0.00485649));
+    assert!(usage.unwrap().cost_partial);
+}
+
+#[test]
+fn a_claude_run_that_goes_on_from_an_older_total_adds_only_its_turn() {
+    let chat = Chat::new(Harness::Claude, None);
+    let turn = |id: &str, total: [u64; 3], cost: f64| {
+        call(id, None, [2, 1000, 10]) + &result([2, 1000, 10], total, cost)
+    };
+    chat.run(
+        1,
+        &(turn("1", [2, 1000, 10], 1.)
+            + &turn("2", [4, 2000, 20], 2.)
+            + &turn("3", [6, 3000, 30], 3.)),
+    );
+    chat.counted();
+    // Its process crashed, and its last turns weren't saved.
+    chat.run(2, &turn("4", [6, 3100, 30], 3.1));
+    let usage = chat.counted();
+    assert_used(usage.clone(), [4008, 4000, 40], Some(3.));
+    assert!(usage.unwrap().cost_partial);
+}
+
+#[test]
+fn claude_s_calls_are_covered_by_a_total_that_names_their_model_otherwise() {
+    let chat = Chat::new(Harness::Claude, None);
+    let out = call("1", None, [2, 100, 30]).replace(r#""model":"m""#, r#""model":"vendor.m""#);
+    chat.run(1, &(out + &result([2, 100, 30], [2, 100, 30], 1.)));
+    let usage = chat.counted();
+    assert_used(usage.clone(), [102, 100, 30], Some(1.));
+    assert!(!usage.unwrap().cost_partial);
+}
+
+#[test]
+fn counting_after_every_line_gives_the_same() {
+    for name in ["interrupt", "agent-parallel", "agent-stop", "compact"] {
+        let out = claude(&format!("stdio/{name}.stdout.jsonl"));
+        let whole = Chat::new(Harness::Claude, None);
+        whole.run(1, &out);
+        let grown = Chat::new(Harness::Claude, None);
+        let mut end = 0;
+        for line in out.split_inclusive('\n') {
+            end += line.len();
+            grown.run(1, &out[..end]);
+            grown.counted();
+        }
+        assert_eq!(grown.counted(), whole.counted(), "{name}");
+    }
+}
+
+#[test]
+fn antigravity_counts_a_prompt_that_was_never_answered() {
+    let chat = Chat::new(Harness::Agy, None);
+    let so_far = |input: u64, output: u64| {
+        format!(
+            r#"{{"method":"session/update","params":{{"update":{{"sessionUpdate":"usage_update","_meta":{{"antigravity":{{"turnUsage":{{"inputTokens":{input},"outputTokens":{output},"thoughtTokens":1,"totalTokens":{}}}}}}}}}}}}}"#,
+            input + output + 1
+        ) + "\n"
+    };
+    let answer = r#"{"id":1,"result":{"stopReason":"end_turn","usage":{"inputTokens":30,"outputTokens":3,"thoughtTokens":1,"totalTokens":34}}}"#;
+    chat.run(
+        1,
+        &(so_far(10, 1) + &so_far(30, 3) + answer + "\n" + &so_far(5, 1)),
+    );
+    assert_used(chat.counted(), [35, 0, 6], None);
+    // The next run's prompt starts from nothing.
+    chat.run(2, &so_far(7, 1));
+    assert_used(chat.counted(), [42, 0, 8], None);
+}
