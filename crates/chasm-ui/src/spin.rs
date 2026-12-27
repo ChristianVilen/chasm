@@ -110,8 +110,39 @@ struct Booking {
 struct Slot {
     ink: Ink,
     bounds: Bounds<Pixels>,
-    mask: ContentMask<Pixels>,
+    /// Where it shows: inside its clip, but for what [`covers_ink`] over
+    /// it hides.
+    shown: Vec<Bounds<Pixels>>,
     frame: Frame,
+}
+
+impl Slot {
+    /// Hides the part of the ink under `cover`.
+    fn hide(&mut self, cover: Bounds<Pixels>) {
+        if !cover.intersects(&self.bounds) {
+            return;
+        }
+        self.shown = (self.shown.iter())
+            .flat_map(|part| outside(*part, cover))
+            .filter(|part| part.intersects(&self.bounds))
+            .collect();
+    }
+}
+
+/// The parts of `area` outside `cover`: above it, below it and beside it.
+fn outside(area: Bounds<Pixels>, cover: Bounds<Pixels>) -> impl Iterator<Item = Bounds<Pixels>> {
+    let top = cover.top().clamp(area.top(), area.bottom());
+    let bottom = cover.bottom().clamp(area.top(), area.bottom());
+    let left = cover.left().clamp(area.left(), area.right());
+    let right = cover.right().clamp(area.left(), area.right());
+    [
+        Bounds::from_corners(area.origin, point(area.right(), top)),
+        Bounds::from_corners(point(area.left(), bottom), area.bottom_right()),
+        Bounds::from_corners(point(area.left(), top), point(left, bottom)),
+        Bounds::from_corners(point(right, top), point(area.right(), bottom)),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
 }
 
 /// What an [`ink_frame`] does to the ink in it: draws it at `opacity`,
@@ -710,6 +741,88 @@ impl Element for FrameInk {
     }
 }
 
+/// `child`, which hides the spinners, shimmers and carets painted before it
+/// in its [`spin_scope`] where it is over them, as its background hides the
+/// rest. Without it, the [`Spinners`] layer draws them over it. For what is
+/// drawn over a scope's content in the scope itself, such as a row held at a
+/// list's end; a deferred element is painted after the layer anyway.
+pub fn covers_ink(child: impl IntoElement) -> impl IntoElement {
+    CoversInk(Some(child.into_any_element()))
+}
+
+struct CoversInk(Option<AnyElement>);
+
+impl IntoElement for CoversInk {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for CoversInk {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, AnyElement) {
+        let mut child = self.0.take().expect("what covers ink is laid out once");
+        (child.request_layout(window, cx), child)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        child: &mut AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child: &mut AnyElement,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Its edges are drawn on device pixels, and a mask between two
+        // would let through the whole of one.
+        let cover = Bounds::from_corners(
+            window.pixel_snap_point(bounds.origin),
+            window.pixel_snap_point(bounds.bottom_right()),
+        )
+        .intersect(&window.content_mask().bounds);
+        let clock = cx.default_global::<SpinClock>();
+        if let Some(scope) = clock.painting
+            && let Some(slots) = clock.slots.get_mut(&scope)
+        {
+            slots.iter_mut().for_each(|slot| slot.hide(cover));
+            slots.retain(|slot| !slot.shown.is_empty());
+        }
+        child.paint(window, cx);
+    }
+}
+
 /// How many spinners the layers turn: those visible when their scopes
 /// last painted.
 pub fn visible_spinners(cx: &mut App) -> usize {
@@ -822,20 +935,23 @@ impl Element for SpinLayer {
         let still = cx.reduce_motion();
         let mut next = None::<Duration>;
         for slot in slots.iter().flat_map(|(_, slots)| slots) {
-            window.with_content_mask(Some(slot.mask), |window| {
-                slot.ink
-                    .paint(slot.bounds, slot.frame.opacity, still, window, cx);
-                // Where the frame's holder fades what it holds, over the
-                // ink's own place, which has nothing else in it.
-                if let Some((band, background)) = slot.frame.fade {
-                    let over = band.intersect(&slot.bounds);
-                    if !over.is_empty() {
-                        window.with_content_mask(Some(ContentMask { bounds: over }), |window| {
-                            window.paint_quad(fill(band, background));
-                        });
+            for &bounds in &slot.shown {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    slot.ink
+                        .paint(slot.bounds, slot.frame.opacity, still, window, cx);
+                    // Where the frame's holder fades what it holds, over the
+                    // ink's own place, which has nothing else in it.
+                    if let Some((band, background)) = slot.frame.fade {
+                        let over = band.intersect(&slot.bounds);
+                        if !over.is_empty() {
+                            window
+                                .with_content_mask(Some(ContentMask { bounds: over }), |window| {
+                                    window.paint_quad(fill(band, background))
+                                });
+                        }
                     }
-                }
-            });
+                });
+            }
             let frame = slot.ink.frame();
             next = Some(next.map_or(frame, |next| next.min(frame)));
         }
@@ -958,7 +1074,7 @@ fn hand_over(ink: Ink, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App
             let slot = Slot {
                 ink,
                 bounds,
-                mask,
+                shown: vec![mask.bounds],
                 frame,
             };
             clock.slots.entry(scope).or_default().push(slot);
@@ -1266,6 +1382,18 @@ pub fn slot_frames(cx: &mut App) -> Vec<(f32, bool)> {
         .collect()
 }
 
+/// The place of every active slot across all scopes, and the parts of it that
+/// show (for tests).
+pub fn slot_places(cx: &mut App) -> Vec<(Bounds<Pixels>, Vec<Bounds<Pixels>>)> {
+    let clock = cx.default_global::<SpinClock>();
+    (clock.slots.values().flatten())
+        .map(|slot| {
+            let shown = slot.shown.iter().map(|part| part.intersect(&slot.bounds));
+            (slot.bounds, shown.collect())
+        })
+        .collect()
+}
+
 /// The shimmers the layers draw for `scopes`, as of their last paint (for tests).
 pub fn shimmers(scopes: &[EntityId], cx: &mut App) -> usize {
     let clock = cx.default_global::<SpinClock>();
@@ -1310,6 +1438,39 @@ fn dp_square(left_dp: f32, top_dp: f32, d_dp: f32, scale: f32) -> Bounds<Pixels>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cover_hides_ink_exactly_as_far_as_it_is_over_it() {
+        let rect =
+            |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let under = |cover: Bounds<Pixels>| {
+            let mut slot = Slot {
+                ink: Ink::Caret {
+                    color: Hsla::default(),
+                    radius: px(0.),
+                },
+                bounds: rect(10., 10., 20., 20.),
+                shown: vec![rect(0., 0., 100., 100.)],
+                frame: Frame::default(),
+            };
+            slot.hide(cover);
+            let parts = slot.shown.iter().map(|part| part.intersect(&slot.bounds));
+            parts.collect::<Vec<_>>()
+        };
+        let whole = rect(10., 10., 20., 20.);
+        assert_eq!(under(rect(0., 30., 100., 10.)), [whole], "only touching it");
+        assert_eq!(under(rect(0., 20., 100., 40.)), [rect(10., 10., 20., 10.)]);
+        assert_eq!(under(rect(0., 0., 100., 15.)), [rect(10., 15., 20., 15.)]);
+        assert!(under(whole).is_empty());
+        // In its middle, all around it shows.
+        let around = [
+            rect(10., 10., 20., 5.),
+            rect(10., 25., 20., 5.),
+            rect(10., 15., 5., 10.),
+            rect(25., 15., 5., 10.),
+        ];
+        assert_eq!(under(rect(15., 15., 10., 10.)), around);
+    }
 
     #[test]
     fn breathing_core_circles_stay_strictly_concentric_after_device_snapping() {

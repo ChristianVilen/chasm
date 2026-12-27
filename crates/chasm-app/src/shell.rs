@@ -5313,12 +5313,14 @@ impl Shell {
                     .flex()
                     .when(!self.sidebar_hidden, |row| row.child(sidebar))
                     .child(pane)
+                    // After the sidebar and the pane, whose spinners it
+                    // draws, and before the toasts over them.
+                    .child(spinners)
                     .children(toasts),
             )
             // Keeps its own caches, which one around it would have drawn
             // again with it.
             .child(self.status_bar.clone())
-            .child(spinners)
             // Before the menu, which opens over it.
             .children(github)
             .children(menu)

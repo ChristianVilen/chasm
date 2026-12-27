@@ -412,7 +412,7 @@ impl ChangesView {
                 .p(style::space::S16)
                 .bg(style::popup_scrim())
                 .on_click(cx.listener(|this, _, _, cx| this.show_keys(false, cx)))
-                .child(
+                .child(crate::icons::covers_ink(
                     div()
                         .id("changes-keys-list")
                         .w_full()
@@ -437,7 +437,7 @@ impl ChangesView {
                                 .child("Keys in Changes"),
                         )
                         .children(rows),
-                )
+                ))
                 .into_any_element(),
         )
     }

@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui::{AnyElement, Context, FollowMode, Task, div, prelude::*, px};
 
 use super::ChatView;
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, covers_ink, icon};
 use crate::style;
 use crate::style::Typed as _;
 
@@ -104,7 +104,7 @@ impl ChatView {
                 .bottom(style::space::S12)
                 .flex()
                 .justify_center()
-                .child(pill)
+                .child(covers_ink(pill))
                 .into_any_element(),
         )
     }
@@ -167,7 +167,7 @@ impl ChatView {
                 .top(style::space::S12)
                 .flex()
                 .justify_center()
-                .child(pill)
+                .child(covers_ink(pill))
                 .into_any_element(),
         )
     }

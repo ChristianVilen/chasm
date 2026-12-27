@@ -9,7 +9,7 @@ use chasm_protocol::DiffStat;
 use gpui::{Div, MouseMoveEvent, MouseUpEvent, Stateful, point};
 
 use super::*;
-use crate::icons::{Icon, icon, status_icon};
+use crate::icons::{Icon, covers_ink, icon, status_icon};
 use crate::style::Pressable;
 
 /// The rail's middle, from the row's left.
@@ -273,14 +273,16 @@ impl ChangesView {
             );
         }
         let held = |top: Pixels, row: AnyElement| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(top)
-                .bg(style::bg())
-                .block_mouse_except_scroll()
-                .child(row)
+            covers_ink(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(top)
+                    .bg(style::bg())
+                    .block_mouse_except_scroll()
+                    .child(row),
+            )
         };
         // The base is always in view, at the list's foot until its own
         // place is.

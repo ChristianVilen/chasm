@@ -44,7 +44,7 @@ use gpui::{
 use super::ChatView;
 use super::markdown::{Parsed, TextPart};
 use super::model::RowKey;
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, covers_ink, icon};
 use crate::style;
 use crate::style::Typed as _;
 
@@ -1005,7 +1005,7 @@ impl ChatView {
             .debug_selector(|| "minimap-rail".into())
             .children(ticks)
             .child(track)
-            .children(preview);
+            .children(preview.map(covers_ink));
 
         let list = self.render_rail_list(&in_view, window, cx);
         Some(
@@ -1028,7 +1028,7 @@ impl ChatView {
                         .flex()
                         .flex_col()
                         .justify_center()
-                        .child(list)
+                        .child(covers_ink(list))
                 })),
         )
     }

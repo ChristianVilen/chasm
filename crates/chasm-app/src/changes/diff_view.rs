@@ -2,6 +2,7 @@
 
 use super::conflict::{self, Part, Version};
 use super::*;
+use crate::icons::covers_ink;
 use chasm_ui::selectable::{Column, ColumnOf, Key};
 
 impl ChangesView {
@@ -216,9 +217,9 @@ impl ChangesView {
                 "changes-diff-edges",
                 &self.list,
             ))
-            .children(
-                sticky.map(|header| div().absolute().top_0().left_0().right_0().child(header)),
-            )
+            .children(sticky.map(|header| {
+                covers_ink(div().absolute().top_0().left_0().right_0().child(header))
+            }))
             .into_any_element()
     }
 

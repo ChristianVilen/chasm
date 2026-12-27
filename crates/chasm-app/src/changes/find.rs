@@ -574,7 +574,7 @@ impl ChangesView {
             .flex_col()
             .child(body)
             .children(ticks)
-            .children(bar)
+            .children(bar.map(crate::icons::covers_ink))
             .into_any_element()
     }
 }

@@ -38,6 +38,7 @@ pub(super) use chasm_ui::find_bar::{self, query_style};
 use super::ChatView;
 use super::model::{Row, RowKey};
 use super::rows::Well;
+use crate::icons::covers_ink;
 use crate::style;
 use crate::style::Typed as _;
 
@@ -1066,8 +1067,8 @@ impl ChatView {
                 .flex_col()
                 .items_end()
                 .gap(style::space::S4)
-                .child(bar)
-                .children(unread),
+                .child(covers_ink(bar))
+                .children(unread.map(covers_ink)),
         )
     }
 

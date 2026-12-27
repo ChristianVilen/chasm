@@ -134,6 +134,86 @@ fn reread(view: &Entity<ChangesView>, history: WorktreeHistory, cx: &mut VisualT
     told(view, history, cx);
 }
 
+/// The ring of the work under way is hidden as far as the rows held at the
+/// list's ends are over it, and shows whole between them.
+#[gpui::test]
+fn a_ring_scrolled_under_a_held_row_is_hidden_by_it(cx: &mut TestAppContext) {
+    let (view, cx) = panel(history(40, 2), cx);
+    cx.simulate_keystrokes("h");
+    view.update(cx, |view, cx| {
+        view.set_target(Some(worktree()), Some(recipient(true)), cx)
+    });
+    cx.run_until_parked();
+    let ring = |cx: &mut VisualTestContext| {
+        let mut places = cx.update(|_, cx| chasm_ui::spin::slot_places(cx));
+        assert!(places.len() < 2, "{places:?}");
+        places.pop()
+    };
+    let list = cx.debug_bounds("changes-history").unwrap();
+    let scroll = |by: Pixels, cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -by)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    let (place, shown) = ring(cx).expect("a ring");
+    assert_eq!(shown, [place]);
+
+    // Its middle at the lower edge of the row at the top.
+    let rem = cx.update(|window, _| window.rem_size());
+    let edge = list.top() + style::r(Row::All.height()).to_pixels(rem);
+    let away = place.center().y - edge;
+    scroll(away, cx);
+    let (place, shown) = ring(cx).expect("half a ring");
+    assert_eq!(place.center().y, edge);
+    let half = gpui::Bounds::from_corners(gpui::point(place.left(), edge), place.bottom_right());
+    assert_eq!(shown, [half]);
+
+    scroll(place.size.height, cx);
+    assert_eq!(ring(cx), None, "a ring all under the row turns");
+}
+
+/// The same under the base's row, which is held at the list's foot.
+#[gpui::test]
+fn a_ring_under_the_base_row_is_hidden_by_it(cx: &mut TestAppContext) {
+    let (view, cx) = panel(history(40, 2), cx);
+    cx.simulate_keystrokes("h");
+    // A list so low that its foot is over the ring's middle.
+    let rem = cx.update(|window, _| window.rem_size());
+    let rows = view.read_with(cx, |view, _| view.shown().unwrap().rows());
+    let above = rows.iter().take_while(|row| **row != Row::Work);
+    let above: f32 = above.map(|row| row.height()).sum();
+    let edge = above + Row::Work.height() / 2.;
+    let height = style::r(edge + Row::Base.height()).to_pixels(rem);
+    view.update(cx, |view, cx| {
+        view.set_target(Some(worktree()), Some(recipient(true)), cx);
+        let share = height / view.panel_size.get().height;
+        view.timeline_share = Some((share * 1000.).round() as _);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let list = cx.debug_bounds("changes-history").unwrap();
+    // The list's border is under the row.
+    let edge = list.bottom() - px(1.) - style::r(Row::Base.height()).to_pixels(rem);
+    let places = cx.update(|_, cx| chasm_ui::spin::slot_places(cx));
+    let [(place, shown)] = &places[..] else {
+        panic!("not half a ring: {places:?}");
+    };
+    let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
+    assert!(
+        near(place.center().y, edge),
+        "{place:?}, the row at {edge:?}"
+    );
+    assert_eq!(shown.len(), 1);
+    assert!(
+        near(shown[0].bottom(), edge),
+        "{shown:?}, the row at {edge:?}"
+    );
+    assert_eq!(shown[0].top(), place.top());
+}
+
 #[gpui::test]
 fn keys_step_through_the_commits_and_extend_a_range(cx: &mut TestAppContext) {
     let (view, cx) = panel(history(4, 2), cx);

@@ -40,7 +40,7 @@ pub(in crate::changes) enum Row {
 
 impl Row {
     /// Its height in design pixels.
-    pub(super) fn height(self) -> f32 {
+    pub(in crate::changes) fn height(self) -> f32 {
         match self {
             Row::All => super::TOP,
             Row::Base => super::BASE,
