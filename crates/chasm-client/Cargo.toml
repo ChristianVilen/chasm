@@ -14,8 +14,8 @@ chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
-crc32fast = "1"
-flate2 = "1"
+crc32fast.workspace = true
+flate2.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

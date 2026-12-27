@@ -14,11 +14,11 @@ license.workspace = true
 update-test = []
 
 [dependencies]
-flate2 = "1"
+flate2.workspace = true
 chasm-build = { path = "../chasm-build" }
 chasm-core = { path = "../chasm-core" }
 minisign-verify.workspace = true
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 semver = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -26,7 +26,7 @@ sha2.workspace = true
 tar = { version = "0.4", default-features = false }
 tempfile.workspace = true
 thiserror = "2"
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [dev-dependencies]
 minisign.workspace = true

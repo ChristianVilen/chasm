@@ -9,7 +9,7 @@ license.workspace = true
 chasm-device-protocol = { path = "../chasm-device-protocol" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
-base64 = "0.22"
+base64.workspace = true
 object = { version = "0.40", default-features = false, features = ["macho", "read_core", "std"] }
 roxmltree = "0.21"
 serde = { workspace = true, features = ["derive"] }

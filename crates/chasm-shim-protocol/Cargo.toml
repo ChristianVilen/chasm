@@ -9,7 +9,7 @@ license.workspace = true
 chasm-core = { path = "../chasm-core" }
 ciborium = "0.2"
 compact_str = { workspace = true, features = ["serde"] }
-crc32fast = "1"
+crc32fast.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_bytes.workspace = true
 

@@ -22,7 +22,7 @@ async-io.workspace = true
 futures-lite.workspace = true
 image.workspace = true
 # The emoji font's glyphs are PNGs, which it draws with `raster-images`.
-resvg = { version = "0.46.0", default-features = false, features = ["text", "memmap-fonts", "raster-images"] }
+resvg = { workspace = true, features = ["text", "memmap-fonts", "raster-images"] }
 zbus.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
