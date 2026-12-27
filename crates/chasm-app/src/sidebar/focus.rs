@@ -270,6 +270,13 @@ fn waiting<'a>(agents: impl IntoIterator<Item = &'a AgentRow>) -> Vec<&'a AgentR
     waiting
 }
 
+/// Whether `row` is at work, by its glyph: in a turn, starting, or with
+/// subagents or a background command still running.
+fn works(row: &AgentRow) -> bool {
+    let (glyph, _) = agent_glyph_tone(Some(row));
+    matches!(glyph, Icon::StatusRunning | Icon::StatusBackground) || !row.subagents.is_empty()
+}
+
 #[derive(Debug)]
 pub struct FocusProject<'a> {
     pub group: &'a ProjectGroup,
@@ -505,6 +512,16 @@ impl<'a> Workers<'a> {
     /// The agents that need the user, the most pressing first.
     pub fn waiting(&self) -> Vec<&'a AgentRow> {
         waiting(self.lines().filter_map(Line::agent))
+    }
+
+    /// The rows at work that don't need the user: their agent is, or
+    /// `merging` says their worktree is.
+    pub fn working(&self, merging: impl Fn(&WorktreeRef) -> bool) -> usize {
+        let waiting: HashSet<_> = self.waiting().iter().map(|a| a.id).collect();
+        (self.rows.iter())
+            .filter(|r| r.line.agent().is_none_or(|a| !waiting.contains(&a.id)))
+            .filter(|r| r.line.agent().is_some_and(works) || merging(&r.worktree))
+            .count()
     }
 
     /// Whether one of its rows is in the worktree in view or shows the
@@ -3174,6 +3191,64 @@ mod tests {
         assert_eq!(p.attention.needs_you, 1);
         assert_eq!(p.attention.lead, Some(sid(4)));
         assert_eq!(p.agents().len(), 6);
+    }
+
+    #[test]
+    fn working_workers_are_counted_apart_from_those_that_need_the_user() {
+        let count =
+            |status: SessionStatus, attention: Option<EffectiveAttention>, merging: &str| {
+                let rows: Vec<Row> = (audit().into_iter())
+                    .map(|r| match r {
+                        Row::Session(s) if s.id == sid(4) => Row::Session(SessionSummary {
+                            status: status.clone(),
+                            effective_attention: attention.clone(),
+                            ..s
+                        }),
+                        r => r,
+                    })
+                    .collect();
+                let m = model(&rows);
+                let f = FocusModel::build(&m, None, Presentation::default());
+                card(&f, "/lead").workers[0].working(|w| w.path == merging)
+            };
+        assert_eq!(count(SessionStatus::Idle {}, None, ""), 0);
+        assert_eq!(count(SessionStatus::Working {}, None, ""), 1);
+        assert_eq!(count(SessionStatus::Working {}, approval(5), ""), 0);
+        // An idle worker's merge turns its row's ring too.
+        assert_eq!(count(SessionStatus::Idle {}, None, "/w1"), 1);
+        assert_eq!(count(SessionStatus::Working {}, None, "/w2"), 1);
+        assert_eq!(count(SessionStatus::Working {}, None, "/w1"), 2);
+    }
+
+    #[test]
+    fn a_background_command_or_a_start_counts_as_working() {
+        let row = |status| {
+            let m = model(&[
+                project().swap_remove(0),
+                worktree("/w1", Some("w1"), false),
+                session(1, "/w1", status),
+            ]);
+            let f = FocusModel::build(&m, None, Presentation::default());
+            f.lines().find_map(Line::agent).expect("its line").clone()
+        };
+        let idle = row(SessionStatus::Idle {});
+        assert!(!works(&idle));
+        assert!(works(&AgentRow {
+            background: Some("npm run dev".into()),
+            ..idle
+        }));
+        let ended = |starting| {
+            row(SessionStatus::Ended {
+                outcome: chasm_model::RunOutcome::IdleStopped {},
+                at_ms: 0,
+                stopped: false,
+                starting,
+                lost: false,
+                rebooted: false,
+            })
+        };
+        assert!(works(&ended(true)));
+        assert!(!works(&ended(false)));
     }
 
     #[test]
