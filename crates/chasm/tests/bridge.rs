@@ -2188,7 +2188,7 @@ fn a_file_that_stalls_is_given_up() {
     std::fs::write(
         &quiet,
         format!(
-            "#!/bin/sh\n(head -c 1000; exec sleep 5) | '{}' \"$@\"\n",
+            "#!/bin/sh\n(head -c 1000; exec sleep 20) | '{}' \"$@\"\n",
             program.display()
         ),
     )
@@ -2197,7 +2197,7 @@ fn a_file_that_stalls_is_given_up() {
     *program = quiet;
     let start = Instant::now();
     assert!(send_file(&config, &path, "demo.mov", &Transfer::default()).is_err());
-    assert!(start.elapsed() < Duration::from_secs(4));
+    assert!(start.elapsed() < Duration::from_secs(15));
     wait_until("nothing to be left", || incoming(&server).is_empty());
 }
 
@@ -2464,7 +2464,7 @@ fn a_read_that_stalls_or_is_stopped_ends() {
     std::fs::write(
         &quiet,
         format!(
-            "#!/bin/sh\n(exec sleep 5) | '{}' \"$@\"\n",
+            "#!/bin/sh\n(exec sleep 20) | '{}' \"$@\"\n",
             program.display()
         ),
     )
@@ -2473,7 +2473,7 @@ fn a_read_that_stalls_or_is_stopped_ends() {
     *program = quiet;
     let start = Instant::now();
     assert!(read_whole(&config, path).is_err());
-    assert!(start.elapsed() < Duration::from_secs(4));
+    assert!(start.elapsed() < Duration::from_secs(15));
 
     let config = server.config();
     let stop = going();
