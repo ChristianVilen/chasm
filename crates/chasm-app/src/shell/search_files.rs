@@ -40,7 +40,7 @@ impl Shell {
                 // Focus goes back where it was, unless the selection moved
                 // meanwhile or the viewer takes it.
                 if !matches!(event, FileSearchEvent::Chose { edit: false, .. }) {
-                    match open.restore.filter(|_| open.over == this.selected()) {
+                    match open.restore.filter(|_| open.over == this.leaf_in_view()) {
                         Some(handle) => this.refocus = Some(handle),
                         None => this.focus_selected = true,
                     }
@@ -73,7 +73,12 @@ impl Shell {
                 cx.notify();
             },
         );
-        self.chooser = Some(Open::new(search.into(), restore, self.selected(), events));
+        self.chooser = Some(Open::new(
+            search.into(),
+            restore,
+            self.leaf_in_view(),
+            events,
+        ));
         cx.notify();
     }
 

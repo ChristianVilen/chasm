@@ -155,7 +155,7 @@ impl Shell {
             return;
         };
         let (session, cmd) = (pending.session, pending.cmd);
-        if self.panes_covered() || self.selected() != Some(Selection::Agent(session)) {
+        if self.panes_covered() || self.chat_in_view() != Some(session) {
             return;
         }
         let Some(chat) = self.selected_chat().cloned() else {
@@ -340,10 +340,7 @@ impl Shell {
         let Some((_, group)) = self.model.worktree(&worktree) else {
             return;
         };
-        let shown = match self.selected() {
-            Some(Selection::Agent(session)) => Some(session),
-            _ => None,
-        };
+        let shown = self.chat_in_view();
         let agents = (group.agents.iter()).filter(|a| !a.archived());
         let agent = (agents.clone().find(|a| Some(a.id) == shown))
             .or_else(|| agents.max_by_key(|a| a.last_activity_ms))
@@ -455,7 +452,7 @@ impl Shell {
                 cx.notify();
             }
         });
-        self.show(Selection::Agent(session), cx);
+        self.show_chat(session, cx);
     }
 
     /// Makes `base` the base of `worktree`'s branch.

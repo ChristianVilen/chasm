@@ -19,10 +19,9 @@ use chasm_protocol::ProjectKind;
 impl Shell {
     /// The shown session's row, or why there is none to act on.
     pub(super) fn shown_agent(&self) -> Result<&AgentRow, &'static str> {
-        match self.selected() {
-            Some(Selection::Agent(id)) => self.model.agent(id).ok_or("No session is shown."),
-            _ => Err("No session is shown."),
-        }
+        (self.chat_in_view())
+            .and_then(|id| self.model.agent(id))
+            .ok_or("No session is shown.")
     }
 
     /// The shown session's row, while it isn't archived.

@@ -386,8 +386,7 @@ impl Shell {
     /// selected agent's, or the browser's chat sharing the tab with a
     /// selected terminal. History and the changes panel take its place.
     pub(super) fn browser_shown_for(&self, cx: &App) -> Option<SessionId> {
-        let owner = match self.selected() {
-            Some(Selection::Agent(id)) => Some(id),
+        let owner = self.chat_in_view().or_else(|| match self.selected() {
             // A terminal can share the tab with the browser's chat.
             Some(Selection::Terminal(_)) if self.loose.is_none() => {
                 self.tab.as_ref().and_then(|tab| {
@@ -399,7 +398,7 @@ impl Shell {
                 })
             }
             _ => None,
-        };
+        });
         owner
             .filter(|_| !self.page_open() && self.shown_changes().is_none())
             .filter(|id| self.browser_open(*id, cx))
@@ -457,10 +456,7 @@ impl Shell {
         if cfg!(windows) {
             return None;
         }
-        self.browser_shown_for(cx).or(match self.selected() {
-            Some(Selection::Agent(id)) if !self.page_open() => Some(id),
-            _ => None,
-        })
+        (self.browser_shown_for(cx)).or(self.chat_in_view().filter(|_| !self.page_open()))
     }
 
     /// Why `toggle-browser` can't run now: it needs an agent's chat.
@@ -652,7 +648,7 @@ impl Shell {
         if self.browsers.is_empty() {
             return (pane, toasts);
         }
-        if let Some(Selection::Agent(id)) = self.selected() {
+        if let Some(id) = self.chat_in_view() {
             self.browser_owner = Some(id);
         }
         for browser in self.browsers.values().cloned().collect::<Vec<_>>() {

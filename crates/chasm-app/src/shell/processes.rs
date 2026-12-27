@@ -26,7 +26,7 @@ use crate::sidebar::{self};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::Acked;
-use crate::workspace::{self, Selection};
+use crate::workspace;
 use chasm_model::SessionId;
 use chasm_protocol::ActResult;
 
@@ -707,7 +707,7 @@ impl Shell {
         }
         let row = self.model.agent(session)?;
         let worktree = row.worktree.as_ref()?;
-        if self.selected() == Some(Selection::Agent(session)) {
+        if self.chat_in_view() == Some(session) {
             return self.worktree_card(worktree, cx);
         }
         let (project, group) = self.model.worktree(worktree)?;

@@ -47,7 +47,7 @@ impl Shell {
         let project = project.or_else(|| {
             let in_view = self.selected_worktree().map(|w| w.project);
             in_view.or_else(|| {
-                let first = self.model.new_worktree_project(self.selected())?;
+                let first = self.model.new_worktree_project(self.leaf_in_view())?;
                 Some(first.id.clone())
             })
         });
@@ -119,7 +119,7 @@ impl Shell {
                 if let Some(key) = key {
                     this.prefix.held = Some(prefix::Held::new(key, window.modifiers()));
                 }
-                let back = (open.restore).filter(|_| open.over == this.selected());
+                let back = (open.restore).filter(|_| open.over == this.leaf_in_view());
                 match (event, &form) {
                     (PickerEvent::Picked { what, .. }, Some(chat)) => {
                         this.refocus = back;
@@ -171,7 +171,7 @@ impl Shell {
         self.chooser = Some(keys::Open::new(
             view.into(),
             restore,
-            self.selected(),
+            self.leaf_in_view(),
             events,
         ));
         cx.notify();

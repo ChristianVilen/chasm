@@ -57,7 +57,7 @@ impl Shell {
                 let (host, session) = self.history.as_ref()?.view.read(cx).previewed()?;
                 session.filter(|_| host == *self.host.id())?
             }
-            LinkFrom::Changes => self.selected()?.agent()?,
+            LinkFrom::Changes => self.chat_in_view()?,
         };
         let row = self.all.agent(session)?;
         let owner = match row.side_chat_of {
@@ -129,9 +129,8 @@ impl Shell {
         let Ok(url) = BrowserUrl::try_from(url) else {
             return;
         };
-        let chat = Selection::Agent(session);
-        if self.page_open() || self.selected() != Some(chat) {
-            self.show(chat, cx);
+        if self.page_open() || self.chat_in_view() != Some(session) {
+            self.show_chat(session, cx);
         }
         self.show_in_browser(session, url, window, cx);
     }

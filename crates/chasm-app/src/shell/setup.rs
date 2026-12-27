@@ -616,7 +616,7 @@ impl Shell {
         let Some(open) = &self.setups.open else {
             return false;
         };
-        let moving = (self.selected().and_then(Selection::agent))
+        let moving = (self.chat_in_view())
             .and_then(|id| self.model.move_of(id))
             .is_some_and(|row| row.worktree() == *open);
         moving || self.worktree.as_ref() == Some(open)

@@ -75,7 +75,7 @@ impl Shell {
                 }
                 // Focus goes back where it was, unless the selection moved
                 // meanwhile.
-                let back = open.restore.filter(|_| open.over == this.selected());
+                let back = open.restore.filter(|_| open.over == this.leaf_in_view());
                 let (target, from_palette) = picker.read_with(cx, |picker, _| {
                     (picker.target(), picker.came_from_palette())
                 });
@@ -98,7 +98,7 @@ impl Shell {
         self.chooser = Some(super::keys::Open::new(
             picker.into(),
             restore,
-            self.selected(),
+            self.leaf_in_view(),
             events,
         ));
         cx.notify();

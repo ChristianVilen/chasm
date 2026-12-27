@@ -2007,7 +2007,7 @@ impl Shell {
         };
         workspace::visible_leaves(
             self.tab.as_ref().map(|t| &t.window),
-            self.loose,
+            self.loose.and(self.leaf_in_view()),
             overlay,
             self.window_active && self.host_visible(),
         )
@@ -2045,15 +2045,31 @@ impl Shell {
             .collect()
     }
 
-    /// What the main area shows.
+    /// What is selected in the main area: the selected pane's content, or
+    /// what shows by itself. It says where the user is, as the sidebar marks
+    /// it and Back returns to it. What acts on a chat asks
+    /// [`Self::chat_in_view`].
     pub(crate) fn selected(&self) -> Option<Selection> {
         self.loose.or(self.place.as_ref().map(|p| p.shows))
+    }
+
+    /// The session whose chat the selected place shows, if it shows one:
+    /// what keys, commands and menus for a chat act on. A page or panel may
+    /// cover it.
+    pub(crate) fn chat_in_view(&self) -> Option<SessionId> {
+        self.selected().and_then(Selection::agent)
+    }
+
+    /// The chat in view, else what is selected: what has the keys while
+    /// nothing covers it.
+    fn leaf_in_view(&self) -> Option<Selection> {
+        (self.chat_in_view().map(Selection::Agent)).or(self.selected())
     }
 
     /// The worktree the main area is in: a popup shell's, a new agent's.
     fn selected_worktree(&self) -> Option<WorktreeRef> {
         match self.loose {
-            Some(loose) => self.model.selected_worktree(Some(loose)),
+            Some(_) => self.model.selected_worktree(self.leaf_in_view()),
             None => self.worktree.clone(),
         }
     }
@@ -2323,7 +2339,7 @@ impl Shell {
         self.recorded = recorded;
         self.place = place;
         self.tab = tab;
-        let shown = self.selected();
+        let shown = self.chat_in_view();
         traversal::observe(&mut self.traversal, shown);
         self.settle_preview(true);
         self.workspace_loaded = true;
@@ -2569,31 +2585,34 @@ impl Shell {
         }
     }
 
+    /// Shows `session`'s chat where it is in view already, else as
+    /// [`Self::show`] does: for what acts in the chat, wherever it shows.
+    fn show_chat(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let here = (self.selected()).filter(|_| self.chat_in_view() == Some(session));
+        self.show(here.unwrap_or(Selection::Agent(session)), cx);
+    }
+
     /// Shows an agent or shell: the pane that shows it, else a new tab of
     /// its worktree. One outside every worktree shows by itself.
     fn show(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        if (self.watch_menu_for.as_ref())
-            .is_some_and(|(session, _)| selection != Selection::Agent(*session))
-        {
+        // The chat it shows, where that is known already.
+        let chat = (selection.agent())
+            .or_else(|| (self.selected() == Some(selection)).then(|| self.chat_in_view())?);
+        if (self.watch_menu_for.as_ref()).is_some_and(|(session, _)| chat != Some(*session)) {
             self.watch_menu_for = None;
         }
         // A subagent on its way waits for its own session alone, through
         // the profile switch or layout change showing it.
-        if (self.pending_subagent.as_ref())
-            .is_some_and(|open| selection != Selection::Agent(open.session))
-        {
+        if (self.pending_subagent.as_ref()).is_some_and(|open| chat != Some(open.session)) {
             self.pending_subagent = None;
         }
-        if (self.pending_turn.as_ref())
-            .is_some_and(|(session, _)| selection != Selection::Agent(*session))
-        {
+        if (self.pending_turn.as_ref()).is_some_and(|(session, _)| chat != Some(*session)) {
             self.pending_turn = None;
         }
-        if (self.pending_message.as_ref()).is_some_and(|m| selection != Selection::Agent(m.session))
-        {
+        if (self.pending_message.as_ref()).is_some_and(|m| chat != Some(m.session)) {
             self.pending_message = None;
         }
-        if (self.pending_cmd.as_ref()).is_some_and(|p| selection != Selection::Agent(p.session())) {
+        if (self.pending_cmd.as_ref()).is_some_and(|p| chat != Some(p.session())) {
             self.pending_cmd = None;
         }
         // Another profile's shows once the window shows that profile.
@@ -3459,7 +3478,7 @@ impl Shell {
             self.place_agent_with_intent(worktree, intent, cx);
             return;
         }
-        let Some(target) = self.sidebar_agent_target(self.selected(), &intent, cx) else {
+        let Some(target) = self.sidebar_agent_target(self.leaf_in_view(), &intent, cx) else {
             self.notice = Some(Notice::Failed("No project to start an agent in.".into()));
             cx.notify();
             return;
@@ -3556,7 +3575,7 @@ impl Shell {
     ) {
         let session = open.session;
         self.pending_subagent = Some(open);
-        self.show(Selection::Agent(session), cx);
+        self.show_chat(session, cx);
         self.open_pending_subagent(cx);
         cx.notify();
     }
@@ -3564,7 +3583,7 @@ impl Shell {
     /// Shows the session `mention` names, scrolled to the turn it names.
     fn show_mentioned(&mut self, mention: chasm_model::SessionMention, cx: &mut Context<Self>) {
         self.pending_turn = mention.turn.map(|turn| (mention.session, turn.into()));
-        self.show(Selection::Agent(mention.session), cx);
+        self.show_chat(mention.session, cx);
         self.open_pending_turn(cx);
         cx.notify();
     }
@@ -3589,7 +3608,7 @@ impl Shell {
         }
         self.uncover_panes(cx);
         self.pending_turn = Some((session, chat::TurnAt::Prompt(prompt, title.to_owned())));
-        self.show(Selection::Agent(session), cx);
+        self.show_chat(session, cx);
         self.open_pending_turn(cx);
         cx.notify();
     }
@@ -3598,7 +3617,7 @@ impl Shell {
         let Some((session, turn)) = self.pending_turn.clone() else {
             return;
         };
-        if self.panes_covered() || self.selected() != Some(Selection::Agent(session)) {
+        if self.panes_covered() || self.chat_in_view() != Some(session) {
             return;
         }
         let Some(chat) = self.selected_chat().cloned() else {
@@ -3615,7 +3634,7 @@ impl Shell {
         let Some(open) = &self.pending_subagent else {
             return;
         };
-        if self.panes_covered() || self.selected() != Some(Selection::Agent(open.session)) {
+        if self.panes_covered() || self.chat_in_view() != Some(open.session) {
             return;
         }
         let Some(chat) = self.selected_chat().cloned() else {
@@ -3679,7 +3698,8 @@ impl Shell {
             cx.notify();
             return;
         }
-        let Some(_) = in_view.or_else(|| self.model.new_worktree_project(self.selected())) else {
+        let Some(_) = in_view.or_else(|| self.model.new_worktree_project(self.leaf_in_view()))
+        else {
             self.notice = Some(Notice::Failed("No project to create a worktree in.".into()));
             cx.notify();
             return;
@@ -4905,7 +4925,7 @@ impl Shell {
             self.focus_selected = false;
             return browser.update(cx, |b, cx| b.take_keys(window, cx));
         }
-        let handle = match self.selected() {
+        let handle = match self.leaf_in_view() {
             Some(Selection::Terminal(id)) => match self.terminals.get(&id) {
                 Some(mounted) => mounted.pane.focus_handle(cx),
                 // It may wait for minutes: its pane takes the keys, and
@@ -6517,8 +6537,7 @@ impl Root {
                                 (Some(oh), Some(os)) => {
                                     let still_here = this.active_host == *oh
                                         && this.shells.get(oh).is_some_and(|m| {
-                                            m.shell.read(cx).selected()
-                                                == Some(Selection::Agent(*os))
+                                            m.shell.read(cx).chat_in_view() == Some(*os)
                                         });
                                     !still_here
                                 }
@@ -7312,7 +7331,7 @@ impl Root {
             return;
         }
         let current = self.traversal.as_ref();
-        let active_sel = self.active_shell().read(cx).selected();
+        let in_view = self.active_shell().read(cx).chat_in_view();
         let active_host = self.active_host.clone();
         let next_ix = match current {
             Some((cur_key, cur_host)) => candidates
@@ -7320,9 +7339,9 @@ impl Root {
                 .position(|(k, h, _)| (k, h) > (cur_key, cur_host))
                 .unwrap_or(0),
             None => {
-                let at = candidates.iter().position(|(_, ch, id)| {
-                    ch == &active_host && Some(Selection::Agent(*id)) == active_sel
-                });
+                let at = candidates
+                    .iter()
+                    .position(|(_, ch, id)| ch == &active_host && Some(*id) == in_view);
                 match at {
                     Some(i) => (i + 1) % candidates.len(),
                     None => 0,

@@ -111,7 +111,7 @@ impl Shell {
         self.popup = Some(Popup {
             of,
             restore,
-            over: self.selected(),
+            over: self.leaf_in_view(),
             shown: None,
             focus,
             pane,
@@ -147,7 +147,7 @@ impl Shell {
         if let Some(command) = &popup.command {
             self.end_command(command, cx);
         }
-        let restore = popup.restore.filter(|_| popup.over == self.selected());
+        let restore = popup.restore.filter(|_| popup.over == self.leaf_in_view());
         // The armed prefix was armed in the popup: it gives focus back
         // there instead.
         if self.prefix.is_armed() {

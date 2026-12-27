@@ -514,12 +514,12 @@ impl Shell {
             | Cmd::RecentlyRemoved
             | Cmd::CloseProject => self.run_session_cmd(cmd, window, cx),
             Cmd::RenameSession => {
-                if let Some(Selection::Agent(session)) = self.selected() {
+                if let Some(session) = self.chat_in_view() {
                     self.start_session_rename(session, cx);
                 }
             }
             Cmd::CopySessionLink => {
-                if let Some(Selection::Agent(session)) = self.selected() {
+                if let Some(session) = self.chat_in_view() {
                     self.copy_session_link(session, cx);
                 }
             }
@@ -540,7 +540,7 @@ impl Shell {
                 }
             }
             Cmd::CopyDebugInfo => {
-                if let Some(Selection::Agent(session)) = self.selected() {
+                if let Some(session) = self.chat_in_view() {
                     self.copy_debug_info(session, cx);
                 }
             }
@@ -881,7 +881,7 @@ impl Shell {
             cx.emit(super::WindowEvent::NextAttention(rank));
             return;
         }
-        let shown = self.selected();
+        let shown = self.chat_in_view();
         // Showing it ends the cursor, as other navigation does; this one
         // is kept.
         let mut cursor = self.traversal.take();
@@ -1041,7 +1041,7 @@ impl Shell {
                     ChooserEvent::Dismissed(_) => {
                         // Focus goes back where it was, unless the selection
                         // moved meanwhile.
-                        match open.restore.filter(|_| open.over == this.selected()) {
+                        match open.restore.filter(|_| open.over == this.leaf_in_view()) {
                             Some(handle) => this.refocus = Some(handle),
                             None => this.focus_selected = true,
                         }
@@ -1054,7 +1054,7 @@ impl Shell {
         self.chooser = Some(Open {
             view: entity.into(),
             restore,
-            over: self.selected(),
+            over: self.leaf_in_view(),
             _events: events,
         });
         cx.notify();
@@ -1115,7 +1115,7 @@ impl Shell {
                         }
                     }
                     SearchEvent::Dismissed(_) => {
-                        match open.restore.filter(|_| open.over == this.selected()) {
+                        match open.restore.filter(|_| open.over == this.leaf_in_view()) {
                             Some(handle) => this.refocus = Some(handle),
                             None => this.focus_selected = true,
                         }
@@ -1128,7 +1128,7 @@ impl Shell {
         self.chooser = Some(Open {
             view: entity.into(),
             restore,
-            over: self.selected(),
+            over: self.leaf_in_view(),
             _events: events,
         });
         cx.notify();
@@ -1724,7 +1724,7 @@ impl Shell {
         });
         // A folder's changes aren't asked for.
         let worktree = worktree.filter(|_| folder.is_none());
-        let selected = self.selected().and_then(Selection::agent);
+        let selected = self.chat_in_view();
         let recipient = worktree.as_ref().and_then(|w| {
             let here = |a: &&AgentRow| self.takes_comments(a, w);
             let row = (selected.and_then(|id| self.model.agent(id)))

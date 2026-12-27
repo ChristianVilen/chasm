@@ -185,12 +185,8 @@ impl Shell {
             }
             // The link is the session's ID, so it needs nothing of chasmd.
             Cmd::CopySessionLink => {
-                return match self.selected() {
-                    Some(crate::workspace::Selection::Agent(id))
-                        if self.model.agent(id).is_some() =>
-                    {
-                        None
-                    }
+                return match self.chat_in_view() {
+                    Some(id) if self.model.agent(id).is_some() => None,
                     _ => why("No session is shown."),
                 };
             }
@@ -274,11 +270,15 @@ impl Shell {
                 if let Some(no_git) = in_view.and_then(|p| p.no_git()) {
                     return Some(format!("{no_git}.").into());
                 }
-                (in_view.is_none() && self.model.new_worktree_project(self.selected()).is_none())
-                    .then(|| "No project to create a worktree in.".into())
+                (in_view.is_none()
+                    && self
+                        .model
+                        .new_worktree_project(self.leaf_in_view())
+                        .is_none())
+                .then(|| "No project to create a worktree in.".into())
             }
-            Cmd::RenameSession => match self.selected() {
-                Some(crate::workspace::Selection::Agent(id)) => match self.model.agent(id) {
+            Cmd::RenameSession => match self.chat_in_view() {
+                Some(id) => match self.model.agent(id) {
                     Some(a) if a.side_chat_of.is_some() => why("A side chat keeps its name."),
                     Some(_) => None,
                     None => why("No session is shown to rename."),
@@ -310,10 +310,8 @@ impl Shell {
                 .then(|| "No project is selected to mute.".into()),
             Cmd::ReopenSideChat => (self.side_chat_to_reopen(cx).is_none())
                 .then(|| "No closed side chat to reopen.".into()),
-            Cmd::CopyDebugInfo => match self.selected() {
-                Some(crate::workspace::Selection::Agent(id)) if self.model.agent(id).is_some() => {
-                    None
-                }
+            Cmd::CopyDebugInfo => match self.chat_in_view() {
+                Some(id) if self.model.agent(id).is_some() => None,
                 _ => why("No session is shown."),
             },
             Cmd::ArchiveSession
@@ -598,8 +596,7 @@ impl Shell {
                 .and_then(|rows| crate::sidebar::menu::read_op(rows.first()?))
                 == Some(crate::actions::focus::FocusOp::MarkRead),
             muted: self.selected_project().is_some_and(|p| p.muted),
-            move_waits: (self.selected().and_then(crate::workspace::Selection::agent))
-                .is_some_and(|id| self.move_waits(id)),
+            move_waits: self.chat_in_view().is_some_and(|id| self.move_waits(id)),
             chosen: self.chosen_titles(cx),
         };
         let popups: Vec<String> = self.interaction.popups.keys().cloned().collect();
@@ -709,7 +706,7 @@ impl Shell {
                 // meanwhile; a command then starts from there.
                 // A command owns focus after it runs, so only dismissing
                 // defers the return to the next frame.
-                let back = open.restore.filter(|_| open.over == this.selected());
+                let back = open.restore.filter(|_| open.over == this.leaf_in_view());
                 match (back, event) {
                     (
                         Some(handle),
@@ -778,7 +775,7 @@ impl Shell {
         self.chooser = Some(super::keys::Open::new(
             entity.into(),
             restore,
-            self.selected(),
+            self.leaf_in_view(),
             events,
         ));
         cx.notify();
@@ -841,7 +838,7 @@ impl Shell {
         }
         let session = watch.session;
         self.watch_menu_for = Some((session, watch.watch.clone()));
-        self.show(crate::workspace::Selection::Agent(session), cx);
+        self.show_chat(session, cx);
         self.open_wanted_watch_menu(cx);
     }
 

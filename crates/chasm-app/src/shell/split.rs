@@ -206,7 +206,7 @@ impl Shell {
                 chat.update(cx, |chat, cx| chat.set_mode(chat::Mode::ReadOnly, cx));
             }
         }
-        let loose_agent = self.loose.and_then(Selection::agent);
+        let loose_agent = self.loose.and(self.chat_in_view());
         if self
             .loose_chat
             .as_ref()
@@ -447,8 +447,7 @@ impl Shell {
         .detach();
         // Navigation can precede the frame that drops the old chat.
         let still_selected = move |shell: &Self, chat: &Entity<ChatView>| {
-            shell.selected() == Some(Selection::Agent(session))
-                && shell.selected_chat() == Some(chat)
+            shell.chat_in_view() == Some(session) && shell.selected_chat() == Some(chat)
         };
         cx.subscribe(
             &chat,

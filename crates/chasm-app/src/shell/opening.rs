@@ -265,7 +265,7 @@ impl Shell {
         let Some(Passing { from, to }) = self.passing else {
             return;
         };
-        let waits = self.selected() == Some(Selection::Agent(from))
+        let waits = self.chat_in_view() == Some(from)
             && self.ops.showing(Selection::Agent(to))
             && !self.hub.read(cx).state().offline();
         if !waits {
@@ -882,7 +882,7 @@ impl Shell {
         if view.read(cx).is_composing(cx) {
             return false;
         }
-        let chat = (self.selected() == Some(Selection::Agent(session)))
+        let chat = (self.chat_in_view() == Some(session))
             .then(|| self.selected_chat())
             .flatten()
             .filter(|c| c.read(cx).session() == session && c.read(cx).mode() == chat::Mode::Active)

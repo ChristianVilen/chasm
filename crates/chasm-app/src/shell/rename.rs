@@ -268,7 +268,7 @@ impl Shell {
         {
             return;
         }
-        self.show(Selection::Agent(session), cx);
+        self.show_chat(session, cx);
         self.pending_rename = Some(PendingRename::Session(session));
         cx.notify();
     }
@@ -338,9 +338,7 @@ impl Shell {
         match self.pending_rename.clone() {
             None => {}
             Some(PendingRename::Session(session)) => {
-                if self.selected() != Some(Selection::Agent(session))
-                    || self.selected_chat().is_none()
-                {
+                if self.chat_in_view() != Some(session) || self.selected_chat().is_none() {
                     return;
                 }
                 self.pending_rename = None;

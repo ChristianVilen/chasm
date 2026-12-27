@@ -12,7 +12,7 @@ impl Shell {
             return;
         }
         self.prefix.arm(window.focused(cx));
-        self.armed_over = self.selected();
+        self.armed_over = self.leaf_in_view();
         window.focus(&self.prefix.focus, cx);
         cx.notify();
     }
@@ -32,7 +32,7 @@ impl Shell {
             Some(Binding::Agent { .. }) => Some("this chat".to_owned()),
             None => None,
         };
-        if let Some(loose) = self.loose {
+        if let Some(loose) = self.loose.and(self.leaf_in_view()) {
             let binding = match loose {
                 Selection::Terminal(terminal) => Binding::Terminal { terminal },
                 Selection::Agent(session) => Binding::Agent { session },
@@ -155,7 +155,7 @@ impl Shell {
             return;
         }
         self.prefix.open_keys(window.focused(cx));
-        self.armed_over = self.selected();
+        self.armed_over = self.leaf_in_view();
         window.focus(&self.prefix.focus, cx);
         cx.notify();
     }
@@ -250,7 +250,7 @@ impl Shell {
         // NextAttention walks the active profile even if the selection
         // moved after the prefix was armed.
         if command.is_some_and(|c| c != prefix::Cmd::NextAttention)
-            && self.armed_over != self.selected()
+            && self.armed_over != self.leaf_in_view()
         {
             return self.selection_moved(window, cx);
         }
@@ -280,7 +280,7 @@ impl Shell {
     ) {
         match self.keymap.step(Some(leader), &event.keystroke) {
             Step::Run(cmd) => {
-                if self.armed_over != self.selected() {
+                if self.armed_over != self.leaf_in_view() {
                     self.prefix.disarm();
                     return self.selection_moved(window, cx);
                 }

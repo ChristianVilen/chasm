@@ -404,7 +404,7 @@ impl Shell {
                 if beside {
                     self.browser_owner = Some(session);
                 } else {
-                    self.show(Selection::Agent(session), cx);
+                    self.show_chat(session, cx);
                 }
                 self.show_in_browser(session, url, window, cx);
             }

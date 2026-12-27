@@ -42,7 +42,7 @@ impl Shell {
                     found,
                     fresh: !shown,
                 });
-                self.show(Selection::Agent(session), cx);
+                self.show_chat(session, cx);
                 cx.notify();
             }
             Continue::Restore(session) => {
@@ -116,7 +116,7 @@ impl Shell {
         !self.panes_covered()
             && workspace::visible_leaves(
                 self.tab.as_ref().map(|t| &t.window),
-                self.loose,
+                self.loose.and(self.leaf_in_view()),
                 Overlay::None,
                 true,
             )
@@ -143,7 +143,7 @@ impl Shell {
         let Some(pending) = &self.pending_message else {
             return;
         };
-        if self.panes_covered() || self.selected() != Some(Selection::Agent(pending.session)) {
+        if self.panes_covered() || self.chat_in_view() != Some(pending.session) {
             return;
         }
         let Some(chat) = self.selected_chat().cloned() else {

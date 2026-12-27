@@ -68,12 +68,13 @@ impl Navigation {
         &mut self,
         host: &HostId,
         shown: Option<Selection>,
+        chat: Option<SessionId>,
         loose: bool,
         profile: Option<&str>,
     ) {
         let pending = self.pending.take();
         let Some(shows) = shown else { return };
-        if let Selection::Agent(id) = shows
+        if let Some(id) = chat
             && self.agents.last() != Some(&(host.clone(), id))
         {
             let agent = (host.clone(), id);
@@ -148,6 +149,7 @@ impl Shell {
             self.peers.navigation.borrow_mut().observe(
                 self.host.id(),
                 self.selected(),
+                self.chat_in_view(),
                 loose,
                 self.profile.as_deref(),
             );

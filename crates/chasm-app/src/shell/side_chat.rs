@@ -79,7 +79,7 @@ impl Shell {
     /// parent's kept ones in no pane, as its menu lists them: those a
     /// restore or an undo brought back.
     pub(super) fn side_chat_to_reopen(&self, cx: &App) -> Option<SessionId> {
-        let parent = self.selected().and_then(Selection::agent).map(|id| {
+        let parent = self.chat_in_view().map(|id| {
             (self.side_chat_row(id))
                 .and_then(|a| a.side_chat_of)
                 .unwrap_or(id)
@@ -116,7 +116,7 @@ impl Shell {
             _ => Vec::new(),
         };
         // The selected pane's last, as the one closed last.
-        let selected = self.selected().and_then(Selection::agent);
+        let selected = self.chat_in_view();
         let (mut rest, last): (Vec<_>, Vec<_>) =
             sessions.into_iter().partition(|s| Some(*s) != selected);
         rest.extend(last);

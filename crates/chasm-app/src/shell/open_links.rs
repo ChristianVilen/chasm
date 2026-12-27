@@ -14,7 +14,7 @@ use chasm_model::{SessionId, SessionMention};
 use chasm_protocol::{ActResult, Action, Created, ProjectId, ProjectKind, WorktreeRef};
 use gpui::{AppContext as _, Context, Task, Window};
 
-use super::{PendingSheet, Selection, Shell, describe, profiles};
+use super::{PendingSheet, Shell, describe, profiles};
 use crate::open_links::{Queue, Request, Target, take_turned_away};
 
 /// How long navigation that needs no answer from the user may take before
@@ -440,7 +440,7 @@ impl Shell {
             }
             Stage::Showing(goal) if settled && !asking => match goal {
                 Goal::Session(id) => {
-                    let shown = self.selected() == Some(Selection::Agent(*id))
+                    let shown = self.chat_in_view() == Some(*id)
                         && self.pending_turn.is_none()
                         && !self.turn_pending(self.selected_chat().cloned(), cx);
                     shown.then_some(None)
@@ -816,6 +816,7 @@ mod shell_tests {
     use crate::open_links::admit;
     use crate::sidebar::model::tests::{id, of, profile_row, project, session, worktree};
     use crate::sync::SyncHub;
+    use crate::workspace::Selection;
     use chasm_core::app_instance::Admission;
 
     /// A window of profile "work", showing `repo`, a project with session

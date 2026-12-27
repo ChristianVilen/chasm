@@ -6,7 +6,6 @@ use gpui::Context;
 
 use super::{MenuTarget, Shell};
 use crate::file_actions::FileTarget;
-use crate::workspace::Selection;
 
 struct Lookup {
     key: usize,
@@ -66,7 +65,7 @@ impl Shell {
         file: &FileTarget,
     ) -> Option<WorktreeRef> {
         let worktree = self.selected_worktree()?;
-        (self.selected() == Some(Selection::Agent(session))
+        (self.chat_in_view() == Some(session)
             && self.model.agent(session)?.worktree.as_ref() == Some(&worktree)
             && worktree.path.trim_end_matches('/') == file.root
             && !self.model.worktree(&worktree)?.1.folder

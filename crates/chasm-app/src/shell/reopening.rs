@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::{AnyElement, App, Context, Subscription, Task, Window, div, prelude::*};
 
-use super::{Root, Selection, Shell};
+use super::{Root, Shell};
 use crate::hosts::{HostId, HostRegistry, HostStatus};
 use crate::last_place::{self, Page, Place};
 
@@ -168,10 +168,7 @@ impl Shell {
     /// The page open beside the chat shown, under a page of the app's too,
     /// or the one to open there once the chat shows.
     fn page_beside_chat(&self, cx: &App) -> Option<Page> {
-        let session = match self.selected() {
-            Some(Selection::Agent(id)) => Some(id),
-            _ => self.browser_owner,
-        };
+        let session = self.chat_in_view().or(self.browser_owner);
         let waiting = self.page_to_open.as_ref();
         if let Some(page) = waiting.filter(|p| session.is_none_or(|id| id == p.session)) {
             return Some(page.clone());
@@ -182,7 +179,7 @@ impl Shell {
     /// Opens the page the last window had beside this chat, once it shows.
     /// The chat keeps the keyboard.
     pub(super) fn reopen_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.selected().and_then(Selection::agent);
+        let shown = self.chat_in_view();
         let Some(page) = (self.page_to_open).take_if(|page| {
             shown == Some(page.session) && self.loaded && self.all.agent(page.session).is_some()
         }) else {

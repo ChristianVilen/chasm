@@ -38,7 +38,7 @@ impl Shell {
     }
 
     pub(super) fn former_checkout(&self) -> Option<(&ProjectId, &FormerCheckout)> {
-        let session = self.loose?.agent()?;
+        let session = self.loose.and(self.chat_in_view())?;
         let w = self.model.origins.get(&session)?;
         let row = self.model.agent(session)?;
         if row.project.as_ref() != Some(&w.project) || row.worktree.is_some() || row.archived() {
@@ -147,7 +147,7 @@ impl Shell {
         (done, failed): (&'static str, &'static str),
         cx: &mut Context<Self>,
     ) {
-        let session = self.loose.and_then(|s| s.agent());
+        let session = self.loose.and(self.chat_in_view());
         let next = self
             .loose_chat
             .as_ref()

@@ -210,7 +210,7 @@ impl Shell {
         self.popup = Some(Popup {
             of: PopupOf::Worktree(worktree),
             restore,
-            over: self.selected(),
+            over: self.leaf_in_view(),
             shown: None,
             focus,
             pane,

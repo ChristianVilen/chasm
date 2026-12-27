@@ -157,14 +157,14 @@ impl Shell {
             .filter(|_| self.popup_shows(id) || self.terminal_pane_on_screen(id).is_some())
     }
 
-    /// The agent outside every tab that terminal `id` is over as a popup.
+    /// The chat outside every tab that terminal `id` is over as a popup.
     fn loose_under(&self, id: TerminalId) -> Option<SessionId> {
-        (self.loose.filter(|_| self.popup_shows(id))).and_then(Selection::agent)
+        (self.loose.filter(|_| self.popup_shows(id))).and(self.chat_in_view())
     }
 
     /// The chat that terminal `id`'s selection is sent to: of those on
     /// screen beside it or under its popup, the one used last.
-    fn chat_in_view(&self, id: TerminalId) -> Option<(&AgentRow, &Entity<ChatView>)> {
+    fn chat_with(&self, id: TerminalId) -> Option<(&AgentRow, &Entity<ChatView>)> {
         if self.panes_covered() {
             return None;
         }
@@ -242,7 +242,7 @@ impl Shell {
         if let Some(why) = self.selection_blocked(cx) {
             return Some(why.into());
         }
-        let (row, chat) = self.chat_in_view(self.shown_terminal()?)?;
+        let (row, chat) = self.chat_with(self.shown_terminal()?)?;
         let why = chat.read(cx).refuses_message(cx)?;
         Some(format!("{} takes no message now. {why}", to(row).name()).into())
     }
@@ -264,7 +264,7 @@ impl Shell {
         let AddTo::Chat { session, .. } = to else {
             return None;
         };
-        let (_, chat) = (self.chat_in_view(id)).filter(|(row, _)| row.id == *session)?;
+        let (_, chat) = (self.chat_with(id)).filter(|(row, _)| row.id == *session)?;
         Some(SendItem {
             key: keymap::direct_shortcut(prefix::Cmd::TerminalSendToChat, cx),
             enabled: self.hub.read(cx).state().can_act()
@@ -281,7 +281,7 @@ impl Shell {
         let Some(id) = self.shown_terminal() else {
             return;
         };
-        match self.chat_in_view(id).map(|(row, _)| row.id) {
+        match self.chat_with(id).map(|(row, _)| row.id) {
             Some(session) => self.send_selection(id, session, cx),
             None => self.add_selection(id, self.chat_beside(id), cx),
         }
@@ -298,7 +298,7 @@ impl Shell {
         if self.to_chat.sending.is_some() {
             return self.hint(UNDERWAY, cx);
         }
-        let in_view = self.chat_in_view(id).filter(|(row, _)| row.id == session);
+        let in_view = self.chat_with(id).filter(|(row, _)| row.id == session);
         let Some((row, chat)) = in_view else {
             return self.hint("The chat is no longer on screen. Nothing was sent.", cx);
         };
@@ -474,7 +474,7 @@ impl Shell {
         match to {
             AddTo::Chat { session, .. } => {
                 self.to_chat.add(session, &text);
-                self.show(Selection::Agent(session), cx);
+                self.show_chat(session, cx);
             }
             AddTo::New(worktree) => {
                 let intent = AgentIntent::Attach(Rc::new(text));

@@ -12,7 +12,6 @@ use chasm_model::SessionId;
 use chasm_protocol::AttentionRank;
 
 use super::model::AgentRow;
-use crate::workspace::Selection;
 
 /// A session's place in the order of what needs the user: those that
 /// can't go on without the user, the longest waiting first, then unread
@@ -65,9 +64,9 @@ pub enum Step {
 
 /// Notes what is shown now: once the session jumped to shows, the jump
 /// has landed, and showing anything else after that ends the cursor.
-pub fn observe(cursor: &mut Option<Cursor>, shown: Option<Selection>) {
+pub fn observe(cursor: &mut Option<Cursor>, shown: Option<SessionId>) {
     if let Some(c) = cursor {
-        if shown == Some(Selection::Agent(c.at.session())) {
+        if shown == Some(c.at.session()) {
             c.landed = true;
         } else if c.landed {
             *cursor = None;
@@ -83,13 +82,13 @@ pub fn refused(cursor: &mut Option<Cursor>) {
     }
 }
 
-/// One press of ⌃F Space with `shown` in the main area: the session
+/// One press of ⌃F Space with `shown`'s chat in view: the session
 /// after the cursor's, or after the shown one if there's no cursor,
 /// wrapping. A jump on its way counts as shown.
 pub fn step<'a>(
     cursor: &mut Option<Cursor>,
     agents: impl IntoIterator<Item = &'a AgentRow>,
-    shown: Option<Selection>,
+    shown: Option<SessionId>,
 ) -> Step {
     observe(cursor, shown);
     let mut keys: Vec<Key> = agents.into_iter().filter_map(Key::of).collect();
@@ -100,7 +99,7 @@ pub fn step<'a>(
     }
     let current = match cursor {
         Some(c) if !c.landed => Some(c.at.session()),
-        _ => shown.and_then(Selection::agent),
+        _ => shown,
     };
     let anchor = (cursor.map(|c| c.at))
         .or_else(|| keys.iter().copied().find(|k| Some(k.session()) == current));
@@ -182,20 +181,20 @@ mod tests {
         row(n, Some(AttentionRank::FinishedUnread), ms)
     }
 
-    fn agent(n: u16) -> Option<Selection> {
-        Some(Selection::Agent(sid(n)))
+    fn agent(n: u16) -> Option<SessionId> {
+        Some(sid(n))
     }
 
     /// Presses from `shown`, the jump showing each time, and returns
     /// where each press went.
-    fn presses(rows: &[AgentRow], mut shown: Option<Selection>, n: usize) -> Vec<u16> {
+    fn presses(rows: &[AgentRow], mut shown: Option<SessionId>, n: usize) -> Vec<u16> {
         let mut cursor = None;
         let mut went = Vec::new();
         for _ in 0..n {
             match step(&mut cursor, rows, shown) {
                 Step::Go(id) => {
                     went.push(rows.iter().position(|r| r.id == id).unwrap() as u16);
-                    shown = Some(Selection::Agent(id));
+                    shown = Some(id);
                     observe(&mut cursor, shown);
                 }
                 other => panic!("{other:?}"),
@@ -217,12 +216,9 @@ mod tests {
             unread(7, i64::MIN),
             urgent(8, i64::MAX),
         ];
-        let terminal = Some(Selection::Terminal(
-            "01JEB6Q8Z3M4N5P6Q7R8S9T900".parse().unwrap(),
-        ));
-        // From a terminal, the first press goes to the most pressing.
+        // With no chat in view, the first press goes to the most pressing.
         assert_eq!(
-            presses(&rows, terminal, 9),
+            presses(&rows, None, 9),
             [3, 1, 4, 7, 2, 5, 0, 6, /* wraps */ 3]
         );
     }

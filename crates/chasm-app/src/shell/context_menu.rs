@@ -60,7 +60,7 @@ impl Shell {
                 let mut items = menu::session_menu(row, ctx(*id), &process, &place, &menu.opened);
                 // Opening a row's menu doesn't select it. Session commands
                 // still act on the agent selected behind the menu.
-                if self.selected() == Some(Selection::Agent(*id)) && !self.overlays_panes() {
+                if self.chat_in_view() == Some(*id) && !self.overlays_panes() {
                     for item in items.iter_mut().filter(|item| item.enabled) {
                         if let Some(cmd) = item.action.as_ref().and_then(session_command)
                             && let Some(key) = self.keymap.shortcut(cmd)
