@@ -931,11 +931,41 @@ fn own(chat: &Entity<ChatView>, qi: usize, cx: &mut VisualTestContext) -> String
     })
 }
 
-/// Time enough to read a request on screen.
+/// Time enough to read a request on screen, and for chasmd to save what was
+/// typed before.
 fn read_request(cx: &mut VisualTestContext) {
     find::tests::frames(cx);
     cx.executor().advance_clock(SETTLE);
     find::tests::frames(cx);
+    save_draft(cx);
+}
+
+/// Has chasmd save `session(1)`'s draft. The app sends it when the delay
+/// after the last key is over on the real clock, and what is sent while a
+/// save is on its way waits for chasmd's answer.
+fn save_draft(cx: &mut VisualTestContext) {
+    let unsaved = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let actions = Actions::global(cx).read(cx);
+            actions.draft(session(1)).is_some_and(|d| !d.settled())
+        })
+    };
+    while unsaved(cx) {
+        cx.update(|_, cx| Actions::global(cx).update(cx, |a, cx| a.flush(session(1), cx)));
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let (action_id, action) = hub.acted().last().cloned().expect("a save");
+            let chasm_protocol::Action::SetDraft { base_rev, .. } = action else {
+                panic!("not a save: {action:?}");
+            };
+            let result = chasm_protocol::ActResult::Done {
+                created: None,
+                draft_rev: Some(chasm_protocol::DraftRev(base_rev.0 + 1)),
+            };
+            hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx);
+        });
+        find::tests::frames(cx);
+    }
 }
 
 /// `session(1)` showing `live`, run by `harness`, and once the user had
