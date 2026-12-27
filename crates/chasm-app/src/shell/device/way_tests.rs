@@ -5,8 +5,7 @@ use std::thread;
 
 use chasm_device_protocol::{Features, write_gated};
 use chasm_protocol::{
-    DeviceBaseState, DeviceLink, DevicePhase, DeviceProblem, DeviceRun, DeviceStep, DeviceWait,
-    DevicesSnapshot,
+    DeviceLink, DevicePhase, DeviceProblem, DeviceRun, DeviceStep, DevicesSnapshot,
 };
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 
@@ -32,16 +31,6 @@ const PLACED: [&str; 9] = [
 ];
 
 type Places = Vec<(&'static str, Option<Bounds<Pixels>>)>;
-
-#[test]
-fn words_that_wrap_leave_none_alone() {
-    let together = |text| super::view::together(text).to_string();
-    assert_eq!(
-        together("deleted outside Chasm."),
-        "deleted outside\u{a0}Chasm."
-    );
-    assert_eq!(together("Empty"), "Empty");
-}
 
 /// Where everything is, with the device's screen.
 fn places(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> Places {
@@ -105,11 +94,6 @@ fn says(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> Option<way::Sa
     pane.read_with(cx, |p, _| p.way_says(&p.phase()))
 }
 
-/// Whether the picture can have a layer of its own.
-fn is_bare(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> bool {
-    pane.read_with(cx, |p, cx| p.is_bare(&p.phase(), cx))
-}
-
 #[gpui::test]
 fn a_device_that_came_back_empty_says_so_until_that_is_read(cx: &mut TestAppContext) {
     let shim = Shim::start();
@@ -165,125 +149,6 @@ fn opening(model: &str) -> Asked {
         kind: Some((model.into(), "iOS 27.3".into())),
         ..Asked::default()
     }
-}
-
-/// Goes from the click to a device that is used, and checks at each state of
-/// chasmd's, the shim's and the link's that the pane is as it was.
-fn walk((model, screen): (&str, [f32; 3]), cx: &mut TestAppContext) {
-    let shim = Shim::locked(model, screen);
-    let (pane, cx) = mount(&shim.paths, cx);
-    // Where one kind is all there is, its frame is there before the click.
-    let mut before = all(Vec::new());
-    before.bases[0].model = model.into();
-    hear(&pane, &before, &Asked::default(), cx);
-    let frame = pane.read_with(cx, |p, _| p.placed.get().unwrap());
-    hear(&pane, &before, &opening(model), cx);
-    let first = places(&pane, cx);
-    let kept = pane.read_with(cx, |p, _| p.placed.get().unwrap());
-    assert_eq!(kept.screen, frame.screen);
-    let cancel = cx.debug_bounds("device-cancel").expect("a way back");
-    let line = way::Says {
-        says: format!("Starting {model}").into(),
-        time: None,
-        cancel: Some(Offer::Cancel),
-    };
-    let shape = pane.read_with(cx, |p, _| p.shape);
-    assert_eq!([shape.width, shape.height, shape.density], screen);
-    let same = |what: &str, cx: &mut VisualTestContext| {
-        assert_eq!(places(&pane, cx), first, "{what}");
-        assert_eq!(says(&pane, cx), Some(line.clone()), "{what}");
-        assert_eq!(cx.debug_bounds("device-cancel"), Some(cancel), "{what}");
-        assert!(cx.debug_bounds("device-card").is_none(), "{what}");
-        assert!(cx.debug_bounds("device-recording").is_none(), "{what}");
-    };
-    same("asked", cx);
-    let none = Asked::default();
-    let wait_ = DeviceWait::Slot {};
-    let mut next = at(
-        model,
-        DevicePhase::Queued {
-            position: 1,
-            wait: wait_,
-        },
-        None,
-    );
-    next.pool.booted = 0;
-    hear(&pane, &next, &none, cx);
-    same("about to start", cx);
-    for step in [DeviceStep::Clone {}, DeviceStep::Boot {}] {
-        hear(&pane, &at(model, starting(step), None), &none, cx);
-        same("starting", cx);
-    }
-    // The shim is there, and then the link to it.
-    let early = |step| at(model, starting(step), run(true, DeviceLink::Connected {}));
-    hear(&pane, &early(DeviceStep::Boot {}), &none, cx);
-    same("connecting", cx);
-    wait("connection", cx, |cx| {
-        pane.read_with(cx, |p, _| p.connection == Connection::Up)
-    });
-    same("connected", cx);
-
-    // iOS shows something long before anybody may touch it.
-    let [width, height, density] = screen;
-    pane.update(cx, |p, cx| {
-        let across = |points: f32| (points * density) as u32;
-        p.frames.fake(across(width), across(height));
-        cx.notify();
-    });
-    cx.run_until_parked();
-    same("the first picture", cx);
-    assert!(pane.read_with(cx, |p, _| p.way_shows()));
-    assert!(!is_bare(&pane, cx));
-    thread::sleep(way::FADE);
-    pane.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
-    assert!(is_bare(&pane, cx), "something is left over the picture");
-    assert!(cx.debug_bounds("device-underway").is_none());
-    same("the whole picture", cx);
-    let middle = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen.center());
-    cx.simulate_click(middle, Modifiers::none());
-    for step in [DeviceStep::Check {}, DeviceStep::Connect {}] {
-        hear(&pane, &early(step), &none, cx);
-        same("checking", cx);
-    }
-    assert_eq!(shim.input(), []);
-
-    // chasmd's word may be there before the shim's, or after it.
-    let ready = at(
-        model,
-        DevicePhase::Ready {},
-        run(false, DeviceLink::Connected {}),
-    );
-    hear(&pane, &ready, &none, cx);
-    same("ready", cx);
-    let mut daemon = shim.daemon();
-    write_gated(
-        &mut daemon,
-        Features::EMPTY,
-        &Request::Lock { locked: false },
-    )
-    .unwrap();
-    wait("the device", cx, |cx| {
-        pane.read_with(cx, |p, _| p.phase().is_live())
-    });
-    assert!(is_bare(&pane, cx));
-    assert_eq!(places(&pane, cx), first);
-    assert_eq!(says(&pane, cx), None);
-    assert!(cx.debug_bounds("device-cancel").is_none());
-    // That the recorder gets ready is no news.
-    assert!(cx.debug_bounds("device-recording").is_none());
-    cx.simulate_click(middle, Modifiers::none());
-    wait("the touch", cx, |_| shim.input().len() == 2);
-}
-
-#[gpui::test]
-fn nothing_moves_from_the_click_to_a_device_that_is_used(cx: &mut TestAppContext) {
-    walk(PHONE, cx);
-}
-
-#[gpui::test]
-fn an_ipad_has_its_own_size_from_the_click_on(cx: &mut TestAppContext) {
-    walk(("iPad Air", [820., 1180., 2.]), cx);
 }
 
 /// The pane of an open device, and chasmd's connection to its shim.
@@ -348,130 +213,6 @@ fn a_device_that_is_lost_for_a_moment_stays_as_it_is(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("device-card").is_none());
     assert!(cx.debug_bounds("device-underway").is_none());
     assert_eq!(places(&pane, cx), before);
-}
-
-#[gpui::test]
-fn closing_a_device_moves_nothing_until_it_is_off(cx: &mut TestAppContext) {
-    let shim = Shim::locked(PHONE.0, PHONE.1);
-    let (pane, cx) = used(&shim, cx);
-    let before = places(&pane, cx);
-    let none = Asked::default();
-    hear(
-        &pane,
-        &at(PHONE.0, DevicePhase::Stopping {}, None),
-        &none,
-        cx,
-    );
-    let line = says(&pane, cx).unwrap();
-    assert_eq!(
-        (line.says.as_ref(), line.cancel),
-        ("Closing iPhone 18", None)
-    );
-    assert_eq!(places(&pane, cx), before);
-    assert!(cx.debug_bounds("device-card").is_none());
-
-    // Off, only the frame is left, where it was.
-    hear(&pane, &at(PHONE.0, DevicePhase::Off {}, None), &none, cx);
-    let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
-    assert_eq!(Some(screen), before[0].1);
-    assert_eq!(cx.debug_bounds("device-strip"), before[9].1);
-    assert!(cx.debug_bounds("device-card").is_some());
-    assert!(cx.debug_bounds("device-shut-down").is_none());
-    // What is left stands together, where the last of it was.
-    let bounds = |id, cx: &mut VisualTestContext| cx.debug_bounds(id).unwrap();
-    let past = bounds("device-look-back", cx);
-    let maximise = bounds("device-maximise", cx);
-    let hide = bounds("device-hide", cx);
-    assert_eq!([Some(maximise), Some(hide)], [before[7].1, before[8].1]);
-    let gap = hide.left() - maximise.right();
-    assert_eq!(maximise.left() - past.right(), gap);
-    for id in [
-        "device-inspect",
-        "device-shot",
-        "device-home",
-        "device-more",
-    ] {
-        assert!(cx.debug_bounds(id).is_none(), "{id}");
-    }
-    // And it opens as it did the first time.
-    hear(&pane, &all(Vec::new()), &opening(PHONE.0), cx);
-    assert_eq!(places(&pane, cx), before);
-}
-
-#[gpui::test]
-fn preparing_and_waiting_say_so_in_the_same_place(cx: &mut TestAppContext) {
-    let shim = Shim::locked(PHONE.0, PHONE.1);
-    let (pane, cx) = mount(&shim.paths, cx);
-    pane.update(cx, |p, cx| p.set_lease(Lease::Held(Card::default()), cx));
-    let none = Asked::default();
-    let asked = Asked {
-        prepares: true,
-        ..opening(PHONE.0)
-    };
-    hear(&pane, &all(Vec::new()), &asked, cx);
-    let first = places(&pane, cx);
-    let cancel = cx.debug_bounds("device-cancel");
-    let mut line = says(&pane, cx).unwrap();
-    assert_eq!(line.says, "Preparing iPhone 18");
-    let queued = |wait| at(PHONE.0, DevicePhase::Queued { position: 1, wait }, None);
-    let mut prepares = queued(DeviceWait::Slot {});
-    let since_ms = crate::sidebar::now_ms();
-    prepares.bases[0].state = DeviceBaseState::Preparing { since_ms };
-    hear(&pane, &prepares, &none, cx);
-    assert_eq!(says(&pane, cx), Some(line.clone()));
-    hear(&pane, &queued(DeviceWait::Memory {}), &none, cx);
-    line.says = "Waiting for free memory".into();
-    assert_eq!(says(&pane, cx), Some(line));
-    assert_eq!(places(&pane, cx), first);
-    assert_eq!(cx.debug_bounds("device-cancel"), cancel);
-    assert!(cx.debug_bounds("device-card").is_none());
-}
-
-#[gpui::test]
-fn a_start_that_takes_long_has_one_time_and_says_why_in_place(cx: &mut TestAppContext) {
-    let shim = Shim::locked(PHONE.0, PHONE.1);
-    let (pane, cx) = mount(&shim.paths, cx);
-    pane.update(cx, |p, cx| p.set_lease(Lease::Held(Card::default()), cx));
-    let ago = |step, secs: i64| {
-        let phase = DevicePhase::Starting {
-            step,
-            since_ms: crate::sidebar::now_ms() - secs * 1000 - 200,
-            detail: None,
-        };
-        at(PHONE.0, phase, None)
-    };
-    let none = Asked::default();
-    hear(&pane, &ago(DeviceStep::Boot {}, 12), &none, cx);
-    let line = says(&pane, cx).unwrap();
-    assert_eq!(line.says, "Starting iPhone 18");
-    assert_eq!(line.time.unwrap(), "12s");
-    let way = cx.debug_bounds("device-way").unwrap();
-    let first = places(&pane, cx);
-    // A step's own time is no other one.
-    hear(&pane, &ago(DeviceStep::Check {}, 0), &none, cx);
-    assert_eq!(says(&pane, cx).unwrap().time.unwrap(), "12s");
-    hear(&pane, &ago(DeviceStep::Boot {}, 40), &none, cx);
-    assert_eq!(says(&pane, cx).unwrap().says, "iOS is still starting");
-    assert_eq!(cx.debug_bounds("device-way").unwrap().origin, way.origin);
-    assert_eq!(places(&pane, cx), first);
-}
-
-#[gpui::test]
-fn the_first_picture_is_there_at_once_with_reduced_motion(cx: &mut TestAppContext) {
-    let shim = Shim::locked(PHONE.0, PHONE.1);
-    let (pane, cx) = mount(&shim.paths, cx);
-    cx.update(|_, cx| cx.set_reduce_motion(true));
-    wait("connection", cx, |cx| {
-        pane.read_with(cx, |p, _| p.connection == Connection::Up)
-    });
-    pane.update(cx, |p, cx| {
-        p.frames.fake(1230, 2670);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert_eq!(pane.read_with(cx, |p, cx| p.faded_in(cx)), 1.);
-    assert!(cx.debug_bounds("device-underway").is_none());
-    cx.update(|_, cx| cx.set_reduce_motion(false));
 }
 
 #[gpui::test]

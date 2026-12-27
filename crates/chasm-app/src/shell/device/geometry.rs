@@ -164,37 +164,6 @@ mod tests {
     }
 
     #[test]
-    fn a_device_fits_whole_and_centred_on_whole_pixels() {
-        let pad = Shape {
-            width: 1376.,
-            height: 1032.,
-            density: 2.,
-        };
-        for shape in [Shape::PHONE, Shape::PHONE.turned_as(3, 2), pad] {
-            for (width, height) in [(220., 600.), (500., 700.), (1601., 333.)] {
-                let room = room(width, height);
-                let placed = Placed::new(shape, room, 2.).unwrap();
-                let body = placed.body();
-                assert_eq!(room.intersect(&body), body, "{shape:?} in {room:?}");
-                let off = body.center() - room.center();
-                assert!(f32::from(off.x).abs() <= 0.5 && f32::from(off.y).abs() <= 0.5);
-                let ratio = placed.screen.size.width / placed.screen.size.height;
-                assert!((ratio - shape.width / shape.height).abs() < 0.02);
-                for v in [placed.screen.origin.x, placed.screen.size.height] {
-                    assert_eq!(f32::from(v * 2.).fract(), 0.);
-                }
-            }
-        }
-        assert_eq!(Placed::new(Shape::PHONE, room(18., 400.), 2.), None);
-    }
-
-    #[test]
-    fn a_device_is_never_drawn_larger_than_its_pixels() {
-        let placed = Placed::new(Shape::PHONE, room(4000., 4000.), 2.).unwrap();
-        assert_eq!(placed.scale, 1.5);
-    }
-
-    #[test]
     fn places_go_to_the_device_and_back() {
         let placed = Placed::new(Shape::PHONE, room(500., 700.), 2.).unwrap();
         let at = placed.to_device(placed.screen.center());

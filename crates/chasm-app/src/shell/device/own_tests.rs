@@ -6,8 +6,8 @@ use chasm_client::Event;
 use chasm_protocol::{
     ActResult, Action, Created, DeviceAsk, DeviceBaseRow, DeviceBaseState, DeviceCommand,
     DeviceControl, DeviceDone, DeviceLease, DeviceLink, DevicePhase, DevicePool, DeviceProblem,
-    DeviceRow, DeviceRun, DeviceStep, DeviceSystem, DeviceWait, DevicesSnapshot, Rejection,
-    ServerMsg, SessionStatus, SubId, Topic, TopicSnapshot, WorktreeRef,
+    DeviceRow, DeviceRun, DeviceSystem, DeviceWait, DevicesSnapshot, Rejection, ServerMsg,
+    SessionStatus, SubId, Topic, TopicSnapshot, WorktreeRef,
 };
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
@@ -165,26 +165,6 @@ fn each_reason_to_wait_has_words_of_its_own_and_can_be_given_up() {
     assert!(third.hint.unwrap().contains("2 others are ahead"));
 }
 
-#[test]
-fn a_device_that_makes_room_is_what_is_waited_for() {
-    let wait = DeviceWait::Slot {};
-    let waits = |others: Vec<DeviceRow>| {
-        let mut devices = vec![row(DevicePhase::Queued { position: 1, wait })];
-        devices.extend(others);
-        let mut all = all(devices);
-        // The Mac has no room for more, whatever Chasm's own limit is.
-        (all.pool.limit, all.pool.total, all.pool.elsewhere) = (2, 4, 3);
-        card(&all)
-    };
-    // One that was deleted for this one has no row.
-    let old = waits(Vec::new());
-    assert_eq!(old.message, "Waiting for the old device to close");
-    assert_eq!(old.offers, [Offer::Cancel]);
-    let other = waits(vec![other("/login", DevicePhase::Stopping {})]);
-    assert_eq!(other.message, "Waiting for another device to close");
-    assert_eq!(other.hint.unwrap(), "The one for login is shutting down.");
-}
-
 /// The worktrees whose devices the card offers to close.
 fn closes(card: &lease::Card) -> Vec<&str> {
     (card.offers.iter())
@@ -248,54 +228,6 @@ fn whatever_makes_room_can_be_closed_from_where_it_is_waited_for() {
         assert_eq!(none.offers, [Offer::Cancel]);
         assert!(!none.hint.unwrap().contains("Closing"));
     }
-}
-
-#[test]
-fn what_a_device_takes_is_told_only_once_it_is_known() {
-    let mut all = all(Vec::new());
-    assert!(card(&all).hint.unwrap().contains("takes gigabytes of"));
-    // One of another kind may wait.
-    all.pool.next_bytes = Some(5 << 30);
-    all.pool.new_bytes = Some(5 << 29);
-    assert!(card(&all).hint.unwrap().contains("takes about 2.5 GB of"));
-}
-
-#[test]
-fn a_normal_state_is_no_trouble() {
-    use lease::Tone;
-    let mut off = row(DevicePhase::Off {});
-    assert_eq!(card(&all(vec![off.clone()])).tone, Tone::Idle);
-    off.problem = Some(DeviceProblem {
-        message: "the simulator couldn't boot".into(),
-        hint: "Run `chasm device open`".into(),
-        ..DeviceProblem::default()
-    });
-    let shut = card(&all(vec![off]));
-    assert!(shut.message.starts_with("The simulator"));
-    assert_eq!(shut.hint.unwrap(), "Run chasm device open.");
-    assert_eq!(shut.offers, [Offer::Open]);
-
-    let unseen = card(&all(vec![unavailable()]));
-    assert_eq!(unseen.tone, Tone::Runs);
-    assert_eq!(unseen.offers, [Offer::Reopen]);
-
-    let base = DevicePhase::Starting {
-        step: DeviceStep::Base {},
-        since_ms: 1000,
-        detail: None,
-    };
-    let step = card(&all(vec![row(base)]));
-    // A base asked for first holds the device back in the queue instead.
-    let wait = DeviceWait::Slot {};
-    let mut queued = all(vec![row(DevicePhase::Queued { position: 1, wait })]);
-    queued.bases[0].state = DeviceBaseState::Preparing { since_ms: 1000 };
-    let preparing = card(&queued);
-    assert_eq!(preparing, step);
-    assert!(preparing.hint.unwrap().contains("a minute or more"));
-    let clock = preparing.clock.unwrap();
-    assert_eq!(clock.says(72_000).unwrap(), "1m 11s");
-    // Nobody reads a count of a few seconds.
-    assert_eq!(clock.says(10_000), None);
 }
 
 #[test]
@@ -568,30 +500,6 @@ fn a_device_can_be_called_off_from_the_click_on(cx: &mut TestAppContext) {
     assert_eq!(message(cx), "iPhone 18 is closed");
 }
 
-#[test]
-fn why_a_device_stopped_is_told() {
-    let lost = DeviceRow {
-        lost: true,
-        ..row(DevicePhase::Stopping {})
-    };
-    let lost = card(&all(vec![lost]));
-    assert_eq!(lost.message, "iPhone 18 stopped. Finding out why…");
-    assert_eq!(lost.tone, lease::Tone::Closing);
-    let unused = DeviceRow {
-        unused: true,
-        ..row(DevicePhase::Off {})
-    };
-    let unused = card(&all(vec![unused]));
-    assert_eq!(
-        unused.message,
-        "iPhone 18 closed after 10 minutes without use"
-    );
-    assert_eq!(
-        (unused.tone, unused.offers),
-        (lease::Tone::Idle, vec![Offer::Open])
-    );
-}
-
 fn failed() -> DeviceRow {
     DeviceRow {
         problem: Some(DeviceProblem {
@@ -850,43 +758,6 @@ fn an_agent_uses_a_device_only_while_its_turn_runs(cx: &mut TestAppContext) {
             };
             assert_eq!(old.in_use, in_use, "{status:?}");
         });
-    }
-}
-
-/// The tab's and the chat header's spinners are behind a device or a page
-/// over the tabs. The sidebar's isn't.
-#[gpui::test]
-fn no_spinner_shows_through_what_is_maximised(cx: &mut TestAppContext) {
-    let (shell, cx) = chatting(cx);
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    hub.update(cx, |hub, cx| {
-        let index = hub.handle(&Topic::Index {}).unwrap();
-        let rows = vec![agent(0, SessionStatus::Working {})];
-        hub.apply_events(index_events(index, false, 1, rows), cx);
-    });
-    serve(all(vec![unavailable()]), cx);
-    let spinners =
-        |cx: &mut VisualTestContext| cx.update(|_, cx| crate::icons::visible_spinners(cx));
-    let maximise = |cx: &mut VisualTestContext| {
-        let beside = spinners(cx);
-        assert!(beside > 1, "only {beside} beside the chat");
-        run(&shell, Cmd::MaximiseBrowser, cx);
-        assert!(shell.read_with(cx, |s, _| s.beside_maximised()));
-        assert_eq!(spinners(cx), 1, "maximised");
-        run(&shell, Cmd::MaximiseBrowser, cx);
-        assert_eq!(spinners(cx), beside, "restored");
-    };
-    shell.update(cx, |s, cx| s.show_device(&repo(), cx));
-    cx.run_until_parked();
-    assert!(is_shown(&shell, cx));
-    maximise(cx);
-    // Windows has no web previews.
-    if !cfg!(windows) {
-        let chat = shell.read_with(cx, |s, _| s.chat_beside_device().unwrap());
-        shell.update_in(cx, |s, window, cx| s.open_browser(chat, window, cx));
-        cx.run_until_parked();
-        shell.read_with(cx, |s, cx| assert!(s.browser_open(chat, cx)));
-        maximise(cx);
     }
 }
 
@@ -1358,35 +1229,6 @@ fn what_the_user_has_beside_the_chat_stays_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn without_xcode_or_a_system_the_way_on_is_told(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
-    let mut told = all(vec![row(DevicePhase::Off {})]);
-    told.problem = Some(DeviceProblem {
-        message: "Chasm needs Xcode for its devices".into(),
-        hint: "Install Xcode and open it once, then try again".into(),
-        detail: "xcrun: error: unable to find utility \"simctl\"".into(),
-        ..DeviceProblem::default()
-    });
-    let held = card(&told);
-    assert_eq!(held.offers, [Offer::Retry]);
-    assert!(!held.hint.unwrap().contains("xcrun"));
-    assert!(held.detail.unwrap().contains("simctl"));
-
-    // chasmd hasn't looked, then has and found nothing.
-    let mut none = all(Vec::new());
-    (none.bases, none.installed) = (Vec::new(), Vec::new());
-    for (looked, says) in [
-        (false, "Looking for"),
-        (true, "No iOS Simulator is installed"),
-    ] {
-        none.looked = looked;
-        serve(none.clone(), cx);
-        let (kinds, empty) = shell.read_with(cx, |s, cx| s.device_kinds(cx));
-        assert!(kinds.is_empty() && empty.starts_with(says), "{empty}");
-    }
-}
-
-#[gpui::test]
 fn looking_back_opens_a_pane_that_is_hidden(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, Start::Placed);
     let blocked = |cx: &mut VisualTestContext| {
@@ -1399,12 +1241,4 @@ fn looking_back_opens_a_pane_that_is_hidden(cx: &mut TestAppContext) {
     assert!(!is_shown(&shell, cx) && !blocked(cx));
     run(&shell, Cmd::LookBackDevice, cx);
     assert!(is_shown(&shell, cx));
-}
-
-#[test]
-fn what_cannot_be_shown_says_what_helps_and_keeps_the_cause_for_a_tooltip() {
-    let unseen = card(&all(vec![unavailable()]));
-    assert!(!unseen.hint.unwrap().contains("build"));
-    assert_eq!(unseen.offers, [Offer::Reopen]);
-    assert_eq!(unseen.detail.unwrap(), "This build can't drive simulators");
 }

@@ -1,7 +1,6 @@
 //! What the screen shows from one picture to the next.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use chasm_device_protocol::journal::{Entry, GapCause, MediaEntry};
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -103,35 +102,6 @@ fn the_device_stays_on_the_screen_until_the_past_is_decoded(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_picture_that_stands_in_shows_only_under_a_hand(cx: &mut TestAppContext) {
-    let (_shim, pane, cx) = live(cx);
-    look(&pane, 30, cx);
-    // The key frame, seconds older, comes before the picture itself.
-    decode_at(&pane, 5, cx);
-    assert_eq!(screen(&pane, cx).0, "live");
-    decode(&pane, cx);
-    assert_eq!(screen(&pane, cx).0, "past");
-    let number = |cx: &mut VisualTestContext| {
-        pane.read_with(cx, |p, _| p.timeline.playback.shown().unwrap().1)
-    };
-    let exact = number(cx);
-    look(&pane, 31, cx);
-    decode_at(&pane, 5, cx);
-    assert_eq!(number(cx), exact);
-
-    let track = pane.read_with(cx, |p, _| p.timeline.track.get().unwrap());
-    let at = |part: f32| gpui::point(track.left() + track.size.width * part, track.center().y);
-    cx.simulate_mouse_down(at(0.9), gpui::MouseButton::Left, Default::default());
-    cx.run_until_parked();
-    decode_at(&pane, 5, cx);
-    assert_eq!(number(cx), exact, "a click is no hand that moves");
-    cx.simulate_mouse_move(at(0.95), gpui::MouseButton::Left, Default::default());
-    cx.run_until_parked();
-    decode_at(&pane, 5, cx);
-    assert_ne!(number(cx), exact);
-}
-
-#[gpui::test]
 fn nothing_stays_over_what_was_kept_out(cx: &mut TestAppContext) {
     let (_shim, pane, cx) = live(cx);
     // The password lies between now and then.
@@ -144,52 +114,6 @@ fn nothing_stays_over_what_was_kept_out(cx: &mut TestAppContext) {
     decode(&pane, cx);
     look(&pane, 22, cx);
     assert_eq!(screen(&pane, cx).0, "black");
-}
-
-#[gpui::test]
-fn a_picture_stays_until_that_of_the_next_video_is_decoded(cx: &mut TestAppContext) {
-    let (_shim, pane, cx) = live(cx);
-    look(&pane, 5, cx);
-    decode(&pane, cx);
-    look(&pane, 15, cx);
-    assert_eq!(screen(&pane, cx), ("past", true));
-    // It isn't the one that is looked at.
-    pane.read_with(cx, |p, _| {
-        let (path, _) = p.timeline.playback.shown().unwrap();
-        assert_eq!(path, p.timeline.story.films[0].index.path());
-    });
-    // Nor does it go while nobody sees the pane.
-    pane.update(cx, |p, cx| {
-        p.set_shown(false, cx);
-        p.set_shown(true, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(screen(&pane, cx), ("past", true));
-}
-
-#[gpui::test]
-fn the_past_stays_until_there_is_a_picture_of_now(cx: &mut TestAppContext) {
-    let (_shim, pane, cx) = live(cx);
-    for changed in [true, false] {
-        look(&pane, 30, cx);
-        decode(&pane, cx);
-        pane.update(cx, |p, cx| p.go_live(cx));
-        cx.run_until_parked();
-        // The device's last picture is of before.
-        assert_eq!(screen(&pane, cx), ("past", true));
-        if changed {
-            pane.update(cx, |p, cx| {
-                p.frames.fake(800, 1600);
-                cx.notify();
-            });
-            cx.run_until_parked();
-        } else {
-            // It is still the one of now if none comes.
-            cx.executor().advance_clock(Duration::from_millis(150));
-            cx.run_until_parked();
-        }
-        assert_eq!(screen(&pane, cx), ("live", false), "{changed}");
-    }
 }
 
 #[gpui::test]

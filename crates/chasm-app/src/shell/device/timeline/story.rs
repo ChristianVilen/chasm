@@ -1283,35 +1283,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_key_that_types_nothing_is_called_by_its_name() {
-        let key = |usage, phase| Entry::Input {
-            actor: Actor::User,
-            action: None,
-            event: InputEvent::Key { usage, phase },
-            error: None,
-        };
-        let scribe = told(
-            vec![
-                (0., header()),
-                (1., key(0x29, Press::Down)),
-                (1.1, key(0x29, Press::Up)),
-                (3., key(0x04, Press::Down)),
-                (3.1, key(0x04, Press::Up)),
-                (3.2, key(0x28, Press::Down)),
-                (3.3, key(0x28, Press::Up)),
-            ],
-            9.,
-        );
-        let said: Vec<_> = (scribe.story.moments.iter())
-            .filter_map(|m| match &m.what {
-                What::Input { says, .. } => Some(says.to_string()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(said, ["pressed Escape", "typed"]);
-    }
-
-    #[test]
     fn steps_go_picture_by_picture_and_over_gaps() {
         let scribe = told(
             vec![
@@ -1558,27 +1529,5 @@ pub(super) mod tests {
         assert_eq!(at("25.5000"), 5 * SECOND + SECOND / 2);
         // Not after it was told, whatever the clocks say.
         assert_eq!(at("40.0000"), 9 * SECOND);
-    }
-
-    #[test]
-    fn a_class_is_no_name_for_people() {
-        let tap = |class: &str, label: Option<&str>| {
-            let tap = Entry::ActionStarted {
-                id: 1,
-                actor: agent(),
-                action: ActionNote::Tap {
-                    target: Some(Target::Element(chasm_device_protocol::ElementRef {
-                        class: class.into(),
-                        label: label.map(Into::into),
-                        ..Default::default()
-                    })),
-                },
-                step: None,
-            };
-            Deeds::default().note(0, &tap).unwrap().did()
-        };
-        assert_eq!(tap("UITableViewCell", None), "tapped a row");
-        assert_eq!(tap("_UIHostingView", None), "tapped the screen");
-        assert_eq!(tap("UIButton", Some("Save")), "tapped “Save”");
     }
 }

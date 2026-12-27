@@ -1161,8 +1161,8 @@ impl DevicePane {
 
     /// Whether the pictures are all there is to see on the screen, for a
     /// layer of their own to show them.
-    #[cfg(any(target_os = "macos", test))]
-    pub(super) fn is_bare(&self, phase: &Phase, cx: &gpui::App) -> bool {
+    #[cfg(target_os = "macos")]
+    fn is_bare(&self, phase: &Phase, cx: &gpui::App) -> bool {
         self.is_current(phase)
             && !self.held_still()
             && self.locked.is_none()

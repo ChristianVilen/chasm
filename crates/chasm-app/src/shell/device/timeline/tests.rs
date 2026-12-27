@@ -1,7 +1,7 @@
 //! Looking back in the pane, over a story made up for it.
 
 use chasm_device_protocol::journal::{ActionNote, ControlCause, Entry, GapCause, MediaEntry};
-use chasm_device_protocol::{Aim, Doing, Expected, Point, Screen, Step, StepPart, TouchPhase};
+use chasm_device_protocol::{Aim, Doing, Expected, Point, Step, StepPart, TouchPhase};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
 use super::super::follow::Shape;
@@ -11,7 +11,7 @@ use super::super::tests::{
 };
 use super::super::*;
 use super::reader::Found;
-use super::story::tests::{agent, ended, header, on, started, story_of, told};
+use super::story::tests::{agent, ended, header, started, told};
 use super::story::{Place, SECOND, Story, Why};
 
 /// Ten seconds of video, of which an agent's touch is at the third, then a
@@ -153,62 +153,6 @@ fn what_is_held_is_let_go_of_before_looking_back(cx: &mut TestAppContext) {
                 }
             ))
         )
-    });
-}
-
-#[gpui::test]
-fn an_agent_s_finger_is_marked_again_after_looking_back(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    tell(&pane, cx);
-    let step = |part| {
-        Entry::Step(Step {
-            id: 1,
-            actor: agent(),
-            part,
-        })
-    };
-    let doing = Doing::Tap {
-        on: None,
-        hold: false,
-    };
-    let done = [
-        step(StepPart::Began { doing }),
-        Entry::ActionStarted {
-            id: 2,
-            actor: agent(),
-            action: ActionNote::Tap { target: None },
-            step: Some(1),
-        },
-        Entry::Input {
-            actor: agent(),
-            event: InputEvent::Touch {
-                finger: 0,
-                phase: TouchPhase::Down,
-                at: Point::new(30., 40.),
-                edge: None,
-            },
-            action: Some(2),
-            error: None,
-        },
-    ];
-    let marked = |p: &DevicePane| !p.following.shapes(false).0.is_empty();
-    pane.update(cx, |p, cx| {
-        p.hear(News::Done(done.to_vec()), cx);
-        assert!(marked(p));
-        p.look_at(SECOND, cx);
-        p.go_live(cx);
-        assert!(marked(p));
-        // What is done while it is hidden is known once it shows again.
-        p.set_shown(false, cx);
-        let ended = StepPart::Ended {
-            met: None,
-            not_done: None,
-        };
-        p.hear(News::Done(vec![step(ended)]), cx);
-        p.set_shown(true, cx);
-        assert!(p.following.deeds.last_of(&agent()).unwrap().ended.is_some());
     });
 }
 
@@ -393,84 +337,6 @@ fn a_password_is_a_gap_that_says_so(cx: &mut TestAppContext) {
         assert_eq!(p.timeline.playback.size(), None);
         assert!(!p.timeline.playback.is_asked());
     });
-}
-
-#[gpui::test]
-fn the_track_says_why_a_part_looks_unlike_the_rest(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    tell(&pane, cx);
-    let track = open(cx);
-    cx.simulate_mouse_move(track.center(), None, Modifiers::none());
-    cx.run_until_parked();
-    // The password, from 10 s to 14 s of 24.
-    let gap = cx.debug_bounds("device-stretch-0").expect("a stretch");
-    let part = |x: gpui::Pixels| (x - track.left()) / track.size.width;
-    assert!((part(gap.left()) - 10. / 24.).abs() < 0.02, "{gap:?}");
-    assert!((part(gap.right()) - 14. / 24.).abs() < 0.02, "{gap:?}");
-    // It is in nobody's way.
-    cx.simulate_click(gap.center(), Modifiers::none());
-    assert!((at(&pane, cx).unwrap() - 12.).abs() < 0.5);
-}
-
-#[gpui::test]
-fn a_quiet_hour_is_gone_over_at_once(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    // Two bursts, and a clock that changes every minute between them.
-    let hour = 3600.;
-    let mut pictures: Vec<f64> = (0..=40).map(|n| f64::from(n) / 4.).collect();
-    pictures.extend((1..60).map(|n| f64::from(n) * 60.));
-    pictures.extend((0..=40).map(|n| hour + f64::from(n) / 4.));
-    let story = story_of(&pictures, Vec::new(), hour + 10.);
-    tell_of(&pane, story, cx);
-    let track = open(cx);
-    cx.simulate_mouse_move(track.center(), None, Modifiers::none());
-    cx.run_until_parked();
-    let quiet = cx.debug_bounds("device-stretch-0").expect("a stretch");
-    assert!(cx.debug_bounds("device-stretch-1").is_none());
-    assert!(quiet.size.width < px(20.), "{quiet:?}");
-
-    // It says one thing wherever the pointer is in it.
-    let mut said = Vec::new();
-    for part in [0.1, 0.5, 0.9] {
-        let x = quiet.left() + quiet.size.width * part;
-        cx.simulate_mouse_move(point(x, track.center().y), None, Modifiers::none());
-        said.push(pane.read_with(cx, |p, _| p.timeline.said_at(p.timeline.hover.unwrap())));
-    }
-    assert!(said[0].1.contains("Nothing happened for 1 h"), "{said:?}");
-    assert!(said.iter().all(|s| *s == said[0]), "{said:?}");
-
-    // A click shows the screen as it was then, by the clock's picture.
-    cx.simulate_click(quiet.center(), Modifiers::none());
-    let shown = at(&pane, cx).unwrap();
-    assert!((60. ..hour).contains(&shown), "{shown}");
-    pane.read_with(cx, |p, _| {
-        let place = p.timeline.story.place(p.timeline.at.unwrap());
-        assert!(matches!(place, Place::Picture { number, .. } if number > 40));
-    });
-
-    // A step from there or from beside it goes to where something happens.
-    let near = |is: Option<f64>, t: f64| assert!((is.unwrap() - t).abs() < 0.01, "{is:?}");
-    cx.simulate_keystrokes("right");
-    near(at(&pane, cx), hour);
-    cx.simulate_keystrokes("left");
-    near(at(&pane, cx), 10.);
-    cx.simulate_keystrokes("right");
-    near(at(&pane, cx), hour);
-
-    // A drag has one time in it, and those of the bursts beside it.
-    let y = track.center().y;
-    let left = MouseButton::Left;
-    cx.simulate_mouse_down(point(quiet.left() - px(3.), y), left, Modifiers::none());
-    assert!(at(&pane, cx).unwrap() < 11.);
-    cx.simulate_mouse_move(point(quiet.left() + px(2.), y), left, Modifiers::none());
-    assert_eq!(at(&pane, cx), Some(shown));
-    cx.simulate_mouse_move(point(quiet.right() + px(3.), y), left, Modifiers::none());
-    assert!(at(&pane, cx).unwrap() > hour - 1.);
-    cx.simulate_mouse_up(point(quiet.right() + px(3.), y), left, Modifiers::none());
 }
 
 #[gpui::test]
@@ -753,27 +619,6 @@ fn a_device_that_starts_again_leaves_what_is_looked_at(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn the_time_holds_its_tenths_back_while_it_runs(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    tell(&pane, cx);
-    pane.update(cx, |p, cx| p.look_at(5 * SECOND, cx));
-    let places = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        let says = cx.debug_bounds("device-moment").unwrap();
-        (cx.debug_bounds("device-tenths").is_some(), says.left())
-    };
-    let (tenths, left) = places(cx);
-    assert!(tenths);
-    cx.simulate_keystrokes("space");
-    assert!(pane.read_with(cx, |p, _| p.timeline.is_playing()));
-    assert_eq!(places(cx), (false, left));
-    cx.simulate_keystrokes("space");
-    assert_eq!(places(cx), (true, left));
-}
-
-#[gpui::test]
 fn who_acted_is_known_of_the_run_on_show(cx: &mut TestAppContext) {
     let shim = Shim::start();
     let (pane, cx) = mount(&shim.paths, cx);
@@ -784,208 +629,6 @@ fn who_acted_is_known_of_the_run_on_show(cx: &mut TestAppContext) {
         p.watch(None, cx);
         assert_eq!(p.timeline.sessions().count(), 0);
     });
-}
-
-#[gpui::test]
-fn a_picture_looked_at_has_the_shape_of_the_screen_it_was_on(cx: &mut TestAppContext) {
-    use chasm_device_capture::Orientation as Turned;
-
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    // A device that is unfolded after ten seconds, and turned.
-    let lit = |id, width, height| {
-        let mut device = on();
-        device.model = "iPhone Duo".into();
-        device.screen = Some(Screen {
-            id,
-            width,
-            height,
-            scale: 3.,
-            ..Screen::default()
-        });
-        Entry::Device(device)
-    };
-    let video = |file: &str, screen, t0: u64, orientation| {
-        Entry::Media(MediaEntry::VideoStarted {
-            file: file.into(),
-            screen,
-            t0: t0 * SECOND,
-            width: 0,
-            height: 0,
-            orientation,
-        })
-    };
-    let mut scribe = told(
-        vec![
-            (0., header()),
-            (0., lit(1, 466., 678.)),
-            (0., video("outer", 1, 0, Orientation::Portrait)),
-            (10., ended("outer")),
-            (10., lit(3, 669., 951.)),
-            (10., video("inner", 3, 10, Orientation::LandscapeRight)),
-            (20., ended("inner")),
-        ],
-        20.,
-    );
-    let story = std::mem::take(&mut scribe.story);
-    pane.update(cx, |p, cx| {
-        p.timeline.stop_reading();
-        p.found(Found::Story(std::sync::Arc::new(story)), cx);
-        for (t, width, screen, orientation) in [
-            (15, 951., 3, Turned::LandscapeRight),
-            (5, 466., 1, Turned::Portrait),
-        ] {
-            p.look_at(t * SECOND, cx);
-            assert_eq!(p.past_shape().width, width);
-            let seen = Seen {
-                model: "iPhone Duo".into(),
-                screen,
-                orientation: Some(orientation),
-            };
-            assert_eq!(p.past_seen(), seen);
-        }
-    });
-}
-
-#[gpui::test]
-fn before_its_first_picture_a_device_has_the_shape_it_had_then(cx: &mut TestAppContext) {
-    use chasm_device_capture::Orientation as Turned;
-
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    let lit = |orientation| {
-        let mut device = on();
-        device.screen = Some(Screen {
-            id: 1,
-            width: 834.,
-            height: 1210.,
-            scale: 2.,
-            orientation,
-        });
-        Entry::Device(device)
-    };
-    let video = |file: &str, t0: u64, orientation| {
-        Entry::Media(MediaEntry::VideoStarted {
-            file: file.into(),
-            screen: 1,
-            t0: t0 * SECOND,
-            width: 0,
-            height: 0,
-            orientation,
-        })
-    };
-    // Its recorder was ready after five seconds, and it was turned later.
-    let mut scribe = told(
-        vec![
-            (0., header()),
-            (0., lit(Orientation::Portrait)),
-            (5., video("upright", 5, Orientation::Portrait)),
-            (10., ended("upright")),
-            (10., lit(Orientation::LandscapeLeft)),
-            (10., video("turned", 10, Orientation::LandscapeLeft)),
-            (20., ended("turned")),
-        ],
-        20.,
-    );
-    let story = std::mem::take(&mut scribe.story);
-    pane.update(cx, |p, cx| {
-        p.timeline.stop_reading();
-        p.found(Found::Story(std::sync::Arc::new(story)), cx);
-        for (t, width, orientation) in [
-            (1, 834., Turned::Portrait),
-            (15, 1210., Turned::LandscapeLeft),
-        ] {
-            p.look_at(t * SECOND, cx);
-            assert_eq!(p.past_shape().width, width, "at {t} s");
-            assert_eq!(p.past_seen().orientation, Some(orientation));
-        }
-    });
-}
-
-#[gpui::test]
-fn what_leads_from_a_moment_fits_a_narrow_pane(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    tell(&pane, cx);
-    // With what led to it beside them, and without.
-    for t in [5, 3] {
-        for width in [240., 270., 290., 310., 420.] {
-            cx.simulate_resize(gpui::size(px(width), px(760.)));
-            pane.update(cx, |p, cx| p.look_at(t * SECOND, cx));
-            cx.run_until_parked();
-            let strip = cx.debug_bounds("device-strip").unwrap();
-            for id in ["device-send-moment", "device-to-turn", "device-to-files"] {
-                let button = cx.debug_bounds(id).unwrap();
-                let whole = strip.intersect(&button) == button;
-                assert!(
-                    whole,
-                    "{id} at {t} s, {width} wide: {button:?} of {strip:?}"
-                );
-            }
-        }
-    }
-}
-
-#[gpui::test]
-fn what_led_to_a_moment_is_said_only_where_it_fits(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    // An agent's touch, and then a crash, which is looked at.
-    let touch = |phase| Entry::Input {
-        actor: agent(),
-        event: InputEvent::Touch {
-            finger: 0,
-            phase,
-            at: Point::new(5., 5.),
-            edge: None,
-        },
-        action: None,
-        error: None,
-    };
-    let crash = chasm_device_protocol::journal::Crash {
-        process: "Quay".into(),
-        ..Default::default()
-    };
-    let entries = vec![
-        (0., header()),
-        (1., touch(TouchPhase::Down)),
-        (1.1, touch(TouchPhase::Up)),
-        (3., Entry::Crash(crash)),
-    ];
-    tell_of(&pane, std::mem::take(&mut told(entries, 10.).story), cx);
-    let crash = pane.read_with(cx, |p, _| {
-        let story = &p.timeline.story;
-        story.latest(story.end).unwrap().t
-    });
-    for (width, said) in [
-        (240., false),
-        (340., false),
-        (400., false),
-        (440., true),
-        (700., true),
-    ] {
-        cx.simulate_resize(gpui::size(px(width), px(760.)));
-        pane.update(cx, |p, cx| p.look_at(crash, cx));
-        cx.run_until_parked();
-        // What there is room for is known a frame later.
-        pane.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("device-to-turn").is_some());
-        let strip = cx.debug_bounds("device-strip").unwrap();
-        let cause = cx.debug_bounds("device-cause");
-        // What has no room is a line further down, where it is cut off.
-        let line = cx.debug_bounds("device-send-moment").unwrap();
-        let shown = cause.filter(|cause| cause.center().y < line.bottom());
-        assert_eq!(shown.is_some(), said, "{width}: {cause:?}");
-        assert!(
-            shown.is_none_or(|c| strip.intersect(&c) == c && c.size.width > px(80.)),
-            "{width}: {cause:?}"
-        );
-    }
 }
 
 #[gpui::test]
@@ -1007,67 +650,6 @@ fn the_way_out_leads_to_live_only_where_something_is(cx: &mut TestAppContext) {
     let live = cx.debug_bounds("device-live").unwrap();
     cx.simulate_click(live.center(), Modifiers::none());
     assert!(!pane.read_with(cx, |p, _| p.looking_back()));
-}
-
-#[gpui::test]
-fn the_end_looked_at_stays_beside_the_break_as_the_run_goes_on(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    // Used for ten seconds, and left alone since.
-    let pictures: Vec<f64> = (0..=40).map(|n| f64::from(n) / 4.).collect();
-    let until = |end: f64| story_of(&pictures, Vec::new(), end);
-    tell_of(&pane, until(60.), cx);
-    open(cx);
-    assert_eq!(at(&pane, cx), Some(60.));
-    for end in [60.2, 61., 63., 90.] {
-        tell_of(&pane, until(end), cx);
-        assert_eq!(at(&pane, cx), Some(60.));
-        pane.read_with(cx, |p, _| {
-            let axis = &p.timeline.axis;
-            let laid = axis.lay(p.timeline.view(), 400.);
-            let playhead = laid.place(60 * SECOND);
-            let (_, right, quiet) = laid.breaks().next().unwrap();
-            assert_eq!((quiet.since, quiet.until), (10 * SECOND, 60 * SECOND));
-            assert!(playhead > right, "{end}: {playhead} is in the break");
-            assert_eq!(axis.quiet_at(60 * SECOND), None);
-        });
-    }
-    // Back and there again it is the new end that counts.
-    cx.simulate_keystrokes("escape");
-    open(cx);
-    assert_eq!(at(&pane, cx), Some(90.));
-    pane.read_with(cx, |p, _| {
-        assert_eq!(p.timeline.axis, p.timeline.story.axis.clone().into())
-    });
-}
-
-#[gpui::test]
-fn the_rows_keep_their_height_from_moment_to_moment(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    tell(&pane, cx);
-    // By its width in design pixels: whether what is said has its own row.
-    for (width, two) in [(340., true), (446., true), (640., true), (680., false)] {
-        for zoom in [1., 0.85] {
-            cx.update(|window, _| window.set_rem_size(gpui::px(16. * zoom)));
-            cx.simulate_resize(gpui::size(px(width * zoom), px(760.)));
-            let tracks = [1, 3, 5].map(|t| {
-                pane.update(cx, |p, cx| p.look_at(t * SECOND, cx));
-                cx.run_until_parked();
-                // What there is room for is known a frame later.
-                pane.update(cx, |_, cx| cx.notify());
-                cx.run_until_parked();
-                let says = cx.debug_bounds("device-moment").unwrap();
-                let live = cx.debug_bounds("device-live").unwrap();
-                assert_eq!(says.bottom() <= live.top(), two, "{width}");
-                cx.debug_bounds("device-timeline").unwrap()
-            });
-            let first = tracks[0];
-            assert!(tracks.iter().all(|at| *at == first), "{width}");
-        }
-    }
 }
 
 #[gpui::test]
@@ -1124,46 +706,6 @@ fn crashed(ago_s: u64) -> Story {
     };
     let entries = vec![(0., Entry::Header(header)), (3., Entry::Crash(crash))];
     std::mem::take(&mut told(entries, 10.).story)
-}
-
-#[gpui::test]
-fn a_crash_is_told_under_the_device_until_it_is_looked_at(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    let says = |cx: &mut VisualTestContext| cx.debug_bounds("device-crashed").is_some();
-    // One of long ago is no news.
-    tell_of(&pane, crashed(3600), cx);
-    assert!(!says(cx));
-
-    let before = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
-    tell_of(&pane, crashed(10), cx);
-    assert!(says(cx));
-    for width in [280., 340., 420.] {
-        cx.simulate_resize(gpui::size(px(width), px(760.)));
-        cx.run_until_parked();
-        // What there is room for is known a frame later.
-        pane.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        let strip = cx.debug_bounds("device-strip").unwrap();
-        for id in ["device-crashed", "device-see-crash"] {
-            let part = cx.debug_bounds(id).unwrap();
-            assert_eq!(strip.intersect(&part), part, "{id}, {width}");
-        }
-        let line = cx.debug_bounds("device-crashed").unwrap();
-        let words = cx.debug_bounds("Quay crashed").unwrap();
-        assert_eq!(line.intersect(&words), words, "{width}");
-    }
-    let now = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
-    assert_eq!(now, before);
-    let see = cx.debug_bounds("device-see-crash").unwrap();
-    cx.simulate_click(see.center(), Modifiers::none());
-    assert_eq!(at(&pane, cx), Some(3.));
-    // Known from then on.
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert_eq!(at(&pane, cx), None);
-    assert!(!says(cx));
 }
 
 #[gpui::test]

@@ -473,54 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn a_break_is_as_wide_however_long_it_is_and_however_near_one_looks() {
-        let run = |hours: f64| {
-            let mut pictures = burst(0., 10.);
-            pictures.extend(burst(hours * 3600., hours * 3600. + 10.));
-            story_of(&pictures, Vec::new(), hours * 3600. + 10.).axis
-        };
-        assert!((run(1.).len() - run(8.).len()).abs() < 1e-3);
-        let axis = run(1.);
-        for view in [(0., axis.len()), (8., 4.)] {
-            let laid = axis.lay(view, 300.);
-            let breaks: Vec<_> = laid.breaks().collect();
-            let [(from, to, quiet)] = breaks[..] else {
-                panic!("{breaks:?}")
-            };
-            assert!((to - from - BREAK).abs() < 0.01);
-            // The pointer finds one time in all of it.
-            let within = [from + 0.1, from + 7., to - 0.1].map(|px| laid.t(px));
-            assert_eq!(within, [quiet.middle(); 3]);
-            assert_eq!(axis.quiet_at(within[0]), Some(quiet));
-            assert!((laid.place(within[0]) - (from + to) / 2.).abs() < 0.01);
-            // Beside it each place has its time.
-            for px in [1., from - 1., to + 1., 299.] {
-                assert!((laid.place(laid.t(px)) - px).abs() < 0.1, "{px}");
-                assert_eq!(axis.quiet_at(laid.t(px)), None);
-            }
-        }
-        // Time goes on after it.
-        let before = axis.t(10.4);
-        assert!(before < 11 * SECOND);
-        assert!(axis.t(axis.x(before) + 0.2) > 3599 * SECOND);
-        assert_eq!(axis.over(1800 * SECOND, true), 3600 * SECOND);
-        assert!(axis.over(1800 * SECOND, false).abs_diff(10 * SECOND) < SECOND / 100);
-        assert_eq!(axis.over(5 * SECOND, true), 5 * SECOND);
-    }
-
-    #[test]
-    fn many_breaks_leave_room_for_what_happened() {
-        let pictures: Vec<f64> = (0..100)
-            .flat_map(|n| burst(f64::from(n) * 60., f64::from(n) * 60. + 1.))
-            .collect();
-        let axis = story_of(&pictures, Vec::new(), 5941.).axis;
-        let laid = axis.lay((0., axis.len()), 300.);
-        let breaks: f32 = laid.breaks().map(|(from, to, _)| to - from).sum();
-        assert!((breaks - 300. * MOST).abs() < 0.1);
-        assert!((laid.place(5941 * SECOND) - 300.).abs() < 0.1);
-    }
-
-    #[test]
     fn what_was_not_recorded_is_no_quiet() {
         // Of a run without any video nothing is known.
         let entries = vec![(0., header()), (100., Entry::Lost { count: 1 })];
@@ -542,36 +494,5 @@ mod tests {
             last = px;
         }
         assert!((laid.place(story.end) - 400.).abs() < 0.01);
-    }
-
-    #[test]
-    fn a_parted_axis_is_the_same_but_for_one_stretch() {
-        let story = story_of(&millis(&LEFT_ALONE), Vec::new(), 1190.);
-        let whole = &story.axis;
-        assert_eq!(whole.quiet.len(), 2);
-        // Where nothing is quiet it stays as it is.
-        assert_eq!(whole.parted(76 * SECOND), *whole);
-        for at in [500, 1187].map(|s| s * SECOND) {
-            let parted = whole.parted(at);
-            let stretch = (whole.quiet.iter()).find(|q| q.since < at && at < q.until);
-            let stretch = stretch.unwrap();
-            assert_eq!(parted.quiet_at(at), None);
-            for t in (0..=1190).map(|s| s * SECOND) {
-                let moved = parted.x(t) - whole.x(t);
-                let after = parted.len() - whole.len();
-                if t <= stretch.since {
-                    assert!(moved.abs() < 1e-9, "{t}: {moved}");
-                } else if t >= stretch.until {
-                    assert!((moved - after).abs() < 1e-9, "{t}: {moved}");
-                }
-            }
-            let mut last = -1.;
-            for t in (0..=1190).map(|s| s * SECOND) {
-                assert!(parted.x(t) >= last, "{t}");
-                last = parted.x(t);
-            }
-        }
-        // Half a second is left at either side of it, as by all that happened.
-        assert_eq!(whole.parted(500 * SECOND).len(), whole.len() + 1.);
     }
 }

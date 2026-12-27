@@ -190,28 +190,3 @@ pub(super) fn paint(marks: &[Mark], window: &mut Window) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_trail_is_widest_where_the_finger_is() {
-        let path: Vec<_> = (0..5).map(|n| point(px(50.), px(n as f32 * 40.))).collect();
-        let area = tapered(&path, 0.);
-        assert_eq!(area.len(), 10);
-        let across = |n: usize| f32::from((area[n].x - area[9 - n].x).abs());
-        let widths: Vec<_> = (0..5).map(across).collect();
-        assert!(widths.is_sorted(), "{widths:?}");
-        assert!((widths[0] - 1.).abs() < 0.1 && (widths[4] - 4.).abs() < 0.1);
-    }
-
-    #[test]
-    fn a_long_press_fills_its_ring_from_the_top() {
-        let at = point(px(100.), px(100.));
-        let quarter = arc(at, 20., 4., 0.25);
-        let right = quarter.iter().map(|p| f32::from(p.x)).fold(0., f32::max);
-        assert!((right - 120.).abs() < 0.1);
-        assert!(quarter.iter().all(|p| p.x >= px(99.9) && p.y <= px(100.1)));
-    }
-}

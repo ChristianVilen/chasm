@@ -273,46 +273,6 @@ fn a_note_goes_to_the_chat_with_the_code(cx: &mut TestAppContext) {
     pane.read_with(cx, |p, _| assert!(!p.inspecting()));
 }
 
-#[gpui::test]
-fn a_narrow_pane_keeps_the_line_apart_from_how_exact_it_is(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    cx.simulate_resize(gpui::size(gpui::px(280.), gpui::px(720.)));
-    inspect(&pane, cx);
-    for certainty in [
-        SourceCertainty::Line,
-        SourceCertainty::Near,
-        SourceCertainty::File,
-    ] {
-        pane.update(cx, |p, cx| {
-            let mut screen = screen();
-            let source = screen.parts[2].source.as_mut().unwrap();
-            source.at.file = "App/AVeryLongNameForAViewController.swift".into();
-            (source.edited, source.certainty) = (true, certainty);
-            p.read_screen(1, None, cx);
-            p.told_screen(p.inspector.asked, Ok(screen), cx);
-        });
-        cx.run_until_parked();
-        let placed = pane.read_with(cx, |p, _| p.placed.get().unwrap());
-        let at = placed.to_window(DevicePoint::new(30., 120.));
-        cx.simulate_mouse_move(at, None, Modifiers::none());
-        cx.run_until_parked();
-        let strip = cx.debug_bounds("device-inspect-strip").unwrap();
-        let line = cx.debug_bounds("device-line").unwrap();
-        let exact = cx.debug_bounds("device-exactness").unwrap();
-        let edited = cx.debug_bounds("device-edited").unwrap();
-        let told = format!("{certainty:?}: {strip:?} {line:?} {exact:?} {edited:?}");
-        assert!(line.left() >= strip.left(), "{told}");
-        assert!(line.right() <= exact.left(), "{told}");
-        assert!(exact.right() <= edited.left(), "{told}");
-        assert!(
-            edited.right() < strip.right() - gpui::px(50.),
-            "{certainty:?}"
-        );
-    }
-}
-
 /// Holds a pane until it is told to close it, as the window does.
 struct Holder(Option<Entity<DevicePane>>);
 

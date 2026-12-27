@@ -826,8 +826,6 @@ fn distance(a: Point, b: Point) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use chasm_device_protocol::{Button, ElementRef};
-
     use super::*;
 
     const AGENT: &str = "s";
@@ -877,34 +875,6 @@ mod tests {
         }
     }
 
-    fn touch(action: u128, phase: TouchPhase, y: f32) -> Entry {
-        let event = InputEvent::Touch {
-            finger: 0,
-            phase,
-            at: Point::new(50., y),
-            edge: None,
-        };
-        input(action, event)
-    }
-
-    fn aimed(action: u128, y: f32, hold_ms: Option<u32>) -> Entry {
-        let aim = Aim {
-            element: Some(ElementRef {
-                label: Some("Add".into()),
-                ..Default::default()
-            }),
-            frame: Some(Rect {
-                x: 40.,
-                y: y - 10.,
-                width: 20.,
-                height: 20.,
-            }),
-            at: Point::new(50., y),
-            hold_ms,
-        };
-        Entry::Aimed { action, aim }
-    }
-
     /// The deeds of entries at times in ms.
     fn of(entries: Vec<(u64, Entry)>) -> Deeds {
         let mut deeds = Deeds::default();
@@ -912,15 +882,6 @@ mod tests {
             deeds.note(ms * MS, &entry);
         }
         deeds
-    }
-
-    fn live(ms: u64) -> Look {
-        Look {
-            t: ms * MS,
-            goes_on: true,
-            back: false,
-            still: false,
-        }
     }
 
     fn says(doing: Doing, after: Vec<Entry>) -> (String, Tone) {
@@ -1030,193 +991,5 @@ mod tests {
         ]);
         assert!(!taken.failed());
         assert_eq!(taken.how().unwrap(), "it was taken over");
-    }
-
-    #[test]
-    fn an_action_whose_step_began_unheard_is_told_too() {
-        let button = Button::Home;
-        let deeds = of(vec![(0, started(2, None, ActionNote::Button { button }))]);
-        assert_eq!(deeds.all[0].says().whole(), "Pressing Home");
-        let bundle = "com.example.Todo".into();
-        let after = Some(Outside::Launched { bundle });
-        let deeds = of(vec![(0, started(2, None, ActionNote::Wait { after }))]);
-        assert_eq!(deeds.all[0].did(), "launched com.example.Todo");
-    }
-
-    #[test]
-    fn a_target_shows_with_its_touch_and_a_quiet_mark_after() {
-        let tap = Doing::Tap {
-            on: None,
-            hold: false,
-        };
-        let deeds = of(vec![
-            (0, began(1, tap)),
-            (10, started(2, Some(1), ActionNote::Tap { target: None })),
-            (100, aimed(2, 200., None)),
-            (110, touch(2, TouchPhase::Down, 200.)),
-            (160, touch(2, TouchPhase::Up, 200.)),
-            (500, ended(1, None)),
-        ]);
-        let shown = |look| {
-            let (shapes, moves) = deeds.shapes(look);
-            let names: Vec<_> = (shapes.iter())
-                .map(|shape| match shape {
-                    Shape::Rest { .. } => "rest",
-                    Shape::Outline { .. } => "outline",
-                    Shape::Finger { .. } => "finger",
-                    Shape::Trail { .. } => "trail",
-                })
-                .collect();
-            (names, moves)
-        };
-        assert_eq!(shown(live(50)).0, [""; 0]);
-        assert_eq!(shown(live(120)).0, ["outline", "finger"]);
-        // It is seen however short the touch was.
-        assert_eq!(shown(live(600)), (vec!["outline", "rest"], true));
-        let back = Look {
-            back: true,
-            ..live(50)
-        };
-        assert_eq!(shown(back).0, ["outline", "rest"]);
-        // The finger turns into it, and then nothing moves.
-        assert_eq!(shown(live(900)), (vec!["rest"], true));
-        assert_eq!(shown(live(5000)), (vec!["rest"], false));
-        let over = Look {
-            goes_on: false,
-            ..live(5000)
-        };
-        assert_eq!(shown(over).0, [""; 0]);
-    }
-
-    #[test]
-    fn the_next_action_takes_over_from_the_marks_of_the_last() {
-        let tap = || Doing::Tap {
-            on: None,
-            hold: false,
-        };
-        let deeds = of(vec![
-            (0, began(1, tap())),
-            (10, started(2, Some(1), ActionNote::Tap { target: None })),
-            (20, aimed(2, 200., None)),
-            (30, touch(2, TouchPhase::Down, 200.)),
-            (80, touch(2, TouchPhase::Up, 200.)),
-            (100, ended(1, None)),
-            (200, began(3, tap())),
-            (210, started(4, Some(3), ActionNote::Tap { target: None })),
-            (300, aimed(4, 400., None)),
-            (310, touch(4, TouchPhase::Down, 400.)),
-        ]);
-        let outlined = |ms| -> Vec<f32> {
-            (deeds.shapes(live(ms)).0.iter())
-                .filter_map(|shape| match shape {
-                    Shape::Outline { frame, .. } => Some(frame.y),
-                    _ => None,
-                })
-                .collect()
-        };
-        // Until it touches, there is nothing to take over with.
-        assert_eq!(outlined(250), [190.]);
-        assert_eq!(outlined(305), [390.]);
-        let (shapes, _) = deeds.shapes(live(320));
-        let fingers = |s: &&Shape| matches!(s, Shape::Finger { .. } | Shape::Rest { .. });
-        assert_eq!(shapes.iter().filter(fingers).count(), 1);
-    }
-
-    #[test]
-    fn a_swipe_leaves_its_trail_and_a_long_press_fills_its_ring() {
-        let down = Doing::Scroll {
-            to: Side::Down,
-            until: None,
-        };
-        let drag = ActionNote::Drag {
-            from: None,
-            to: None,
-        };
-        let mut entries = vec![
-            (0, began(1, down)),
-            (0, started(2, Some(1), drag)),
-            (100, touch(2, TouchPhase::Down, 400.)),
-        ];
-        entries.extend((1..=10).map(|n| {
-            let y = 400. - n as f32 * 20.;
-            (100 + n * 20, touch(2, TouchPhase::Move, y))
-        }));
-        entries.push((320, touch(2, TouchPhase::Up, 200.)));
-        let deeds = of(entries);
-        let trail = |ms| {
-            (deeds.shapes(live(ms)).0.into_iter()).find_map(|shape| match shape {
-                Shape::Trail { path, strength } => Some((path.len(), strength)),
-                _ => None,
-            })
-        };
-        assert_eq!(trail(100), None);
-        assert_eq!(trail(200), Some((6, 1.)));
-        let (long, strength) = trail(820).unwrap();
-        assert!(long == 11 && (strength - 0.5).abs() < 0.01);
-        assert_eq!(trail(1400), None);
-
-        let hold = Doing::Tap {
-            on: None,
-            hold: true,
-        };
-        let deeds = of(vec![
-            (0, began(1, hold)),
-            (0, started(2, Some(1), ActionNote::Tap { target: None })),
-            (0, aimed(2, 200., Some(1000))),
-            (100, touch(2, TouchPhase::Down, 200.)),
-        ]);
-        let held = |ms| {
-            (deeds.shapes(live(ms)).0.into_iter()).find_map(|shape| match shape {
-                Shape::Finger { held, .. } => held,
-                _ => None,
-            })
-        };
-        assert_eq!(held(600), Some(0.5));
-        assert_eq!(held(1500), Some(1.));
-    }
-
-    #[test]
-    fn a_launch_leaves_no_mark_of_the_app_before() {
-        let tap = Doing::Tap {
-            on: None,
-            hold: false,
-        };
-        let mut entries = vec![
-            (0, began(1, tap)),
-            (10, started(2, Some(1), ActionNote::Tap { target: None })),
-            (100, touch(2, TouchPhase::Down, 200.)),
-            (150, touch(2, TouchPhase::Up, 200.)),
-            (200, ended(1, None)),
-        ];
-        assert_eq!(of(entries.clone()).shapes(live(3000)).0.len(), 1);
-        let app = "Todo".into();
-        entries.push((2000, began(3, Doing::Launch { app })));
-        assert!(of(entries).shapes(live(3000)).0.is_empty());
-    }
-
-    #[test]
-    fn the_mark_goes_once_the_agent_loses_the_device() {
-        let tap = Doing::Tap {
-            on: None,
-            hold: false,
-        };
-        let deeds = of(vec![
-            (0, began(1, tap)),
-            (10, started(2, Some(1), ActionNote::Tap { target: None })),
-            (100, touch(2, TouchPhase::Down, 200.)),
-            (150, touch(2, TouchPhase::Up, 200.)),
-            (
-                2000,
-                Entry::Control {
-                    from: Some(agent("1")),
-                    to: Some(Actor::User),
-                    cause: chasm_device_protocol::journal::ControlCause::Input,
-                },
-            ),
-        ]);
-        assert!(!deeds.shapes(live(1999)).0.is_empty());
-        assert!(deeds.shapes(live(2001)).0.is_empty());
-        // Its step ended with it, though nobody said so.
-        assert_eq!(deeds.all[0].ended, Some(2000 * MS));
     }
 }

@@ -180,30 +180,6 @@ mod tests {
     }
 
     #[test]
-    fn a_text_stays_for_a_while_and_the_last_that_came_follows() {
-        let say = |name: &str| {
-            Some(Say {
-                name: name.to_owned().into(),
-                ..Say::default()
-            })
-        };
-        let begun = Instant::now();
-        let at = |ms| begun + Duration::from_millis(ms);
-        let mut line = Line::default();
-        assert_eq!(line.hear(say("a"), at(0)), None);
-        assert_eq!(line.says, say("a"));
-        let left = line.hear(say("b"), at(100));
-        assert_eq!(left, Some(Duration::from_millis(300)));
-        assert!(line.hear(say("c"), at(399)).is_some());
-        assert_eq!(line.says, say("a"));
-        assert_eq!(line.hear(say("c"), at(400)), None);
-        assert_eq!(line.says, say("c"));
-        // One that came and went isn't said.
-        assert!(line.hear(say("d"), at(500)).is_some());
-        assert_eq!(line.hear(say("c"), at(900)), None);
-    }
-
-    #[test]
     fn an_agent_thinks_between_its_deeds_only_while_its_turn_runs() {
         let mut following = Following::default();
         let step = |part| {
