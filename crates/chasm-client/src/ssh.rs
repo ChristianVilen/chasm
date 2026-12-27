@@ -35,14 +35,13 @@ use chasm_shim_protocol::framing::write_frame;
 use sha2::{Digest, Sha256};
 
 use crate::bridge::{
-    ATTACHMENT_TIMEOUT, BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame,
-    BridgeHandshake, BridgeMode, BridgeReady, BridgeStatus, BridgeTiming, BulkFinish, BulkFrame,
-    HeartbeatState, MAX_ATTACHMENT_BYTES, MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN,
-    MAX_DATA_PAYLOAD_LEN, OUTPUT_MARKER, Outbox, QueueLimits, ShutdownMode, encode_bridge_frame,
-    encode_ping_frame, encode_pong_frame, feed_file_prefix_into_hasher, hex_lower,
-    is_shutdown_for_upgrade, run_outbox_writer, sanitize_snippet, skip_shell_noise,
-    validate_destination, validate_sha256_hex, validate_store_id, validate_transfer_id,
-    write_bulk_frame,
+    BRIDGE_PROTOCOL, BRIDGE_READY_MAGIC, BridgeErrorCode, BridgeFrame, BridgeHandshake, BridgeMode,
+    BridgeReady, BridgeStatus, BridgeTiming, BulkFinish, BulkFrame, HeartbeatState,
+    MAX_ATTACHMENT_BYTES, MAX_BULK_BUNDLE_BYTES, MAX_BULK_CHUNK_LEN, MAX_DATA_PAYLOAD_LEN,
+    OUTPUT_MARKER, Outbox, QueueLimits, ShutdownMode, encode_bridge_frame, encode_ping_frame,
+    encode_pong_frame, feed_file_prefix_into_hasher, hex_lower, is_shutdown_for_upgrade,
+    run_outbox_writer, sanitize_snippet, skip_shell_noise, validate_destination,
+    validate_sha256_hex, validate_store_id, validate_transfer_id, write_bulk_frame,
 };
 use crate::conn::Connector;
 use crate::core::IdentityMismatch;
@@ -631,6 +630,7 @@ pub fn upload_transfer_bundle_with_cancel(
     let stderr_tail = proc.stderr_tail.clone();
 
     let stop = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
     let hb_timeout = config.timing.heartbeat_timeout;
     let handshake_deadline = Instant::now() + config.timing.startup_timeout;
     #[cfg(unix)]
@@ -1008,6 +1008,7 @@ pub fn download_transfer_bundle_with_cancel(
             .ok_or_else(|| io::Error::other("missing bridge stdout pipe"))?;
 
         let stop = Arc::new(AtomicBool::new(false));
+        #[cfg(unix)]
         let hb_timeout = config.timing.heartbeat_timeout;
         let deadline = Instant::now() + config.timing.startup_timeout;
         #[cfg(unix)]
@@ -1534,14 +1535,14 @@ fn put_file(config: &SshConfig, mode: BridgeMode, bytes: &[u8]) -> Result<(), Ss
 #[cfg(unix)]
 fn read_bulk_answer(stdout: &std::process::ChildStdout) -> io::Result<Option<BulkFrame>> {
     use std::os::unix::io::AsRawFd;
-    let deadline = Instant::now() + ATTACHMENT_TIMEOUT;
+    let deadline = Instant::now() + crate::bridge::ATTACHMENT_TIMEOUT;
     let going = AtomicBool::new(false);
     crate::bridge::polled::read_bulk_frame_by(stdout.as_raw_fd(), deadline, &going)
 }
 
 #[cfg(not(unix))]
-fn read_bulk_answer(mut stdout: &std::process::ChildStdout) -> io::Result<Option<BulkFrame>> {
-    crate::bridge::read_bulk_frame(&mut stdout)
+fn read_bulk_answer(stdout: &std::process::ChildStdout) -> io::Result<Option<BulkFrame>> {
+    crate::bridge::read_bulk_frame(&mut crate::bridge::readable(stdout)?)
 }
 
 /// A verified `chasm bridge` process in `mode` and its two ends, unless
@@ -1704,10 +1705,11 @@ fn read_handshake(
 #[cfg(not(unix))]
 fn read_handshake(
     config: &SshConfig,
-    mut stdout: &std::process::ChildStdout,
+    stdout: &std::process::ChildStdout,
     _deadline: impl Fn() -> Instant,
     _stop: &AtomicBool,
 ) -> io::Result<BridgeHandshake> {
+    let mut stdout = crate::bridge::readable(stdout)?;
     if matches!(config.transport, SshTransport::Ssh(_)) {
         skip_shell_noise(&mut stdout)?;
     }
@@ -2051,8 +2053,7 @@ fn read_next_frame(
     _proxy: &ActiveProxy,
     _timing: &BridgeTiming,
 ) -> io::Result<Option<BridgeFrame>> {
-    let mut reader = stdout;
-    crate::bridge::read_bridge_frame(&mut reader)
+    crate::bridge::read_bridge_frame(&mut crate::bridge::readable(stdout)?)
 }
 
 enum FirstMsgAction {

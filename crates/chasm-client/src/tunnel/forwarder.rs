@@ -556,6 +556,9 @@ impl Inner {
         let watching = thread::Builder::new()
             .name("chasm-tunnel-idle".into())
             .spawn(move || idle.close_when_idle(&watched));
+        // A file can be read while only borrowed, which the pipe can't.
+        #[cfg(not(unix))]
+        let stdout = std::fs::File::from(std::os::windows::io::OwnedHandle::from(stdout));
         if writing.is_ok() && watching.is_ok() {
             let _ = read_frames(&stdout, &mux, || {
                 mux.deadline(timing.heartbeat_timeout, timing.write_timeout)

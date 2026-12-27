@@ -1000,6 +1000,13 @@ pub fn decode_bulk_frame(payload: &[u8]) -> io::Result<BulkFrame> {
     }
 }
 
+/// `stdout` as a file, which unlike it can be read while only borrowed.
+#[cfg(not(unix))]
+pub(crate) fn readable(stdout: &std::process::ChildStdout) -> io::Result<File> {
+    use std::os::windows::io::AsHandle;
+    Ok(File::from(stdout.as_handle().try_clone_to_owned()?))
+}
+
 /// Reads a single [`BulkFrame`], returning `Ok(None)` on clean EOF.
 pub fn read_bulk_frame(r: &mut impl Read) -> io::Result<Option<BulkFrame>> {
     read_bounded_payload(r, MAX_BULK_CHUNK_LEN as u32 + 9)?

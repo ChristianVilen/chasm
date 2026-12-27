@@ -28,7 +28,9 @@ use chasm_catalog::{Project, Tools};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{self, Config, Files};
-use crate::copy::{Copier, CopyError, remove_any};
+#[cfg(unix)]
+use crate::copy::remove_any;
+use crate::copy::{Copier, CopyError};
 use crate::git;
 use crate::hooks::{self, StepCtx, StepError};
 use crate::panes::PaneLayout;

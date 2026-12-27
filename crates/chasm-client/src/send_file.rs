@@ -179,13 +179,13 @@ pub(crate) fn read_answer(
 
 #[cfg(not(unix))]
 pub(crate) fn read_answer(
-    mut stdout: &std::process::ChildStdout,
+    stdout: &std::process::ChildStdout,
     _stall: Duration,
     canceled: &AtomicBool,
 ) -> Result<BulkFrame, SshError> {
     if canceled.load(Ordering::Acquire) {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
-    let frame = crate::bridge::read_bulk_frame(&mut stdout)?;
+    let frame = crate::bridge::read_bulk_frame(&mut crate::bridge::readable(stdout)?)?;
     frame.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof).into())
 }

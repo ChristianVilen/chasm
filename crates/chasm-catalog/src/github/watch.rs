@@ -47,7 +47,7 @@ const ROLLUP: &str = "statusCheckRollup{state contexts(first:100AFTER){totalCoun
  pageInfo{hasNextPage endCursor} nodes{...on CheckRun{id name checkSuite{idSUITE} status \
  conclusion detailsUrlRUN} ...on StatusContext{id context state targetUrl}}}}";
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn fields(subject: &Subject, more: bool) -> String {
     query_fields(subject, more, false)
 }
