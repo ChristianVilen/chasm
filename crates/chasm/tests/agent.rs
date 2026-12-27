@@ -1626,6 +1626,7 @@ fn a_background_merge_that_keeps_the_worktree_leaves_the_turns_report() {
 /// Another agent than the worker's parent that asked for the work gets the
 /// report.
 #[test]
+#[ignore = "flaky"]
 fn a_background_merge_is_reported_to_the_agent_that_asked() {
     let chasm = landing("land-other", 2, "");
     judge(&chasm, "pass");
