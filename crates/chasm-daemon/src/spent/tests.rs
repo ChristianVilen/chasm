@@ -241,7 +241,8 @@ fn an_upgrade_counts_pi_s_chats_again() {
             .execute_batch(
                 "INSERT INTO chat_usage VALUES ('S', 1, 0, '', 0, 0, 1, 1, 1, 1, 0);
                  INSERT INTO chat_usage_read VALUES ('S', 1, 9, '{}');
-                 PRAGMA user_version = 48;",
+                 DROP TABLE deleted_sessions;
+                 PRAGMA user_version = 49;",
             )
             .unwrap();
         let db = crate::db::open(&path).unwrap();

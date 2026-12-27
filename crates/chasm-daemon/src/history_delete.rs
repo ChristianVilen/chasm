@@ -257,13 +257,14 @@ fn trash_native(path: &Path) -> Result<(), String> {
     ))
 }
 
-/// The tables holding a session's rows, beside `sessions`.
+/// The tables holding a session's rows, beside `sessions`. Those of
+/// `chat_usage` stay, with what `deleted_sessions` says of them: what
+/// a deleted session used still counts.
 const ROWS: &[&str] = &[
     // Before "prompts", whose deletion would stash an open edit.
     "queue_edits",
     "agent_answers",
     "chat_answers",
-    "chat_usage",
     "chat_usage_read",
     "checkout_origins",
     "auto_continues",
@@ -333,6 +334,17 @@ fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
         [session],
     )?;
     crate::layout::unbind_agent(tx, session.parse().expect("a session ID"))?;
+    let natives = serde_json::to_string(&natives(tx, session)?).expect("IDs serialize");
+    tx.execute(
+        "INSERT INTO deleted_sessions (session_id, harness, profile_id, cwd, created_at, \
+         parent_session, side, ended, natives) \
+         SELECT session_id, harness, profile_id, cwd, created_at, \
+           coalesce(side_chat_of, parent_session), side_chat_of IS NOT NULL, \
+           (SELECT json_group_object(run_id, ended_at) FROM runs r \
+            WHERE r.session_id = s.session_id), ?2 \
+         FROM sessions s WHERE session_id = ?1",
+        params![session, natives],
+    )?;
     for table in ROWS {
         tx.execute(
             &format!("DELETE FROM {table} WHERE session_id = ?1"),
@@ -342,6 +354,17 @@ fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     crate::watches::store::delete_session(tx, session)?;
     tx.execute("DELETE FROM sessions WHERE session_id = ?1", [session])?;
     Ok(true)
+}
+
+/// The agent sessions that chasm session `session` ran.
+fn natives(db: &Connection, session: &str) -> rusqlite::Result<Vec<String>> {
+    db.prepare_cached(
+        "SELECT provider_session_id FROM provider_sessions WHERE session_id = ?1 \
+         UNION SELECT provider_session_id FROM run_jsonl \
+         WHERE session_id = ?1 AND provider_session_id IS NOT NULL",
+    )?
+    .query_map([session], |r| r.get(0))?
+    .collect()
 }
 
 /// The files of one agent session a side chat ran that no other chasm
@@ -368,17 +391,7 @@ fn side_chat_doomed(
     if harness == Harness::OpenCode {
         return Ok(Vec::new());
     }
-    let natives: Vec<String> = tx
-        .prepare(
-            "SELECT provider_session_id FROM provider_sessions WHERE session_id = ?1 \
-             UNION SELECT provider_session_id FROM run_jsonl \
-             WHERE session_id = ?1 AND provider_session_id IS NOT NULL",
-        )
-        .and_then(|mut stmt| {
-            stmt.query_map([session], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()
-        })
-        .map_err(sql)?;
+    let natives = natives(tx, session).map_err(sql)?;
     let mut doomed = Vec::new();
     for native in natives {
         if (owners(tx, harness, &native).map_err(sql)?)
@@ -546,6 +559,13 @@ fn delete(
     Ok(())
 }
 
+/// The side chats of chasm session `session`.
+fn side_chats(db: &Connection, session: &str) -> rusqlite::Result<Vec<String>> {
+    db.prepare("SELECT session_id FROM sessions WHERE side_chat_of = ?1")?
+        .query_map([session], |r| r.get(0))?
+        .collect()
+}
+
 /// Deletes `harness`'s session `native_id` as planned now, if that is
 /// what was `confirmed`; the chasm sessions it deleted with it.
 fn delete_now(
@@ -597,10 +617,7 @@ fn delete_now(
         let id = session.to_string();
         // Found before its rows go: its side chats are deleted with it,
         // as DeleteSideChat would.
-        let sides: Vec<String> = tx
-            .prepare("SELECT session_id FROM sessions WHERE side_chat_of = ?1")
-            .and_then(|mut stmt| stmt.query_map([&id], |r| r.get(0))?.collect())
-            .map_err(|e| internal(e.to_string()))?;
+        let sides = side_chats(&tx, &id).map_err(|e| internal(e.to_string()))?;
         if !purge(&tx, &id).map_err(|e| internal(e.to_string()))? {
             continue;
         }
