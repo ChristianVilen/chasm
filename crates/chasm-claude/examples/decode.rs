@@ -7,7 +7,8 @@
 //! the run, and the directory's name, if a number, is the run's. Without
 //! `exit.json` the run is still going, and a last line without its newline
 //! is left for later. Any other file, such as a captured stdout, is decoded
-//! as run 1 with time 0, to the end.
+//! as run 1 with time 0, to the end. The output of a run that ended may be
+//! compressed: `zstd -dk PATH/out.bin.zst` puts an `out.bin` beside it.
 
 use std::fs;
 use std::path::PathBuf;

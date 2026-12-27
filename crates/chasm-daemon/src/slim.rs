@@ -15,9 +15,12 @@
 //!
 //! # Safety of the files
 //!
-//! A file is replaced only by one beside it that was synced and then read
-//! back equal to it, in one rename. So whatever stops a pass, the old file or
-//! the new is there whole, and the next pass clears what was left half made.
+//! A file is replaced only by one that was synced and then read back equal to
+//! it, in one rename. So whatever stops a pass, the old file or the new is
+//! there whole. The new one is made as [`STAGED`], outside its session's
+//! directory: that rename, under the database's lock, is all that is ever
+//! added to a session, and none is to one being deleted. The next chasmd
+//! clears what was left half made.
 //! Claude's own files are only read.
 //!
 //! Output is compressed only once its run's end is recorded and its shim has
@@ -54,12 +57,24 @@ const SPARE: u64 = 512 << 20;
 /// How many times as long as a file took a pass rests after it.
 const REST: u32 = 4;
 
+/// The file being made, in the directory of the sessions' own, so that it is
+/// on the same disk. One is made at a time.
+const STAGED: &str = ".slim";
+
+fn staged(shared: &Shared) -> PathBuf {
+    let sessions = shared.paths.data_dir.join(chasm_run::SESSIONS_DIR);
+    sessions.join(STAGED)
+}
+
 /// Runs a pass every `retention.prune_every` while chasmd runs.
 pub(crate) fn spawn(shared: Weak<Shared>) {
     let _ = thread::Builder::new()
         .name("chasmd-slim".into())
         .spawn(move || {
             crate::history::lower_priority();
+            if let Some(shared) = shared.upgrade() {
+                let _ = fs::remove_file(staged(&shared));
+            }
             loop {
                 let Some(interval) = shared
                     .upgrade()
@@ -80,13 +95,15 @@ pub(crate) fn spawn(shared: Weak<Shared>) {
         });
 }
 
-/// Makes clones of the transcript copies not tried yet.
+/// Makes clones of the transcript copies not tried yet, while the machine
+/// isn't on its battery.
 fn clone_transcripts(shared: &Weak<Shared>) {
     let (mut after, mut cloned, mut bytes) = (0, 0, 0);
     while let Some(shared) = shared.upgrade() {
         let files = Files {
             db: &shared.db,
             deleting: &shared.pruning,
+            staged: staged(&shared),
         };
         let copy = match files.next_copy(after) {
             Ok(Some(copy)) => copy,
@@ -96,6 +113,9 @@ fn clone_transcripts(shared: &Weak<Shared>) {
                 break;
             }
         };
+        if on_battery() {
+            break;
+        }
         after = copy.row;
         let started = Instant::now();
         match files.clone_copy(&copy) {
@@ -123,6 +143,7 @@ fn pack_outputs(shared: &Weak<Shared>) {
         let files = Files {
             db: &shared.db,
             deleting: &shared.pruning,
+            staged: staged(&shared),
         };
         let run = match files.next_run(after) {
             Ok(Some(run)) => run,
@@ -171,7 +192,8 @@ struct Run {
 enum Packing {
     /// It is compressed now, from `raw` bytes to `file`.
     Done { raw: u64, file: u64 },
-    /// There is nothing to do for good: it is compressed, short or missing.
+    /// There is nothing to do for good: it is compressed, short or missing, or
+    /// wouldn't get smaller.
     Settled,
     /// A shim still has it, it changed, or the disk is too full: not now.
     Later,
@@ -207,6 +229,8 @@ struct Files<'a> {
     /// Held by whoever deletes or replaces files of runs that ended, but for
     /// those of a session being deleted.
     deleting: &'a Mutex<()>,
+    /// Where a file is made ([`STAGED`]).
+    staged: PathBuf,
 }
 
 impl Files<'_> {
@@ -287,8 +311,8 @@ impl Files<'_> {
         Ok(done)
     }
 
-    /// The compressed output of the run in `dir`, beside it, synced and read
-    /// back equal to it.
+    /// The compressed output of the run in `dir`, synced and read back equal
+    /// to it.
     fn staged_pack(
         &self,
         dir: &Path,
@@ -315,21 +339,16 @@ impl Files<'_> {
             return Ok(Pack::Not(Packing::Later));
         }
         let replaces = file_identity(&dir.join(OUT))?;
-        let path = beside(&dir.join(OUT_PACKED))?;
-        let new = {
-            // As for a clone, nothing is added to a session being deleted.
-            let db = self.db();
-            if !ended(&db, run).map_err(io::Error::other)? {
-                return Ok(Pack::Not(Packing::Gone));
-            }
-            remove_if_there(&path)?;
-            chasm_core::os::private_file()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(&path)?
-        };
-        let staged = Temporary(path);
+        if !ended(&self.db(), run).map_err(io::Error::other)? {
+            return Ok(Pack::Not(Packing::Gone));
+        }
+        remove_if_there(&self.staged)?;
+        let new = chasm_core::os::private_file()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&self.staged)?;
+        let staged = Temporary(self.staged.clone());
         uncached(&new);
         uncached(&raw);
         packed::compress(&raw, &new, packed::BLOCK)?;
@@ -339,9 +358,13 @@ impl Files<'_> {
         // From the disk rather than from memory, where the system can.
         uncached(&new);
         let file = new.metadata()?.len();
+        if file >= was.len {
+            return Ok(Pack::Not(Packing::Settled));
+        }
         if !unpacks_to(new, &raw)? {
             return Err(io::Error::other("it doesn't read back the same"));
         }
+        uncached(&raw);
         Ok(Pack::Ready(NewPack {
             path: staged,
             file,
@@ -368,6 +391,8 @@ impl Files<'_> {
         }
         // Its name is on the disk before the other file goes.
         chasm_core::os::sync_dir(dir)?;
+        // On Windows a file that is open may not be gone once deleted.
+        drop(new.raw);
         remove_if_there(&raw)?;
         Ok(Packing::Done {
             raw: new.was.len,
@@ -393,7 +418,7 @@ impl Files<'_> {
         Ok(cloned)
     }
 
-    /// A clone of Claude's file beside `copy`, cut to its length, synced and
+    /// A clone of Claude's file, cut to the length of `copy`, synced and
     /// read back equal to it.
     fn staged_clone(&self, copy: &Copy) -> io::Result<Staged> {
         let _throttled = ThrottledDisk::new();
@@ -413,28 +438,27 @@ impl Files<'_> {
         if !meta.is_file() || meta.len() < len {
             return Ok(Staged::Never);
         }
-        let path = beside(&copy.path)?;
-        let new = {
-            // A session's rows are deleted before its directory, so nothing
-            // is added to one being deleted.
-            let db = self.db();
-            if !holds(&db, copy).map_err(io::Error::other)? {
-                return Ok(Staged::Gone);
-            }
-            remove_if_there(&path)?;
-            match clone_file(&source, &path) {
-                Ok(new) => new,
-                Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(Staged::Never),
-                Err(e) => return Err(e),
-            }
+        if !holds(&self.db(), copy).map_err(io::Error::other)? {
+            return Ok(Staged::Gone);
+        }
+        remove_if_there(&self.staged)?;
+        let new = match clone_file(&source, &self.staged) {
+            Ok(new) => new,
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(Staged::Never),
+            Err(e) => return Err(e),
         };
-        let staged = Temporary(path);
+        let staged = Temporary(self.staged.clone());
         // Claude appended since.
         if new.metadata()?.len() > len {
             new.set_len(len)?;
         }
         new.sync_all()?;
-        if !same_bytes(&old, &new)? {
+        uncached(&old);
+        uncached(&new);
+        let same = same_bytes(&old, &new)?;
+        uncached(&old);
+        uncached(&new);
+        if !same {
             return Ok(Staged::Never);
         }
         Ok(Staged::Ready(New {
@@ -450,6 +474,8 @@ impl Files<'_> {
         let _deleting = self.deleting.lock().unwrap_or_else(|e| e.into_inner());
         {
             let db = self.db();
+            // A session's rows are deleted before its directory, so nothing
+            // is added to one being deleted.
             if !holds(&db, copy).map_err(io::Error::other)?
                 || file_identity(&copy.path).ok() != Some(new.replaces)
             {
@@ -558,18 +584,6 @@ impl Drop for Temporary {
     }
 }
 
-/// Where a file to replace `path` is made: always the same place, so what a
-/// chasmd that died left there is found and replaced.
-fn beside(path: &Path) -> io::Result<PathBuf> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::other("no file name"))?;
-    let mut new = std::ffi::OsString::from(".");
-    new.push(name);
-    new.push(".slim");
-    Ok(path.with_file_name(new))
-}
-
 fn remove_if_there(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -577,8 +591,8 @@ fn remove_if_there(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether both files, read from their start, hold the same bytes.
-fn same_bytes(mut a: &File, mut b: &File) -> io::Result<bool> {
+/// Whether the rest of both holds the same bytes.
+pub(crate) fn same_bytes(mut a: impl Read, mut b: impl Read) -> io::Result<bool> {
     const CHUNK: usize = 256 * 1024;
     let (mut left, mut right) = (Vec::new(), Vec::new());
     loop {
@@ -626,6 +640,7 @@ mod tests {
             Files {
                 db: &self.db,
                 deleting: &self.deleting,
+                staged: self.tmp.path().join(STAGED),
             }
         }
 
@@ -780,12 +795,10 @@ mod tests {
         let copy = s.copy("s", TEXT, Some(TEXT));
         let dir = copy.copy_path.parent().unwrap();
         // Killed while it made the new file: part of one is left.
-        fs::write(beside(&copy.copy_path).unwrap(), b"{\"ty").unwrap();
+        fs::write(s.files().staged, b"{\"ty").unwrap();
         assert_eq!(fs::read(&copy.copy_path).unwrap(), TEXT);
         s.files().clone_copy(&s.next().unwrap()).unwrap();
-        if s.clones() {
-            assert_eq!(names(dir), ["s.jsonl"]);
-        }
+        assert_eq!(names(dir), ["s.jsonl"]);
         // Killed after the rename, before it was noted.
         s.db.lock()
             .unwrap()
@@ -793,7 +806,6 @@ mod tests {
             .unwrap();
         s.files().clone_copy(&s.next().unwrap()).unwrap();
         assert!(s.next().is_none());
-        let _ = fs::remove_file(beside(&copy.copy_path).unwrap());
         restores(&copy, TEXT);
     }
 
@@ -966,6 +978,46 @@ mod tests {
         assert_eq!(past.kind(), io::ErrorKind::UnexpectedEof);
     }
 
+    /// Bytes that don't compress stay as they are, and aren't tried again.
+    #[test]
+    fn output_that_wouldnt_get_smaller_stays() {
+        let s = Setup::new();
+        let mut x = 1u64;
+        let out: Vec<u8> = std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()
+        })
+        .take(20_000)
+        .flatten()
+        .collect();
+        let dir = s.ran("s", &out);
+        assert_eq!(s.pack().unwrap(), Packing::Settled);
+        assert!(s.run().is_none());
+        assert_eq!(names(&dir), [OUT, "shim.lock"]);
+        assert!(!s.files().staged.exists());
+    }
+
+    /// The database is free while a file is made: only the last rename
+    /// needs it.
+    #[test]
+    fn nothing_is_added_to_a_session_while_its_file_is_made() {
+        let s = Setup::new();
+        let dir = s.ran("s", &output(100_000));
+        let new = s.staged(&dir);
+        assert_eq!(names(&dir), [OUT, "shim.lock"]);
+        // Deleted meanwhile, rows first.
+        let run = s.run().unwrap();
+        s.db.lock()
+            .unwrap()
+            .execute("DELETE FROM sessions", [])
+            .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(s.files().swap_pack(&dir, &run, new).unwrap(), Packing::Gone);
+        assert!(!dir.exists() && !s.files().staged.exists());
+    }
+
     #[test]
     fn short_and_missing_output_is_settled_as_it_is() {
         let s = Setup::new();
@@ -994,7 +1046,7 @@ mod tests {
         // While the new file was written.
         let s = Setup::new();
         let dir = s.ran("s", &out);
-        fs::write(beside(&dir.join(OUT_PACKED)).unwrap(), b"half").unwrap();
+        fs::write(s.files().staged, b"half").unwrap();
         whole(&dir);
         finishes(&s, &dir);
         // Between the rename and the deletion, the renamed file good or not.
@@ -1197,6 +1249,7 @@ mod tests {
             let files = Files {
                 db: &db,
                 deleting: &deleting,
+                staged: root.join(STAGED),
             };
             let channel = chasm_core::channel::Channel::parse("test-slim").unwrap();
             let paths = chasm_core::channel::ChannelPaths::new(channel, &root, 501);

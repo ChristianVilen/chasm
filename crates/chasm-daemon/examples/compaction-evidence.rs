@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use chasm_model::{
@@ -164,8 +164,12 @@ impl Replay<'_> {
                 _ => None,
             })
             .peekable();
-        let mut out = BufReader::new(File::open(dir.join(OUT))?);
-        let len = out.get_ref().metadata()?.len();
+        let len = chasm_daemon::spool::out_stat(dir)?.len;
+        let file = File::open(chasm_daemon::spool::out_path(dir))?;
+        let mut out: Box<dyn BufRead> = match dir.join(OUT).exists() {
+            true => Box::new(BufReader::new(file)),
+            false => Box::new(BufReader::new(zstd::Decoder::new(file)?)),
+        };
         let mut offset = 0;
         let mut line = Vec::new();
         for idx in index.records {

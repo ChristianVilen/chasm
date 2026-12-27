@@ -275,8 +275,17 @@ enum Out {
 fn open_out(dir: &Path) -> io::Result<Out> {
     match File::open(dir.join(OUT)) {
         Ok(file) => Ok(Out::Raw(file)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            Packed::open(File::open(dir.join(OUT_PACKED))?).map(Out::Packed)
+        // On a Windows file system without POSIX deletion, a deleted file that
+        // another reader has open can't be opened, and isn't gone yet.
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound
+                || cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied =>
+        {
+            match File::open(dir.join(OUT_PACKED)) {
+                Ok(file) => Packed::open(file).map(Out::Packed),
+                Err(none) if none.kind() == io::ErrorKind::NotFound => Err(e),
+                Err(e) => Err(e),
+            }
         }
         Err(e) => Err(e),
     }
