@@ -517,7 +517,6 @@ fn row_to_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<TransferRecord> {
 #[cfg(test)]
 mod store_tests {
     use super::*;
-    use chasm_core::channel::{Channel, ChannelPaths};
 
     #[test]
     fn row_to_record_rejects_corrupt_direction_state_and_launch_id() {
@@ -558,11 +557,7 @@ mod store_tests {
 
     #[test]
     fn confirm_pairing_preserves_canonical_origin_and_strips_raw_credentials() {
-        let home = tempfile::tempdir().unwrap();
-        let channel = Channel::parse(&format!("test-tx-origin-{}", std::process::id())).unwrap();
-        let paths = ChannelPaths::new(channel, home.path(), crate::test_uid());
-        let _guard = chasm_run::procs::ChannelGuard::new(paths.clone());
-        let daemon = crate::Daemon::start(paths).unwrap();
+        let (home, _guard, daemon) = crate::test_daemon::start("tx-origin");
         let shared = daemon.shared();
         let dest_root = home.path().join("repo");
         std::fs::create_dir(&dest_root).unwrap();

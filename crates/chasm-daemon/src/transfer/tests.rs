@@ -1,5 +1,4 @@
 use super::*;
-use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_model::Harness;
 use chasm_protocol::{LaunchAgent, LaunchStatus, LaunchTarget, RemoteLaunch};
 
@@ -12,57 +11,7 @@ fn test_daemon(
     ProjectId,
     PathBuf,
 ) {
-    let home = tempfile::tempdir().unwrap();
-    let channel = Channel::parse(&format!("test-tx-{tag}-{}", std::process::id())).unwrap();
-    let paths = ChannelPaths::new(channel, home.path(), crate::test_uid());
-    let guard = chasm_run::procs::ChannelGuard::new(paths.clone());
-    let daemon = crate::Daemon::start(paths).unwrap();
-    // Install a disposable fake `claude` on a configured `default` profile's
-    // PATH so unit tests do not depend on a host Claude installation.
-    let fake_bin = home.path().join("bin");
-    fs::create_dir(&fake_bin).unwrap();
-    fs::create_dir(home.path().join(".claude")).unwrap();
-    let fake_claude = fake_bin.join("claude");
-    fs::write(&fake_claude, "#!/bin/sh\nexit 0\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path_env = match std::env::var("PATH") {
-        Ok(p) if !p.is_empty() => format!("{}:{p}", fake_bin.display()),
-        _ => fake_bin.display().to_string(),
-    };
-    let yaml = format!(
-        "profiles:\n  default:\n    default: true\n    env:\n      PATH: {:?}\n",
-        path_env
-    );
-    let cfg = chasm_config::parse(&yaml, "stable", home.path())
-        .config
-        .expect("valid test profile config");
-    daemon.shared().settings.set_config(cfg);
-    let repo = home.path().join("repo");
-    fs::create_dir(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("README"), "init\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "initial"]);
-    let canonical = chasm_core::os::canonicalize(&repo).unwrap();
-    let git_dir = canonical.join(".git");
-    let project_id = ProjectId(format!("proj-{tag}"));
-    daemon.shared().with_db(|db| {
-        db.execute(
-            "INSERT INTO projects (project_id, common_git_dir, root, name, kind, created_at) \
-             VALUES (?1, ?2, ?3, 'repo', 'git', 1)",
-            params![
-                project_id.0,
-                git_dir.to_string_lossy(),
-                canonical.to_string_lossy()
-            ],
-        )
-        .unwrap();
-    });
-    (home, guard, daemon, project_id, canonical)
+    crate::test_daemon::with_repo(&format!("tx-{tag}"), &format!("proj-{tag}"))
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

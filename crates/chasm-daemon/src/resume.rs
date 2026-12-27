@@ -428,19 +428,12 @@ fn resume_from(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use chasm_core::channel::{Channel, ChannelPaths};
 
     use super::*;
-    use crate::Daemon;
 
     #[test]
     fn one_resume_per_session_and_none_across_sessions() {
-        let home = tempfile::tempdir().unwrap();
-        let channel = Channel::parse(&format!("test-resume-{}", std::process::id())).unwrap();
-        let uid = unsafe { libc::getuid() };
-        let paths = ChannelPaths::new(channel, home.path(), uid);
-        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
-        let daemon = Daemon::start(paths).unwrap();
+        let (_home, _end, daemon) = crate::test_daemon::start("resume");
         let shared = daemon.shared();
         let a = Permit::try_begin(shared, "a").expect("a is free");
         assert!(Permit::try_begin(shared, "a").is_none(), "a is held");

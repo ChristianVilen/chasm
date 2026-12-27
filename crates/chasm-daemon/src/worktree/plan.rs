@@ -565,15 +565,10 @@ fn resolve_inherited_parent(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chasm_core::channel::{Channel, ChannelPaths};
 
     #[test]
     fn missing_or_invalid_remote_parent_checkout_refuses_instead_of_falling_back() {
-        let home = tempfile::tempdir().unwrap();
-        let channel = Channel::parse(&format!("test-plan-parent-{}", std::process::id())).unwrap();
-        let paths = ChannelPaths::new(channel, home.path(), crate::test_uid());
-        let _guard = chasm_run::procs::ChannelGuard::new(paths.clone());
-        let daemon = crate::Daemon::start(paths).unwrap();
+        let (home, _guard, daemon) = crate::test_daemon::start("plan-parent");
         let shared = daemon.shared();
         let repo = home.path().join("repo");
         std::fs::create_dir(&repo).unwrap();

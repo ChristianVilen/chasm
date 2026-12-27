@@ -2052,15 +2052,10 @@ fn fetch_internal(e: impl std::fmt::Display) -> FetchError {
 #[cfg(test)]
 mod replay_tests {
     use super::*;
-    use chasm_core::channel::{Channel, ChannelPaths};
 
     #[test]
     fn prepare_outgoing_replay_allows_natural_seed_fallback() {
-        let home = tempfile::tempdir().unwrap();
-        let channel = Channel::parse(&format!("test-tx-replay-{}", std::process::id())).unwrap();
-        let paths = ChannelPaths::new(channel, home.path(), crate::test_uid());
-        let _guard = chasm_run::procs::ChannelGuard::new(paths.clone());
-        let daemon = crate::Daemon::start(paths).unwrap();
+        let (home, _guard, daemon) = crate::test_daemon::start("tx-replay");
         let shared = daemon.shared();
         shared.settings.set_config(chasm_config::Config::default());
         let repo = home.path().join("repo");

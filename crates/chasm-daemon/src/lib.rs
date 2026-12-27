@@ -134,6 +134,8 @@ mod status_bar;
 pub mod stop;
 pub(crate) mod stop_job;
 pub mod terminal;
+#[cfg(test)]
+mod test_daemon;
 mod test_time;
 pub mod titles;
 pub(crate) mod transfer;

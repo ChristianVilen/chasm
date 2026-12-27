@@ -2485,14 +2485,7 @@ mod tests {
     /// until it is done, without holding up another session.
     #[test]
     fn a_busy_session_keeps_its_pokes_for_later() {
-        use chasm_core::channel::{Channel, ChannelPaths};
-        let home = tempfile::tempdir().unwrap();
-        let channel = Channel::parse(&format!("test-busy-{}", std::process::id())).unwrap();
-        // SAFETY: no preconditions.
-        let uid = unsafe { libc::getuid() };
-        let paths = ChannelPaths::new(channel, home.path(), uid);
-        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
-        let daemon = crate::Daemon::start(paths).unwrap();
+        let (_home, _end, daemon) = crate::test_daemon::start("busy");
         let shared = daemon.shared();
         let (go, wait) = std::sync::mpsc::channel::<()>();
         offload(shared, "a", "test-slow", move |_, _, _| {

@@ -727,10 +727,7 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
-    use chasm_core::channel::{Channel, ChannelPaths};
-
     use super::{MAX_RETRY, RETRY, Retry, RetryEntry, RetryTimer, live_due_entries, retry_delay};
-    use crate::Daemon;
 
     #[test]
     fn retry_delay_doubles_and_caps_without_overflow() {
@@ -815,13 +812,7 @@ mod tests {
 
     #[test]
     fn live_due_entries_filters_stale_settled_and_duplicate_runs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let channel = Channel::parse(&format!("test-live-{}", std::process::id())).unwrap();
-        // SAFETY: no preconditions.
-        let uid = unsafe { libc::getuid() };
-        let paths = ChannelPaths::new(channel, tmp.path(), uid);
-        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
-        let daemon = Daemon::start(paths).unwrap();
+        let (_home, _end, daemon) = crate::test_daemon::start("live");
         let shared = daemon.shared();
         let due_old = Instant::now();
         let due_new = due_old + Duration::from_secs(10);

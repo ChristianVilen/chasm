@@ -642,17 +642,10 @@ mod tests {
         use std::io::BufReader;
         use std::sync::{Barrier, mpsc};
 
-        use chasm_core::channel::{Channel, ChannelPaths};
         use chasm_protocol::queue::Limits;
         use chasm_protocol::wire;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let channel = Channel::parse(&format!("test-ctl-sat-{}", std::process::id())).unwrap();
-        // SAFETY: no preconditions.
-        let uid = unsafe { libc::getuid() };
-        let paths = ChannelPaths::new(channel, tmp.path(), uid);
-        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
-        let daemon = crate::Daemon::start(paths).unwrap();
+        let (_home, _end, daemon) = crate::test_daemon::start("ctl-sat");
         let shared = daemon.shared().clone();
 
         // Occupy every worker of `fetches` (6) and `ctl` (8) plus their queues.
@@ -853,16 +846,9 @@ mod tests {
         use chasm_core::ipc::IpcStream;
         use std::sync::{Barrier, mpsc};
 
-        use chasm_core::channel::{Channel, ChannelPaths};
         use chasm_protocol::queue::Limits;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let channel = Channel::parse(&format!("test-ctl-disc-{}", std::process::id())).unwrap();
-        // SAFETY: no preconditions.
-        let uid = unsafe { libc::getuid() };
-        let paths = ChannelPaths::new(channel, tmp.path(), uid);
-        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
-        let daemon = crate::Daemon::start(paths).unwrap();
+        let (tmp, _end, daemon) = crate::test_daemon::start("ctl-disc");
         let shared = daemon.shared().clone();
 
         // Block all 8 `ctl` workers so the next request waits in the queue.

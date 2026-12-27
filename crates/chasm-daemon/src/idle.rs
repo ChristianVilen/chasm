@@ -194,22 +194,14 @@ fn attached(shared: &Shared) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use chasm_core::channel::{Channel, ChannelPaths};
 
     use super::*;
-    use crate::Daemon;
     use crate::ctl::RunStatus;
     use crate::recovery::status;
 
     #[test]
     fn a_run_being_started_or_unresolved_keeps_chasmd_busy() {
-        let home = tempfile::tempdir().unwrap();
-        let channel = Channel::parse(&format!("test-idle-{}", std::process::id())).unwrap();
-        // SAFETY: no preconditions.
-        let uid = unsafe { libc::getuid() };
-        let paths = ChannelPaths::new(channel, home.path(), uid);
-        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
-        let daemon = Daemon::start(paths).unwrap();
+        let (_home, _end, daemon) = crate::test_daemon::start("idle");
         let shared = daemon.shared();
         // No app connects in a test.
         let idle = || !real_agent_running(shared);
