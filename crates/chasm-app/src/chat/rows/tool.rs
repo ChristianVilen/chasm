@@ -413,10 +413,22 @@ impl ChatView {
     }
 }
 
-/// How many images a call showed the agent.
+/// How many images a call showed the agent, if it showed nothing else.
 fn shown_images(row: &TimelineRow) -> Option<usize> {
     let images = crate::chat::model::images(row);
-    (!images.is_empty()).then_some(images.len())
+    let ItemBody::ToolCall {
+        tool,
+        result: Some(result),
+        ..
+    } = &row.item.body
+    else {
+        return None;
+    };
+    let only = *tool == ToolKind::Read
+        || printed(&result.preview)
+            .iter()
+            .all(|line| line == "[image]");
+    (!images.is_empty() && only).then_some(images.len())
 }
 
 /// The lines of `output` that print something, as a terminal shows them:

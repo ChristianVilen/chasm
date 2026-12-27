@@ -897,7 +897,6 @@ impl ChatModel {
 pub(super) fn images(row: &TimelineRow) -> &[ToolImage] {
     match &row.item.body {
         ItemBody::ToolCall {
-            tool: ToolKind::Read,
             result: Some(result),
             ..
         } => &result.images,

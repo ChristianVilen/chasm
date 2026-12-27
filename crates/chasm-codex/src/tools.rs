@@ -79,6 +79,10 @@ pub fn call(item: &Value) -> Option<Call> {
                 for key in ["id", "type", "status", "startedAtMs", "completedAtMs"] {
                     obj.remove(key);
                 }
+                // The image itself, in base64.
+                if other == "imageGeneration" {
+                    obj.remove("result");
+                }
             }
             Call {
                 kind: ToolKind::Other,
@@ -175,6 +179,10 @@ pub(crate) fn encoded_images(item: &Value) -> Vec<Encoded<'_>> {
     match item["type"].as_str() {
         Some("mcpToolCall") => chasm_model::encoded_images(&item["result"]["content"]),
         Some("dynamicToolCall") => chasm_model::encoded_images(&item["contentItems"]),
+        Some("imageGeneration") => {
+            let data = item["result"].as_str().filter(|data| !data.is_empty());
+            data.map(|data| Encoded { data }).into_iter().collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -373,5 +381,30 @@ mod tests {
             (declined.outcome, declined.output.as_str()),
             (ToolOutcome::Error, "Declined")
         );
+    }
+
+    #[test]
+    fn the_images_of_a_completed_item() {
+        let data = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAQ";
+        let count = |item: Value| encoded_images(&item).len();
+        assert_eq!(
+            count(json!({"type": "mcpToolCall", "result": {"content": [
+                {"type": "text", "text": "Took a screenshot"},
+                {"type": "image", "mimeType": "image/png", "data": data}]}})),
+            1
+        );
+        assert_eq!(
+            count(json!({"type": "dynamicToolCall", "contentItems": [
+                {"type": "inputImage", "imageUrl": format!("data:image/png;base64,{data}")}]})),
+            1
+        );
+        let made = json!({"type": "imageGeneration", "id": "g", "status": "completed",
+            "revisedPrompt": "A tide clock", "result": data});
+        assert_eq!(encoded_images(&made)[0].size(), Some((32, 16)));
+        assert_eq!(
+            call(&made).unwrap().input,
+            json!({"revisedPrompt": "A tide clock"})
+        );
+        assert_eq!(count(json!({"type": "imageGeneration", "result": ""})), 0);
     }
 }
