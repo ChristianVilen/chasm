@@ -53,6 +53,9 @@ pub(super) struct Facts {
     pub run_approvals: Option<ApprovalMode>,
     /// Its first run hasn't started, so its harness can still change.
     pub blank: bool,
+    /// Nothing was sent in it yet
+    /// ([`chasm_protocol::SessionSummary::unprompted`]).
+    pub unprompted: bool,
     /// The usage limit it waits out or that needs the user.
     pub limit: Option<Limit>,
     /// The session it is a side chat of, if it is one.
@@ -211,6 +214,7 @@ impl Facts {
             defaults: s.defaults.clone().unwrap_or_default(),
             run_approvals: s.run_approvals,
             blank: s.status == SessionStatus::New {},
+            unprompted: s.unprompted,
             limit: Limit::of_summary(s),
             side_chat_of: s.side_chat_of,
             harnesses: daemon,

@@ -1954,6 +1954,7 @@ mod tests {
                 effort: None,
                 defaults: Default::default(),
                 blank: true,
+                unprompted: true,
                 limit: None,
                 side_chat_of: None,
                 harnesses: Vec::new(),

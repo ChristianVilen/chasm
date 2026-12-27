@@ -62,11 +62,9 @@ fn one_line(text: &str, max: usize) -> String {
 /// How the chip of a mention of `session` shows, as `rows`, the `Index`,
 /// know it; a session they don't list shows muted, by its ID.
 fn session_look(session: SessionId, rows: Option<&HashMap<Key, Row>>) -> Look {
-    let summary = rows.and_then(|rows| {
-        rows.values().find_map(|r| match r {
-            Row::Session(s) if s.id == session => Some(s),
-            _ => None,
-        })
+    let summary = rows.and_then(|rows| match rows.get(&Key::Session { id: session })? {
+        Row::Session(s) => Some(s),
+        _ => None,
     });
     let (Some(rows), Some(s)) = (rows, summary) else {
         let short: String = session.to_string().chars().take(8).collect();

@@ -784,6 +784,7 @@ fn a_session_whose_agent_cant_run_offers_no_settings_and_doesnt_send(cx: &mut Te
         chat.update(cx, |chat, cx| {
             let mut facts = facts(Harness::Claude, "/".into());
             facts.blank = true;
+            facts.unprompted = true;
             facts.harnesses = rows(claude);
             chat.facts = Some(facts);
             cx.notify();
@@ -817,6 +818,14 @@ fn a_session_whose_agent_cant_run_offers_no_settings_and_doesnt_send(cx: &mut Te
     set(Availability::Ready {}, cx);
     assert!(!chat.read_with(cx, |chat, cx| chat.harness_cant_start(cx)));
     assert_eq!(pills(cx), [true; 3]);
+    assert_eq!(
+        placeholder(cx),
+        "Message Claude · /\u{a0}commands · @\u{a0}files · #\u{a0}chats"
+    );
+    // Only until something is sent in it.
+    chat.update(cx, |chat, _| {
+        chat.facts.as_mut().expect("set above").unprompted = false;
+    });
     assert_eq!(placeholder(cx), "Message Claude");
     cx.simulate_keystrokes("enter");
     assert_eq!(sends(cx), ["fix the lexer"]);

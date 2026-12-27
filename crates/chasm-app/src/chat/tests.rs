@@ -563,8 +563,9 @@ fn menu(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<String> {
                     }
                     completion::Choice::Command(c) => format!("/{}", c.name),
                     completion::Choice::File(p) => p.clone(),
+                    completion::Choice::Reference(l) => l.reference.name.clone(),
                 };
-                if ix == menu.selected {
+                if menu.chosen() == Some(ix) {
                     format!("[{name}]")
                 } else {
                     name
@@ -844,6 +845,7 @@ pub(super) fn facts(harness: chasm_model::Harness, cwd: String) -> Facts {
         effort: None,
         defaults: Default::default(),
         blank: false,
+        unprompted: false,
         limit: None,
         side_chat_of: None,
         harnesses: Vec::new(),
@@ -1003,6 +1005,7 @@ mod dock_keys;
 mod drafting;
 mod findings;
 mod forms;
+mod hashing;
 mod history;
 mod lifecycle;
 mod media;

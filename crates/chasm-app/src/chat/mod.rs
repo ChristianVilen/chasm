@@ -66,6 +66,7 @@ mod path_probe;
 mod queued_edit;
 pub(crate) mod quote;
 mod recall;
+mod references;
 mod reveal;
 pub mod rewind;
 mod rewind_keys;
@@ -791,6 +792,7 @@ impl ChatView {
             lease,
         };
         let editor = Self::new_editor(session, mode, &actions, window, cx);
+        let typed_len = editor.read(cx).text().len();
         let main = Self::hold(&hub, timeline(session, ScopeId::Main {}), cx);
         let zoom = chasm_ui::theme::zoom(cx);
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
@@ -868,7 +870,7 @@ impl ChatView {
             confirm_speed: None,
             recall: recall::Recall::default(),
             recalled_for: None,
-            completing: composer::Completing::default(),
+            completing: composer::Completing::over(typed_len),
             stash_open: false,
             stash_tab_hovered: false,
             composer_edge: Rc::default(),

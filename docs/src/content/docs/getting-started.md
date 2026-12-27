@@ -81,6 +81,7 @@ Once your project is open:
 
 A few composer tips right away:
 - Type `@` to mention files from the current worktree.
+- Type `#` to refer to another chat or a worktree.
 - Type `/` at the start of a message for slash commands and skills.
 - While an agent is running, `Enter` steers the current turn and `⌥Enter` (`Alt+Enter`) queues a follow-up. `⌥⇧Enter` (`Alt+Shift+Enter`) edits the latest one you queued.
 

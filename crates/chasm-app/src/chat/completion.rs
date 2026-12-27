@@ -1,10 +1,11 @@
 //! What the composer completes as the user types, without GPUI: a
-//! command after a `/` that starts the prompt, or a file of the session's
-//! worktree after an `@` that starts a word.
+//! command after a `/` that starts the prompt, a file of the session's
+//! worktree after an `@` that starts a word, or a chat or worktree after a
+//! `#` that does.
 //!
-//! [`trigger`] finds the word being completed, [`commands`] and [`files`]
-//! list what may complete it, and [`Choice::accept`] says how the text
-//! changes when one is chosen.
+//! [`trigger`] finds the word being completed, [`commands`], [`files`] and
+//! [`super::references`] list what may complete it, and [`Choice::accept`]
+//! says how the text changes when one is chosen.
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -113,21 +114,26 @@ pub enum Kind {
     Command,
     /// The worktree's files and directories, after an `@`.
     File,
+    /// Chats and worktrees, after a `#`. A `#` is often no reference, so
+    /// nothing is chosen until the user moves to a row, and a list without
+    /// matches doesn't show.
+    Reference,
 }
 
 /// The word the caret is in, which a choice replaces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trigger {
     pub kind: Kind,
-    /// The whole word, its `/` or `@` included, in UTF-8 bytes.
+    /// The whole word, its `/`, `@` or `#` included, in UTF-8 bytes.
     pub range: Range<usize>,
-    /// What is typed between the `/` or `@` and the caret.
+    /// What is typed between the `/`, `@` or `#` and the caret.
     pub query: String,
 }
 
 /// The word being completed in `text` with `selection`, if any: a word
 /// starting with `/` at the start of the text, or a word starting with
-/// `@` anywhere, with the caret after its first character. A quoted
+/// `@` anywhere or with `#` outside code, with the caret after its first
+/// character. A quoted
 /// mention, `@"…"`, is one word up to its closing quote, spaces and all.
 /// A selection that isn't empty completes nothing.
 pub fn trigger(text: &str, selection: Range<usize>) -> Option<Trigger> {
@@ -149,6 +155,7 @@ pub fn trigger(text: &str, selection: Range<usize>) -> Option<Trigger> {
     let kind = match text[start..].chars().next()? {
         '/' if start == 0 => Kind::Command,
         '@' => Kind::File,
+        '#' if !in_code(&text[..start]) => Kind::Reference,
         _ => return None,
     };
     // A path isn't a command.
@@ -160,6 +167,24 @@ pub fn trigger(text: &str, selection: Range<usize>) -> Option<Trigger> {
         range: start..end,
         query: text[start + 1..caret].to_owned(),
     })
+}
+
+/// Whether what follows `before` is in a Markdown code block or in inline
+/// code: a fence, or a backtick on the line, is open.
+fn in_code(before: &str) -> bool {
+    let (above, line) = before.rsplit_once('\n').unwrap_or(("", before));
+    let mut fence: Option<&str> = None;
+    for l in above.lines().map(str::trim_start) {
+        let mark = |c| &l[..l.len() - l.trim_start_matches(c).len()];
+        let run = [mark('`'), mark('~')].into_iter().find(|m| m.len() >= 3);
+        match (fence, run) {
+            (None, Some(run)) => fence = Some(run),
+            // Closed by as many of the same mark or more, alone.
+            (Some(open), Some(run)) if run.starts_with(open) && l.trim_end() == run => fence = None,
+            _ => {}
+        }
+    }
+    fence.is_some() || line.matches('`').count() % 2 == 1
 }
 
 /// The quoted mention the caret is in, after its opening quote.
@@ -193,6 +218,7 @@ pub enum Choice {
     Command(AgentCommand),
     /// A file, or a directory ending in `/`, relative to the worktree.
     File(String),
+    Reference(Box<super::references::Listed>),
 }
 
 impl Choice {
@@ -203,6 +229,7 @@ impl Choice {
     pub fn insert(&self, cwd_in_root: &str, harness: Harness) -> String {
         match self {
             Choice::Command(c) => c.invocation(harness),
+            Choice::Reference(l) => l.reference.mention.clone(),
             Choice::File(path) => {
                 let path = relative(path, cwd_in_root);
                 if super::mentions::needs_quotes(&path) {
@@ -314,7 +341,7 @@ pub struct Entry {
     /// The heading over it, on the first of a section.
     pub heading: Option<Heading>,
     /// Which characters of its name the query matched, by index: of a
-    /// command's name, or of a file's whole path.
+    /// command's, chat's or worktree's name, or of a file's whole path.
     pub hits: Vec<usize>,
 }
 
@@ -534,6 +561,31 @@ mod tests {
         assert_eq!(at("@a b", 4), None);
         // An `@` in a command's arguments does.
         assert_eq!(at("/review @a", 10).map(|t| t.kind), Some(Kind::File));
+    }
+
+    #[test]
+    fn a_hash_triggers_at_the_start_of_a_word_outside_code() {
+        let query = |text: &str| at(text, text.len()).map(|t| (t.kind, t.query));
+        let refers = |q: &str| Some((Kind::Reference, q.to_owned()));
+        assert_eq!(query("#"), refers(""));
+        assert_eq!(query("ask #log"), refers("log"));
+        assert_eq!(query("a `b` #log"), refers("log"));
+        assert_eq!(query("```\nx\n```\n#log"), refers("log"));
+        for text in [
+            "# ",
+            "## Heading",
+            "#1 priority",
+            "issue#12",
+            "https://a.b/#log",
+            "https://a.b/ x#log",
+            "`git log #a",
+            "```sh\n#log",
+            "```sh\nls\n  #log",
+            "~~~\n```\n#log",
+            "````\n```\n#log",
+        ] {
+            assert_eq!(query(text), None, "{text}");
+        }
     }
 
     #[test]
@@ -884,6 +936,7 @@ mod tests {
             .map(|e| match e.choice {
                 Choice::Command(c) => c.name,
                 Choice::File(p) => p,
+                Choice::Reference(l) => l.reference.name,
             })
             .collect()
     }

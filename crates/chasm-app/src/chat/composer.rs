@@ -3,9 +3,11 @@
 //! ⌥Enter queues a follow-up. Esc in an empty composer interrupts it, or
 //! while the agent asks a question leaves the composer, so digits pick.
 //!
-//! A `/` starting the prompt, or an `@` starting a word, opens a menu of
-//! the agent's commands or the worktree's files ([`completion`]). While it
-//! shows, ↑ and ↓ move in it, Enter chooses, Tab chooses or opens a
+//! A `/` starting the prompt, or an `@` or a `#` starting a word, opens a
+//! menu of the agent's commands, the worktree's files, or chats and
+//! worktrees ([`completion`]). A `#` is as often plain text, so in its menu
+//! no row is chosen until the user moves to one, and Enter still sends.
+//! While a menu shows, ↑ and ↓ move in it, Enter chooses, Tab chooses or opens a
 //! directory, and Esc closes it. Enter on a command typed in full sends
 //! the draft; Tab still chooses it. A mention of a file that exists, and a
 //! command the agent has, are drawn as pills, and Backspace after a
@@ -48,6 +50,7 @@ use super::follow_up::{Does, OnSend};
 use super::foot;
 use super::mentions;
 use super::recall;
+use super::references::{Group, Known, Listed};
 use super::side_chat;
 use super::ui::{Cap, kbd};
 use super::{ChatView, Mode};
@@ -104,10 +107,14 @@ const CHIP_CONTEXT: &str = "Composer ChipPicked";
 /// The composer's context while its completion menu shows that nothing
 /// matches: keys other than Esc do what they would without it.
 const EMPTY_MENU_CONTEXT: &str = "Composer NoCompletion";
-/// How far left of its `@` the file menu starts.
+/// How far left of its `@` or `#` a menu starts.
 const FILE_MENU_LEAD: f32 = 30.;
-/// The file menu's width, at most.
+/// Such a menu's width, at most.
 const FILE_MENU_WIDTH: f32 = 500.;
+/// Below this width a chat's or worktree's row takes two lines.
+const REFERENCE_LINE: f32 = 420.;
+/// Below this width it takes as many as show where it is in full.
+const REFERENCE_WRAP: f32 = 280.;
 /// The menu list's height, at most (`.acl`).
 const MENU_LIST_MAX: f32 = 296.;
 /// Lists of files up to this long are searched on the main thread.
@@ -210,6 +217,11 @@ pub(super) struct Completing {
     trigger: Option<Trigger>,
     pub(super) entries: Vec<Entry>,
     pub(super) selected: usize,
+    /// The user moved to the selected row, which one of [`Kind::Reference`]
+    /// takes for Enter to choose it.
+    moved: bool,
+    /// The chats and worktrees as the `#` being completed found them.
+    known: Option<Known>,
     /// The worktree's files the entries were found in.
     listing: Option<crate::files::Paths>,
     /// The word whose menu Esc closed, by its kind and start: it stays
@@ -255,10 +267,25 @@ const ATTACHMENTS_GAP: f32 = 6.;
 const ATTACHMENTS_TOP: f32 = 10.;
 
 impl Completing {
+    /// For a draft `typed_len` bytes long.
+    pub(super) fn over(typed_len: usize) -> Self {
+        Self {
+            typed_len,
+            ..Self::default()
+        }
+    }
+
     /// Whether the menu shows: with choices, or once it is known there
-    /// are none.
+    /// are none, which a `#` doesn't say.
     pub(super) fn showing(&self) -> bool {
-        self.trigger.is_some() && (!self.entries.is_empty() || self.current())
+        self.trigger.is_some()
+            && (!self.entries.is_empty()
+                || (self.current() && self.kind() != Some(Kind::Reference)))
+    }
+
+    /// The row Enter chooses, if any.
+    pub(super) fn chosen(&self) -> Option<usize> {
+        (self.moved || self.kind() != Some(Kind::Reference)).then_some(self.selected)
     }
 
     /// How many file searches it started.
@@ -588,7 +615,7 @@ impl ChatView {
         .then(|| completion::trigger(editor.text(), editor.selected_range()))
         .flatten()
         // An answer is no prompt: `/` starts a path in it, not a command.
-        .filter(|f| self.answering.is_none() || f.kind == Kind::File);
+        .filter(|f| self.answering.is_none() || f.kind != Kind::Command);
         let menu = &mut self.completing;
         let Some(found) = found else {
             menu.dismissed = None;
@@ -599,7 +626,7 @@ impl ChatView {
         // completed, nor is a whole session mention or a git reference,
         // which name no file.
         let text = editor.text();
-        let chipped = found.kind == Kind::File
+        let chipped = found.kind != Kind::Command
             && (menu.typing != Some(found.range.start)
                 || chasm_model::mentioned_session(&text[found.range.start + 1..found.range.end])
                     .is_some()
@@ -623,6 +650,7 @@ impl ChatView {
             .is_some_and(|t| t.kind == found.kind && t.query == found.query);
         if !same {
             menu.selected = 0;
+            menu.moved = false;
             menu.scroll.scroll_to_item(0);
         }
         if menu.kind() != Some(found.kind) {
@@ -653,6 +681,17 @@ impl ChatView {
                 self.show_choices((kind, query), choices, cx);
             }
             Kind::File => self.search_files(query, cx),
+            Kind::Reference => {
+                menu.searching = None;
+                if menu.known.is_none() {
+                    let rows = self.hub.read(cx).index();
+                    menu.known = rows.map(|rows| Known::of(rows, self.session));
+                }
+                let found = (menu.known.as_ref())
+                    .map(|known| known.matching(&query, crate::sidebar::now_ms()))
+                    .unwrap_or_default();
+                self.show_choices((kind, query), found, cx);
+            }
         }
     }
 
@@ -726,6 +765,7 @@ impl ChatView {
         let menu = &mut self.completing;
         menu.searching = None;
         menu.answered = None;
+        menu.known = None;
         if menu.trigger.take().is_some() || !menu.entries.is_empty() {
             menu.entries.clear();
             cx.notify();
@@ -744,18 +784,22 @@ impl ChatView {
     }
 
     /// Follows the mention opened by typing or clicking its chip. A deletion
-    /// up to a collapsed mention's end leaves it a chip.
+    /// up to a collapsed mention's end leaves it a chip. A pasted `#` opens
+    /// nothing: only a character typed in its word does.
     fn follow_typing(&mut self, edited: bool, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
         let len = editor.text().len();
         let selection = editor.selected_range();
-        let at = completion::trigger(editor.text(), selection.clone())
-            .filter(|t| t.kind == Kind::File)
-            .map(|t| t.range.start);
+        let found = completion::trigger(editor.text(), selection.clone())
+            .filter(|t| t.kind != Kind::Command);
+        let refers = found.as_ref().is_some_and(|t| t.kind == Kind::Reference);
+        let at = found.map(|t| t.range.start);
+        let last = (editor.text()[..selection.end].chars().next_back()).map_or(0, char::len_utf8);
         // Typing after a chip, such as a full stop, doesn't open it.
         let held = at.is_some_and(|at| editor.held_chips().iter().any(|r| r.start == at));
         let menu = &mut self.completing;
-        let typed = edited && len > menu.typed_len && !held;
+        let typed =
+            edited && len > menu.typed_len && !held && (!refers || len - menu.typed_len == last);
         menu.typed_len = len;
         menu.typing = match menu.typing {
             Some(start) if at == Some(start) => Some(start),
@@ -898,11 +942,13 @@ impl ChatView {
         if len == 0 {
             return;
         }
-        menu.selected = if down {
-            (menu.selected + 1) % len
-        } else {
-            (menu.selected + len - 1) % len
+        menu.selected = match (menu.chosen(), down) {
+            (None, true) => 0,
+            (None, false) => len - 1,
+            (Some(at), true) => (at + 1) % len,
+            (Some(at), false) => (at + len - 1) % len,
         };
+        menu.moved = true;
         menu.scroll.scroll_to_item(menu.selected);
         cx.notify();
     }
@@ -925,6 +971,7 @@ impl ChatView {
         } else {
             menu.selected.saturating_sub(page)
         };
+        menu.moved = true;
         menu.scroll.scroll_to_item(menu.selected);
         cx.notify();
     }
@@ -986,8 +1033,8 @@ impl ChatView {
     /// The completion menu above the composer while the composer has focus
     /// (`.acm`): the choices under their headings, or why there are none,
     /// and a footer naming where the selected one is from and the keys.
-    /// The command menu spans the composer; the file menu starts by its
-    /// `@`. Choosing with the pointer leaves the focus in the editor.
+    /// The command menu spans the composer; the others start by their `@`
+    /// or `#`. Choosing with the pointer leaves the focus in the editor.
     fn completion_menu(
         &self,
         focused: bool,
@@ -1004,7 +1051,7 @@ impl ChatView {
         let full = bounds.map_or(px(560.), |b| b.size.width);
         let (width, left) = match kind {
             Kind::Command => (full, px(0.)),
-            Kind::File => {
+            Kind::File | Kind::Reference => {
                 let rem = window.rem_size();
                 let width = full.min(style::r(FILE_MENU_WIDTH).to_pixels(rem));
                 let start = menu.trigger.as_ref().map_or(0, |t| t.range.start);
@@ -1029,7 +1076,7 @@ impl ChatView {
         };
         let harness = self.harness().display_name();
         let rows = menu.entries.iter().enumerate().map(|(ix, entry)| {
-            let lit = ix == menu.selected;
+            let lit = menu.chosen() == Some(ix);
             let row = match &entry.choice {
                 Choice::Command(command) => {
                     command_row(command, self.harness(), &entry.hits, lit, cx)
@@ -1038,11 +1085,25 @@ impl ChatView {
                     let change = menu.listing.as_ref().and_then(|l| l.change(path));
                     file_row(path, &entry.hits, change, lit)
                 }
+                Choice::Reference(listed) => {
+                    let under = |w: f32| width < style::r(w).to_pixels(window.rem_size());
+                    let fit = match () {
+                        () if under(REFERENCE_WRAP) => Fit::Wrapped,
+                        () if under(REFERENCE_LINE) => Fit::TwoLines,
+                        () => Fit::OneLine,
+                    };
+                    reference_row(listed, &entry.hits, fit, lit)
+                }
             };
             let row = row
                 .id(("completion", ix))
+                .when(kind == Kind::Reference && !lit, |row| {
+                    row.hover(|row| row.bg(style::hover()))
+                })
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    if this.completing.selected != ix {
+                    // The pointer over a row doesn't take Enter from a `#`
+                    // that is text.
+                    if kind != Kind::Reference && this.completing.selected != ix {
                         this.completing.selected = ix;
                         cx.notify();
                     }
@@ -1142,6 +1203,7 @@ impl ChatView {
                         "esc keeps it as plain text".to_owned(),
                     )
                 }
+                Kind::Reference => return None,
             };
             list.child(
                 div()
@@ -1165,9 +1227,8 @@ impl ChatView {
         let pending = kind == Kind::Command
             && !menu.entries.is_empty()
             && self.live_ref(cx).is_some_and(|l| l.commands_pending());
-        let source = menu
-            .entries
-            .get(menu.selected)
+        let source = (menu.chosen())
+            .and_then(|ix| menu.entries.get(ix))
             .map(|entry| match &entry.choice {
                 // The list shown is the last one read; a fresh one is on
                 // its way.
@@ -1187,6 +1248,11 @@ impl ChatView {
                         crate::paths::tilde(&root.to_string_lossy())
                     ))
                 })),
+                Choice::Reference(listed) => div().child(listed.reference.about.clone()),
+            })
+            .or_else(|| {
+                let empty = menu.trigger.as_ref().is_some_and(|t| t.query.is_empty());
+                empty.then(|| div().child("Type to search every project"))
             });
         let verb = match kind {
             Kind::Command if self.typed_in_full(cx) => {
@@ -1199,10 +1265,16 @@ impl ChatView {
                 }
             }
             Kind::Command => "insert",
-            Kind::File => "mention",
+            Kind::File | Kind::Reference => "mention",
         };
         let keys: Vec<Div> = if menu.entries.is_empty() {
             vec![key_hint(&["esc"], Some("close"))]
+        } else if menu.chosen().is_none() {
+            vec![
+                key_hint(&["↑", "↓"], Some("choose")),
+                key_hint(&["⇥"], Some("first")),
+                key_hint(&["esc"], None),
+            ]
         } else {
             vec![
                 key_hint(&["↑", "↓"], None),
@@ -2343,11 +2415,10 @@ impl ChatView {
             .on_action(cx.listener(|this, _: &MenuPageDown, _, cx| this.page_in_menu(true, cx)))
             .on_action(cx.listener(|this, _: &MenuChoose, window, cx| {
                 // On to the composer's Enter, which sends.
-                if this.typed_in_full(cx) {
+                let Some(ix) = this.completing.chosen().filter(|_| !this.typed_in_full(cx)) else {
                     cx.propagate();
                     return;
-                }
-                let ix = this.completing.selected;
+                };
                 this.choose(ix, false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &MenuOpen, window, cx| {
@@ -2860,7 +2931,8 @@ impl ChatView {
     /// The composer's placeholder while the lead is idle: whom a message
     /// reaches, and which of the session's subagents keep working. A
     /// session that has had subagents names its lead by model, as their
-    /// cards do, after they have ended too.
+    /// cards do, after they have ended too. One nothing was sent in yet
+    /// names what the composer completes.
     pub(super) fn idle_placeholder(&self, cx: &App) -> String {
         if self.harness_cant_start(cx) {
             return "Write the first prompt".to_owned();
@@ -2874,7 +2946,8 @@ impl ChatView {
             .then(|| self.model_name(cx))
             .flatten()
             .unwrap_or_else(|| crate::harness::short_name(self.harness()).into());
-        idle_placeholder(&lead, &working)
+        let new = self.facts.as_ref().is_some_and(|f| f.unprompted);
+        idle_placeholder(&lead, &working, new)
     }
 
     /// The session's model as the pill names it, for the pane's header.
@@ -3251,9 +3324,11 @@ pub(super) fn approvals_now(
 /// The idle composer's placeholder: whom a message reaches, `lead`, and
 /// that the subagents `working` carry on meanwhile. Several go
 /// uncounted: the dock above counts them, and so does one named as the
-/// lead is.
-fn idle_placeholder(lead: &str, working: &[String]) -> String {
+/// lead is. A `new` chat's also names what the composer completes; its
+/// spaces don't break, so that a narrow one keeps each mark by its word.
+fn idle_placeholder(lead: &str, working: &[String], new: bool) -> String {
     match working {
+        [] if new => format!("Message {lead} · /\u{a0}commands · @\u{a0}files · #\u{a0}chats"),
         [] => format!("Message {lead}"),
         [one] if one == lead => format!("Message {lead}. Its agent keeps working."),
         [one] => format!("Message {lead}. {one} keeps working."),
@@ -3543,6 +3618,75 @@ fn file_row(path: &str, hits: &[usize], change: Option<&crate::files::Changed>, 
         })
 }
 
+/// How a chat's or worktree's row takes the menu's width.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    OneLine,
+    /// Where it is and its age go under its name.
+    TwoLines,
+    /// Each goes on lines of its own, where it is in full.
+    Wrapped,
+}
+
+/// A chat's or worktree's row: its name, the query's letters in it marked,
+/// where it is and how old, laid out so that none hides what tells it from
+/// another of its name.
+fn reference_row(listed: &Listed, hits: &[usize], fit: Fit, lit: bool) -> Div {
+    let reference = &listed.reference;
+    let icon_of = match reference.group {
+        Group::Chats => Icon::Agent,
+        Group::Worktrees => Icon::Branch,
+    };
+    let quiet = if lit { style::text2() } else { style::muted() };
+    let name = div()
+        .min_w_0()
+        .truncate()
+        .text_color(style::text())
+        .child(marked(&reference.name, hits, &[]));
+    let place = div()
+        .min_w_0()
+        .when(fit != Fit::Wrapped, |d| d.truncate())
+        .ty(style::ty::CAPTION)
+        .text_color(quiet)
+        .child(listed.place.clone());
+    let age = match (reference.archived, listed.age.as_str()) {
+        (true, age) => format!("archived {age}").trim_end().to_owned(),
+        (false, age) => age.to_owned(),
+    };
+    let age = div()
+        .flex_none()
+        .min_w(style::r(22.))
+        .text_right()
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .child(age);
+    let row = menu_row(lit).child(
+        icon(icon_of, style::icon::I13)
+            .flex_none()
+            .text_color(style::muted()),
+    );
+    let body = div().flex_1().min_w_0();
+    match fit {
+        Fit::OneLine => row
+            .child(name.flex_1())
+            .child(place.flex_none().max_w(gpui::relative(0.45)))
+            .child(age),
+        Fit::TwoLines => {
+            let under = div()
+                .flex()
+                .items_center()
+                .gap(style::space::S10)
+                .child(place.flex_1())
+                .child(age);
+            row.h(style::r(42.)).child(body.child(name).child(under))
+        }
+        Fit::Wrapped => row
+            .h_auto()
+            .py(style::space::S4)
+            .child(body.child(name).child(place).child(age.text_left())),
+    }
+}
+
 /// A menu row's box: 28 px, its selection the menu's.
 fn menu_row(lit: bool) -> Div {
     div()
@@ -3742,18 +3886,22 @@ mod tests {
     #[test]
     fn the_idle_placeholder_says_who_keeps_working() {
         use super::idle_placeholder;
-        assert_eq!(idle_placeholder("Claude", &[]), "Message Claude");
         assert_eq!(
-            idle_placeholder("Fable 5.2", &["Sonnet 5.5".into()]),
+            idle_placeholder("Claude", &[], true),
+            "Message Claude · /\u{a0}commands · @\u{a0}files · #\u{a0}chats"
+        );
+        assert_eq!(idle_placeholder("Claude", &[], false), "Message Claude");
+        assert_eq!(
+            idle_placeholder("Fable 5.2", &["Sonnet 5.5".into()], false),
             "Message Fable 5.2. Sonnet 5.5 keeps working."
         );
         assert_eq!(
-            idle_placeholder("Fable 5.2", &["Fable 5.2".into()]),
+            idle_placeholder("Fable 5.2", &["Fable 5.2".into()], false),
             "Message Fable 5.2. Its agent keeps working."
         );
         let three = ["Sonnet 5.5", "Haiku 4.5", "Agent"].map(String::from);
         assert_eq!(
-            idle_placeholder("Fable 5.2", &three),
+            idle_placeholder("Fable 5.2", &three, false),
             "Message Fable 5.2. Its agents keep working."
         );
     }
