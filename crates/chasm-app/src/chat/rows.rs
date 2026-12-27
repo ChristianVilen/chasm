@@ -438,7 +438,8 @@ impl ChatView {
                     ItemBody::Request { resolution, .. } => Some(resolution.as_ref()),
                     _ => None,
                 });
-                self.render_plan(item, markdown, answer, ix)
+                let me = cx.entity().downgrade();
+                self.render_plan(item, markdown, row.text_total, answer, ix, &me)
             }
             ItemBody::Request {
                 req,

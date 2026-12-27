@@ -344,6 +344,7 @@ fn plan_approval_keeps_a_file_without_plan_text(cx: &mut TestAppContext) {
     );
     let (chat, cx) = asked(cx, snapshot);
     show_approval_as(&chat, chasm_model::Harness::Claude, cx);
+    assert!(cx.debug_bounds("copy-proposed-plan").is_none());
     let text = copy_review(cx);
     assert!(!text.contains("plan"));
     assert!(
@@ -369,6 +370,7 @@ fn a_long_plan_approval_scrolls_to_the_file_above_the_actions(cx: &mut TestAppCo
     let review = cx.debug_bounds("approval-review").unwrap();
     assert!(review.size.height > px(30.) && review.bottom() <= buttons.top());
     assert!(cx.debug_bounds("approval-fields").unwrap().top() > review.bottom());
+    let copy = cx.debug_bounds("copy-proposed-plan").unwrap();
     cx.simulate_event(gpui::ScrollEvent {
         position: review.center(),
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-10000.))),
@@ -381,6 +383,8 @@ fn a_long_plan_approval_scrolls_to_the_file_above_the_actions(cx: &mut TestAppCo
         "{path:?} in {review:?}"
     );
     assert_eq!(cx.debug_bounds("approval-buttons-ask-1"), Some(buttons));
+    assert_eq!(cx.debug_bounds("copy-proposed-plan"), Some(copy));
+    assert!(copy.top() >= review.top() && copy.bottom() <= review.bottom());
     click_approval(cx, "approve-ask-1");
     cx.update(|_, cx| {
             assert!(SyncHub::global(cx).read(cx).acted().iter().any(|(_, action)| {

@@ -41,6 +41,7 @@ impl ChatView {
             CopyOf::Command(_) => "Copy the command",
             CopyOf::Input(_) => "Copy the input as JSON",
             CopyOf::Reply(_) => "Copy the reply as Markdown",
+            CopyOf::Plan(_) | CopyOf::ProposedPlan(_) => "Copy the plan as Markdown",
             CopyOf::Prompt(_) => "Copy the prompt",
             CopyOf::Layout(..) => "Copy the layout as JSON",
             CopyOf::Path(..) => "Copy path",

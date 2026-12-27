@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use chasm_model::{ItemId, RunSeq, SpoolFile, SpoolPos};
+use chasm_model::{ItemId, RequestId, RunSeq, SpoolFile, SpoolPos};
 use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq};
 use std::time::{Duration, Instant};
 
@@ -191,6 +191,11 @@ pub(super) enum CopyOf {
     Input(ItemId),
     /// A reply's Markdown source.
     Reply(ItemId),
+    /// The Markdown source of a plan in the transcript.
+    Plan(ItemId),
+    /// The Markdown source of the plan a request asks to carry out, on its
+    /// card.
+    ProposedPlan(RequestId),
     /// A prompt as it was typed.
     Prompt(ItemId),
     /// The layout sent with a browser note's crop, as JSON, by the
@@ -268,6 +273,8 @@ impl ChatView {
             CopyOf::Command(_)
             | CopyOf::Input(_)
             | CopyOf::Reply(_)
+            | CopyOf::Plan(_)
+            | CopyOf::ProposedPlan(_)
             | CopyOf::Prompt(_)
             | CopyOf::Layout(..)
             | CopyOf::Path(..)

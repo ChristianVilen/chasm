@@ -29,6 +29,7 @@ use super::approval::Review;
 use super::asked::{Asked, Detail};
 use super::attachments::importing::{self, Step};
 use super::model::RowKey;
+use super::output::CopyOf;
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use super::{ChatView, Mode, attachments};
 use crate::actions::prompts::needs_recovery;
@@ -961,6 +962,26 @@ impl ChatView {
                         )
                     })
                     .children(asker.map(|agent| self.asker_link(&open.id, agent, cx)));
+                let source = (plan.then(|| input["plan"].as_str()).flatten())
+                    .filter(|source| !source.trim().is_empty());
+                let copy = source.map(|source| {
+                    self.copy_action(
+                        "copy-proposed-plan",
+                        "Copy plan",
+                        CopyOf::ProposedPlan(open.id.clone()),
+                        None,
+                        source.to_owned(),
+                        &cx.entity().downgrade(),
+                    )
+                    // Over the plan as it scrolls, so it stays in reach.
+                    .absolute()
+                    .top(style::r(11.))
+                    .right(style::space::S10)
+                    .bg(style::panel())
+                });
+                // The heading keeps clear of the Copy in its corner.
+                let heading = heading.when(copy.is_some(), |h| h.pr(style::r(40.)));
+                let card = card.max_h(relative(1.));
                 // The heading can wrap too. Scroll it with the input so
                 // even a shallow pane leaves every row of actions in view.
                 let review = chasm_ui::scroll_edges::shaded(
@@ -983,8 +1004,8 @@ impl ChatView {
                     .debug_selector(|| format!("approval-buttons-{}", open.id.provider));
                 let foot = if let Some((outcome, _)) = left {
                     return card
-                        .max_h(relative(1.))
                         .child(review)
+                        .children(copy)
                         .child(answer_foot(outcome))
                         .into_any_element();
                 } else if let Some(reason) = self
@@ -994,8 +1015,8 @@ impl ChatView {
                     .map(str::to_owned)
                 {
                     return card
-                        .max_h(relative(1.))
                         .child(review)
+                        .children(copy)
                         .child(expired_approval_foot(&reason))
                         .into_any_element();
                 } else if self.is_claude()
@@ -1019,8 +1040,8 @@ impl ChatView {
                         })
                         .child(deny)
                 };
-                card.max_h(relative(1.))
-                    .child(review)
+                card.child(review)
+                    .children(copy)
                     .child(foot)
                     .into_any_element()
             }

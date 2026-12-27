@@ -17,6 +17,7 @@
 //!   a `setMode` permission update in the answer names, as claude does.
 //!   Denied with feedback (any message but the generic denial chasm sends
 //!   without one), it revises the plan by it and asks again.
+//! - `plan: TEXT`: asks the same with `TEXT` as the plan.
 //! - `question`: asks an `AskUserQuestion` question and waits for the
 //!   answer.
 //! - `form`: asks three `AskUserQuestion` questions at once, the second
@@ -831,6 +832,11 @@ impl<W: Write> Agent<'_, W> {
                     None => "1. Read the code\n2. Change it".to_owned(),
                 };
                 self.propose(plan);
+            }
+            // Proposes the rest of the prompt.
+            "plan:" => {
+                let plan = text.trim_start().strip_prefix("plan:").unwrap_or_default();
+                self.propose(plan.trim_start().to_owned());
             }
             "mcp-form" | "mcp-url" => {
                 let tool=self.tool_use("mcp__docs__publish",json!({}));

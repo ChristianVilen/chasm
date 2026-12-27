@@ -238,6 +238,39 @@ impl ChatView {
         }
     }
 
+    /// The Copy action `id` of a Markdown `source`, `label` in its tooltip.
+    /// Where `source` is only the start of an item's text, `total` bytes
+    /// long whole, `of` is that item's output, and copying reads the whole
+    /// first.
+    pub(in crate::chat) fn copy_action(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        of: CopyOf,
+        total: Option<u64>,
+        source: String,
+        me: &WeakEntity<ChatView>,
+    ) -> Stateful<Div> {
+        let (copied, since) = self.copy_glyph(&of);
+        let me = me.clone();
+        copy_action_button(id, copied, since)
+            .debug_selector(move || id.to_owned())
+            .tooltip_beside(move |_, cx| {
+                crate::tooltip::text(if copied { "Copied" } else { label }, cx)
+            })
+            .on_click(move |_, _, cx| {
+                let (of, source) = (of.clone(), source.clone());
+                me.update(cx, |this, cx| match (&of, total) {
+                    (CopyOf::Output(id), Some(total)) => {
+                        let whole = crate::chat::output::whole_text(total);
+                        this.copy_output(id.clone(), Some(whole), &source, cx)
+                    }
+                    _ => this.copied(of, source, cx),
+                })
+                .ok();
+            })
+    }
+
     /// What can be done with a complete reply, in a row
     /// [`REPLY_ACTIONS_H`] high, scaled with the text: copy its Markdown
     /// source, fork the session from it in the main conversation where the
@@ -263,25 +296,7 @@ impl ChatView {
             Some(_) => CopyOf::Output(item.id.clone()),
             None => CopyOf::Reply(item.id.clone()),
         };
-        let (copied, since) = self.copy_glyph(&of);
-        let (source, copier) = (text.clone(), me.clone());
-        let copy = copy_action_button("copy-reply", copied, since)
-            .debug_selector(|| "copy-reply".to_owned())
-            .tooltip_beside(move |_, cx| {
-                crate::tooltip::text(if copied { "Copied" } else { "Copy reply" }, cx)
-            })
-            .on_click(move |_, _, cx| {
-                let (of, source) = (of.clone(), source.clone());
-                copier
-                    .update(cx, |this, cx| match (&of, total) {
-                        (CopyOf::Output(id), Some(total)) => {
-                            let whole = crate::chat::output::whole_text(total);
-                            this.copy_output(id.clone(), Some(whole), &source, cx)
-                        }
-                        _ => this.copied(of, source, cx),
-                    })
-                    .ok();
-            });
+        let copy = self.copy_action("copy-reply", "Copy reply", of, total, text.clone(), me);
         let fork = (resume_at.is_some() && item.scope == (ScopeId::Main {})).then(|| {
             let (id, me) = (item.id.clone(), me.clone());
             action_button("fork", Icon::Fork, false)

@@ -190,14 +190,29 @@ impl ChatView {
     }
 
     /// A plan, with how it was answered when the agent asked to carry it
-    /// out: `answer` is its request's resolution, `None` while open.
+    /// out: `answer` is its request's resolution, `None` while open. Where
+    /// `markdown` is only its start, it is `total` bytes long whole.
     pub(in crate::chat::rows) fn render_plan(
         &mut self,
         item: &Item,
         markdown: &str,
+        total: Option<u64>,
         answer: Option<Option<&Resolution>>,
         ix: usize,
+        me: &WeakEntity<ChatView>,
     ) -> AnyElement {
+        let whole = item.status != ItemStatus::Streaming && !markdown.trim().is_empty();
+        let copy = whole.then(|| {
+            let of = match total {
+                Some(_) => CopyOf::Output(item.id.clone()),
+                None => CopyOf::Plan(item.id.clone()),
+            };
+            self.copy_action("copy-plan", "Copy plan", of, total, markdown.to_owned(), me)
+                // Its glyph ends where the text does, and its room beyond
+                // the line's height adds none.
+                .my(style::r(-4.))
+                .mr(style::r(-5.))
+        });
         let status = answer.map(plan_status);
         let feedback = match answer {
             Some(Some(Resolution::Denied {
@@ -233,7 +248,8 @@ impl ChatView {
                             .debug_selector(|| "plan-status".into())
                             .child(glyph)
                             .child(label)
-                    })),
+                    }))
+                    .children(copy),
             )
             .child(self.markdown(item, markdown, ix))
             .children(feedback.map(|feedback| {

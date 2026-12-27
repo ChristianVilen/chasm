@@ -153,3 +153,47 @@ fn plans_and_a_denial_being_written_are_left_to_the_card(cx: &mut TestAppContext
     assert!(reply(&chat, ApprovalReply::Allow, cx).is_err());
     assert_eq!(answers(cx), []);
 }
+
+/// Copying a plan puts its source on the clipboard as the agent wrote it,
+/// answers nothing and leaves the focus and the keys as they were; it works
+/// too on the card's way out.
+#[gpui::test]
+fn copying_a_plan_answers_nothing_and_leaves_the_keys(cx: &mut TestAppContext) {
+    let source = "# Steps  \n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\nls  \n```\n\n";
+    let mut open = plan("a");
+    if let Request::Approval { input, .. } = &mut open.req {
+        *input = serde_json::json!({"plan": source, "planFilePath": "/plans/a.md"});
+    }
+    let (chat, cx) = shown(cx, vec![open, approval("b", "ls")]);
+    cx.simulate_resize(gpui::size(px(2700.), px(1400.)));
+    settle(cx);
+    let focus = chat.read_with(cx, |chat, cx| chat.composer_focus(cx).unwrap());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    frames(cx);
+    let copy = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+        let at = (cx.debug_bounds("copy-proposed-plan").expect("the button")).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        frames(cx);
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()))
+    };
+    assert_eq!(copy(cx).as_deref(), Some(source));
+    assert!(cx.update(|window, _| focus.is_focused(window)));
+    assert_eq!(
+        reply(&chat, ApprovalReply::Allow, cx),
+        Err("A plan is answered on its card.")
+    );
+    assert_eq!(answers(cx), []);
+
+    let approve = cx.debug_bounds("approve-a").unwrap().center();
+    cx.simulate_click(approve, gpui::Modifiers::none());
+    frames(cx);
+    assert_eq!(copy(cx).as_deref(), Some(source));
+    assert_eq!(answers(cx), [("a".to_owned(), true)]);
+    settle(cx);
+    assert_eq!(reply(&chat, ApprovalReply::Allow, cx), Ok(()));
+    assert_eq!(
+        answers(cx),
+        [("a".to_owned(), true), ("b".to_owned(), true)]
+    );
+}

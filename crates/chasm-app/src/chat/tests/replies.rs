@@ -146,3 +146,29 @@ fn a_reply_read_whole_is_read_again_when_it_changes(cx: &mut TestAppContext) {
     let now = output::whole_text(20);
     assert!(chat.read_with(cx, |chat, _| chat.outputs.loading(&id, &now)));
 }
+
+/// A plan in the transcript copies as the agent wrote it, once it is
+/// whole.
+#[gpui::test]
+fn a_plan_copies_its_source(cx: &mut TestAppContext) {
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+    let source = "# Steps  \n\n1. Read\n2. Change\n\n";
+    use chasm_model::ItemStatus::{Complete, Streaming};
+    for (n, status, shown) in [(1, Streaming, false), (2, Complete, true)] {
+        let mut row = reply(1, "", status);
+        row.item.body = chasm_model::ItemBody::Plan {
+            markdown: source.into(),
+        };
+        serve_timeline(cx, n, vec![row]);
+        scroll_to_top(&chats[usize::from(n) - 1], cx);
+        find::tests::frames(cx);
+        assert!(cx.debug_bounds("plan-card").is_some());
+        assert_eq!(cx.debug_bounds("copy-plan").is_some(), shown);
+    }
+    let at = cx.debug_bounds("copy-plan").unwrap().center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    find::tests::frames(cx);
+    let clipboard = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(clipboard.as_deref(), Some(source));
+}
