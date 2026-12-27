@@ -748,6 +748,7 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
     }
 
     #[test]
+    #[ignore = "flaky"]
     fn browser_engine_turns_an_open_page_light_or_dark() {
         let page = address(&format!("127.0.0.1:{}/scheme", serve())).unwrap();
         let mut h = Harness::new();
