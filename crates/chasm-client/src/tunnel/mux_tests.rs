@@ -85,6 +85,17 @@ fn listen(each: impl Fn(TcpStream) + Clone + Send + 'static) -> u16 {
     port
 }
 
+/// What [`called`] expects first.
+const CALL: &[u8] = b"it's the test";
+
+/// Whether the test is at the other end of `socket`, having sent [`CALL`].
+/// Anything on the machine may connect to a port, and a running chasmd asks
+/// each new one for its page.
+fn called(socket: &mut TcpStream) -> bool {
+    let mut first = [0; CALL.len()];
+    socket.read_exact(&mut first).is_ok() && first == CALL
+}
+
 /// Sends back what it reads, and ends when its peer does.
 fn echo(mut socket: TcpStream) {
     let mut to = socket.try_clone().unwrap();
@@ -168,6 +179,9 @@ fn a_stream_nobody_reads_stops_at_its_window_and_holds_up_no_other() {
     let joined = joined();
     let (tx, rx) = mpsc::channel();
     let endless = listen(move |mut socket| {
+        if !called(&mut socket) {
+            return;
+        }
         socket
             .set_write_timeout(Some(Duration::from_millis(500)))
             .unwrap();
@@ -181,6 +195,7 @@ fn a_stream_nobody_reads_stops_at_its_window_and_holds_up_no_other() {
     });
     let stalled = joined.client.open(endless).unwrap();
     stalled.wait_opened(SOON).unwrap();
+    stalled.write_all(CALL).unwrap();
     let sent = rx.recv_timeout(SOON).unwrap();
     // What the tunnel holds, and the sockets' own buffers.
     assert!(sent < 16 << 20, "{sent} bytes were taken for nobody");
@@ -255,15 +270,18 @@ fn each_direction_ends_on_its_own() {
 }
 
 #[test]
-#[ignore = "flaky"]
 fn a_connection_broken_off_breaks_off_its_other_side() {
     let joined = joined();
     let (tx, rx) = mpsc::channel();
     let port = listen(move |mut socket| {
+        if !called(&mut socket) {
+            return;
+        }
         socket.write_all(b"hi").unwrap();
         tx.send(socket.read(&mut [0; 8])).unwrap();
     });
     let mut socket = joined.dial(port);
+    socket.write_all(CALL).unwrap();
     socket.read_exact(&mut [0; 2]).unwrap();
     break_off(&socket);
     drop(socket);
