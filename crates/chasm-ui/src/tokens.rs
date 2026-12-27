@@ -911,6 +911,9 @@ pub mod motion {
     pub const RESTORED: Duration = Duration::from_millis(1600);
     /// A disclosure chevron turning (`transform .15s`).
     pub const CHEVRON: Duration = Duration::from_millis(150);
+    /// A sidebar row making its room as it comes, or giving it up as it
+    /// goes (`height, opacity .16s ease-out`).
+    pub const ROWS: Duration = Duration::from_millis(160);
     /// A status glyph fading in, or into the next one
     /// (`opacity .2s ease-out`).
     pub const GLYPH: Duration = Duration::from_millis(200);

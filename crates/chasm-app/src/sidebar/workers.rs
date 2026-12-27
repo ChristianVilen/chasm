@@ -42,9 +42,7 @@ pub(super) fn lead_group(
 ) -> Div {
     let lead =
         lead_line(l, w, worktree, cx).when(badge && w.folded, |d| d.child(folded_badge(w, cx)));
-    line_stack()
-        .child(lead)
-        .when(!w.folded, |d| d.child(rows(w, 10., false, cx)))
+    line_stack().child(lead).children(body(w, 10., false, cx))
 }
 
 /// The lead's line, behind the disclosure that folds its workers.
@@ -102,22 +100,14 @@ fn disclosure(id: SharedString, open: bool, hides: bool, tip: &'static str) -> S
         .when(hides, |d| d.bg(style::sel()))
         .when(!hides, |d| d.hover(|s| s.bg(style::hover())))
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
-        .child(
-            icon(
-                if open {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                },
-                style::icon::I12,
-            )
-            .text_color(if hides {
+        .child(ease::chevron("chevron", open, style::icon::I12, move |c| {
+            c.text_color(if hides {
                 style::accent()
             } else {
                 style::faint()
             })
-            .group_hover(group, |s| s.text_color(style::strong())),
-        )
+            .group_hover(group.clone(), |s| s.text_color(style::strong()))
+        }))
 }
 
 /// What a folded lead says of its workers, beside its worktree's or its
@@ -229,19 +219,38 @@ fn working_of(working: usize, all: usize) -> String {
     format!("{working} of {all} {workers} working")
 }
 
+/// What shows of `w` under its lead: its rows unless they are folded, on
+/// their way in or out while that just changed.
+pub(super) fn body(w: &Workers, indent: f32, tight: bool, cx: &Ctx) -> Option<AnyElement> {
+    let turned = (cx.props.swap.filter(|s| s.eases))
+        .and_then(|s| Some((s.done, workers_before(s, w.lead)?)))
+        .filter(|(_, before)| before.folded != w.folded);
+    match turned {
+        Some((done, _)) if !w.folded => Some(ease::comes(rows(w, indent, tight, None, cx), done)),
+        Some((done, before)) => Some(ease::goes(rows(before, indent, tight, None, cx), done)),
+        None => (!w.folded).then(|| rows(w, indent, tight, cx.props.swap, cx).into_any_element()),
+    }
+}
+
+/// The workers `lead` had before the swap.
+fn workers_before<'a>(swap: &'a Swap, lead: SessionId) -> Option<&'a Workers<'a>> {
+    (swap.before.projects.iter())
+        .flat_map(|p| &p.cards)
+        .flat_map(|c| &c.workers)
+        .find(|b| b.lead == lead)
+}
+
 /// The rows of `w`, along a guide from the lead's line, `indent` px in.
 /// They are `tight` to the guide under a compact lead.
-pub(super) fn rows(w: &Workers, indent: f32, tight: bool, cx: &Ctx) -> Div {
+fn rows(w: &Workers, indent: f32, tight: bool, swap: Option<&Swap>, cx: &Ctx) -> Div {
     let n = w.rows.len();
     div().flex().flex_col().ml(style::r(indent)).children({
         let rows = (w.rows.iter().enumerate())
             .map(|(k, r)| guided(r, k == 0, k + 1 == n, tight, cx).into_any_element());
-        match cx.props.swap {
+        match swap {
             Some(swap) => {
-                let before = (swap.before.projects.iter())
-                    .flat_map(|p| &p.cards)
-                    .flat_map(|c| &c.workers)
-                    .find(|b| b.lead == w.lead && !b.folded)
+                let before = workers_before(swap, w.lead)
+                    .filter(|b| !b.folded)
                     .map_or(&[][..], |b| &b.rows);
                 let line = |w: &Worker| LineId::of(&w.line);
                 let was: Vec<_> = before.iter().map(line).collect();

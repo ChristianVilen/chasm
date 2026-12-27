@@ -115,7 +115,9 @@ fn a_worktree_with_one_agent_is_one_row_while_the_setting_is_on(cx: &mut TestApp
 
 #[gpui::test]
 fn a_second_agent_brings_the_heading_back(cx: &mut TestAppContext) {
-    let (_, cx) = shown(cx, rows());
+    let (_, cx) = mount(cx);
+    load(cx, 0, true, rows());
+    let row = line(cx, 1);
     assert_eq!(at(cx, "worktree-/told".into()), None);
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| {
@@ -125,6 +127,8 @@ fn a_second_agent_brings_the_heading_back(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(at(cx, "worktree-/told".into()).is_some());
+    // Still with the setting on: its agents are further in.
+    assert!(line(cx, 1).left() >= row.left() + px(15.));
 }
 
 #[gpui::test]

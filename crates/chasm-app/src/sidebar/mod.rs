@@ -7,6 +7,7 @@ mod armed;
 pub mod clock;
 pub mod close;
 mod compact;
+mod ease;
 mod emoji;
 pub mod focus;
 pub mod folds;
@@ -27,6 +28,8 @@ pub mod traversal;
 pub(crate) mod upstream;
 mod workers;
 pub mod worktree_hover;
+
+pub use ease::{comes, goes};
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -339,6 +342,7 @@ pub enum Mark {
 }
 
 /// What the sidebar shows besides the model.
+#[derive(Clone)]
 pub struct Props<'a> {
     pub host: crate::hosts::HostId,
     /// True when rendering cached rows for an offline/disconnected host:
@@ -414,7 +418,7 @@ pub struct Props<'a> {
     pub renaming: Option<&'a (ProjectId, gpui::Entity<chasm_editor::Editor>)>,
     /// The project whose GitHub popover is open.
     pub github_open: Option<&'a ProjectId>,
-    /// What came and went as the live rows took over the afterimage's.
+    /// What just came and went, while that eases in and out.
     pub swap: Option<&'a Swap<'a>>,
     pub tone: Tone,
     /// Number of visible shortcut lines preceding this host section in
@@ -422,9 +426,13 @@ pub struct Props<'a> {
     pub shortcut_offset: usize,
 }
 
-/// The live rows taking over the ones the launch drew: lines only they
-/// have fade in, and those they don't shrink away where they were.
+/// Rows taking over from the ones before them: lines only they have fade
+/// in, and those they don't shrink away where they were.
 pub struct Swap<'a> {
+    /// The app is in use, rather than coming up over the last run's rows:
+    /// lines that come make their room as they fade in, and folds and
+    /// headings ease too.
+    pub eases: bool,
     /// How far along it is, from 0 to 1.
     pub done: f32,
     pub before: &'a FocusModel<'a>,
@@ -480,6 +488,9 @@ impl Swap<'_> {
     ) -> Vec<AnyElement> {
         let left = 1. - self.done;
         let leaving = |at: usize| {
+            if self.eases {
+                return ease::goes(leaves(at), self.done);
+            }
             div()
                 .flex_none()
                 .overflow_hidden()
@@ -499,6 +510,7 @@ impl Swap<'_> {
             }
             let new = is.get(k).is_some_and(|id| !self.was.contains(id));
             shown.push(match new {
+                true if self.eases => ease::comes(row, self.done),
                 true => div().opacity(self.done).child(row).into_any_element(),
                 false => row,
             });
@@ -2251,6 +2263,60 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let mut windows: Vec<WindowId> = card.lines.iter().filter_map(Line::window).collect();
     windows.dedup();
     let windows: Rc<[WindowId]> = windows.into();
+    let on = cx.props.worktree == Some(worktree);
+    let chosen = cx.props.chosen_worktrees.contains(worktree);
+    let lead_badges = heading_badge(card).is_none();
+    let card_id = format!("worktree-card-{}", card.group.path);
+    let heading = card_heading(card, cx);
+    // It was one row until now, whose line moves in as the heading comes.
+    let turned = compact::turned(worktree, false, cx).map(|(done, _)| done);
+    let heading = match turned {
+        Some(done) => ease::comes(heading, done),
+        None => heading,
+    };
+    let indent = turned.unwrap_or(1.);
+    // A chosen row's fill is its whole highlight: the outline around it
+    // would read as a second box.
+    card_frame(on && !chosen)
+        .debug_selector(move || card_id)
+        .child(heading)
+        .children(card_rows({
+            let rows = (card.lines.iter().enumerate().zip(tab_ends(&card.lines)))
+                .map(|((k, l), ends)| {
+                    let element = match card.workers_at(k) {
+                        Some(w) => lead_group(l, w, worktree, lead_badges, cx).into_any_element(),
+                        None => line_styled(l, cx, |f| {
+                            tab_drag_source(compact::indented(f, indent, cx), l, worktree, cx)
+                        }),
+                    };
+                    tab_target(element, l, ends, worktree, windows.clone(), cx).into_any_element()
+                })
+                .chain(
+                    (cx.props.strays.of_worktree(worktree).iter())
+                        .map(|s| stray_line(s, cx).into_any_element()),
+                );
+            match cx.props.swap {
+                Some(swap) => {
+                    let before = lines_before(swap, worktree);
+                    swap.show_lines(before, &card.lines, rows.collect(), cx)
+                }
+                None => rows.collect(),
+            }
+        }))
+}
+
+/// The sole lead of `card` if its workers are folded, whom the worktree's
+/// line counts them for.
+fn heading_badge<'a>(card: &'a Card) -> Option<&'a focus::Workers<'a>> {
+    match &card.workers[..] {
+        [w] if w.folded => Some(w),
+        _ => None,
+    }
+}
+
+/// The line of `card`'s worktree over its agents and shells.
+fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
+    let worktree = &card.worktree;
     let group = card.group;
     let on = cx.props.worktree == Some(worktree);
     let quiet = card.lines.is_empty();
@@ -2266,10 +2332,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let op = cx.props.ops.get(worktree);
     // A card's sole lead counts its folded workers on the worktree's line,
     // else each lead does on its own.
-    let header_badge = match &card.workers[..] {
-        [w] if w.folded => Some(w),
-        _ => None,
-    };
+    let header_badge = heading_badge(card);
     let stats_width = match header_badge {
         Some(_) => cx.props.width - BADGE_ROOM,
         None => cx.props.width,
@@ -2454,53 +2517,27 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         None => header,
     };
     let header = worktree_hover::hook(header, &cx.props.peek.worktree, worktree);
-    let badge = header_badge.map(|w| folded_badge(w, cx));
-    let lead_badges = header_badge.is_none();
-    let card_id = format!("worktree-card-{}", group.path);
-    // A chosen row's fill is its whole highlight: the outline around it
-    // would read as a second box.
-    card_frame(on && !chosen)
-        .debug_selector(move || card_id)
-        .child(match badge {
-            Some(badge) => div()
-                .flex()
-                .items_center()
-                .child(div().flex_1().min_w_0().child(header))
-                .child(badge)
-                .into_any_element(),
-            None => header.into_any_element(),
-        })
-        .children(card_rows({
-            let rows = (card.lines.iter().enumerate().zip(tab_ends(&card.lines)))
-                .map(|((k, l), ends)| {
-                    let element = match card.workers_at(k) {
-                        Some(w) => lead_group(l, w, worktree, lead_badges, cx).into_any_element(),
-                        None => line_styled(l, cx, |f| {
-                            tab_drag_source(compact::indented(f, cx), l, worktree, cx)
-                        }),
-                    };
-                    tab_target(element, l, ends, worktree, windows.clone(), cx).into_any_element()
-                })
-                .chain(
-                    (cx.props.strays.of_worktree(worktree).iter())
-                        .map(|s| stray_line(s, cx).into_any_element()),
-                );
-            match cx.props.swap {
-                Some(swap) => {
-                    let before = lines_before(swap, worktree);
-                    swap.show_lines(before, &card.lines, rows.collect(), cx)
-                }
-                None => rows.collect(),
-            }
-        }))
+    match header_badge.map(|w| folded_badge(w, cx)) {
+        Some(badge) => div()
+            .flex()
+            .items_center()
+            .child(div().flex_1().min_w_0().child(header))
+            .child(badge)
+            .into_any_element(),
+        None => header.into_any_element(),
+    }
 }
 
 /// The lines `worktree`'s card had before the live rows took over.
 fn lines_before<'a>(swap: &'a Swap, worktree: &WorktreeRef) -> Option<&'a [Line<'a>]> {
+    card_before(swap, worktree).map(|c| &c.lines[..])
+}
+
+/// The card `worktree` had before the swap.
+fn card_before<'a>(swap: &'a Swap, worktree: &WorktreeRef) -> Option<&'a Card<'a>> {
     (swap.before.projects.iter())
         .flat_map(|p| &p.cards)
         .find(|c| &c.worktree == worktree)
-        .map(|c| &c.lines[..])
 }
 
 /// The glyph before a worktree's branch: what `op` is at, else what the

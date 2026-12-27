@@ -58,12 +58,26 @@ pub(super) struct Parts {
     pub under: Option<Div>,
 }
 
-/// The indent of a line under its worktree's heading.
-pub(super) fn indented(frame: Stateful<Div>, cx: &Ctx) -> Stateful<Div> {
+/// The indent of a line under its worktree's heading, which is `shown` of
+/// the way in.
+pub(super) fn indented(frame: Stateful<Div>, shown: f32, cx: &Ctx) -> Stateful<Div> {
     match cx.props.compact {
-        true => frame.ml(style::r(LINE_INDENT)).pl(style::r(START)),
+        true => (frame.ml(style::r(LINE_INDENT * shown))).pl(style::r(START)),
         false => frame,
     }
+}
+
+/// How far along `worktree` is from the card it had to what it is now, and
+/// that card, while it was one row and has a heading now, or the other way
+/// round.
+pub(super) fn turned<'a>(
+    worktree: &WorktreeRef,
+    one: bool,
+    cx: &'a Ctx,
+) -> Option<(f32, &'a Card<'a>)> {
+    let swap = (cx.props.swap).filter(|s| s.eases && cx.props.compact)?;
+    let before = card_before(swap, worktree)?;
+    (before.sole_agent().is_some() != one).then_some((swap.done, before))
 }
 
 /// Where a worktree's heading starts.
@@ -236,12 +250,18 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
         None => vec![first],
     };
     let card_id = format!("worktree-card-{}", group.path);
+    let turned = turned(worktree, true, cx);
     line_stack()
         .debug_selector(move || card_id)
-        .children(first)
-        .children(
-            (workers.filter(|w| !w.folded)).map(|w| workers::rows(w, WORKERS_INDENT, true, cx)),
+        .children(turned.map(|(done, before)| ease::goes(card_heading(before, cx), done)))
+        .child(
+            line_stack()
+                .when_some(turned, |d, (done, _)| {
+                    d.ml(style::r(LINE_INDENT * (1. - done)))
+                })
+                .children(first),
         )
+        .children(workers.and_then(|w| workers::body(w, WORKERS_INDENT, true, cx)))
 }
 
 /// The room the row of `a` has for its worktree's stats beside `title`.

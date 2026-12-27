@@ -149,7 +149,7 @@ fn mark(placed: super::Placed) -> gpui::Canvas<()> {
 }
 
 pub(super) fn line(line: &Line, cx: &Ctx) -> AnyElement {
-    line_styled(line, cx, |frame| compact::indented(frame, cx))
+    line_styled(line, cx, |frame| compact::indented(frame, 1., cx))
 }
 
 /// [`line`], its frame passed through `style` first.
@@ -942,7 +942,7 @@ pub(super) fn stray_line(stray: &crate::resources::StrayLine, cx: &Ctx) -> State
         .flatten();
     let (on_click, on_right) = (cx.on_event.clone(), cx.on_event.clone());
     let (click_target, right_target) = (target.clone(), target);
-    compact::indented(line_frame(SharedString::from(id), false), cx)
+    compact::indented(line_frame(SharedString::from(id), false), 1., cx)
         .on_click(move |event: &ClickEvent, window, cx| {
             on_click(
                 SidebarEvent::OpenMenu(click_target.clone(), chasm_ui::menu::press_position(event)),

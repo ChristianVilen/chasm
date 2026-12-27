@@ -711,10 +711,6 @@ pub fn host_header(
         Some(_) => Icon::Server,
         None => Icon::Laptop,
     };
-    let chevron = match state.collapsed {
-        true => Icon::ChevronRight,
-        false => Icon::ChevronDown,
-    };
     let row = div()
         .h(style::r(BAR))
         .pl(style::r(BAR_LEFT))
@@ -751,7 +747,7 @@ pub fn host_header(
         .children(recovery)
         .child({
             let id = format!("host-fold-{host}");
-            super::headings::fold_chevron(chevron)
+            super::headings::fold_chevron(!state.collapsed)
                 .mx_0()
                 .flex_none()
                 // An open host's rows show that it is open.

@@ -34,6 +34,8 @@ mod diagnostics;
 mod dimmed;
 #[cfg(test)]
 mod dimmed_tests;
+#[cfg(test)]
+mod ease_tests;
 mod edit;
 mod link_diff;
 #[cfg(target_os = "linux")]

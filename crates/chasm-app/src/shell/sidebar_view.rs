@@ -260,19 +260,71 @@ pub(super) struct Listed {
     pub keys: Vec<ItemKey>,
     pub items: Rc<Vec<Item>>,
     pub ghost: bool,
+    /// The `Index` snapshot they are from.
+    snapshot: u64,
 }
 
-/// The live rows taking over the afterimage's: see [`sidebar::Swap`].
+impl Listed {
+    /// Whether what `now` lists differently came or went before the user's
+    /// eyes, so it eases in and out: not with a load, another connection,
+    /// profile or way to list the same.
+    fn carries_on(&self, now: &Listed) -> bool {
+        let of = |l: &Listed| {
+            let s = l.listing.borrow_owner();
+            (
+                l.ghost,
+                l.snapshot,
+                s.view.is_some(),
+                s.model.scope.clone(),
+                l.key.1.focused,
+                l.key.7,
+            )
+        };
+        of(self) == of(now)
+    }
+}
+
+/// Rows taking over from the ones before them: see [`sidebar::Swap`].
 struct Handover {
+    /// They are the first live ones, over the afterimage's.
+    launch: bool,
     at: std::time::Instant,
     before: Rc<Listing>,
     was: HashSet<sidebar::LineId>,
     is: HashSet<sidebar::LineId>,
-    /// The live rows there was none of before, by their place.
+    /// The rows there was none of before, by their place.
     new: HashSet<usize>,
     /// The rows there are none of any more and how tall they were, by the
-    /// place of the live row they stood before.
+    /// place of the row they stood before.
     gone: Vec<(usize, Item, gpui::Pixels)>,
+}
+
+impl Handover {
+    /// How long rows take to come and go.
+    fn over(&self) -> Duration {
+        match self.launch {
+            true => super::dimmed::BRIGHTEN,
+            false => crate::style::motion::ROWS,
+        }
+    }
+
+    /// How far along it is, from 0 to 1.
+    fn done(&self) -> f32 {
+        super::dimmed::since(self.at, self.over())
+    }
+}
+
+/// The most rows that make their room as they come. While they have none
+/// the list draws all of them, and those further down are out of view.
+const EASED: usize = 16;
+
+/// Whether rows ease in and out, as far as the build goes. Tests see rows
+/// where they end up, but for those of the easing.
+fn eases() -> bool {
+    #[cfg(test)]
+    return tests::EASES.get();
+    #[cfg(not(test))]
+    true
 }
 
 /// Builds a [`Listed`] section snapshot from one [`Shell`]'s host-local
@@ -324,6 +376,7 @@ pub(super) fn build_listed(key: ListKey, shell: &Shell, cx: &App) -> Listed {
         keys,
         items: Rc::new(items),
         ghost: ghost.is_some(),
+        snapshot: shell.index_seen.1,
     }
 }
 
@@ -482,6 +535,12 @@ impl SidebarView {
         cx.notify();
     }
 
+    /// Whether rows are on their way in or out.
+    #[cfg(test)]
+    pub fn moving(&self) -> bool {
+        self.handover.is_some()
+    }
+
     /// Whether `self.reveal` is already targeting `project`.
     pub fn revealing_project(&self, project: &ProjectId) -> bool {
         self.reveal.as_ref().is_some_and(
@@ -501,6 +560,19 @@ impl SidebarView {
         let Some(reveal) = self.reveal.take() else {
             return;
         };
+        // While rows make room it moves with them, so it is followed, and
+        // is settled once they are done.
+        if self.handover.as_ref().is_some_and(|h| !h.launch) {
+            let view = self.list.viewport_bounds();
+            match reveal.line.span(view.size.height) {
+                Some(line) => {
+                    self.list.scroll_by(sidebar::reveal_distance(line, view));
+                }
+                None => self.list.scroll_to_reveal_item(reveal.item),
+            }
+            self.reveal = Some(reveal);
+            return;
+        }
         let target_project = match &reveal.line.target {
             sidebar::RevealTarget::Project(id) => Some(id.clone()),
             _ => None,
@@ -597,36 +669,48 @@ impl SidebarView {
     fn relist(&mut self, key: ListKey, shell: &Shell, cx: &App) {
         #[cfg(test)]
         tests::LISTINGS.with(|n| n.set(n.get() + 1));
-        let ghost = shell.ghost();
-        let Listed {
-            listing,
-            keys,
-            items,
-            ..
-        } = build_listed(key.clone(), shell, cx);
+        let now = build_listed(key, shell, cx);
+        let (key, keys) = (&now.key, &now.keys);
         let old = self.listed.as_ref().map_or(&[][..], |l| &l.keys[..]);
-        let head = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
+        let head = old.iter().zip(keys).take_while(|(a, b)| a == b).count();
         let (old_rest, new_rest) = (&old[head..], &keys[head..]);
         let tail = (old_rest.iter().rev())
             .zip(new_rest.iter().rev())
             .take_while(|(a, b)| a == b)
             .count();
         self.handover = (self.listed.as_ref())
-            .filter(|l| l.ghost && ghost.is_none() && !cx.reduce_motion())
-            .map(|l| {
-                Rc::new(Handover {
+            .filter(|_| !cx.reduce_motion())
+            .and_then(|l| {
+                let launch = l.ghost && !now.ghost;
+                let was = sidebar::LineId::all(l.listing.borrow_dependent());
+                let is = sidebar::LineId::all(now.listing.borrow_dependent());
+                let kept = l.keys == now.keys;
+                let same = kept && was == is && l.key.1 == now.key.1;
+                if !launch && (same || !eases() || !l.carries_on(&now)) {
+                    // What is still under way carries on, by the places
+                    // of its rows.
+                    return self.handover.clone().filter(|_| kept && !now.ghost);
+                }
+                let below = self.list.viewport_bounds().bottom();
+                Some(Rc::new(Handover {
+                    launch,
                     at: std::time::Instant::now(),
                     before: l.listing.clone(),
-                    was: sidebar::LineId::all(l.listing.borrow_dependent()),
-                    is: sidebar::LineId::all(listing.borrow_dependent()),
+                    was,
+                    is,
                     new: (keys.iter().enumerate())
                         .filter(|(_, key)| !l.keys.contains(key))
                         .map(|(ix, _)| ix)
+                        .take(if launch { usize::MAX } else { EASED })
                         .collect(),
                     gone: (l.keys.iter().zip(l.items.iter()).enumerate())
                         .filter(|(_, (key, _))| !keys.contains(key))
                         .filter_map(|(ix, (_, item))| {
-                            let height = self.list.bounds_for_item(ix)?.size.height;
+                            let bounds = self.list.bounds_for_item(ix)?;
+                            if !launch && bounds.top() >= below {
+                                return None;
+                            }
+                            let height = bounds.size.height;
                             // Before the first row that stayed after it.
                             let next = (l.keys[ix + 1..].iter())
                                 .find_map(|key| keys.iter().position(|k| k == key))
@@ -634,9 +718,8 @@ impl SidebarView {
                             Some((next, *item, height))
                         })
                         .collect(),
-                })
-            })
-            .or_else(|| self.handover.take().filter(|_| ghost.is_none()));
+                }))
+            });
         // The row at the top stays there, unless the list is at its top
         // or focus mode came or went, which starts it at its top.
         let refocused = (self.listed.as_ref()).is_some_and(|l| l.key.1.focused != key.1.focused);
@@ -660,13 +743,7 @@ impl SidebarView {
             .clone()
             .with_uniform_item_height(px(ROW_HINT) * chasm_ui::theme::zoom(cx));
         self.measured = None;
-        self.listed = Some(Listed {
-            key,
-            listing,
-            keys,
-            items,
-            ghost: ghost.is_some(),
-        });
+        self.listed = Some(now);
     }
 }
 
@@ -1013,8 +1090,8 @@ impl Render for SidebarView {
         let Some(listed) = &self.listed else {
             return div().into_any_element();
         };
-        // Rows shrink away while the live ones take over.
-        self.handover = (self.handover.take()).filter(|h| h.at.elapsed() < super::dimmed::BRIGHTEN);
+        // Rows shrink away and others make their room.
+        self.handover = (self.handover.take()).filter(|h| h.at.elapsed() < h.over());
         if self.handover.is_some() {
             self.measured = None;
         }
@@ -1341,9 +1418,12 @@ impl Rows {
                 .map_or(Mark::None, |k| inputs.marks[k].1)
         };
         let menu_ctx = |id: SessionId| inputs.actions.menu_ctx(id, inputs.can_act);
-        let done = (self.handover.as_ref())
-            .map_or(1., |h| super::dimmed::since(h.at, super::dimmed::BRIGHTEN));
-        let swap = self.handover.as_ref().map(|h| sidebar::Swap {
+        let done = self.handover.as_ref().map_or(1., |h| h.done());
+        let launch = self.handover.as_ref().is_some_and(|h| h.launch);
+        let new = (self.handover.as_ref()).is_some_and(|h| h.new.contains(&ix));
+        // A row that comes does so whole, not line by line too.
+        let swap = (self.handover.as_ref().filter(|h| h.launch || !new)).map(|h| sidebar::Swap {
+            eases: !h.launch,
             done,
             before: h.before.borrow_dependent(),
             was: &h.was,
@@ -1389,33 +1469,44 @@ impl Rows {
             swap: swap.as_ref(),
             tone: match inputs.ghost {
                 true => sidebar::Tone::STALE,
-                false => sidebar::Tone(done),
+                false if launch => sidebar::Tone(done),
+                false => sidebar::Tone::LIVE,
             },
             shortcut_offset: 0,
         };
-        let draw = |focus, item| {
+        let draw = |focus, item, props| {
             sidebar::item(
                 focus,
                 item,
-                &props,
+                props,
                 self.on_event.clone(),
                 self.now_ms,
                 window,
             )
         };
-        let row = draw(focus, item);
+        let row = draw(focus, item, &props);
         let Some(handover) = &self.handover else {
             return row;
         };
         let last = ix + 1 == self.items.len();
+        // One that goes does so whole too, as it was.
+        let was = sidebar::Props {
+            swap: props.swap.filter(|_| launch),
+            ..props.clone()
+        };
         let left = |at: usize| {
             (handover.gone.iter().filter(move |(next, ..)| *next == at)).map(|(_, item, height)| {
+                let row = draw(handover.before.borrow_dependent(), *item, &was);
+                if !launch {
+                    return sidebar::goes(row, done);
+                }
                 gpui::div()
                     .w_full()
                     .h(*height * (1. - done))
                     .overflow_hidden()
                     .opacity(1. - done)
-                    .child(draw(handover.before.borrow_dependent(), *item))
+                    .child(row)
+                    .into_any_element()
             })
         };
         div()
@@ -1423,7 +1514,8 @@ impl Rows {
             .flex()
             .flex_col()
             .children(left(ix))
-            .child(match handover.new.contains(&ix) {
+            .child(match new {
+                true if !launch => sidebar::comes(row, done),
                 true => div().w_full().opacity(done).child(row).into_any_element(),
                 false => row,
             })
@@ -1447,6 +1539,8 @@ pub(crate) mod tests {
         pub static RENDERS: Cell<usize> = const { Cell::new(0) };
         /// How many times a sidebar found what it lists on this thread.
         pub static LISTINGS: Cell<usize> = const { Cell::new(0) };
+        /// Rows ease in and out on this thread.
+        pub static EASES: Cell<bool> = const { Cell::new(false) };
         /// How many of its list's rows a sidebar built on this thread.
         pub static ROWS: Cell<usize> = const { Cell::new(0) };
     }

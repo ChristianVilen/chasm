@@ -113,8 +113,11 @@ pub(super) fn tic(child: impl IntoElement) -> Div {
 }
 
 /// The chevron that folds a heading, a larger target than it takes room.
-pub(super) fn fold_chevron(chevron: Icon) -> Div {
-    tic(icon(chevron, style::icon::I10).text_color(style::faint()))
+pub(super) fn fold_chevron(open: bool) -> Div {
+    let chevron = ease::chevron("chevron", open, style::icon::I10, |c| {
+        c.text_color(style::faint())
+    });
+    tic(chevron)
         .size(style::r(20.))
         .mx(style::r(-3.))
         .rounded(style::radius::R6)
@@ -708,11 +711,6 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         name: SharedString::from(project.group.name.clone()),
     };
     let bare = project.bare();
-    let chevron = if folded {
-        Icon::ChevronRight
-    } else {
-        Icon::ChevronDown
-    };
     let editing = cx
         .props
         .renaming
@@ -793,7 +791,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                     .pr(style::r(11.))
                     .children(image.map(folds));
             }
-            let chevron = fold_chevron(chevron).when(bare, |c| c.invisible());
+            let chevron = fold_chevron(!folded).when(bare, |c| c.invisible());
             d.child(folds(chevron)).children(image)
         });
     if git && editing.is_none() {
@@ -1167,15 +1165,10 @@ pub(super) fn quiet_toggle(project: &FocusProject, cx: &Ctx) -> Option<Stateful<
     }
     let on_toggle = cx.on_event.clone();
     let toggle = project.group.id.clone();
-    let chevron = if project.quiet_open {
-        Icon::ChevronDown
-    } else {
-        Icon::ChevronRight
-    };
     Some(
         fold_line(
             SharedString::from(format!("quiet-{}", project.group.id.0)),
-            chevron,
+            project.quiet_open,
         )
         // Six from the card above, with the body's gap.
         .mt(style::r(2.))
@@ -1194,8 +1187,9 @@ pub(super) fn quiet_toggle(project: &FocusProject, cx: &Ctx) -> Option<Stateful<
     )
 }
 
-/// A disclosure line: `chevron`, then what it shows or hides.
-pub(super) fn fold_line(id: SharedString, chevron: Icon) -> Stateful<Div> {
+/// A disclosure line: the chevron, down while `open`, then what it shows
+/// or hides.
+pub(super) fn fold_line(id: SharedString, open: bool) -> Stateful<Div> {
     let group = SharedString::from(format!("{id}-fold"));
     div()
         .id(id)
@@ -1211,11 +1205,10 @@ pub(super) fn fold_line(id: SharedString, chevron: Icon) -> Stateful<Div> {
         .text_color(style::faint())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
-        .child(
-            icon(chevron, style::icon::I10)
-                .text_color(style::faint())
-                .group_hover(group, |s| s.text_color(style::text())),
-        )
+        .child(ease::chevron("chevron", open, style::icon::I10, move |c| {
+            c.text_color(style::faint())
+                .group_hover(group.clone(), |s| s.text_color(style::text()))
+        }))
 }
 
 /// The line over the channel's snoozed sessions, which shows or hides
@@ -1223,22 +1216,17 @@ pub(super) fn fold_line(id: SharedString, chevron: Icon) -> Stateful<Div> {
 pub(super) fn snoozed_heading(focus: &FocusModel, cx: &Ctx) -> Stateful<Div> {
     let open = focus.snoozed_open;
     let on_toggle = cx.on_event.clone();
-    fold_line(
-        "snoozed".into(),
-        if open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        },
-    )
-    .mt(style::r(6.))
-    .on_click(move |_: &ClickEvent, window, cx| on_toggle(SidebarEvent::ToggleSnoozed, window, cx))
-    .child("Snoozed")
-    .child(
-        div()
-            .child(SharedString::from(focus.snoozed.len().to_string()))
-            .beside(style::ty::CAPTION.mono(), style::ty::CAPTION),
-    )
+    fold_line("snoozed".into(), open)
+        .mt(style::r(6.))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            on_toggle(SidebarEvent::ToggleSnoozed, window, cx)
+        })
+        .child("Snoozed")
+        .child(
+            div()
+                .child(SharedString::from(focus.snoozed.len().to_string()))
+                .beside(style::ty::CAPTION.mono(), style::ty::CAPTION),
+        )
 }
 
 /// When snoozed `row` wakes, briefly for its row and in words with its last
