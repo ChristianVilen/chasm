@@ -7,6 +7,7 @@
 // AppKit needs.
 #include "WebView.m"
 #import <Carbon/Carbon.h>
+#import <sqlite3.h>
 
 static NSString *const PAGE =
     @"<!doctype html><style>*{margin:0}body>*{position:absolute;left:0;width:300px;height:40px}"
@@ -682,6 +683,28 @@ static ChasmBrowser *storePage(const char *identifier, const char *sessions) {
     return web;
 }
 
+// Whether local storage of store `identifier` has a value on disk, where
+// WebKit writes it a while after the page set it.
+static BOOL storedOnDisk(const char *identifier) {
+    NSString *dir = [NSHomeDirectory()
+        stringByAppendingFormat:@"/Library/WebKit/web-view-test/WebsiteDataStore/%s", identifier];
+    BOOL found = NO;
+    for (NSString *path in [NSFileManager.defaultManager enumeratorAtPath:dir]) {
+        if (![path.lastPathComponent isEqual:@"localstorage.sqlite3"])
+            continue;
+        sqlite3 *db = NULL;
+        sqlite3_stmt *row = NULL;
+        const char *file = [dir stringByAppendingPathComponent:path].fileSystemRepresentation;
+        if (sqlite3_open_v2(file, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+            sqlite3_prepare_v2(db, "SELECT 1 FROM ItemTable WHERE key='k'", -1, &row, NULL) ==
+                SQLITE_OK)
+            found |= sqlite3_step(row) == SQLITE_ROW;
+        sqlite3_finalize(row);
+        sqlite3_close(db);
+    }
+    return found;
+}
+
 // `fill` signs in on a page of store `mine`; `kept`, in the next process,
 // finds that, but not in store `other`, and clears it under an open page.
 static void testStore(const char *what, const char *mine, const char *mineSessions,
@@ -694,6 +717,9 @@ static void testStore(const char *what, const char *mine, const char *mineSessio
         run(web, @"document.cookie='s=in';localStorage.k='v';0");
         waitUntil(@"another page to be signed in", ^BOOL {
           return [run(second, has) isEqual:@"s=in v"];
+        });
+        waitUntil(@"the value on disk", ^BOOL {
+          return storedOnDisk(mine);
         });
         waitUntil(@"the session's cookies", ^BOOL {
           return [NSFileManager.defaultManager fileExistsAtPath:file];

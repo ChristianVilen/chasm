@@ -627,6 +627,7 @@ mod tests {
             .arg(&test)
             .args(["-framework", "AppKit", "-framework", "WebKit"])
             .args(["-framework", "QuartzCore", "-framework", "Carbon"])
+            .arg("-lsqlite3")
             .output()
             .unwrap();
         assert!(built.status.success(), "{built:?}");
