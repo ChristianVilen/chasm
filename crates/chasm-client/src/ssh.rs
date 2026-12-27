@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use chasm_core::channel::Channel;
 use chasm_core::ipc::IpcStream;
-use chasm_model::{InstanceId, RunSeq, TerminalId};
+use chasm_model::{RunSeq, TerminalId};
 use chasm_protocol::{ClientMsg, Refusal, ServerMsg};
 use chasm_shim_protocol::framing::write_frame;
 use sha2::{Digest, Sha256};
@@ -271,8 +271,6 @@ impl From<io::Error> for SshError {
 #[derive(Default)]
 struct SharedState {
     identity_mismatch: Option<IdentityMismatch>,
-    observed_identity: Option<HostIdentity>,
-    last_instance: Option<InstanceId>,
     stderr_tail: String,
     active: Option<Arc<ActiveProxy>>,
 }
@@ -297,14 +295,6 @@ impl SshHandle {
 
     pub fn identity_mismatch(&self) -> Option<IdentityMismatch> {
         self.lock().identity_mismatch.clone()
-    }
-
-    pub fn observed_identity(&self) -> Option<HostIdentity> {
-        self.lock().observed_identity.clone()
-    }
-
-    pub fn last_instance(&self) -> Option<InstanceId> {
-        self.lock().last_instance
     }
 
     pub fn stderr_tail(&self) -> String {
@@ -337,29 +327,6 @@ impl SshConnector {
 
     pub fn config(&self) -> &SshConfig {
         &self.config
-    }
-
-    /// Updates the pinned `store_id` for deliberate re-pairing and clears any
-    /// prior identity mismatch.
-    pub fn re_pair(&mut self, store_id: String) -> Result<(), String> {
-        validate_store_id(&store_id)?;
-        self.config.pinned_store_id = Some(store_id);
-        self.handle.lock().identity_mismatch = None;
-        Ok(())
-    }
-
-    /// Opens a separate verified SSH stream attached to a remote terminal run.
-    pub fn open_terminal_stream(
-        &self,
-        terminal: TerminalId,
-        run: RunSeq,
-    ) -> Result<RemoteTerminalStream, SshError> {
-        open_terminal_stream(&self.config, terminal, run)
-    }
-
-    /// Runs `chasm bridge --status` over the configured transport.
-    pub fn fetch_status(&self) -> Result<BridgeStatus, SshError> {
-        fetch_status(&self.config)
     }
 }
 
@@ -1110,7 +1077,6 @@ fn read_transfer_frame(
     crate::bridge::polled::read_bulk_frame(
         stdout.as_raw_fd(),
         config.timing.heartbeat_timeout,
-        || false,
         cancel,
     )
 }
@@ -1584,18 +1550,6 @@ fn open_bridge(
 
     let (client_stream, proxy_stream) = IpcStream::pair()?;
     let expected_store_id = ready.store_id.clone();
-    if let Some(h) = &handle {
-        let mut st = h.lock();
-        if let Some(store_id) = &ready.store_id {
-            st.observed_identity = Some(HostIdentity {
-                store_id: store_id.clone(),
-                channel: ready.channel.clone(),
-            });
-        }
-        if let Some(inst) = ready.instance.as_deref().and_then(|s| s.parse().ok()) {
-            st.last_instance = Some(inst);
-        }
-    }
 
     let (child, child_stdin, child_stdout) = proc.into_proxy_parts()?;
     start_proxy(
@@ -2003,9 +1957,7 @@ fn verify_first_server_msg(
         return FirstMsgAction::Reject;
     };
     match msg {
-        ServerMsg::Welcome {
-            store_id, instance, ..
-        } => {
+        ServerMsg::Welcome { store_id, .. } => {
             if store_id.is_empty() {
                 if let Some(h) = handle {
                     h.lock().identity_mismatch = Some(IdentityMismatch::MissingStoreId);
@@ -2022,14 +1974,6 @@ fn verify_first_server_msg(
                     });
                 }
                 return FirstMsgAction::Reject;
-            }
-            if let Some(h) = handle {
-                let mut st = h.lock();
-                st.observed_identity = Some(HostIdentity {
-                    store_id,
-                    channel: expected_channel.to_owned(),
-                });
-                st.last_instance = Some(instance);
             }
             FirstMsgAction::Verified
         }

@@ -1487,18 +1487,14 @@ pub mod polled {
     }
 
     /// Reads one [`BulkFrame`], timing out once nothing arrived for
-    /// `silence`, or as soon as `canceled()`.
+    /// `silence`.
     pub fn read_bulk_frame(
         fd: RawFd,
         silence: Duration,
-        canceled: impl Fn() -> bool,
         stop: &AtomicBool,
     ) -> io::Result<Option<BulkFrame>> {
         let last = Cell::new(Instant::now());
-        let deadline = || match canceled() {
-            true => Some(Instant::now()),
-            false => Some(last.get() + silence),
-        };
+        let deadline = || Some(last.get() + silence);
         let heard = || last.set(Instant::now());
         read_payload(fd, MAX_BULK_CHUNK_LEN as u32 + 9, deadline, heard, stop)?
             .map(|payload| decode_bulk_frame(&payload))
@@ -1854,7 +1850,7 @@ mod tests {
         });
         let silence = Duration::from_millis(500);
         let stop = AtomicBool::new(false);
-        let err = polled::read_bulk_frame(ours.as_raw_fd(), silence, || false, &stop).unwrap_err();
+        let err = polled::read_bulk_frame(ours.as_raw_fd(), silence, &stop).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() >= Duration::from_millis(400) + silence);
         let (_theirs, quiet) = sender.join().unwrap();

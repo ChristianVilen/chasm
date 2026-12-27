@@ -172,8 +172,7 @@ pub(crate) fn read_answer(
     canceled: &AtomicBool,
 ) -> Result<BulkFrame, SshError> {
     use std::os::unix::io::AsRawFd;
-    let frame =
-        crate::bridge::polled::read_bulk_frame(stdout.as_raw_fd(), stall, || false, canceled)?;
+    let frame = crate::bridge::polled::read_bulk_frame(stdout.as_raw_fd(), stall, canceled)?;
     frame.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof).into())
 }
 

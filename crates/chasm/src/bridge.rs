@@ -917,7 +917,7 @@ fn next_bulk_frame(stall: Duration) -> io::Result<Option<BulkFrame>> {
         use std::os::unix::io::AsRawFd;
         let stop = AtomicBool::new(false);
         let stdin = io::stdin().as_raw_fd();
-        chasm_client::bridge::polled::read_bulk_frame(stdin, stall, || false, &stop)
+        chasm_client::bridge::polled::read_bulk_frame(stdin, stall, &stop)
     }
     #[cfg(not(unix))]
     {
@@ -1781,8 +1781,7 @@ fn run_transfer_upload(
     let mut pinged = Instant::now();
     loop {
         #[cfg(unix)]
-        let read_res =
-            chasm_client::bridge::polled::read_bulk_frame(stdin_fd, hb_timeout, || false, &stop);
+        let read_res = chasm_client::bridge::polled::read_bulk_frame(stdin_fd, hb_timeout, &stop);
         #[cfg(not(unix))]
         let read_res = chasm_client::bridge::read_bulk_frame(&mut stdin_lock);
         let frame = match read_res {
