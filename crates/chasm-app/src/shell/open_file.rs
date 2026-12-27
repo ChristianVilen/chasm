@@ -22,7 +22,8 @@ impl Shell {
         let current = (self.file_in_view(cx))
             .and_then(|(path, ..)| Some(path.strip_prefix(&root).ok()?.to_str()?.to_owned()));
         let restore = window.focused(cx);
-        let picker = cx.new(|cx| FilePicker::new(root.clone(), recent, current, window, cx));
+        let host = self.host.id().clone();
+        let picker = cx.new(|cx| FilePicker::new(host, root.clone(), recent, current, window, cx));
         let events = cx.subscribe_in(
             &picker,
             window,

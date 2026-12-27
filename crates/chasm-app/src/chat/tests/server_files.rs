@@ -240,6 +240,25 @@ fn an_image_a_call_read_comes_from_the_server(cx: &mut TestAppContext) {
     });
 }
 
+/// The file picker lists the files that the server does.
+#[gpui::test]
+fn the_picker_finds_the_servers_files(cx: &mut TestAppContext) {
+    let here = tempfile::tempdir().unwrap();
+    std::fs::write(here.path().join("main-here.rs"), "").unwrap();
+    let (it, _, mut cx) = chat_in(here.path(), Vec::new(), cx);
+    let cx = &mut cx;
+    let there = here.path().join("main-there.rs");
+    it.server.serve(there.to_str().unwrap(), b"x", 1);
+    let host = it.chat.read_with(cx, |chat, cx| chat.host_id(cx));
+    let root = here.path().to_owned();
+    let picker = cx.update(|window, cx| {
+        cx.new(|cx| crate::file_picker::FilePicker::new(host, root, Vec::new(), None, window, cx))
+    });
+    cx.run_until_parked();
+    let found = picker.update(cx, |picker, cx| picker.find("main", cx));
+    assert_eq!(found, ["main-there.rs"]);
+}
+
 /// Hashes are the server's commits, asked for together, even where this
 /// machine has a repository at the same path that names others.
 #[gpui::test]

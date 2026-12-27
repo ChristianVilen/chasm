@@ -203,6 +203,9 @@ impl Shell {
                 return (self.selected_worktree().is_none())
                     .then(|| "No worktree is selected to open a file from.".into());
             }
+            Cmd::SearchFiles if !self.host.id().is_local() => {
+                return why("Files on a server can't be searched for text.");
+            }
             Cmd::SearchFiles => {
                 return (self.selected_worktree().is_none())
                     .then(|| "No worktree is selected to search the files of.".into());

@@ -20,6 +20,7 @@ use gpui::{
 use crate::chooser::{self, Confirm, ConfirmOther, Dismiss, Next, Previous, key_hint};
 use crate::file_search::{self, Query};
 use crate::files::{Changed, FileIndex, Paths};
+use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
 use crate::style;
@@ -86,6 +87,8 @@ impl Row {
 }
 
 pub struct FilePicker {
+    /// The machine `root` is on.
+    host: HostId,
     root: PathBuf,
     /// The files opened lately, the latest first.
     recent: Vec<String>,
@@ -125,6 +128,7 @@ impl Focusable for FilePicker {
 
 impl FilePicker {
     pub fn new(
+        host: HostId,
         root: PathBuf,
         recent: Vec<String>,
         current: Option<String>,
@@ -141,6 +145,7 @@ impl FilePicker {
         let index = FileIndex::global(cx);
         let read = cx.observe(&index, |this, _, cx| this.files_changed(cx));
         let mut this = Self {
+            host,
             root,
             recent,
             current,
@@ -162,12 +167,19 @@ impl FilePicker {
         this
     }
 
+    /// Types `text` and gives the files found.
+    #[cfg(test)]
+    pub fn find(&mut self, text: &str, cx: &mut Context<Self>) -> Vec<String> {
+        self.query.update(cx, |e, cx| e.set_text(text, cx));
+        self.query_changed(cx);
+        self.rows.iter().map(|r| r.path.clone()).collect()
+    }
+
     /// Takes the files as last read: their names as soon as they are in,
     /// then what changed. The highlighted file stays so.
     fn files_changed(&mut self, cx: &mut Context<Self>) {
-        let (names, changes) = FileIndex::global(cx).update(cx, |index, cx| {
-            (index.citations(&self.root, cx), index.paths(&self.root, cx))
-        });
+        let (names, changes) =
+            FileIndex::global(cx).update(cx, |index, cx| index.on(&self.host, &self.root, cx));
         self.names = names.or(self.names.take());
         self.changes = changes.or(self.changes.take());
         let kept = (self.answered)
@@ -450,6 +462,7 @@ impl Render for FilePicker {
                 align: crate::sheet::ModalAlign::Top(0.13),
                 clip: true,
                 stop_panel_click: true,
+                in_place: false,
             },
             window,
             |panel| {
