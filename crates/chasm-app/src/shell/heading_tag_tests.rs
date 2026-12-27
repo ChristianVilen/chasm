@@ -195,3 +195,45 @@ fn what_landed_keeps_the_card_away(cx: &mut TestAppContext) {
     let tag = bounds(cx, LANDED).center();
     assert!(!carded(cx, tag));
 }
+
+/// The main checkout beside a remote branch it is `behind`, or whose last
+/// check failed.
+fn main_beside(behind: Option<u64>) -> Row {
+    let mut row = worktree("p", "/repo", Some("main"), true);
+    if let Row::Worktree(w) = &mut row {
+        w.upstream = Some(chasm_protocol::UpstreamRow {
+            name: "origin/main".into(),
+            behind,
+            ahead: 0,
+            failed: behind.is_none(),
+            checked_ms: None,
+        });
+    }
+    row
+}
+
+#[gpui::test]
+fn the_count_behind_holds_still_and_clear_of_the_buttons(cx: &mut TestAppContext) {
+    let (_, cx) = shown(cx, "dev", false, |_| main_beside(Some(12)));
+    let still = bounds(cx, "behind-/repo");
+    let heading = bounds(cx, "worktree-/repo");
+    assert!(still.right() <= heading.right());
+    assert!(!carded(cx, still.center()), "its tooltip shows instead");
+    assert_eq!(bounds(cx, "behind-/repo"), still);
+    assert!(still.right() <= bounds(cx, "new-agent-/repo").left());
+}
+
+/// Nothing runs in the main checkout, which otherwise has no card.
+#[gpui::test]
+fn a_failed_check_has_a_card_even_where_nothing_runs(cx: &mut TestAppContext) {
+    let failed: [(Tag, bool); 2] = [
+        (|_| main_beside(None), true),
+        (|_| main_beside(Some(0)), false),
+    ];
+    for (tag, shows) in failed {
+        let (_, cx) = shown(cx, "dev", false, tag);
+        let heading = bounds(cx, "worktree-/repo");
+        let name = point(heading.left() + px(30.), heading.center().y);
+        assert_eq!(carded(cx, name), shows);
+    }
+}

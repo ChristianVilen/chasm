@@ -371,6 +371,7 @@ mod tests {
                 commits: 0,
                 committed_ms: None,
                 created_ms: None,
+                upstream: None,
                 pr: pr.then(|| PullRequest {
                     number: 7,
                     url: "https://example.com/pr/7".into(),

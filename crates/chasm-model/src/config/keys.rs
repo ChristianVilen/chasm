@@ -282,6 +282,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "set-up-git",
     "rebase-worktree",
     "merge-worktree",
+    "update-main",
     "merge-and-remove-worktree",
     "copy-branch-name",
     "rename-session",

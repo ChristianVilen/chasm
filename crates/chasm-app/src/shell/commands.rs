@@ -344,6 +344,7 @@ impl Shell {
             }
             Cmd::RebaseWorktree => self.rebase_blocked().and_then(why),
             Cmd::MergeWorktree => self.merge_blocked().and_then(why),
+            Cmd::UpdateMain => self.update_blocked().and_then(why),
             Cmd::MergeAndRemoveWorktree => self.merge_and_remove_blocked().and_then(why),
             Cmd::SetUpGit => {
                 let in_view = self
@@ -585,6 +586,7 @@ impl Shell {
             sidebar_hidden: self.sidebar_hidden,
             folder: group.is_some_and(|w| w.folder),
             base: group.and_then(|w| w.base.clone()),
+            update_source: self.update_source(),
             unread: (self.acted_agents(cx).ok())
                 .and_then(|rows| crate::sidebar::menu::read_op(rows.first()?))
                 == Some(crate::actions::focus::FocusOp::MarkRead),

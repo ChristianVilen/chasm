@@ -308,6 +308,7 @@ mod tests {
                 created_ms: None,
                 pr: None,
                 issue: None,
+                upstream: None,
             }),
             session(1, Some("p"), "/a", SessionStatus::Idle {}),
             session(2, Some("p"), "/a", SessionStatus::Working {}),

@@ -799,11 +799,17 @@ impl Shared {
     pub fn focused(&self) {
         let _ = self.publisher.prs.send(publish::pr::PrMsg::Focused);
         self.inbox(publish::inbox::InboxMsg::Focused);
+        self.upstreams(publish::upstream::UpstreamMsg::Focused);
     }
 
     /// Tells the inbox thread `msg`.
     pub(crate) fn inbox(&self, msg: publish::inbox::InboxMsg) {
         let _ = self.publisher.inbox.send(msg);
+    }
+
+    /// Tells the thread that checks main checkouts for new commits `msg`.
+    pub(crate) fn upstreams(&self, msg: publish::upstream::UpstreamMsg) {
+        let _ = self.publisher.upstreams.send(msg);
     }
 
     /// Whether any session is being resumed.

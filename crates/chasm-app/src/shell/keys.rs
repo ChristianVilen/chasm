@@ -120,6 +120,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::ClearBrowserData
         | Cmd::RebaseWorktree
         | Cmd::MergeWorktree
+        | Cmd::UpdateMain
         | Cmd::MergeAndRemoveWorktree
         | Cmd::CopyBranchName
         | Cmd::OpenProject
@@ -516,6 +517,7 @@ impl Shell {
             }
             Cmd::RebaseWorktree => self.rebase_worktree(cx),
             Cmd::MergeWorktree => self.merge_worktree(cx),
+            Cmd::UpdateMain => self.update_main(cx),
             Cmd::MergeAndRemoveWorktree => {
                 if let Some(worktree) = self.selected_worktree() {
                     self.pending_sheet = Some(PendingSheet::Remove {

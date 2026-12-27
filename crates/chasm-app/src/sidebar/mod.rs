@@ -23,6 +23,7 @@ pub(crate) mod sample;
 pub mod snooze_time;
 pub(crate) mod stats;
 pub mod traversal;
+pub(crate) mod upstream;
 mod workers;
 pub mod worktree_hover;
 
@@ -183,6 +184,9 @@ pub enum SidebarEvent {
     /// A diff stat of a worktree's line: its changes panel at the scope
     /// the stat counts.
     OpenChanges(WorktreeRef, chasm_protocol::ChangeScope),
+    /// The count of commits a main checkout is behind: brings it up to
+    /// date.
+    UpdateMain(WorktreeRef),
     NewAgentIn(WorktreeRef),
     NewShell(WorktreeRef),
     /// The + of a project's heading.
@@ -302,6 +306,8 @@ pub struct WorktreeOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorktreeOpState {
     Merging,
+    /// It moves forward to its remote branch.
+    Updating,
     Removing,
     /// It stopped for the user to look at what is there now.
     Review,
@@ -314,7 +320,7 @@ impl WorktreeOpState {
     fn running(self) -> bool {
         matches!(
             self,
-            Self::Merging | Self::Removing | Self::Setup(Setup::Running)
+            Self::Merging | Self::Updating | Self::Removing | Self::Setup(Setup::Running)
         )
     }
 }
@@ -2261,6 +2267,14 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         let (carded, worktree) = (cx.props.peek.carded.clone(), worktree.clone());
         Rc::new(move |cx| carded(&worktree, cx))
     };
+    // The rows of a chasmd that isn't there say nothing of now.
+    let behind = (op.is_none() && acts && !cx.props.offline)
+        .then(|| {
+            let room = stats::Room::heading(group, stats_width).numbers;
+            upstream::tag(group, worktree, room, cx)
+        })
+        .flatten();
+    let stats_width = stats_width - behind.as_ref().map_or(0., |(_, takes)| *takes);
     let room = stats::Room::heading(group, stats_width);
     let diff =
         stats::view(group, worktree, room, carded, cx).filter(|_| op.is_none() && landed.is_none());
@@ -2408,6 +2422,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         )
         .children(diff)
         .children(landed)
+        .children(behind.map(|(tag, _)| tag))
         .children(op.map(|op| {
             let tag = op_tag(op, worktree, cx);
             // The card tells of a merge; anything else has a tooltip.
@@ -2537,6 +2552,7 @@ fn op_text(op: &WorktreeOp, now_ms: i64) -> (String, Rgba) {
                 WorktreeOpState::Setup(Setup::Failed) => (op.detail.as_str(), style::fail()),
                 WorktreeOpState::Setup(Setup::Interrupted) => (op.detail.as_str(), style::wait()),
                 WorktreeOpState::Merging => ("merging…", style::muted()),
+                WorktreeOpState::Updating => ("updating…", style::muted()),
                 WorktreeOpState::Removing => ("removing…", style::muted()),
                 WorktreeOpState::Review => ("review", style::wait()),
                 WorktreeOpState::MergeFailed => ("merge failed", style::fail()),

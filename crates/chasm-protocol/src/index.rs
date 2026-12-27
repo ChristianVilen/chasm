@@ -724,6 +724,33 @@ pub struct WorktreeRow {
     /// the project is of that issue's repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<u64>,
+    /// How the main checkout's branch stands to the remote branch it
+    /// tracks; absent for other worktrees, one that tracks none, and until
+    /// read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<UpstreamRow>,
+}
+
+/// The remote branch a main checkout's branch tracks. chasmd asks the
+/// remote for new commits every few minutes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpstreamRow {
+    /// `<remote>/<branch>`, such as `origin/main`.
+    pub name: String,
+    /// The commits it has that the branch lacks; absent until the remote
+    /// answered, and while the last check failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u64>,
+    /// The commits the branch has that it lacks.
+    #[serde(default, skip_serializing_if = "no_commits")]
+    pub ahead: u64,
+    /// The last check failed.
+    #[serde(default)]
+    pub failed: bool,
+    /// With `failed`, when the remote last answered, in Unix milliseconds;
+    /// absent if it hasn't since chasmd started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_ms: Option<i64>,
 }
 
 /// A merge of a worktree's branch, keyed by the action that asked for it:

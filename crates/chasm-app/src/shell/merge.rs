@@ -169,6 +169,14 @@ impl Shell {
                 ops.insert(m.worktree.clone(), op);
             }
         }
+        for u in self.updating.values() {
+            ops.entry(u.worktree.clone()).or_insert_with(|| WorktreeOp {
+                state: WorktreeOpState::Updating,
+                detail: format!("Updating {}", u.label),
+                sheet: false,
+                merge: None,
+            });
+        }
         // The merge a removal runs first shows as any other does.
         let with_merge = |mut op: WorktreeOp, ops: &HashMap<WorktreeRef, WorktreeOp>, w| {
             if op.state == WorktreeOpState::Merging {

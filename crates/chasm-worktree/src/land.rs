@@ -1051,6 +1051,35 @@ pub fn rebase(
     })
 }
 
+/// Moves the branch checked out in `dir` and its files forward to `commit`,
+/// or fails with nothing changed.
+pub fn fast_forward(tools: &Tools, dir: &Path, commit: &str) -> Result<(), String> {
+    // An ignored file the commit tracks stops it rather than being
+    // replaced: it may be the user's local config.
+    let args = [
+        "merge",
+        "--ff-only",
+        "--no-overwrite-ignore",
+        "--end-of-options",
+        commit,
+    ];
+    git::run_leased(tools, dir, args)?;
+    Ok(())
+}
+
+/// The paths that differ between `from` and `to`, both of a renamed file.
+pub fn changed_paths(
+    tools: &Tools,
+    dir: &Path,
+    from: &str,
+    to: &str,
+) -> Result<std::collections::HashSet<String>, String> {
+    let args = ["diff", "--name-only", "--no-renames", "-z", from, to, "--"];
+    let out = git::text(tools, dir, args)?;
+    let paths = out.split('\0').filter(|p| !p.is_empty());
+    Ok(paths.map(str::to_owned).collect())
+}
+
 /// Moves `target` from `before` to `after`, in its worktree if it has one.
 fn advance(
     tools: &Tools,
@@ -1062,19 +1091,7 @@ fn advance(
     branch: &str,
 ) -> Result<(), String> {
     match target_dir {
-        // An ignored file the branch starts tracking stops the merge
-        // rather than being replaced: it may be the user's local config.
-        Some(dir) => git::run_leased(
-            tools,
-            dir,
-            [
-                "merge",
-                "--ff-only",
-                "--no-overwrite-ignore",
-                "--end-of-options",
-                after,
-            ],
-        ),
+        Some(dir) => return fast_forward(tools, dir, after),
         None => {
             let reference = format!("refs/heads/{target}");
             let message = format!("chasm worktree merge: fast-forward {target} to {branch}");

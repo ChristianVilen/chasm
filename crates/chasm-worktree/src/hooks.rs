@@ -177,10 +177,11 @@ pub fn watch_git(
         {
             return;
         }
-        if line.starts_with("ssh: ") {
-            fatal.get_or_insert_with(|| line.to_owned());
-        } else if let Some(said) = line.strip_prefix("fatal: ") {
+        if let Some(said) = line.strip_prefix("fatal: ") {
             fatal.get_or_insert_with(|| said.to_owned());
+        } else if line.starts_with("ssh: ") || crate::publish::wants_sign_in(line) {
+            // ssh's own reason, before git's that it couldn't read.
+            fatal.get_or_insert_with(|| line.to_owned());
         } else if let Some(said) = line.strip_prefix("error: ") {
             error.get_or_insert_with(|| said.to_owned());
         }

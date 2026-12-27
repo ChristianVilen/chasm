@@ -2115,6 +2115,7 @@ pub(crate) mod tests {
                 created_ms: None,
                 pr: None,
                 issue: None,
+                upstream: None,
             }));
             for _ in 0..agents {
                 let status = if n < working {
@@ -3270,6 +3271,7 @@ pub(crate) mod tests {
                 created_ms: None,
                 pr: None,
                 issue: None,
+                upstream: None,
             }));
             all_rows.push(Row::Session(chasm_protocol::SessionSummary {
                 id: format!("000000000000000000000000{:02}", i + 1)

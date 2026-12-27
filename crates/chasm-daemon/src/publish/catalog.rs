@@ -46,6 +46,7 @@ use chasm_protocol::{DiffStat, ProjectId, ProjectKind, ProjectRow, WorktreeRow};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::global::{GlobalMsg, WorktreeDiffs};
+use super::upstream::{Main, UpstreamMsg};
 use crate::asks::{Aside, LIMIT};
 use crate::watch::{RETRY, Stamp, Watches};
 
@@ -808,6 +809,7 @@ pub(crate) fn spawn(
     db_path: PathBuf,
     global: Sender<GlobalMsg>,
     prs: Sender<super::pr::PrMsg>,
+    upstreams: Sender<UpstreamMsg>,
     settings: Arc<crate::config::Settings>,
     watches: Arc<Watches>,
     rx: Receiver<Load>,
@@ -828,7 +830,13 @@ pub(crate) fn spawn(
             db,
             db_path,
             spare: None,
-            diffs: spawn_diffs(tools.clone(), settings.clone(), watches, global.clone()),
+            diffs: spawn_diffs(
+                tools.clone(),
+                settings.clone(),
+                watches,
+                global.clone(),
+                upstreams,
+            ),
             images: super::images::spawn(tools.clone(), global.clone()),
             trees: super::trees::Trees::new(global.clone()),
             tools,
@@ -1052,6 +1060,29 @@ impl Followed {
         (self.fresh || self.previous.as_ref() != Some(&snapshot) || retry).then_some(snapshot)
     }
 
+    /// The main checkout, if its project was just loaded or, by `current`,
+    /// its branches, refs or git config moved since the last read.
+    fn main_moved(&self, current: &Snapshot) -> Option<Main> {
+        let main = self.catalog.worktrees.first().filter(|w| !w.bare)?;
+        let refs = |s: &Snapshot| {
+            s.stamps
+                .first()
+                .copied()
+                .flatten()
+                .map(|s| (s.heads, s.shared))
+        };
+        let moved = self.fresh
+            || self
+                .previous
+                .as_ref()
+                .is_none_or(|p| refs(p) != refs(current));
+        moved.then(|| Main {
+            root: self.catalog.project.root.clone(),
+            git_dir: self.catalog.project.git_dir.clone(),
+            branch: main.branch_name().map(str::to_owned),
+        })
+    }
+
     fn read(&mut self, tools: &Tools, snapshot: Snapshot) -> GlobalMsg {
         // Only acknowledge observations taken before git runs. A change
         // during the read must still differ on the next poll.
@@ -1257,6 +1288,7 @@ fn spawn_diffs(
     settings: Arc<crate::config::Settings>,
     watches: Arc<Watches>,
     global: Sender<GlobalMsg>,
+    upstreams: Sender<UpstreamMsg>,
 ) -> Sender<(ProjectId, u64, Catalog)> {
     let (tx, rx) = mpsc::channel::<(ProjectId, u64, Catalog)>();
     thread::spawn(move || {
@@ -1288,6 +1320,10 @@ fn spawn_diffs(
                 }
                 continue;
             };
+            if let Some(main) = entry.main_moved(&snapshot) {
+                let project = entry.project.clone();
+                let _ = upstreams.send(UpstreamMsg::Moved { project, main });
+            }
             if global.send(entry.read(&tools, snapshot)).is_err() {
                 return;
             }
@@ -1492,6 +1528,7 @@ fn registered(
             created_ms: checked_out_ms(&w.path),
             pr: None,
             issue: None,
+            upstream: None,
         })
         .collect();
     Ok((row, worktrees, Some(catalog)))
@@ -1580,6 +1617,7 @@ fn folder_worktree(row: &ProjectRow) -> WorktreeRow {
         created_ms: None,
         pr: None,
         issue: None,
+        upstream: None,
     }
 }
 

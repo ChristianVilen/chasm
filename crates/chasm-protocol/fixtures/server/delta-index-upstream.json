@@ -1,0 +1,45 @@
+{
+  "Delta": {
+    "sub": 1,
+    "seq": 4,
+    "ops": [
+      {
+        "Upsert": {
+          "Worktree": {
+            "project": "p-acme",
+            "path": "/Users/me/code/acme",
+            "branch": "main",
+            "head": "177e110a",
+            "main": true,
+            "locked": false,
+            "prunable": false,
+            "upstream": {
+              "name": "origin/main",
+              "behind": 3,
+              "ahead": 1,
+              "failed": false
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Worktree": {
+            "project": "p-chasm",
+            "path": "/Users/me/code/chasm",
+            "branch": "main",
+            "head": "177e110a",
+            "main": true,
+            "locked": false,
+            "prunable": false,
+            "upstream": {
+              "name": "origin/main",
+              "failed": true,
+              "checked_ms": 1765000000000
+            }
+          }
+        }
+      }
+    ]
+  }
+}

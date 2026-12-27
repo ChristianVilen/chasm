@@ -373,7 +373,7 @@ pub(crate) fn describe(group: &WorktreeGroup, base: style::ty::Type) -> Option<S
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// What a heading in a sidebar `width` px wide shows.
@@ -389,7 +389,7 @@ mod tests {
         }
     }
 
-    fn group(
+    pub(in crate::sidebar) fn group(
         label: &str,
         diff: Option<DiffStat>,
         uncommitted: Option<DiffStat>,
@@ -408,6 +408,7 @@ mod tests {
             commits,
             pr: None,
             issue: None,
+            upstream: None,
             committed_ms: None,
             created_ms: None,
             sessions_ms: None,

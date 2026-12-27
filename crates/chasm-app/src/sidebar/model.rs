@@ -243,6 +243,9 @@ pub struct WorktreeGroup {
     pub pr: Option<PullRequest>,
     /// The GitHub issue it was made for.
     pub issue: Option<Issue>,
+    /// How the main checkout's branch stands to its remote branch; see
+    /// [`WorktreeRow::upstream`].
+    pub upstream: Option<chasm_protocol::UpstreamRow>,
     /// When its HEAD commit was made; see [`WorktreeRow::committed_ms`].
     pub committed_ms: Option<i64>,
     /// When it was checked out; see [`WorktreeRow::created_ms`].
@@ -816,6 +819,7 @@ impl SidebarModel {
                         url: (project.github.as_ref())
                             .map(|g| format!("{}/issues/{number}", g.url.trim_end_matches('/'))),
                     }),
+                    upstream: w.upstream.clone(),
                     committed_ms: w.committed_ms,
                     created_ms: w.created_ms,
                     sessions_ms: reuse.and_then(|archive| {
@@ -1410,6 +1414,7 @@ pub(crate) mod tests {
             created_ms: None,
             pr: None,
             issue: None,
+            upstream: None,
         })
     }
 

@@ -258,6 +258,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         shared.publish(GlobalMsg::Workspace);
         // Some of these list a project.
         shared.inbox(InboxMsg::Listed);
+        shared.upstreams(crate::publish::upstream::UpstreamMsg::Listed);
     }
     let (done, queued) = mpsc::channel();
     let ack = Ack {

@@ -192,7 +192,8 @@ fn see(tools: &Tools, dir: &Path, push: &Push<'_>, deadline: Instant) {
     }
 }
 
-fn wants_sign_in(error: &str) -> bool {
+/// Whether git failed with `error` for want of a sign-in it can't ask for.
+pub fn wants_sign_in(error: &str) -> bool {
     [
         "Authentication failed",
         "could not read Username",

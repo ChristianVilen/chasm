@@ -13,16 +13,17 @@
 //! the action sent again is decided anew.
 //!
 //! Every write but a push holds the worktree ([`Hold`]) and refuses while
-//! an agent works there. A push names the commits on both sides, so
+//! an agent works there, unless an update was told to go on. A push names the commits on both sides, so
 //! nothing else done in the worktree can change what it does.
 
 use chasm_catalog::changes::{End, Patch, Whitespace};
 use chasm_protocol::{
     Discard, GitAct, GitDone, GitRefused, GitState, MAX_CHANGED_FILES, PushRefused, Returned,
-    SeenFile, SeenRebase, SeenRemote, SetAside, WorktreeRef,
+    SeenFile, SeenRebase, SeenRemote, SetAside, UpdateRefused, WorktreeRef,
 };
 use chasm_worktree::changeset::{self, Change, Dirty, HunkRef, Kept, Kind, PutError, Scan, Side};
-use chasm_worktree::{history, land as landing, merge, publish, rebase as rebasing};
+use chasm_worktree::hooks::{FailKind, StepCtx};
+use chasm_worktree::{fetch, history, land as landing, merge, publish, rebase as rebasing};
 
 use super::land::{Hold, agent_at_work_or_starting, busy_with, check_failed, located};
 use super::*;
@@ -33,6 +34,9 @@ const KEEP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// How long a push may run.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// How long git may take to count a branch's commits.
+const COUNT: Duration = Duration::from_secs(60);
 
 type Done = Result<Created, Rejection>;
 
@@ -1099,10 +1103,23 @@ fn holding(
     from: Option<SessionId>,
     write: impl FnOnce(&Work<'_>, &Catalog, &chasm_catalog::Worktree) -> Done,
 ) -> Result<Option<Created>, Rejection> {
+    holding_under(shared, id, action, worktree, from, false, write)
+}
+
+/// [`holding`], with `busy` whoever works there.
+fn holding_under(
+    shared: &Arc<Shared>,
+    id: ActionId,
+    action: &Action,
+    worktree: &WorktreeRef,
+    from: Option<SessionId>,
+    busy: bool,
+    write: impl FnOnce(&Work<'_>, &Catalog, &chasm_catalog::Worktree) -> Done,
+) -> Result<Option<Created>, Rejection> {
     let path = Path::new(&worktree.path);
     let mut hold = Hold::new(shared, id);
     hold.add(path, CheckoutRole::Source)?;
-    if let Some(at_work) = agent_at_work_or_starting(shared, path, from).map_err(failed)? {
+    if !busy && let Some(at_work) = agent_at_work_or_starting(shared, path, from).map_err(failed)? {
         return Err(reason(busy_with(path, at_work, None)));
     }
     let (catalog, found, tools) = located(shared, worktree).map_err(reason)?;
@@ -1143,6 +1160,9 @@ pub(crate) fn act(
     {
         return push(shared, worktree, branch, head, to, *replace).map(Some);
     }
+    if let GitAct::Update { branch, busy } = act {
+        return update(shared, id, action, worktree, branch, *busy);
+    }
     holding(shared, id, action, worktree, None, |w, _, _| match act {
         GitAct::Discard { head, branch, what } => {
             w.discard(head.as_deref(), branch.as_deref(), what)
@@ -1153,7 +1173,7 @@ pub(crate) fn act(
         GitAct::ContinueRebase { version } => w.go_on(version),
         GitAct::AbortRebase { version } => w.abort(version),
         GitAct::CreateBranch { name, head } => w.create_branch(name, head),
-        GitAct::Push { .. } => unreachable!("done above"),
+        GitAct::Push { .. } | GitAct::Update { .. } => unreachable!("done above"),
     })
 }
 
@@ -1175,6 +1195,131 @@ pub(crate) fn rebase(
     };
     holding(shared, id, action, worktree, *from, |w, catalog, found| {
         w.rebase(&catalog.project, found, onto.as_deref(), seen)
+    })
+}
+
+/// What an update of a branch would do.
+enum Ahead {
+    /// It has every commit of the remote's `from`.
+    None { from: String },
+    /// It moves `commits` forward to `to`.
+    By {
+        from: String,
+        to: String,
+        commits: u64,
+    },
+}
+
+fn not_updated(why: UpdateRefused) -> Rejection {
+    Rejection::Git(GitRefused::Update(why))
+}
+
+/// How `branch`, checked out in `dir`, stands to its remote branch as last
+/// fetched.
+fn ahead(tools: &Tools, dir: &Path, branch: &str) -> Result<Ahead, Rejection> {
+    let by = Instant::now() + COUNT;
+    let up = chasm_catalog::upstream::upstream(tools, dir, branch, by).map_err(failed)?;
+    let up = up.ok_or_else(|| {
+        not_updated(UpdateRefused::Untracked {
+            branch: branch.to_owned(),
+        })
+    })?;
+    let from = up.of.name();
+    match (up.behind, up.ahead) {
+        (0, _) => Ok(Ahead::None { from }),
+        (commits, 0) => {
+            let to = chasm_catalog::upstream::tip(tools, dir, &up.of, by).map_err(failed)?;
+            Ok(Ahead::By { from, to, commits })
+        }
+        (behind, ahead) => Err(not_updated(UpdateRefused::Diverged {
+            branch: branch.to_owned(),
+            from,
+            ahead,
+            behind,
+        })),
+    }
+}
+
+/// [`GitAct::Update`]. The remote is asked before the worktree is held, so
+/// that merges into it don't wait for a network.
+fn update(
+    shared: &Arc<Shared>,
+    id: ActionId,
+    action: &Action,
+    worktree: &WorktreeRef,
+    branch: &str,
+    busy: bool,
+) -> Result<Option<Created>, Rejection> {
+    let (catalog, found, tools) = located(shared, worktree).map_err(reason)?;
+    let dir = &found.path;
+    if found.branch_name() != Some(branch) {
+        return Err(changed(vec!["HEAD".into()]));
+    }
+    let by = Instant::now() + COUNT;
+    let up = chasm_catalog::upstream::upstream(&tools, dir, branch, by).map_err(failed)?;
+    let Some(of) = up.map(|up| up.of) else {
+        return Err(not_updated(UpdateRefused::Untracked {
+            branch: branch.to_owned(),
+        }));
+    };
+    let mut ctx = StepCtx {
+        tools: &tools,
+        timeout: fetch::FOR_USER.limit,
+        stop: &AtomicBool::new(false),
+        on_line: &mut |_| {},
+        on_progress: &mut |_| {},
+        on_spawn: &mut |_| {},
+    };
+    let git_dir = &catalog.project.git_dir;
+    fetch::refresh(git_dir, dir, &of, fetch::FOR_USER, &mut ctx).map_err(|e| {
+        let (from, message) = (of.name(), e.message);
+        not_updated(match e.kind {
+            FailKind::TimedOut => UpdateRefused::Unreachable {
+                from,
+                message: "the remote didn't answer in time".into(),
+            },
+            _ if publish::wants_sign_in(&message) => UpdateRefused::SignIn { from, message },
+            _ => UpdateRefused::Unreachable { from, message },
+        })
+    })?;
+    shared.upstreams(crate::publish::upstream::UpstreamMsg::Fetched(
+        worktree.project.clone(),
+    ));
+    let updated = |from, commits| {
+        Created::Git(GitDone::Updated {
+            branch: branch.to_owned(),
+            from,
+            commits,
+        })
+    };
+    // An agent at work is no matter if nothing moves.
+    if let Ahead::None { from } = ahead(&tools, dir, branch)? {
+        return Ok(Some(updated(from, 0)));
+    }
+    holding_under(shared, id, action, worktree, None, busy, |w, _, _| {
+        w.idle()?;
+        let scan = w.scan()?;
+        let (Some(head), Some(on)) = (&scan.head, scan.branch.as_deref()) else {
+            return Err(changed(vec!["HEAD".into()]));
+        };
+        if on != branch {
+            return Err(changed(vec!["HEAD".into()]));
+        }
+        let (from, to, commits) = match ahead(&w.tools, &w.top, branch)? {
+            Ahead::None { from } => return Ok(updated(from, 0)),
+            Ahead::By { from, to, commits } => (from, to, commits),
+        };
+        let moves = landing::changed_paths(&w.tools, &w.top, head, &to).map_err(failed)?;
+        let files: Vec<String> = (scan.files.iter())
+            .filter(|f| moves.contains(&f.path))
+            .map(|f| f.path.clone())
+            .collect();
+        if !files.is_empty() {
+            return Err(not_updated(UpdateRefused::Uncommitted { from, files }));
+        }
+        landing::fast_forward(&w.tools, &w.top, &to).map_err(failed)?;
+        crate::kill_point("git-updated");
+        Ok(updated(from, commits))
     })
 }
 

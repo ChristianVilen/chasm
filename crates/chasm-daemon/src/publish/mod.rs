@@ -32,6 +32,7 @@ pub mod pr;
 mod prompts;
 pub mod session;
 mod trees;
+pub mod upstream;
 mod usage;
 mod watches;
 pub(crate) use watches::{publish_changed, publish_committed};
@@ -845,6 +846,9 @@ pub struct Publisher {
     pub inbox: Sender<inbox::InboxMsg>,
     /// Each project's repository on GitHub, as the inbox thread read it.
     pub github: Arc<inbox::GithubState>,
+    pub upstreams: Sender<upstream::UpstreamMsg>,
+    /// How each project's main checkout stands to its remote branch.
+    pub upstream: Arc<upstream::UpstreamState>,
 }
 
 impl Publisher {
@@ -871,6 +875,7 @@ pub struct Inboxes {
     jobs: Receiver<crate::jobs::JobsMsg>,
     status_bar: Receiver<StatusBarMsg>,
     inbox: Receiver<inbox::InboxMsg>,
+    upstreams: Receiver<upstream::UpstreamMsg>,
 }
 
 impl Publisher {
@@ -882,6 +887,7 @@ impl Publisher {
         let (jobs, jobs_rx) = mpsc::channel();
         let (status_bar, status_bar_rx) = crate::status_bar::StatusBar::channel();
         let (inbox, inbox_rx) = mpsc::channel();
+        let (upstreams, upstreams_rx) = mpsc::channel();
         (
             Self {
                 global,
@@ -893,6 +899,8 @@ impl Publisher {
                 gh: Arc::default(),
                 inbox,
                 github: Arc::default(),
+                upstreams,
+                upstream: Arc::default(),
             },
             Inboxes {
                 global: global_rx,
@@ -901,6 +909,7 @@ impl Publisher {
                 jobs: jobs_rx,
                 status_bar: status_bar_rx,
                 inbox: inbox_rx,
+                upstreams: upstreams_rx,
             },
         )
     }
@@ -929,10 +938,18 @@ impl Inboxes {
             publisher.github.clone(),
             self.inbox,
         );
+        upstream::spawn(
+            db_path.clone(),
+            publisher.global.clone(),
+            shared.settings.clone(),
+            publisher.upstream.clone(),
+            self.upstreams,
+        );
         catalog::spawn(
             db_path,
             publisher.global.clone(),
             publisher.prs.clone(),
+            publisher.upstreams.clone(),
             shared.settings.clone(),
             shared.watches.clone(),
             self.catalog,
@@ -950,6 +967,7 @@ impl Inboxes {
             logins: shared.logins.clone(),
             global: publisher.global.clone(),
             github: publisher.github.clone(),
+            upstream: publisher.upstream.clone(),
         };
         let changed = publisher.global.clone();
         shared.logins.on_change(move || {

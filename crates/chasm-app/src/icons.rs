@@ -43,6 +43,7 @@ icons! {
     OpenCode => "opencode.svg",
     Alarm => "alarm.svg",
     Archive => "archive.svg",
+    ArrowDown => "arrow-down.svg",
     ArrowRight => "arrow-right.svg",
     ArrowUpRight => "arrow-up-right.svg",
     Battery => "battery.svg",

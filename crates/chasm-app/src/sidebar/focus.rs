@@ -1473,6 +1473,7 @@ mod tests {
             created_ms: None,
             pr: None,
             issue: None,
+            upstream: None,
         })
     }
 
@@ -2238,6 +2239,7 @@ mod tests {
                 created_ms: None,
                 pr: None,
                 issue: None,
+                upstream: None,
             }),
         ]
     }
@@ -2810,6 +2812,7 @@ mod tests {
                 created_ms: None,
                 pr: None,
                 issue: None,
+                upstream: None,
             }),
             session(1, "/a", SessionStatus::Idle {}),
             session(2, "/b", SessionStatus::Blocked {}),

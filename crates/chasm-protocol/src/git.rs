@@ -77,7 +77,8 @@ pub struct SeenRebase {
 }
 
 /// A write to a worktree. All but [`Self::Push`] are rejected as `Busy`
-/// while an agent there runs a turn or waits on a request, and as
+/// while an agent there runs a turn or waits on a request, unless
+/// [`Self::Update`] says otherwise, and as
 /// `WorktreeBusy` under another operation; what git fails at is
 /// `WorktreeFailed`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +141,16 @@ pub enum GitAct {
     /// Makes branch `name` at the detached HEAD, `head`, and checks it out.
     /// Done with [`GitDone::BranchCreated`].
     CreateBranch { name: String, head: String },
+    /// Fetches the remote branch that `branch`, checked out, tracks, and
+    /// moves the branch and its files forward to it. Never asks for a
+    /// password. Refused with [`GitRefused::Update`]. Done with
+    /// [`GitDone::Updated`].
+    Update {
+        branch: String,
+        /// Also while an agent works there.
+        #[serde(default, skip_serializing_if = "is_false")]
+        busy: bool,
+    },
 }
 
 /// What a [`GitAct::Discard`] takes.
@@ -208,6 +219,13 @@ pub enum GitDone {
     BranchCreated {
         name: String,
     },
+    Updated {
+        branch: String,
+        /// The remote branch, such as `origin/main`.
+        from: String,
+        /// The commits it gained; 0 if it had them all.
+        commits: u64,
+    },
 }
 
 /// What became of the changes a rebase set aside.
@@ -238,6 +256,66 @@ pub enum GitRefused {
         files: Vec<String>,
     },
     Push(PushRefused),
+    Update(UpdateRefused),
+}
+
+/// Why a [`GitAct::Update`] moved nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateRefused {
+    /// The branch tracks no remote branch.
+    Untracked { branch: String },
+    /// The branch has `ahead` commits `from` lacks, and lacks `behind`.
+    Diverged {
+        branch: String,
+        from: String,
+        ahead: u64,
+        behind: u64,
+    },
+    /// These files have uncommitted changes, and `from` has other ones.
+    Uncommitted { from: String, files: Vec<String> },
+    /// The remote wants a sign-in git can't do unattended.
+    SignIn { from: String, message: String },
+    /// The remote couldn't be asked.
+    Unreachable { from: String, message: String },
+}
+
+/// The first few of `files`, and how many more there are.
+fn few(files: &[String]) -> String {
+    const NAMED: usize = 3;
+    let named = files[..files.len().min(NAMED)].join(", ");
+    match files.len().saturating_sub(NAMED) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
+}
+
+impl std::fmt::Display for UpdateRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Untracked { branch } => write!(f, "{branch} tracks no remote branch"),
+            Self::Diverged {
+                branch,
+                from,
+                ahead,
+                behind,
+            } => write!(
+                f,
+                "{branch} and {from} have diverged, {ahead} ahead and {behind} behind. Rebase or \
+                 merge it yourself"
+            ),
+            Self::Uncommitted { from, files } => write!(
+                f,
+                "{from} changes files that have uncommitted changes here: {}",
+                few(files)
+            ),
+            Self::SignIn { from, message } => {
+                write!(f, "git couldn't sign in to fetch {from}: {message}")
+            }
+            Self::Unreachable { from, message } => {
+                write!(f, "git couldn't fetch {from}: {message}")
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +339,7 @@ impl std::fmt::Display for GitRefused {
         match self {
             Self::Changed { what } => write!(f, "changed meanwhile: {}", what.join(", ")),
             Self::Conflicts { files } => write!(f, "in conflict: {}", files.join(", ")),
+            Self::Update(refused) => refused.fmt(f),
             Self::Push(PushRefused::Replaces {}) => {
                 f.write_str("the push would replace commits on the remote")
             }

@@ -110,6 +110,7 @@ pub enum Pick {
     RebaseWorktree,
     /// Merges the menu's worktree into its base, keeping the worktree.
     MergeWorktree,
+    UpdateMain,
     /// Lists the branches the menu's worktree can take as its base.
     ChangeBase,
     /// Makes the branch the base of the menu's worktree.
@@ -1140,6 +1141,8 @@ pub struct WorktreeMenu<'a> {
     pub busy: Option<&'a str>,
     /// As `busy`, for merging it.
     pub merge_busy: Option<&'a str>,
+    /// The remote branch a main checkout's branch tracks.
+    pub upstream: Option<&'a chasm_protocol::UpstreamRow>,
     /// The URL of its branch's pull request, if it has one.
     pub pr: Option<&'a str>,
     /// The worktree lives on a remote server; local-only items are disabled
@@ -1176,6 +1179,7 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         can_start,
         busy,
         merge_busy,
+        upstream,
         pr,
         remote,
         editor_blocked,
@@ -1260,9 +1264,23 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         let past = Pick::PastSessions(worktree.clone());
         items.push(item("Past sessions", None, past));
     }
+    items.extend([processes, separator()]);
+    if let Some(upstream) = upstream {
+        let label = format!("Update from {}", upstream.name);
+        // An agent at work is asked about, not a reason not to.
+        items.push(match merge_busy {
+            Some(why) => disabled(label, Some(why.into()), Pick::UpdateMain),
+            None => {
+                let behind = upstream.behind.filter(|n| *n > 0);
+                item(
+                    label,
+                    behind.map(|n| format!("{n} behind")),
+                    Pick::UpdateMain,
+                )
+            }
+        });
+    }
     items.extend([
-        processes,
-        separator(),
         landing(
             format!("Rebase onto {base_name}"),
             busy,
@@ -2805,6 +2823,7 @@ pub(crate) mod tests {
             can_start: true,
             busy: None,
             merge_busy: None,
+            upstream: None,
             pr: None,
             remote: false,
             editor_blocked: None,
@@ -2825,6 +2844,41 @@ pub(crate) mod tests {
                 format!("{mark}{}{detail}", i.label)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_main_checkout_s_menu_updates_it_from_its_remote_branch() {
+        let worktree = WorktreeRef {
+            project: chasm_protocol::ProjectId("p".into()),
+            path: "/w".into(),
+        };
+        let updates = |behind, merge_busy| {
+            let upstream = chasm_protocol::UpstreamRow {
+                name: "origin/main".into(),
+                behind,
+                ahead: 0,
+                failed: behind.is_none(),
+                checked_ms: None,
+            };
+            let menu = WorktreeMenu {
+                upstream: Some(&upstream),
+                merge_busy,
+                ..linked(WorktreeKind::Main, Some("main"), None)
+            };
+            (shown(&worktree_menu(&worktree, menu)).into_iter())
+                .find(|l| l.contains("Update from"))
+                .unwrap()
+        };
+        assert_eq!(updates(Some(3), None), "Update from origin/main (3 behind)");
+        assert_eq!(updates(Some(0), None), "Update from origin/main");
+        assert_eq!(updates(None, None), "Update from origin/main");
+        assert_eq!(
+            updates(Some(3), Some("being updated")),
+            "-Update from origin/main (being updated)"
+        );
+        let menu = linked(WorktreeKind::Main, Some("main"), None);
+        let none = shown(&worktree_menu(&worktree, menu));
+        assert!(!none.iter().any(|l| l.contains("Update from")), "{none:?}");
     }
 
     #[test]

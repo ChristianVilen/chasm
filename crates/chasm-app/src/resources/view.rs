@@ -332,6 +332,18 @@ impl Table<'_> {
         )
     }
 
+    /// How a main checkout stands to its remote branch.
+    fn upstream(&self) -> Option<Div> {
+        let said = sidebar::upstream::summary(self.group, sidebar::now_ms())?;
+        Some(
+            div()
+                .mt(style::r(-4.))
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(SharedString::from(said)),
+        )
+    }
+
     /// What the table calls `session`'s agent, if the card tells of it.
     fn doing(&self, session: SessionId) -> Option<String> {
         (self.told.as_ref())
@@ -514,7 +526,9 @@ impl Table<'_> {
         let content = self.rows();
         let stopped = content.stopped;
         if content.rows.is_empty() && stopped == 0 {
-            return None;
+            // Nowhere else is it said that the check failed.
+            let failed = (self.group.upstream.as_ref()).is_some_and(|u| u.failed);
+            return failed.then(|| self.heading());
         }
         let card = self.heading();
         let off = (stopped > 0).then(|| {
@@ -549,6 +563,7 @@ impl Table<'_> {
             .child(top)
             .children(path)
             .children(self.changes())
+            .children(self.upstream())
     }
 }
 

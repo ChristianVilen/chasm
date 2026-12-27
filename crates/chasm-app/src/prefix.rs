@@ -134,6 +134,9 @@ pub enum Cmd {
     /// Merges the selected worktree's branch into its base, as `chasm
     /// worktree merge --rebase` does, then offers to remove the worktree.
     MergeWorktree,
+    /// Fetches the remote branch the project's main checkout tracks and
+    /// moves the checkout forward to it.
+    UpdateMain,
     /// Asks to merge the selected worktree into its base and then remove
     /// it, in the remove sheet.
     MergeAndRemoveWorktree,

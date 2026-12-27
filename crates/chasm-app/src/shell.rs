@@ -96,6 +96,7 @@ mod session_commands;
 mod setup;
 #[cfg(test)]
 mod step_message_tests;
+mod update_main;
 pub(crate) use setup::moves_to;
 mod side_chat;
 mod sidebar_toggle;
@@ -295,6 +296,9 @@ enum Notice {
     /// A merge waits for the user to agree to a rebase under an agent at
     /// work; the banner offers the sheet that asks.
     RebaseBusy(merge::BusyMerge),
+    /// An update of a main checkout waits for the user to agree to it
+    /// under an agent at work.
+    UpdateBusy(update_main::BusyUpdate),
 }
 
 impl Notice {
@@ -304,6 +308,7 @@ impl Notice {
                 text
             }
             Notice::RebaseBusy(asked) => asked.waiting(),
+            Notice::UpdateBusy(asked) => asked.waiting(),
         }
     }
 }
@@ -623,6 +628,8 @@ pub struct Shell {
     rebasing: HashMap<ActionId, rebase::Rebasing>,
     /// The merges chasmd is running, by action.
     merging: HashMap<ActionId, merge::Merging>,
+    /// The main checkouts chasmd is updating.
+    updating: HashMap<ActionId, update_main::Updating>,
     /// The config file's problems whose banner was dismissed.
     config_dismissed: config_banner::Dismissed,
     /// The last commands run from the palette, newest first.
@@ -1262,6 +1269,7 @@ impl Shell {
             left_stale: None,
             rebasing: HashMap::new(),
             merging: HashMap::new(),
+            updating: HashMap::new(),
             config_dismissed: config_banner::Dismissed::default(),
             palette_recent: Vec::new(),
             crash,
@@ -2950,6 +2958,7 @@ impl Shell {
             | SidebarEvent::MentionWorktree(_)
             | SidebarEvent::OpenGithub(..)
             | SidebarEvent::ToggleProfileSwitcher => {}
+            SidebarEvent::UpdateMain(worktree) => self.update_main_in(worktree, false, cx),
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             // The render that opens a pending Remove sheet shows the one
             // running in the background instead.
@@ -5395,7 +5404,7 @@ impl Shell {
         if held.is_none()
             && let Some(notice) = notice
         {
-            let asks = matches!(notice, Notice::RebaseBusy(_));
+            let asks = matches!(notice, Notice::RebaseBusy(_) | Notice::UpdateBusy(_));
             let tone = if asks { style::wait() } else { style::fail() };
             let action = match &notice {
                 Notice::Failed(_) | Notice::Refused(_) => None,
@@ -5419,6 +5428,16 @@ impl Shell {
                                 this.notice = None;
                                 this.pending_sheet = Some(PendingSheet::RebaseBusy(asked.clone()));
                                 cx.notify();
+                            },
+                        )),
+                    )
+                }
+                Notice::UpdateBusy(asked) => {
+                    let worktree = asked.worktree.clone();
+                    Some(
+                        button("update-anyway", "Update anyway").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.update_main_in(worktree.clone(), true, cx);
                             },
                         )),
                     )
@@ -6983,6 +7002,8 @@ impl Root {
                     | SidebarEvent::SelectProject(_)
                     | SidebarEvent::OpenProject
                     | SidebarEvent::OpenChanges(_, _)
+                    // Its banner may ask something.
+                    | SidebarEvent::UpdateMain(_)
                     | SidebarEvent::OpenGithub(_, _)
                     | SidebarEvent::OpenSubagent(_)
                     | SidebarEvent::OpenMenu(_, _)

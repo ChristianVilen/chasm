@@ -355,6 +355,7 @@ mod tests {
                 created_ms: None,
                 pr: None,
                 issue: None,
+                upstream: None,
             })
         }
 

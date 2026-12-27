@@ -22,6 +22,20 @@ A worktree with no tabs open shows where its branch stands, its latest past sess
 
 <p class="media-caption">Focused project sidebar with worktrees, PR badges, diff stats, and live sessions.</p>
 
+### Keeping the main checkout up to date
+
+When the main checkout's branch is behind the remote branch it tracks, its line in the sidebar says by how much, such as **3 behind**. Click the count to update, or use **Update from origin/main** in the main checkout's menu or **Update main checkout** in the command palette.
+
+Updating fetches the remote branch and moves yours forward to it. It never merges or rebases, and changes nothing when:
+
+- **Your branch has commits the remote lacks, and the remote has new ones too.** Rebase or merge it yourself.
+- **It would touch your uncommitted changes.** Changes in other files stay as they are.
+- **The remote can't be reached or needs a sign-in.** Chasm never asks for a password or a key.
+
+If an agent in the main checkout is running a turn or waiting for your answer, Chasm tells you first, as the agent's files would change under it. Choose **Update anyway** to go ahead.
+
+Chasm checks the remote of each project in the sidebar every five minutes, one project at a time. When a check fails, the count goes away until the next one succeeds. Hover the line to see that the check failed and when the last one succeeded. For a project on a server, the checks and updates run there, with the credentials of that machine.
+
 ### Project icons
 
 Each project has an icon beside its name. Chasm looks for a favicon, app icon or logo among the files in the repository. If there isn't one, it uses the first letter of the project's name on a colour of its own.

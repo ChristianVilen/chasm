@@ -101,6 +101,8 @@ pub struct State {
     /// The selected worktree's base, which `rebase-worktree` rebases onto
     /// and `merge-worktree` merges into.
     pub base: Option<String>,
+    /// The remote branch `update-main` updates the main checkout from.
+    pub update_source: Option<String>,
     /// The finished turn of the session `toggle-read` acts on is unread,
     /// so it marks it read.
     pub unread: bool,
@@ -679,6 +681,12 @@ const SPECS: &[Spec] = &[
         "branch land finish integrate main",
     ),
     spec(
+        "update-main",
+        "Update main checkout",
+        Group::Worktrees,
+        "pull fetch sync behind remote origin latest fast-forward branch",
+    ),
+    spec(
         "merge-and-remove-worktree",
         "Merge into its base and remove…",
         Group::Worktrees,
@@ -1050,6 +1058,11 @@ pub fn items(
             (_, Some(base)) if spec.name == "merge-worktree" => format!("Merge into {base}"),
             (_, Some(base)) if spec.name == "merge-and-remove-worktree" => {
                 format!("Merge into {base} and remove…")
+            }
+            _ if spec.name == "update-main"
+                && let Some(from) = &state.update_source =>
+            {
+                format!("Update main checkout from {from}")
             }
             _ => spec.title.to_owned(),
         };

@@ -202,6 +202,8 @@ pub enum GlobalMsg {
     /// What a project's row says of its repository on GitHub may have
     /// changed.
     Github(ProjectId),
+    /// How a project's main checkout stands to its remote branch changed.
+    Upstream(ProjectId),
     /// The issues recorded for a project's worktrees may have changed.
     IssueLinks(ProjectId),
     /// Reload every project's worktrees.
@@ -326,6 +328,8 @@ pub struct Setup {
     pub global: Sender<GlobalMsg>,
     /// What the inbox thread read of each project's repository.
     pub github: Arc<super::inbox::GithubState>,
+    /// How each project's main checkout stands to its remote branch.
+    pub upstream: Arc<super::upstream::UpstreamState>,
 }
 
 struct SessionEntry {
@@ -1213,6 +1217,7 @@ impl Actor {
             }
             GlobalMsg::Prs { project, prs } => self.prs(project, prs),
             GlobalMsg::Github(project) => self.github(&project),
+            GlobalMsg::Upstream(project) => self.upstream(&project),
             GlobalMsg::IssueLinks(project) => self.issue_links(&project),
             GlobalMsg::Refresh => {
                 let projects: Vec<(ProjectId, String)> = (self.index.projects.values())

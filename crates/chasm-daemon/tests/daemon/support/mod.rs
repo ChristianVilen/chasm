@@ -360,6 +360,8 @@ impl Env {
             .env("CHASM_CHANNEL", self.paths.channel.as_str())
             // No test asks a model for a title unless it says so.
             .env(chasm_daemon::titles::TITLE_BIN_ENV, "")
+            // No fetch leaves the machine, whatever a fixture's remote is.
+            .env("GIT_ALLOW_PROTOCOL", "file")
             .envs(vars.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())

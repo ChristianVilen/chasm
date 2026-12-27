@@ -625,6 +625,7 @@ impl Cmd {
             "set-up-git" => SetUpGit,
             "rebase-worktree" => RebaseWorktree,
             "merge-worktree" => MergeWorktree,
+            "update-main" => UpdateMain,
             "merge-and-remove-worktree" => MergeAndRemoveWorktree,
             "copy-branch-name" => CopyBranchName,
             "rename-session" => RenameSession,

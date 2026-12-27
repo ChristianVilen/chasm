@@ -97,10 +97,13 @@ pub fn unmerged(
     let Some(upstream) = upstream(tools, dir, branch, deadline)?.filter(|u| u.behind > 0) else {
         return Ok(None);
     };
-    let rev = format!("{}^{{commit}}", upstream.of.reference);
+    tip(tools, dir, &upstream.of, deadline).map(Some)
+}
+
+/// The commit of the remote's branch `of`, as last fetched.
+pub fn tip(tools: &Tools, dir: &Path, of: &Tracked, deadline: Instant) -> Result<String, String> {
+    let rev = format!("{}^{{commit}}", of.reference);
     let args = ["rev-parse", "--verify", "--quiet", &rev];
     let out = git(tools, dir, &args, &[], deadline)?;
-    Ok(Some(
-        String::from_utf8_lossy(trim_newline(&out)).into_owned(),
-    ))
+    Ok(String::from_utf8_lossy(trim_newline(&out)).into_owned())
 }

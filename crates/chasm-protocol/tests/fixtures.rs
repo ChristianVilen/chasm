@@ -366,6 +366,7 @@ fn fixtures_cover_every_variant() {
         ("Returned", variants::<chasm_protocol::Returned>()),
         ("GitRefused", variants::<chasm_protocol::GitRefused>()),
         ("PushRefused", variants::<chasm_protocol::PushRefused>()),
+        ("UpdateRefused", variants::<chasm_protocol::UpdateRefused>()),
         ("FilePatch", variants::<chasm_protocol::FilePatch>()),
         ("TurnOutcome", variants::<model::TurnOutcome>()),
         ("Handshake", variants::<model::Handshake>()),

@@ -338,6 +338,7 @@ impl Shell {
                         can_start: self.lists_current(cx) && group.is_some(),
                         busy,
                         merge_busy: busy.filter(|_| merge_busy),
+                        upstream: group.and_then(|w| w.upstream.as_ref()),
                         pr: group.and_then(|w| w.pr.as_ref()).map(|pr| pr.url.as_str()),
                         remote: !self.host.id().is_local(),
                         editor_blocked: editor_blocked.as_deref(),
@@ -530,6 +531,11 @@ impl Shell {
                         menu::Pick::MergeWorktree => {
                             if let Some(MenuTarget::Worktree(worktree)) = target {
                                 this.merge_worktree_in(worktree, cx);
+                            }
+                        }
+                        menu::Pick::UpdateMain => {
+                            if let Some(MenuTarget::Worktree(worktree)) = target {
+                                this.update_main_in(worktree, false, cx);
                             }
                         }
                         menu::Pick::ChangeBase => {

@@ -94,6 +94,7 @@ impl Actor {
             if let Some(old) = old {
                 keep_stats(old, &mut worktree);
             }
+            worktree.upstream = self.upstream_of(&worktree);
             if old != Some(&worktree) {
                 self.index.worktrees.insert(key, worktree.clone());
                 ops.push(Op::Upsert(Box::new(Row::Worktree(worktree))));
@@ -258,6 +259,28 @@ impl Actor {
         }
     }
 
+    fn upstream_of(&self, worktree: &WorktreeRow) -> Option<chasm_protocol::UpstreamRow> {
+        let (state, branch) = (&self.setup.upstream, worktree.branch.as_deref());
+        (worktree.main)
+            .then(|| super::super::upstream::of(state, &worktree.project, branch))
+            .flatten()
+    }
+
+    /// [`GlobalMsg::Upstream`].
+    pub(super) fn upstream(&mut self, id: &ProjectId) {
+        let main = (self.index.worktrees.iter())
+            .find(|((project, _), w)| project == id && w.main)
+            .map(|(key, w)| (key.clone(), self.upstream_of(w)));
+        if let Some((key, upstream)) = main
+            && let Some(w) = self.index.worktrees.get_mut(&key)
+            && w.upstream != upstream
+        {
+            w.upstream = upstream;
+            let op = Op::Upsert(Box::new(Row::Worktree(w.clone())));
+            self.push(vec![op]);
+        }
+    }
+
     /// [`GlobalMsg::Github`].
     pub(super) fn github(&mut self, id: &ProjectId) {
         self.see_worktree_prs(id);
@@ -411,6 +434,7 @@ mod tests {
             created_ms: None,
             pr: None,
             issue: None,
+            upstream: None,
         }
     }
 

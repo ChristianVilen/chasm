@@ -41,6 +41,14 @@ pub const FOR_CREATE: Ask = Ask {
     rest: Duration::from_secs(60),
 };
 
+/// For someone who asked for it and waits: whatever was found before, the
+/// remote is asked again.
+pub const FOR_USER: Ask = Ask {
+    limit: Duration::from_secs(60),
+    fresh: Duration::ZERO,
+    rest: Duration::ZERO,
+};
+
 /// A repository's turns to fetch, and what its refs' last fetches came to.
 #[derive(Default)]
 struct Repo {

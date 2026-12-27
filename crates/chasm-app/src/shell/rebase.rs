@@ -17,6 +17,7 @@ const NAMED: usize = 3;
 pub(super) enum BranchBusy {
     Rebasing,
     Merging,
+    Updating,
     /// An agent in it runs a turn.
     Turn,
 }
@@ -33,6 +34,7 @@ impl BranchBusy {
         match self {
             Self::Rebasing => "It is being rebased.",
             Self::Merging => "It is being merged.",
+            Self::Updating => "It is being updated.",
             Self::Turn => "An agent in this worktree is running a turn.",
         }
     }
@@ -42,6 +44,7 @@ impl BranchBusy {
         match self {
             Self::Rebasing => "rebasing",
             Self::Merging => "merging",
+            Self::Updating => "updating",
             Self::Turn => "turn running",
         }
     }
@@ -96,6 +99,9 @@ impl Shell {
     pub(super) fn branch_busy(&self, w: &WorktreeRef) -> Option<BranchBusy> {
         if self.rebasing.values().any(|r| r.worktree == *w) {
             return Some(BranchBusy::Rebasing);
+        }
+        if self.updating.values().any(|u| u.worktree == *w) {
+            return Some(BranchBusy::Updating);
         }
         if self.merging.values().any(|m| m.worktree == *w)
             || self
