@@ -37,8 +37,8 @@ use chasm_model::{Harness, PlanSpan, PlanUsage, PlanWindow};
 use chasm_protocol::Account;
 use serde_json::{Value, json};
 
-use crate::now_ms;
 use crate::publish::global::GlobalMsg;
+use crate::{curl, now_ms};
 
 /// How long usage is left unread when nothing asks for it sooner.
 const INTERVAL: Duration = Duration::from_secs(60);
@@ -442,32 +442,28 @@ fn user_agent(version: &str, auth_method: &str) -> String {
 }
 
 /// The curl configuration that sends `request`, read from curl's stdin so
-/// the access token stays out of `ps`.
-fn curl_config(request: &Request) -> String {
-    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
-    format!(
+/// the access token stays out of `ps`; `None` when a value can't be sent.
+fn curl_config(request: &Request) -> Option<String> {
+    Some(format!(
         "silent\nfail\nmax-time = {HTTP_TIMEOUT_SECS}\nurl = {}\nuser-agent = {}\n\
          header = {}\nheader = \"Content-Type: application/json\"\ndata-raw = {}\n",
-        quote(&format!("{}:{}", request.api, request.method)),
-        quote(&request.user_agent),
-        quote(&format!("Authorization: Bearer {}", request.access_token)),
-        quote(&request.body),
-    )
+        curl::quoted(&format!("{}:{}", request.api, request.method))?,
+        curl::quoted(&request.user_agent)?,
+        curl::quoted(&format!("Authorization: Bearer {}", request.access_token))?,
+        curl::quoted(&request.body)?,
+    ))
 }
 
 /// Sends `request` with curl: the response body, if it succeeded.
 fn post(request: &Request) -> Option<String> {
+    let config = curl_config(request)?;
     let mut curl = Command::new("curl");
     curl.args(["-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = chasm_core::spawn::spawn(&mut curl).ok()?;
-    child
-        .stdin
-        .take()?
-        .write_all(curl_config(request).as_bytes())
-        .ok()?;
+    child.stdin.take()?.write_all(config.as_bytes()).ok()?;
     let out = child.wait_with_output().ok()?;
     out.status
         .success()
@@ -851,7 +847,8 @@ mod tests {
             access_token: "ya29.tok".into(),
             user_agent: "antigravity/cli/1.6.0".into(),
             body: r#"{"project":"a\"b"}"#.into(),
-        });
+        })
+        .unwrap();
         assert_eq!(
             config,
             "silent\nfail\nmax-time = 15\n\

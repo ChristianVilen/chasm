@@ -24,8 +24,8 @@ use chasm_model::{Harness, PlanSpan, PlanUsage, PlanWindow};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::now_ms;
 use crate::publish::global::GlobalMsg;
+use crate::{curl, now_ms};
 
 /// How long usage is left unread when nothing asks for it sooner.
 const INTERVAL: Duration = Duration::from_secs(60);
@@ -125,10 +125,11 @@ fn run(global: &Sender<GlobalMsg>, rx: &Receiver<Poll>) {
 /// when there is no usable login or the read fails.
 fn fetch(claude_dir: &Path) -> Option<Vec<PlanWindow>> {
     let token = access_token(claude_dir)?;
+    let auth = curl::quoted(&format!("Authorization: Bearer {token}"))?;
     // The header goes through curl's config on stdin, out of `ps`.
     let config = format!(
         "silent\nfail\nmax-time = 15\nurl = \"{USAGE_URL}\"\n\
-         header = \"Authorization: Bearer {token}\"\n\
+         header = {auth}\n\
          header = \"anthropic-beta: oauth-2025-04-20\"\n"
     );
     let mut curl = Command::new("curl");

@@ -42,6 +42,7 @@ mod cleanup;
 pub mod command;
 mod config;
 mod create;
+mod curl;
 mod patch_cache;
 pub use chasm_protocol::ctl;
 mod ci;
