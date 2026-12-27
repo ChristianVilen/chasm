@@ -465,6 +465,8 @@ pub struct SessionPub {
     facts_due: Option<Instant>,
     /// What the live snapshot carries as its `catalog`.
     catalog: Option<CommandCatalog>,
+    /// What the session used, as last counted ([`crate::spent`]).
+    pub(crate) usage: Option<chasm_protocol::ChatUsage>,
     pub(crate) secret: Option<chasm_protocol::secret::Pending>,
     pub(crate) mcp: Option<(chasm_model::RunSeq, Vec<chasm_protocol::McpServer>)>,
     outputs: Outputs,
@@ -543,6 +545,7 @@ impl SessionPub {
             last_facts_at: None,
             facts_due: None,
             catalog: None,
+            usage: None,
             secret: None,
             mcp: None,
             outputs: Outputs::default(),
@@ -682,6 +685,7 @@ impl SessionPub {
         }
         Some(LiveSnapshot {
             state: live.clone(),
+            usage: self.usage.clone(),
             draft: control.draft(),
             queued: control.queued.clone(),
             edit: control.edit.clone(),
@@ -1190,6 +1194,7 @@ impl SessionPub {
             && self.live.as_ref().is_some_and(|l| {
                 l.secret == self.secret
                     && l.state == *live
+                    && l.usage == self.usage
                     && l.catalog == self.catalog
                     && l.mcp == self.servers(live)
             })
@@ -2159,6 +2164,7 @@ mod tests {
         publish.subscribe(conn.clone(), SubId(0), topic, &items, &live, &db);
         publish.unsubscribe(conn.id, SubId(0));
         let row = Row::Live(Box::new(LiveSnapshot {
+            usage: None,
             state: live,
             draft: chasm_protocol::Draft {
                 attachments: Vec::new(),

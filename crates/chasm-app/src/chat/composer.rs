@@ -33,7 +33,7 @@ use chasm_ui::tip::Beside as _;
 use std::path::{Path, PathBuf};
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
-use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
+use chasm_model::{ApprovalMode, Attachment, Harness};
 use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{
@@ -2286,7 +2286,7 @@ impl ChatView {
                 .child(text)
                 .into_any_element(),
             foot(
-                self.live_ref(cx).map(|l| &l.state),
+                self.live_ref(cx),
                 harness,
                 false,
                 self.model_pill(settable, false, cx),
@@ -2602,7 +2602,7 @@ impl ChatView {
                     .child(body)
                     .into_any_element(),
                 foot(
-                    live.map(|l| &l.state),
+                    live,
                     self.harness(),
                     true,
                     self.model_pill(false, true, cx),
@@ -3060,7 +3060,7 @@ pub(crate) fn sample(draft: &'static str, selected: &'static str, cx: &App) -> D
 /// no tooltips.
 #[allow(clippy::too_many_arguments)]
 fn foot(
-    state: Option<&LiveState>,
+    live: Option<&chasm_protocol::LiveSnapshot>,
     harness: Harness,
     inert: bool,
     model: Option<AnyElement>,
@@ -3097,7 +3097,7 @@ fn foot(
         )
         .children(attach)
         .children(mcp)
-        .children(state.and_then(|s| meta::context_ring(s, harness, inert)))
+        .children(live.and_then(|l| meta::context_ring(&l.state, l.usage.as_ref(), harness, inert)))
         .children(hint)
         .child(action)
 }

@@ -325,6 +325,7 @@ mod tests {
 
     fn live() -> LiveSnapshot {
         LiveSnapshot {
+            usage: None,
             state: LiveState::default(),
             draft: Draft {
                 attachments: Vec::new(),

@@ -23,12 +23,33 @@ interface Hunk {
 
 type Todo = [content: string, activeForm: string, status: "completed" | "in_progress" | "pending"];
 
+/** Tokens a model call used: input, written to the cache, read from it, and
+ * output. */
+type Tokens = [input: number, written: number, read: number, output: number];
+
+function sum(a: Tokens, b: Tokens): Tokens {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]];
+}
+
+/** Tokens as Claude reports them. */
+function usageOf([input, written, read, output]: Tokens): Json {
+  return {
+    input_tokens: input, cache_creation_input_tokens: written, cache_read_input_tokens: read, output_tokens: output,
+  };
+}
+
 /** One session's script. */
 class Script {
   private lines: string[] = [];
   /** Numbers messages, tool calls and results. */
   private n = 0;
   private prompts = 0;
+  /** The context of the latest model call, in tokens, where calls report
+   * what they use. */
+  private context = 0;
+  /** What the turn's calls and all calls used. */
+  private turnUsed: Tokens = [0, 0, 0, 0];
+  private used: Tokens = [0, 0, 0, 0];
 
   constructor(private cwd: string, private session: string) {}
 
@@ -58,8 +79,23 @@ class Script {
     this.record(replay(this.session, uuid, text));
   }
 
+  /** Has each model call from now on report its usage, starting with a
+   * context of `tokens`. */
+  reportsUsage(tokens: number): void {
+    this.context = tokens;
+  }
+
   private assistant(block: Json): void {
-    this.record(assistant(this.session, assistantMessage(MODEL, `msg_${++this.n}`, [block])));
+    const message = assistantMessage(MODEL, `msg_${++this.n}`, [block]);
+    if (this.context > 0) {
+      const output = 150 + Math.ceil(JSON.stringify(block).length / 3);
+      const call: Tokens = [4, 1_800, this.context, output];
+      this.context += 1_800 + output;
+      this.turnUsed = sum(this.turnUsed, call);
+      this.used = sum(this.used, call);
+      message.usage = usageOf(call);
+    }
+    this.record(assistant(this.session, message));
   }
 
   text(text: string): void {
@@ -108,7 +144,21 @@ class Script {
 
   /** Ends the turn, with an error if given. */
   end(error?: string): void {
-    this.record(endTurn(this.session, error, error !== undefined));
+    const end = endTurn(this.session, error, error !== undefined);
+    if (this.context > 0) {
+      const [input, written, read, output] = this.used;
+      const cost = (5 * input + 6.25 * written + 0.5 * read + 25 * output) / 1e6;
+      end.usage = usageOf(this.turnUsed);
+      end.total_cost_usd = cost;
+      end.modelUsage = {
+        [MODEL]: {
+          inputTokens: input, cacheCreationInputTokens: written, cacheReadInputTokens: read, outputTokens: output,
+          costUSD: cost, contextWindow: 200_000,
+        },
+      };
+      this.turnUsed = [0, 0, 0, 0];
+    }
+    this.record(end);
   }
 
   /** Streams a reply in chunks, the ones from `held` on only while `play`
@@ -139,6 +189,7 @@ export const RATE_LIMIT_PROMPTS = [
 /** Two turns that are over, with diffs, todos and usage as of `now`. */
 export function rateLimits(cwd: string, now: number): string {
   const c = new Script(cwd, "6b1f0c3e-2d4a-4e8b-9f17-3c5a7e9d1b20");
+  c.reportsUsage(61_000);
   c.prompt(RATE_LIMIT_PROMPTS[0]);
   c.thinking("Find where the limit is enforced, then where keys are resolved. " +
     "A token bucket per key fits the existing `burst` setting.");

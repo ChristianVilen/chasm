@@ -111,6 +111,7 @@ pub mod report;
 mod script;
 pub(crate) mod slash;
 pub mod source;
+mod spent;
 pub mod spool;
 mod status_bar;
 pub mod stop;

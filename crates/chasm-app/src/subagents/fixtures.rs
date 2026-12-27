@@ -485,6 +485,7 @@ impl Scene {
     /// The `Live` topic's snapshot of it.
     pub(crate) fn snapshot(&self) -> chasm_protocol::LiveSnapshot {
         chasm_protocol::LiveSnapshot {
+            usage: None,
             state: self.live.clone(),
             draft: chasm_protocol::Draft {
                 attachments: Vec::new(),

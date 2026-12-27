@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::f32::consts::TAU;
 
 use chasm_model::{Harness, LiveState, ModelOption, model_short_name};
-use chasm_protocol::Preset;
+use chasm_protocol::{ChatUsage, Preset};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Div, FontWeight, Pixels, Rgba, SharedString, Stateful,
     TransformationMatrix, Window, canvas, div, prelude::*, px, quad, transparent_black,
@@ -284,8 +284,14 @@ pub(super) fn model_pill(
 
 /// How full the context is, as a ring and a percentage, once both its size
 /// and the model's window are known. The popover gives the numbers unless
-/// `inert`; its parts too if the harness reports them.
-pub(super) fn context_ring(state: &LiveState, harness: Harness, inert: bool) -> Option<AnyElement> {
+/// `inert`; its parts too if the harness reports them, and below them what
+/// the whole session used, if the agent says.
+pub(super) fn context_ring(
+    state: &LiveState,
+    usage: Option<&ChatUsage>,
+    harness: Harness,
+    inert: bool,
+) -> Option<AnyElement> {
     let context = state.context.as_ref()?;
     let (tokens, window) = (context.tokens?, context.window.filter(|w| *w > 0)?);
     let split = harness.caps().context_split;
@@ -297,6 +303,7 @@ pub(super) fn context_ring(state: &LiveState, harness: Harness, inert: bool) -> 
     let pct = (tokens as f32 / window as f32).min(1.);
     let percent = (pct * 100.).round() as u8;
     let tone = tone(pct);
+    let usage = usage.cloned();
     Some(
         div()
             .id("context")
@@ -310,7 +317,9 @@ pub(super) fn context_ring(state: &LiveState, harness: Harness, inert: bool) -> 
             .child(format!("{percent}%"))
             .when(!inert, |ring| {
                 ring.tooltip_beside(move |_, cx| {
+                    let usage = usage.clone();
                     cx.new(|_| ContextPop {
+                        usage,
                         tokens,
                         window,
                         system,
@@ -432,6 +441,7 @@ struct ContextPop {
     split: bool,
     pct: f32,
     tone: Rgba,
+    usage: Option<ChatUsage>,
 }
 
 impl Render for ContextPop {
@@ -462,15 +472,7 @@ impl Render for ContextPop {
                     .w(px(1.5))
                     .bg(style::wait())
             }));
-        let figure = |n: u64| {
-            div()
-                .text_color(style::text())
-                .font_weight(FontWeight::MEDIUM)
-                .child(ktok(n))
-        };
-        let row = |label: &'static str, n: u64| {
-            div().flex().justify_between().child(label).child(figure(n))
-        };
+        let row = |label: &'static str, n: u64| figure_row(label, ktok(n));
         let split = self.system.map(|system| {
             [
                 row("Messages", self.tokens.saturating_sub(system)),
@@ -508,7 +510,68 @@ impl Render for ContextPop {
             .child(bar)
             .children(split.into_iter().flatten())
             .children(foot.map(|foot| div().text_color(style::faint()).child(foot)))
+            .children(self.usage.as_ref().map(usage_section))
     }
+}
+
+fn figure_row(label: &'static str, figure: String) -> Div {
+    div().flex().justify_between().child(label).child(
+        div()
+            .text_color(style::text())
+            .font_weight(FontWeight::MEDIUM)
+            .child(figure),
+    )
+}
+
+/// What the session used over all its turns, under the context's part of
+/// the popover.
+fn usage_section(usage: &ChatUsage) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(style::space::S5)
+        .mt(style::space::S4)
+        .pt(style::space::S8)
+        .border_t_1()
+        .border_color(style::border())
+        .child(div().child("Used by this chat"))
+        .children((usage_rows(usage).into_iter()).map(|(label, figure)| figure_row(label, figure)))
+        .children(
+            (usage_notes(usage).into_iter())
+                .map(|note| div().text_color(style::faint()).child(note)),
+        )
+}
+
+fn usage_rows(usage: &ChatUsage) -> Vec<(&'static str, String)> {
+    let mut rows = vec![("Tokens in", ktok(usage.input))];
+    if usage.cached > 0 {
+        rows.push(("Of those, cached", ktok(usage.cached)));
+    }
+    rows.push(("Tokens out", ktok(usage.output)));
+    if let Some(cost) = usage.cost_usd {
+        let about = if usage.cost_partial {
+            "at least"
+        } else {
+            "about"
+        };
+        rows.push((
+            "Cost",
+            match cost {
+                0.005.. => format!("{about} ${cost:.2}"),
+                _ => "under $0.01".to_owned(),
+            },
+        ));
+    }
+    rows
+}
+
+/// What the figures leave out or don't say by themselves.
+fn usage_notes(usage: &ChatUsage) -> Vec<&'static str> {
+    let cost = (usage.cost_usd.is_some())
+        .then_some("Cost is the agent's estimate at API prices, not what a subscription charges.");
+    let continued = (usage.continued)
+        .then_some("Leaves out the earlier conversation this chat continues from.");
+    cost.into_iter().chain(continued).collect()
 }
 
 /// Tokens in thousands, or tenths of millions from a million up, rounded:
@@ -559,6 +622,36 @@ pub(super) mod tests {
                 assert_eq!(filled(1, center), percent == 85);
             }
         }
+    }
+
+    #[test]
+    fn the_popover_says_what_the_chat_used() {
+        let mut usage = ChatUsage {
+            input: 1_200_000,
+            cached: 1_100_000,
+            output: 48_000,
+            cost_usd: Some(3.401),
+            ..ChatUsage::default()
+        };
+        let figures = |usage: &ChatUsage| -> Vec<String> {
+            (usage_rows(usage).into_iter())
+                .map(|(_, figure)| figure)
+                .collect()
+        };
+        assert_eq!(figures(&usage), ["1.2M", "1.1M", "48k", "about $3.40"]);
+        assert_eq!(usage_notes(&usage).len(), 1);
+        usage.cost_partial = true;
+        usage.continued = true;
+        assert_eq!(figures(&usage)[3], "at least $3.40");
+        assert_eq!(usage_notes(&usage).len(), 2);
+        // An agent that gives no cost and used no cache.
+        usage = ChatUsage {
+            input: 900,
+            output: 20,
+            ..ChatUsage::default()
+        };
+        assert_eq!(figures(&usage), ["1k", "20"]);
+        assert!(usage_notes(&usage).is_empty());
     }
 
     /// Claude Code's models, as its `initialize` answer lists them.

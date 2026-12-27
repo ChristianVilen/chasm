@@ -79,6 +79,8 @@ pub(crate) fn untouched(tx: &Connection, session: &str) -> rusqlite::Result<bool
 
 /// The tables holding rows of an untouched session, beside `sessions`.
 const ROWS: &[&str] = &[
+    "chat_usage",
+    "chat_usage_read",
     "checkout_origins",
     "drafts",
     "draft_stash",

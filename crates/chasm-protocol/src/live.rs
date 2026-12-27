@@ -181,6 +181,28 @@ impl std::fmt::Debug for BrowserAuth {
     }
 }
 
+/// The tokens a session's agent reported using, over all its turns. Those
+/// of turns a rewind took back count: they were used.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatUsage {
+    /// All input, `cached` included.
+    pub input: u64,
+    /// Input read from the provider's cache.
+    #[serde(default)]
+    pub cached: u64,
+    pub output: u64,
+    /// What the agent says the tokens cost at API prices; `None` for one
+    /// that doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    /// `cost_usd` leaves out some of the tokens, whose cost isn't known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_partial: bool,
+    /// The session goes on from a conversation whose tokens aren't counted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continued: bool,
+}
+
 /// [`LiveState`] from the evidence, plus chasmd's durable state for the
 /// session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,6 +210,9 @@ pub struct LiveSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<crate::secret::Pending>,
     pub state: LiveState,
+    /// `None` while the agent has reported none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ChatUsage>,
     #[serde(default, skip_serializing_if = "SpeedSelection::is_empty")]
     pub speed: SpeedSelection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

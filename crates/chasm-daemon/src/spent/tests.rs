@@ -1,0 +1,225 @@
+use std::path::Path;
+
+use chasm_core::channel::{Channel, ChannelPaths};
+use chasm_run::session_dir::{IdxRecord, OUT, OUT_IDX};
+
+use super::*;
+
+const SESSION: &str = "S";
+
+/// A session of `harness` whose runs' stdout tests write.
+struct Chat {
+    source: RunSource,
+    db: Connection,
+    _home: tempfile::TempDir,
+}
+
+impl Chat {
+    fn new(harness: Harness, resume_from: Option<&str>) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test-spent").unwrap(), home.path(), 501);
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let db = crate::db::open(&paths.data_dir.join(crate::db::DB_FILE)).unwrap();
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, created_at, harness, resume_from) \
+             VALUES (?1, 'p', '/', 0, ?2, ?3)",
+            params![SESSION, harness.as_str(), resume_from],
+        )
+        .unwrap();
+        Self {
+            source: RunSource::new(paths),
+            db,
+            _home: home,
+        }
+    }
+
+    /// Writes run `run`'s stdout, each line read at its number of seconds.
+    fn run(&self, run: u32, out: &str) {
+        let dir = self.source.dir(SESSION, RunSeq(run));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut idx, mut end) = (Vec::new(), 0);
+        for (n, line) in out.split_inclusive('\n').enumerate() {
+            end += line.len() as u64;
+            let at = n as u64 + 1;
+            idx.extend(
+                chasm_shim_protocol::encode_msg(&IdxRecord {
+                    out_offset: end,
+                    wall_ms: at * 1000,
+                    mono_ns: at,
+                    obs_seq: at,
+                })
+                .unwrap(),
+            );
+        }
+        std::fs::write(dir.join(OUT_IDX), idx).unwrap();
+        std::fs::write(dir.join(OUT), out).unwrap();
+    }
+
+    fn counted(&self) -> Option<ChatUsage> {
+        count(&self.db, &self.source, SESSION).unwrap();
+        total(&self.db, SESSION).unwrap()
+    }
+
+    fn rows(&self) -> i64 {
+        (self.db)
+            .query_row("SELECT count(*) FROM chat_usage", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+fn read(path: &str) -> String {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    std::fs::read_to_string(crates.join(path)).unwrap()
+}
+
+fn claude(name: &str) -> String {
+    read(&format!("chasm-claude/fixtures/claude/2.1.325/{name}"))
+}
+
+/// The stdout of a recording that wraps each message with its direction.
+fn wrapped(path: &str) -> String {
+    (read(path).lines())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["dir"] == "out")
+        .map(|l| format!("{}\n", l["msg"]))
+        .collect()
+}
+
+#[track_caller]
+fn assert_used(got: Option<ChatUsage>, [input, cached, output]: [u64; 3], cost: Option<f64>) {
+    let got = got.expect("usage");
+    assert_eq!((got.input, got.cached, got.output), (input, cached, output));
+    match (got.cost_usd, cost) {
+        (Some(got), Some(want)) => assert!((got - want).abs() < 1e-9, "{got} for {want}"),
+        (got, want) => assert_eq!(got, want),
+    }
+}
+
+#[test]
+fn claude_counts_every_turn_with_its_subagents() {
+    let chat = Chat::new(Harness::Claude, None);
+    chat.run(1, &claude("stdio/agent-parallel.stdout.jsonl"));
+    let used = [20 + 102_303 + 23_078, 102_303, 1048];
+    assert_used(chat.counted(), used, Some(0.005197355));
+    assert_eq!(chat.rows(), 3);
+    // Compactions too, which no turn's own usage has.
+    let chat = Chat::new(Harness::Claude, None);
+    chat.run(1, &claude("stdio/compact.stdout.jsonl"));
+    let used = [2039 + 56_342 + 26_866, 56_342, 1457];
+    assert_used(chat.counted(), used, Some(0.00685237));
+}
+
+#[test]
+fn a_claude_run_that_goes_on_from_the_last_total_adds_only_its_own() {
+    let chat = Chat::new(Harness::Claude, None);
+    chat.run(1, &claude("resume/exp1-resume.stdout.jsonl"));
+    assert_used(chat.counted(), [35_958, 35_430, 331], Some(0.000625));
+    // Its result says 6 in, 381 out: both runs'.
+    chat.run(2, &claude("resume/exp3-fork.stdout.jsonl"));
+    assert_used(chat.counted(), [53_736, 53_044, 381], Some(0.00085874));
+}
+
+#[test]
+fn a_claude_run_that_starts_from_nothing_adds_all_of_it() {
+    let chat = Chat::new(Harness::Claude, None);
+    chat.run(1, &claude("resume/exp2-create.stdout.jsonl"));
+    // The first has fewer of some tokens than the run before, the second
+    // more of each than the one before it.
+    chat.run(2, &claude("resume/exp2a-resume.stdout.jsonl"));
+    chat.run(3, &claude("stdio/background.stdout.jsonl"));
+    let input = [2 + 12_934 + 4677, 2 + 13_415 + 4249, 12 + 83_253 + 21_463];
+    let cached = 12_934 + 13_415 + 83_253;
+    let cost = 0.00106694 + 0.00099715 + 0.00525183;
+    let used = [input.iter().sum(), cached, 4 + 26 + 251];
+    assert_used(chat.counted(), used, Some(cost));
+}
+
+#[test]
+fn a_fork_leaves_out_what_its_source_used() {
+    let chat = Chat::new(Harness::Claude, Some("source"));
+    chat.run(1, &claude("resume/exp3-fork.stdout.jsonl"));
+    let usage = chat.counted();
+    assert_used(usage.clone(), [17_778, 17_614, 50], None);
+    assert!(usage.unwrap().continued);
+    // The next turn's cost is known, the first's still isn't.
+    let turn = r#"{"type":"result","usage":{"input_tokens":1,"output_tokens":9},"total_cost_usd":1.00085874,"modelUsage":{"claude-haiku-5-5":{"inputTokens":7,"outputTokens":390,"cacheReadInputTokens":53044,"cacheCreationInputTokens":686,"costUSD":1.00085874}}}"#;
+    chat.run(2, &format!("{turn}\n"));
+    let usage = chat.counted();
+    assert_used(usage.clone(), [17_779, 17_614, 59], Some(1.));
+    assert!(usage.unwrap().cost_partial);
+}
+
+#[test]
+fn codex_counts_each_call_once_over_a_resume() {
+    let chat = Chat::new(Harness::Codex, None);
+    chat.run(1, &wrapped("chasm-codex/fixtures/session.ndjson"));
+    assert_used(chat.counted(), [91_038, 36_608, 142], None);
+    chat.run(2, &wrapped("chasm-codex/fixtures/resume.ndjson"));
+    assert_used(chat.counted(), [143_571, 81_280, 147], None);
+    let unnamed: i64 = (chat.db)
+        .query_row(
+            "SELECT count(*) FROM chat_usage WHERE model = ''",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unnamed, 0);
+}
+
+#[test]
+fn a_codex_fork_leaves_out_its_source_s_total() {
+    let chat = Chat::new(Harness::Codex, Some("source"));
+    chat.run(1, &wrapped("chasm-codex/fixtures/resume.ndjson"));
+    assert_used(chat.counted(), [52_533, 44_672, 5], None);
+}
+
+#[test]
+fn pi_adds_up_its_calls_and_their_cost() {
+    let chat = Chat::new(Harness::Pi, None);
+    chat.run(1, &wrapped("chasm-pi/fixtures/tool-run.ndjson"));
+    let first = chat.counted().unwrap();
+    assert!(first.input > 14_615 && first.output >= 24, "{first:?}");
+    assert!(first.cost_usd.unwrap() > 0.11788 && !first.cost_partial);
+}
+
+#[test]
+fn acp_agents_add_up_their_prompts() {
+    let chat = Chat::new(Harness::OpenCode, None);
+    let answer = |usage: &str| {
+        format!(r#"{{"id":1,"result":{{"stopReason":"end_turn","usage":{usage}}}}}"#) + "\n"
+    };
+    let beside = r#"{"inputTokens":10,"outputTokens":3,"cachedReadTokens":5,"thoughtTokens":2,"totalTokens":20}"#;
+    let within = r#"{"inputTokens":10,"outputTokens":3,"thoughtTokens":2,"totalTokens":13}"#;
+    chat.run(1, &(answer(beside) + &answer(within)));
+    assert_used(chat.counted(), [25, 5, 8], None);
+}
+
+#[test]
+fn an_agent_that_reports_nothing_used_nothing_known() {
+    let chat = Chat::new(Harness::Agy, None);
+    chat.run(1, "{\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n");
+    assert_eq!(chat.counted(), None);
+}
+
+#[test]
+fn counting_again_or_from_any_point_gives_the_same() {
+    let out = claude("stdio/agent-background.stdout.jsonl");
+    let whole = Chat::new(Harness::Claude, None);
+    whole.run(1, &out);
+    let want = whole.counted();
+    assert_eq!(whole.counted(), want);
+    assert_eq!(whole.rows(), 3);
+    let grown = Chat::new(Harness::Claude, None);
+    // Also in the middle of a line.
+    for part in 1..=7 {
+        grown.run(1, &out[..out.floor_char_boundary(out.len() * part / 7)]);
+        grown.counted();
+    }
+    assert_eq!(grown.counted(), want);
+    let times: i64 = (grown.db)
+        .query_row("SELECT count(DISTINCT at_ms) FROM chat_usage", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(times, 3);
+}

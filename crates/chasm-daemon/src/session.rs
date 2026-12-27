@@ -485,6 +485,7 @@ impl Engine {
         let snapshot = match topic {
             Topic::Live { .. } => TopicSnapshot::Live {
                 live: Box::new(LiveSnapshot {
+                    usage: None,
                     state: LiveState::default(),
                     draft: chasm_protocol::Draft {
                         attachments: Vec::new(),
@@ -1129,6 +1130,8 @@ struct Actor {
     last_close_evidence: RefCell<Option<CloseEvidence>>,
     /// What reports were last worked out by ([`crate::report`]).
     reported: Option<ReportedBy>,
+    /// The runs may hold usage not counted yet ([`crate::spent`]).
+    usage_due: bool,
 }
 
 /// What a session's reports are worked out by: whether a turn runs, its
@@ -1181,6 +1184,7 @@ impl Actor {
             title_offered: false,
             last_close_evidence: RefCell::new(None),
             reported: None,
+            usage_due: false,
         }
     }
 
@@ -1269,6 +1273,11 @@ impl Actor {
                 self.observe();
             }
             let reported = self.publish_state();
+            // After the state, which a long session's first count would
+            // hold up.
+            if std::mem::take(&mut self.usage_due) {
+                self.count_usage();
+            }
             if let Some((done, result)) = self.caught_up.take() {
                 let reported = match reported {
                     true => Ok(()),
@@ -1287,6 +1296,24 @@ impl Actor {
                     }
                 }
             }
+        }
+    }
+
+    /// Counts what the session's runs report using since the last count, and
+    /// publishes the total if it changed.
+    fn count_usage(&mut self) {
+        let (source, session) = (self.engine.source.clone(), self.session.clone());
+        let counted = self.db().and_then(|db| {
+            crate::spent::count(db, &source, &session)?;
+            crate::spent::total(db, &session).map_err(|e| e.to_string())
+        });
+        match counted {
+            Ok(usage) if usage != self.publish.usage => {
+                self.publish.usage = usage;
+                self.publish_state();
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("chasmd: session {session}: cannot count its usage: {e}"),
         }
     }
 
@@ -1512,6 +1539,7 @@ impl Actor {
                 }
             }
             Msg::Ended { run } => {
+                self.usage_due = true;
                 // The latter captures one a rewind ended before its agent
                 // exited.
                 if let Err(e) = self.reach(run, true).and_then(|()| self.catch_up()) {
@@ -1580,6 +1608,12 @@ impl Actor {
                 }
                 self.observe();
                 if matches!(topic, Topic::Live { .. }) {
+                    self.usage_due = true;
+                    if self.publish.usage.is_none() {
+                        let session = self.session.clone();
+                        self.publish.usage = (self.db().ok())
+                            .and_then(|db| crate::spent::total(db, &session).ok().flatten());
+                    }
                     self.refresh_catalog(conn.is_app() || self.publish.app_watches_live());
                     // Opened in the app: what its agent starts with is read
                     // again, as its settings may have changed.
@@ -2484,6 +2518,9 @@ impl Actor {
             .take()
             .filter(|io| io.run == run)
             .unwrap_or_else(|| RunIo::new(run));
+        if let Record::Line(line) = record {
+            self.usage_due |= crate::spent::may_report(line);
+        }
         let end = offset + record.len();
         let time = if record.terminated() {
             self.time(&mut io, end, ended)

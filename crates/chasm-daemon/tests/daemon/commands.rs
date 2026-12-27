@@ -2298,6 +2298,60 @@ fn a_rewind_to_before_a_compaction_starts_claude_afresh() {
     );
 }
 
+/// What a chat used keeps the turns a rewind took back, and is the same
+/// after chasmd is killed, with the timeline projected again and the chat
+/// resumed.
+#[test]
+fn what_a_chat_used_outlasts_a_rewind_a_restart_and_a_resume() {
+    // Claude reports its running total, which the resumed run goes on from.
+    let mut turns = 0;
+    let mut reporting = |script: String| -> String {
+        (script.split_inclusive('\n'))
+            .map(|line| {
+                if !line.starts_with(r#"{"type":"result""#) {
+                    return line.to_owned();
+                }
+                turns += 1;
+                let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+                line["usage"] = serde_json::json!({"input_tokens": 100, "output_tokens": 10});
+                line["total_cost_usd"] = turns.into();
+                line["modelUsage"] = serde_json::json!({"m": {
+                    "inputTokens": 100 * turns, "outputTokens": 10 * turns, "costUSD": turns}});
+                format!("{line}\n")
+            })
+            .collect()
+    };
+    let first = reporting(steered_run(&joins(false)));
+    let second = reporting(again_run("", STEER_FORK));
+    let mut live = Live::new(&[&first, &second]);
+    let mut app = App::new(&live);
+    let (session, steer) = steered(&live, &mut app, 2);
+    let used = |app: &mut App, turns: u64| {
+        let handle = app.subscribe(Topic::Live { session });
+        app.wait("the chat's usage", |app| {
+            app.live(handle)
+                .and_then(|l| l.usage.clone())
+                .is_some_and(|u| {
+                    (u.input, u.output, u.cost_usd) == (100 * turns, 10 * turns, Some(turns as f64))
+                })
+        });
+    };
+    used(&mut app, 2);
+    rewind_to(&live, &mut app, session, steer);
+    used(&mut app, 2);
+
+    live.kill9();
+    for name in ["cache.sqlite", "cache.sqlite-wal", "cache.sqlite-shm"] {
+        let _ = fs::remove_file(live.env.paths.data_dir.join(name));
+    }
+    live.start();
+    let mut app = App::new(&live);
+    used(&mut app, 2);
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    again_ran(&live, session);
+    used(&mut app, 3);
+}
+
 /// A chat rewound to a point Claude has compacted away since, its prompt
 /// left queued by a blocked resume, goes on with Send now: Claude starts
 /// afresh with the conversation kept, and the notice says so.

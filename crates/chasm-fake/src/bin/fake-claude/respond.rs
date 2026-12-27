@@ -354,6 +354,10 @@ struct Agent<'a, W: Write> {
     authenticated: bool,
     /// Input tokens of the next model call.
     context: u64,
+    /// The usage of the turn's model calls and of all the process's: input,
+    /// written to the cache, read from it, and output.
+    turn_used: [u64; 4],
+    used: [u64; 4],
     /// The model turns report.
     model: String,
     /// The permission mode `set_permission_mode` gave it.
@@ -563,6 +567,8 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
         effort: None,
         fast: false,
         context: 18_000,
+        turn_used: [0; 4],
+        used: [0; 4],
         background: Vec::new(),
         landing: None,
         talked: false,
@@ -2414,8 +2420,12 @@ impl<W: Write> Agent<'_, W> {
     fn usage(&mut self) -> Value {
         let context = self.context;
         self.context = (context + 900).min(WINDOW);
-        json!({"input_tokens": 3, "cache_creation_input_tokens": 900,
-            "cache_read_input_tokens": context.saturating_sub(903), "output_tokens": 60})
+        let used = [3, 900, context.saturating_sub(903), 60];
+        for (i, n) in used.into_iter().enumerate() {
+            self.turn_used[i] += n;
+            self.used[i] += n;
+        }
+        usage_json(used)
     }
 
     /// Whether the directory says claude is signed out, or that this
@@ -2458,9 +2468,17 @@ impl<W: Write> Agent<'_, W> {
     /// Ends the turn with a `result` carrying `fields`.
     fn result(&mut self, fields: Value) {
         self.open = None;
+        let [input, written, read, output] = self.used;
+        let cost =
+            (5. * input as f64 + 6.25 * written as f64 + 0.5 * read as f64 + 25. * output as f64)
+                / 1e6;
         let result = json!({"type": "result", "subtype": "success", "stop_reason": "end_turn",
             "num_turns": 1, "session_id": self.sid,
-            "modelUsage": {self.model.clone(): {"contextWindow": WINDOW}}});
+            "usage": usage_json(std::mem::take(&mut self.turn_used)),
+            "total_cost_usd": cost,
+            "modelUsage": {self.model.clone(): {"contextWindow": WINDOW,
+                "inputTokens": input, "cacheCreationInputTokens": written,
+                "cacheReadInputTokens": read, "outputTokens": output, "costUSD": cost}}});
         self.emit(with(result, fields));
     }
 
@@ -2659,4 +2677,11 @@ pub(super) fn commands() -> Value {
 fn fail(message: &str) -> ! {
     eprintln!("fake-claude: {message}");
     std::process::exit(1)
+}
+
+/// The `usage` of model calls that used `[input, written to the cache, read
+/// from it, output]`.
+fn usage_json([input, written, read, output]: [u64; 4]) -> Value {
+    json!({"input_tokens": input, "cache_creation_input_tokens": written,
+        "cache_read_input_tokens": read, "output_tokens": output})
 }
