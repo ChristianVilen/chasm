@@ -407,24 +407,9 @@ impl MultiSidebar {
                 active_sort = shell.sidebar_order().sort;
             }
 
-            let entry = reg.entry(host_id);
-            let status = entry
-                .map(|e| e.status(cx))
-                .unwrap_or(crate::hosts::HostStatus::Unavailable);
-            let last_synced_ms = entry.and_then(|e| e.known_until());
-            let health = if host_id.is_local() {
-                HostHealth::of(&status, None)
-            } else {
-                HostHealth::of(&status, last_synced_ms)
-            };
-            let health = match entry {
-                Some(entry) if !host_id.is_local() => health.with_entry(entry, cx),
-                _ => health,
-            };
+            let health = health(reg, host_id, cx);
             let host_name = reg.host_display_name(host_id).to_owned();
-            let pending_launches = entry
-                .and_then(|e| e.record())
-                .map_or(0, |r| r.pending_launches.len());
+            let pending_launches = pending_launches(reg, host_id);
             let collapsed = root.is_host_collapsed(host_id);
             headers.push(HostHeaderState {
                 host: host_id.clone(),
@@ -452,10 +437,7 @@ impl MultiSidebar {
                 section_ctx_ix.push(None);
                 continue;
             }
-            let while_away = match host_id {
-                HostId::Remote(server_id) => root.while_away_for(server_id).cloned(),
-                HostId::Local => None,
-            };
+            let while_away = while_away(root, host_id);
             let launches: Vec<crate::remote_launch::TrackedLaunch> = match host_id {
                 HostId::Remote(server_id) => {
                     crate::remote_launch::RemoteLaunchCoordinator::try_global(cx)
@@ -513,7 +495,7 @@ impl MultiSidebar {
                 rest: shell.sidebar_rest(cx),
                 inputs,
                 health,
-                last_synced_ms,
+                last_synced_ms: reg.entry(host_id).and_then(|e| e.known_until()),
                 peek_hooks,
                 is_active,
                 shortcut_offset: section_offset.unwrap_or(0),
@@ -998,6 +980,30 @@ impl Render for MultiSidebar {
     }
 }
 
+// What a machine's section shows of it. The stamp and the section take it from
+// the same place: a change that the stamp misses leaves the section stale.
+
+fn health(reg: &HostRegistry, host: &HostId, cx: &App) -> HostHealth {
+    let Some(entry) = reg.entry(host) else {
+        return HostHealth::of(&crate::hosts::HostStatus::Unavailable, None);
+    };
+    let status = entry.status(cx);
+    if host.is_local() {
+        return HostHealth::of(&status, None);
+    }
+    HostHealth::of(&status, entry.known_until()).with_entry(entry, cx)
+}
+
+fn pending_launches(reg: &HostRegistry, host: &HostId) -> usize {
+    (reg.entry(host))
+        .and_then(|entry| entry.record())
+        .map_or(0, |record| record.pending_launches.len())
+}
+
+fn while_away(root: &Root, host: &HostId) -> Option<WhileAwaySummary> {
+    root.while_away_for(host.remote_id()?).cloned()
+}
+
 /// Builds the [`MultiSidebarStamp`] by read-only inspection of `HostRegistry`
 /// and every host's `Shell` (safe to call from `Root::render` before any
 /// `Shell` is mutably borrowed).
@@ -1013,37 +1019,16 @@ pub(super) fn build_stamp(root: &Root, cx: &App) -> MultiSidebarStamp {
             continue;
         };
         let shell = shell_entity.read(cx);
-        let entry = reg.entry(host_id);
-        let status = entry
-            .map(|e| e.status(cx))
-            .unwrap_or(crate::hosts::HostStatus::Unavailable);
-        let last_synced_ms = entry.and_then(|e| e.known_until());
-        let health = if host_id.is_local() {
-            HostHealth::of(&status, None)
-        } else {
-            HostHealth::of(&status, last_synced_ms)
-        };
-        let health = match entry {
-            Some(entry) if !host_id.is_local() => health.with_entry(entry, cx),
-            _ => health,
-        };
-        let pending_launches = entry
-            .and_then(|e| e.record())
-            .map_or(0, |r| r.pending_launches.len());
-        let while_away = match host_id {
-            HostId::Remote(id) => root.while_away_for(id).cloned(),
-            HostId::Local => None,
-        };
         per_host.push(HostStamp {
             host: host_id.clone(),
             shell_id: shell_entity.entity_id(),
             name: reg.host_display_name(host_id).to_owned(),
-            health,
+            health: health(reg, host_id, cx),
             collapsed: root.is_host_collapsed(host_id),
             can_act: shell.hub.read(cx).state().can_act(),
             is_first: ix == 0,
-            pending_launches,
-            while_away,
+            pending_launches: pending_launches(reg, host_id),
+            while_away: while_away(root, host_id),
             inputs: shell.sidebar_inputs(cx),
         });
     }
