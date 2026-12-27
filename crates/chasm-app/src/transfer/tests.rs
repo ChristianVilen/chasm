@@ -1261,10 +1261,52 @@ fn transfer_origin_store_persists_settles_and_handles_corrupt_json() {
     after_remove.remove_host(&remote);
     assert_eq!(after_remove.get(&remote, &wt), None);
 
-    // Corrupt JSON degrades gracefully without panicking.
+    // A file that can't be parsed is kept aside, and what comes after it is
+    // saved as usual.
     fs::write(&path, "{not valid json").unwrap();
-    let degraded = TransferOriginStore::load(path);
+    let mut degraded = TransferOriginStore::load(path.clone());
     assert_eq!(degraded.get(&remote, &wt), None);
+    degraded.record(&remote, &wt, origin.clone());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("transfer-origins.json.corrupt")).unwrap(),
+        "{not valid json"
+    );
+    assert_eq!(
+        TransferOriginStore::load(path).get(&remote, &wt),
+        Some(&origin)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_origins_file_that_cannot_be_read_is_not_overwritten() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transfer-origins.json");
+    let saved = r#"{"version":1,"entries":[],"pending_launches":[]}"#;
+    fs::write(&path, saved).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let mut store = TransferOriginStore::load(path.clone());
+    let origin = TransferOrigin {
+        transfer_id: TransferId("tr-1".into()),
+        departure_transfer_id: None,
+        departure_tip: None,
+        local_project: None,
+        local_branch: None,
+        local_head_at_departure: None,
+        return_transport_tip: None,
+    };
+    let wt = WorktreeRef {
+        project: ProjectId("p".into()),
+        path: "/srv/wt".into(),
+    };
+    store.record(&HostId::Local, &wt, origin.clone());
+    assert_eq!(store.get(&HostId::Local, &wt), Some(&origin));
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
 }
 
 #[test]

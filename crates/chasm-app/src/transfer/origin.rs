@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use chasm_protocol::{LaunchRequestId, ProjectId, TransferId, WorktreeRef};
@@ -112,6 +113,7 @@ impl OriginKey {
 /// In-memory + atomic-file provenance index installed as a GPUI global.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TransferOriginStore {
+    /// `None` when nothing may be saved.
     path: Option<PathBuf>,
     entries: BTreeMap<OriginKey, TransferOrigin>,
     pending_launches: BTreeMap<String, (String, TransferOrigin)>,
@@ -137,18 +139,37 @@ impl TransferOriginStore {
     }
 
     pub(crate) fn load(path: PathBuf) -> Self {
-        let Ok(raw) = fs::read_to_string(&path) else {
-            return Self {
-                path: Some(path),
-                ..Self::default()
-            };
+        let raw = match fs::read(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Self {
+                    path: Some(path),
+                    ..Self::default()
+                };
+            }
+            Err(e) => {
+                // The file may be fine, so nothing is saved over it.
+                eprintln!("chasm-app: couldn't read {}: {e}", path.display());
+                return Self::default();
+            }
         };
-        let Ok(root) = serde_json::from_str::<Value>(&raw) else {
-            // Corrupt JSON degrades gracefully without overwriting user data.
-            return Self {
-                path: Some(path),
-                ..Self::default()
-            };
+        let root = match serde_json::from_slice::<Value>(&raw) {
+            Ok(root) => root,
+            Err(e) => {
+                eprintln!("chasm-app: couldn't parse {}: {e}", path.display());
+                let aside = path.with_extension("json.corrupt");
+                let path = match fs::rename(&path, &aside) {
+                    Ok(()) => Some(path),
+                    Err(e) => {
+                        eprintln!("chasm-app: couldn't keep it as {}: {e}", aside.display());
+                        None
+                    }
+                };
+                return Self {
+                    path,
+                    ..Self::default()
+                };
+            }
         };
         let mut entries = BTreeMap::new();
         if let Some(arr) = root.get("entries").and_then(Value::as_array) {
@@ -265,9 +286,8 @@ impl TransferOriginStore {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create origins dir: {e}"))?;
-        }
+        let dir = path.parent().ok_or("the origins file has no folder")?;
+        fs::create_dir_all(dir).map_err(|e| format!("create origins dir: {e}"))?;
         let entries: Vec<Value> = self
             .entries
             .iter()
@@ -298,10 +318,8 @@ impl TransferOriginStore {
         });
         let bytes =
             serde_json::to_vec_pretty(&doc).map_err(|e| format!("serialize origins: {e}"))?;
-        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-        fs::write(&tmp, bytes).map_err(|e| format!("write origins temp: {e}"))?;
-        fs::rename(&tmp, path).map_err(|e| format!("replace origins file: {e}"))?;
-        Ok(())
+        chasm_run::session_dir::write_atomic(dir, ORIGINS_FILE, &bytes)
+            .map_err(|e| format!("write origins file: {e}"))
     }
 }
 
