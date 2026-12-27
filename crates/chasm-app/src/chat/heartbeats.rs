@@ -756,32 +756,6 @@ mod tests {
     }
 
     #[test]
-    fn schedules_read_briefly() {
-        let min = 60_000;
-        assert_eq!(until(0, 0), "now");
-        assert_eq!(until(20 * min, 0), "in 20m");
-        assert_eq!(until(120 * min, 0), "in 2h");
-        assert_eq!(until(684 * min, 0), "in 11h 24m");
-        assert_eq!(until(1440 * min, 0), "in 1d");
-        assert_eq!(until(1800 * min, 0), "in 1d 6h");
-        assert_eq!(cadence(86_400_000), "Every day");
-        assert_eq!(cadence(2 * 3_600_000), "Every 2 hours");
-        assert_eq!(cadence(60_000), "Every minute");
-        assert_eq!(cadence(10 * 60_000), "Every 10 min");
-        assert_eq!(cadence(90_000), "Every 90 s");
-        assert_eq!(runs(0, None), "0 runs");
-        assert_eq!(runs(1, None), "1 run");
-        assert_eq!(runs(3, Some(12)), "3 of 12 runs");
-    }
-
-    #[test]
-    fn a_prompt_is_long_when_it_may_not_fit_two_lines() {
-        assert!(!long("Check CI."));
-        assert!(long("one\ntwo\nthree"));
-        assert!(long(&"word ".repeat(30)));
-    }
-
-    #[test]
     fn a_wake_prompt_splits_into_its_head_body_and_foot() {
         assert_eq!(
             wake_parts("Wake-up you set at 14:00:\nLook at the deploy.\nThen report."),

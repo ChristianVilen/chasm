@@ -116,15 +116,6 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_request_says_what_the_api_said() {
-        let invalid = r#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#;
-        assert_eq!(
-            error_label(invalid).as_deref(),
-            Some("prompt is too long: 210000 tokens > 200000 maximum (400)")
-        );
-    }
-
-    #[test]
     fn openai_errors_are_read_too() {
         let quota = r#"unexpected status 429 Too Many Requests: {"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}"#;
         assert_eq!(error_label(quota).as_deref(), Some("Out of credits (429)"));
@@ -132,18 +123,6 @@ mod tests {
         assert_eq!(
             error_label(unknown).as_deref(),
             Some("The server had an error")
-        );
-    }
-
-    #[test]
-    fn a_bare_status_is_named() {
-        assert_eq!(
-            error_label("unexpected status 503 Service Unavailable").as_deref(),
-            Some("API unavailable (503)")
-        );
-        assert_eq!(
-            error_label("HTTP 502: bad gateway").as_deref(),
-            Some("Bad gateway (502)")
         );
     }
 

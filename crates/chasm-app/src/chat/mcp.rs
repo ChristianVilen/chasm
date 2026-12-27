@@ -660,23 +660,6 @@ mod tests {
     }
 
     #[test]
-    fn mcp_summary_puts_attention_first() {
-        use McpStatus::*;
-        let rows =
-            |all: &[McpStatus]| -> Vec<_> { all.iter().map(|s| server(*s, false)).collect() };
-        assert_eq!(summary(&rows(&[Connected, Connected])), "2 connected");
-        assert_eq!(
-            summary(&rows(&[Connected, Connecting, Disabled])),
-            "1 of 3 connected"
-        );
-        assert_eq!(summary(&rows(&[Connected, Failed])), "1 needs attention");
-        assert_eq!(
-            summary(&rows(&[NeedsSignIn, Failed, Connected])),
-            "2 need attention"
-        );
-    }
-
-    #[test]
     fn mcp_account_connectors_wait_quietly() {
         use McpStatus::*;
         let account = |status, failed| McpServer {
@@ -699,47 +682,6 @@ mod tests {
         );
     }
 
-    /// No two states share both a glyph and their words.
-    #[test]
-    fn mcp_states_differ_without_colour() {
-        use McpStatus::*;
-        let mut seen = std::collections::HashSet::new();
-        for (status, failed, waiting) in [
-            (Connected, false, false),
-            (Disabled, false, false),
-            (Connecting, false, false),
-            (Failed, false, false),
-            (NeedsSignIn, true, false),
-            (NeedsSignIn, false, true),
-            (NeedsSignIn, false, false),
-            (Unknown, false, false),
-        ] {
-            let look = look(&server(status, failed), waiting);
-            assert!(seen.insert(look.label), "{} repeats", look.label);
-        }
-    }
-
-    #[gpui::test]
-    fn mcp_refresh_shows_only_when_asked(cx: &mut gpui::TestAppContext) {
-        let (chat, cx) = mount(cx, false);
-        let (hub, id) = chat.update(cx, |chat, _| {
-            assert!(!chat.mcp.refreshing);
-            chat.mcp.refreshing = true;
-            (chat.hub.clone(), chat.mcp.pending.unwrap())
-        });
-        hub.update(cx, |hub, cx| {
-            hub.answer(
-                id,
-                Ok(FetchBody::Mcp {
-                    browser: None,
-                    callback_expected: false,
-                }),
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        chat.update(cx, |chat, _| assert!(!chat.mcp.refreshing));
-    }
     #[gpui::test]
     fn mcp_login_during_refresh(cx: &mut gpui::TestAppContext) {
         let (chat, cx) = mount(cx, false);

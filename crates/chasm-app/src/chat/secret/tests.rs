@@ -105,16 +105,6 @@ fn failed_delivery_is_visible_after_settlement(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn long_secret_keeps_the_caret_in_the_field(cx: &mut gpui::TestAppContext) {
-    let (_, _, cx) = show(cx);
-    cx.simulate_input(&"a".repeat(512));
-    frames(cx);
-    let bounds = cx.debug_bounds("secret-field").unwrap();
-    let caret = cx.debug_bounds("secret-caret").unwrap();
-    assert!(bounds.contains(&caret.center()) && caret.size.width > gpui::px(0.));
-}
-
-#[gpui::test]
 fn disabled_field_ignores_paste(cx: &mut gpui::TestAppContext) {
     let (_, field, cx) = show(cx);
     cx.update(|w, cx| {

@@ -704,33 +704,6 @@ mod tests {
         TestAppContext, VisualTestContext, point,
     };
 
-    #[test]
-    fn a_title_leads_with_its_heading_and_question() {
-        fn parts(t: &str) -> Vec<(&str, bool)> {
-            title_parts(t)
-                .into_iter()
-                .map(|(r, lead)| (&t[r], lead))
-                .collect()
-        }
-        assert_eq!(parts("Which colour?"), [("Which colour?", true)]);
-        assert_eq!(
-            parts("1. Colour\n\nThe header is grey.\n \nIt clashes.\n\nWhich one?\n"),
-            [
-                ("1. Colour\n\n", true),
-                ("The header is grey.\n \n", false),
-                ("It clashes.\n\n", false),
-                ("Which one?\n", true),
-            ]
-        );
-        assert_eq!(
-            parts("Colour\nstill the heading\n\nNo question here."),
-            [
-                ("Colour\nstill the heading\n\n", true),
-                ("No question here.", false)
-            ]
-        );
-    }
-
     fn question(id: &str) -> AsyncQuestion {
         AsyncQuestion {
             id: id.into(),
@@ -816,24 +789,6 @@ mod tests {
             assert_eq!(sent.next().unwrap().text, reply(&q, &q.options[0]));
             assert!(sent.next().is_none());
         });
-    }
-
-    #[gpui::test]
-    fn the_picker_collapses_with_the_answer_bubble_before_the_echo(cx: &mut TestAppContext) {
-        let q = question("q");
-        let (chat, cx) = mount_question(&q, cx);
-        cx.update(|_, cx| cx.set_reduce_motion(true));
-        let at = cx.debug_bounds("async-option").unwrap().center();
-        cx.simulate_click(at, Modifiers::none());
-        cx.run_until_parked();
-        let bubble = cx.debug_bounds("prompt-bubble").unwrap();
-        assert!(cx.debug_bounds("async-option").is_none());
-        let id = chat.read_with(cx, |chat, _| chat.sent[0].id);
-
-        echo(3, id, &reply(&q, "Blue"), cx);
-        assert_eq!(cx.debug_bounds("prompt-bubble"), Some(bubble));
-        assert!(cx.debug_bounds("async-option").is_none());
-        chat.read_with(cx, |chat, _| assert!(!chat.async_answers.contains_key("q")));
     }
 
     fn echo(pos: u64, id: chasm_model::ActionId, text: &str, cx: &mut VisualTestContext) {

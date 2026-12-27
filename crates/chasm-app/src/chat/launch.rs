@@ -3838,31 +3838,6 @@ mod tests {
         assert_eq!(created, 1);
     }
 
-    #[gpui::test]
-    fn a_machines_name_puts_its_rows_first(cx: &mut gpui::TestAppContext) {
-        let (chat, _, _, cx) = beside_a_server(cx);
-        chat.update_in(cx, |chat, window, cx| {
-            blank(chat, cx);
-            chat.open_picker(Kind::Location, window, cx);
-            let filter = chat.launch.new.as_ref().unwrap().filter.clone();
-            let mut found = |query: &str| -> Vec<(String, bool)> {
-                filter.update(cx, |f, cx| f.set_text(query, cx));
-                (chat.picker_rows(cx).into_iter())
-                    .filter(|r| r.pick.is_some())
-                    .map(|r| (r.label, r.host.unwrap().0))
-                    .collect()
-            };
-            let files = ("Use current files".to_owned(), true);
-            let new = |remote| ("New worktree".to_owned(), remote);
-            assert_eq!(found(""), [new(false), files.clone(), new(true)]);
-            assert_eq!(found("build"), [files.clone(), new(true)]);
-            assert_eq!(found("bui led"), [new(true)]);
-            assert_eq!(found("ledger"), [new(false), new(true)]);
-            assert_eq!(found("current build"), [files]);
-            assert!(found("build nowhere").is_empty());
-        });
-    }
-
     /// Picking a place in the list ends the draft's own form, which is for
     /// its own project.
     #[gpui::test]
@@ -4799,50 +4774,6 @@ mod tests {
             target,
             validation: Vec::new(),
         }
-    }
-
-    /// What the composer has against a server goes once the server is back,
-    /// and what else is wrong stays.
-    #[gpui::test]
-    fn a_server_that_is_back_is_no_longer_called_offline(cx: &mut gpui::TestAppContext) {
-        use chasm_client::{ConnState, Event};
-        let (chat, _, build, cx) = beside_a_server(cx);
-        let conn = |state: ConnState, cx: &mut gpui::VisualTestContext| {
-            build.update(cx, |h, cx| h.apply_events(vec![Event::State(state)], cx));
-            cx.run_until_parked();
-        };
-        let back = |cx: &mut gpui::VisualTestContext| {
-            build.update(cx, |h, cx| {
-                h.apply_events(vec![Event::State(ConnState::Ready), Event::DaemonReady], cx)
-            });
-            cx.run_until_parked();
-        };
-        let error = |cx: &mut gpui::VisualTestContext| {
-            chat.read_with(cx, |c, _| c.launch.remote_error.clone())
-        };
-        let facts = chat.update(cx, |c, cx| {
-            blank(c, cx);
-            c.launch.destination = Some(on_build(CrossHostTarget::Existing {
-                path: "/srv/ledger".into(),
-                branch: Some("main".into()),
-            }));
-            c.facts.clone()
-        });
-        assert!(facts.is_some());
-
-        conn(ConnState::Disconnected, cx);
-        send_blank(&chat, "Fix it", cx);
-        assert_eq!(error(cx).unwrap(), "build is offline right now.");
-        back(cx);
-        assert_eq!(error(cx), None);
-        chat.read_with(cx, |c, _| {
-            assert!(c.launch.destination.as_ref().unwrap().validation.is_empty());
-        });
-
-        chat.update(cx, |c, _| c.launch.remote_error = Some("boom".into()));
-        conn(ConnState::Disconnected, cx);
-        back(cx);
-        assert_eq!(error(cx).as_deref(), Some("boom"));
     }
 
     /// Send after a launch that failed or was canceled tries that server

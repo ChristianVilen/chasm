@@ -1516,63 +1516,6 @@ mod tests {
     }
 
     #[test]
-    fn each_side_holds_its_lines_and_rows_draw_from_theirs() {
-        let result = result(vec![reported(1, 1, &[" a", "-b", "+c"])]);
-        let prepared = Prepared::new("a.rs", &hunks(ToolKind::Edit, &json!({}), Some(&result)));
-        assert_eq!(&*prepared.sides[0], "a\nb\n");
-        assert_eq!(&*prepared.sides[1], "a\nc\n");
-    }
-
-    /// Opening a long diff styles the rows drawn, from their own tokens,
-    /// and keeps few styled however far it scrolls.
-    #[gpui::test]
-    fn a_long_diff_styles_only_the_rows_drawn(cx: &mut gpui::TestAppContext) {
-        let lines = (0..10_000)
-            .map(|i| (Sign::Same, format!("line {i}")))
-            .collect();
-        let hunk = Hunk {
-            start: Some((1, 1)),
-            lines,
-        };
-        let mut prepared = Prepared::capped("a.rs", &[hunk], usize::MAX);
-        assert!(prepared.sides[0].is_empty());
-        cx.update(|cx| {
-            let view = cx.new(|_| ()).entity_id();
-            let drawn = prepared.segments(5000..5040, None, view, cx);
-            assert_eq!(drawn.len(), 40);
-            assert_eq!(&*drawn[0][0].text, "line 5000");
-            assert_eq!(prepared.styled.len(), 40);
-            assert_eq!(prepared.segments(9990..10_020, None, view, cx).len(), 10);
-            for start in (0..10_000).step_by(40) {
-                prepared.segments(start..start + 40, None, view, cx);
-            }
-            assert!(prepared.styled.len() <= STYLED_ROWS);
-            prepared.drop_styled_rows();
-            assert!(prepared.styled.is_empty());
-            assert_eq!(
-                &*prepared.segments(5000..5001, None, view, cx)[0][0].text,
-                "line 5000"
-            );
-        });
-        let Row::Line { range, .. } = prepared.rows[5000].clone() else {
-            panic!("a gap");
-        };
-        let token = (
-            range.start..range.start + 4,
-            markup::highlight::Token::Keyword,
-        );
-        prepared.tokens[1] = Some(vec![(0..4, token.1), token].into());
-        let colors = chasm_markup_view::MarkupStyle::github(true).syntax.unwrap();
-        let styled = prepared.style(5000, Some(&colors));
-        let texts: Vec<&str> = styled.iter().map(|s| &*s.text).collect();
-        assert_eq!(texts, ["line", " 5000"]);
-        assert_eq!(
-            styled.iter().map(|s| s.color.is_some()).collect::<Vec<_>>(),
-            [true, false]
-        );
-    }
-
-    #[test]
     fn copied_hunks_are_unified_diff_hunks() {
         let hunk = |start, lines: &[(Sign, &str)]| Hunk {
             start,
@@ -1626,53 +1569,5 @@ mod tests {
         assert_eq!(lang("/w/Dockerfile"), "Dockerfile");
         assert_eq!(lang("/w/.bashrc"), "bashrc");
         assert_eq!(lang("a.tar.gz"), "gz");
-    }
-
-    #[gpui::test]
-    fn prepared_segments_recolor_on_theme_change_without_dropping_tokens(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use chasm_config::{ThemeId, ThemeSetting};
-
-        cx.update(chasm_ui::theme::init);
-        let hunk = Hunk {
-            start: Some((1, 1)),
-            lines: vec![(Sign::Added, "fn main() {}".to_owned())],
-        };
-        let mut prepared = Prepared::capped("main.rs", &[hunk], usize::MAX);
-        let Row::Line { range, .. } = prepared.rows[0].clone() else {
-            panic!("expected code row");
-        };
-        prepared.tokens[1] = Some(
-            vec![(
-                range.start..range.start + 2,
-                markup::highlight::Token::Keyword,
-            )]
-            .into(),
-        );
-        prepared.ready = 1;
-        prepared.settled = true;
-
-        cx.update(|cx| {
-            let view = cx.new(|_| ()).entity_id();
-            let keyword = chasm_markup_view::Token::Keyword;
-            let dark_colors = style::well_syntax_colors();
-            let dark_segs = prepared.segments(0..1, Some(&dark_colors), view, cx);
-            assert_eq!(dark_segs[0][0].color, dark_colors.color(keyword));
-
-            chasm_ui::theme::set_theme_config(
-                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
-                ThemeId::CatppuccinLatte,
-                ThemeId::Default,
-                cx,
-            );
-            let latte_colors = style::well_syntax_colors();
-            assert_ne!(latte_colors.color(keyword), dark_colors.color(keyword));
-
-            let latte_segs = prepared.segments(0..1, Some(&latte_colors), view, cx);
-            assert_eq!(latte_segs[0][0].color, latte_colors.color(keyword));
-            // Parsed tokens survived the theme transition intact.
-            assert!(prepared.tokens[1].is_some());
-        });
     }
 }

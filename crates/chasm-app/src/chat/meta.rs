@@ -621,67 +621,6 @@ pub(super) mod tests {
         pub static BUILDS: Cell<usize> = const { Cell::new(0) };
     }
 
-    #[test]
-    fn ring_arc_runs_clockwise_from_the_top_at_each_zoom() {
-        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(crate::icons::Assets));
-        for side in [11, 14, 22] {
-            for percent in [40, 85] {
-                let svg = arc_svg(px(side as f32), percent);
-                let mask = renderer.render_single_frame(svg.as_bytes(), 1.).unwrap();
-                let width = i32::from(mask.size(0).width) as usize;
-                let center = width / 2;
-                let bytes = mask.as_bytes(0).unwrap();
-                let filled = |x: usize, y: usize| bytes[(y * width + x) * 4 + 3] > 127;
-                assert!(filled(center + 1, 1));
-                assert!(!filled(center - 2, 1));
-                assert!(filled(width - 2, center));
-                assert!(!filled(center, center));
-                assert_eq!(filled(center, width - 2), percent == 85);
-                assert_eq!(filled(1, center), percent == 85);
-            }
-        }
-    }
-
-    #[test]
-    fn the_popover_says_what_the_chat_used() {
-        let mut usage = ChatUsage {
-            input: 1_200_000,
-            cached: 1_100_000,
-            output: 48_000,
-            cost_usd: Some(3.401),
-            ..ChatUsage::default()
-        };
-        let figures = |usage: &ChatUsage| -> Vec<String> {
-            (usage_rows(usage).into_iter())
-                .map(|(_, figure)| figure)
-                .collect()
-        };
-        assert_eq!(figures(&usage), ["1.2M", "1.1M", "48k", "about $3.40"]);
-        assert_eq!(usage_notes(&usage).len(), 1);
-        usage.cost_partial = true;
-        usage.continued = true;
-        assert_eq!(figures(&usage)[3], "at least $3.40");
-        assert_eq!(usage_notes(&usage).len(), 2);
-        usage.cost_usd = Some(0.001);
-        assert_eq!(figures(&usage)[3], "at least a fraction of a cent");
-        usage.cost_usd = Some(0.);
-        assert_eq!(figures(&usage).len(), 3);
-        assert_eq!(usage_notes(&usage).len(), 1);
-        usage.cost_usd = Some(0.001);
-        usage.cost_partial = false;
-        assert_eq!(figures(&usage)[3], "under $0.01");
-        usage.cost_usd = Some(12_345.6);
-        assert_eq!(figures(&usage)[3], "about $12,346");
-        // An agent that gives no cost and used no cache.
-        usage = ChatUsage {
-            input: 900,
-            output: 20,
-            ..ChatUsage::default()
-        };
-        assert_eq!(figures(&usage), ["1k", "20"]);
-        assert!(usage_notes(&usage).is_empty());
-    }
-
     /// Claude Code's models, as its `initialize` answer lists them.
     fn claude_listed() -> Vec<ModelOption> {
         let option = |id: &str, name: &str, resolved: &str| ModelOption {

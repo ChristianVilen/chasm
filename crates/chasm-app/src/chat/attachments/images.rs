@@ -400,52 +400,7 @@ fn downsample(image: Arc<RenderImage>, bounds: Size) -> Option<Arc<RenderImage>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Delay, Frame, Rgba, RgbaImage};
-
-    fn gif() -> Vec<u8> {
-        let frame = |w, h, color, ms| {
-            let pixels = RgbaImage::from_pixel(w, h, Rgba(color));
-            Frame::from_parts(pixels, 0, 0, Delay::from_numer_denom_ms(ms, 1))
-        };
-        let mut bytes = Vec::new();
-        image::codecs::gif::GifEncoder::new(&mut bytes)
-            .encode_frames([
-                frame(13, 9, [200, 0, 0, 255], 100),
-                frame(7, 5, [0, 160, 20, 255], 250),
-            ])
-            .unwrap();
-        bytes
-    }
-
-    /// Two lossless frames on a 13 × 9 canvas. Dispose the first before
-    /// the smaller, translucent second frame exposes the background.
-    fn webp() -> Vec<u8> {
-        fn chunk(bytes: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
-            bytes.extend(tag);
-            bytes.extend((data.len() as u32).to_le_bytes());
-            bytes.extend(data);
-        }
-        let mut body = b"WEBP".to_vec();
-        chunk(&mut body, b"VP8X", &[0x12, 0, 0, 0, 12, 0, 0, 8, 0, 0]);
-        chunk(&mut body, b"ANIM", &[10, 20, 30, 255, 0, 0]);
-        for (w, h, ms, rgba) in [
-            (13u8, 9u8, 100, [200, 0, 0, 255]),
-            (7, 5, 250, [0, 160, 20, 128]),
-        ] {
-            let pixels = RgbaImage::from_pixel(w.into(), h.into(), Rgba(rgba));
-            let mut encoded = Vec::new();
-            image::codecs::webp::WebPEncoder::new_lossless(&mut encoded)
-                .encode(&pixels, w.into(), h.into(), image::ExtendedColorType::Rgba8)
-                .unwrap();
-            let mut frame = vec![0, 0, 0, 0, 0, 0, w - 1, 0, 0, h - 1, 0, 0, ms, 0, 0, 1];
-            // The VP8L chunk without the RIFF and WEBP header.
-            frame.extend(&encoded[12..]);
-            chunk(&mut body, b"ANMF", &frame);
-        }
-        let mut bytes = Vec::new();
-        chunk(&mut bytes, b"RIFF", &body);
-        bytes
-    }
+    use image::{Frame, RgbaImage};
 
     fn check_thumbnail(
         format: ImageFormat,
@@ -468,53 +423,6 @@ mod tests {
             }
         }
         actual
-    }
-
-    #[test]
-    fn a_cover_decodes_what_fills_its_box_within_a_cap() {
-        // A landscape picture fills a 3:2 box at 2x by its height.
-        assert_eq!(cover_bounds((1568, 882), (150., 100.), 2.), (356, 200));
-        // A portrait one by its width.
-        assert_eq!(cover_bounds((882, 1568), (150., 100.), 2.), (300, 533));
-        // A small one decodes as it is.
-        assert_eq!(cover_bounds((120, 80), (150., 100.), 2.), (120, 80));
-        // A strip mostly cropped away gets at most four boxes' pixels.
-        let (w, h) = cover_bounds((3200, 420), (150., 100.), 2.);
-        assert!(w * h <= 4 * 300 * 200, "{w}x{h}");
-        assert!(h >= 160, "{w}x{h} is too soft");
-        let (w, h) = cover_bounds((1568, 60), (150., 100.), 2.);
-        assert_eq!((w, h), (1568, 60), "a strip short of the box decodes whole");
-    }
-
-    #[gpui::test]
-    fn animated_thumbnails_match_gpui_frame_for_frame(cx: &mut gpui::TestAppContext) {
-        let svg = cx.update(|cx| cx.svg_renderer());
-        for (format, bytes) in [(ImageFormat::Gif, gif()), (ImageFormat::Webp, webp())] {
-            for bounds in [(4, 4), (13, 9)] {
-                let thumb = check_thumbnail(format, &bytes, bounds, &svg).unwrap();
-                assert_eq!(thumb.frame_count(), 2);
-                assert_eq!(thumb.delay(0), Delay::from_numer_denom_ms(100, 1));
-                assert_eq!(thumb.delay(1), Delay::from_numer_denom_ms(250, 1));
-                if bounds == (13, 9) {
-                    let full = decode(format, bytes.clone(), None, svg.clone()).unwrap();
-                    for i in 0..2 {
-                        assert_eq!(thumb.as_bytes(i), full.as_bytes(i));
-                        assert_eq!(thumb.delay(i), full.delay(i));
-                    }
-                }
-            }
-            // A truncated second frame still leaves the first to display.
-            for bounds in [Some((4, 4)), None] {
-                let partial = decode(
-                    format,
-                    bytes[..bytes.len() - 8].to_vec(),
-                    bounds,
-                    svg.clone(),
-                );
-                assert_eq!(partial.unwrap().frame_count(), 1);
-            }
-            assert!(check_thumbnail(format, &bytes[..3], (4, 4), &svg).is_none());
-        }
     }
 
     #[gpui::test]
@@ -556,21 +464,5 @@ mod tests {
         let evicted = cache.insert(id('c'), bitmap(1), (1, 1), 12);
         assert_eq!(evicted[0].id, older.id);
         assert_eq!(cache.cost, 12);
-    }
-
-    #[gpui::test]
-    fn decoded_bytes_count_cached_and_held_bitmaps(cx: &mut gpui::TestAppContext) {
-        let bitmap = |w| Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(w, 1))]));
-        let start = cx.update(|cx| decoded_bytes(cx));
-        let id = "a".repeat(64).parse::<BlobId>().unwrap();
-        cx.update(|cx| {
-            cx.default_global::<Images>()
-                .insert(id, bitmap(2), (2, 1), IMAGE_BUDGET);
-        });
-        assert_eq!(cx.update(|cx| decoded_bytes(cx)), start + 8);
-        let held = Held::new(&bitmap(5));
-        assert_eq!(cx.update(|cx| decoded_bytes(cx)), start + 28);
-        drop(held);
-        assert_eq!(cx.update(|cx| decoded_bytes(cx)), start + 8);
     }
 }

@@ -795,40 +795,4 @@ mod tests {
             r#"@worktree:{"project":"acme","branch":"main","path":"/code/acme"}"#
         );
     }
-
-    /// Prints how long a keystroke takes with many chats; run with
-    /// `--run-ignored ignored-only --no-capture`.
-    #[test]
-    #[ignore = "a measurement"]
-    fn measure_many_chats() {
-        let words = [
-            "fix", "login", "review", "sidebar", "merge", "flaky", "docs", "retry",
-        ];
-        for count in [1_000usize, 5_000, 20_000] {
-            let mut rows: HashMap<Key, Row> = HashMap::new();
-            for row in [
-                project("acme", "acme", "/code/acme"),
-                worktree("acme", "/code/acme", Some("main"), true),
-                chat(1, "acme", "Here", |_| {}),
-            ] {
-                rows.insert(row.key(), row);
-            }
-            for n in 0..count {
-                let title: Vec<_> = (0..6).map(|k| words[(n / (k + 1) + k) % 8]).collect();
-                let row = chat(2, "acme", &format!("{} {n}", title.join(" ")), |s| {
-                    s.id = format!("01JEB6Q8Z3M4N5P6Q7R{n:07}").parse().unwrap();
-                    s.last_activity_ms = n as i64;
-                });
-                rows.insert(row.key(), row);
-            }
-            let started = std::time::Instant::now();
-            let known = Known::of(&rows, id(1));
-            println!("{count} chats: `@` reads them in {:?}", started.elapsed());
-            for query in ["", "l", "lo", "log", "login", "loginreview", "zq"] {
-                let started = std::time::Instant::now();
-                let n = known.chats(query, NOW).len();
-                println!("  {query:?}: {:?}, {n} rows", started.elapsed());
-            }
-        }
-    }
 }

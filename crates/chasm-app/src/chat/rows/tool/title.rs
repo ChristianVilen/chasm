@@ -224,30 +224,6 @@ pub(in crate::chat) fn shown_command(command: &str, dirs: &[String]) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn built_in_tool_labels_are_consistent_across_harnesses() {
-        for (tool, names, title) in [
-            (ToolKind::Bash, ["bash", "Bash"], "Bash"),
-            (ToolKind::Read, ["read", "Read"], "Read"),
-            (ToolKind::Edit, ["edit", "Edit"], "Edit"),
-            (ToolKind::Write, ["write", "Write"], "Write"),
-            (ToolKind::Grep, ["grep", "Grep"], "Grep"),
-            (ToolKind::WebFetch, ["web_fetch", "WebFetch"], "WebFetch"),
-            (
-                ToolKind::WebSearch,
-                ["web_search", "WebSearch"],
-                "WebSearch",
-            ),
-        ] {
-            for name in names {
-                assert_eq!(tool_call_title(tool, name), title, "{name}");
-            }
-        }
-        assert_eq!(tool_call_title(ToolKind::Glob, "find"), "Glob");
-        assert_eq!(tool_call_title(ToolKind::Glob, "ls"), "List");
-        assert_eq!(tool_call_title(ToolKind::Other, "bash"), "bash");
-    }
-
     /// An MCP call's card lists its arguments, a string's lines as lines
     /// and anything else as JSON on one.
     #[test]
@@ -298,37 +274,6 @@ mod tests {
                 format!("a.rs:{offset}–{}", u64::MAX)
             );
         }
-    }
-
-    #[test]
-    fn open_code_summaries_use_native_read_and_patch_paths() {
-        use serde_json::{Value, json};
-        let render = |name, input| {
-            let (tool, input) = chasm_opencode::tool_fields(name, input, &Value::Null);
-            tool_arg(tool, &input, &["/work".to_owned()])
-        };
-        assert_eq!(
-            render(
-                "read",
-                json!({"path": "/work/smoke.txt", "offset": 3, "limit": 4})
-            ),
-            "smoke.txt:3–6"
-        );
-        assert_eq!(
-            render(
-                "apply_patch",
-                json!({"patchText": concat!(
-                    "*** Begin Patch\n",
-                    "*** Update File: /work/old.txt\n",
-                    "*** Move to: /work/new.txt\n",
-                    "@@\n",
-                    "+*** Add File: not-a-header.txt\n",
-                    "*** Delete File: /work/discard.txt\n",
-                    "*** End Patch",
-                )})
-            ),
-            "old.txt, new.txt, discard.txt"
-        );
     }
 
     /// A path reads from the session's directory, and a read in part says

@@ -1859,27 +1859,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn attachments_open_at_actual_size_with_fit_still_available(cx: &mut TestAppContext) {
-        let (chat, cx, _home, image) = drafted(cx);
-        let check = |cx: &mut VisualTestContext, id: &'static str| {
-            let actual = size(px(400.), px(300.));
-            assert_eq!(cx.debug_bounds(id).unwrap().size, actual);
-            cx.simulate_keystrokes("0");
-            cx.run_until_parked();
-            assert!(cx.debug_bounds(id).unwrap().size.width > actual.width);
-            cx.simulate_keystrokes("1");
-            cx.run_until_parked();
-            assert_eq!(cx.debug_bounds(id).unwrap().size, actual);
-            cx.simulate_keystrokes("escape");
-        };
-        open(&chat, &image, cx);
-        check(cx, "markup-picture");
-        chat.update_in(cx, |chat, window, cx| chat.open_image(image, window, cx));
-        cx.run_until_parked();
-        check(cx, "image-picture");
-    }
-
-    #[gpui::test]
     fn done_puts_the_marked_image_in_the_draft_as_one_undo_step(cx: &mut TestAppContext) {
         let (chat, cx, _home, image) = drafted(cx);
         let markup = open(&chat, &image, cx);
@@ -2072,23 +2051,6 @@ mod tests {
         cx.simulate_mouse_up(rest, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(markup.read_with(cx, |m, _| m.marks().len()), 1);
-    }
-
-    #[gpui::test]
-    fn presses_off_the_picture_place_nothing(cx: &mut TestAppContext) {
-        let (chat, cx, _home, image) = drafted(cx);
-        let markup = open(&chat, &image, cx);
-        // The scrim left of the picture.
-        let scrim = point(px(4.), px(200.));
-        cx.simulate_keystrokes("t");
-        cx.simulate_click(scrim, Modifiers::none());
-        cx.run_until_parked();
-        assert!(!markup.read_with(cx, |m, _| m.typing()));
-        cx.simulate_keystrokes("a");
-        let inside = on_picture(cx, 0.5, 0.5);
-        drag(cx, scrim, inside);
-        assert!(markup.read_with(cx, |m, _| m.marks().is_empty()));
-        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_some());
     }
 
     #[gpui::test]

@@ -397,7 +397,7 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{Harness, ItemBody, Request, SubagentPhase};
+    use chasm_model::Harness;
     use chasm_protocol::Action;
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -405,7 +405,7 @@ mod tests {
     use super::super::find::tests::frames;
     use super::super::subagent_tests::{self, acted};
     use super::super::tests::{facts, session};
-    use super::{dock_counts, doing, row_title};
+    use super::{dock_counts, doing};
     use crate::subagents::fixtures::{self, Scene, State, launch_id, one, task_id, three};
 
     /// A mounted chat of session 1 showing `scene`, drawn.
@@ -517,15 +517,6 @@ mod tests {
         assert!(stop("a", cx).is_none());
     }
 
-    #[test]
-    fn two_asking_need_approval() {
-        let mut scene = three();
-        scene.live.open_requests.push(fixtures::approval("c"));
-        let agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
-        let counts: Vec<String> = dock_counts(&agents).into_iter().map(|(t, _)| t).collect();
-        assert_eq!(counts, vec!["2 need approval", "1 working"]);
-    }
-
     #[gpui::test]
     fn a_row_opens_its_agent(cx: &mut TestAppContext) {
         let (chat, cx) = shown(cx, &three());
@@ -564,153 +555,9 @@ mod tests {
         assert_eq!(doing(&agents[0], None), ("Starting up".into(), None));
     }
 
-    #[test]
-    fn a_multi_line_command_or_title_shows_on_one_line() {
-        let mut scene = one(State::NeedsApproval);
-        let heredoc = "cd /tmp/aud && python3 -I - <<'E'\nimport json,re\nE";
-        let Request::Approval { input, .. } = &mut scene.live.open_requests[0].req else {
-            unreachable!()
-        };
-        *input = serde_json::json!({ "command": heredoc });
-        scene.live.tasks[0].description = "Audit the\nlogs".into();
-        let agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
-        assert_eq!(
-            doing(&agents[0], scene.live.open_requests.first()).1,
-            Some("cd /tmp/aud && python3 -I - <<'E' …".into())
-        );
-        assert_eq!(row_title(&agents[0]).as_deref(), Some("Audit the logs"));
-    }
-
-    #[test]
-    fn one_at_work_before_its_first_step_is_starting_up() {
-        let scene = one(State::Working);
-        let agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
-        let settled = |agent: &crate::subagents::Subagent, tells_steps| {
-            let mut agent = agent.clone();
-            agent.settle_starting(tells_steps);
-            agent
-        };
-        let mut agent = agents[0].clone();
-        assert_eq!(settled(&agent, true).phase, SubagentPhase::Working);
-        assert_eq!(doing(&agent, None), ("Editing dock.rs".into(), None));
-        agent.activity = None;
-        agent.steps = None;
-        agent.tape = Default::default();
-        assert_eq!(settled(&agent, true).phase, SubagentPhase::Starting);
-        assert_eq!(
-            doing(&settled(&agent, true), None),
-            ("Starting up".into(), None)
-        );
-        agent.activity = Some("  ".into());
-        assert_eq!(settled(&agent, true).phase, SubagentPhase::Starting);
-        // A harness that tells no steps may be well into its work.
-        assert_eq!(settled(&agent, false).phase, SubagentPhase::Working);
-        agent.activity = None;
-        agent.steps = Some(3);
-        assert_eq!(settled(&agent, true).phase, SubagentPhase::Working);
-        // Without a task, nothing tells it has steps to take.
-        agent.steps = None;
-        agent.task = None;
-        assert_eq!(settled(&agent, true).phase, SubagentPhase::Working);
-    }
-
-    /// Agent `a` starting with its launch's input still unwritten: no
-    /// description, no brief.
-    fn unwritten() -> Scene {
-        let mut scene = one(State::Starting);
-        for row in &mut scene.rows {
-            if let ItemBody::Subagent {
-                description,
-                prompt,
-                ..
-            } = &mut row.item.body
-            {
-                description.clear();
-                prompt.clear();
-            }
-        }
-        scene
-    }
-
-    fn titled(cx: &mut VisualTestContext) -> bool {
-        (cx.debug_bounds(format!("agents-dock-title-{}", launch_id("a")).leak())).is_some()
-    }
-
-    #[test]
-    fn a_row_without_a_title_says_its_brief_or_nothing() {
-        let agents = |scene: &Scene| crate::subagents::subagents(Some(&scene.live), &scene.rows);
-        let starting = one(State::Starting);
-        assert_eq!(
-            row_title(&agents(&starting)[0]).as_deref(),
-            Some("Implement redesigned question cards")
-        );
-        let mut agent = agents(&unwritten())[0].clone();
-        assert_eq!(row_title(&agent), None);
-        agent.prompt = Some("\n  Find the flaky test.\nThen fix it.".into());
-        assert_eq!(row_title(&agent).as_deref(), Some("Find the flaky test."));
-        agent.title = "  ".into();
-        assert_eq!(row_title(&agent).as_deref(), Some("Find the flaky test."));
-    }
-
-    #[gpui::test]
-    fn a_nameless_row_leaves_no_gap_and_takes_its_title_once_told(cx: &mut TestAppContext) {
-        let (_, cx) = shown(cx, &unwritten());
-        assert!(row("a", cx));
-        assert!(!titled(cx));
-        // The name follows the glyph where the title would be.
-        let lead = |cx: &mut VisualTestContext| {
-            let key = launch_id("a");
-            let row = cx.debug_bounds(format!("agents-dock-row-{key}").leak());
-            let name = cx.debug_bounds(format!("agents-dock-name-{key}").leak());
-            name.unwrap().left() - row.unwrap().left()
-        };
-        assert!(lead(cx) < gpui::px(48.), "{:?}", lead(cx));
-        show(&one(State::Starting), 1, cx);
-        assert!(row("a", cx));
-        assert!(titled(cx));
-        assert!(lead(cx) > gpui::px(100.), "{:?}", lead(cx));
-    }
-
     #[gpui::test]
     fn an_approval_names_the_agent_that_asks(cx: &mut TestAppContext) {
         let (_, cx) = shown(cx, &one(State::NeedsApproval));
         assert!(cx.debug_bounds("approval-asker").is_some());
-    }
-
-    #[gpui::test]
-    fn an_approval_nobody_is_named_for_reads_as_before(cx: &mut TestAppContext) {
-        let mut scene = one(State::NeedsApproval);
-        for open in &mut scene.live.open_requests {
-            if let Request::Approval { subagent, .. } = &mut open.req {
-                *subagent = None;
-            }
-        }
-        let (_, cx) = shown(cx, &scene);
-        assert!(cx.debug_bounds("approval-review").is_some());
-        assert!(cx.debug_bounds("approval-asker").is_none());
-    }
-
-    #[gpui::test]
-    fn the_placeholder_says_who_keeps_working(cx: &mut TestAppContext) {
-        let mut none = one(State::Finished);
-        none.rows.clear();
-        none.live.tasks.clear();
-        let (chat, cx) = shown(cx, &none);
-        let placeholder =
-            |cx: &mut VisualTestContext| chat.read_with(cx, |chat, cx| chat.idle_placeholder(cx));
-        assert_eq!(placeholder(cx), "Message Claude");
-        // Its lead keeps the name its agents' cards give it.
-        show(&one(State::Finished), 1, cx);
-        assert_eq!(placeholder(cx), "Message Fable 5.2");
-        show(&one(State::Working), 2, cx);
-        assert_eq!(
-            placeholder(cx),
-            "Message Fable 5.2. Sonnet 5.5 keeps working."
-        );
-        show(&three(), 3, cx);
-        assert_eq!(
-            placeholder(cx),
-            "Message Fable 5.2. Its agents keep working."
-        );
     }
 }

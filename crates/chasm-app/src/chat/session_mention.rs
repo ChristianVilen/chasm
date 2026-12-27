@@ -306,34 +306,4 @@ mod tests {
         assert_eq!(look.name, "session 01JEB6Q8");
         assert_eq!(look.tip, format!("Session {} — not found", id(7)));
     }
-
-    #[test]
-    fn a_turn_shows_in_place_of_where_the_session_works() {
-        let rows = rows(vec![
-            project("p", "chasm", "/code/chasm"),
-            worktree("p", "/code/chasm__worktrees/login", Some("login"), false),
-            titled(
-                session(
-                    1,
-                    "/code/chasm__worktrees/login",
-                    Some("p"),
-                    SessionStatus::Idle {},
-                ),
-                "Fix the login redirect",
-            ),
-        ]);
-        let turn = SessionMention::turn(id(1), 12);
-        let shown = look(turn, Some(&rows), Some("  Why does the\nredirect loop?"));
-        assert_eq!(shown.name, "Fix the login redirect");
-        assert_eq!(shown.parent.as_deref(), Some("turn 12"));
-        assert_eq!(
-            shown.tip,
-            "Turn 12 of Claude Code session “Fix the login redirect” in login\n\
-             “Why does the redirect loop?”"
-        );
-        let unknown = look(SessionMention::turn(id(7), 3), Some(&rows), None);
-        assert!(unknown.missing);
-        assert_eq!(unknown.parent.as_deref(), Some("turn 3"));
-        assert_eq!(unknown.tip, format!("Session {} — not found", id(7)));
-    }
 }

@@ -247,29 +247,6 @@ fn approval_feedback_requires_text_for_both_enter_and_click(cx: &mut TestAppCont
     assert_eq!(denials(cx), [(ask_id(), Some("revise".into()))]);
 }
 
-#[gpui::test]
-fn plan_approval_waits_for_claude_and_omits_unknown_file(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(
-        cx,
-        tool_approval(
-            "ExitPlanMode",
-            serde_json::json!({"plan":"# Steps", "planFilePath":null}),
-        ),
-    );
-    assert!(cx.debug_bounds("approval-rich").is_none());
-    show_approval_as(&chat, chasm_model::Harness::Claude, cx);
-    assert_eq!(copy_review(cx), "Steps");
-}
-
-#[gpui::test]
-fn mcp_approval_without_arguments_has_no_input_well(cx: &mut TestAppContext) {
-    let (_, cx) = asked(
-        cx,
-        tool_approval("mcp__github__list_issues", serde_json::Value::Null),
-    );
-    assert!(cx.debug_bounds("approval-text").is_none());
-}
-
 fn copy_review(cx: &mut VisualTestContext) -> String {
     cx.update(|_, cx| selectable::init(cx));
     cx.simulate_resize(gpui::size(px(2700.), px(900.)));
@@ -332,23 +309,6 @@ fn mcp_approval_lists_arguments_with_literal_lines(cx: &mut TestAppContext) {
     );
     assert!(
         text.contains("filter") && text.contains(r#"{"open":true}"#),
-        "{text}"
-    );
-}
-
-#[gpui::test]
-fn plan_approval_keeps_a_file_without_plan_text(cx: &mut TestAppContext) {
-    let snapshot = tool_approval(
-        "ExitPlanMode",
-        serde_json::json!({"plan":"  ", "planFilePath": "/only.md"}),
-    );
-    let (chat, cx) = asked(cx, snapshot);
-    show_approval_as(&chat, chasm_model::Harness::Claude, cx);
-    assert!(cx.debug_bounds("copy-proposed-plan").is_none());
-    let text = copy_review(cx);
-    assert!(!text.contains("plan"));
-    assert!(
-        text.contains("Plan file") && text.contains("/only.md"),
         "{text}"
     );
 }

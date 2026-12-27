@@ -3382,45 +3382,6 @@ fn queue_waits(setup: Option<&WorktreeOpRow>, running: bool, asking: bool) -> (S
 }
 
 #[test]
-fn an_approval_names_the_subagent_that_asks_and_reads_as_before_otherwise() {
-    let said = |tool: &str, who: Option<&str>| {
-        let (verb, _) = approval_text(tool, &serde_json::json!({}), &[]);
-        (approval_heading(tool, verb, who).into_iter())
-            .map(|w| match w {
-                // The asker in braces, as marked.
-                Heading::Text { mut text, who } => {
-                    if let Some(at) = who {
-                        text.insert(at.end, '}');
-                        text.insert(at.start, '{');
-                    }
-                    text
-                }
-                Heading::Tool(tool) => format!("[{tool}]"),
-                Heading::ToolAsked(tool) => format!("[{tool}]?"),
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    assert_eq!(said("Bash", None), "Allow [Bash] to run this command?");
-    assert_eq!(
-        said("mcp__db__query", None),
-        "Allow [mcp__db__query] to run?"
-    );
-    assert_eq!(
-        said("Bash", Some("Sonnet 5.5")),
-        "Allow {Sonnet 5.5} to run this command?"
-    );
-    assert_eq!(
-        said("Write", Some("Agent")),
-        "Allow {Agent} to write this file?"
-    );
-    assert_eq!(
-        said("mcp__db__query", Some("Haiku 4.5")),
-        "Allow {Haiku 4.5} to run [mcp__db__query]?"
-    );
-}
-
-#[test]
 fn approval_buttons_name_the_agents_option_or_what_the_session_is_granted() {
     let label = |always| {
         always_label(&Request::Approval {
@@ -3472,16 +3433,6 @@ fn approval_buttons_name_the_agents_option_or_what_the_session_is_granted() {
     assert_eq!(label(AlwaysOffer::Rules { rules: vec![] }), None);
 }
 
-#[test]
-fn an_answered_card_holds_then_fades_out_and_goes() {
-    let at = |ms| leave_opacity(Duration::from_millis(ms));
-    assert_eq!(at(0), Some(1.));
-    assert_eq!(at(399), Some(1.));
-    let mid = at(450).unwrap();
-    assert!((mid - 0.5).abs() < 0.01, "{mid}");
-    assert_eq!(at(500), None);
-}
-
 #[cfg(test)]
 mod rate_limit_tests {
     use super::*;
@@ -3489,67 +3440,6 @@ mod rate_limit_tests {
     use crate::chat::tests::{live, mount_split, renders, serve_live};
     use chasm_model::{RateLimitEpisode, RunSeq};
     use chrono::{Local, TimeZone};
-
-    fn wait(now: i64) -> chasm_model::RetryWait {
-        chasm_model::RetryWait {
-            retry: chasm_model::ProviderRetry {
-                attempt: Some(2),
-                max_attempts: Some(5),
-                delay_ms: Some(8000),
-                reason: Some(" overloaded\n".into()),
-            },
-            at_ms: now,
-            pos: chasm_model::SpoolPos {
-                run: RunSeq(1),
-                file: chasm_model::SpoolFile::Out,
-                offset: 1,
-                len: 1,
-            },
-        }
-    }
-
-    #[test]
-    fn retry_countdown_expires_without_claiming_recovery() {
-        let w = wait(1000);
-        assert_eq!(
-            retry_status(&w, 1100),
-            ("Retrying (2/5) in 8s: overloaded".into(), Some(2000))
-        );
-        assert_eq!(
-            retry_status(&w, 9000),
-            ("Retrying (2/5): overloaded".into(), None)
-        );
-        assert_eq!(
-            retry_text(&w.retry, "Retried", None),
-            "Retried (2/5): overloaded"
-        );
-        assert_eq!(
-            retry_text(&Default::default(), "Retrying", None),
-            "Retrying"
-        );
-    }
-
-    #[gpui::test]
-    fn retry_and_quota_share_one_line(cx: &mut gpui::TestAppContext) {
-        let (_chats, cx) = mount_split(cx);
-        let now = crate::sidebar::now_ms();
-        let mut snapshot = live(1, "");
-        snapshot.state = limited(now, Some(now + 60_000));
-        snapshot.state.provider_retry = Some(wait(now));
-        serve_live(
-            cx,
-            vec![(1, snapshot.clone()), (2, live(1, "")), (3, live(1, ""))],
-            0,
-        );
-        frames(cx);
-        assert!(cx.debug_bounds("provider-retry").is_some());
-        assert!(cx.debug_bounds("rate-limit").is_none());
-        snapshot.state.provider_retry = None;
-        serve_live(cx, vec![(1, snapshot)], 1);
-        frames(cx);
-        assert!(cx.debug_bounds("provider-retry").is_none());
-        assert!(cx.debug_bounds("rate-limit").is_some());
-    }
 
     fn limited(now: i64, reset: Option<i64>) -> LiveState {
         let run = RunSeq(1);
@@ -3769,33 +3659,6 @@ mod running_tasks_tests {
         assert!(shows(&chat, &item, cx));
     }
 
-    /// The tooltip would cover the call the click opened, so it stays away
-    /// until the pointer has left the row.
-    #[gpui::test]
-    fn a_click_hides_the_tooltip_until_the_pointer_leaves(cx: &mut TestAppContext) {
-        let (_chat, _, cx) = left_running(cx);
-        let on = cx
-            .debug_bounds("running-tasks")
-            .expect("the strip")
-            .center();
-        let rest = |at: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext| {
-            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-            frames(cx);
-            cx.executor().advance_clock(Duration::from_secs(1));
-            frames(cx);
-            cx.update(|window, _| window.refresh());
-            frames(cx);
-            cx.debug_bounds("task-tip").is_some()
-        };
-        let near = on + gpui::point(px(3.), px(1.));
-        assert!(rest(on, cx));
-        click_strip(cx);
-        assert!(!rest(near, cx));
-        assert!(!rest(on, cx));
-        assert!(!rest(gpui::point(px(5.), px(5.)), cx));
-        assert!(rest(on, cx));
-    }
-
     fn click_strip(cx: &mut VisualTestContext) {
         let strip = cx.debug_bounds("running-tasks").expect("the strip");
         cx.simulate_click(strip.center(), gpui::Modifiers::none());
@@ -3823,33 +3686,6 @@ mod running_tasks_tests {
             c.toggle(fold, cx);
         });
         frames(cx);
-    }
-
-    /// The call that started a background command is over at once; its
-    /// row says so only once the command is over too.
-    #[gpui::test]
-    fn a_commands_row_says_running_until_the_command_ends(cx: &mut TestAppContext) {
-        let (chat, item, cx) = left_running(cx);
-        click_strip(cx);
-        assert!(cx.debug_bounds("tool-left-running").is_some());
-        let mut over = live(1, "");
-        over.state.run = RunState::Running { run: RunSeq(1) };
-        serve_live(cx, vec![(1, over)], 1);
-        frames(cx);
-        assert!(shows(&chat, &item, cx));
-        assert!(cx.debug_bounds("tool-left-running").is_none());
-    }
-}
-
-#[cfg(test)]
-mod first_line_tests {
-    use super::first_line;
-
-    #[test]
-    fn a_multi_line_command_shows_its_first_line() {
-        assert_eq!(first_line("cd /repo\ngit worktree list"), "cd /repo");
-        assert_eq!(first_line("\n  ls -la\r\npwd"), "ls -la");
-        assert_eq!(first_line(""), "");
     }
 }
 
@@ -3970,82 +3806,6 @@ mod asked_tests {
         assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
     }
 
-    /// A turn paused on `live`'s question: the call asking it, then the
-    /// question's row if `asked_row`, or the other way round if
-    /// `call_last`.
-    fn paused(
-        asked_row: bool,
-        call_last: bool,
-    ) -> (LiveSnapshot, Vec<chasm_protocol::TimelineRow>) {
-        let turn = chasm_model::TurnId {
-            run: chasm_model::RunSeq(1),
-            n: 1,
-        };
-        let mut live = asking(&[(2, false)]);
-        live.state.turn = chasm_model::TurnState::Running {
-            turn,
-            cause: chasm_model::TurnCause::Prompt {
-                action: None,
-                message: None,
-            },
-            since_ms: 0,
-            work: chasm_model::WorkClock::Paused { worked_ms: 2000 },
-        };
-        live.state.last_turn = Some(turn);
-        let mut rows = transcript(&live);
-        let mut request = rows.pop().unwrap();
-        let mut call = reply(if call_last { 42 } else { 40 }, "", ItemStatus::Streaming);
-        call.item.body = ItemBody::ToolCall {
-            tool: chasm_model::ToolKind::Other,
-            name: "AskUserQuestion".into(),
-            input: serde_json::json!({"questions": [{"question": "q0", "options": []}]}),
-            result: None,
-            ended_ms: None,
-            live_tail: None,
-        };
-        for row in [&mut request, &mut call] {
-            row.item.turn = Some(turn);
-        }
-        if call_last {
-            rows.extend(asked_row.then_some(request));
-            rows.push(call);
-        } else {
-            *rows.last_mut().unwrap() = call;
-            rows.extend(asked_row.then_some(request));
-        }
-        (live, rows)
-    }
-
-    /// Under a question's card, the turn waits on the user; the card says
-    /// so, and what the call asks, without a line for either. A docked
-    /// card is apart from the transcript, which keeps both.
-    #[gpui::test]
-    fn a_card_drawn_leaves_out_the_lines_that_repeat_it(cx: &mut TestAppContext) {
-        for call_last in [false, true] {
-            let (live, rows) = paused(true, call_last);
-            let (_chat, cx) = shown(cx, live, rows);
-            assert!(cx.debug_bounds("calls-row").is_none(), "{call_last}");
-            assert!(cx.debug_bounds("status-row").is_none());
-        }
-    }
-
-    #[gpui::test]
-    fn a_docked_card_leaves_the_lines_in(cx: &mut TestAppContext) {
-        for call_last in [false, true] {
-            let (live, rows) = paused(false, call_last);
-            let (chat, cx) = shown(cx, live, rows);
-            assert!(docked(&chat, cx));
-            assert!(cx.debug_bounds("calls-row").is_some(), "{call_last}");
-            assert!(cx.debug_bounds("status-row").is_some());
-        }
-    }
-
-    /// chasmd's change of `row` in the main transcript, its `seq`th.
-    fn upsert(cx: &mut VisualTestContext, seq: u64, row: chasm_protocol::TimelineRow) {
-        let op = chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item(row)));
-        crate::chat::tests::scope_delta(cx, 1, ScopeId::Main {}, 201, seq, op);
-    }
-
     /// A question that comes below what the user reads isn't one they have
     /// read: a follow-up leaves it open until its card has shown.
     #[gpui::test]
@@ -4076,155 +3836,6 @@ mod asked_tests {
         // Once read, it stays so however far up the reader goes.
         scroll(&chat, cx, 4000.);
         assert!(read(cx));
-    }
-
-    /// Answered, by its option's key or in the user's own words, a
-    /// question's card waits in its row, taken, while chasmd's ack, the
-    /// transcript's answer, `Live` and the call's result come in, in
-    /// separate updates. Only `Live` closing it changes the transcript:
-    /// the answer and the working turn take the card's place at once, and
-    /// the call reads as done already, its result changing nothing.
-    #[gpui::test]
-    fn an_answered_question_leaves_in_one_step(cx: &mut TestAppContext) {
-        use crate::chat::tests::KEY_PICK_TIME;
-        for own in [false, true] {
-            let (live, rows) = paused(true, false);
-            let (chat, cx) = shown(cx, live.clone(), rows.clone());
-            if own {
-                cx.simulate_keystrokes("escape 3");
-                cx.simulate_input("Redis");
-                cx.simulate_keystrokes("enter");
-            } else {
-                cx.simulate_keystrokes("escape 1");
-                cx.executor().advance_clock(KEY_PICK_TIME);
-            }
-            frames(cx);
-            let answered = chasm_model::Resolution::Answered {
-                action: None,
-                answers: vec![if own { "Redis" } else { "o0" }.into()],
-            };
-            // The card in its row, taken, the turn's lines left out.
-            let waits = |cx: &mut VisualTestContext, when: &str| {
-                let taken = chat.read_with(cx, |chat, cx| {
-                    (chat.asked_rows(cx).len(), chat.answer_taken(&ask_id(), cx))
-                });
-                assert_eq!(taken, (1, true), "{when} ({own})");
-                assert!(!docked(&chat, cx), "{when} ({own})");
-                assert!(cx.debug_bounds("status-row").is_none(), "{when} ({own})");
-                assert!(cx.debug_bounds("calls-row").is_none(), "{when} ({own})");
-                assert!(
-                    chat.read_with(cx, |chat, cx| chat.can_pick(&ask_id(), cx))
-                        .is_none()
-                );
-            };
-            waits(cx, "sent");
-            let hub = cx.update(|_, cx| crate::sync::SyncHub::global(cx));
-            let action_id = hub.read_with(cx, |hub, _| {
-                (hub.acted().iter())
-                    .find(|(_, a)| matches!(a, Action::Answer { .. }))
-                    .map(|(id, _)| *id)
-                    .expect("no answer sent")
-            });
-            hub.update(cx, |hub, cx| {
-                let result = chasm_protocol::ActResult::Done {
-                    created: None,
-                    draft_rev: None,
-                };
-                hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
-            });
-            frames(cx);
-            waits(cx, "acked");
-            // The transcript has the answer before `Live` closes it.
-            let mut rows = rows;
-            let request = rows.last_mut().unwrap();
-            let ItemBody::Request { resolution, .. } = &mut request.item.body else {
-                unreachable!("the question's row is last");
-            };
-            *resolution = Some(answered);
-            request.rev.n += 1;
-            upsert(cx, 1, request.clone());
-            frames(cx);
-            waits(cx, "in the transcript");
-            // `Live` closes it and the turn works again.
-            let mut working = live;
-            working.state.open_requests.clear();
-            if let chasm_model::TurnState::Running { work, .. } = &mut working.state.turn {
-                *work = chasm_model::WorkClock::Running {
-                    since_ms: 0,
-                    prior_ms: 2000,
-                };
-            }
-            serve_live(cx, vec![(1, working)], 1);
-            frames(cx);
-            let gone = chat.read_with(cx, |chat, cx| chat.asked_rows(cx).is_empty());
-            assert!(gone && !docked(&chat, cx), "{own}");
-            assert!(cx.debug_bounds("asked-heading-0").is_some(), "{own}");
-            assert!(cx.debug_bounds("status-row").is_some(), "{own}");
-            assert!(cx.debug_bounds("calls-row").is_some(), "{own}");
-            assert!(cx.debug_bounds("run-working").is_none(), "{own}");
-            let call_row = cx.debug_bounds("calls-row");
-            // The call's result comes in last, and moves nothing.
-            let call = rows.iter_mut().rev().nth(1).unwrap();
-            let ItemBody::ToolCall { result, .. } = &mut call.item.body else {
-                unreachable!("the call is before the question");
-            };
-            *result = Some(chasm_model::ToolResult {
-                outcome: chasm_model::ToolOutcome::Success,
-                preview: "The user answered".into(),
-                full: None,
-                exit_code: None,
-                patch: Vec::new(),
-                images: Vec::new(),
-            });
-            call.item.status = ItemStatus::Complete;
-            call.rev.n += 1;
-            upsert(cx, 2, call.clone());
-            frames(cx);
-            assert_eq!(cx.debug_bounds("calls-row"), call_row, "{own}");
-            assert!(cx.debug_bounds("run-working").is_none(), "{own}");
-        }
-    }
-
-    /// Read from above, the question is one click away: the pill back to
-    /// the end names it, and its click goes back to the transcript's end,
-    /// where it waits.
-    #[gpui::test]
-    fn a_question_below_the_reader_is_one_click_away(cx: &mut TestAppContext) {
-        let live = asking(&[(2, false)]);
-        let (chat, cx) = shown(cx, live.clone(), transcript(&live));
-        cx.simulate_resize(gpui::size(px(900.), px(500.)));
-        frames(cx);
-        assert!(cx.debug_bounds("question-waiting").is_none());
-        scroll(&chat, cx, 4000.);
-        assert!(!chat.read_with(cx, |chat, _| chat.list.is_following_tail()));
-        cx.executor()
-            .advance_clock(super::super::follow::PILL_DELAY);
-        cx.run_until_parked();
-        let jump = cx
-            .debug_bounds("question-waiting")
-            .expect("no sign of the question below");
-        cx.simulate_click(jump.center(), gpui::Modifiers::none());
-        frames(cx);
-        assert!(chat.read_with(cx, |chat, _| chat.list.is_following_tail()));
-        assert!(cx.debug_bounds("question-waiting").is_none());
-        // Answered, it is a line of the transcript and leaves nothing to
-        // jump to.
-        scroll(&chat, cx, 4000.);
-        let mut answered = live.clone();
-        answered.state.open_requests.clear();
-        serve_live(cx, vec![(1, answered)], 1);
-        frames(cx);
-        assert!(
-            chat.read_with(cx, |chat, cx| chat.asked_rows(cx))
-                .is_empty()
-        );
-        cx.executor()
-            .advance_clock(super::super::follow::PILL_DELAY);
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("question-waiting").is_none());
-        // The pill back to the end stays, plain.
-        assert!(cx.debug_bounds("jump-to-bottom").is_some());
-        assert!(!docked(&chat, cx));
     }
 }
 

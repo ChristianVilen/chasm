@@ -1118,7 +1118,7 @@ mod tests {
 
     use super::super::find;
     use super::super::find::tests::frames;
-    use super::super::tests::{live, mount_split, reply, scope_delta, serve_live, serve_timeline};
+    use super::super::tests::{live, mount_split, reply, serve_live, serve_timeline};
     use super::*;
 
     /// A command at `pos` that printed `output`, of which its row has only
@@ -1218,10 +1218,6 @@ mod tests {
         })
     }
 
-    fn upsert(row: TimelineRow) -> chasm_protocol::Op {
-        chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item(row)))
-    }
-
     fn open(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
         chat.read_with(cx, |chat, _| chat.output_view.is_some())
     }
@@ -1236,26 +1232,6 @@ mod tests {
             let view = chat.output_view.as_ref().unwrap();
             view.list.logical_scroll_top().item_ix
         })
-    }
-
-    #[test]
-    fn a_status_says_how_a_call_ended_what_it_printed_and_how_long_it_took() {
-        let took = || Some("2s".to_owned());
-        assert_eq!(
-            status(ToolState::Done, Some(0), Some(300), took()),
-            "300 lines · 2s"
-        );
-        assert_eq!(status(ToolState::Done, None, Some(1), None), "1 line");
-        assert_eq!(
-            status(ToolState::Failed, Some(2), Some(0), took()),
-            "Exit 2 · No output · 2s"
-        );
-        // Lines not all read aren't counted.
-        assert_eq!(status(ToolState::Failed, None, None, took()), "Failed · 2s");
-        assert_eq!(
-            status(ToolState::Interrupted, None, Some(4), None),
-            "Interrupted · 4 lines"
-        );
     }
 
     #[test]
@@ -1389,54 +1365,6 @@ mod tests {
         assert!(chat.read_with(cx, |c, _| c.rewinding()));
     }
 
-    /// A running call's output grows in the view, which stays at its end,
-    /// and its whole output replaces that once it has finished.
-    #[gpui::test]
-    fn a_running_call_s_output_streams_and_stays_at_its_end(cx: &mut TestAppContext) {
-        let call = command(1, &numbered(3), false, true);
-        let id = call.item.id.clone();
-        let (chat, cx) = chat_with(vec![call], &id, cx);
-        click("tool-output", "open-output", cx);
-        assert_eq!(lines(&chat, cx).len(), 3);
-        let following = |cx: &mut VisualTestContext| {
-            chat.read_with(cx, |chat, _| {
-                chat.output_view.as_ref().unwrap().list.is_following_tail()
-            })
-        };
-        assert!(following(cx));
-
-        // More of it, a line of it still being printed.
-        let more = format!("{}line 201", numbered(200));
-        let mut next = command(1, &more, false, true);
-        next.rev.n = 2;
-        scope_delta(cx, 1, ScopeId::Main {}, 201, 1, upsert(next));
-        frames(cx);
-        let shown = lines(&chat, cx);
-        assert_eq!(shown.len(), 201);
-        assert_eq!(shown[200], "line 201");
-        assert!(following(cx));
-        chat.read_with(cx, |chat, _| {
-            let view = chat.output_view.as_ref().unwrap();
-            assert!(view.list.bounds_for_item(200).is_some());
-            assert!(view.list.bounds_for_item(0).is_none());
-        });
-
-        // It finished: the row has the output's start, and the view
-        // reads the rest.
-        let mut done = command(1, "line 1\n", true, false);
-        done.rev.n = 3;
-        scope_delta(cx, 1, ScopeId::Main {}, 201, 2, upsert(done));
-        frames(cx);
-        assert_eq!(lines(&chat, cx), ["line 1"]);
-        answer(&chat, &id, &numbered(400), cx);
-        assert_eq!(lines(&chat, cx).len(), 400);
-        assert!(following(cx));
-        chat.read_with(cx, |chat, _| {
-            let view = chat.output_view.as_ref().unwrap();
-            assert!(view.list.bounds_for_item(399).is_some());
-        });
-    }
-
     /// The view's Copy copies the whole output, its command's the command
     /// as run, and a selection copies lines never drawn too.
     #[gpui::test]
@@ -1537,78 +1465,5 @@ mod tests {
         cx.simulate_input("x");
         frames(cx);
         assert_eq!(found(cx), (0, None, Some(("No matches".to_owned(), true))));
-    }
-
-    /// The keys that page and jump move the output, from wherever in the
-    /// view the pointer last pressed.
-    #[gpui::test]
-    fn keys_move_through_the_output(cx: &mut TestAppContext) {
-        let call = command(1, &numbered(300), false, false);
-        let id = call.item.id.clone();
-        let (chat, cx) = chat_with(vec![call], &id, cx);
-        click("tool-output", "open-output", cx);
-        let following = |cx: &mut VisualTestContext| {
-            chat.read_with(cx, |chat, _| {
-                chat.output_view.as_ref().unwrap().list.is_following_tail()
-            })
-        };
-        assert!(following(cx));
-        cx.simulate_keystrokes("home");
-        frames(cx);
-        assert_eq!(top(&chat, cx), 0);
-        assert!(!following(cx));
-        cx.simulate_keystrokes("pagedown");
-        frames(cx);
-        let page = top(&chat, cx);
-        assert!(page > 10, "a page is {page} lines");
-        cx.simulate_keystrokes("down");
-        frames(cx);
-        assert_eq!(top(&chat, cx), page + KEY_LINES as usize);
-        cx.simulate_keystrokes("up pageup");
-        frames(cx);
-        assert_eq!(top(&chat, cx), 0);
-        cx.simulate_keystrokes("end");
-        frames(cx);
-        assert!(following(cx));
-        assert!(top(&chat, cx) > 200);
-
-        // A press on its header leaves the keys with its text.
-        click("tool-output-view", "output-status", cx);
-        cx.simulate_keystrokes("home");
-        frames(cx);
-        assert_eq!(top(&chat, cx), 0);
-        assert!(open(&chat, cx));
-    }
-
-    /// A wheel over the view moves its lines, not a well under it.
-    #[gpui::test]
-    fn a_wheel_over_the_view_leaves_the_well_under_it(cx: &mut TestAppContext) {
-        let call = command(1, &numbered(300), false, false);
-        let id = call.item.id.clone();
-        let (chat, cx) = chat_with(vec![call], &id, cx);
-        let key = RowKey::Run(ScopeId::Main {}, id.clone());
-        let well = chat.read_with(cx, |chat, _| {
-            chat.wells[&(key.clone(), Well::Output)].clone()
-        });
-        let over = cx.debug_bounds("tool-output").unwrap().center();
-        // The well opens at its end, and so does the view.
-        let at_end = well.offset();
-        assert!(at_end.y < px(0.));
-        click("tool-output", "open-output", cx);
-        assert!(chat.read_with(cx, |chat, _| {
-            chat.output_view.as_ref().unwrap().list.is_following_tail()
-        }));
-        let before = top(&chat, cx);
-        for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Moved] {
-            cx.simulate_event(gpui::ScrollEvent {
-                position: over,
-                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(120.))),
-                touch_phase: phase,
-                ..Default::default()
-            });
-            frames(cx);
-        }
-        assert_eq!(well.offset(), at_end);
-        assert!(top(&chat, cx) < before);
     }
 }

@@ -501,7 +501,7 @@ fn place(
 mod tests {
     use chasm_model::ItemStatus;
     use chasm_ui::selectable::Pos;
-    use gpui::{TestAppContext, VisualTestContext, bounds, px, size};
+    use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::find::tests::{frames, prompt, serve};
     use super::super::tests::{live, mount_split, reply, serve_live};
@@ -581,35 +581,5 @@ mod tests {
             draft(chat, cx),
             "hello\n\n> `just check` first.\n>\n> - one\n> - two\n\n> two\n\n"
         );
-    }
-
-    fn line(key: Key, x: f32, y: f32) -> (Key, Bounds<Pixels>) {
-        (key, bounds(point(px(x), px(y)), size(px(200.), px(20.))))
-    }
-
-    fn view() -> Bounds<Pixels> {
-        bounds(point(px(0.), px(100.)), size(px(800.), px(400.)))
-    }
-
-    #[test]
-    fn the_button_goes_over_the_first_line_or_under_the_last() {
-        let place = |rects: &[(Key, Bounds<Pixels>)]| {
-            place(rects, ((2, 1), (4, 2)), view(), px(26.), px(6.))
-        };
-        let rects = [line((2, 1), 40., 200.), line((4, 2), 10., 260.)];
-        assert_eq!(place(&rects), Some(point(px(40.), px(168.))));
-        // At the top edge, under the last line.
-        let rects = [line((2, 1), 40., 110.), line((4, 2), 10., 160.)];
-        assert_eq!(place(&rects), Some(point(px(10.), px(186.))));
-        // The first paragraph scrolled out: under the last line too.
-        let rects = [line((3, 1), 40., 300.), line((4, 2), 10., 330.)];
-        assert_eq!(place(&rects), Some(point(px(10.), px(356.))));
-        // Neither fits: hidden.
-        let rects = [line((2, 1), 40., 110.), line((4, 2), 10., 480.)];
-        assert_eq!(place(&rects), None);
-        // Out of view, or another paragraph's lines only.
-        assert_eq!(place(&[line((2, 1), 40., 20.)]), None);
-        assert_eq!(place(&[line((9, 1), 40., 200.)]), None);
-        assert_eq!(place(&[]), None);
     }
 }

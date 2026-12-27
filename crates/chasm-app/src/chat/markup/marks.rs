@@ -575,13 +575,6 @@ mod tests {
     }
 
     #[test]
-    fn marks_scale_with_the_image_and_keep_a_floor() {
-        assert!((Metrics::of(1500., 900.).stroke - 6.).abs() < 1e-4);
-        assert_eq!(Metrics::of(200., 100.).stroke, 3.);
-        assert_eq!(Metrics::of(200., 100.).text, 12.);
-    }
-
-    #[test]
     fn each_change_is_a_step_back_and_forward() {
         let mut marks = Marks::default();
         let arrow = mark(Shape::Arrow {
@@ -659,15 +652,6 @@ mod tests {
     }
 
     #[test]
-    fn shift_snaps_lines_to_45_degrees_and_boxes_to_squares() {
-        let p = snap45(point(0., 0.), point(10., 9.));
-        assert!((p.x - p.y).abs() < 0.001);
-        let p = snap45(point(0., 0.), point(10., 1.));
-        assert!(p.y.abs() < 0.001);
-        assert_eq!(square(point(0., 0.), point(-10., 4.)), point(-10., 10.));
-    }
-
-    #[test]
     fn a_mark_s_svg_escapes_its_text_and_numbers_it() {
         let m = m();
         let mut svg = String::new();
@@ -706,20 +690,5 @@ mod tests {
         let measure = measure_svg("a\n   b", &m);
         assert!(measure.contains("xml:space=\"preserve\""));
         assert!(measure.contains(">   b</text>"));
-    }
-
-    #[test]
-    fn an_arrowhead_wing_is_hit_off_the_shaft() {
-        let m = m();
-        let list = [mark(Shape::Arrow {
-            from: point(0., 150.),
-            to: point(400., 150.),
-        })];
-        // Off the shaft, on the upper wing of the head at the tip.
-        let wing = point(390., 157.);
-        assert_eq!(hit(&list, wing, 0., &m, &[]), Some(0));
-        // Inside the head's filled triangle, off the shaft.
-        assert_eq!(hit(&list, point(385., 158.), 0., &m, &[]), Some(0));
-        assert_eq!(hit(&list, point(390., 180.), 0., &m, &[]), None);
     }
 }

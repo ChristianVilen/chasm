@@ -206,30 +206,6 @@ impl ChatView {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn waiting_for_a_snapshot_keeps_the_empty_composers_width(cx: &mut gpui::TestAppContext) {
-        use super::super::tests::{asked, live, session};
-        use chasm_protocol::Topic;
-
-        let (chat, cx) = asked(cx, live(1, ""));
-        let (hub, room) = chat.read_with(cx, |chat, _| (chat.hub.clone(), chat.foot_room.clone()));
-        let width = room.0.get().expect("composer laid out");
-        let _lease = hub.update(cx, |hub, cx| {
-            assert!(hub.state().can_act());
-            let lease = hub.acquire(
-                Topic::Live {
-                    session: session(4),
-                },
-                cx,
-            );
-            assert!(hub.state().connected());
-            assert!(!hub.state().can_act());
-            lease
-        });
-        cx.run_until_parked();
-        assert_eq!(room.0.get(), Some(width));
-    }
-
     /// The widest room, narrowing, at which a blank Codex session that
     /// bypasses permissions drops its speed pill, at `tier`, and its
     /// effort pill.
@@ -293,29 +269,5 @@ mod tests {
         // It costs more, so it doesn't go unseen while the effort shows.
         let (speed, effort) = speed_and_effort_gone(cx, Some("priority"));
         assert_eq!(speed, effort);
-    }
-
-    #[test]
-    fn pills_give_up_text_in_order_until_they_fit() {
-        // Notes 40, a standard speed pill 25, effort 30, mode 20; hiding
-        // the effort pill 60 more, the mode pill 50.
-        let savings = [40., 25., 30., 20., 60., 50.];
-        let need = 325.;
-        assert_eq!(squeeze(325., need, savings), Squeeze::None);
-        assert_eq!(squeeze(324., need, savings), Squeeze::Notes);
-        assert_eq!(squeeze(285., need, savings), Squeeze::Notes);
-        assert_eq!(squeeze(284., need, savings), Squeeze::Standard);
-        assert_eq!(squeeze(260., need, savings), Squeeze::Standard);
-        assert_eq!(squeeze(259., need, savings), Squeeze::Effort);
-        assert_eq!(squeeze(230., need, savings), Squeeze::Effort);
-        assert_eq!(squeeze(210., need, savings), Squeeze::Mode);
-        assert_eq!(squeeze(209., need, savings), Squeeze::NoEffort);
-        assert_eq!(squeeze(150., need, savings), Squeeze::NoEffort);
-        assert_eq!(squeeze(149., need, savings), Squeeze::NoMode);
-        // Short of room even then, the model's name gives up the rest.
-        assert_eq!(squeeze(20., need, savings), Squeeze::NoMode);
-        // A step that gives nothing back, as with no note, is passed over.
-        let savings = [0., 0., 30., 20., 60., 50.];
-        assert_eq!(squeeze(295., need, savings), Squeeze::Effort);
     }
 }

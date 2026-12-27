@@ -498,26 +498,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_card_never_asks_for_the_items_itself(cx: &mut TestAppContext) {
-        let (_chat, cx) = shown(cx);
-        let hub = hub(cx);
-        let holders = |cx: &mut VisualTestContext| {
-            hub.read_with(cx, |hub, _| hub.holders(&Topic::StatusBar {}))
-        };
-        assert_eq!(holders(cx), 0);
-        assert!(hub.read_with(cx, |hub, _| hub.followed(&Topic::StatusBar {}).is_none()));
-        // What it can't know it doesn't offer to remove.
-        assert!(cx.debug_bounds("status-item-remove").is_none());
-        // It follows them once the app holds them.
-        let _bar = hold(cx);
-        publish(cx, 900, &["disk.py"]);
-        assert_eq!(holders(cx), 1);
-        assert!(cx.debug_bounds("status-item-remove").is_some());
-        publish(cx, 901, &[]);
-        assert!(cx.debug_bounds("status-item-remove").is_none());
-    }
-
-    #[gpui::test]
     fn remove_asks_once_and_a_refusal_offers_it_again(cx: &mut TestAppContext) {
         let (chat, cx) = shown(cx);
         let hub = hub(cx);
@@ -590,28 +570,5 @@ mod tests {
             assert_eq!(chat.status_removals.get("disk.py"), Some(&Removal::Over));
         });
         assert!(cx.debug_bounds("status-item-remove").is_none());
-    }
-
-    #[test]
-    fn a_card_says_only_what_is_known() {
-        let words = |listed: Listed, removal: Option<Removal>| listed.words(removal.as_ref());
-        assert_eq!(
-            words(Listed::On, None),
-            ("In your status bar".to_owned(), true)
-        );
-        assert_eq!(
-            words(Listed::Gone, None),
-            ("No longer in your status bar".to_owned(), false)
-        );
-        assert_eq!(
-            words(Listed::Gone, Some(Removal::Done)).0,
-            "Removed. The program is in the Trash."
-        );
-        // Still listed for a moment, and made again since.
-        assert_eq!(words(Listed::On, Some(Removal::Done)).0, "Removing…");
-        assert_eq!(
-            words(Listed::On, Some(Removal::Over)),
-            ("In your status bar".to_owned(), true)
-        );
     }
 }

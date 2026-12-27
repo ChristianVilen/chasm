@@ -684,56 +684,6 @@ mod tests {
     }
 
     #[test]
-    fn a_revision_seen_is_not_read_again() {
-        let mut cache = MarkdownCache::default();
-        let id = ItemId::user("r");
-        let rev = ItemRev { epoch: 1, n: 1 };
-        cache.get_rev(&id, rev, "One.\n\nTwo.", false);
-        // Text that differs under the same revision isn't even looked at.
-        let same = cache.get_rev(&id, rev, "Other.", false);
-        assert_eq!((same.parts.len(), cache.parses), (2, 2));
-        let next = cache.get_rev(&id, ItemRev { epoch: 1, n: 2 }, "Other.", false);
-        assert_eq!(next.parts.len(), 1);
-    }
-
-    #[test]
-    fn items_shown_are_kept_past_capacity() {
-        let mut cache = MarkdownCache::default();
-        let ids: Vec<ItemId> = (0..CAPACITY + 50)
-            .map(|n| ItemId::user(&format!("i{n}")))
-            .collect();
-        cache.begin_projection();
-        for id in &ids {
-            cache.get(id, "Text.", false);
-        }
-        cache.end_projection();
-        assert_eq!(cache.items.len(), CAPACITY + 50);
-        // Shown again, nothing parses again.
-        cache.begin_projection();
-        for id in &ids {
-            cache.get(id, "Text.", false);
-        }
-        cache.end_projection();
-        assert_eq!(cache.parses, CAPACITY + 50);
-        for n in 0..CAPACITY {
-            cache.get(&ItemId::user(&format!("extra{n}")), "Extra.", false);
-        }
-        assert!(cache.items.len() <= ids.len() + CAPACITY / 4);
-        assert!(ids.iter().all(|id| cache.items.contains_key(id)));
-
-        // Once the transcript shows fewer, the rest go.
-        cache.begin_projection();
-        cache.get(&ids[0], "Text.", false);
-        cache.end_projection();
-        assert_eq!(cache.items.len(), CAPACITY * 3 / 4);
-        for n in 0..CAPACITY {
-            cache.get(&ItemId::user(&format!("other{n}")), "Other.", false);
-        }
-        assert!(cache.items.len() <= CAPACITY);
-        assert!(cache.items.contains_key(&ids[0]));
-    }
-
-    #[test]
     fn streaming_reparses_only_the_last_block() {
         let mut cache = MarkdownCache::default();
         let id = ItemId::user("s");

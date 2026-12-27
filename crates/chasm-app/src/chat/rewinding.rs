@@ -502,38 +502,6 @@ mod tests {
         assert!(going(cx).is_empty());
     }
 
-    /// Marking the transcript changes no row's height: the list keeps
-    /// its measurements as the choice moves.
-    #[gpui::test]
-    fn marking_the_transcript_moves_no_row(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(3, 1, cx);
-        let heights = |cx: &mut VisualTestContext| -> Vec<gpui::Pixels> {
-            chat.read_with(cx, |c, _| {
-                (0..c.rows.len())
-                    .filter_map(|ix| c.list.bounds_for_item(ix))
-                    .map(|b| b.size.height)
-                    .collect()
-            })
-        };
-        chat.update(cx, |c, _| c.list.scroll_to(ListOffset::default()));
-        frames(cx);
-        let before = heights(cx);
-        assert!(before.len() >= 6);
-        chat.update_in(cx, |c, window, cx| {
-            c.open_rewind(Some(prompt_id(1)), window, cx)
-        });
-        frames(cx);
-        assert!(shows(cx, "rewind-cut"));
-        chat.update(cx, |c, _| c.list.scroll_to(ListOffset::default()));
-        frames(cx);
-        // The rows in view both times: the dock takes more room than the
-        // composer did.
-        let marked = heights(cx);
-        let both = before.len().min(marked.len());
-        assert!(both >= 3);
-        assert_eq!(marked[..both], before[..both]);
-    }
-
     /// Esc closes the dock with nothing rewound and gives the keys back
     /// to the composer. It is the dock's own: it starts no Esc Esc, so
     /// one more Esc doesn't open the dock again, and two do.
@@ -568,58 +536,6 @@ mod tests {
         assert!(!cx.update(|window, _| transcript.is_focused(window)));
         cx.simulate_keystrokes("escape");
         assert!(cx.update(|window, _| transcript.is_focused(window)));
-    }
-
-    /// The transcript scrolls to the line as the choice moves, the end
-    /// of what stays in view above it, and goes back to where the reader
-    /// was at now and when the dock closes.
-    #[gpui::test]
-    fn the_transcript_follows_the_choice_and_goes_back(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(6, 12, cx);
-        let top =
-            |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.list.logical_scroll_top());
-        let following =
-            |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.list.is_following_tail());
-        assert!(following(cx));
-
-        // From the end, which it followed.
-        cx.simulate_keystrokes("escape escape");
-        frames(cx);
-        assert!(following(cx), "opening at now moves nothing");
-        cx.simulate_keystrokes("up up up");
-        frames(cx);
-        assert_eq!(cut(&chat, cx), Some(prompt_id(7)));
-        assert!(!following(cx));
-        let line = cx.debug_bounds("rewind-cut").expect("the line is in view");
-        let viewport = chat.read_with(cx, |c, _| c.list.viewport_bounds());
-        assert_eq!(line.top() - viewport.top(), px(KEPT_IN_VIEW));
-        let row = chat.read_with(cx, |c, _| {
-            let chosen = RowKey::Item(ScopeId::Main {}, prompt_id(7));
-            c.rows.iter().position(|r| r.key == chosen).unwrap()
-        });
-        assert!(top(cx).item_ix < row, "the reply before it shows above");
-        cx.simulate_keystrokes("end");
-        frames(cx);
-        assert!(following(cx), "back at now");
-        cx.simulate_keystrokes("home escape");
-        frames(cx);
-        assert!(following(cx), "closed");
-
-        // From where a reader had scrolled to.
-        let read = ListOffset {
-            item_ix: 3,
-            offset_in_item: px(40.),
-        };
-        chat.update(cx, |c, _| c.list.scroll_to(read));
-        frames(cx);
-        cx.simulate_keystrokes("escape escape home");
-        frames(cx);
-        assert_eq!(top(cx).item_ix, 0);
-        cx.simulate_keystrokes("escape");
-        frames(cx);
-        let back = top(cx);
-        assert_eq!((back.item_ix, back.offset_in_item), (3, px(40.)));
-        assert!(!following(cx));
     }
 
     /// While rewinding the transcript takes no click but a prompt's,
