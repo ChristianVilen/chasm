@@ -139,6 +139,8 @@ fn reread(view: &Entity<ChangesView>, history: WorktreeHistory, cx: &mut VisualT
 #[gpui::test]
 fn a_ring_scrolled_under_a_held_row_is_hidden_by_it(cx: &mut TestAppContext) {
     let (view, cx) = panel(history(40, 2), cx);
+    // A patch still being read says so in a shimmer, a second place.
+    patched_a(&view, &["+line"], cx);
     cx.simulate_keystrokes("h");
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(true)), cx)
@@ -179,6 +181,8 @@ fn a_ring_scrolled_under_a_held_row_is_hidden_by_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_ring_under_the_base_row_is_hidden_by_it(cx: &mut TestAppContext) {
     let (view, cx) = panel(history(40, 2), cx);
+    // A patch still being read says so in a shimmer, a second place.
+    patched_a(&view, &["+line"], cx);
     cx.simulate_keystrokes("h");
     // A list so low that its foot is over the ring's middle.
     let rem = cx.update(|window, _| window.rem_size());
