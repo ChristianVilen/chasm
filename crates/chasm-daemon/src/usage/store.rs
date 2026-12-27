@@ -57,7 +57,8 @@ CREATE TABLE calls (
   -- What of cache_write was written to be kept for an hour.
   cache_write_1h INTEGER NOT NULL,
   output         INTEGER NOT NULL,
-  fast           INTEGER NOT NULL,
+  -- Whether it was served faster; NULL if at a speed of unknown price.
+  fast           INTEGER,
   cost_usd       REAL,
   PRIMARY KEY (key, session)
 ) WITHOUT ROWID;
@@ -158,6 +159,23 @@ pub(crate) fn session(
     .query_row(params![harness.as_str(), native_id, parent, cwd], |r| {
         r.get(0)
     })
+}
+
+/// Notes the session that started each of `harness`'s subagents, by the
+/// subagent's ID.
+pub(crate) fn parents(
+    db: &Connection,
+    harness: Harness,
+    parents: &HashMap<String, String>,
+) -> Result<()> {
+    let mut stmt = db.prepare(
+        "UPDATE sessions SET parent = ?3 \
+         WHERE harness = ?1 AND native_id = ?2 AND parent IS NOT ?3",
+    )?;
+    for (child, parent) in parents {
+        stmt.execute([harness.as_str(), child, parent])?;
+    }
+    Ok(())
 }
 
 /// Keeps `call` of `session`. A log may tell of one several times, each with

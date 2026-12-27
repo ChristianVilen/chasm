@@ -86,7 +86,7 @@ impl World {
             at_ms,
             model: "claude-x".into(),
             tokens: Tokens::default(),
-            fast: false,
+            fast: Some(false),
             cost_usd: None,
         };
         with(&mut call);
@@ -267,6 +267,153 @@ fn a_cost_the_agent_does_not_say_is_worked_out_as_its_log_tells() {
     let (sum, listed, partial) = cost(&w);
     assert!((sum - (1. + 2.5 + 4.)).abs() < 1e-6, "{sum}");
     assert_eq!((listed, partial), (true, false));
+}
+
+#[test]
+fn a_run_at_a_speed_of_unknown_price_has_no_cost() {
+    let mut w = World::new();
+    w.chat(CHAT, "n1", T, T + HOUR, None);
+    w.chasm
+        .execute(
+            "INSERT INTO chat_usage VALUES (?1, 1, ?2, 'claude-opus-5-6', 0, ?2, 100, 0, 0, 0, NULL)",
+            params![CHAT, T + 10],
+        )
+        .unwrap();
+    w.logged("n1", 1, T + 10, |call| {
+        call.model = "claude-opus-5-6".into();
+        call.tokens.input = 100;
+        call.fast = None;
+    });
+    let used = w.report(WEEK, T + 2 * HOUR).uses[0];
+    assert_eq!((used.input, used.cost_usd), (100, None));
+}
+
+/// Pi's calls are priced from the list without a log to tell of them, a large
+/// one too, and what names no model is of the one the chat used most.
+#[test]
+fn a_pi_chat_s_unknown_costs_are_those_of_the_list() {
+    let mut w = World::new();
+    w.chat(CHAT, "n1", T, T + HOUR, None);
+    w.chasm
+        .execute("UPDATE sessions SET harness = 'pi'", [])
+        .unwrap();
+    let write = |w: &World, at: i64, model: &str, input: i64| {
+        w.chasm
+            .execute(
+                "INSERT INTO chat_usage VALUES (?1, 1, ?2, ?3, 0, ?2, ?4, 0, 0, 0, NULL)",
+                params![CHAT, at, model, input],
+            )
+            .unwrap();
+    };
+    let report = |w: &World| {
+        let query = UsageQuery {
+            profile: None,
+            harness: None,
+            range: WEEK,
+            midnights: Vec::new(),
+        };
+        let dbs = report::Dbs {
+            usage: &w.usage,
+            chasm: &w.chasm,
+        };
+        let prices = prices::Prices::shipped();
+        report::report(&dbs, &query, T + HOUR, &HashMap::new(), &prices).unwrap()
+    };
+    write(&w, T + 1, "google/gemma-4-31b-it", 100);
+    write(
+        &w,
+        T + 2,
+        "google/deep-research-max-preview-04-2026",
+        300_000,
+    );
+    let costs: Vec<_> = report(&w).uses.iter().map(|u| u.cost_usd).collect();
+    assert_eq!(costs[0], Some(0.));
+    assert!(costs[1].is_some_and(|c| c > 0.), "{costs:?}");
+
+    let tx = w.usage.transaction().unwrap();
+    let session = store::session(&tx, Harness::Pi, "n1", None, None).unwrap();
+    for (key, model, input) in [(1, "", 500), (2, "google/gemma-4-31b-it", 100)] {
+        let call = Call {
+            key,
+            at_ms: T + 3,
+            model: model.into(),
+            tokens: Tokens {
+                input,
+                ..Tokens::default()
+            },
+            fast: Some(false),
+            cost_usd: None,
+        };
+        store::add(&tx, session, &call).unwrap();
+    }
+    tx.commit().unwrap();
+    write(&w, T + 3, "", 500);
+    let report = report(&w);
+    let of = |input: u64| {
+        let used = report.uses.iter().find(|u| u.input == input).unwrap();
+        report.models[used.model as usize].as_str()
+    };
+    assert_eq!(of(600), "google/gemma-4-31b-it");
+}
+
+/// What an Antigravity run reports is its own conversation's alone, so its
+/// subagents' calls are added to it, and don't say which model it used.
+#[test]
+fn antigravity_s_subagents_count_for_the_chat_that_started_them() {
+    let mut w = World::new();
+    w.chat(CHAT, "lead", T, T + HOUR, None);
+    w.chasm
+        .execute("UPDATE sessions SET harness = 'agy'", [])
+        .unwrap();
+    w.chasm
+        .execute(
+            "INSERT INTO chat_usage VALUES (?1, 1, ?2, '', 0, ?2, 100, 0, 0, 0, NULL)",
+            params![CHAT, T + 10],
+        )
+        .unwrap();
+    let tx = w.usage.transaction().unwrap();
+    for (key, native, model, input) in [
+        (1, "lead", "gemini-4-neon-high", 100),
+        (2, "child", "gemini-4-carbon-high", 7000),
+        (3, "outside", "gemini-4-neon-high", 20),
+        (4, "outside-child", "gemini-4-neon-high", 3),
+    ] {
+        let session = store::session(&tx, Harness::Agy, native, None, None).unwrap();
+        let call = Call {
+            key,
+            at_ms: T + 10,
+            model: model.into(),
+            tokens: Tokens {
+                input,
+                ..Tokens::default()
+            },
+            fast: Some(false),
+            cost_usd: None,
+        };
+        store::add(&tx, session, &call).unwrap();
+    }
+    tx.commit().unwrap();
+    let parents = [("child", "lead"), ("outside-child", "outside")]
+        .map(|(child, parent)| (child.to_owned(), parent.to_owned()));
+    store::parents(&w.usage, Harness::Agy, &parents.into()).unwrap();
+    let query = UsageQuery {
+        profile: None,
+        harness: None,
+        range: WEEK,
+        midnights: Vec::new(),
+    };
+    let dbs = report::Dbs {
+        usage: &w.usage,
+        chasm: &w.chasm,
+    };
+    let prices = prices::Prices::shipped();
+    let report = report::report(&dbs, &query, T + HOUR, &HashMap::new(), &prices).unwrap();
+    assert_eq!(
+        used(&report),
+        [(CHAT.into(), 7100, 0.), ("outside".into(), 23, 0.)]
+    );
+    let own = report.uses.iter().find(|u| u.input == 100).unwrap();
+    assert_eq!(report.models[own.model as usize], "gemini-4-neon-high");
 }
 
 #[test]

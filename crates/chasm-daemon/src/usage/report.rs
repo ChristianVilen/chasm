@@ -5,7 +5,9 @@
 //! chasm session's runs made is counted already, so it is left out of every
 //! log that has it: a run made it if the log is of an agent session the
 //! chasm session ran and the call falls in one of its runs. A call that
-//! several logs have otherwise counts once.
+//! several logs have otherwise counts once. Antigravity's runs don't report
+//! what subagents used, so the calls of those count from their logs, for the
+//! chat that started them.
 //!
 //! A cost is the agent's own where it says one, and otherwise worked out from
 //! the list of prices ([`super::prices`]). What a chasm session's runs
@@ -271,6 +273,8 @@ struct Calls {
 struct Told {
     calls: u64,
     fast: u64,
+    /// Not served faster.
+    plain: u64,
     tokens: u64,
     cache_write: u64,
     cache_write_1h: u64,
@@ -317,6 +321,8 @@ struct Copy {
     who: Who,
     /// A chasm session's run made it.
     ran: bool,
+    /// What the run reported includes it.
+    reported: bool,
 }
 
 impl Builder<'_> {
@@ -363,6 +369,8 @@ impl Builder<'_> {
             who: Who,
             outside: Who,
             shown: bool,
+            /// A run's reports leave out what it used.
+            unreported: bool,
         }
         let places: HashMap<i64, Place> = {
             let by_native: HashMap<(Harness, &str), i64> = (self.logged.iter())
@@ -393,6 +401,7 @@ impl Builder<'_> {
                         who,
                         outside,
                         shown,
+                        unreported: harness == Harness::Agy && log.native_id != native,
                     },
                 );
             }
@@ -430,6 +439,7 @@ impl Builder<'_> {
                     session,
                     who: if ran { &place.who } else { &place.outside }.clone(),
                     ran,
+                    reported: ran && !place.unreported,
                 }
             });
             match &mut last {
@@ -443,7 +453,7 @@ impl Builder<'_> {
                         output: row.get(7)?,
                         cost: row.get(8)?,
                         cache_write_1h: Some(row.get(9)?),
-                        fast: Some(row.get(10)?),
+                        fast: row.get(10)?,
                         one_call: true,
                     };
                     last = Some((key, call, copy));
@@ -472,12 +482,15 @@ impl Builder<'_> {
         let chat = self.chat(&copy.who);
         let model = self.model(&call.model);
         let of = (chat, model, self.day(call.at));
-        let like = (told.models.entry(chat).or_default().entry(model)).or_default();
-        like.calls += 1;
-        like.fast += u64::from(call.fast == Some(true));
-        like.tokens += call.new_tokens() + call.cache_read;
-        like.cache_write += call.cache_write;
-        like.cache_write_1h += call.cache_write_1h.unwrap_or(0);
+        if copy.reported {
+            let like = (told.models.entry(chat).or_default().entry(model)).or_default();
+            like.calls += 1;
+            like.fast += u64::from(call.fast == Some(true));
+            like.plain += u64::from(call.fast == Some(false));
+            like.tokens += call.new_tokens() + call.cache_read;
+            like.cache_write += call.cache_write;
+            like.cache_write_1h += call.cache_write_1h.unwrap_or(0);
+        }
         let cost = self.cost(chat, &call.model, call);
         told.events.push(Event {
             at: call.at,
@@ -485,7 +498,7 @@ impl Builder<'_> {
             new_tokens: call.new_tokens(),
             cost,
         });
-        if !copy.ran {
+        if !copy.reported {
             self.used(of, call, cost);
         }
         let last = &mut self.chats[chat as usize].last_ms;
@@ -557,7 +570,11 @@ impl Builder<'_> {
             // One the report doesn't name is the one its log names most.
             let model = match row.model.is_empty() {
                 true => (told.models.get(&chat))
-                    .and_then(|m| m.iter().max_by_key(|(at, n)| (n.tokens, **at)))
+                    .and_then(|m| {
+                        (m.iter())
+                            .filter(|(at, _)| !self.models[**at as usize].is_empty())
+                            .max_by_key(|(at, n)| (n.tokens, **at))
+                    })
                     .map(|(at, _)| *at),
                 false => None,
             };
@@ -566,11 +583,13 @@ impl Builder<'_> {
             if let Some(like) = told.models.get(&chat).and_then(|m| m.get(&model)) {
                 row.like(like);
             }
-            // Codex and Antigravity report after each call.
-            row.one_call = matches!(
-                self.chats[chat as usize].harness,
-                Harness::Codex | Harness::Agy
-            );
+            let harness = self.chats[chat as usize].harness;
+            // Their logs never tell of either.
+            if matches!(harness, Harness::Pi | Harness::OpenCode | Harness::Agy) {
+                (row.cache_write_1h, row.fast) = (Some(0), Some(false));
+            }
+            // These report after each call.
+            row.one_call = matches!(harness, Harness::Codex | Harness::Agy | Harness::Pi);
             let cost = self.cost(chat, &self.models[model as usize], &row);
             self.used(of, &row, cost);
             if !logged.contains(&chat) {
@@ -789,9 +808,9 @@ impl Row {
 
     /// Takes what it doesn't say from the logged calls it is `like`.
     fn like(&mut self, like: &Told) {
-        self.fast = match like.fast {
-            0 => Some(false),
-            n if n == like.calls => Some(true),
+        self.fast = match like.calls {
+            n if n == like.plain => Some(false),
+            n if n == like.fast => Some(true),
             _ => None,
         };
         self.cache_write_1h = match (self.cache_write, like.cache_write) {

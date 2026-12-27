@@ -11,13 +11,20 @@
 //!   writes last an hour among them, and no cost. Subagents' transcripts are
 //!   in a directory named as the session, beside its transcript.
 //! - **Codex**: after each call the thread's total and the call's own tokens,
-//!   told apart by both together. Its input includes what was cached. A
-//!   subagent's thread names the one that started it.
-//! - **Pi**: a call's message carries its tokens and cost.
-//! - **Antigravity**: a call's step carries its tokens.
+//!   told apart by both together and the turn. A fork copies its source's
+//!   lines under new times, but keeps the turns' IDs. Its input includes what
+//!   was cached. A subagent's thread names the one that started it.
+//! - **Pi**: a call's message carries its tokens and cost. So do the entries
+//!   of compactions and summaries of branches, results of tools that called
+//!   a model, and entries of type `usage`, of which only the last names its
+//!   model. The cost is 0 for a model whose price Pi doesn't know.
+//! - **Antigravity**: a call's step carries its tokens. A subagent is
+//!   a conversation of its own, which only the one that started it tells of
+//!   ([`agy_parents`]).
 //! - **OpenCode**: keeps its messages in a database ([`opencode`]).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use chasm_model::parse_time;
@@ -57,8 +64,9 @@ pub struct Call {
     /// '' where the log doesn't name it.
     pub model: String,
     pub tokens: Tokens,
-    /// The provider served it faster, at a price of its own.
-    pub fast: bool,
+    /// Whether the provider served it faster, at a price of its own; `None`
+    /// if at a speed whose price isn't known.
+    pub fast: Option<bool>,
     /// What the harness says it cost.
     pub cost_usd: Option<f64>,
 }
@@ -74,9 +82,16 @@ pub struct State {
     /// Codex: the model of the calls that follow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
-    /// Codex: the calls that follow are served faster.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    fast: bool,
+    /// Codex: the turn that the calls that follow are of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<String>,
+    /// Codex: what tells the counts of the call before, which the next turn
+    /// may repeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counts: Option<i64>,
+    /// Codex: the service tier of the calls that follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tier: Option<String>,
 }
 
 /// Every log there is, of the harnesses that keep files, with the ID of the
@@ -96,6 +111,27 @@ pub fn logs(adapters: &[Box<dyn Adapter>], stores: &Stores) -> Vec<Source> {
                 if crate::native_id_ok(id) {
                     nested(&session.join("subagents"), id, 4, &mut out);
                 }
+            }
+        }
+    }
+    out
+}
+
+/// The conversation that started each of Antigravity's subagents, by the
+/// subagent's, in the store at `root`.
+pub fn agy_parents(root: &Path) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for brain in dirs(&root.join("brain")) {
+        let Some(parent) = brain.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let children = std::fs::read_dir(crate::agy::subagents_dir(root, parent));
+        for child in children.into_iter().flatten().flatten() {
+            if let Some(child) = (child.file_name().to_str())
+                .and_then(|n| n.strip_suffix(".json"))
+                .filter(|id| crate::native_id_ok(id))
+            {
+                out.insert(child.to_owned(), parent.to_owned());
             }
         }
     }
@@ -144,7 +180,7 @@ fn key(parts: &[&str]) -> i64 {
 pub fn line(source: &Source, line: &[u8], state: &mut State) -> Option<Call> {
     let call = match source.harness {
         Harness::Claude => claude(line, state),
-        Harness::Codex => codex(line, state),
+        Harness::Codex => codex(source, line, state),
         Harness::Pi => pi(line, state),
         Harness::Agy => agy(source, line),
         Harness::OpenCode => None,
@@ -205,7 +241,7 @@ fn claude(line: &[u8], state: &mut State) -> Option<Call> {
         state.cwd = line.cwd.map(Cow::into_owned);
     }
     let usage = message.usage;
-    let fast = usage.speed.as_deref() == Some("fast");
+    let fast = Some(usage.speed.as_deref() == Some("fast"));
     Some(Call {
         key: key(&["claude", &message.id]),
         at_ms: parse_time(&line.timestamp)?,
@@ -226,7 +262,7 @@ fn claude(line: &[u8], state: &mut State) -> Option<Call> {
     })
 }
 
-fn codex(line: &[u8], state: &mut State) -> Option<Call> {
+fn codex(source: &Source, line: &[u8], state: &mut State) -> Option<Call> {
     #[derive(Deserialize)]
     struct Line<'a> {
         #[serde(borrow, default)]
@@ -242,6 +278,8 @@ fn codex(line: &[u8], state: &mut State) -> Option<Call> {
         cwd: Option<Cow<'a, str>>,
         #[serde(borrow, default)]
         model: Option<Cow<'a, str>>,
+        #[serde(borrow, default)]
+        turn_id: Option<Cow<'a, str>>,
         #[serde(borrow, default)]
         parent_thread_id: Option<Cow<'a, str>>,
         #[serde(default)]
@@ -292,11 +330,12 @@ fn codex(line: &[u8], state: &mut State) -> Option<Call> {
         }
         "turn_context" => {
             state.model = payload.model.map(Cow::into_owned).or(state.model.take());
+            state.turn = payload.turn_id.map(Cow::into_owned);
             None
         }
         _ => {
             if let Some(settings) = payload.thread_settings {
-                state.fast = settings.service_tier.as_deref() == Some("priority");
+                state.tier = settings.service_tier.map(Cow::into_owned);
                 return None;
             }
             let Info {
@@ -304,8 +343,15 @@ fn codex(line: &[u8], state: &mut State) -> Option<Call> {
                 last_token_usage: last,
             } = payload.info?;
             let cached = last.cached_input_tokens + last.cache_write_input_tokens;
+            let counts = format!("{total:?}{last:?}");
+            let told = Some(key(&[&counts]));
+            if state.counts == told {
+                return None;
+            }
+            state.counts = told;
+            let of = (state.turn.as_deref()).or(source.native_id.as_deref())?;
             Some(Call {
-                key: key(&["codex", &format!("{total:?}{last:?}")]),
+                key: key(&["codex", of, &counts]),
                 at_ms: parse_time(&line.timestamp)?,
                 model: state.model.clone().unwrap_or_default(),
                 tokens: Tokens {
@@ -315,7 +361,11 @@ fn codex(line: &[u8], state: &mut State) -> Option<Call> {
                     cache_write_1h: 0,
                     output: last.output_tokens,
                 },
-                fast: state.fast,
+                fast: match state.tier.as_deref() {
+                    Some("priority" | "fast") => Some(true),
+                    Some("ultrafast") => None,
+                    _ => Some(false),
+                },
                 cost_usd: None,
             })
         }
@@ -335,6 +385,12 @@ fn pi(line: &[u8], state: &mut State) -> Option<Call> {
         cwd: Option<Cow<'a, str>>,
         #[serde(borrow, default)]
         message: Option<Message<'a>>,
+        #[serde(borrow, default)]
+        provider: Option<Cow<'a, str>>,
+        #[serde(borrow, default)]
+        model: Option<Cow<'a, str>>,
+        #[serde(default)]
+        usage: Option<Usage>,
     }
     #[derive(Deserialize)]
     struct Message<'a> {
@@ -369,12 +425,18 @@ fn pi(line: &[u8], state: &mut State) -> Option<Call> {
         state.cwd = line.cwd.map(Cow::into_owned);
         return None;
     }
-    let message = line.message.filter(|m| m.role == "assistant")?;
-    let usage = message.usage?;
+    let (provider, model, usage) = match &*line.kind {
+        "message" => (line.message)
+            .filter(|m| matches!(&*m.role, "assistant" | "toolResult"))
+            .map(|m| (m.provider, m.model, m.usage))?,
+        "compaction" | "branch_summary" | "usage" => (line.provider, line.model, line.usage),
+        _ => return None,
+    };
+    let usage = usage?;
     Some(Call {
         key: key(&["pi", &line.id, &line.timestamp]),
         at_ms: parse_time(&line.timestamp)?,
-        model: match (message.provider, message.model) {
+        model: match (provider, model) {
             (Some(provider), Some(model)) => format!("{provider}/{model}"),
             _ => String::new(),
         },
@@ -385,8 +447,8 @@ fn pi(line: &[u8], state: &mut State) -> Option<Call> {
             cache_write_1h: 0,
             output: usage.output,
         },
-        fast: false,
-        cost_usd: usage.cost.map(|c| c.total),
+        fast: Some(false),
+        cost_usd: usage.cost.map(|c| c.total).filter(|c| *c > 0.),
     })
 }
 
@@ -413,7 +475,7 @@ fn agy(source: &Source, line: &[u8]) -> Option<Call> {
             cache_write_1h: 0,
             output: call.output_tokens.unwrap_or(0),
         },
-        fast: false,
+        fast: Some(false),
         cost_usd: None,
     })
 }
@@ -427,12 +489,22 @@ pub struct Stored {
 }
 
 /// The calls OpenCode's database at `path` holds from `since_ms` on, each
-/// with its session.
+/// with its session. A compaction's message tells of the call that wrote it.
+///
+/// A fork copies its source's messages under new IDs, but keeps their places
+/// in the session, times and contents. A copied call is its source's, and
+/// has the same key there and in every fork.
 pub fn opencode(
     path: &Path,
     since_ms: i64,
     each: &mut dyn FnMut(&Stored, Call),
 ) -> rusqlite::Result<()> {
+    struct Session {
+        stored: Stored,
+        /// The session it is a fork of, and when it was made.
+        fork_of: Option<String>,
+        created_ms: i64,
+    }
     #[derive(Deserialize)]
     struct Message {
         #[serde(default)]
@@ -463,20 +535,58 @@ pub fn opencode(
         write: u64,
     }
     let db: Connection = crate::opencode::open(path)?;
+    let sessions: HashMap<String, Session> = db
+        .prepare("SELECT id, parent_id, directory, fork_session_id, time_created FROM session_v2")?
+        .query_map([], |r| {
+            let native_id: String = r.get(0)?;
+            let session = Session {
+                stored: Stored {
+                    native_id: native_id.clone(),
+                    parent: r.get(1)?,
+                    cwd: r.get(2)?,
+                },
+                fork_of: r.get(3)?,
+                created_ms: r.get(4)?,
+            };
+            Ok((native_id, session))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let mut stmt = db.prepare(
-        "SELECT m.id, m.time_created, m.data, s.id, s.parent_id, s.directory \
-         FROM session_message m JOIN session_v2 s ON s.id = m.session_id \
-         WHERE m.time_created >= ?1 AND m.type = 'assistant'",
+        "SELECT session_id, seq, time_created, data FROM session_message \
+         WHERE time_created >= ?1 AND type IN ('assistant', 'compaction')",
     )?;
     let mut rows = stmt.query([since_ms])?;
     while let Some(row) = rows.next()? {
-        let Ok(message) = serde_json::from_str::<Message>(&row.get::<_, String>(2)?) else {
+        let (mut id, at_ms): (String, i64) = (row.get(0)?, row.get(2)?);
+        let Some(mut session) = sessions.get(&id) else {
             continue;
         };
+        let Ok(message) = serde_json::from_str::<Message>(&row.get::<_, String>(3)?) else {
+            continue;
+        };
+        // What is older than a fork was copied into it. The source may be
+        // deleted, and still gives the call its key.
+        let mut hops = 0;
+        while let Some(source) = &session.fork_of
+            && at_ms < session.created_ms
+            && hops < sessions.len()
+        {
+            hops += 1;
+            id.clone_from(source);
+            match sessions.get(source) {
+                Some(source) => session = source,
+                None => break,
+            }
+        }
         let used = message.tokens.unwrap_or_default();
         let call = Call {
-            key: key(&["opencode", &row.get::<_, String>(0)?]),
-            at_ms: row.get(1)?,
+            key: key(&[
+                "opencode",
+                &id,
+                &row.get::<_, i64>(1)?.to_string(),
+                &at_ms.to_string(),
+            ]),
+            at_ms,
             model: (message.model).map_or_else(String::new, |m| format!("{}/{}", m.provider, m.id)),
             tokens: Tokens {
                 input: used.input,
@@ -485,17 +595,12 @@ pub fn opencode(
                 cache_write_1h: 0,
                 output: used.output + used.reasoning,
             },
-            fast: false,
+            fast: Some(false),
             // It says nothing for a model whose price it doesn't know.
             cost_usd: message.cost.filter(|c| *c > 0.),
         };
         if !call.tokens.is_zero() {
-            let session = Stored {
-                native_id: row.get(3)?,
-                parent: row.get(4)?,
-                cwd: row.get(5)?,
-            };
-            each(&session, call);
+            each(&session.stored, call);
         }
     }
     Ok(())

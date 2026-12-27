@@ -210,6 +210,9 @@ impl Reader {
             done += 1;
             self.progress(done, total);
         }
+        if let Some(root) = chasm_history::agy::root() {
+            store::parents(&self.db, Harness::Agy, &usage::agy_parents(&root))?;
+        }
         for path in adapters.iter().filter_map(|a| a.database()) {
             self.database(path, since)?;
         }
