@@ -183,6 +183,63 @@ fn at_completes_the_servers_files(cx: &mut TestAppContext) {
     assert_eq!(shown, ["sub/main-there.rs"]);
 }
 
+/// The image that a call read there shows from a copy, never from what this
+/// machine has at the path.
+#[gpui::test]
+fn an_image_a_call_read_comes_from_the_server(cx: &mut TestAppContext) {
+    use chasm_model::{ImageFrom, ToolImage, ToolKind, ToolOutcome, ToolResult};
+    use chasm_protocol::{FetchBody, FetchReq};
+    let here = tempfile::tempdir().unwrap();
+    std::fs::create_dir(here.path().join("sub")).unwrap();
+    let path = here.path().join("sub/shot.png");
+    std::fs::write(&path, png(1)).unwrap();
+    let mut row = reply(1, "", chasm_model::ItemStatus::Complete);
+    row.item.body = ItemBody::ToolCall {
+        tool: ToolKind::Read,
+        name: "Read".into(),
+        input: serde_json::json!({"file_path": path}),
+        result: Some(ToolResult {
+            outcome: ToolOutcome::Success,
+            preview: "[image]".into(),
+            full: None,
+            patch: Vec::new(),
+            exit_code: None,
+            images: vec![ToolImage {
+                from: ImageFrom::File {
+                    path: path.display().to_string(),
+                },
+                size: Some((4, 3)),
+                of: None,
+            }],
+        }),
+        ended_ms: None,
+        live_tail: None,
+    };
+    let (it, _, mut cx) = chat_in(here.path(), vec![row], cx);
+    let cx = &mut cx;
+    it.server.serve(path.to_str().unwrap(), &png(2), 1);
+    find::tests::frames(cx);
+    let asked = it.hub.read_with(cx, |hub, _| {
+        (hub.asked().iter())
+            .find(|(_, what)| matches!(what, FetchReq::ToolImage { .. }))
+            .map(|(id, _)| *id)
+    });
+    it.hub.update(cx, |hub, cx| {
+        let body = FetchBody::ToolImage { path: path.clone() };
+        hub.answer(asked.expect("the image asked for"), Ok(body), cx);
+    });
+    it.server.tell(&it.hub, cx);
+    find::tests::frames(cx);
+    let preview = cx.debug_bounds("tool-image-0").unwrap();
+    cx.simulate_click(preview.center(), gpui::Modifiers::none());
+    find::tests::frames(cx);
+    it.chat.update(cx, |chat, cx| {
+        let (copy, named) = chat.viewed_file(cx).expect("the image shows");
+        assert!(named && copy != path);
+        assert_eq!(std::fs::read(&copy).unwrap(), png(2));
+    });
+}
+
 /// Hashes are the server's commits, asked for together, even where this
 /// machine has a repository at the same path that names others.
 #[gpui::test]

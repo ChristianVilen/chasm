@@ -1,7 +1,7 @@
 //! The projects' folders, and what is at the paths an app elsewhere asks
 //! about in them ([`chasm_core::project_files`]). The folder of the icons
-//! users chose is one of them. The files themselves are
-//! read by a `chasm bridge --read`.
+//! users chose is one of them, and the images agents were shown count as in
+//! them. The files themselves are read by a `chasm bridge --read`.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -44,7 +44,8 @@ fn found(shared: &Shared, age: Duration) -> Result<Arc<Found>, FetchError> {
         crate::layout::folders(shared).map_err(|message| FetchError::Internal { message })?;
     named.push(crate::project_icon::folder(shared));
     let found = Arc::new(Found {
-        folders: Folders::new(named.clone()),
+        folders: Folders::new(named.clone())
+            .with_images(&shared.paths.data_dir.join(chasm_run::SESSIONS_DIR)),
         named,
         took: start.elapsed(),
     });

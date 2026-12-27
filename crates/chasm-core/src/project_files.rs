@@ -1,5 +1,6 @@
 //! Which files a server gives an app elsewhere: those in its projects'
-//! folders, wherever links and `..` in a path lead.
+//! folders and the images its agents were shown, wherever links and `..` in
+//! a path lead.
 
 use std::fs::{File, Metadata};
 use std::io;
@@ -18,6 +19,8 @@ pub enum Refused {
 pub struct Folders {
     /// Without links.
     real: Vec<PathBuf>,
+    /// What the sessions' folders are in, each with its images in `images`.
+    sessions: Option<PathBuf>,
     home: Option<PathBuf>,
 }
 
@@ -28,8 +31,24 @@ impl Folders {
             .collect();
         Self {
             real,
+            sessions: None,
             home: crate::os::home_dir(),
         }
+    }
+
+    /// These and the folders of images of the sessions in `sessions`.
+    pub fn with_images(mut self, sessions: &Path) -> Self {
+        self.sessions = crate::os::canonicalize(sessions).ok();
+        self
+    }
+
+    /// Whether `path`, without links, is one of the folders or in one.
+    fn hold(&self, path: &Path) -> bool {
+        let image = || {
+            let within = path.strip_prefix(self.sessions.as_ref()?).ok()?;
+            Some(within.components().nth(1)? == Component::Normal("images".as_ref()))
+        };
+        self.real.iter().any(|f| path.starts_with(f)) || image() == Some(true)
     }
 
     /// Where `path`, absolute or starting with `~/`, really is, if that is
@@ -42,16 +61,15 @@ impl Folders {
         if !path.is_absolute() {
             return Err(Refused::Outside);
         }
-        let within = |path: &Path| self.real.iter().any(|f| path.starts_with(f));
         match crate::os::canonicalize(&path) {
-            Ok(found) if within(&found) => Ok(found),
+            Ok(found) if self.hold(&found) => Ok(found),
             Ok(_) => Err(Refused::Outside),
             // Says nothing of what is or isn't outside.
             Err(_) => {
                 let plain = !path.components().any(|c| c == Component::ParentDir);
                 let above =
                     (path.ancestors().skip(1)).find_map(|p| crate::os::canonicalize(p).ok());
-                match plain && above.is_some_and(|above| within(&above)) {
+                match plain && above.is_some_and(|above| self.hold(&above)) {
                     true => Err(Refused::Missing),
                     false => Err(Refused::Outside),
                 }
@@ -140,6 +158,26 @@ mod tests {
         // A folder that is a link holds what it leads to.
         let linked = folders(&[top.join("alias")]);
         assert_eq!(linked.locate(file.to_str().unwrap()), Ok(file.clone()));
+    }
+
+    #[test]
+    fn of_the_sessions_only_images_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let session = top.join("sessions/s1");
+        let shot = session.join("images/kept/a/shot.png");
+        fs::create_dir_all(shot.parent().unwrap()).unwrap();
+        fs::write(&shot, "png").unwrap();
+        fs::write(session.join("out"), "o").unwrap();
+        symlink(session.join("out"), session.join("images/link")).unwrap();
+        let folders = Folders::new(Vec::new()).with_images(&top.join("sessions"));
+        let at = |path: &Path| folders.locate(path.to_str().unwrap());
+        assert_eq!(at(&shot), Ok(shot.clone()));
+        assert_eq!(at(&session.join("images/none")), Err(Refused::Missing));
+        for path in ["out", "images/link", "images/../out", "none"] {
+            assert_eq!(at(&session.join(path)), Err(Refused::Outside), "{path}");
+        }
+        assert_eq!(at(&top.join("sessions")), Err(Refused::Outside));
     }
 
     #[test]

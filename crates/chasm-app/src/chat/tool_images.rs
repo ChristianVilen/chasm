@@ -1,8 +1,9 @@
 //! The images tool calls showed the agent, as previews under the calls'
 //! rows. chasmd says each image's size with its call, so a preview's box
 //! has its place before anything is read, and hands out a file holding the
-//! image once a row that shows it is drawn. The file is read as the images
-//! of replies are; a click opens it in the image viewer.
+//! image once a row that shows it is drawn. A server's is copied here. The
+//! file is read as the images of replies are; a click opens it in the image
+//! viewer.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,9 @@ use super::ChatView;
 use super::attachments::{MediaRead, MediaReadQueue, cropped, images::local, thumbnail_size};
 use super::model::{Row, RowKey, images};
 use super::viewer::{ImageHost as _, Shot};
+use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
+use crate::server_files::{For, ServerFiles, Want};
 use crate::style;
 
 /// How often chasmd is asked for a file that isn't there when it is read:
@@ -255,6 +258,12 @@ impl ChatView {
         let me = cx.weak_entity();
         self.hub.update(cx, |hub, _| {
             hub.fetch_then(what, me, move |chat: &mut Self, _, body, cx| {
+                let host = chat.host_id(cx);
+                if let Ok(FetchBody::ToolImage { path }) = &body
+                    && !host.is_local()
+                {
+                    return chat.copy_image(key, &host, &path.to_string_lossy(), cx);
+                }
                 let Some(file) = chat.tool_images.files.get_mut(&key) else {
                     return;
                 };
@@ -271,5 +280,38 @@ impl ChatView {
             })
         });
         FileState::Asked
+    }
+
+    /// Reads the image `key`, which is at `path` on the server `host`.
+    fn copy_image(
+        &mut self,
+        key: (ItemId, usize),
+        host: &HostId,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let files = ServerFiles::global(cx);
+        let copy = files.update(cx, |files, cx| {
+            files.fetch(host, path, Want::Whole, For::Preview, cx)
+        });
+        cx.spawn(async move |chat, cx| {
+            let copy = copy.await;
+            let _ = chat.update(cx, |chat, cx| {
+                let Some(file) = chat.tool_images.files.get_mut(&key) else {
+                    return;
+                };
+                file.state = match copy {
+                    Ok(copy) => FileState::At(copy.path),
+                    Err(e) if e.sure => FileState::Gone,
+                    // The next draw asks again.
+                    Err(_) => {
+                        chat.tool_images.files.remove(&key);
+                        return;
+                    }
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

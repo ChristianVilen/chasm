@@ -155,7 +155,8 @@ fn folders(paths: &ChannelPaths) -> io::Result<Folders> {
     match body {
         Ok(FetchBody::ProjectFolders { folders }) => Ok(Folders::new(
             folders.into_iter().map(PathBuf::from).collect(),
-        )),
+        )
+        .with_images(&paths.data_dir.join(chasm_run::SESSIONS_DIR))),
         other => Err(io::Error::other(format!(
             "chasmd didn't name the projects' folders: {other:?}"
         ))),
