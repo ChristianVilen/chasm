@@ -4,6 +4,8 @@
 use crate::support;
 
 use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -323,7 +325,6 @@ fn the_sidebar_keeps_a_project_that_hangs_and_goes_on_with_the_others() {
 /// Reading a file on a dead drive never returns, and no signal ends it, as
 /// opening a pipe nobody writes to does.
 #[test]
-#[ignore = "flaky"]
 fn a_read_that_never_returns_holds_up_no_other_project() {
     let fx = Fixture::new();
     let feat = linked(&fx.stuck);
@@ -348,11 +349,22 @@ fn a_read_that_never_returns_holds_up_no_other_project() {
     assert_eq!(fx.target(&fx.well), Ok(fx.well.clone()));
     assert!(start.elapsed() < LIMIT, "{:?}", start.elapsed());
 
-    // The drive is back: the read ends, and the next finds the worktree.
-    fs::write(&link, &text).unwrap();
-    fs::remove_file(&link).unwrap();
-    fs::write(&link, &text).unwrap();
+    // The drive is back: the reads end, and the next finds the worktree. The
+    // file is there before any read ends, so none opens the pipe after that.
+    // The pipe keeps another name, to end those that opened it before.
+    let pipe = fx.bin.join("pipe");
+    fs::hard_link(&link, &pipe).unwrap();
+    let file = fx.bin.join("file");
+    fs::write(&file, &text).unwrap();
+    fs::rename(&file, &link).unwrap();
     wait_until("the worktree to be found again", || {
+        // Without a reader left, opening it fails instead of waiting.
+        let mut nonblocking = fs::OpenOptions::new();
+        nonblocking.write(true).custom_flags(libc::O_NONBLOCK);
+        if let Ok(mut pipe) = nonblocking.open(&pipe) {
+            // The reader may be gone by now.
+            let _ = pipe.write_all(&text);
+        }
         project_of(&feat).is_ok()
     });
 }
