@@ -13,6 +13,10 @@
 //! launchd too; without the job they start it themselves. `chasmd.lock`
 //! decides who serves the channel either way.
 //!
+//! `install` unloads the job to replace it. It holds `chasmd.lock` from the
+//! old chasmd's exit until the new job is loaded ([`swap`]), so a client
+//! that is open meanwhile sees a chasmd starting and starts none itself.
+//!
 //! `KeepAlive` has launchd restart chasmd after any unsuccessful exit: a
 //! crash, a panic, `kill -9`, or a start that fails, which it retries
 //! every ten seconds. A clean exit leaves it stopped until a client starts
@@ -24,12 +28,13 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chasm_config::CONFIG_ENV;
 use chasm_core::channel::{CHANNEL_ENV, ChannelPaths};
-use chasm_core::daemon::{self, LAUNCH_AGENT_ENV};
+use chasm_core::daemon::{self, DaemonLock, LAUNCH_AGENT_ENV};
 use clap::Subcommand;
 
 #[derive(Subcommand)]
@@ -47,6 +52,10 @@ pub enum LaunchAgent {
 
 /// How long `install` waits for launchd to let go of a job it unloads.
 const UNLOAD_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long [`swap`] waits for the lock once the job is unloaded. Its chasmd
+/// has exited by then, so a lock still held is another chasmd's.
+const LOCK_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// `launchctl print`'s exit status for a service the domain doesn't have.
 const LAUNCHCTL_NOT_FOUND: i32 = 113;
@@ -77,22 +86,17 @@ pub fn run(paths: &ChannelPaths, command: LaunchAgent) -> Result<()> {
                 .plist
                 .with_extension(format!("plist.{}.tmp", std::process::id()));
             write_new(&tmp, &plist)?;
-            let installed = agent.unload().and_then(|()| {
-                fs::rename(&tmp, &agent.plist)
-                    .with_context(|| format!("cannot write {}", agent.plist.display()))
-            });
-            if installed.is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
-            installed?;
-            let out = launchctl(&["bootstrap", &agent.domain, &path_str(&agent.plist)?])?;
-            if !out.status.success() {
-                bail!(
-                    "launchctl bootstrap {}: {}",
-                    agent.plist.display(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-            }
+            let unload = || {
+                let installed = agent.unload().and_then(|()| {
+                    fs::rename(&tmp, &agent.plist)
+                        .with_context(|| format!("cannot write {}", agent.plist.display()))
+                });
+                if installed.is_err() {
+                    let _ = fs::remove_file(&tmp);
+                }
+                installed
+            };
+            swap(&paths.data_dir, unload, || agent.load())?;
             agent.print();
             println!("chasmd={}", chasmd.display());
         }
@@ -110,6 +114,29 @@ pub fn run(paths: &ChannelPaths, command: LaunchAgent) -> Result<()> {
         LaunchAgent::Status => agent.print(),
     }
     Ok(())
+}
+
+/// Runs `unload`, which ends the job's chasmd, then `load`, which has
+/// launchd start the new one, holding the channel's lock in between: with no
+/// job loaded, a client that finds the lock free starts a chasmd outside
+/// launchd. The new chasmd waits for the lock
+/// ([`daemon::LAUNCH_AGENT_WAIT`]). The lock ends with this process, so an
+/// install that dies halfway leaves the start to the clients.
+///
+/// A chasmd launchd doesn't run keeps the lock and is left running.
+fn swap(
+    data_dir: &Path,
+    unload: impl FnOnce() -> Result<()>,
+    load: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    // Already waiting when the old chasmd exits, ahead of polling clients.
+    // Once `lock` is gone, a lock taken late is dropped at once.
+    let (tx, lock) = mpsc::sync_channel(0);
+    let dir = data_dir.to_owned();
+    std::thread::spawn(move || tx.send(DaemonLock::acquire(&dir)));
+    unload()?;
+    let _held = lock.recv_timeout(LOCK_TIMEOUT);
+    load()
 }
 
 struct Agent {
@@ -175,6 +202,18 @@ impl Agent {
                 );
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    fn load(&self) -> Result<()> {
+        let out = launchctl(&["bootstrap", &self.domain, &path_str(&self.plist)?])?;
+        if !out.status.success() {
+            bail!(
+                "launchctl bootstrap {}: {}",
+                self.plist.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         Ok(())
     }
@@ -320,6 +359,55 @@ mod tests {
     use chasm_core::channel::Channel;
 
     use super::*;
+
+    fn free(dir: &Path) -> bool {
+        DaemonLock::try_acquire(dir).unwrap().is_some()
+    }
+
+    #[test]
+    fn a_swap_holds_the_lock_from_the_old_chasmds_exit_until_the_job_is_loaded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let old = DaemonLock::try_acquire(dir).unwrap().unwrap();
+        let unload = || {
+            // Long enough for the waiter to be there first, as it is
+            // while a chasmd shuts down.
+            std::thread::sleep(Duration::from_millis(100));
+            drop(old);
+            Ok(())
+        };
+        let load = || {
+            assert!(!free(dir), "a client would start a chasmd of its own");
+            Ok(())
+        };
+        swap(dir, unload, load).unwrap();
+        assert!(free(dir), "the job's chasmd can't start");
+    }
+
+    #[test]
+    fn a_swap_that_fails_lets_go_of_the_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let failed = swap(dir, || Ok(()), || bail!("no bootstrap"));
+        assert_eq!(failed.unwrap_err().to_string(), "no bootstrap");
+        assert!(free(dir));
+    }
+
+    #[test]
+    fn a_swap_goes_on_beside_a_chasmd_launchd_doesnt_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let other = DaemonLock::try_acquire(dir).unwrap().unwrap();
+        let mut loaded = false;
+        let load = || {
+            loaded = true;
+            Ok(())
+        };
+        swap(dir, || Ok(()), load).unwrap();
+        assert!(loaded);
+        assert!(!free(dir), "the other chasmd still serves");
+        drop(other);
+    }
 
     #[test]
     fn plist_names_the_channel_and_escapes_paths() {

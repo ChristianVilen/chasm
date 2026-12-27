@@ -5,7 +5,8 @@
 //! running chasmd. The file is never deleted, so every chasmd locks the same
 //! inode. Whoever finds the lock free may start a chasmd; chasmd itself takes
 //! the lock, so of several started at once all but one exit with
-//! [`ALREADY_RUNNING`].
+//! [`ALREADY_RUNNING`]. `chasm ctl launch-agent install` also holds it while
+//! no job is loaded, so clients wait for launchd's chasmd.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -13,6 +14,7 @@ use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use crate::channel::{CHANNEL_ENV, ChannelPaths};
 
@@ -32,10 +34,15 @@ pub const LOG_FILE: &str = "chasmd.log";
 /// chasmd's exit code when another chasmd holds the channel.
 pub const ALREADY_RUNNING: i32 = 3;
 /// Set to `1` in the environment of a chasmd that launchd starts for the
-/// channel's LaunchAgent. Such a chasmd exits 0 instead of
-/// [`ALREADY_RUNNING`] when another chasmd holds the channel, so launchd,
-/// which restarts it after any unsuccessful exit, leaves it stopped.
+/// channel's LaunchAgent. Such a chasmd waits [`LAUNCH_AGENT_WAIT`] for the
+/// channel's lock, then exits 0 instead of [`ALREADY_RUNNING`] if another
+/// chasmd still holds it, so launchd, which restarts it after any
+/// unsuccessful exit, leaves it stopped.
 pub const LAUNCH_AGENT_ENV: &str = "CHASM_LAUNCH_AGENT";
+/// How long a chasmd launchd starts waits for the channel's lock:
+/// `chasm ctl launch-agent install` holds it until launchd has loaded the
+/// job, which starts chasmd.
+pub const LAUNCH_AGENT_WAIT: Duration = Duration::from_secs(2);
 /// Overrides where chasmd is found; by default it is the `chasmd` next to the
 /// running executable.
 pub const CHASMD_BIN_ENV: &str = "CHASMD_BIN";
@@ -78,20 +85,32 @@ impl DaemonLock {
 
     /// Takes the lock without waiting; `None` if another chasmd holds it.
     pub fn try_acquire(data_dir: &Path) -> io::Result<Option<Self>> {
-        let mut options = crate::os::private_file();
-        #[cfg(target_os = "linux")]
-        options.custom_flags(libc::O_NOFOLLOW);
-        let file = options
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(data_dir.join(LOCK_FILE))?;
+        let file = Self::open(data_dir)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(Self { _file: file })),
             Err(fs::TryLockError::WouldBlock) => Ok(None),
             Err(fs::TryLockError::Error(e)) => Err(e),
         }
+    }
+
+    /// Takes the lock as soon as whoever holds it lets go, however long
+    /// that takes.
+    pub fn acquire(data_dir: &Path) -> io::Result<Self> {
+        let file = Self::open(data_dir)?;
+        file.lock()?;
+        Ok(Self { _file: file })
+    }
+
+    fn open(data_dir: &Path) -> io::Result<File> {
+        let mut options = crate::os::private_file();
+        #[cfg(target_os = "linux")]
+        options.custom_flags(libc::O_NOFOLLOW);
+        options
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(data_dir.join(LOCK_FILE))
     }
 }
 
@@ -225,6 +244,19 @@ mod tests {
         assert!(DaemonLock::try_acquire(tmp.path()).unwrap().is_none());
         drop(held);
         assert!(DaemonLock::try_acquire(tmp.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn acquire_waits_for_the_holder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let held = DaemonLock::try_acquire(tmp.path()).unwrap().unwrap();
+        let dir = tmp.path().to_owned();
+        let waiter = std::thread::spawn(move || DaemonLock::acquire(&dir).unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!waiter.is_finished());
+        drop(held);
+        let _held = waiter.join().unwrap();
+        assert!(DaemonLock::try_acquire(tmp.path()).unwrap().is_none());
     }
 
     #[test]

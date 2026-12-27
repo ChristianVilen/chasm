@@ -162,6 +162,8 @@ under `~/Library/Application Support/chasm`.
 - The LaunchAgent restarts chasmd after a crash but leaves it stopped after a
   clean exit, including `ShutdownForUpgrade`. While it's loaded, clients
   start the replacement with `launchctl kickstart`, so it stays supervised.
+  `chasm ctl launch-agent install` holds `chasmd.lock` while it swaps the
+  job, so an open app of any version starts no chasmd of its own meanwhile.
 - `just install`, `just signing-identity` and `just upgrade-test` document
   themselves (`--help`). `scripts/upgrade-test` upgrades from the commit
   before the latest change to `chasm_protocol::PROTOCOL` by default.

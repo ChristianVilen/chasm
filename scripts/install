@@ -179,9 +179,10 @@ echo "installed $bundle"
 # The pid= of `chasm ctl` output on stdin.
 pid_of() { sed -n 's/^pid=//p'; }
 
-# Reloading the job stops a chasmd launchd runs and starts this build's.
-# Any other chasmd serving the channel, such as one an open app started
-# while the job was unloaded, is replaced by one under the job.
+# Reloading the job stops a chasmd launchd runs and starts this build's;
+# an open app starts none meanwhile. Any other chasmd serving the channel,
+# such as one an app started with no job loaded, is replaced by one under
+# the job.
 chasm ctl launch-agent install >/dev/null
 status="$(chasm ctl start)"
 if [[ "$(pid_of <<<"$status")" != "$(chasm ctl launch-agent status | pid_of)" ]]; then

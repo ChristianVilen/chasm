@@ -2,19 +2,20 @@
 //! build's default. `chasm ctl start` runs it detached.
 //!
 //! Exits 0 after a `Shutdown` request, SIGTERM or SIGINT, and 3 if another
-//! chasmd already runs on the channel, or 0 then too when started for the
-//! LaunchAgent ([`LAUNCH_AGENT_ENV`]). On a `demo-*` channel it also ends
-//! its runs and exits 0 once no app has been connected and no real agent
-//! has run for ten minutes, or [`DEMO_IDLE_ENV`] seconds.
+//! chasmd already runs on the channel, or 0 then too, after a short wait for
+//! it, when started for the LaunchAgent ([`LAUNCH_AGENT_ENV`]). On a
+//! `demo-*` channel it also ends its runs and exits 0 once no app has been
+//! connected and no real agent has run for ten minutes, or
+//! [`DEMO_IDLE_ENV`] seconds.
 
 use std::process::ExitCode;
 use std::sync::mpsc;
 #[cfg(unix)]
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chasm_core::channel::ChannelPaths;
-use chasm_core::daemon::LAUNCH_AGENT_ENV;
+use chasm_core::daemon::{LAUNCH_AGENT_ENV, LAUNCH_AGENT_WAIT};
 use chasm_daemon::{Daemon, StartError};
 
 const ALREADY_RUNNING: u8 = 3;
@@ -76,11 +77,21 @@ fn main() -> ExitCode {
         &paths.data_dir
     }
     .join(SCRATCH_DIR);
-    let daemon = match Daemon::start(paths) {
+    let launchd = std::env::var_os(LAUNCH_AGENT_ENV).is_some_and(|v| v == "1");
+    let deadline = Instant::now() + LAUNCH_AGENT_WAIT;
+    let start = loop {
+        match Daemon::start(paths.clone()) {
+            Err(StartError::AlreadyRunning) if launchd && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => break result,
+        }
+    };
+    let daemon = match start {
         Ok(daemon) => daemon,
         Err(e @ StartError::AlreadyRunning) => {
             eprintln!("chasmd: {e} ({channel})");
-            if std::env::var_os(LAUNCH_AGENT_ENV).is_some_and(|v| v == "1") {
+            if launchd {
                 return ExitCode::SUCCESS;
             }
             return ExitCode::from(ALREADY_RUNNING);
