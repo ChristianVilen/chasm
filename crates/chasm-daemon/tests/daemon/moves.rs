@@ -76,7 +76,8 @@ fn send(app: &mut App, session: SessionId, text: &str) {
 
 /// Has the agent note the directory it is in, and waits for the turn's end.
 fn note_dir(fx: &Fixture, app: &mut App, session: SessionId) -> String {
-    let before = dirs(fx).len();
+    let live = || fx.live.live_state(&session.to_string());
+    let (before, last) = (dirs(fx).len(), live().last_turn);
     send(
         app,
         session,
@@ -85,6 +86,8 @@ fn note_dir(fx: &Fixture, app: &mut App, session: SessionId) -> String {
     wait_until("the agent to note its directory", || {
         dirs(fx).len() > before
     });
+    // The note may be there before chasmd has read that the turn began.
+    wait_until("the turn to begin", || live().last_turn != last);
     idle(fx, session);
     dirs(fx).pop().unwrap()
 }
