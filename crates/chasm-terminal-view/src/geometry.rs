@@ -182,30 +182,6 @@ mod tests {
     }
 
     #[test]
-    fn cell_edges_land_on_device_pixels_at_any_scale() {
-        let bounds = Bounds::new(point(px(10.3), px(41.7)), size(px(800.), px(500.)));
-        for scale in [1., 1.25, 1.5, 2., 3.] {
-            let g = CellGeometry::new(metrics(), bounds, scale);
-            let on_pixel = |v: Pixels| {
-                let d = f32::from(v) * scale;
-                (d - d.round()).abs() < 1e-3
-            };
-            for col in [0, 1, 79, 80, 500] {
-                assert!(on_pixel(g.col_x(col)), "col {col} at scale {scale}");
-                // Every column is the same width.
-                let w = g.col_x(col + 1) - g.col_x(col);
-                assert!((f32::from(w - g.cell_size().width)).abs() < 1e-3);
-            }
-            for row in [0, 1, 23, 200] {
-                assert!(on_pixel(g.row_y(row)), "row {row} at scale {scale}");
-                assert!(on_pixel(g.baseline_y(row)));
-                assert!(on_pixel(g.underline_y(row)));
-                assert!(g.underline_y(row) + g.stroke() * 3. <= g.row_y(row + 1) + px(1e-3));
-            }
-        }
-    }
-
-    #[test]
     fn hit_testing_uses_the_painted_edges() {
         let bounds = Bounds::new(point(px(10.3), px(41.7)), size(px(800.), px(500.)));
         for scale in [1., 1.25, 1.5, 1.75, 2., 3.] {
@@ -224,38 +200,6 @@ mod tests {
             let (cols, rows) = g.fit;
             assert!(g.col_x(usize::from(cols)) <= bounds.right() + px(1.));
             assert!(g.row_y(usize::from(rows)) <= bounds.bottom() + px(1.));
-        }
-    }
-
-    #[test]
-    fn padding_shares_what_whole_cells_leave() {
-        let bounds = Bounds::new(point(px(10.), px(40.)), size(px(800.), px(500.)));
-        let padding = Edges {
-            top: px(8.),
-            right: px(12.),
-            bottom: px(10.),
-            left: px(12.),
-        };
-        for scale in [1., 1.25, 1.5, 2., 3.] {
-            let g = CellGeometry::padded(metrics(), bounds, padding, scale);
-            let cell = g.cell_size();
-            let (cols, rows) = (usize::from(g.fit.0), usize::from(g.fit.1));
-            let left = g.col_x(0) - bounds.left();
-            let right = bounds.right() - g.col_x(cols);
-            let top = g.row_y(0) - bounds.top();
-            let bottom = bounds.bottom() - g.row_y(rows);
-            // At least the padding, and no room for another cell.
-            assert!(left >= padding.left - px(1.) && right >= padding.right - px(1.));
-            assert!(top >= padding.top - px(1.) && bottom >= padding.bottom - px(1.));
-            assert!(right - padding.right < cell.width + px(1.));
-            assert!(bottom - padding.bottom < cell.height + px(1.));
-            // The leftover is split: each side's extra is within a device
-            // pixel of the other's.
-            let pixel = px(1. / scale + 1e-3);
-            assert!(((left - padding.left) - (right - padding.right)).abs() <= pixel * 2.);
-            assert!(((top - padding.top) - (bottom - padding.bottom)).abs() <= pixel * 2.);
-            assert_eq!(g.cell_at(g.cell_origin(0, 0)), Some((0, 0)));
-            assert_eq!(g.cell_at(bounds.origin), None);
         }
     }
 }

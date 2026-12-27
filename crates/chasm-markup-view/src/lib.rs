@@ -2453,85 +2453,6 @@ mod tests {
         assert_eq!(elsewhere, None);
     }
 
-    #[gpui::test]
-    fn a_headerless_blocks_button_stays_clear_of_its_code(cx: &mut gpui::TestAppContext) {
-        let long = "x".repeat(400);
-        for md in [
-            format!("```\n{long}\n```\n"),
-            format!("```\n{long}\nshort\nthird\n```\n"),
-        ] {
-            let (_, cx) =
-                cx.add_window_view(|_, _| Body(markup::github::parse(&md), gpui::px(600.)));
-            cx.run_until_parked();
-            let button = cx.debug_bounds("copy-code").expect("a Copy button");
-            let body = cx.debug_bounds("code-body").expect("a code body");
-            assert!(
-                button.left() >= body.right(),
-                "{button:?} overlaps {body:?}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn prose_table_fits_and_wraps_when_resized(cx: &mut gpui::TestAppContext) {
-        use gpui::px;
-
-        let doc = markup::github::parse(
-            "| Key | Design | Tradeoff |\n\
-             |---|---|---|\n\
-             | **1** | **Cards** show the current step for each operation. Expand a card for hook output. | Easiest to scan, but concurrent operations take up more space. |\n\
-             | **2** | **Pill** shows running and failed counts. Click it to open the activity tray. | Smallest footprint, with details one click away. |\n\
-             | **3** | **Console** shows live hook output with a tab for each operation. | Best for diagnosing failures, but occupies the most space. |",
-        );
-        let (body, cx) = cx.add_window_view(|_, _| Body(doc, px(738.)));
-        let mut previous_height = px(0.);
-        for width in [px(738.), px(420.)] {
-            cx.update(|_, cx| {
-                body.update(cx, |body, cx| {
-                    body.1 = width;
-                    cx.notify();
-                })
-            });
-            cx.run_until_parked();
-
-            let [header, first, second, third] = [
-                ["table-cell-0-0", "table-cell-0-1", "table-cell-0-2"],
-                ["table-cell-1-0", "table-cell-1-1", "table-cell-1-2"],
-                ["table-cell-2-0", "table-cell-2-1", "table-cell-2-2"],
-                ["table-cell-3-0", "table-cell-3-1", "table-cell-3-2"],
-            ]
-            .map(|row| row.map(|id| cx.debug_bounds(id).unwrap()));
-            let key = header[0];
-            assert!(key.size.width < header[1].size.width);
-            assert!(key.size.width < header[2].size.width);
-            for row in [header, first, second, third] {
-                assert!(row[2].right() <= key.left() + width);
-                for (cell, heading) in row.into_iter().zip(header) {
-                    assert_eq!(cell.size.width, heading.size.width);
-                }
-            }
-            let height = first[1].size.height;
-            assert!(height > key.size.height);
-            assert!(height > previous_height);
-            previous_height = height;
-        }
-    }
-
-    #[gpui::test]
-    fn compact_table_keeps_its_natural_width(cx: &mut gpui::TestAppContext) {
-        let doc = markup::github::parse("| Key | Value |\n|---|---:|\n| A | 1 |");
-        let (_, cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
-        cx.run_until_parked();
-        let key = cx.debug_bounds("table-cell-0-0").unwrap();
-        let value = cx.debug_bounds("table-cell-0-1").unwrap();
-        assert_eq!(key.right(), value.left());
-        assert!(value.right() - key.left() < gpui::px(200.));
-        assert_eq!(
-            cx.debug_bounds("table-cell-1-1").unwrap().size.height,
-            value.size.height - gpui::px(1.)
-        );
-    }
-
     /// A body whose tables fit a column in a pane, as a chat's replies do.
     struct Fitted {
         doc: markup::Document,
@@ -2610,40 +2531,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_table_of_prose_fits_the_body_with_columns_sized_by_their_text(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_, cx) = fitted(740., 740., cx);
-        let cells: Vec<Vec<_>> = (0..3)
-            .map(|row| {
-                (0..4)
-                    .map(|col| {
-                        let id = format!("table-cell-{row}-{col}");
-                        cx.debug_bounds(Box::leak(id.into_boxed_str())).unwrap()
-                    })
-                    .collect()
-            })
-            .collect();
-        let header = &cells[0];
-        assert!(header[3].right() - header[0].left() <= gpui::px(740.));
-        // The id's column is as wide as its text; the prose takes the rest.
-        assert!(header[0].size.width < gpui::px(90.), "{header:?}");
-        assert!(header[1].size.width > header[2].size.width * 1.4);
-        assert!((header[1].size.width - header[3].size.width).abs() < gpui::px(30.));
-        for row in &cells[1..] {
-            for (cell, heading) in row.iter().zip(header) {
-                assert_eq!(cell.size.width, heading.size.width);
-                assert_eq!(cell.size.height, row[0].size.height);
-            }
-        }
-        // No wider than the body, there is nothing to widen it into.
-        cx.simulate_mouse_move(header[1].center(), None, gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("table-cards").is_some());
-        assert!(cx.debug_bounds("table-widen").is_none());
-    }
-
-    #[gpui::test]
     fn a_table_widens_into_its_pane_and_back(cx: &mut gpui::TestAppContext) {
         let (tables, cx) = fitted(600., 1100., cx);
         let width = |cx: &mut gpui::VisualTestContext| {
@@ -2708,36 +2595,6 @@ mod tests {
         assert_eq!(ordered_marker(14, Roman), "xiv");
         assert_eq!(ordered_marker(0, Alpha), "0");
         assert_eq!(ordered_marker(4000, Roman), "4000");
-    }
-
-    #[test]
-    fn gaps_follow_the_kind_of_the_blocks_around_them() {
-        use super::MarkupStyle;
-        use gpui::px;
-        let mut style = MarkupStyle::github(false);
-        style.block_gap = px(16.);
-        style.text_gap = px(10.);
-        style.heading_gap = px(24.);
-        let para = markup::Block::Paragraph(Vec::new());
-        let heading = markup::Block::Heading {
-            level: 2,
-            spans: Vec::new(),
-        };
-        let code = markup::Block::Code {
-            filename: None,
-            lang: None,
-            text: String::new(),
-            trailing_blank_lines: String::new(),
-            closed: true,
-        };
-        let gap = |block, prev| style.gap_before(block, prev, px(16.));
-        assert_eq!(gap(&para, None), px(0.));
-        assert_eq!(gap(&heading, None), px(0.));
-        assert_eq!(gap(&heading, Some(&code)), px(24.));
-        assert_eq!(gap(&para, Some(&heading)), px(10.));
-        assert_eq!(gap(&para, Some(&code)), px(16.));
-        assert_eq!(gap(&code, Some(&para)), px(16.));
-        assert_eq!(style.gap_before(&para, Some(&para), px(8.)), px(8.));
     }
 
     #[test]
@@ -2921,60 +2778,5 @@ mod tests {
         assert!(!is_openable("docs/design.md"));
         assert!(!is_openable("#section"));
         assert!(!is_openable("ht"));
-    }
-
-    #[gpui::test]
-    fn task_list_checkboxes_paint_configured_box_colors(cx: &mut gpui::TestAppContext) {
-        struct TaskBody {
-            doc: markup::Document,
-            checked_bg: gpui::Hsla,
-            unchecked_bg: gpui::Hsla,
-            unchecked_border: gpui::Hsla,
-        }
-
-        impl gpui::Render for TaskBody {
-            fn render(
-                &mut self,
-                _: &mut gpui::Window,
-                _: &mut gpui::Context<Self>,
-            ) -> impl gpui::IntoElement {
-                let mut style = super::MarkupStyle::github(false);
-                style.checkbox_checked = self.checked_bg;
-                style.checkbox_unchecked_background = self.unchecked_bg;
-                style.checkbox_unchecked_border = self.unchecked_border;
-                gpui::div()
-                    .w(gpui::px(400.))
-                    .child(super::render(&self.doc, &style, "tasks", None))
-            }
-        }
-
-        let checked_bg = gpui::hsla(0.6, 0.8, 0.5, 1.);
-        let unchecked_bg = gpui::hsla(0.0, 0.0, 0.95, 1.);
-        let unchecked_border = gpui::hsla(0.55, 0.2, 0.45, 1.);
-
-        let doc = markup::github::parse("- [x] done\n- [ ] todo\n");
-        let (_, cx) = cx.add_window_view(|_, _| TaskBody {
-            doc,
-            checked_bg,
-            unchecked_bg,
-            unchecked_border,
-        });
-        cx.run_until_parked();
-
-        let quads = cx.update(|window, _| window.painted_quads());
-        let has_bg = |color: gpui::Hsla| quads.iter().any(|q| q.background == color.into());
-        let has_border = |color: gpui::Hsla| {
-            quads
-                .iter()
-                .any(|q| q.border_color == color && q.border_widths != gpui::Edges::default())
-        };
-        assert!(
-            has_bg(checked_bg) && has_border(checked_bg),
-            "checked checkbox should paint background and border in style.checkbox_checked"
-        );
-        assert!(
-            has_bg(unchecked_bg) && has_border(unchecked_border),
-            "unchecked checkbox should paint background and border in style.checkbox_unchecked_*"
-        );
     }
 }

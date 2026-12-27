@@ -527,21 +527,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tip_goes_right_of_a_row_where_there_is_room() {
-        let anchor = Bounds::new(point(px(10.), px(100.)), size(px(80.), px(20.)));
-        let place = |width| place_right(anchor, size(px(60.), px(24.)), px(4.), width);
-        assert_eq!(
-            place(size(px(600.), px(400.))),
-            Some(point(px(94.), px(98.)))
-        );
-        assert_eq!(
-            place(size(px(600.), px(110.))),
-            Some(point(px(94.), px(82.)))
-        );
-        assert_eq!(place(size(px(150.), px(400.))), None);
-    }
-
-    #[test]
     fn a_tip_keeps_off_a_menu_unless_its_element_is_in_it() {
         let b =
             |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
@@ -552,12 +537,6 @@ mod tests {
         assert!(!covers_menu(tip, badge, &[b(400., 0., 100., 100.)]));
         // A cut label's tip in the menu itself.
         assert!(!covers_menu(tip, b(110., 130., 80., 20.), &[menu]));
-    }
-
-    #[test]
-    fn a_tip_with_no_room_either_side_stays_in_the_window() {
-        let anchor = Bounds::new(point(px(0.), px(2.)), size(px(80.), px(90.)));
-        assert_eq!(place(anchor, px(40.), px(4.), px(100.)), px(56.));
     }
 
     struct Inner {

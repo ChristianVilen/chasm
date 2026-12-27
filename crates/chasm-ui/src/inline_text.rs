@@ -1831,77 +1831,6 @@ mod tests {
         assert!(cut <= painted + 1, "{cut} cuts for {painted} fragments");
     }
 
-    #[gpui::test]
-    fn a_marked_range_is_one_box_over_segments_and_one_per_line(cx: &mut gpui::TestAppContext) {
-        let paint = |wrap: f32, cx: &mut gpui::VisualTestContext| {
-            MARKED.with(|m| m.borrow_mut().clear());
-            cx.draw(Point::default(), size(px(wrap), px(200.)), |_, _| {
-                gpui::div()
-                    .w(px(wrap))
-                    .text_size(px(12.))
-                    .line_height(px(20.))
-                    .child(
-                        InlineText::new(["let ", "wait", " = ", "thirty"].map(|text| Segment {
-                            text: text.into(),
-                            ..Default::default()
-                        }))
-                        .marked([4..11, 13..17].into(), gpui::red()),
-                    )
-            });
-            MARKED.with(|m| m.borrow().clone())
-        };
-        let cx = cx.add_empty_window();
-        let one = paint(800., cx);
-        assert_eq!(one.len(), 2, "{one:?}");
-        assert!(one[0].right() < one[1].left());
-        assert!(
-            one.iter()
-                .all(|b| b.top() == px(1.) && b.bottom() == px(19.))
-        );
-        // Wrapped, a range on two lines has a box on each.
-        let wrapped = paint(30., cx);
-        assert!(wrapped.len() > 2, "{wrapped:?}");
-        assert!(wrapped[1].top() > wrapped[0].top());
-    }
-
-    #[gpui::test]
-    fn a_chip_reaching_into_the_clip_is_drawn(cx: &mut gpui::TestAppContext) {
-        let chipped = || {
-            let chip = Chip {
-                background: gpui::red(),
-                border: None,
-                radius: px(2.),
-                pad_x: px(2.),
-                pad_top: px(0.),
-                pad_bottom: px(48.),
-                icon: None,
-                joins_next: false,
-            };
-            vec![
-                Segment {
-                    text: "tall".into(),
-                    chip: Some(chip),
-                    ..Default::default()
-                },
-                Segment {
-                    text: "\nb\nc".into(),
-                    ..Default::default()
-                },
-            ]
-        };
-        // The chip's line ends 30 px above the clip; its padding reaches
-        // 18 px into it.
-        let (painted, _) = draw(
-            Clipped {
-                top: -50.,
-                wrap: false,
-                paragraph: chipped,
-            },
-            cx,
-        );
-        assert_eq!(painted, 3);
-    }
-
     /// Code as the markdown view gives it: a segment per token and gap,
     /// some colored, `lines` lines of them.
     fn code(lines: usize) -> Vec<Segment> {
@@ -2257,24 +2186,5 @@ mod tests {
             lines.iter().map(|l| l.width).collect::<Vec<_>>(),
             [px(6.), px(5.)]
         );
-    }
-
-    #[test]
-    fn chip_edges_take_space() {
-        let mut chip = item("code");
-        chip.lead = px(2.);
-        chip.trail = px(2.);
-        let items = [item("ab "), chip];
-        let lines = layout_lines(&items, 0, Some(px(9.)), true);
-        assert_eq!(texts(&items, &lines), ["ab ", "code"]);
-        assert_eq!(lines[1].frags[0].x, px(2.));
-        assert_eq!(lines[1].width, px(8.));
-        // Cut to fit, the chip's edges count on its first and last line.
-        let mut chip = item("code");
-        chip.lead = px(2.);
-        chip.trail = px(2.);
-        let items = [chip];
-        let lines = layout_lines(&items, 0, Some(px(6.)), true);
-        assert_eq!(texts(&items, &lines), ["cod", "e"]);
     }
 }

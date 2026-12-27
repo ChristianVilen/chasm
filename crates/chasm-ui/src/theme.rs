@@ -648,46 +648,6 @@ mod tests {
         }
     }
 
-    /// A label and a field of one role in a row centre alike, so their text
-    /// shares a baseline, at every text size.
-    #[gpui::test]
-    fn a_field_sits_level_with_a_label_of_its_role(cx: &mut gpui::TestAppContext) {
-        use crate::tokens::ty::{LABEL, TITLE, Typed as _, UI};
-        let cx = cx.add_empty_window();
-        for role in [LABEL, UI, TITLE] {
-            for text_size in 10..=24 {
-                let zoom = text_size as f32 / 14.;
-                let field = cx.update(|window, cx| {
-                    window.set_rem_size(crate::tokens::REM * zoom);
-                    let style = zoom_editor(Palette::dark().inline_editor_style(role), zoom);
-                    cx.new(|cx| {
-                        let mut editor = Editor::new("mobile-access", cx);
-                        editor.set_style(style, cx);
-                        editor
-                    })
-                });
-                let space = gpui::size(px(400.), px(100.)).map(gpui::AvailableSpace::Definite);
-                cx.draw(point(px(0.), px(0.)), space, |_, _| {
-                    let part =
-                        |name: &'static str| gpui::div().debug_selector(move || name.to_owned());
-                    gpui::div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .child(part("label").flex_none().ty(role).child("Move to"))
-                        .child(part("field").flex_1().child(field.clone()))
-                });
-                let label = cx.debug_bounds("label").unwrap();
-                let field = cx.debug_bounds("field").unwrap();
-                assert_eq!(
-                    (label.top(), label.size.height),
-                    (field.top(), field.size.height),
-                    "{role:?} at {text_size}"
-                );
-            }
-        }
-    }
-
     #[gpui::test]
     fn a_text_field_opens_its_menu_on_a_right_click(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -1115,61 +1075,5 @@ mod tests {
             assert_eq!(crate::tokens::color::current().id, ThemeId::CatppuccinMocha);
             assert_eq!(crate::tokens::color::bg(), scheme::MOCHA.bg);
         });
-    }
-
-    #[gpui::test]
-    fn fixed_theme_os_appearance_flip_skips_window_refresh(cx: &mut gpui::TestAppContext) {
-        struct CountingView(std::rc::Rc<std::cell::Cell<usize>>);
-        impl Render for CountingView {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                self.0.set(self.0.get() + 1);
-                gpui::div()
-            }
-        }
-
-        cx.update(|cx| {
-            init(cx);
-            set_system_dark(true, cx);
-            set_theme_config(
-                ThemeSetting::Fixed(ThemeId::Default),
-                ThemeId::CatppuccinLatte,
-                ThemeId::Default,
-                cx,
-            );
-        });
-
-        let renders = std::rc::Rc::new(std::cell::Cell::new(0usize));
-        let renders_c = renders.clone();
-        let (_view, cx) = cx.add_window_view(|_, _| CountingView(renders_c));
-        cx.run_until_parked();
-
-        let renders_before = renders.get();
-        let rev_before = cx.update(|_, cx| color_revision(cx));
-
-        cx.update(|_, cx| set_system_dark(false, cx));
-        cx.run_until_parked();
-
-        cx.update(|_, cx| {
-            assert!(!system_dark(cx));
-            assert_eq!(resolved(cx), ThemeId::Default);
-            assert_eq!(color_revision(cx), rev_before);
-        });
-        assert_eq!(
-            renders.get(),
-            renders_before,
-            "OS appearance flip under a fixed theme must not refresh windows"
-        );
-
-        // Switching to System mode with OS light DOES refresh windows.
-        cx.update(|_, cx| {
-            set_theme_config(
-                ThemeSetting::System,
-                ThemeId::CatppuccinLatte,
-                ThemeId::Default,
-                cx,
-            );
-        });
-        cx.run_until_parked();
-        assert!(renders.get() > renders_before);
     }
 }

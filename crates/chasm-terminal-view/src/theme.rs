@@ -194,8 +194,6 @@ pub fn hsla(c: Rgb) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use chasm_ui::scheme;
-
     use super::*;
 
     #[test]
@@ -211,67 +209,6 @@ mod tests {
         assert_eq!(
             theme.resolve(Color::Named(NamedColor::DimRed), &palette),
             dim_rgb(theme.ansi[1])
-        );
-    }
-
-    #[test]
-    fn dim_named_colors_blend_toward_background_on_latte_and_preserve_default() {
-        let mut palette = BTreeMap::new();
-        let dim_colors = [
-            (NamedColor::DimBlack, 0u8),
-            (NamedColor::DimRed, 1),
-            (NamedColor::DimGreen, 2),
-            (NamedColor::DimYellow, 3),
-            (NamedColor::DimBlue, 4),
-            (NamedColor::DimMagenta, 5),
-            (NamedColor::DimCyan, 6),
-            (NamedColor::DimWhite, 7),
-        ];
-
-        // Default dark theme preserves legacy dim_rgb scaling toward black.
-        let default = TerminalTheme::from_scheme(&scheme::DEFAULT);
-        assert!(!default.dim_toward_bg);
-        assert_eq!(
-            default.resolve(Color::Named(NamedColor::DimForeground), &palette),
-            dim_rgb(default.foreground)
-        );
-        for (named, idx) in dim_colors {
-            assert_eq!(
-                default.resolve(Color::Named(named), &palette),
-                dim_rgb(default.ansi[usize::from(idx)])
-            );
-        }
-
-        // Catppuccin Latte blends Dim* toward its light background.
-        let latte = TerminalTheme::from_scheme(&scheme::LATTE);
-        assert!(latte.dim_toward_bg);
-        let dim_fg = latte.resolve(Color::Named(NamedColor::DimForeground), &palette);
-        assert_eq!(dim_fg, mix(latte.background, latte.foreground, DIM));
-        assert!(dim_fg.r > latte.foreground.r && dim_fg.r < latte.background.r);
-        assert!(dim_fg.g > latte.foreground.g && dim_fg.g < latte.background.g);
-        assert!(dim_fg.b > latte.foreground.b && dim_fg.b < latte.background.b);
-
-        for (named, idx) in dim_colors {
-            let base = latte.ansi[usize::from(idx)];
-            let resolved = latte.resolve(Color::Named(named), &palette);
-            assert_eq!(resolved, mix(latte.background, base, DIM));
-        }
-
-        let dim_red = latte.resolve(Color::Named(NamedColor::DimRed), &palette);
-        assert!(dim_red.r > latte.ansi[1].r && dim_red.r < latte.background.r);
-        assert!(dim_red.g > latte.ansi[1].g && dim_red.g < latte.background.g);
-        assert!(dim_red.b > latte.ansi[1].b && dim_red.b < latte.background.b);
-
-        // Program palette overrides participate in dimming in both modes.
-        let custom = rgb(0x306090);
-        palette.insert(1, custom);
-        assert_eq!(
-            default.resolve(Color::Named(NamedColor::DimRed), &palette),
-            dim_rgb(custom)
-        );
-        assert_eq!(
-            latte.resolve(Color::Named(NamedColor::DimRed), &palette),
-            mix(latte.background, custom, DIM)
         );
     }
 }

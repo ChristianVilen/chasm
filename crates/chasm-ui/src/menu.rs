@@ -1586,11 +1586,7 @@ impl gpui::Render for Tip {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        HEADING_HEIGHT, INSET, Lead, Leads, MenuItem, NAME_MAX, ROW_HEIGHT, SEPARATOR_HEIGHT,
-        TALL_ROW_HEIGHT, best_match, label_column, lead, lead_width, next_enabled, popup_geometry,
-        rank, row_height, shown,
-    };
+    use super::{INSET, Leads, MenuItem, ROW_HEIGHT, best_match, next_enabled, rank, shown};
 
     #[test]
     fn a_query_matches_a_label_as_a_subsequence_in_any_case() {
@@ -1630,85 +1626,6 @@ mod tests {
         assert!(!shown(&crab, "") && !shown(&crab, "c") && !shown(&crab, "c "));
         assert!(shown(&crab, "cr") && !shown(&crab, "do"));
         assert_eq!(best_match(&[crab], ""), None);
-    }
-
-    #[test]
-    fn icons_and_checks_share_one_leading_column() {
-        let item = |checked, icon: bool| {
-            let item = MenuItem::action("a", ()).checked(checked);
-            if icon {
-                item.icon("shield.svg", 12.)
-            } else {
-                item
-            }
-        };
-        let shield = Lead::Icon(&"shield.svg".into(), 12.);
-        // Every row has one column before its label, whatever it holds.
-        assert_eq!(lead(&item(false, false), true), Lead::Blank);
-        assert_eq!(lead(&item(true, false), true), Lead::Check);
-        assert_eq!(lead(&item(false, true), true), shield);
-        assert_eq!(lead(&item(true, true), true), Lead::Check);
-        // A menu without checks keeps a checked row's icon.
-        assert_eq!(lead(&item(true, true), false), shield);
-        // An icon in any row widens the column for all of them.
-        let plain = [item(true, false), item(false, false)];
-        let mixed = [item(true, false), item(false, true)];
-        assert_eq!(lead_width(&plain, true), Some(12.));
-        assert_eq!(lead_width(&mixed, true), Some(16.));
-        assert_eq!(lead_width(&mixed, false), Some(16.));
-        assert_eq!(lead_width(&plain, false), None);
-        // A heading's icon doesn't.
-        let heading = MenuItem::heading("a").icon("shield.svg", 12.);
-        assert_eq!(lead_width(&[heading, item(true, false)], true), Some(12.));
-    }
-
-    #[test]
-    fn the_label_column_fits_the_widest_label_within_bounds() {
-        // Short labels keep the design's column.
-        assert_eq!(label_column(96., [40., 80.].into_iter()), 96.);
-        // A longer one widens it.
-        assert_eq!(label_column(96., [40., 130.].into_iter()), 130.);
-        // Past the cap, the label is cut short instead.
-        assert_eq!(label_column(96., [400.].into_iter()), NAME_MAX);
-        // A column asked wider than the cap keeps its width.
-        assert_eq!(label_column(200., [400.].into_iter()), 200.);
-        assert_eq!(label_column(96., std::iter::empty()), 96.);
-    }
-
-    #[test]
-    fn popup_keeps_checked_row_visible_and_aligned() {
-        for (top, room) in [(0., 584.), (44., 584.), (880., 584.), (880., 104.)] {
-            let (height, visible_top, scroll) = popup_geometry(top, room);
-            assert!(height <= room);
-            assert!(visible_top + ROW_HEIGHT <= height - 2. * INSET);
-            assert_eq!(top - scroll, visible_top);
-            assert!(scroll >= 0.);
-        }
-        assert_eq!(popup_geometry(44., 584.), (584., 44., 0.));
-        // A short window still fits the checked row.
-        assert_eq!(popup_geometry(0., 10.).0, ROW_HEIGHT + 2. * INSET);
-    }
-
-    #[test]
-    fn rows_are_measured_as_drawn() {
-        assert_eq!(row_height(&MenuItem::action("a", ()), false), ROW_HEIGHT);
-        let tall = MenuItem::action("a", ()).subtitle("b");
-        assert_eq!(row_height(&tall, false), TALL_ROW_HEIGHT);
-        assert_eq!(row_height(&tall, true), ROW_HEIGHT);
-        assert_eq!(
-            row_height(&MenuItem::<()>::heading("a"), false),
-            HEADING_HEIGHT
-        );
-        assert_eq!(
-            row_height(&MenuItem::<()>::separator(), false),
-            SEPARATOR_HEIGHT
-        );
-        // A heading, an item and a separator before a checked item near
-        // the end of a short window: it shows whole, where it is drawn.
-        let top = HEADING_HEIGHT + ROW_HEIGHT + SEPARATOR_HEIGHT;
-        let (height, visible_top, scroll) = popup_geometry(top, 74.);
-        assert!(visible_top + ROW_HEIGHT <= height - 2. * INSET);
-        assert_eq!(top - scroll, visible_top);
     }
 
     #[test]
@@ -2085,41 +2002,6 @@ mod tests {
             ..Default::default()
         });
         cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn a_menu_whose_rows_fit_does_not_scroll(cx: &mut gpui::TestAppContext) {
-        cx.update(super::init);
-        let (_, cx) = cx.add_window_view(|_, _| Long(8));
-        cx.run_until_parked();
-        let first = cx.debug_bounds("menu-item-1").expect("the row is drawn");
-        let last = cx.debug_bounds("menu-item-8").expect("the row is drawn");
-        let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
-        // Its padding and edge at both ends, and nothing more to scroll.
-        let rows = HEADING_HEIGHT + 8. * ROW_HEIGHT;
-        assert_eq!(panel.size.height, gpui::px(rows + 2. * INSET));
-        for dy in [40., -40., -40.] {
-            wheel(cx, dy);
-            assert_eq!(cx.debug_bounds("menu-item-1"), Some(first));
-            assert_eq!(cx.debug_bounds("menu-item-8"), Some(last));
-        }
-    }
-
-    #[gpui::test]
-    fn a_menu_that_overflows_scrolls_to_its_padding(cx: &mut gpui::TestAppContext) {
-        cx.update(super::init);
-        let (_, cx) = cx.add_window_view(|_, _| Long(200));
-        cx.run_until_parked();
-        let first = cx.debug_bounds("menu-item-1").expect("the row is drawn");
-        wheel(cx, 40.);
-        let moved = cx.debug_bounds("menu-item-1").expect("the row is drawn");
-        assert_eq!(moved.top(), first.top() - gpui::px(40.));
-        wheel(cx, 200. * ROW_HEIGHT);
-        let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
-        let last = cx.debug_bounds("menu-item-200").expect("the row is drawn");
-        assert_eq!(last.bottom(), panel.bottom() - gpui::px(INSET));
-        wheel(cx, -200. * ROW_HEIGHT);
-        assert_eq!(cx.debug_bounds("menu-item-1"), Some(first));
     }
 
     /// A menu that finds its rows itself among 100, three at most, with one

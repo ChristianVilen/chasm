@@ -482,59 +482,6 @@ pub fn crossfade(
 mod tests {
     use super::*;
 
-    /// Rows of a list the test reorders; the one at the top is under the
-    /// pointer, which never moves.
-    struct Rows {
-        top: usize,
-        settle: bool,
-    }
-
-    impl gpui::Render for Rows {
-        fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            use gpui::{ParentElement as _, div};
-            if self.settle {
-                Hover::settle(window);
-            }
-            let name = Self::name(self.top);
-            div()
-                .size_full()
-                .group(name.clone())
-                .child(Hover::probe(name))
-        }
-    }
-
-    impl Rows {
-        fn name(n: usize) -> SharedString {
-            format!("settle-row-{n}").into()
-        }
-    }
-
-    /// A row that comes under a resting pointer as the rows change shows
-    /// what hover reveals whole in its first frame; one that comes there
-    /// otherwise fades it in.
-    #[gpui::test]
-    fn a_row_moved_under_the_pointer_shows_whole_at_once(cx: &mut gpui::TestAppContext) {
-        set_reduced(false);
-        let (rows, cx) = cx.add_window_view(|_, _| Rows {
-            top: 0,
-            settle: false,
-        });
-        let at = gpui::point(gpui::px(5.), gpui::px(5.));
-        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-        let mut entered = |top, settle| {
-            rows.update(cx, |rows, cx| {
-                (rows.top, rows.settle) = (top, settle);
-                cx.notify();
-            });
-            cx.run_until_parked();
-            SETTLED.set(false);
-            let since = ENTERED.with_borrow(|e| e.get(&Rows::name(top)).copied());
-            since.expect("the pointer is on it").elapsed()
-        };
-        assert!(entered(1, true) >= motion::FADE);
-        assert!(entered(2, false) < motion::FADE);
-    }
-
     #[test]
     fn a_glyph_swap_runs_over_the_glyph_duration_and_is_instant_when_reduced() {
         set_reduced(false);

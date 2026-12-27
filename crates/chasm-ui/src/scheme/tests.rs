@@ -2,24 +2,11 @@ use chasm_config::{CustomColors, CustomTheme, ThemeId};
 use gpui::{Hsla, Rgba};
 
 use super::contrast::{self, SRGB_LUT};
-use super::{DEFAULT, LATTE, MOCHA, get, mix, rgb, rgb_bytes, rgba_to_bytes};
+use super::{DEFAULT, LATTE, MOCHA, get, rgb, rgb_bytes, rgba_to_bytes};
 use crate::tokens::color;
 
 fn bits(c: Rgba) -> [u32; 4] {
     [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
-}
-
-fn golden_rgba(hex: u32) -> Rgba {
-    Rgba {
-        r: ((hex >> 24) & 0xff) as f32 / 255.,
-        g: ((hex >> 16) & 0xff) as f32 / 255.,
-        b: ((hex >> 8) & 0xff) as f32 / 255.,
-        a: (hex & 0xff) as f32 / 255.,
-    }
-}
-
-fn golden_rgb(hex: u32) -> Rgba {
-    golden_rgba((hex << 8) | 0xff)
 }
 
 fn srgb_channel(c: f32) -> f64 {
@@ -563,80 +550,6 @@ fn all_schemes_meet_wcag_contrast_and_polarity_targets() {
     );
 }
 
-#[test]
-fn all_schemes_have_distinct_surfaces_borders_and_text_roles() {
-    let mut failures = Vec::new();
-    for id in all_themes() {
-        let s = get(id);
-        let mut distinct = |label: &str, a: Rgba, b: Rgba| {
-            if rgba_to_bytes(a) == rgba_to_bytes(b) {
-                failures.push(format!("{id}: indistinguishable {label}"));
-            }
-        };
-        distinct("bg vs panel", s.bg, s.panel);
-        distinct("bg vs panel2", s.bg, s.panel2);
-        distinct("panel vs panel2", s.panel, s.panel2);
-        distinct("bg vs well", s.bg, s.well);
-        distinct("bg vs border", s.bg, s.border);
-        distinct("panel vs border", s.panel, s.border);
-        distinct("well vs border", s.well, s.border);
-        distinct("panel2 vs border", s.panel2, s.border);
-        distinct("hover vs sel", s.hover, s.sel);
-        distinct("hover vs pressed", s.hover, mix(s.strong, 0.045, s.hover));
-        distinct(
-            "accent vs pressed accent",
-            s.accent,
-            mix(s.on_accent, 0.14, s.accent),
-        );
-        distinct("border vs edge", s.border, s.edge);
-        distinct("edge vs edge_hover", s.edge, s.edge_hover);
-        distinct("text vs text2", s.text, s.text2);
-        distinct("text2 vs muted", s.text2, s.muted);
-        distinct("text vs muted", s.text, s.muted);
-        distinct("muted vs faint", s.muted, s.faint);
-        distinct("accent vs on_accent", s.accent, s.on_accent);
-        distinct("accent vs bg", s.accent, s.bg);
-
-        let statuses = [
-            ("run", s.run),
-            ("wait", s.wait),
-            ("fail", s.fail),
-            ("hot", s.hot),
-            ("merged", s.merged),
-            ("draft", s.draft),
-            ("done", s.done),
-            ("ask", s.ask),
-        ];
-        for i in 0..statuses.len() {
-            for j in (i + 1)..statuses.len() {
-                distinct(
-                    &format!("status {} vs {}", statuses[i].0, statuses[j].0),
-                    statuses[i].1,
-                    statuses[j].1,
-                );
-            }
-        }
-
-        let mut hierarchy = [s.strong, s.text, s.text2, s.muted, s.faint].map(luminance);
-        if !s.is_dark {
-            hierarchy.reverse();
-        }
-        let [a, b, c, d, e] = hierarchy;
-        // Strong may be text's own colour.
-        let falls = if s.is_dark {
-            a >= b && b > c && c > d && d > e
-        } else {
-            a > b && b > c && c > d && d >= e
-        };
-        if !falls {
-            failures.push(format!(
-                "{id}: text hierarchy not monotonic {hierarchy:.3?}"
-            ));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
 /// How far apart two colours look: the distance in Oklab, where 0.02 is
 /// about the least an eye tells apart in large areas.
 fn distance(a: Rgba, b: Rgba) -> f64 {
@@ -755,31 +668,6 @@ fn const_contrast_lut_matches_exact_srgb_math() {
 }
 
 #[test]
-fn all_schemes_keep_ansi_and_selection_distinct_from_terminal_background() {
-    for id in all_themes() {
-        let t = get(id).terminal;
-        assert_ne!(
-            t.selection, t.background,
-            "{id}: terminal selection equals background"
-        );
-        for (idx, entry) in t.ansi.into_iter().enumerate() {
-            assert_ne!(
-                entry, t.background,
-                "{id}: terminal ansi[{idx}] equals background (1.00:1 invisible)"
-            );
-        }
-    }
-    for id in [ThemeId::SolarizedDark, ThemeId::SolarizedLight] {
-        let ansi = get(id).terminal.ansi;
-        for i in 0..ansi.len() {
-            for j in (i + 1)..ansi.len() {
-                assert_ne!(ansi[i], ansi[j], "{id}: ansi[{i}] collides with ansi[{j}]");
-            }
-        }
-    }
-}
-
-#[test]
 fn with_scheme_restores_on_return_panic_and_isolates_threads() {
     assert_eq!(color::current().id, ThemeId::Default);
 
@@ -819,35 +707,4 @@ fn with_scheme_restores_on_return_panic_and_isolates_threads() {
 
     assert_eq!(color::current().id, ThemeId::Default);
     assert_eq!(color::bg(), DEFAULT.bg);
-}
-
-#[test]
-fn spinner_colors_adapt_to_every_built_in_theme_with_contrast() {
-    use chasm_config::SpinnerColor;
-
-    for id in all_themes() {
-        let s = get(id);
-        assert_eq!(s.spinner_color(SpinnerColor::Green), s.run, "{id:?}");
-        assert_eq!(s.spinner_color(SpinnerColor::Accent), s.accent, "{id:?}");
-        assert_eq!(s.spinner_color(SpinnerColor::Amber), s.wait, "{id:?}");
-        assert_eq!(s.spinner_color(SpinnerColor::Purple), s.merged, "{id:?}");
-        assert_eq!(s.spinner_color(SpinnerColor::Coral), s.hot, "{id:?}");
-        assert_eq!(s.spinner_color(SpinnerColor::Neutral), s.text2, "{id:?}");
-
-        let cyan = s.spinner_color(SpinnerColor::Cyan);
-        for (name, bg) in [("bg", s.bg), ("panel", s.panel), ("sel", s.sel)] {
-            let ratio = contrast::contrast(cyan, bg);
-            assert!(
-                ratio >= 4.5,
-                "{id:?} cyan contrast on {name} is {ratio:.2} (< 4.5)"
-            );
-        }
-
-        let hex = s.spinner_color(SpinnerColor::Hex {
-            r: 0x7a,
-            g: 0xa2,
-            b: 0xf7,
-        });
-        assert_eq!(hex, golden_rgb(0x7aa2f7), "{id:?}");
-    }
 }

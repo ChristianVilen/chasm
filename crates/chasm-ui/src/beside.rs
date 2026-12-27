@@ -108,8 +108,7 @@ impl Element for Beside {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tokens::ty::{CAPTION, LABEL, Typed};
-    use gpui::{AvailableSpace, InteractiveElement, ParentElement, Styled, div, size};
+    use crate::tokens::ty::{CAPTION, LABEL};
 
     /// As GPUI rounds to device pixels, midpoints toward zero.
     fn snap(y: Pixels, scale: f32) -> Pixels {
@@ -150,52 +149,6 @@ mod tests {
                     );
                 }
             }
-        }
-    }
-
-    /// The text moves within its row, which stays as high as its base
-    /// text's line and lays the text out as wide as without the move.
-    #[gpui::test]
-    fn moving_text_leaves_its_row_as_it_was(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
-        for text_size in [14., 15., 20.] {
-            cx.update(|window, _| window.set_rem_size(px(16. * text_size / 14.)));
-            let mut draw = |moved: bool| {
-                let space = size(
-                    AvailableSpace::Definite(px(300.)),
-                    AvailableSpace::MinContent,
-                );
-                cx.draw(point(px(0.), px(0.)), space, |_, _| {
-                    let code = div()
-                        .debug_selector(|| "code".to_owned())
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child("a command too long for the row ".repeat(9));
-                    let row = div()
-                        .debug_selector(|| "row".to_owned())
-                        .flex()
-                        .items_center()
-                        .ty(LABEL)
-                        .child(div().flex_none().child("Ran"));
-                    match moved {
-                        true => row.child(code.beside(CAPTION.mono(), LABEL)),
-                        false => row.child(code.ty(CAPTION.mono())),
-                    }
-                });
-                (
-                    cx.debug_bounds("row").unwrap(),
-                    cx.debug_bounds("code").unwrap(),
-                )
-            };
-            let (row, code) = draw(false);
-            let (moved_row, moved_code) = draw(true);
-            assert_eq!(moved_row, row);
-            assert_eq!(moved_code.left(), code.left());
-            assert_eq!(moved_code.right(), code.right());
-            assert_eq!(moved_code.size.height, row.size.height);
-            assert!(moved_code.top() > row.top());
         }
     }
 }

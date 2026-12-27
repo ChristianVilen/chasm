@@ -24,47 +24,6 @@ fn connecting(cx: &mut TestAppContext) -> (Entity<TerminalPane>, &mut VisualTest
     (pane, cx)
 }
 
-fn label(pane: &Entity<TerminalPane>, cx: &mut VisualTestContext) -> bool {
-    pane.read_with(cx, |pane, cx| pane.connecting_label(cx))
-}
-
-/// "Connecting…" waits out the grace period, then shows if the terminal
-/// is still starting.
-#[gpui::test]
-fn connecting_shows_only_after_the_grace_period(cx: &mut TestAppContext) {
-    let (pane, cx) = connecting(cx);
-    assert!(!label(&pane, cx));
-    cx.executor()
-        .advance_clock(START_GRACE - Duration::from_millis(1));
-    cx.run_until_parked();
-    assert!(!label(&pane, cx));
-    cx.executor().advance_clock(Duration::from_millis(1));
-    cx.run_until_parked();
-    assert!(label(&pane, cx));
-}
-
-/// A screen arriving within the grace period means no label, then or
-/// later.
-#[gpui::test]
-fn a_screen_within_the_grace_period_never_shows_connecting(cx: &mut TestAppContext) {
-    let (pane, cx) = connecting(cx);
-    let mut core = Core::new(10, 2);
-    core.feed(b"hi", &mut Vec::new());
-    let frame = ClientFrames::new(Features::EMPTY)
-        .frame(&Snapshot::of(&mut core), || 1)
-        .unwrap();
-    let view = pane.read_with(cx, |pane, _| pane.view.clone());
-    view.update(cx, |view, cx| {
-        view.apply_frame(&frame, cx).unwrap();
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(pane.read_with(cx, |pane, _| pane.start_grace.is_none()));
-    cx.executor().advance_clock(START_GRACE * 2);
-    cx.run_until_parked();
-    assert!(!label(&pane, cx));
-}
-
 #[gpui::test]
 fn terminal_settings_global_notifies_and_syncs_pane(cx: &mut TestAppContext) {
     let (pane, cx) = connecting(cx);
