@@ -269,26 +269,20 @@ impl MultiSidebar {
     ) {
         let shell_id = shell_entity.entity_id();
         let peek_id = peek_entity.entity_id();
-        let valid = self.sections.get(host_id).is_some_and(|existing| {
-            existing.shell_id == shell_id
-                && existing.peek_id == peek_id
-                && existing.listed.key == key
-        });
-        if valid {
+        let existing = (self.sections.get_mut(host_id))
+            .filter(|existing| existing.shell_id == shell_id && existing.peek_id == peek_id);
+        if let Some(existing) = existing {
+            // The same entities, so the subscriptions stay.
+            if existing.listed.key != key {
+                existing.listed = build_listed(key, shell_entity.read(cx), cx);
+            }
             return;
         }
         let listed = build_listed(key, shell_entity.read(cx), cx);
-        let subs = match self.sections.get(host_id) {
-            Some(existing) if existing.shell_id == shell_id && existing.peek_id == peek_id => {
-                // Entity identities unchanged; reuse existing subscriptions.
-                self.sections.get_mut(host_id).expect("checked").listed = listed;
-                return;
-            }
-            _ => [
-                cx.observe(shell_entity, |_, _, cx| cx.notify()),
-                cx.observe(peek_entity, |_, _, cx| cx.notify()),
-            ],
-        };
+        let subs = [
+            cx.observe(shell_entity, |_, _, cx| cx.notify()),
+            cx.observe(peek_entity, |_, _, cx| cx.notify()),
+        ];
         self.sections.insert(
             host_id.clone(),
             SectionCache {

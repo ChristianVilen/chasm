@@ -651,11 +651,12 @@ pub fn project_rows_for_host(
             live: entry.live > 0,
             ..Row::default()
         });
-        for w in entry.group.iter().flat_map(|g| &g.worktrees) {
+        let worktrees = (entry.group.into_iter())
+            .flat_map(|group| group.worktrees.iter().map(move |w| (group, w)));
+        for (group, w) in worktrees {
             if w.main {
                 continue;
             }
-            let group = entry.group.expect("a project's worktree");
             rows.push(Row {
                 target: Target::NewShell(WorktreeRef {
                     project: group.id.clone(),
@@ -1141,15 +1142,8 @@ pub(crate) fn remote_path_rows(
                 path: format!("Not a directory on {host_name}"),
                 ..Row::default()
             }),
-            CheckoutValidation::Unreadable { message } => rows.push(Row {
-                target: Target::Unusable(message.clone()),
-                project: host_name.to_owned(),
-                glyph: Some((Icon::Warn, style::GlyphTone::Fail)),
-                title: path.clone(),
-                path: message.clone(),
-                ..Row::default()
-            }),
-            CheckoutValidation::Invalid { message } => rows.push(Row {
+            CheckoutValidation::Unreadable { message }
+            | CheckoutValidation::Invalid { message } => rows.push(Row {
                 target: Target::Unusable(message.clone()),
                 project: host_name.to_owned(),
                 glyph: Some((Icon::Warn, style::GlyphTone::Fail)),

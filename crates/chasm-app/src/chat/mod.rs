@@ -400,10 +400,10 @@ pub struct ChatView {
     /// Per prompt this view saw go out, when it did. Prompts the view
     /// loads or opens on are never in it, so they draw at rest.
     landing: HashMap<chasm_model::ItemId, std::time::Instant>,
-    /// Whether the composer's button slot showed Stop when last drawn, and
-    /// since when.
     /// When this view was made.
     opened: std::time::Instant,
+    /// Whether the composer's button slot showed Stop when last drawn, and
+    /// since when.
     swapped: std::cell::Cell<Option<(bool, std::time::Instant)>>,
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.

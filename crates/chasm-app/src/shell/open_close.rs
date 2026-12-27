@@ -173,7 +173,9 @@ impl Shell {
         if waiting {
             return;
         }
-        let (project, plan) = self.project_close.take().unwrap();
+        let Some((project, plan)) = self.project_close.take() else {
+            return;
+        };
         self.submit_project_close(project, Some(plan), cx);
     }
 

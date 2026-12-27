@@ -133,13 +133,14 @@ impl Actions {
         reply: Option<&ActResult>,
         cx: &mut Context<Self>,
     ) {
-        let Some(launch) = self.launches.get(&id) else {
+        let hub = self.hub.read(cx);
+        let outcome = (self.launches.get(&id)).and_then(|launch| launch.outcome(hub, id, reply));
+        let Some(outcome) = outcome else {
             return;
         };
-        let Some(outcome) = launch.outcome(self.hub.read(cx), id, reply) else {
+        let Some(launch) = self.launches.remove(&id) else {
             return;
         };
-        let launch = self.launches.remove(&id).unwrap();
         if let Outcome::Started(session) = outcome {
             let (text, attachments) = launch.prompt;
             if !text.is_empty() || !attachments.is_empty() {

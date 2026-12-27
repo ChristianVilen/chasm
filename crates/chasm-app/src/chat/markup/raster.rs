@@ -393,7 +393,7 @@ mod tests {
     /// `scripts/nextest --cargo-profile perf -p chasm-app -- --ignored
     /// layer_cost --no-capture`.
     #[test]
-    #[ignore]
+    #[ignore = "a measurement"]
     fn layer_cost() {
         use std::time::{Duration, Instant};
         let arrow = |x: f32, y: f32| Mark {

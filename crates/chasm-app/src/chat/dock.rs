@@ -3341,6 +3341,46 @@ fn choice(
         )
 }
 
+/// What the queued prompts wait for: what `setup`, the worktree operation
+/// that holds them, is at, else the user's answer (`asking`) or the
+/// running turn.
+fn queue_waits(setup: Option<&WorktreeOpRow>, running: bool, asking: bool) -> (String, gpui::Rgba) {
+    let Some(row) = setup else {
+        let why = match (asking, running) {
+            (true, _) => "waits for your answer",
+            (false, true) => "runs after this turn",
+            (false, false) => "",
+        };
+        return (why.into(), style::muted());
+    };
+    let to_move = still_to_move(row);
+    let only_moves = row.kind == WorktreeOpKind::Move;
+    let (why, tone) = match &row.state {
+        WorktreeOpState::Waiting {} => {
+            let to = crate::shell::moves_to(row);
+            return (format!("runs in {to} after this turn"), style::muted());
+        }
+        // One that stopped short holds the queue until the user retries it,
+        // continues it or gives it up.
+        WorktreeOpState::Failed { .. } => {
+            let why = match (to_move, only_moves) {
+                (true, true) => "held: the session didn't move",
+                (true, false) => "held: the worktree wasn't created",
+                (false, _) if row.placed => "held: the branch didn't open",
+                (false, _) => "held: setup failed",
+            };
+            (why, style::fail())
+        }
+        WorktreeOpState::Interrupted {} if to_move => {
+            ("held: the move was interrupted", style::wait())
+        }
+        WorktreeOpState::Interrupted {} => ("held: setup interrupted", style::wait()),
+        _ if to_move && only_moves => ("sends once the session has moved", style::muted()),
+        _ => ("sends when the branch is ready", style::muted()),
+    };
+    (why.into(), tone)
+}
+
 #[test]
 fn an_approval_names_the_subagent_that_asks_and_reads_as_before_otherwise() {
     let said = |tool: &str, who: Option<&str>| {
@@ -4186,46 +4226,6 @@ mod asked_tests {
         assert!(cx.debug_bounds("jump-to-bottom").is_some());
         assert!(!docked(&chat, cx));
     }
-}
-
-/// What the queued prompts wait for: what `setup`, the worktree operation
-/// that holds them, is at, else the user's answer (`asking`) or the
-/// running turn.
-fn queue_waits(setup: Option<&WorktreeOpRow>, running: bool, asking: bool) -> (String, gpui::Rgba) {
-    let Some(row) = setup else {
-        let why = match (asking, running) {
-            (true, _) => "waits for your answer",
-            (false, true) => "runs after this turn",
-            (false, false) => "",
-        };
-        return (why.into(), style::muted());
-    };
-    let to_move = still_to_move(row);
-    let only_moves = row.kind == WorktreeOpKind::Move;
-    let (why, tone) = match &row.state {
-        WorktreeOpState::Waiting {} => {
-            let to = crate::shell::moves_to(row);
-            return (format!("runs in {to} after this turn"), style::muted());
-        }
-        // One that stopped short holds the queue until the user retries it,
-        // continues it or gives it up.
-        WorktreeOpState::Failed { .. } => {
-            let why = match (to_move, only_moves) {
-                (true, true) => "held: the session didn't move",
-                (true, false) => "held: the worktree wasn't created",
-                (false, _) if row.placed => "held: the branch didn't open",
-                (false, _) => "held: setup failed",
-            };
-            (why, style::fail())
-        }
-        WorktreeOpState::Interrupted {} if to_move => {
-            ("held: the move was interrupted", style::wait())
-        }
-        WorktreeOpState::Interrupted {} => ("held: setup interrupted", style::wait()),
-        _ if to_move && only_moves => ("sends once the session has moved", style::muted()),
-        _ => ("sends when the branch is ready", style::muted()),
-    };
-    (why.into(), tone)
 }
 
 #[cfg(test)]
