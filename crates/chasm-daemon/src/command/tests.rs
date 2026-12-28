@@ -386,6 +386,7 @@ fn threads_that_failed_go_once_by_resend_or_by_send() {
         let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
         let session = SessionId(ulid::Ulid::generate());
         let other = SessionId(ulid::Ulid::generate());
+        let config = std::sync::Arc::new(crate::test_daemon::config_with_claude(dir.path()));
         for session in [session, other] {
             insert_session(&db, session, "default", "/", Harness::Claude, false, 0).unwrap();
         }
@@ -402,6 +403,7 @@ fn threads_that_failed_go_once_by_resend_or_by_send() {
                     Action::SendReview { .. } => Prep::Send(Ok(Vec::new())),
                     _ => Default::default(),
                 },
+                config: config.clone(),
                 ..Prepared::default()
             };
             let fx = &mut Effects::default();

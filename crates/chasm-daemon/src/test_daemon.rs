@@ -1,6 +1,6 @@
 //! A daemon for a unit test, on a channel and home directory of its own.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_protocol::ProjectId;
@@ -19,6 +19,29 @@ pub(crate) fn start(tag: &str) -> (TempDir, ChannelGuard, Daemon) {
     let guard = ChannelGuard::new(paths.clone());
     let daemon = Daemon::start(paths).unwrap();
     (home, guard, daemon)
+}
+
+/// A configuration whose default profile has a `claude` on its PATH and its
+/// config directory, both below `home`, so that its sessions can be prompted
+/// whether or not this machine has Claude Code.
+pub(crate) fn config_with_claude(home: &Path) -> chasm_config::Config {
+    std::fs::create_dir(home.join(".claude")).unwrap();
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let yaml = format!(
+        "profiles:\n  default:\n    env:\n      PATH: {}\n",
+        bin.display()
+    );
+    let parsed = chasm_config::parse(&yaml, "test", home);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    parsed.config.unwrap()
 }
 
 /// [`start`], with project `id` in a Git repository of one commit, whose

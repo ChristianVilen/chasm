@@ -178,26 +178,7 @@ mod tests {
                 [session.to_string()],
             )
             .unwrap();
-            // A claude on the profile's PATH and its config directory, so
-            // the session can be prompted whether or not this machine has
-            // Claude Code.
-            std::fs::create_dir(dir.path().join(".claude")).unwrap();
-            let bin = dir.path().join("bin");
-            std::fs::create_dir(&bin).unwrap();
-            let claude = bin.join("claude");
-            std::fs::write(&claude, "#!/bin/sh\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            let yaml = format!(
-                "profiles:\n  default:\n    env:\n      PATH: {}\n",
-                bin.display()
-            );
-            let parsed = chasm_config::parse(&yaml, "test-wake", dir.path());
-            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-            let config = parsed.config.unwrap();
+            let config = crate::test_daemon::config_with_claude(dir.path());
             Self {
                 dir,
                 db,
