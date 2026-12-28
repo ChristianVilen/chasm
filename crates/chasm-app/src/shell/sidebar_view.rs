@@ -7,7 +7,7 @@
 //! [`SidebarInputs`] whenever the shell is notified, and the shell draws
 //! it uncached in a frame whose render changed those inputs.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,6 +17,7 @@ use chasm_config::SidebarSort;
 use chasm_editor::Editor;
 use chasm_model::{ActionId, SessionId, TerminalId};
 use chasm_protocol::{ProjectId, WorktreeRef};
+use chasm_ui::bounce::{Bounce, ListBounce};
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, IntoElement, ListAlignment, ListState, Render,
     StyleRefinement, Subscription, Task, WeakEntity, Window, div, list, prelude::*, px, relative,
@@ -453,6 +454,10 @@ pub(super) struct SidebarView {
     /// The theme colour revision it was last drawn for.
     color_revision: crate::style::ColorRevision,
     list: ListState,
+    /// The list's rubber band at its ends.
+    bounce: Rc<RefCell<Bounce>>,
+    /// Ends the hover cards, as the list scrolls.
+    dismiss_cards: Rc<dyn Fn(&mut App)>,
     listed: Option<Listed>,
     handover: Option<Rc<Handover>>,
     /// The redraw due when a time it shows next reads differently, and
@@ -571,10 +576,12 @@ impl SidebarView {
         let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
         let hover = peek.downgrade();
         // Its cards go as the list scrolls.
-        list.set_scroll_handler(move |_, _, cx| {
+        let dismiss_cards: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
             let _ = hover.update(cx, |peek, cx| peek.dismiss(false, cx));
             let _ = worktree.update(cx, |h, cx| h.dismiss(false, cx));
         });
+        let dismiss = dismiss_cards.clone();
+        list.set_scroll_handler(move |_, _, cx| dismiss(cx));
         Self {
             shell: shell.downgrade(),
             scope: cx.entity_id(),
@@ -582,6 +589,8 @@ impl SidebarView {
             measured: None,
             color_revision: crate::style::ColorRevision::current(cx),
             list,
+            bounce: Rc::default(),
+            dismiss_cards,
             listed: None,
             handover: None,
             wake: None,
@@ -1413,6 +1422,14 @@ impl Render for SidebarView {
         let list = sidebar::list_style(list(self.list.clone(), move |ix, window, _| {
             rows.row(ix, window)
         }));
+        let dismiss = self.dismiss_cards.clone();
+        let list = ListBounce::new(
+            "sidebar-bounce",
+            self.bounce.clone(),
+            self.list.clone(),
+            list,
+        )
+        .on_scroll(move |_, cx| dismiss(cx));
         // A project, a worktree or a tab dragged near the list's top or
         // bottom scrolls it.
         let scroll = |list: &ListState| {
@@ -1502,10 +1519,10 @@ impl Render for SidebarView {
                 }
             }
         })
-        .child(chasm_ui::scroll_edges::scroll_edges(
-            "shell-sidebar-view-edges",
-            &self.list,
-        ));
+        .child(
+            chasm_ui::scroll_edges::scroll_edges("shell-sidebar-view-edges", &self.list)
+                .bounced(&self.bounce),
+        );
         // After the list, so its rows are laid out where they are drawn.
         let sidebar = sidebar.when(self.reveal.is_some() && !awaiting, |sidebar| {
             let this = cx.entity().downgrade();
@@ -2021,6 +2038,69 @@ pub(crate) mod tests {
             "{line:?} {view:?}"
         );
         (line, view)
+    }
+
+    #[gpui::test]
+    fn a_trackpad_stretches_the_ends_and_a_slow_swipe_leaves_them(cx: &mut TestAppContext) {
+        use gpui::{ScrollDelta, ScrollEvent, TouchPhase, point};
+        let (shell, mut cx, _) = mount_listing(cx, projects(12, 3));
+        let cx = &mut cx;
+        let sidebar = sidebar_of(&shell, cx);
+        let (list, bounce) = sidebar.read_with(cx, |s, _| (s.list.clone(), s.bounce.clone()));
+        let at = list.viewport_bounds().center();
+        let send = |cx: &mut VisualTestContext, dy: f32, touch_phase| {
+            cx.simulate_event(ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                touch_phase,
+                ..Default::default()
+            });
+        };
+        let swipe = |cx: &mut VisualTestContext, dy: f32, touch_phase| {
+            send(cx, dy, touch_phase);
+            cx.run_until_parked_with_frame();
+        };
+        let scrolled = || -f32::from(list.scroll_px_offset_for_scrollbar().y);
+        let peek = shell.read_with(cx, |shell, _| shell.peek.clone());
+        for (end, out) in [("top", 1.), ("bottom", -1.)] {
+            for _ in 0..80 {
+                swipe(cx, out * 400., TouchPhase::Moved);
+            }
+            cx.advance_clock(Duration::from_secs(1));
+            draw_frames(cx);
+            assert_eq!(bounce.borrow().offset(), 0., "{end}: still stretched");
+            let rest = scrolled();
+
+            let Selection::Agent(id) = agent_of(0, 1) else {
+                unreachable!()
+            };
+            swipe(cx, 0., TouchPhase::Started);
+            // A line the pointer rests on, whose card is on its way.
+            peek.update(cx, |peek, _| peek.rest_on(id, at));
+            let (listings, rows) = (LISTINGS.get(), ROWS.get());
+            send(cx, out * 60., TouchPhase::Moved);
+            // Before the frame, which ends it too without a connection.
+            assert_eq!(peek.read_with(cx, |p, _| p.hovered().0), None, "{end}");
+            cx.run_until_parked_with_frame();
+            assert!(bounce.borrow().offset() * out > 0., "{end}: no stretch");
+            assert_eq!(LISTINGS.get(), listings, "{end}: listed again");
+            let built = ROWS.get() - rows;
+            let listed = sidebar.read_with(cx, |s, _| s.listed.as_ref().unwrap().keys.len());
+            assert!(built < listed, "{end}: built {built} of {listed} rows");
+            swipe(cx, 0., TouchPhase::Ended);
+            cx.advance_clock(Duration::from_secs(2));
+            draw_frames(cx);
+            assert_eq!(bounce.borrow().offset(), 0., "{end}: didn't return");
+            assert_eq!(scrolled(), rest, "{end}: the list moved");
+
+            swipe(cx, 0., TouchPhase::Started);
+            for _ in 0..30 {
+                swipe(cx, -out * 0.4, TouchPhase::Moved);
+            }
+            swipe(cx, 0., TouchPhase::Ended);
+            let left = (scrolled() - rest) * out;
+            assert!((11. ..=14.).contains(&left), "{end}: left by {left}");
+        }
     }
 
     #[gpui::test]

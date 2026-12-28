@@ -73,4 +73,6 @@ gesture over. `ListBounce` differs:
   offset within a pixel of the end back at the end, which held a slow pull
   up from a tail-following list there.
 - An end reached while rows past it are unmeasured doesn't stretch.
+- `ListBounce::on_scroll` tells of the scrolling it took over, which the
+  list's own scroll handler doesn't hear of.
 - Unit tests for the physics and the scroll range.

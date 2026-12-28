@@ -9,11 +9,13 @@
 //! Zero-remote mode continues to render [`super::sidebar_view::SidebarView`]
 //! untouched so local-only behavior, spacing, and caching stay identical.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use chasm_config::SidebarSort;
 use chasm_model::{SessionId, TerminalId};
+use chasm_ui::bounce::{Bounce, ListBounce};
 use gpui::{
     App, Context, Entity, EntityId, IntoElement, ListAlignment, ListState, Render, Subscription,
     WeakEntity, Window, div, list, prelude::*, px,
@@ -255,6 +257,10 @@ pub(super) struct MultiSidebar {
     scope: EntityId,
     color_revision: crate::style::ColorRevision,
     list: ListState,
+    /// The list's rubber band at its ends.
+    bounce: Rc<RefCell<Bounce>>,
+    /// Ends every machine's hover cards, as the list scrolls.
+    dismiss_cards: Rc<dyn Fn(&mut App)>,
     sections: BTreeMap<HostId, SectionCache>,
     keys: Vec<MultiRowKey>,
     pending_scroll_to_host: Option<HostId>,
@@ -279,7 +285,7 @@ impl MultiSidebar {
             .detach();
         let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
         let root_for_scroll = root.downgrade();
-        list.set_scroll_handler(move |_, _, cx| {
+        let dismiss_cards: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
             let _ = root_for_scroll.update(cx, |root, cx| {
                 for shell in root.all_shells() {
                     shell.update(cx, |s, cx| {
@@ -289,11 +295,15 @@ impl MultiSidebar {
                 }
             });
         });
+        let dismiss = dismiss_cards.clone();
+        list.set_scroll_handler(move |_, _, cx| dismiss(cx));
         Self {
             root: root.downgrade(),
             scope: cx.entity_id(),
             color_revision: crate::style::ColorRevision::current(cx),
             list,
+            bounce: Rc::default(),
+            dismiss_cards,
             sections: BTreeMap::new(),
             keys: Vec::new(),
             pending_scroll_to_host: None,
@@ -987,6 +997,14 @@ impl Render for MultiSidebar {
         }))
         .px_0()
         .pt_0();
+        let dismiss = self.dismiss_cards.clone();
+        let list_el = ListBounce::new(
+            "multi-sidebar-bounce",
+            self.bounce.clone(),
+            self.list.clone(),
+            list_el,
+        )
+        .on_scroll(move |_, cx| dismiss(cx));
         let scroll = |list: &ListState| {
             let list = list.clone();
             move |at: gpui::Point<gpui::Pixels>, bounds: gpui::Bounds<gpui::Pixels>| {
@@ -1053,10 +1071,10 @@ impl Render for MultiSidebar {
             top_info.6,
             cx,
         )
-        .child(chasm_ui::scroll_edges::scroll_edges(
-            "multi-sidebar-view-edges",
-            &self.list,
-        ));
+        .child(
+            chasm_ui::scroll_edges::scroll_edges("multi-sidebar-view-edges", &self.list)
+                .bounced(&self.bounce),
+        );
         crate::icons::spin_scope(self.scope, sidebar).into_any_element()
     }
 }

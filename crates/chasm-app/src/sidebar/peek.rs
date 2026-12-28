@@ -278,6 +278,13 @@ impl HoverPeek {
         (self.dwell.target(), self.dwell.suppressed)
     }
 
+    /// Rests the pointer on `session`'s line.
+    #[cfg(test)]
+    pub fn rest_on(&mut self, session: SessionId, at: Point<Pixels>) {
+        // Past `blocked`: a test has no connection.
+        self.dwell.moved(session, (at.x.into(), at.y.into()));
+    }
+
     fn moved(&mut self, session: SessionId, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.blocked() {
             return;

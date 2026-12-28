@@ -371,13 +371,19 @@ fn scroll_within(top: f32, max: f32, dy: f32) -> (f32, f32) {
 ///
 /// A list that measures its rows lazily may look scrolled to its top while
 /// rows above are still unmeasured; that false top does not stretch.
+///
+/// The list's own scroll handler hears only of the scrolling left to the
+/// list; [`Self::on_scroll`] hears of the rest.
 pub struct ListBounce {
     id: ElementId,
     state: Rc<RefCell<Bounce>>,
     list: ListState,
     padding: Pixels,
+    on_scroll: Option<ScrollHandler>,
     child: AnyElement,
 }
+
+type ScrollHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 impl ListBounce {
     pub fn new(
@@ -391,6 +397,7 @@ impl ListBounce {
             state,
             list,
             padding: px(0.),
+            on_scroll: None,
             child: child.into_any_element(),
         }
     }
@@ -399,6 +406,12 @@ impl ListBounce {
     /// through it, but its scrollbar offsets leave it out.
     pub fn padding(mut self, padding: Pixels) -> Self {
         self.padding = padding;
+        self
+    }
+
+    /// Calls `handler` when trackpad input moves the list or stretches it.
+    pub fn on_scroll(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_scroll = Some(Rc::new(handler));
         self
     }
 }
@@ -473,6 +486,7 @@ impl Element for ListBounce {
         let padding = f32::from(self.padding);
         let height = f32::from(bounds.size.height);
         let view = window.current_view();
+        let on_scroll = self.on_scroll.clone();
         // Registered after the list's rows, so a scroller inside a row that
         // captures the event first keeps it from stretching the list.
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
@@ -540,6 +554,9 @@ impl Element for ListBounce {
             drop(state);
             cx.stop_propagation();
             if changed || moved.get() {
+                if let Some(on_scroll) = &on_scroll {
+                    on_scroll(window, cx);
+                }
                 cx.notify(view);
             }
         });
