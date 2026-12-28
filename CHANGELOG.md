@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.12 (2026-12-28)
+
 - New: [Run agents and terminals on a Linux server](https://chasm.build/servers/) over SSH. They keep working while your computer sleeps or is offline, and Chasm shows what happened while you were away. Add a server in Settings → Servers, and Chasm installs and updates itself there, on x86-64 or arm64.
 - New: Send a project or your uncommitted work to an agent on a server, and [bring the changes back](https://chasm.build/servers/#bring-changes-back) in a worktree. A server's files, web pages and ports open on your computer.
 - New: [Give each worktree its own iOS Simulator](https://chasm.build/devices/) on macOS. Its agent can build, tap through and check your app while you watch beside the chat, take over with a click, find the code behind an element or replay what happened. It needs Xcode and is off by default: turn it on in Settings → Devices.
