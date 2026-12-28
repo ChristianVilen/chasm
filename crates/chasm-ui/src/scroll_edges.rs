@@ -19,8 +19,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
+use editor::Editor;
 use gpui::{
-    AnyElement, App, Bounds, Corners, Div, Element, ElementId, GlobalElementId, Hsla,
+    AnyElement, App, Bounds, Corners, Div, Element, ElementId, Entity, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, LayoutId, ListState, Overflow, Pixels, Point, Position,
     ScrollHandle, Stateful, StatefulInteractiveElement, Style, Styled, UniformListScrollHandle,
     Window, fill, linear_color_stop, linear_gradient, point, px, size,
@@ -43,6 +44,8 @@ pub enum Scrolled {
     Div(ScrollHandle),
     List(ListState),
     Uniform(UniformListScrollHandle),
+    /// The text of an editor taller than its box.
+    Editor(Entity<Editor>),
 }
 
 impl From<&ScrollHandle> for Scrolled {
@@ -63,10 +66,16 @@ impl From<&UniformListScrollHandle> for Scrolled {
     }
 }
 
+impl From<&Entity<Editor>> for Scrolled {
+    fn from(editor: &Entity<Editor>) -> Self {
+        Self::Editor(editor.clone())
+    }
+}
+
 impl Scrolled {
     /// The viewport, how far it has scrolled (positive, as distances) and
     /// how far it can.
-    fn read(&self) -> (Bounds<Pixels>, Point<Pixels>, Point<Pixels>) {
+    fn read(&self, cx: &App) -> (Bounds<Pixels>, Point<Pixels>, Point<Pixels>) {
         let div = |handle: &ScrollHandle| {
             let offset = handle.offset();
             (
@@ -76,6 +85,10 @@ impl Scrolled {
             )
         };
         match self {
+            Self::Editor(editor) => {
+                let (viewport, scrolled, max) = editor.read(cx).scrolled();
+                (viewport, point(px(0.), scrolled), point(px(0.), max))
+            }
             Self::Div(handle) => div(handle),
             Self::Uniform(handle) => div(&handle.0.borrow().base_handle),
             Self::List(state) => {
@@ -259,9 +272,9 @@ impl Element for ScrollEdges {
         _: &mut (),
         _: &mut (),
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
-        paint(self, Ink::Shadow, id, window);
+        paint(self, Ink::Shadow, id, window, cx);
     }
 }
 
@@ -383,13 +396,19 @@ impl Element for Shaded {
         area.paint(window, cx);
         let mut edges = scroll_edges("scroll-edges", &*handle).rounded(self.radius);
         edges.edges = self.edges;
-        paint(&edges, self.ink, id, window);
+        paint(&edges, self.ink, id, window, cx);
     }
 }
 
 /// Paints the shadows over the viewport, keeping when each appeared under `id`.
-fn paint(area: &ScrollEdges, ink: Ink, id: Option<&GlobalElementId>, window: &mut Window) {
-    let (reported, scrolled, max) = area.scrolled.read();
+fn paint(
+    area: &ScrollEdges,
+    ink: Ink,
+    id: Option<&GlobalElementId>,
+    window: &mut Window,
+    cx: &App,
+) {
+    let (reported, scrolled, max) = area.scrolled.read(cx);
     let viewport = area
         .bounce
         .as_ref()

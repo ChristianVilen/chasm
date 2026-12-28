@@ -771,6 +771,7 @@ impl PiMapper {
             result: None,
             ended_ms: None,
             live_tail: None,
+            waited_ms: 0,
         };
         let id = ItemId::tool(self.run.seq, call_id);
         out.push(CanonicalEvent::ItemStarted {

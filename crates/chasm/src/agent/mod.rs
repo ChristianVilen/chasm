@@ -775,6 +775,11 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             if matches!(req, chasm_model::Request::Question { .. }) {
                 bail!("{} asks a question: `chasm agent answer` it", agent.address);
             }
+            if always && matches!(req, chasm_model::Request::Approval { always: None, .. }) {
+                bail!(
+                    "this request can't be allowed for good, only once: approve it without --always"
+                );
+            }
             let session = agent.id();
             ctx.act(match always {
                 true => Action::ApproveAlways {

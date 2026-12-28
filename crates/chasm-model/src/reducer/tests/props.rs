@@ -306,6 +306,7 @@ impl Interp {
                         result: (t % 5 == 0).then(|| ok("inline")),
                         ended_ms: None,
                         live_tail: None,
+                        waited_ms: 0,
                     },
                     _ => ItemBody::Subagent {
                         // Some name their task, as Codex's do.

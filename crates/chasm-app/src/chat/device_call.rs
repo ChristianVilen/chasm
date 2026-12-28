@@ -460,6 +460,7 @@ mod tests {
                 }),
                 ended_ms: Some(1000),
                 live_tail: None,
+                waited_ms: 0,
             },
             ..super::super::tests::reply(1, "", chasm_model::ItemStatus::Complete).item
         };

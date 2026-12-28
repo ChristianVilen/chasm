@@ -123,6 +123,7 @@ impl Dialect for Agy {
             result: None,
             ended_ms: None,
             live_tail: None,
+            waited_ms: 0,
         }
     }
 
@@ -376,6 +377,7 @@ mod tests {
                 result: None,
                 ended_ms: None,
                 live_tail: None,
+                waited_ms: 0,
             }
         );
         let subagent = json!({"toolCallId": "c", "name": "invoke_subagent", "title": "Research",

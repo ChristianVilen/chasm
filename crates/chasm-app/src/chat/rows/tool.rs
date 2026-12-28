@@ -24,6 +24,7 @@ impl ChatView {
             };
             if let ItemBody::ToolCall {
                 live_tail: Some(tail),
+                waited_ms: 0,
                 ..
             } = &row.item.body
                 && !markup::terminal::plain_output(tail).trim().is_empty()
@@ -82,6 +83,7 @@ impl ChatView {
             result,
             live_tail,
             ended_ms,
+            waited_ms: _,
         } = &item.body
         else {
             return div().into_any_element();
@@ -89,7 +91,7 @@ impl ChatView {
         if *tool == ToolKind::Agents {
             return self.agents_line(key, row, cx);
         }
-        let state = self.call_state(item.status, result.as_ref());
+        let state = self.item_state(item, result.as_ref(), cx);
         let patch = Patch::of(&item.body);
         // Its input still streams in, so it hasn't started running.
         let pending = state == ToolState::Running && item.status == ItemStatus::Streaming;
@@ -111,7 +113,7 @@ impl ChatView {
         };
         // Status reads in gray; only the slot's icon is coloured.
         let took = |what: String| match ended_ms {
-            Some(end) => format!("{what}{DOT}{}", whole_secs(*end - item.at_ms)),
+            Some(end) => format!("{what}{DOT}{}", whole_secs(*end - item.ran_from_ms())),
             None => what,
         };
         let left_running = self.left_running_since(item, cx);
@@ -120,8 +122,9 @@ impl ChatView {
             ToolState::Done if let Some(since) = left_running => {
                 running_for(format!("tool-time-{}", item.id), since)
             }
+            ToolState::Waiting => text("Waiting for approval".to_owned(), style::wait()),
             ToolState::Running if pending => text("Preparing".to_owned(), style::faint()),
-            ToolState::Running => running_for(format!("tool-time-{}", item.id), item.at_ms),
+            ToolState::Running => running_for(format!("tool-time-{}", item.id), item.ran_from_ms()),
             ToolState::Interrupted => text(took("Interrupted".to_owned()), style::faint()),
             ToolState::Failed if permission_denied(self.harness(), result.as_ref()) => {
                 text("Permission denied".to_owned(), style::faint())
@@ -277,6 +280,33 @@ impl ChatView {
         card.into_any_element()
     }
 
+    /// How call `item` shows, with its `result`.
+    pub(in crate::chat) fn item_state(
+        &self,
+        item: &Item,
+        result: Option<&ToolResult>,
+        cx: &App,
+    ) -> ToolState {
+        match self.call_state(item.status, result) {
+            ToolState::Running if self.awaits_approval(&item.id, cx) => ToolState::Waiting,
+            state => state,
+        }
+    }
+
+    /// How the call in `row` shows.
+    pub(in crate::chat) fn row_state(&self, row: &TimelineRow, cx: &App) -> ToolState {
+        let result = match &row.item.body {
+            ItemBody::ToolCall { result, .. } => result.as_ref(),
+            _ => None,
+        };
+        self.item_state(&row.item, result, cx)
+    }
+
+    /// Whether the user is asked to let call `id` run.
+    pub(in crate::chat) fn awaits_approval(&self, id: &chasm_model::ItemId, cx: &App) -> bool {
+        (self.live_ref(cx)).is_some_and(|live| live.state.asks_to_run(id))
+    }
+
     /// Since when the command that call `item` started has run, while it
     /// does: one in the background outlives its call.
     pub(in crate::chat) fn left_running_since(&self, item: &Item, cx: &App) -> Option<i64> {
@@ -286,7 +316,9 @@ impl ChatView {
                 && t.status == TaskStatus::Running
                 && t.item.as_ref() == Some(&item.id)
         })?;
-        Some(task.started_ms.unwrap_or(item.at_ms))
+        // The task may have begun with the wait for the user's approval.
+        let from = item.ran_from_ms();
+        Some(task.started_ms.map_or(from, |started| started.max(from)))
     }
 
     /// A run's latest call while its turn runs, as its card, with the
@@ -474,6 +506,8 @@ pub(in crate::chat::rows) fn live_tail_well(lines: Vec<String>) -> Div {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::chat) enum ToolState {
+    /// The user is asked whether it may run.
+    Waiting,
     Running,
     Done,
     Failed,
@@ -482,10 +516,11 @@ pub(in crate::chat) enum ToolState {
 }
 
 impl ToolState {
-    /// The glyph of a call that didn't end well.
+    /// The glyph of a call that waits for the user or didn't end well.
     pub(in crate::chat) fn outcome(self) -> Option<AnyElement> {
         let (glyph, size, tone) = match self {
             Self::Running | Self::Done => return None,
+            Self::Waiting => (Icon::StatusApproval, style::icon::I12, style::wait()),
             Self::Failed => (Icon::X, style::icon::I11, style::fail()),
             Self::Interrupted => (Icon::Square, style::icon::I12, style::wait()),
         };

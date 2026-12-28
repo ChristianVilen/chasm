@@ -242,6 +242,7 @@ fn bash(cmd: &str) -> ItemBody {
         result: None,
         ended_ms: None,
         live_tail: None,
+        waited_ms: 0,
     }
 }
 
@@ -1272,6 +1273,7 @@ fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
         result: None,
         ended_ms: None,
         live_tail: None,
+        waited_ms: 0,
     };
     let revised = f.ev(completed(&tool, main(), None, other.clone()));
     assert!(matches!(&revised[..], [ItemChange::Upsert { item, .. }] if item.body == other));
@@ -1574,6 +1576,46 @@ fn replaying_a_closed_run_never_reopens_a_request() {
             ..
         }
     ));
+}
+
+#[test]
+fn the_wait_for_approval_is_no_part_of_how_long_a_call_ran() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let tool = ItemId::tool(RunSeq(1), "toolu_1");
+    let kind = ItemKind::ToolCall {
+        tool: ToolKind::Bash,
+        name: "Bash".to_owned(),
+    };
+    f.ev(started(&tool, kind, main(), None));
+    let began = f.at_ms_of_last();
+    let mut waited = 0;
+    // A sandboxed command may ask again while it runs.
+    for ask in ["perm-1", "perm-2"] {
+        let asked = request(1, ask);
+        let mut req = approval();
+        if let Request::Approval { item, .. } = &mut req {
+            *item = Some(tool.clone());
+        }
+        f.ev(CanonicalEvent::RequestOpened {
+            id: asked.clone(),
+            req,
+        });
+        let opened = f.at_ms_of_last();
+        assert!(f.live().asks_to_run(&tool));
+        let how = Resolution::Approved {
+            action: None,
+            always: false,
+            rules: Vec::new(),
+            mode: None,
+        };
+        f.ev(CanonicalEvent::RequestResolved { id: asked, how });
+        waited += f.at_ms_of_last() - opened;
+        let call = f.view.get(&tool);
+        assert!(waited > 0 && !f.live().asks_to_run(&tool));
+        assert_eq!((call.at_ms, call.ran_from_ms()), (began, began + waited));
+    }
 }
 
 #[test]

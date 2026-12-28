@@ -163,6 +163,29 @@ impl Say {
         }
     }
 
+    /// The same with each name in at most `most` characters.
+    fn cut(&self, most: usize) -> Self {
+        let name = |name: &SharedString| match name.starts_with('“') {
+            true => shortened(name, most).into(),
+            false => cut(name, most).into(),
+        };
+        Self {
+            name: name(&self.name),
+            end: name(&self.end),
+            ..self.clone()
+        }
+    }
+
+    /// Itself, then with ever shorter names if words come after one that a
+    /// long name would push out.
+    pub fn shorter(&self) -> Vec<Self> {
+        let mut all = vec![self.clone()];
+        if !self.after.is_empty() {
+            all.extend([24, 16, 10].map(|most| self.cut(most)));
+        }
+        all
+    }
+
     pub fn whole(&self) -> String {
         format!("{}{}{}{}", self.before, self.name, self.after, self.end)
     }
@@ -782,7 +805,7 @@ impl Deed {
         if let (Act::Wait, Some(expected)) = (&self.act, &self.expected) {
             if self.unmet() {
                 // That says what.
-                return "waited for it".into();
+                return WAITED.into();
             }
             let text = quoted(&expected.text);
             return match expected.gone {
@@ -1108,6 +1131,9 @@ impl Act {
     }
 }
 
+/// What is told of a wait whose end didn't come, as that is told beside it.
+pub(super) const WAITED: &str = "waited for it";
+
 /// `text` in one line of no more than it takes to know it.
 fn short(text: &str) -> String {
     cut(text, 60)
@@ -1122,6 +1148,34 @@ fn cut(text: &str, most: usize) -> String {
             format!("{}…", kept.trim_end())
         }
         false => line,
+    }
+}
+
+/// `text` with what it has in quotes in at most `most` characters each.
+pub(super) fn shortened(text: &str, most: usize) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, quoted)) = rest.split_once('“')
+        && let Some((name, after)) = quoted.split_once('”')
+    {
+        out += &format!("{before}“{}”", cut(name, most));
+        rest = after;
+    }
+    out + rest
+}
+
+/// `text` without what can go for its deed to fit: what was typed into a
+/// field, and that something is looked for on the screen.
+pub(super) fn terse(text: &str) -> String {
+    let missed = text.strip_suffix(" didn't appear on the screen");
+    if let Some((before, name)) = missed.and_then(|text| text.rsplit_once('“')) {
+        let no = if before.is_empty() { "No" } else { "no" };
+        return format!("{before}{no} “{name}");
+    }
+    let text = text.replace(" on the screen", "");
+    match (text.split_once(" “"), text.split_once("” into “")) {
+        (Some((typed, _)), Some((_, field))) => format!("{typed} into “{field}"),
+        _ => text,
     }
 }
 

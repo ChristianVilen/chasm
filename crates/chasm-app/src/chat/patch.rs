@@ -57,6 +57,7 @@ impl<'a> Patch<'a> {
 
     pub fn summary(&self, state: ToolState) -> String {
         let verb = match state {
+            ToolState::Waiting => "Waiting to edit",
             ToolState::Running => "Editing",
             ToolState::Done => "Edited",
             ToolState::Failed | ToolState::Interrupted => "Tried to edit",

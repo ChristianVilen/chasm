@@ -113,6 +113,7 @@ pub trait Dialect: Send {
             result: None,
             ended_ms: None,
             live_tail: None,
+            waited_ms: 0,
         }
     }
 

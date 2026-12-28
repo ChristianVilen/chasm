@@ -490,6 +490,7 @@ mod tests {
                 }),
                 ended_ms: None,
                 live_tail: None,
+                waited_ms: 0,
             },
         )
     }

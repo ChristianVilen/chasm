@@ -9,6 +9,7 @@ use chasm_protocol::{
     DeviceSettings,
 };
 use chasm_ui::menu::{Leads, MenuItem, MenuPanel, MenuTrigger as _, anchored_menu, menu_panel};
+use chasm_ui::scroll_edges::scroll_edges;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     Anchor, Bounds, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, Focusable as _,
@@ -1290,8 +1291,9 @@ impl DevicePane {
             .key_context(LINK_CONTEXT)
             .debug_selector(|| "device-link-field".into())
             .relative()
-            .h(style::r(30.))
+            .min_h(style::r(30.))
             .px(style::space::S8)
+            .py(style::space::S4)
             .flex()
             .items_center()
             .rounded(style::radius::R6)
@@ -1302,6 +1304,7 @@ impl DevicePane {
             })
             .bg(style::bg())
             .child(div().flex_1().min_w_0().child(link.editor.clone()))
+            .child(scroll_edges("device-link-edges", &link.editor).vertical())
             .children(maybe_target(|| "device-link-field"));
         let cancel = ui::button("device-link-cancel", "Cancel", ui::Tone::Secondary, true)
             .relative()
@@ -1610,26 +1613,76 @@ fn say(say: &Say) -> Div {
     };
     // One text, which is cut only at its end: parts of their own would each
     // leave a gap where they are.
-    let mut whole = String::new();
-    let mut names = Vec::new();
-    for (text, is_name) in [
-        (&say.before, false),
-        (&say.name, true),
-        (&say.after, false),
-        (&say.end, true),
-    ] {
-        let from = whole.len();
-        whole.push_str(text);
-        if is_name && whole.len() > from {
-            names.push((from..whole.len(), gpui::HighlightStyle::color(name.into())));
+    let line = |say: &Say| {
+        let mut whole = String::new();
+        let mut names = Vec::new();
+        for (text, is_name) in [
+            (&say.before, false),
+            (&say.name, true),
+            (&say.after, false),
+            (&say.end, true),
+        ] {
+            let from = whole.len();
+            whole.push_str(text);
+            if is_name && whole.len() > from {
+                names.push((from..whole.len(), gpui::HighlightStyle::color(name.into())));
+            }
         }
-    }
+        (whole.into(), names)
+    };
     div()
         .flex_1()
         .min_w_0()
-        .truncate()
-        .text_color(color)
-        .child(gpui::StyledText::new(whole).with_highlights(names))
+        .h(style::ty::LABEL.line)
+        .child(fitted(say.shorter().iter().map(line).collect(), color))
+}
+
+/// A text and how parts of it stand out.
+type Line = (
+    SharedString,
+    Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
+);
+
+/// `says`, or the first of `shorter` that fits where it doesn't.
+pub(super) fn fitted_words(
+    says: SharedString,
+    shorter: Vec<String>,
+    color: Rgba,
+) -> impl IntoElement {
+    let shorter = shorter.into_iter().map(SharedString::from);
+    let lines = [says].into_iter().chain(shorter);
+    fitted(lines.map(|says| (says, Vec::new())).collect(), color)
+}
+
+/// How wide `text` is as a label, in design pixels.
+fn label_width(window: &Window, text: &str) -> f32 {
+    crate::sidebar::text_width(window, text, style::ty::LABEL, FontWeight::NORMAL).ceil()
+}
+
+/// The first of `lines` that fits whole, or the last, cut at its end.
+fn fitted(lines: Vec<Line>, color: Rgba) -> impl IntoElement {
+    canvas(
+        move |room, window, cx| {
+            let rem = window.rem_size();
+            let fits = |(says, _): &&Line| {
+                style::r(label_width(window, says)).to_pixels(rem) <= room.size.width
+            };
+            let line = lines.iter().find(fits).or(lines.last());
+            let (says, names) = line.cloned().unwrap_or_default();
+            let mut line = div()
+                .w(room.size.width)
+                .h(room.size.height)
+                .truncate()
+                .ty(style::ty::LABEL)
+                .text_color(color)
+                .child(gpui::StyledText::new(says).with_highlights(names))
+                .into_any_element();
+            line.prepaint_as_root(room.origin, room.size.into(), window, cx);
+            line
+        },
+        |_, mut line, window, cx| line.paint(window, cx),
+    )
+    .size_full()
 }
 
 /// The colour of what is on the device's screen while that is black, which
@@ -1665,10 +1718,7 @@ fn first_that_fits(says: Vec<String>, color: Rgba, why: String) -> impl IntoElem
     canvas(
         move |room, window, cx| {
             let rem = window.rem_size();
-            let width = |text: &str| {
-                let normal = FontWeight::NORMAL;
-                crate::sidebar::text_width(window, text, style::ty::LABEL, normal).ceil()
-            };
+            let width = |text: &str| label_width(window, text);
             let across = |design: f32| style::r(design).to_pixels(rem);
             let fits = |says: &&String| across(width(says)) <= room.size.width;
             let says = says.iter().find(fits).or(says.last());

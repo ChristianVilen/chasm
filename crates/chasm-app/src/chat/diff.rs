@@ -1467,6 +1467,7 @@ mod tests {
                     result: Some(result(vec![reported(1, 1, lines)])),
                     ended_ms: None,
                     live_tail: None,
+                    waited_ms: 0,
                 },
             )
         };

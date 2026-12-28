@@ -15,7 +15,7 @@ use gpui::{
     UniformListScrollHandle, px,
 };
 
-use super::super::follow;
+use super::super::follow::{self, WAITED, shortened};
 use super::super::geometry::{Shape, is_landscape};
 use super::super::link::Target;
 use super::super::rim::Seen;
@@ -306,6 +306,33 @@ impl Timeline {
                 (self.names.get(session).cloned()).unwrap_or_else(|| "An agent".into())
             }
         }
+    }
+
+    /// `moment` in a sentence, then in ever shorter ones for where that has
+    /// no room: long names give way to what was done, and so does who did it
+    /// where it wasn't the user.
+    pub(super) fn tellings(&self, moment: &Moment) -> Vec<String> {
+        let whole = self.tell(moment).to_string();
+        let (actor, says, done) = match &moment.what {
+            What::Action {
+                actor, says, done, ..
+            } => (actor, says, done.as_ref()),
+            What::Input { actor, says, .. } => (actor, says, None),
+            _ => return vec![whole],
+        };
+        let mut all = vec![whole.clone()];
+        all.extend([24, 16].map(|most| shortened(&whole, most)));
+        let bare = match (actor, done.and_then(|d| d.says.as_ref())) {
+            (Actor::User, _) => whole,
+            // Of a wait nothing else is to be told.
+            (_, Some(how)) if says.as_ref() == WAITED => how.to_string(),
+            (_, Some(how)) => format!("{}, but {how}", crate::fmt::capitalised(says)),
+            (_, None) => crate::fmt::capitalised(says),
+        };
+        all.extend([24, 16, 10].map(|most| shortened(&bare, most)));
+        all.extend([10, 7].map(|most| shortened(&follow::terse(&bare), most)));
+        all.dedup();
+        all
     }
 
     /// `moment` in a sentence.

@@ -429,6 +429,13 @@ impl ModelOption {
 }
 
 impl LiveState {
+    /// Whether the user is asked to let call or subagent `id` run.
+    pub fn asks_to_run(&self, id: &ItemId) -> bool {
+        (self.open_requests.iter()).any(
+            |open| matches!(&open.req, Request::Approval { item: Some(call), .. } if call == id),
+        )
+    }
+
     /// The listed model `model` is, as [`ModelOption::find`] has it.
     pub fn model_option(&self, model: &str) -> Option<&ModelOption> {
         ModelOption::find(&self.models, model)

@@ -14,7 +14,7 @@ use gpui::{
 use super::super::DevicePane;
 use super::super::lease::Card;
 use super::super::phase::Phase;
-use super::super::view::strip_row;
+use super::super::view::{fitted_words, strip_row};
 use super::axis::Axis;
 use super::pane::{Timeline, time_of_day};
 use super::story::{Moment, Place, SECOND, Story, What, Why};
@@ -296,6 +296,8 @@ fn before(t: u64, moment: u64) -> Option<String> {
 struct Said {
     time: Option<SharedString>,
     says: SharedString,
+    /// The same in ever fewer words, for where there is no room for it.
+    shorter: Vec<String>,
     color: Rgba,
 }
 
@@ -308,6 +310,7 @@ impl Timeline {
             return Said {
                 time: clock(quiet.since),
                 says: quiet_says(quiet.long()),
+                shorter: Vec::new(),
                 color: style::muted(),
             };
         }
@@ -324,6 +327,7 @@ impl Timeline {
             return Said {
                 time,
                 says: gap,
+                shorter: Vec::new(),
                 color: style::muted(),
             };
         }
@@ -331,16 +335,21 @@ impl Timeline {
             return Said {
                 time,
                 says: SharedString::default(),
+                shorter: Vec::new(),
                 color: style::muted(),
             };
         };
-        let says = self.tell(moment);
+        let tellings = self.tellings(moment);
+        let before = before(t, moment.t);
+        // How long before goes first.
+        let mut all = tellings.into_iter().flat_map(|says| {
+            let timed = (before.as_ref()).map(|before| format!("{says} · {before}"));
+            timed.into_iter().chain([says])
+        });
         Said {
             time,
-            says: match before(t, moment.t) {
-                Some(before) => format!("{says} · {before}").into(),
-                None => says,
-            },
+            says: all.next().unwrap_or_default().into(),
+            shorter: all.collect(),
             color: match moment.is_trouble() || moment.failed() {
                 true => style::fail(),
                 false => style::text2(),
@@ -353,6 +362,7 @@ impl Timeline {
         let quiet = |says: SharedString| Said {
             time: None,
             says,
+            shorter: Vec::new(),
             color: style::muted(),
         };
         if let Some((done, _)) = &self.exporting {
@@ -366,6 +376,7 @@ impl Timeline {
             Some(moment) => Said {
                 time: None,
                 says: self.tell(moment),
+                shorter: self.tellings(moment).split_off(1),
                 color: match moment.is_trouble() || moment.failed() {
                     true => style::fail(),
                     false => style::muted(),
@@ -462,7 +473,12 @@ impl DevicePane {
     fn band_head(&self, cx: &Context<Self>) -> Div {
         let timeline = &self.timeline;
         let back = self.looking_back();
-        let Said { time, says, color } = match timeline.hover.or(timeline.at) {
+        let Said {
+            time,
+            says,
+            shorter,
+            color,
+        } = match timeline.hover.or(timeline.at) {
             // The clip's own rows tell of what is being saved.
             Some(t) if timeline.exporting.is_none() || timeline.clip.is_some() => timeline.say(t),
             _ => timeline.say_live(),
@@ -495,12 +511,11 @@ impl DevicePane {
                 .debug_selector(|| "device-moment".into())
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_color(color)
+                .h(style::ty::LABEL.line)
                 .when(!full.is_empty(), |d| {
                     d.tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
                 })
-                .child(says),
+                .child(fitted_words(says, shorter, color)),
         );
         let keys = back.then(|| {
             let playing = timeline.is_playing();
@@ -589,6 +604,8 @@ impl DevicePane {
     /// What the button that ends looking back says, and its tooltip.
     pub(super) fn way_out(&self) -> (&'static str, &'static str) {
         match self.lease.card().is_none_or(Card::moves) {
+            // All of it has no room beside the other buttons.
+            true if self.timeline.room.get() == Room::Tight => ("Live", "Back to the device now"),
             true => ("Back to live", "Back to the device now"),
             false => ("Done", "Stop looking back"),
         }
@@ -898,13 +915,17 @@ impl DevicePane {
             Some(Actor::Agent { .. }) => style::accent(),
             None => style::faint(),
         };
-        let says: SharedString = match cause {
-            Some(cause) if trouble.is_some() => {
-                format!("Before it: {}", timeline.tell(cause)).into()
-            }
-            Some(cause) => timeline.tell(cause),
-            None => "Nobody had done anything yet".into(),
+        let mut tellings = match cause {
+            Some(cause) => timeline.tellings(cause),
+            None => vec!["Nobody had done anything yet".to_owned()],
         };
+        if cause.is_some() && trouble.is_some() {
+            for says in &mut tellings {
+                *says = format!("Before it: {says}");
+            }
+        }
+        let shorter = tellings.split_off(1);
+        let says: SharedString = tellings.remove(0).into();
         let told = cause.is_some() && story.latest(t).map(|m| m.t) == cause.map(|m| m.t);
         let to = cause.map(|m| m.t);
         let tip: SharedString = match to {
@@ -920,12 +941,15 @@ impl DevicePane {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_color(match cause.is_some_and(Moment::failed) {
-                        true => style::fail(),
-                        false => style::text(),
-                    })
-                    .child(says)
+                    .h(style::ty::LABEL.line)
+                    .child(fitted_words(
+                        says,
+                        shorter,
+                        match cause.is_some_and(Moment::failed) {
+                            true => style::fail(),
+                            false => style::text(),
+                        },
+                    ))
                     .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                     .children(maybe_target(|| "device-cause"))
                     .when_some(to, |cause, to| {

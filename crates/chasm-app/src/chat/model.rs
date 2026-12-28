@@ -532,6 +532,7 @@ impl ChatModel {
         while let Some((at, item)) = items.next() {
             if let ItemBody::ToolCall {
                 live_tail: Some(_),
+                waited_ms: 0,
                 result: None,
                 ..
             } = item.item.body
@@ -1451,6 +1452,7 @@ mod tests {
                 result: None,
                 ended_ms: None,
                 live_tail: None,
+                waited_ms: 0,
             },
         )
     }
@@ -1864,6 +1866,7 @@ mod tests {
                 result: None,
                 ended_ms: None,
                 live_tail: None,
+                waited_ms: 0,
             },
         )
     }
@@ -1955,6 +1958,7 @@ mod tests {
                 result: None,
                 ended_ms: None,
                 live_tail: None,
+                waited_ms: 0,
             },
         );
         let mut instructions = item(
@@ -2642,6 +2646,7 @@ mod tests {
                 }),
                 ended_ms: None,
                 live_tail: None,
+                waited_ms: 0,
             },
         )
     }

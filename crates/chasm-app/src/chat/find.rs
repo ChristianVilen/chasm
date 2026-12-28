@@ -723,7 +723,7 @@ impl ChatView {
                 let item = item.clone();
                 RowText {
                     tool_rev: Some(item.rev),
-                    ..self.calls_text(&[(&item, row.key.clone())])
+                    ..self.calls_text(&[(&item, row.key.clone())], cx)
                 }
             }
             ItemBody::UserMessage {
@@ -882,12 +882,12 @@ impl ChatView {
             .iter()
             .map(|(call, key)| (call, key.clone()))
             .collect();
-        self.calls_text(&calls)
+        self.calls_text(&calls, cx)
     }
 
     /// The text of tool `calls`, each with the row key of its card, as
     /// their cards draw it open.
-    fn calls_text(&mut self, calls: &[(&TimelineRow, RowKey)]) -> RowText {
+    fn calls_text(&mut self, calls: &[(&TimelineRow, RowKey)], cx: &App) -> RowText {
         let mut text = RowText::default();
         for (call, card) in calls {
             let item = &call.item;
@@ -914,7 +914,7 @@ impl ChatView {
                 input,
                 result: result.as_ref(),
             };
-            let state = super::rows::tool_state(item.status, result.as_ref());
+            let state = self.item_state(item, result.as_ref(), cx);
             let (paras, unread) = self.tool_paragraphs(
                 name,
                 &edit,
@@ -1461,6 +1461,7 @@ pub(super) mod tests {
             }),
             ended_ms: Some(0),
             live_tail: None,
+            waited_ms: 0,
         };
         row
     }
@@ -1510,6 +1511,7 @@ pub(super) mod tests {
                 }),
                 ended_ms: None,
                 live_tail: None,
+                waited_ms: 0,
             };
             row
         };

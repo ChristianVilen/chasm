@@ -98,6 +98,8 @@ impl ByHand {
     pub fn new(cx: &mut Context<DevicePane>) -> Self {
         let looks = |_: &gpui::App| chasm_editor::EditorStyle {
             font: gpui::font(chasm_editor::platform::mono()),
+            // All of it is to be checked before it is opened.
+            grow_rows: Some((1, 10)),
             ..chasm_ui::theme::Palette::current().inline_editor_style(style::ty::LABEL)
         };
         let editor = cx.new(|cx| chasm_ui::theme::editor("", looks, cx));

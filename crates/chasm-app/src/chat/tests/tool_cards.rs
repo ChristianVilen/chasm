@@ -32,6 +32,7 @@ fn a_long_command_scrolls_in_its_well(cx: &mut TestAppContext) {
             }),
             ended_ms: None,
             live_tail: None,
+            waited_ms: 0,
         };
         row
     };
@@ -192,6 +193,7 @@ fn tool_cards_draw_the_paragraphs_find_searches(cx: &mut TestAppContext) {
                     result: ok("/"),
                     ended_ms: None,
                     live_tail: None,
+                    waited_ms: 0,
                 };
                 rows.push(other);
                 RowKey::Item(ScopeId::Main {}, id.clone())
@@ -329,6 +331,7 @@ fn tapped_and_told() -> (chasm_protocol::TimelineRow, chasm_protocol::TimelineRo
         }),
         ended_ms: Some(1000),
         live_tail: None,
+        waited_ms: 0,
     };
     let mut last = reply(2, "Saved it.", chasm_model::ItemStatus::Complete);
     let turn = Some(chasm_model::TurnId {
