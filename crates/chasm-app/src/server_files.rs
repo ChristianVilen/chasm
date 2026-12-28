@@ -715,9 +715,10 @@ mod tests {
 
     #[gpui::test]
     fn no_copies_stay_once_the_app_quits(cx: &mut TestAppContext) {
-        let (it, cx) = fixture(cx);
+        // Quitting frees the window's context, so it can't be what quits.
+        let (it, window) = fixture(cx);
         it.server.serve("/srv/a", b"a", 1);
-        let copy = it.fetch("/srv/a", Want::Whole, cx).unwrap().path;
+        let copy = it.fetch("/srv/a", Want::Whole, window).unwrap().path;
         let dir = copy.parent().and_then(Path::parent).unwrap();
         assert!(copy.exists() && dir.join(LOCK).exists());
         cx.quit();
