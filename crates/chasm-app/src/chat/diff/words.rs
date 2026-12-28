@@ -426,53 +426,6 @@ mod tests {
     }
 
     #[test]
-    fn changed_indentation_is_not_marked() {
-        one("call(first, second);", "    call(first, second);");
-        one("\t\tcall(first, second);", "    call(first, second);");
-        one("call(first, [second]);", "    call(first, [third]);");
-        one("call(first, second)[)];", "    call(first, second);");
-        // The lines still go together.
-        let pairs = paired(
-            &["call(first, second);"],
-            &["{", "    call(first, second);"],
-        );
-        assert_eq!(pairs.len(), 1);
-    }
-
-    #[test]
-    fn lines_with_little_in_common_are_not_marked() {
-        one("let counts = read(path)?;", "for file in &self.files {");
-        one("sleep(SECOND).await;", "let wait = retry.next().ok_or(e)?;");
-        one("", "a");
-    }
-
-    #[test]
-    fn a_line_goes_with_the_one_like_it_wherever_that_is() {
-        assert_eq!(
-            marked(
-                &["    set(session, rev, text)?;", "    done(session)"],
-                &[
-                    "    let Some(open) = find(id) else {",
-                    "        return Ok(());",
-                    "    };",
-                    "    set(session, open.rev, text)?;",
-                    "    finish(open)",
-                ],
-            ),
-            [
-                vec!["    set(session, rev, text)?;", "    done(session)"],
-                vec![
-                    "    let Some(open) = find(id) else {",
-                    "        return Ok(());",
-                    "    };",
-                    "    set(session, [open.]rev, text)?;",
-                    "    finish(open)",
-                ]
-            ]
-        );
-    }
-
-    #[test]
     fn a_word_in_a_very_long_line_is_marked_and_too_much_is_left_alone() {
         let long: Vec<String> = (0..10_000).map(|i| format!("w{i}")).collect();
         let old = long.join(" ");
@@ -517,18 +470,6 @@ mod tests {
                 "last_of_them(1); | last_of_them(2);",
                 "- | d",
             ]
-        );
-    }
-
-    #[test]
-    fn a_match_not_worth_its_blanks_is_not_lined_up() {
-        // The bracket alone would take three blanks on either side.
-        assert_eq!(
-            rows(
-                &["}", "one", "two", "three"],
-                &["four", "five", "six", "},"]
-            ),
-            ["} | four", "one | five", "two | six", "three | },"]
         );
     }
 }

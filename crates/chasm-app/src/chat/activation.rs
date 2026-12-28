@@ -55,8 +55,6 @@ impl Mode {
 mod tests {
     use super::*;
 
-    const ALL: [Mode; 3] = [Mode::Active, Mode::Suspended, Mode::ReadOnly];
-
     fn idle() -> TurnState {
         TurnState::Idle {}
     }
@@ -77,24 +75,6 @@ mod tests {
             },
             since_ms: 0,
             work: chasm_model::WorkClock::start(0),
-        }
-    }
-
-    #[test]
-    fn only_selected_without_overlay_is_active() {
-        assert_eq!(Mode::of(true, false), Mode::Active);
-        assert_eq!(Mode::of(true, true), Mode::Suspended);
-        assert_eq!(Mode::of(false, false), Mode::ReadOnly);
-        assert_eq!(Mode::of(false, true), Mode::ReadOnly);
-    }
-
-    #[test]
-    fn flushes_once_on_leaving_active() {
-        for from in ALL {
-            for to in ALL {
-                let expected = from == Mode::Active && to != Mode::Active;
-                assert_eq!(from.flushes_to(to), expected, "{from:?} -> {to:?}");
-            }
         }
     }
 

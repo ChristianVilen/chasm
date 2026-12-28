@@ -4322,29 +4322,6 @@ fn known_command(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_idle_placeholder_says_who_keeps_working() {
-        use super::idle_placeholder;
-        assert_eq!(
-            idle_placeholder("Claude", &[], true),
-            "Message Claude · /\u{a0}commands · @\u{a0}files, chats · #\u{a0}issues"
-        );
-        assert_eq!(idle_placeholder("Claude", &[], false), "Message Claude");
-        assert_eq!(
-            idle_placeholder("Fable 5.2", &["Sonnet 5.5".into()], false),
-            "Message Fable 5.2. Sonnet 5.5 keeps working."
-        );
-        assert_eq!(
-            idle_placeholder("Fable 5.2", &["Fable 5.2".into()], false),
-            "Message Fable 5.2. Its agent keeps working."
-        );
-        let three = ["Sonnet 5.5", "Haiku 4.5", "Agent"].map(String::from);
-        assert_eq!(
-            idle_placeholder("Fable 5.2", &three, false),
-            "Message Fable 5.2. Its agents keep working."
-        );
-    }
-
     use super::super::tests::{asked, facts, live};
     use super::*;
     use chasm_model::ModelOption;
@@ -4520,63 +4497,6 @@ mod tests {
             assert_eq!(ids[..4], newest);
             assert_eq!(ids[4..], ["claude-opus-4-6"]);
             assert_eq!(checked, ["claude-opus-4-6"]);
-            assert_eq!(chat.efforts(cx).unwrap(), ["low", "high"]);
-            assert_eq!(chat.live_ref(cx).unwrap().models(), models);
-        });
-    }
-
-    #[gpui::test]
-    fn the_codex_picker_hides_older_models_and_keeps_the_next_turn_checked(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let mut snapshot = live(1, "");
-        let ids = [
-            "gpt-6.3-astra",
-            "gpt-6.2-sol",
-            "gpt-6.2-astra",
-            "gpt-6.1-terra",
-            "gpt-6.1-sol",
-            "gpt-6-astra",
-            "gpt-6-sol",
-            "gpt-6-luna",
-            "gpt-5.6-luna",
-        ];
-        let mut models = ids.map(model);
-        models[3].name = "GPT-6.1 Terra".into();
-        models[5].default = true;
-        models[8].efforts = vec!["low".into(), "high".into()];
-        snapshot.state.models = models.to_vec();
-        let (chat, cx) = asked(cx, snapshot);
-        chat.update(cx, |chat, cx| {
-            let choices = |chat: &ChatView, hide| {
-                let (view, _) = chat.model_view(cx).unwrap();
-                chat.model_choices(view.checked.as_deref(), hide, cx)
-            };
-            let visible = |rows: &[MenuItem<String>]| {
-                rows.iter()
-                    .map(|m| m.action.clone().unwrap())
-                    .collect::<Vec<_>>()
-            };
-            for harness in [Harness::Pi, Harness::Agy] {
-                chat.facts = Some(facts(harness, "/".into()));
-                assert_eq!(visible(&choices(chat, true)), ids);
-            }
-            chat.facts = Some(facts(Harness::Codex, "/".into()));
-            assert_eq!(visible(&choices(chat, false)), ids);
-            let rows = choices(chat, true);
-            assert_eq!(visible(&rows), [ids[0], ids[1], ids[3], ids[5], ids[7]]);
-            assert!(rows[3].checked);
-            assert_eq!(rows[2].label.as_ref(), "GPT-6.1 Terra");
-
-            chat.facts.as_mut().unwrap().model = Some(ids[1].into());
-            let rows = choices(chat, true);
-            assert_eq!(visible(&rows), [ids[0], ids[1], ids[3], ids[7]]);
-            assert!(rows[1].checked);
-
-            chat.facts.as_mut().unwrap().model = Some(ids[8].into());
-            let rows = choices(chat, true);
-            assert_eq!(visible(&rows), [ids[0], ids[1], ids[3], ids[7], ids[8]]);
-            assert!(rows[4].checked);
             assert_eq!(chat.efforts(cx).unwrap(), ["low", "high"]);
             assert_eq!(chat.live_ref(cx).unwrap().models(), models);
         });

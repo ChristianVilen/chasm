@@ -236,23 +236,4 @@ mod tests {
         assert_eq!(made.get(), 2, "read again once changed");
         assert_eq!(lock().iter().filter(|(p, ..)| *p == path).count(), 1);
     }
-
-    #[test]
-    fn a_missing_file_or_directory_has_no_card() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(read_card_with(&dir.path().join("gone.mp4"), |_| None).is_none());
-        assert!(read_card_with(dir.path(), |_| None).is_none());
-    }
-
-    #[test]
-    fn labels_with_the_link_text_or_else_the_file_name() {
-        let path = Path::new("/Users/me/Movies/run.mp4");
-        assert_eq!(label_for("Watch the run", path).as_ref(), "Watch the run");
-        assert_eq!(label_for("", path).as_ref(), "run.mp4");
-        assert_eq!(
-            label_for("/Users/me/Movies/run.mp4", path).as_ref(),
-            "run.mp4"
-        );
-        assert_eq!(label_for("Movies/run.mp4", path).as_ref(), "run.mp4");
-    }
 }

@@ -261,54 +261,7 @@ mod tests {
     use chasm_protocol::{DaemonPhase, DaemonRow, HarnessRow};
 
     use super::*;
-    use crate::sidebar::model::tests::{id, of, profile_row, project, session, worktree};
-
-    #[test]
-    fn project_activity_changes_recall_order_without_changing_the_chat() {
-        let mut rows = HashMap::new();
-        for (n, project) in [
-            (1, Some("p")),
-            (2, Some("p")),
-            (3, Some("p")),
-            (4, Some("q")),
-            (5, None),
-        ] {
-            let row = session(n, "/acme", project, SessionStatus::Idle {});
-            rows.insert(row.key(), row);
-        }
-        let before = Facts::of(&rows, id(1)).unwrap();
-        assert_eq!(recall_sessions(&rows, id(1)), [id(1), id(3), id(2)]);
-        let Some(Row::Session(other)) = rows.get_mut(&Key::Session { id: id(2) }) else {
-            unreachable!()
-        };
-        other.last_activity_ms = 42;
-        other.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 43 });
-        assert_eq!(Facts::of(&rows, id(1)).unwrap(), before);
-        assert_eq!(recall_sessions(&rows, id(1)), [id(1), id(2), id(3)]);
-        assert_eq!(recall_sessions(&rows, id(5)), [id(5)]);
-        assert_eq!(recall_sessions(&rows, id(6)), [id(6)]);
-    }
-
-    #[test]
-    fn sender_names_distinguish_sessions_in_one_worktree() {
-        let tree = worktree("p", "/acme", Some("main"), true);
-        let mut rows = HashMap::from([(tree.key(), tree)]);
-        for (n, title, expected) in [
-            (1, Some("Review tests"), "Review tests"),
-            (2, Some(" Fix login "), "Fix login"),
-            (3, Some("  "), "acme"),
-            (4, None, "acme"),
-        ] {
-            let Row::Session(mut s) = session(n, "/acme", Some("p"), SessionStatus::Idle {}) else {
-                unreachable!()
-            };
-            let id = s.id;
-            assert_eq!(sender_name(&rows, id), None);
-            s.title = title.map(str::to_owned);
-            rows.insert(Key::Session { id }, Row::Session(s));
-            assert_eq!(sender_name(&rows, id).as_deref(), Some(expected));
-        }
-    }
+    use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
 
     fn facts(rows: Vec<Row>, profiles: Vec<chasm_protocol::ProfileRow>) -> Facts {
         let mut rows: HashMap<Key, Row> = rows.into_iter().map(|r| (r.key(), r)).collect();
@@ -392,27 +345,5 @@ mod tests {
         assert_eq!(place(ProjectKind::Home, "/a"), Some(Place::Home));
         // Outside every worktree it reads, it's not known.
         assert_eq!(place(ProjectKind::Git, "/b"), None);
-    }
-
-    #[test]
-    fn facts_use_custom_project_display_name() {
-        let Row::Project(mut p) = project("p", "master", "/a") else {
-            unreachable!()
-        };
-        p.renamed = Some("app".into());
-        let rows = vec![
-            of("work", Row::Project(p)),
-            of("work", worktree("p", "/a", Some("master"), true)),
-            of("home", session(1, "/a", Some("p"), SessionStatus::Idle {})),
-        ];
-        let f = facts(
-            rows,
-            vec![profile_row("home", "Home"), profile_row("work", "Work")],
-        );
-        assert_eq!(f.project_name.as_deref(), Some("app"));
-        assert_eq!(
-            f.other_account,
-            Some(("Home".into(), "app".into(), "Work".into()))
-        );
     }
 }

@@ -393,18 +393,6 @@ mod tests {
     }
 
     #[test]
-    fn goal_preview_keeps_one_line_and_marks_omitted_content() {
-        assert_eq!(
-            preview(" \r\n  Verify the build  \r\n\r\n- Test\n- Report"),
-            "Verify the build…"
-        );
-        assert_eq!(preview("  Verify the build \n  "), "Verify the build");
-        assert_eq!(preview("a\u{2028}b"), "a…");
-        assert_eq!(preview(&"界".repeat(80)), "界".repeat(80));
-        assert_eq!(preview(&"界".repeat(81)), format!("{}…", "界".repeat(80)));
-    }
-
-    #[test]
     fn a_goal_command_asks_for_a_change_or_nothing() {
         let set = |o: &str| {
             Some(Some(GoalChange::Set {

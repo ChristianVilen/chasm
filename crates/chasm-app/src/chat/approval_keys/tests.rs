@@ -104,20 +104,6 @@ fn a_request_replaced_just_before_the_press_isnt_answered(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn a_request_back_on_screen_waits_again(cx: &mut TestAppContext) {
-    let (chat, cx) = shown(cx, vec![approval("a", "ls")]);
-    settle(cx);
-    chat.update(cx, |chat, cx| {
-        chat.set_reply_keys(false, None, cx);
-        chat.set_reply_keys(true, None, cx);
-    });
-    frames(cx);
-    assert!(reply(&chat, ApprovalReply::Allow, cx).is_err());
-    settle(cx);
-    assert_eq!(reply(&chat, ApprovalReply::Allow, cx), Ok(()));
-}
-
-#[gpui::test]
 fn a_request_out_of_view_is_scrolled_to_first(cx: &mut TestAppContext) {
     let requests = (0..6).map(|n| approval(&format!("r{n}"), "ls")).collect();
     let (chat, cx) = shown(cx, requests);

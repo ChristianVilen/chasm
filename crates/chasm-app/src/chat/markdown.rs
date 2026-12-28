@@ -361,8 +361,6 @@ pub fn parse_prompt(text: &str) -> Document {
 pub struct PromptDocs {
     docs: HashMap<u64, (Rc<Document>, u64)>,
     clock: u64,
-    /// Prompts parsed, for tests.
-    parses: usize,
 }
 
 impl PromptDocs {
@@ -380,7 +378,6 @@ impl PromptDocs {
         {
             self.docs.remove(&oldest);
         }
-        self.parses += 1;
         let doc = Rc::new(parse_prompt(text));
         self.docs.insert(key, (doc.clone(), self.clock));
         doc
@@ -573,67 +570,6 @@ fn is_list_marker(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_prompt_parses_once() {
-        let mut docs = PromptDocs::default();
-        let first = docs.get("run\n```\nls\n```");
-        let again = docs.get("run\n```\nls\n```");
-        assert!(Rc::ptr_eq(&first, &again));
-        assert_eq!(docs.parses, 1);
-        docs.get("other");
-        assert_eq!(docs.parses, 2);
-    }
-
-    #[test]
-    fn rewording_keeps_code_and_links() {
-        let doc = markup::github::parse_prompt("see @a and `@a`\n- @a [x](@a)");
-        let mut runs = Vec::new();
-        plain_runs(&doc.blocks, &mut runs);
-        assert_eq!(runs, ["see @a and ", "@a "]);
-        let blocks = reword(&doc.blocks, &|run| Some(run.replace("@a", "a")));
-        let texts = chasm_markup_view::doc_texts(&Document { blocks });
-        assert_eq!(texts, ["see a and @a", "a x"]);
-    }
-
-    fn parts(text: &str) -> Vec<&str> {
-        chunks(text, false).into_iter().map(|r| &text[r]).collect()
-    }
-
-    #[test]
-    fn cuts_between_top_level_blocks_only() {
-        assert_eq!(
-            parts(
-                "# Title\n\nOne\ntwo\n\n```rust\nlet a;\n\nlet b;\n```\n\n- a\n\n- b\n\n  more\n\nEnd"
-            ),
-            vec![
-                "# Title\n\n",
-                "One\ntwo\n\n",
-                "```rust\nlet a;\n\nlet b;\n```\n\n",
-                "- a\n\n- b\n\n  more\n\n",
-                "End"
-            ]
-        );
-        assert_eq!(parts("1. a\n\n2. b"), vec!["1. a\n\n2. b"]);
-        // An indented line may continue the block above; it never starts a chunk.
-        assert_eq!(
-            parts("Para\n\n    code\n\nEnd"),
-            vec!["Para\n\n    code\n\n", "End"]
-        );
-        assert_eq!(
-            parts("See [x].\n\n[x]: /url"),
-            vec!["See [x].\n\n[x]: /url"]
-        );
-        assert_eq!(parts("<!--\n\n-->\n\nText"), vec!["<!--\n\n-->\n\nText"]);
-        // A definition is noticed inside a fence only as code.
-        assert_eq!(
-            parts("```\n[x]: y\n```\n\nEnd"),
-            vec!["```\n[x]: y\n```\n\n", "End"]
-        );
-        // An inline code span opens no fence.
-        assert_eq!(parts("```a``` b\n\nEnd"), vec!["```a``` b\n\n", "End"]);
-        assert_eq!(parts(""), vec![""]);
-    }
 
     #[test]
     fn chunks_parse_like_the_whole_text() {

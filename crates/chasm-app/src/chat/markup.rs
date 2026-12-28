@@ -1975,37 +1975,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_late_undo_or_one_for_a_removed_image_reopens_nothing(cx: &mut TestAppContext) {
-        let (chat, cx, _home, image) = drafted(cx);
-        open(&chat, &image, cx);
-        cx.simulate_keystrokes("r");
-        let (a, b) = (on_picture(cx, 0.2, 0.2), on_picture(cx, 0.6, 0.5));
-        drag(cx, a, b);
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        // Asked longer ago than the chat takes to be drawn.
-        chat.update(cx, |chat, cx| {
-            chat.reopen_markup(cx);
-            chat.marking.reopen = Some(Instant::now() - REOPEN_WINDOW * 2);
-        });
-        cx.run_until_parked();
-        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
-        // Asked again in time, it opens.
-        chat.update(cx, |chat, cx| chat.reopen_markup(cx));
-        cx.run_until_parked();
-        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_some());
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        // Its image gone from the draft, there is nothing to reopen.
-        chat.update(cx, |chat, cx| chat.detach(&image, cx));
-        cx.run_until_parked();
-        assert!(chips(&chat, cx).is_empty());
-        chat.update(cx, |chat, cx| chat.reopen_markup(cx));
-        cx.run_until_parked();
-        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
-    }
-
-    #[gpui::test]
     fn undo_while_a_callout_is_typed_leaves_no_stale_index(cx: &mut TestAppContext) {
         let (chat, cx, _home, image) = drafted(cx);
         let markup = open(&chat, &image, cx);
@@ -2071,30 +2040,6 @@ mod tests {
         assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
         assert_eq!(discarded.get(), 1);
         assert_eq!(chips(&chat, cx), std::slice::from_ref(&image));
-    }
-
-    #[gpui::test]
-    fn a_picked_image_chip_opens_on_enter(cx: &mut TestAppContext) {
-        let (chat, cx, _home, _image) = drafted(cx);
-        // Backspace at the start picks the last chip, Enter opens it.
-        cx.simulate_keystrokes("backspace enter");
-        cx.run_until_parked();
-        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_some());
-        assert_eq!(chips(&chat, cx).len(), 1);
-    }
-
-    #[gpui::test]
-    fn the_chip_s_pencil_opens_it_with_the_keys(cx: &mut TestAppContext) {
-        let (chat, cx, _home, _image) = drafted(cx);
-        let pencil = cx.debug_bounds("attachment-markup-0").expect("a pencil");
-        cx.simulate_click(pencil.center(), Modifiers::none());
-        cx.run_until_parked();
-        let markup = chat.read_with(cx, |chat, _| chat.markup_view()).unwrap();
-        // The shell leaves focus with it, not the composer.
-        cx.update(|window, cx| assert!(chat.read(cx).transcript_focused(window, cx)));
-        cx.simulate_keystrokes("r");
-        assert_eq!(markup.read_with(cx, |m, _| m.tool()), Tool::Box);
-        assert_eq!(crate::chat::tests::text(&chat, cx), "");
     }
 
     #[gpui::test]

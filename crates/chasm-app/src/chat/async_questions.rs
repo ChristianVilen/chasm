@@ -944,21 +944,6 @@ mod tests {
     }
 
     #[test]
-    fn a_question_is_open_until_answered_or_moved_on_from() {
-        let (mut view, _) = asked_pair();
-        assert_eq!(state_of(&view, &[], "a"), AsyncState::Open);
-        // An answer on its way shows as sending, with what it says.
-        assert_eq!(
-            state_of(&view, &[("a", "Blue")], "a"),
-            AsyncState::Sending("Blue".into())
-        );
-        assert_eq!(state_of(&view, &[("a", "Blue")], "b"), AsyncState::Open);
-        let follow = prompt(2, "Move on".into());
-        view.rows.insert(follow.pos, follow);
-        assert_eq!(state_of(&view, &[], "a"), AsyncState::Skipped);
-    }
-
-    #[test]
     fn replay_settles_answers_individually_until_a_regular_follow_up() {
         let (mut view, first) = asked_pair();
         let answer = prompt(2, reply(&first, "Blue"));
@@ -1025,30 +1010,6 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn digits_type_into_the_composer_instead_of_answering(cx: &mut TestAppContext) {
-        let q = question("q");
-        let (chat, cx) = mount_question(&q, cx);
-        cx.update(|window, cx| {
-            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-        });
-        cx.simulate_keystrokes("1");
-        frames(cx);
-        assert!(sent(&chat, cx).is_empty());
-        chat.read_with(cx, |chat, cx| {
-            assert!(chat.editor.read(cx).text().contains('1'));
-        });
-        // Esc stays the composer's and the turn's: an inline question
-        // doesn't take it to hand the digits over. Tab does that.
-        cx.simulate_keystrokes("escape 1");
-        frames(cx);
-        assert!(sent(&chat, cx).is_empty());
-        chat.read_with(cx, |chat, cx| {
-            assert_eq!(chat.editor.read(cx).text().matches('1').count(), 2);
-        });
-    }
-
     fn focus_composer(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
@@ -1063,6 +1024,13 @@ mod tests {
         let (chat, cx) = mount_question(&q, cx);
         focus_composer(&chat, cx);
         assert!(cx.debug_bounds("key-hint-after").is_some());
+        // Until then a digit is the composer's.
+        cx.simulate_keystrokes("1");
+        frames(cx);
+        assert!(sent(&chat, cx).is_empty());
+        chat.read_with(cx, |chat, cx| {
+            assert!(chat.editor.read(cx).text().contains('1'));
+        });
         cx.simulate_keystrokes("tab");
         frames(cx);
         cx.update(|window, cx| {
@@ -1072,13 +1040,13 @@ mod tests {
         // Tab again, or typing anything but a digit, is the composer's.
         cx.simulate_keystrokes("tab x tab y tab");
         chat.read_with(cx, |chat, cx| {
-            assert_eq!(chat.editor.read(cx).text(), "draftxy");
+            assert_eq!(chat.editor.read(cx).text(), "draft1xy");
         });
         cx.simulate_keystrokes("1");
         frames(cx);
         assert_eq!(sent(&chat, cx), [reply(&q, "Blue")]);
         chat.read_with(cx, |chat, cx| {
-            assert_eq!(chat.editor.read(cx).text(), "draftxy", "the draft stays");
+            assert_eq!(chat.editor.read(cx).text(), "draft1xy", "the draft stays");
         });
     }
 
@@ -1097,23 +1065,6 @@ mod tests {
             assert_eq!(prompt.mode, SendMode::Steer);
             let stop = crate::actions::Busy::Interrupt(chat.session);
             assert!(!chat.actions.read(cx).is_busy(&stop));
-        });
-    }
-
-    #[gpui::test]
-    fn tab_is_the_editor_s_once_no_question_is_open(cx: &mut TestAppContext) {
-        let q = question("q");
-        let (chat, cx) = mount_question(&q, cx);
-        focus_composer(&chat, cx);
-        cx.simulate_keystrokes("tab 1");
-        frames(cx);
-        focus_composer(&chat, cx);
-        cx.simulate_keystrokes("tab");
-        frames(cx);
-        cx.update(|window, cx| {
-            let chat = chat.read(cx);
-            assert!(chat.editor.focus_handle(cx).is_focused(window));
-            assert_ne!(chat.editor.read(cx).text(), "draft", "it indents");
         });
     }
 

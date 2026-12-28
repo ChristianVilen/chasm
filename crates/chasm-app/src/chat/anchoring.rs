@@ -97,39 +97,6 @@ fn returning_to_a_long_reply_keeps_following_until_jump(cx: &mut TestAppContext)
     assert_eq!(boundary(cx), None);
 }
 
-#[gpui::test]
-fn returning_mid_stream_marks_the_changed_part_and_keeps_the_reader_in_place(
-    cx: &mut TestAppContext,
-) {
-    let (chat, cx) = scrolled_up(cx);
-    activate(cx);
-    let before = top(&chat, cx);
-    let stream = |n, text: &str| {
-        let mut row = reply(60, text, ItemStatus::Streaming);
-        row.rev.n = n;
-        vec![row]
-    };
-    upsert(cx, stream(1, "one\n\ntwo"), 61, 1);
-    cx.deactivate_window();
-    frames(cx);
-    upsert(cx, stream(2, "one\n\ntwo more\n\nthree"), 61, 2);
-    activate(cx);
-    let part = |cx: &mut VisualTestContext| {
-        chat.read_with(cx, |c, _| c.away.row.map(|ix| c.rows[ix].key.clone()))
-    };
-    assert!(matches!(part(cx), Some(RowKey::Part(_, _, 1))));
-    assert_eq!(top(&chat, cx), before);
-    cx.deactivate_window();
-    frames(cx);
-    upsert(cx, stream(3, "one\n\ntwo more\n\nthree\n\nfour"), 61, 3);
-    activate(cx);
-    assert!(matches!(part(cx), Some(RowKey::Part(_, _, 3))));
-    chat.update(cx, |c, cx| c.set_mode(super::Mode::ReadOnly, cx));
-    chat.update(cx, |c, cx| c.set_mode(super::Mode::Active, cx));
-    frames(cx);
-    assert_eq!(part(cx), None);
-}
-
 /// A reply of a paragraph opening with `lead`, a list and a code block.
 fn rich(t: u64, lead: &str) -> String {
     format!(

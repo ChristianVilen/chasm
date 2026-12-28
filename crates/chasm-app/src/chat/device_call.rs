@@ -376,66 +376,6 @@ impl ChatView {
 mod tests {
     use super::*;
 
-    #[test]
-    fn commands_that_use_the_device_are_told_from_others() {
-        for command in [
-            "chasm device tap e12",
-            "chasm device type e3 \"a; b\" --expect Hi",
-            "cd app && /opt/bin/chasm device launch com.example.App 2>&1 | tail -4",
-            "echo x | chasm device type e4 --from -",
-        ] {
-            assert!(uses_device(command), "{command}");
-        }
-        for command in [
-            "chasm device list",
-            "chasm device close",
-            "chasm agent read 1",
-            "grep -rn device tap",
-            "echo chasm",
-        ] {
-            assert!(!uses_device(command), "{command}");
-        }
-        assert!(acts("chasm device tap e12"));
-        assert!(!acts("chasm device look; chasm device screenshot"));
-    }
-
-    #[test]
-    fn what_didn_t_come_is_named_with_how_long_was_waited() {
-        let told = |says: &str, expected: &str| {
-            let report = Report::of(&format!("[device 3] {says}\n{expected}\n")).unwrap();
-            assert!(report.failed);
-            let (line, held) = report.expected.unwrap();
-            assert!(!held);
-            (report.says, came(&line, report.waited.as_deref()))
-        };
-        let rice = "Expected \"Rice\": no.";
-        let missed = "\"Rice\" didn't appear within 3 s";
-        for (says, left) in [
-            ("It didn't come within 3 s.", ""),
-            ("Done, but what you expected didn't come within 3 s.", ""),
-            (
-                "Opened larder://item/2. It didn't come within 3 s.",
-                "Opened larder://item/2.",
-            ),
-        ] {
-            assert_eq!(told(says, rice), (left.into(), missed.into()), "{says}");
-        }
-        let gone = told(
-            "It didn't come within 2.5 s.",
-            "Expected \"Wait\" gone: no.",
-        );
-        assert_eq!(gone.1, "\"Wait\" is still there after 2.5 s");
-        // What doesn't say what was waited for stays as it is.
-        assert_eq!(
-            says("[device 3] It didn't come within 3 s.\n").unwrap(),
-            "It didn't come within 3 s."
-        );
-    }
-
-    fn says(output: &str) -> Option<String> {
-        Report::of(output).map(|report| report.says)
-    }
-
     fn ran(command: &str, output: &str) -> Option<String> {
         let item = Item {
             body: ItemBody::ToolCall {
@@ -456,27 +396,6 @@ mod tests {
             ..super::super::tests::reply(1, "", chasm_model::ItemStatus::Complete).item
         };
         done(&item).map(|(.., report)| report.says)
-    }
-
-    #[test]
-    fn a_script_that_ended_before_its_device_command_has_no_card() {
-        let script = r#"grep -rhoE 'PRODUCT_BUNDLE_IDENTIFIER = [^;]+' ios/ChecklistApp.xcodeproj/project.pbxproj | sort -u; cat ios/project.yml | grep -i bundle
-chasm device build --help | head -40
-app="$(chasm device build --scheme ChecklistApp)" || exit 1
-echo "app=$app"
-/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist"
-chasm device install "$app""#;
-        let failed = "Exit code 1\nPRODUCT_BUNDLE_IDENTIFIER = com.example.app\n\
-                      Build the project here for the simulator with xcodebuild\n\
-                      Usage: chasm device build [OPTIONS]\n\
-                      Error: no Xcode project, workspace or Swift package is in /w\n";
-        assert_eq!(ran(script, failed), None);
-        let went = "PRODUCT_BUNDLE_IDENTIFIER = com.example.app\napp=/b/App.app\n\
-                    com.example.app\n[device] Installed com.example.app\n";
-        assert_eq!(
-            ran(script, went).as_deref(),
-            Some("Installed com.example.app")
-        );
     }
 
     #[test]

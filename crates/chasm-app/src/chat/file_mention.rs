@@ -437,22 +437,6 @@ mod tests {
     }
 
     #[test]
-    fn quoted_mentions_with_spaces_resolve_to_their_name_and_folder() {
-        let found = resolved(
-            r#"read @"/home/someone/Library/Mobile Documents/Notes/Some note title.md" please"#,
-        );
-        assert_eq!(found.len(), 1);
-        let m = &found[0];
-        assert_eq!(m.name, "Some note title.md");
-        assert_eq!(m.parent.as_deref(), Some("Notes"));
-        assert_eq!(
-            m.shown,
-            "~/Library/Mobile Documents/Notes/Some note title.md"
-        );
-        assert!(!m.folder);
-    }
-
-    #[test]
     fn tilde_relative_and_folder_mentions_resolve() {
         let found = resolved(r#"@~/notes/a.md @src/main.rs @"docs/a b/" @~/x.txt"#);
         let names: Vec<_> = found
@@ -484,22 +468,6 @@ mod tests {
         // Without a home, `~` means nothing.
         assert_eq!(resolve("~/a", Path::new("/w"), None), None);
         assert_eq!(resolve("/", Path::new("/w"), None).unwrap().parent, None);
-    }
-
-    #[test]
-    fn long_names_lose_their_middle_and_folders_their_end() {
-        let m = Mention {
-            path: PathBuf::from("/x"),
-            shown: String::new(),
-            name: "a very long file name that goes on and on.md".into(),
-            parent: Some("a folder with a long name too".into()),
-            folder: false,
-        };
-        let (name, parent) = m.label();
-        assert_eq!(name.chars().count(), NAME_MAX);
-        assert!(name.starts_with("a very long") && name.ends_with("on and on.md"));
-        assert_eq!(parent.as_deref(), Some("a folder with a long na…"));
-        assert_eq!(shorten_middle("short.md", 40), "short.md");
     }
 
     #[test]

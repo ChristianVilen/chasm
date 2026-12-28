@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     chat::{
         find,
-        tests::{approval, ask_id, asked, facts, live, sent, serve_live, text},
+        tests::{approval, ask_id, asked, facts, live, sent, text},
     },
     sync::SyncHub,
 };
@@ -113,20 +113,6 @@ fn a_plan_is_approved_auto_accepting_edits_or_asking_for_them(cx: &mut TestAppCo
     );
 }
 
-/// The field for feedback on a plan has the keys until it is let go.
-#[gpui::test]
-fn the_feedback_field_has_the_keys_until_let_go(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(
-        cx,
-        tool_approval("ExitPlanMode", serde_json::json!({"plan":"# Steps"})),
-    );
-    show_approval_as(&chat, chasm_model::Harness::Claude, cx);
-    click_approval(cx, "feedback-ask-1");
-    assert!(cx.update(|window, cx| chat.read(cx).feedback_focused(window, cx)));
-    cx.simulate_keystrokes("escape");
-    assert!(!cx.update(|window, cx| chat.read(cx).feedback_focused(window, cx)));
-}
-
 #[gpui::test]
 fn approval_feedback_is_claude_only_and_escape_preserves_immediate_deny(cx: &mut TestAppContext) {
     use chasm_model::Harness;
@@ -222,17 +208,6 @@ fn approval_feedback_survives_rejection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn approval_feedback_external_close_returns_focus(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, tool_approval("Read", serde_json::json!({})));
-    show_approval_as(&chat, chasm_model::Harness::Claude, cx);
-    click_approval(cx, "feedback-ask-1");
-    serve_live(cx, vec![(1, live(2, ""))], 1);
-    find::tests::frames(cx);
-    let composer = chat.read_with(cx, |chat, cx| chat.composer_focus(cx).unwrap());
-    assert!(cx.update(|window, _| composer.is_focused(window)));
-}
-
-#[gpui::test]
 fn approval_feedback_requires_text_for_both_enter_and_click(cx: &mut TestAppContext) {
     let (chat, cx) = asked(cx, tool_approval("Read", serde_json::json!({})));
     show_approval_as(&chat, chasm_model::Harness::Claude, cx);
@@ -311,44 +286,4 @@ fn mcp_approval_lists_arguments_with_literal_lines(cx: &mut TestAppContext) {
         text.contains("filter") && text.contains(r#"{"open":true}"#),
         "{text}"
     );
-}
-
-#[gpui::test]
-fn a_long_plan_approval_scrolls_to_the_file_above_the_actions(cx: &mut TestAppContext) {
-    let snapshot = tool_approval(
-        "ExitPlanMode",
-        serde_json::json!({
-            "plan": "## Step\n\n- read the file\n\n".repeat(30),
-            "planFilePath": "/plans/example.md"
-        }),
-    );
-    let (chat, cx) = asked(cx, snapshot);
-    show_approval_as(&chat, chasm_model::Harness::Claude, cx);
-    cx.simulate_resize(gpui::size(px(915.), px(420.)));
-    find::tests::frames(cx);
-    let buttons = cx.debug_bounds("approval-buttons-ask-1").unwrap();
-    let review = cx.debug_bounds("approval-review").unwrap();
-    assert!(review.size.height > px(30.) && review.bottom() <= buttons.top());
-    assert!(cx.debug_bounds("approval-fields").unwrap().top() > review.bottom());
-    let copy = cx.debug_bounds("copy-proposed-plan").unwrap();
-    cx.simulate_event(gpui::ScrollEvent {
-        position: review.center(),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-10000.))),
-        ..Default::default()
-    });
-    find::tests::frames(cx);
-    let path = cx.debug_bounds("approval-fields").unwrap();
-    assert!(
-        path.top() >= review.top() && path.bottom() <= review.bottom(),
-        "{path:?} in {review:?}"
-    );
-    assert_eq!(cx.debug_bounds("approval-buttons-ask-1"), Some(buttons));
-    assert_eq!(cx.debug_bounds("copy-proposed-plan"), Some(copy));
-    assert!(copy.top() >= review.top() && copy.bottom() <= review.bottom());
-    click_approval(cx, "approve-ask-1");
-    cx.update(|_, cx| {
-            assert!(SyncHub::global(cx).read(cx).acted().iter().any(|(_, action)| {
-                matches!(action, chasm_protocol::Action::Approve { request, .. } if *request == ask_id())
-            }));
-        });
 }

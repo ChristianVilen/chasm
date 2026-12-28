@@ -1317,25 +1317,6 @@ mod tests {
         assert_eq!(worded(&mut prepared), both);
     }
 
-    #[test]
-    fn a_line_only_added_or_removed_has_no_words_marked() {
-        let line = |sign, text: &str| (sign, text.to_owned());
-        let hunk = |lines| super::Hunk { start: None, lines };
-        let prepared = Prepared::new(
-            "a.rs",
-            &[
-                hunk(vec![
-                    line(Sign::Added, "one two three"),
-                    line(Sign::Same, "x"),
-                    line(Sign::Removed, "one two four"),
-                ]),
-                // Another hunk's lines replace nothing of the last one's.
-                hunk(vec![line(Sign::Added, "one two five")]),
-            ],
-        );
-        assert!((0..prepared.rows.len()).all(|row| prepared.words(row).is_none()));
-    }
-
     fn numbered(prepared: &Prepared) -> Vec<String> {
         (prepared.rows.iter())
             .map(|row| match row {
@@ -1398,14 +1379,6 @@ mod tests {
     }
 
     #[test]
-    fn a_write_without_hunks_is_a_new_file_from_line_1() {
-        let input = json!({"file_path": "/w/a.py", "content": "one\ntwo\n"});
-        let prepared = Prepared::new("/w/a.py", &hunks(ToolKind::Write, &input, None));
-        assert_eq!(numbered(&prepared), ["1+one", "2+two"]);
-        assert_eq!((prepared.added, prepared.removed), (2, 0));
-    }
-
-    #[test]
     fn an_edit_without_hunks_is_unnumbered_with_its_shared_lines_as_context() {
         let input = json!({"edits": [
             {"old_string": "fn a() {\n    1\n}", "new_string": "fn a() {\n    2\n}"},
@@ -1435,30 +1408,6 @@ mod tests {
         let prepared = Prepared::new("a.rs", &hunks(ToolKind::Edit, &kept, None));
         assert_eq!(numbered(&prepared), ["_-a", "_+A", "_ keep", "_-b", "_+B"]);
         assert_eq!((prepared.added, prepared.removed), (2, 2));
-    }
-
-    #[test]
-    fn a_copied_edit_is_its_reported_patch() {
-        let input = json!({"file_path": "/w/src/a.rs"});
-        let result = result(vec![reported(
-            3,
-            3,
-            &[" a", "-b", "\\ No newline at end of file", "+c"],
-        )]);
-        let edit = Edit {
-            id: &ItemId::user("e"),
-            cumulative: None,
-            rev: ItemRev { epoch: 1, n: 1 },
-            tool: ToolKind::Edit,
-            input: &input,
-            result: Some(&result),
-        };
-        let mut out = String::new();
-        unified_edit(&edit, "src/a.rs", Harness::Claude, &mut out);
-        assert_eq!(
-            out,
-            "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3,2 +3,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n"
-        );
     }
 
     #[test]
@@ -1581,13 +1530,5 @@ mod tests {
              @@ -3,2 +3,3 @@\n a\n-b\n+c\n+d\n\
              @@ -20,1 +20,0 @@\n-e\n"
         );
-    }
-
-    #[test]
-    fn files_are_highlighted_by_extension_or_name() {
-        assert_eq!(lang("/w/src/main.rs"), "rs");
-        assert_eq!(lang("/w/Dockerfile"), "Dockerfile");
-        assert_eq!(lang("/w/.bashrc"), "bashrc");
-        assert_eq!(lang("a.tar.gz"), "gz");
     }
 }

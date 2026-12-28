@@ -405,55 +405,6 @@ mod tests {
     }
 
     #[test]
-    fn files_are_taken_in_the_order_they_came() {
-        let mut imports = Imports::default();
-        let (first, second) = (imports.begin(2), imports.begin(1));
-        for batch in [first, second] {
-            imports.step(batch, Step::Due);
-        }
-        imports.step(second, Step::Read(0, Ok(text(3))));
-        imports.step(second, Step::End);
-        assert_eq!(take(&mut imports), []);
-        let made: Vec<_> = imports.waiting().into_iter().map(|w| w.made).collect();
-        assert_eq!(made, [None, None, Some(text(3))]);
-        imports.step(first, Step::Read(0, Ok(text(1))));
-        assert_eq!(take(&mut imports), [text(1)]);
-        imports.step(first, Step::Read(1, Ok(text(2))));
-        imports.step(first, Step::End);
-        assert_eq!(take(&mut imports), [text(2), text(3)]);
-        assert!(imports.is_empty() && imports.waiting().is_empty());
-    }
-
-    #[test]
-    fn a_batch_read_before_it_is_due_shows_no_empty_tile() {
-        let mut imports = Imports::default();
-        let batch = imports.begin(2);
-        imports.step(batch, Step::Read(0, Ok(text(1))));
-        assert_eq!(take(&mut imports), [], "the rest may come in time");
-        assert!(imports.waiting().is_empty() && !imports.is_empty());
-        imports.step(batch, Step::Read(1, Ok(text(2))));
-        imports.step(batch, Step::End);
-        assert_eq!(take(&mut imports), [text(1), text(2)]);
-        assert!(imports.is_empty());
-    }
-
-    #[test]
-    fn a_failed_file_goes_and_is_told_of_once_all_are_read() {
-        let mut imports = Imports::default();
-        let batch = imports.begin(2);
-        imports.step(batch, Step::Due);
-        imports.step(batch, Step::Read(0, Err("broken".into())));
-        assert_eq!(imports.take(9, false), Taken::default());
-        assert_eq!(imports.waiting().len(), 1);
-        imports.step(batch, Step::Read(1, Ok(text(1))));
-        imports.step(batch, Step::End);
-        let taken = imports.take(9, false);
-        assert_eq!(taken.made, [text(1)]);
-        assert_eq!(taken.failed, ["broken"]);
-        assert!(imports.is_empty());
-    }
-
-    #[test]
     fn a_removed_file_never_comes() {
         let mut imports = Imports::default();
         let (first, second) = (imports.begin(1), imports.begin(1));

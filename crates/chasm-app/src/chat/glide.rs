@@ -84,16 +84,6 @@ impl<K: Hash + Eq> Glide<K> {
         }
     }
 
-    /// Where the row `key` was last drawn, if it was.
-    #[cfg(test)]
-    pub(super) fn top(&self, key: &K) -> Option<Pixels> {
-        let top = self.foot + *self.tops.get(key)?;
-        Some(match self.pinned.as_ref() == Some(key) {
-            true => top - self.extra,
-            false => top,
-        })
-    }
-
     /// Glides from `offset` below the end, from `now`.
     fn retarget(&mut self, offset: f32, now: Instant) {
         if offset < 0.5 {

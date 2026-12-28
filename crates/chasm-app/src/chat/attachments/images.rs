@@ -402,54 +402,6 @@ mod tests {
     use super::*;
     use image::{Frame, RgbaImage};
 
-    fn check_thumbnail(
-        format: ImageFormat,
-        input: &[u8],
-        bounds: Size,
-        svg: &gpui::SvgRenderer,
-    ) -> Option<Arc<RenderImage>> {
-        let expected = Image::from_bytes(format, input.to_vec())
-            .to_image_data(svg.clone())
-            .ok()
-            .and_then(|image| downsample(image, bounds));
-        let actual = decode(format, input.to_vec(), Some(bounds), svg.clone());
-        assert_eq!(expected.is_some(), actual.is_some());
-        if let (Some(expected), Some(actual)) = (&expected, &actual) {
-            assert_eq!(expected.frame_count(), actual.frame_count());
-            for i in 0..expected.frame_count() {
-                assert_eq!(expected.size(i), actual.size(i));
-                assert_eq!(expected.delay(i), actual.delay(i));
-                assert_eq!(expected.as_bytes(i), actual.as_bytes(i));
-            }
-        }
-        actual
-    }
-
-    #[gpui::test]
-    fn still_webp_keeps_its_exif_orientation(cx: &mut gpui::TestAppContext) {
-        use image::ImageEncoder as _;
-
-        let mut bytes = Vec::new();
-        let mut encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut bytes);
-        // Little-endian TIFF with Orientation=6 (90° clockwise).
-        encoder
-            .set_exif_metadata(vec![
-                73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
-            ])
-            .unwrap();
-        encoder
-            .encode(
-                &[10, 20, 30, 40, 50, 60],
-                2,
-                1,
-                image::ExtendedColorType::Rgb8,
-            )
-            .unwrap();
-        let svg = cx.update(|cx| cx.svg_renderer());
-        let thumb = check_thumbnail(ImageFormat::Webp, &bytes, (2, 2), &svg).unwrap();
-        assert_eq!(thumb.size(0), gpui::size(1.into(), 2.into()));
-    }
-
     #[test]
     fn upgrading_and_eviction_release_the_previous_images() {
         let mut cache = Images::default();

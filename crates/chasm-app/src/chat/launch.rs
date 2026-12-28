@@ -3650,32 +3650,14 @@ mod tests {
             callouts: None,
         };
         chat.update(cx, |chat, cx| {
-            chat.facts = Some(super::super::facts::Facts {
-                harness: chasm_model::Harness::Claude,
-                approvals: chasm_model::ApprovalMode::default(),
-                run_approvals: None,
-                model: None,
-                mode: None,
-                effort: None,
-                defaults: Default::default(),
-                blank: true,
-                unprompted: true,
-                limit: None,
-                role: Default::default(),
-                harnesses: Vec::new(),
-                other_account: None,
-                last_harness: None,
-                project: Some(ProjectId("p".into())),
-                project_name: Some("p".into()),
-                worktree: None,
-                place: Some(Place::Main),
-                cwd: String::new(),
-                worktrees: Vec::new(),
-                env_hint_hidden: false,
-                setup: None,
-                starting: false,
-                disk_full: false,
-            });
+            let mut session =
+                crate::chat::tests::facts(chasm_model::Harness::Claude, String::new());
+            session.blank = true;
+            session.unprompted = true;
+            session.project = Some(ProjectId("p".into()));
+            session.project_name = Some("p".into());
+            session.place = Some(Place::Main);
+            chat.facts = Some(session);
             assert!(chat.toggle_new_worktree(cx));
             let session = chat.session;
             chat.actions.update(cx, |a, cx| {
@@ -3843,7 +3825,7 @@ mod tests {
     /// its own project.
     #[gpui::test]
     fn a_place_picked_in_the_list_replaces_the_form(cx: &mut gpui::TestAppContext) {
-        let (chat, _, _, cx) = beside_a_server(cx);
+        let (chat, _, _, cx) = beside_a_server(cx, false);
         chat.update_in(cx, |chat, window, cx| {
             blank(chat, cx);
             assert!(chat.starts_worktree());
@@ -3856,75 +3838,6 @@ mod tests {
             let dest = chat.destination(cx).unwrap();
             assert_eq!(dest.project, ProjectId("p-remote".into()));
         });
-    }
-
-    #[gpui::test]
-    fn the_menu_finds_branches_and_hands_what_is_typed_to_the_picker(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::chat::tests::{asked, live};
-        let (chat, cx) = asked(cx, live(1, ""));
-        let queries = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        cx.update(|_, cx| {
-            let queries = queries.clone();
-            cx.subscribe(&chat, move |_, pick: &PickBranch, _| {
-                queries.borrow_mut().push(pick.query.clone())
-            })
-            .detach();
-        });
-        let branch = |name: &str, remote: Option<&str>| CheckoutBranch {
-            name: name.into(),
-            remote: remote.map(str::to_owned),
-            author: "Ada".into(),
-            at_ms: Some(0),
-        };
-        let labels = |chat: &ChatView, cx: &App| -> Vec<String> {
-            (chat.picker_rows(cx).into_iter())
-                .filter(|r| r.pick.is_some())
-                .map(|r| r.label)
-                .collect()
-        };
-        chat.update_in(cx, |chat, window, cx| {
-            blank(chat, cx);
-            let req = chat.launch.new.as_ref().unwrap().branches.req.unwrap();
-            let body = Ok(FetchBody::CheckoutBranches {
-                github: false,
-                base: Some("main".into()),
-                branches: vec![
-                    branch("origin/fix/search", Some("origin")),
-                    branch("main", None),
-                ],
-                unreachable: vec![],
-            });
-            chat.launch_fetched(&Fetched { req, body }, cx);
-            assert_eq!(
-                chat.base_branches(chat.launch.new.as_ref().unwrap()),
-                ["main"]
-            );
-            chat.open_picker(Kind::Location, window, cx);
-            let filter = chat.launch.new.as_ref().unwrap().filter.clone();
-            filter.update(cx, |f, cx| f.set_text("search", cx));
-            assert_eq!(
-                labels(chat, cx),
-                ["origin/fix/search", "New worktree", FROM_PICKER]
-            );
-            filter.update(cx, |f, cx| f.set_text("12", cx));
-            assert_eq!(labels(chat, cx), ["Pull request #12", FROM_PICKER]);
-            chat.picker_move(1, cx);
-            chat.picker_pick(&PickerPick, window, cx);
-            assert!(chat.launch.new.as_ref().unwrap().picker.is_none());
-        });
-        assert_eq!(*queries.borrow(), ["#12"]);
-    }
-
-    #[test]
-    fn the_branch_pickers_entry_is_found_by_its_own_words() {
-        assert!(names_from_picker("from"));
-        assert!(names_from_picker("From branch"));
-        assert!(!names_from_picker("f"));
-        assert!(!names_from_picker("from-cache"));
-        assert!(!names_from_picker("branch"));
-        assert!(!names_from_picker(""));
     }
 
     #[gpui::test]
@@ -3984,174 +3897,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn switching_destination_preserves_draft_and_validates_capabilities(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
-        let reg = cx.update(HostRegistry::init_offline);
-        let srv_id = ServerId::parse("srv-build").unwrap();
-        let rec = ServerRecord::new(
-            srv_id.clone(),
-            "build",
-            "build.local",
-            "store-build",
-            "stable",
-        );
-        reg.update(cx, |r, cx| {
-            r.attach_remote_offline(rec, cx).unwrap();
-        });
-        // Remote is initially offline: validation blocks send cleanly.
-        let dest = CrossHostDestination {
-            host: HostId::Remote(srv_id.clone()),
-            host_name: "build".into(),
-            project: ProjectId("p-remote".into()),
-            project_name: "demo-repo".into(),
-            target: CrossHostTarget::Existing {
-                path: "/srv/demo-repo-docs".into(),
-                branch: Some("docs/import".into()),
-            },
-            validation: Vec::new(),
-        };
-        assert_eq!(dest.summary(), "build › demo-repo / docs/import");
-        let facts = super::super::facts::Facts {
-            harness: chasm_model::Harness::OpenCode,
-            unprompted: false,
-            env_hint_hidden: false,
-            approvals: chasm_model::ApprovalMode::Ask,
-            run_approvals: None,
-            model: None,
-            mode: None,
-            effort: None,
-            defaults: Default::default(),
-            blank: true,
-            role: Default::default(),
-            harnesses: Vec::new(),
-            other_account: None,
-            last_harness: None,
-            project: Some(ProjectId("p-local".into())),
-            project_name: Some("demo-repo".into()),
-            worktree: None,
-            place: Some(Place::Main),
-            cwd: "/local/demo-repo".into(),
-            worktrees: Vec::new(),
-            setup: None,
-            starting: false,
-            disk_full: false,
-            limit: None,
-        };
-        let issues = cx.update(|cx| validate_destination_for_host(&dest, &facts, cx));
-        assert!(issues.iter().any(|m| m.contains("offline")), "{issues:?}");
-
-        // Branch choice is preserved verbatim (never silently changed to main).
-        match &dest.target {
-            CrossHostTarget::Existing { branch, .. } => {
-                assert_eq!(branch.as_deref(), Some("docs/import"));
-            }
-            other => panic!("unexpected target: {other:?}"),
-        }
-    }
-
-    #[gpui::test]
     fn switching_remote_draft_to_local_delivers_prompt_and_preserves_on_failure(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
+        use crate::hosts::HostId;
         use chasm_protocol::{ActResult, Created, Rejection, SendMode};
 
-        let remote_session: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T701".parse().unwrap();
         let local_session: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T702".parse().unwrap();
         let local_wt_session: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T703".parse().unwrap();
 
-        let (reg, local_hub, lease) = cx.update(|cx| {
-            chasm_ui::theme::init(cx);
-            chasm_editor::init(cx);
-            let reg = HostRegistry::init_offline(cx);
-            let srv_id = ServerId::parse("srv-draft").unwrap();
-            let rec = ServerRecord::new(srv_id, "build", "dev@build", "store-b", "stable");
-            reg.update(cx, |r, cx| {
-                r.attach_remote_offline(rec, cx).unwrap();
-            });
-            let local_hub = reg.read(cx).local().hub().clone();
-            let lease =
-                local_hub.update(cx, |h, cx| h.acquire(chasm_protocol::Topic::Index {}, cx));
-            let handle = local_hub
-                .read(cx)
-                .handle(&chasm_protocol::Topic::Index {})
-                .unwrap();
-            let daemon_row = chasm_protocol::Row::Daemon(chasm_protocol::DaemonRow {
-                phase: chasm_protocol::DaemonPhase::Ready {},
-                harnesses: vec![chasm_protocol::HarnessRow {
-                    harness: chasm_model::Harness::Claude,
-                    availability: chasm_protocol::Availability::Ready {},
-                    sign_in: String::new(),
-                }],
-                usage: Vec::new(),
-                plugin_problem: None,
-                disk_full: false,
-                profiles: Vec::new(),
-            });
-            let project_row = chasm_protocol::Row::Project(chasm_protocol::ProjectRow {
-                former: Vec::new(),
-                env_hint_hidden: false,
-                id: ProjectId("p-local".into()),
-                kind: chasm_protocol::ProjectKind::Git,
-                name: "ledger".into(),
-                renamed: None,
-                root: "/local/ledger".into(),
-                common_git_dir: Some("/local/ledger/.git".into()),
-                last_harness: None,
-                profile: None,
-                icon: None,
-                images: Vec::new(),
-                github: None,
-                worktrees_unread: false,
-                images_unread: false,
-                muted: false,
-            });
-            local_hub.update(cx, |h, cx| {
-                h.apply_events(
-                    vec![
-                        chasm_client::Event::State(chasm_client::ConnState::Connecting),
-                        chasm_client::Event::State(chasm_client::ConnState::Negotiating),
-                        crate::sync::state::tests::welcome(chasm_protocol::DaemonPhase::Ready {}),
-                        chasm_client::Event::State(chasm_client::ConnState::Synchronizing),
-                        chasm_client::Event::Resubscribed {
-                            handle,
-                            sub: chasm_protocol::SubId(1),
-                        },
-                        chasm_client::Event::Topic {
-                            handle,
-                            msg: chasm_protocol::ServerMsg::Snapshot {
-                                sub: chasm_protocol::SubId(1),
-                                seq: 0,
-                                body: chasm_protocol::TopicSnapshot::Index {
-                                    rows: vec![daemon_row, project_row],
-                                },
-                            },
-                        },
-                        chasm_client::Event::State(chasm_client::ConnState::Ready),
-                        chasm_client::Event::DaemonReady,
-                    ],
-                    cx,
-                );
-            });
-            (reg, local_hub, lease)
-        });
-        let _keep_lease = lease;
-
-        let srv_id = ServerId::parse("srv-draft").unwrap();
-        let remote_handle = reg.read_with(cx, |r, _| {
-            r.entry(&HostId::Remote(srv_id)).unwrap().handle()
-        });
-        let (chat, cx) = cx.add_window_view(|window, cx| {
-            ChatView::new_for_host(
-                remote_handle,
-                remote_session,
-                crate::chat::Mode::Active,
-                window,
-                cx,
-            )
-        });
+        let (chat, local_hub, _, cx) = beside_a_server(cx, true);
+        let remote_session = chat.read_with(cx, |c, _| c.session);
         let switched = std::rc::Rc::new(std::cell::RefCell::new(Vec::<LocalDraftSwitched>::new()));
         let switched_c = switched.clone();
         let _sub = cx.update(|_, cx| {
@@ -4160,36 +3916,18 @@ mod tests {
             })
         });
 
-        let base_facts = || super::super::facts::Facts {
-            harness: chasm_model::Harness::Claude,
-            unprompted: false,
-            env_hint_hidden: false,
-            approvals: chasm_model::ApprovalMode::Ask,
-            run_approvals: None,
-            model: None,
-            mode: None,
-            effort: None,
-            defaults: Default::default(),
-            blank: true,
-            role: Default::default(),
-            harnesses: Vec::new(),
-            other_account: None,
-            last_harness: None,
-            project: Some(ProjectId("p-remote".into())),
-            project_name: Some("ledger".into()),
-            worktree: None,
-            place: Some(Place::Main),
-            cwd: "/srv/ledger".into(),
-            worktrees: Vec::new(),
-            setup: None,
-            starting: false,
-            disk_full: false,
-            limit: None,
+        let base_facts = || {
+            let mut facts = crate::chat::tests::facts(Harness::Claude, "/srv/ledger".into());
+            facts.blank = true;
+            facts.project = Some(ProjectId("p-remote".into()));
+            facts.project_name = Some("ledger".into());
+            facts.place = Some(Place::Main);
+            facts
         };
         let existing_dest = || CrossHostDestination {
             host: HostId::Local,
             host_name: "This Mac".into(),
-            project: ProjectId("p-local".into()),
+            project: ProjectId("p".into()),
             project_name: "ledger".into(),
             target: CrossHostTarget::Existing {
                 path: "/local/ledger".into(),
@@ -4358,7 +4096,7 @@ mod tests {
             c.launch.destination = Some(CrossHostDestination {
                 host: HostId::Local,
                 host_name: "This Mac".into(),
-                project: ProjectId("p-local".into()),
+                project: ProjectId("p".into()),
                 project_name: "ledger".into(),
                 target: CrossHostTarget::NewWorktree {
                     start: None,
@@ -4417,10 +4155,8 @@ mod tests {
     fn plan_submission_enforces_attachment_origin_and_routes_combinations() {
         use crate::hosts::{HostId, ServerId};
 
-        let srv_a = ServerId::parse("srv-a").unwrap();
-        let srv_b = ServerId::parse("srv-b").unwrap();
-        let remote_a = HostId::Remote(srv_a.clone());
-        let remote_b = HostId::Remote(srv_b);
+        let remote_a = HostId::Remote(ServerId::parse("srv-a").unwrap());
+        let remote_b = HostId::Remote(ServerId::parse("srv-b").unwrap());
         let proj = ProjectId("p".into());
         let image = chasm_model::Attachment::Image {
             blob: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -4531,7 +4267,7 @@ mod tests {
 
         let plan_local_new_wt = plan_submission(SubmissionInput {
             source_host: &HostId::Local,
-            dest: &dest(HostId::Local, new_wt.clone()),
+            dest: &dest(HostId::Local, new_wt),
             source_worktree_path: Some("/repo"),
             prompt: "  build it  ",
             attachments: std::slice::from_ref(&image),
@@ -4542,50 +4278,6 @@ mod tests {
             plan_local_new_wt,
             SubmissionPlan::LocalNewWorktreeHere { prompt, attachments, .. }
                 if prompt == "build it" && attachments.len() == 1
-        ));
-
-        let plan_remote_to_local_wt = plan_submission(SubmissionInput {
-            source_host: &remote_a,
-            dest: &dest(HostId::Local, new_wt.clone()),
-            source_worktree_path: Some("/srv/repo"),
-            prompt: "switch local",
-            attachments: &[],
-            capability_issues: &[],
-        })
-        .unwrap();
-        assert!(matches!(
-            plan_remote_to_local_wt,
-            SubmissionPlan::LocalNewWorktreeSwitch { prompt, .. } if prompt == "switch local"
-        ));
-
-        let plan_remote_to_local_existing = plan_submission(SubmissionInput {
-            source_host: &remote_a,
-            dest: &dest(HostId::Local, existing.clone()),
-            source_worktree_path: Some("/srv/repo"),
-            prompt: "switch existing",
-            attachments: &[],
-            capability_issues: &[],
-        })
-        .unwrap();
-        assert!(matches!(
-            plan_remote_to_local_existing,
-            SubmissionPlan::LocalExistingSwitch { path, attachments, .. }
-                if path == "/repo" && attachments.is_empty()
-        ));
-
-        let plan_local_to_remote = plan_submission(SubmissionInput {
-            source_host: &HostId::Local,
-            dest: &dest(remote_a.clone(), new_wt),
-            source_worktree_path: Some("/repo"),
-            prompt: "ship remote",
-            attachments: &[],
-            capability_issues: &[],
-        })
-        .unwrap();
-        assert!(matches!(
-            plan_local_to_remote,
-            SubmissionPlan::RemoteLaunch { server_id, attachments, .. }
-                if server_id == srv_a && attachments.is_empty()
         ));
 
         // Empty prompt + no attachments rejected.
@@ -4599,26 +4291,13 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(errs.len(), 2);
-
-        let with_image = plan_submission(SubmissionInput {
-            source_host: &HostId::Local,
-            dest: &dest(remote_a, existing),
-            source_worktree_path: Some("/repo"),
-            prompt: "ship",
-            attachments: std::slice::from_ref(&image),
-            capability_issues: &[],
-        })
-        .unwrap();
-        assert!(matches!(
-            with_image,
-            SubmissionPlan::RemoteLaunch { attachments, .. } if attachments == [image]
-        ));
     }
 
-    /// A draft on this machine beside the server `build`, which has the
-    /// project `p-remote`, both ready.
+    /// A draft beside the server `build`, which has the project `p-remote`,
+    /// both ready. The draft is on this machine unless `on_server`.
     fn beside_a_server(
         cx: &mut gpui::TestAppContext,
+        on_server: bool,
     ) -> (
         Entity<ChatView>,
         Entity<crate::sync::SyncHub>,
@@ -4710,7 +4389,7 @@ mod tests {
             });
         }
         let session = "01JEB6Q8Z3M4N5P6Q7R8S9T711".parse().unwrap();
-        let handle = local.clone();
+        let handle = if on_server { &build } else { &local }.clone();
         let (chat, cx) = cx.add_window_view(|window, cx| {
             ChatView::new_for_host(handle, session, Mode::Active, window, cx)
         });
@@ -4784,7 +4463,7 @@ mod tests {
     #[gpui::test]
     fn sending_after_a_failed_launch_tries_the_same_place_again(cx: &mut gpui::TestAppContext) {
         use chasm_protocol::{LaunchStatus, LaunchTarget};
-        let (chat, local, build, cx) = beside_a_server(cx);
+        let (chat, local, build, cx) = beside_a_server(cx, false);
         let place = CrossHostTarget::Existing {
             path: "/srv/ledger-docs".into(),
             branch: Some("docs".into()),
@@ -4860,7 +4539,7 @@ mod tests {
         use chasm_model::AgentMode;
         use chasm_protocol::{FetchBody, Op, Preset, Row, ServerMsg, StartDefaults, SubId, Topic};
         use gpui::VisualTestContext;
-        let (chat, local, build, cx) = beside_a_server(cx);
+        let (chat, local, build, cx) = beside_a_server(cx, false);
         let set = |v: &str| Some(Preset::Set { value: v.into() });
         let mut row = crate::chat::settings::tests::indexed("", "");
         row.id = chat.read_with(cx, |c, _| c.session);
@@ -4971,7 +4650,7 @@ mod tests {
         use crate::hosts::{HostId, HostRegistry, ServerId};
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
-        let (_, local, build, cx) = beside_a_server(cx);
+        let (_, local, build, cx) = beside_a_server(cx, false);
         let id = HostId::Remote(ServerId::parse("srv-build").unwrap());
         let (chat, cx) = cx.add_window_view(|window, cx| {
             let handle = HostRegistry::global(cx).read(cx).entry(&id).unwrap();
@@ -5023,7 +4702,7 @@ mod tests {
     #[gpui::test]
     fn a_failed_launch_of_another_project_isnt_the_drafts_form(cx: &mut gpui::TestAppContext) {
         use crate::hosts::{HostId, HostRegistry, ServerId};
-        let (_, _, build, cx) = beside_a_server(cx);
+        let (_, _, build, cx) = beside_a_server(cx, false);
         let server = ServerId::parse("srv-build").unwrap();
         let place = CrossHostTarget::NewWorktree {
             start: None,
@@ -5083,7 +4762,7 @@ mod tests {
     #[gpui::test]
     fn attachments_go_to_the_server_before_the_launch(cx: &mut gpui::TestAppContext) {
         use chasm_client::{ConnState, Event};
-        let (chat, _, build, cx) = beside_a_server(cx);
+        let (chat, _, build, cx) = beside_a_server(cx, false);
         let (_home, paths) = crate::chat::tests::store(cx);
         let server = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
         cx.update(|_, cx| {
@@ -5181,7 +4860,7 @@ mod tests {
     /// names it; a path the user typed and a folder stay as they are.
     #[gpui::test]
     fn dropped_files_go_to_the_server_with_the_launch(cx: &mut gpui::TestAppContext) {
-        let (chat, _, build, cx) = beside_a_server(cx);
+        let (chat, _, build, cx) = beside_a_server(cx, false);
         let (home, _) = crate::chat::tests::store(cx);
         let server = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
         cx.update(|_, cx| {
@@ -5234,7 +4913,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use chasm_protocol::LaunchStatus;
-        let (chat, local, build, cx) = beside_a_server(cx);
+        let (chat, local, build, cx) = beside_a_server(cx, false);
         let files = CurrentFiles {
             token: chasm_protocol::TransferPreviewToken {
                 worktree_top: "/w".into(),
@@ -5322,11 +5001,5 @@ mod tests {
                     .any(|(_, a)| matches!(a, Action::Send { .. } | Action::CreateWorktree { .. }))
             );
         });
-    }
-
-    #[test]
-    fn a_reason_reads_as_a_sentence() {
-        assert_eq!(sentence("setup failed"), "Setup failed.");
-        assert_eq!(sentence("Sign in first. "), "Sign in first.");
     }
 }

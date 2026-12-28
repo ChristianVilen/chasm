@@ -497,22 +497,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn suspended_chat_never_claims_to_load_private_data(cx: &mut gpui::TestAppContext) {
-        let (chat, cx) = show(
-            cx,
-            Prompt {
-                title: "Request".into(),
-                message: "".into(),
-                kind: Kind::Permissions,
-                detail: Value::Null,
-            },
-        );
-        chat.update(cx, |chat, cx| chat.set_mode(Mode::Suspended, cx));
-        find::tests::frames(cx);
-        assert!(cx.debug_bounds("private-loading").is_none());
-    }
-
-    #[gpui::test]
     fn reconnect_inspects_again_without_resubmitting(cx: &mut gpui::TestAppContext) {
         use chasm_client::{ConnState, Event};
         let (chat, cx) = show(

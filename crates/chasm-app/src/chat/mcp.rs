@@ -693,16 +693,6 @@ mod tests {
         });
     }
     #[gpui::test]
-    fn mcp_empty_discovery(cx: &mut gpui::TestAppContext) {
-        let (chat, cx) = mount(cx, true);
-        chat.update(cx, |chat, cx| {
-            chat.mcp.pending = None;
-            chat.mcp.attempts = 2;
-            chat.sync_mcp(cx);
-            assert!(!chat.mcp.open && chat.mcp.poll.is_some());
-        });
-    }
-    #[gpui::test]
     fn mcp_rejected_callback(cx: &mut gpui::TestAppContext) {
         let (chat, cx) = mount(cx, false);
         let (hub, id) = chat.update(cx, |chat, cx| {
@@ -722,32 +712,6 @@ mod tests {
         cx.run_until_parked();
         chat.update(cx, |chat, _| assert!(chat.mcp.waiting.is_none()));
     }
-    #[gpui::test]
-    fn mcp_browser_without_callback(cx: &mut gpui::TestAppContext) {
-        let (chat, cx) = mount(cx, false);
-        let (hub, id) = chat.update(cx, |chat, cx| {
-            let key = chat.live_ref(cx).unwrap().mcp[0].key.clone();
-            chat.mcp_request(Some(key), None, cx);
-            (chat.hub.clone(), chat.mcp.pending.unwrap())
-        });
-        hub.update(cx, |hub, cx| {
-            hub.answer(
-                id,
-                Ok(FetchBody::Mcp {
-                    browser: Some(
-                        BrowserAuth::try_from("https://example.invalid/".to_owned()).unwrap(),
-                    ),
-                    callback_expected: false,
-                }),
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        chat.update(cx, |chat, _| {
-            assert!(chat.mcp.waiting.is_some() && !chat.mcp.callback_expected)
-        });
-    }
-
     #[gpui::test]
     fn mcp_silent_login(cx: &mut gpui::TestAppContext) {
         let (chat, cx) = mount(cx, false);

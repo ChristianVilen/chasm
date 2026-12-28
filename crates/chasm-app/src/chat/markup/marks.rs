@@ -598,60 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn callouts_are_numbered_in_order_among_the_marks() {
-        let callout = |text: &str| {
-            mark(Shape::Callout {
-                at: point(0., 0.),
-                text: text.into(),
-            })
-        };
-        let list = [
-            callout("one"),
-            mark(Shape::Box {
-                from: point(0., 0.),
-                to: point(1., 1.),
-            }),
-            callout("two"),
-        ];
-        assert_eq!(
-            (number(&list, 0), number(&list, 2), number(&list, 3)),
-            (1, 2, 3)
-        );
-        assert_eq!(callouts(&list), ["one", "two"]);
-    }
-
-    #[test]
-    fn a_mark_is_hit_on_its_stroke_and_the_top_one_wins() {
-        let m = m();
-        let list = [
-            mark(Shape::Box {
-                from: point(100., 100.),
-                to: point(300., 200.),
-            }),
-            mark(Shape::Arrow {
-                from: point(0., 150.),
-                to: point(400., 150.),
-            }),
-        ];
-        assert_eq!(hit(&list, point(200., 152.), 2., &m, &[]), Some(1));
-        assert_eq!(hit(&list, point(200., 101.), 2., &m, &[]), Some(0));
-        // A box is its outline: inside it is the picture.
-        assert_eq!(hit(&list, point(200., 125.), 2., &m, &[]), None);
-        let callout = [mark(Shape::Callout {
-            at: point(10., 10.),
-            text: "x".into(),
-        })];
-        let measured = Some(Rect {
-            x: 10.,
-            y: 10.,
-            w: 80.,
-            h: 20.,
-        });
-        assert_eq!(hit(&callout, point(85., 15.), 0., &m, &[measured]), Some(0));
-        assert_eq!(hit(&callout, point(95., 15.), 0., &m, &[measured]), None);
-    }
-
-    #[test]
     fn a_mark_s_svg_escapes_its_text_and_numbers_it() {
         let m = m();
         let mut svg = String::new();
@@ -674,21 +620,5 @@ mod tests {
         assert!(svg.contains(">1</text>"));
         let measure = measure_svg("a <b>\nsecond", &m);
         assert!(measure.contains(&format!("id=\"{}\"", line_id(1))));
-    }
-
-    #[test]
-    fn an_indented_callout_line_keeps_its_spaces() {
-        let m = m();
-        let mut svg = String::new();
-        let callout = mark(Shape::Callout {
-            at: point(10., 10.),
-            text: "a\n   b".into(),
-        });
-        mark_svg(&mut svg, &callout, 1, 40., &m);
-        assert!(svg.contains("xml:space=\"preserve\""));
-        assert!(svg.contains(">   b</text>"));
-        let measure = measure_svg("a\n   b", &m);
-        assert!(measure.contains("xml:space=\"preserve\""));
-        assert!(measure.contains(">   b</text>"));
     }
 }

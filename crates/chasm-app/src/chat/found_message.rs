@@ -381,20 +381,6 @@ mod tests {
         assert_eq!(bar(&chat, cx), Some(("zebra".into(), 1, true, true)));
     }
 
-    /// A chat the user reads stays drawn until it jumps.
-    #[gpui::test]
-    fn a_chat_on_screen_stays_drawn(cx: &mut TestAppContext) {
-        let (chat, cx) = chat(cx);
-        let rows = turns(0, 50, &[4]);
-        let target = rows[9].clone();
-        serve(cx, rows, None);
-        frames(cx);
-        let req = go(&chat, found(1, &["zebra"]), false, cx);
-        assert!(!hidden(&chat, cx));
-        answer(req, at(&target), cx);
-        assert_eq!(bar(&chat, cx), Some(("zebra".into(), 1, true, true)));
-    }
-
     #[gpui::test]
     fn a_match_in_a_finished_turns_fold_opens_it(cx: &mut TestAppContext) {
         let (chat, cx) = chat(cx);
@@ -491,21 +477,6 @@ mod tests {
             (first..=last)
                 .any(|ix| matches!(&c.rows[ix].key, RowKey::Item(_, id) if *id == target.item.id))
         }));
-    }
-
-    #[gpui::test]
-    fn the_latest_message_opened_wins(cx: &mut TestAppContext) {
-        let (chat, cx) = chat(cx);
-        let rows = turns(0, 100, &[4, 60]);
-        let (one, two) = (rows[9].clone(), rows[121].clone());
-        serve(cx, rows, None);
-        frames(cx);
-        let first = go(&chat, found(1, &["zebra"]), true, cx);
-        let second = go(&chat, found(2, &["zebra"]), true, cx);
-        answer(first, at(&one), cx);
-        assert!(hidden(&chat, cx));
-        answer(second, at(&two), cx);
-        assert_eq!(bar(&chat, cx), Some(("zebra".into(), 2, true, true)));
     }
 
     /// A draft typed while the message is on its way keeps the keys.

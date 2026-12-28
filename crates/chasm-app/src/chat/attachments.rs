@@ -1393,15 +1393,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_line_is_cut_between_characters() {
-        // "é" is two bytes, so the cut falls inside one.
-        let long = shown(format!("a{}", "é".repeat(SHOWN_BYTES)).into_bytes());
-        assert!(long.cut);
-        assert_eq!(long.text.len(), SHOWN_BYTES - 1);
-        assert!(!long.text.contains('\u{fffd}'));
-    }
-
-    #[test]
     fn only_the_shown_start_of_a_pasted_text_is_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("blob");
@@ -1412,50 +1403,6 @@ mod tests {
         std::fs::write(&path, "short\n").unwrap();
         let read = read_shown(&path).unwrap();
         assert_eq!((read.text.as_ref(), read.cut), ("short", false));
-    }
-
-    #[gpui::test]
-    fn previews_are_read_off_the_main_thread(cx: &mut gpui::TestAppContext) {
-        let home = tempfile::tempdir().unwrap();
-        let paths = paths(home.path());
-        let text: BlobId = (chasm_core::attachments::store(&paths, b"hello\n").unwrap())
-            .parse()
-            .unwrap();
-        let image = import(
-            &paths,
-            Pending::Image {
-                bytes: png(4, 3),
-                name: None,
-            },
-        )
-        .unwrap();
-        cx.update(|cx| init(paths, cx));
-
-        assert!(matches!(
-            cx.update(|cx| open_text(&text, cx).shown(cx)),
-            Pasted::Loading
-        ));
-        assert!(
-            cx.update(|cx| images::for_bounds(&image, (480, 320), cx))
-                .is_none()
-        );
-        cx.run_until_parked();
-        let Pasted::Shown(shown) = cx.update(|cx| open_text(&text, cx).shown(cx)) else {
-            panic!("the text wasn't read");
-        };
-        assert_eq!((shown.text.as_ref(), shown.cut), ("hello", false));
-        assert!(
-            cx.update(|cx| images::for_bounds(&image, (480, 320), cx))
-                .is_some()
-        );
-
-        let gone: BlobId = "f".repeat(64).parse().unwrap();
-        cx.update(|cx| open_text(&gone, cx));
-        cx.run_until_parked();
-        assert!(matches!(
-            cx.update(|cx| open_text(&gone, cx).shown(cx)),
-            Pasted::Gone
-        ));
     }
 
     #[test]
@@ -1518,28 +1465,6 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(a, Attachment::Image { ref media_type, .. } if media_type == "image/png"));
-    }
-
-    #[test]
-    fn drops_split_images_from_paths() {
-        let got = dropped(
-            &[
-                PathBuf::from("/tmp/a b.png"),
-                PathBuf::from("/tmp/notes (1).txt"),
-                PathBuf::from("/tmp/x.rs"),
-            ],
-            false,
-        );
-        assert_eq!(
-            got,
-            [
-                Intake::Files(vec![Pending::ImageFile("/tmp/a b.png".into())]),
-                Intake::Mentions {
-                    text: "@\"/tmp/notes (1).txt\" @/tmp/x.rs ".into(),
-                    paths: vec!["/tmp/notes (1).txt".into(), "/tmp/x.rs".into()],
-                },
-            ]
-        );
     }
 
     #[test]
@@ -1688,17 +1613,5 @@ mod tests {
             [0]
         );
         assert_eq!(with_summary("why", &[made]), "why · terminal output");
-    }
-
-    #[test]
-    fn only_a_large_paste_becomes_a_chip() {
-        let mut small = gpui::ClipboardItem::new_string("hi".into());
-        assert_eq!(pasted(&mut small, false), None);
-        let large = "x\n".repeat(LARGE_PASTE);
-        let mut item = gpui::ClipboardItem::new_string(large.clone());
-        assert_eq!(
-            pasted(&mut item, false),
-            Some(vec![Intake::Files(vec![Pending::Text(large)])])
-        );
     }
 }

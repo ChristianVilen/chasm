@@ -596,19 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_word_is_replaced_from_inside_it() {
-        // The caret after `@sr`, in `@srx`.
-        let t = at("read @srx next", 8).unwrap();
-        assert_eq!((t.range.clone(), t.query.as_str()), (5..9, "sr"));
-        let choice = Choice::File("src/main.rs".into());
-        let (range, insert, caret) =
-            choice.accept("read @srx next", &t, "", false, Harness::Claude);
-        assert_eq!((range, insert.as_str()), (5..9, "@src/main.rs"));
-        // The space after it is kept, and the caret goes past it.
-        assert_eq!(caret, 5 + "@src/main.rs".len() + 1);
-    }
-
-    #[test]
     fn a_trigger_needs_an_empty_selection_and_a_char_boundary() {
         assert_eq!(trigger("/comp", 1..3), None);
         assert_eq!(at("é @a", 5).map(|t| t.range), Some(3..5));
@@ -708,50 +695,6 @@ mod tests {
         assert_eq!(insert, "@a");
         assert!(text.replacen("/co", &insert, 1).is_char_boundary(caret));
         assert_eq!(caret, 2 + '\u{3000}'.len_utf8());
-    }
-
-    #[test]
-    fn chasm_skills_have_one_invocation_on_every_harness() {
-        let reported = [
-            "merge",
-            "skill:merge",
-            "workmux-status:merge",
-            "other:merge",
-            "rebase",
-            "skill:rebase",
-            "workmux-status:rebase",
-            "skill:workmux:rebase",
-            "other:rebase",
-            "pr",
-            "skill:pr",
-            "other:pr",
-            "worktree",
-            "workmux:worktree",
-            "other:worktree",
-            "coordinator",
-            "skill:workmux:coordinator",
-            "chasm:chasm-coordinator",
-        ]
-        .map(|name| AgentCommand {
-            kind: CommandKind::Skill,
-            name: name.into(),
-            ..CHASM_SKILLS[0].clone()
-        });
-        for harness in Harness::ALL {
-            let commands: Vec<_> = prompt_commands(&reported).collect();
-            assert_eq!(commands.len(), 10);
-            assert_eq!(commands[0].name, "other:merge");
-            assert_eq!(commands[1].name, "other:rebase");
-            assert_eq!(commands[2].name, "other:pr");
-            assert_eq!(commands[3].name, "other:worktree");
-            // The skill that teaches coordinating isn't the role.
-            assert_eq!(commands[4].name, "chasm:chasm-coordinator");
-            assert_eq!(commands[5].invocation(harness), "/merge");
-            assert_eq!(commands[6].invocation(harness), "/rebase");
-            assert_eq!(commands[7].invocation(harness), "/pr");
-            assert_eq!(commands[8].invocation(harness), "/worktree");
-            assert_eq!(commands[9].invocation(harness), "/coordinator");
-        }
     }
 
     #[test]

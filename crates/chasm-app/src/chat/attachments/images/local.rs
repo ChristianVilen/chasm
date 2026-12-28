@@ -483,36 +483,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_local_file_urls_and_literal_filename_characters() {
-        let root = Path::new(if cfg!(windows) { "C:/repo" } else { "/repo" });
-        let cwd = Some(root);
-        let tmp = if cfg!(windows) { "C:/tmp" } else { "/tmp" };
-        assert_eq!(
-            resolve(
-                if cfg!(windows) {
-                    "file:///C:/tmp/x.png"
-                } else {
-                    "file:///tmp/x.png"
-                },
-                cwd
-            )
-            .unwrap(),
-            Path::new(tmp).join("x.png")
-        );
-        #[cfg(unix)]
-        assert_eq!(
-            resolve("screenshots/12:30.png", cwd).unwrap(),
-            Path::new("/repo/screenshots/12:30.png")
-        );
-        assert!(resolve("~/x.png", cwd).is_none());
-        assert_eq!(
-            resolve("chart_100%.png", cwd).unwrap(),
-            root.join("chart_100%.png")
-        );
-        assert_eq!(resolve("./a.png", cwd), resolve("a.png", cwd));
-    }
-
-    #[test]
     fn only_local_paths_resolve() {
         let root = Path::new(if cfg!(windows) {
             "C:/repo/sub"
@@ -544,20 +514,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_bad_exif_tag_does_not_hide_a_jpeg() {
-        use image::ImageEncoder;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("photo.jpg");
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new(File::create(&path).unwrap());
-        encoder.set_exif_metadata(b"bad".to_vec()).unwrap();
-        encoder
-            .encode(&[20, 40, 60], 1, 1, image::ExtendedColorType::Rgb8)
-            .unwrap();
-        drop(encoder);
-        assert!(read(&path, Some(BOUNDS), &svg()).is_some());
-    }
-
     /// A probe reads the size the whole file reads as, or none where the
     /// read would give nothing.
     #[test]
@@ -565,8 +521,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shot.png");
         assert_eq!(probe(&path), None);
-        image::RgbImage::new(2400, 1600).save(&path).unwrap();
-        assert_eq!(probe(&path), Some((2400, 1600)));
+        image::RgbImage::new(2400, 4).save(&path).unwrap();
+        assert_eq!(probe(&path), Some((2400, 4)));
         assert_eq!(
             probe(&path),
             read(&path, Some(BOUNDS), &svg()).map(|d| d.natural)

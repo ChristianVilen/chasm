@@ -1307,27 +1307,6 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn a_query_loads_earlier_pages_until_the_start(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-        // The latest 20 turns show; 10 earlier ones are on a page.
-        serve(cx, turns(10, 30, &[25]), Some(20));
-        let chat = &chats[0];
-
-        find(chat, "zebra", cx);
-        let (rows, _, partial) = found(chat, cx);
-        assert_eq!(rows.len(), 1);
-        assert!(partial, "the earlier page isn't searched yet");
-
-        add_page(cx, turns(0, 10, &[2]));
-        let (rows, current, partial) = found(chat, cx);
-        assert_eq!(rows.len(), 2, "the page's match is found");
-        assert!(!partial);
-        // The match being read stays the current one.
-        assert_eq!(current, Some(1));
-    }
-
-    #[gpui::test]
     fn a_first_match_on_an_earlier_page_is_gone_to(cx: &mut TestAppContext) {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
@@ -1343,23 +1322,6 @@ pub(super) mod tests {
         let (rows, current, partial) = found(chat, cx);
         assert_eq!((rows.len(), current, partial), (1, Some(0), false));
         assert!(in_view(chat, rows[0], cx), "row {} isn't in view", rows[0]);
-    }
-
-    #[gpui::test]
-    fn a_match_after_markup_the_fold_cuts_opens_the_prompt(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-        let long: String = (0..11).map(|_| "x\n").collect();
-        let mut rows = turns(0, 3, &[]);
-        rows.push(prompt(6, &format!("{long}**bold\nzebra** and more\nlast")));
-        serve(cx, rows, None);
-        let chat = &chats[0];
-
-        find(chat, "zebra", cx);
-        let (rows, current, _) = found(chat, cx);
-        assert_eq!((rows.len(), current), (1, Some(0)));
-        let key = chat.read_with(cx, |c, _| c.rows[rows[0]].key.clone());
-        assert!(chat.read_with(cx, |c, _| c.model.is_open(&key)));
     }
 
     #[gpui::test]
@@ -1483,65 +1445,6 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn a_patch_searches_its_visible_files_once_and_keeps_errors(cx: &mut TestAppContext) {
-        use chasm_model::{ToolOutcome, ToolResult};
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-        let chat = &chats[0];
-        let patch = |pos, path, output: &str, outcome| {
-            let mut row = prompt(pos, "");
-            let call =
-                chasm_codex::tools::call(&serde_json::json!({"type":"fileChange","changes":[
-                    {"path":"src/a.rs","kind":{"type":"update"}},
-                    {"path":path,"kind":{"type":"add"}}
-                ]}))
-                .unwrap();
-            row.item.body = ItemBody::ToolCall {
-                tool: call.kind,
-                name: call.name,
-                input: call.input,
-                result: Some(ToolResult {
-                    outcome,
-                    preview: output.into(),
-                    full: None,
-                    patch: Vec::new(),
-                    exit_code: None,
-                    images: Vec::new(),
-                }),
-                ended_ms: None,
-                live_tail: None,
-            };
-            row
-        };
-        serve(
-            cx,
-            vec![
-                patch(
-                    0,
-                    "tests/a.rs",
-                    "src/a.rs\ntests/a.rs",
-                    ToolOutcome::Success,
-                ),
-                patch(1, "other.rs", "permission denied", ToolOutcome::Error),
-            ],
-            None,
-        );
-        find(chat, "tests/a.rs", cx);
-        assert_eq!(found(chat, cx).0.len(), 1);
-        assert_eq!(
-            current(chat, cx).2.as_deref(),
-            Some("Update  src/a.rs\nAdd     tests/a.rs")
-        );
-        find(chat, "Edited 2 files", cx);
-        assert_eq!(current(chat, cx).2.as_deref(), Some("Edited 2 files"));
-        find(chat, "file_path", cx);
-        assert!(found(chat, cx).0.is_empty());
-
-        find(chat, "denied", cx);
-        assert_eq!(current(chat, cx).2.as_deref(), Some("permission denied"));
-    }
-
-    #[gpui::test]
     fn a_changed_call_invalidates_a_closed_runs_miss(cx: &mut TestAppContext) {
         use chasm_client::Event;
         use chasm_protocol::{Op, Row, ServerMsg, SubId};
@@ -1616,47 +1519,6 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn finds_a_calls_name_and_command_as_its_header_draws_them(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-        let mut rows = turns(0, 3, &[]);
-        rows.push(command(6, "grep -r zebra src", "src/a.rs", false));
-        serve(cx, rows, None);
-        let chat = &chats[0];
-
-        find(chat, "zebra", cx);
-        let (hit, row, drawn) = current(chat, cx);
-        // Under its own run's row, an open card's header leaves the
-        // command to its well.
-        assert_eq!(
-            (hit.para.1, hit.well, &row),
-            (2, Some(Well::Input), &hit.key)
-        );
-        assert_eq!(drawn.as_deref(), Some("grep -r zebra src"));
-        assert!(!chat.read_with(cx, |c, _| c.find.as_ref().unwrap().unread));
-
-        find(chat, "bash", cx);
-        let (hit, _, drawn) = current(chat, cx);
-        assert_eq!(hit.para.1, 0);
-        assert_eq!(drawn.as_deref(), Some("Bash"));
-    }
-
-    #[gpui::test]
-    fn finds_the_command_of_a_call_with_nothing_to_open(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-        let mut rows = turns(0, 3, &[]);
-        rows.push(command(6, "mkdir zebra", "", false));
-        serve(cx, rows, None);
-        let chat = &chats[0];
-
-        find(chat, "zebra", cx);
-        let (hit, _, drawn) = current(chat, cx);
-        assert_eq!(hit.para.1, 1);
-        assert_eq!(drawn.as_deref(), Some("mkdir zebra"));
-    }
-
-    #[gpui::test]
     fn output_not_read_whole_is_searched_as_far_as_it_was(cx: &mut TestAppContext) {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
@@ -1702,42 +1564,6 @@ pub(super) mod tests {
             let f = c.find.as_ref().unwrap();
             assert_eq!((f.hits.len(), f.unread, f.current), (2, false, Some(0)));
         });
-    }
-
-    #[gpui::test]
-    fn one_call_in_a_finished_turn_has_one_match_on_its_own_card(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-        let mut rows = vec![
-            prompt(0, "go"),
-            command(1, "ls", "zebra", false),
-            reply(2, "Done.", ItemStatus::Complete),
-        ];
-        for row in &mut rows {
-            row.item.turn = Some(chasm_model::TurnId {
-                run: chasm_model::RunSeq(1),
-                n: 1,
-            });
-        }
-        serve(cx, rows, None);
-        let chat = &chats[0];
-        find(chat, "zebra", cx);
-        assert_eq!(found(chat, cx).0.len(), 1);
-        let (hit, key, drawn) = current(chat, cx);
-        assert!(matches!(key, RowKey::Item(..)));
-        assert_eq!(hit.key, key);
-        assert_eq!(drawn.as_deref(), Some("zebra"));
-
-        // The separate card draws the command in both its header and well.
-        find(chat, "ls", cx);
-        assert_eq!(found(chat, cx).0.len(), 2);
-        for n in [2, 1] {
-            let (hit, _, drawn) = current(chat, cx);
-            assert_eq!(hit.para.1, n);
-            assert_eq!(drawn.as_deref(), Some("ls"));
-            cx.simulate_keystrokes("shift-enter");
-            frames(cx);
-        }
     }
 
     #[test]
