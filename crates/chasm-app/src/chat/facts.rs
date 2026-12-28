@@ -84,6 +84,8 @@ pub(super) struct Facts {
     /// The setup of the new worktree it was made in, while its prompts
     /// wait on it.
     pub setup: Option<Box<WorktreeOpRow>>,
+    /// A run is starting where its last one ended.
+    pub starting: bool,
     /// Its agent waits for room on the disk ([`chasm_protocol::DaemonRow::disk_full`]).
     pub disk_full: bool,
 }
@@ -232,6 +234,7 @@ impl Facts {
             cwd: s.cwd.clone(),
             worktrees,
             setup,
+            starting: crate::actions::prompts::starting(&s.status),
             disk_full,
         })
     }

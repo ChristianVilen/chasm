@@ -32,7 +32,7 @@ use super::model::RowKey;
 use super::output::CopyOf;
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use super::{ChatView, Mode, attachments};
-use crate::actions::prompts::needs_recovery;
+use crate::actions::prompts::{needs_recovery, stranded, waits_for_user};
 use crate::actions::{Actions, Busy};
 use crate::app_window::key_contexts;
 use crate::icons::{Icon, icon};
@@ -1992,6 +1992,10 @@ impl ChatView {
             let first = (waiting.first()).is_some_and(|q| Some(q.action) == edited);
             let (why, tone) = match first && !held {
                 true => ("waits for your edit".into(), style::accent()),
+                // With a resume that was tried and blocked, that is why.
+                false if !held && live.resume_blocked.is_none() && stranded(live, self.gate()) => {
+                    ("not sent: the agent stopped".into(), style::wait())
+                }
                 false => queue_waits(self.setup_row(), running, asking),
             };
             let can_edit = edit.is_none() && self.editing_blocked(cx).is_none();
@@ -2031,7 +2035,7 @@ impl ChatView {
                     )
                 })
                 .children(waiting.iter().enumerate().map(|(i, q)| {
-                    let blocked = live.resume_blocked.is_some();
+                    let blocked = waits_for_user(live, self.gate());
                     let prompt = q.action;
                     // Only chasm's prompt about watch findings is queued
                     // with nothing typed or attached: the findings are all

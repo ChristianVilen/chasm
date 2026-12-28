@@ -3673,6 +3673,7 @@ mod tests {
                 worktrees: Vec::new(),
                 env_hint_hidden: false,
                 setup: None,
+                starting: false,
                 disk_full: false,
             });
             assert!(chat.toggle_new_worktree(cx));
@@ -4034,6 +4035,7 @@ mod tests {
             cwd: "/local/demo-repo".into(),
             worktrees: Vec::new(),
             setup: None,
+            starting: false,
             disk_full: false,
             limit: None,
         };
@@ -4180,6 +4182,7 @@ mod tests {
             cwd: "/srv/ledger".into(),
             worktrees: Vec::new(),
             setup: None,
+            starting: false,
             disk_full: false,
             limit: None,
         };

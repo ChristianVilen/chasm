@@ -20,16 +20,20 @@
 //! one it started, or the running one it steered.
 //! A prompt the user takes out of the queue, or whose uncertain write is
 //! discarded or resent, is dropped then. So is one that waited for a
-//! worktree and went back into the draft, as a move called off leaves it.
+//! worktree and went back into the draft, as a move called off leaves it,
+//! and one that a run left in the queue as it died ([`stranded`]).
 //!
 //! [`ItemId::for_action`]: chasm_model::ItemId::for_action
 
 use std::collections::HashMap;
 
 use chasm_model::{
-    ActionId, Attachment, PromptSource, Request, RunState, SessionId, TurnId, TurnState, WorkClock,
+    ActionId, Attachment, PromptSource, Request, RunOutcome, RunState, SessionId, TurnId,
+    TurnState, WorkClock,
 };
-use chasm_protocol::{LiveSnapshot, OutboxRow, OutboxStatus, QueuedPrompt, SendMode};
+use chasm_protocol::{
+    LiveSnapshot, OutboxRow, OutboxStatus, QueuedPrompt, SendMode, SessionStatus,
+};
 
 use crate::sidebar::now_ms;
 
@@ -53,6 +57,8 @@ pub struct Pending {
     /// and hasn't been written since. The setup leaves `Index` on its own,
     /// which can be before `Live` tells what became of the prompt.
     held: bool,
+    /// `Live` had it in the queue.
+    listed: bool,
     /// Written: `Live` showed it and no longer does. Holds the latest turn
     /// to start then, and whether it ran: once a turn started since, or
     /// the one running then, has ended, no echo is coming.
@@ -81,6 +87,8 @@ pub struct Gate {
     /// The agent takes no prompt while one of its requests is open
     /// ([`chasm_model::Harness::prompts_while_asking`]).
     pub asking_holds: bool,
+    /// The `Index` says that a new run is starting for the session.
+    pub starting: bool,
 }
 
 #[derive(Debug, Default)]
@@ -98,12 +106,39 @@ pub fn needs_recovery(row: &OutboxRow) -> bool {
         )
 }
 
+/// Whether the `Index` says that a run is starting where the last one ended.
+pub fn starting(status: &SessionStatus) -> bool {
+    matches!(status, SessionStatus::Ended { starting: true, .. })
+}
+
+/// Whether the session's run ended under the prompts in its queue: chasmd
+/// starts a run for one sent after that, but leaves these to the user, who
+/// can send them now. Chasm's own stops go on by themselves.
+pub fn stranded(live: &LiveSnapshot, gate: Gate) -> bool {
+    let RunState::Ended { at_ms, outcome, .. } = &live.state.run else {
+        return false;
+    };
+    let goes_on = matches!(
+        outcome,
+        RunOutcome::Restarted {} | RunOutcome::IdleStopped {} | RunOutcome::Rewound { .. }
+    );
+    !gate.starting
+        && !goes_on
+        && !live.queued.is_empty()
+        && live.queued.iter().all(|q| q.queued_ms < *at_ms)
+}
+
+/// Whether the queue stands still until the user acts on it.
+pub fn waits_for_user(live: &LiveSnapshot, gate: Gate) -> bool {
+    live.resume_blocked.is_some() || stranded(live, gate)
+}
+
 /// Whether a prompt sent as `mode` that nothing is ahead of goes out now,
 /// rather than waiting in the queue. `in_flight`: another prompt is on its
 /// way to start a turn.
 fn goes_now(live: &LiveSnapshot, gate: Gate, mode: SendMode, in_flight: bool) -> bool {
     let blocked = gate.held
-        || live.resume_blocked.is_some()
+        || waits_for_user(live, gate)
         || (gate.asking_holds && !live.state.open_requests.is_empty())
         || live
             .state
@@ -162,6 +197,17 @@ impl Pending {
         matches!(live.state.run, RunState::Ended { at_ms, .. } if at_ms >= self.sent_ms)
     }
 
+    /// Whether it was taken out of the queue without a run to write it to, as
+    /// archiving the session does. The `Index` says that one is starting
+    /// from before the prompt goes to it.
+    fn taken_back(&self, live: &LiveSnapshot, gate: Gate) -> bool {
+        self.listed
+            && !gate.starting
+            && self.queued(live).is_none()
+            && self.row(live).is_none()
+            && matches!(live.state.run, RunState::Ended { .. })
+    }
+
     /// On its way to the agent, or with it: being written, or written.
     fn going(&self, live: &LiveSnapshot) -> bool {
         match self.row(live) {
@@ -192,6 +238,7 @@ impl Prompts {
             seen: false,
             recovering: false,
             held: false,
+            listed: false,
             out: None,
             opens: false,
         });
@@ -268,6 +315,7 @@ impl Prompts {
                 seen: true,
                 recovering: false,
                 held: gate.held,
+                listed: false,
                 out: None,
                 opens: false,
             });
@@ -286,19 +334,21 @@ impl Prompts {
                 p.seen = true;
                 p.recovering = row.is_some_and(needs_recovery);
                 p.held = (p.held || gate.held) && row.is_none();
+                p.listed |= p.queued(live).is_some();
                 p.out = None;
                 return true;
             }
             if !p.seen {
                 return true;
             }
-            if p.recovering || p.back_in_draft(live) {
+            if p.recovering || p.back_in_draft(live) || p.taken_back(live, gate) {
                 return false;
             }
             let (last, ran) = *p.out.get_or_insert((live.state.last_turn, !idle));
             // An idle agent that wrote a page since has had its turn.
             let over = ran || echo == Echo::Unloaded || live.state.last_turn != last;
-            !(idle && (over || p.run_ended(live)))
+            // One the user sends now goes to the run that starts for it.
+            !(idle && (over || p.run_ended(live) && !gate.starting))
         });
         if list.is_empty() {
             self.sessions.remove(&session);
@@ -363,6 +413,9 @@ struct Way {
     ran: bool,
     /// Written, and whether that turn still ran then.
     written: Option<bool>,
+    /// `Live` showed its write as one to resend or discard, or it in a
+    /// queue that stood still.
+    failed: bool,
     /// The `Index` tells the rest.
     told: bool,
 }
@@ -394,6 +447,17 @@ impl Underway {
                 any |= p.opens && !gate.held;
                 continue;
             };
+            let queued = p.queued(live).is_some();
+            if queued || p.row(live).is_some() {
+                way.failed = match queued {
+                    true => waits_for_user(live, gate),
+                    false => p.row(live).is_some_and(needs_recovery),
+                };
+            } else if way.failed && !gate.starting {
+                // Discarded, taken back, or sent again as another prompt.
+                way.told = true;
+                continue;
+            }
             let (turn, runs) = match live.state.turn {
                 TurnState::Running { turn, .. } => (Some(turn), true),
                 TurnState::Idle {} => (live.state.last_turn, false),
@@ -410,7 +474,7 @@ impl Underway {
                     true => started && working,
                     false => {
                         let steered = into || (way.ran && p.mode == SendMode::Steer);
-                        started || steered || p.run_ended(live) || ends(p)
+                        started || steered || p.run_ended(live) && !gate.starting || ends(p)
                     }
                 };
             }
@@ -521,6 +585,7 @@ mod tests {
     const GATE: Gate = Gate {
         held: false,
         asking_holds: false,
+        starting: false,
     };
 
     fn add(p: &mut Prompts, mode: SendMode) -> ActionId {
@@ -860,6 +925,105 @@ mod tests {
         assert_eq!(p.transcript(session(), &l, GATE).len(), 1);
         p.remove(session(), id);
         assert!(p.transcript(session(), &l, GATE).is_empty());
+    }
+
+    fn killed(at_ms: i64) -> RunState {
+        RunState::Ended {
+            run: RunSeq(1),
+            outcome: RunOutcome::Exited {
+                status: None,
+                signal: Some(9),
+            },
+            at_ms,
+            cut_turn: None,
+            cut_tasks: false,
+        }
+    }
+
+    const STARTING: Gate = Gate {
+        starting: true,
+        ..GATE
+    };
+
+    /// chasmd leaves what a run left in the queue as it died to the user,
+    /// until they send it now or write another prompt.
+    #[test]
+    fn a_prompt_behind_a_turn_waits_when_its_agent_dies() {
+        for ours in [true, false] {
+            let (mut u, mut p, mut l) = (Underway::default(), Prompts::default(), live());
+            running(&mut l, 1);
+            l.state.last_turn = Some(turn(1));
+            let id = match ours {
+                true => add(&mut p, SendMode::Queue),
+                false => chasm_client::new_action_id(),
+            };
+            l.queued.push(queued(id));
+            assert!(step(&mut p, &l).is_empty());
+            ended(&mut l, 1);
+            l.state.run = killed(i64::MAX);
+            assert!(step(&mut p, &l).is_empty(), "nothing sends it");
+            assert!(!follow(&mut u, &p, &l, false));
+
+            // Sent now, a run starts for it.
+            p.reconcile(session(), &l, STARTING, |_, _| Echo::Missing);
+            assert_eq!(p.transcript(session(), &l, STARTING).len(), 1);
+            l.queued.clear();
+            p.reconcile(session(), &l, STARTING, |_, _| Echo::Missing);
+            assert_eq!(p.transcript(session(), &l, STARTING).len(), 1, "written");
+        }
+
+        // One sent since has a run started for both.
+        let (mut p, mut l) = (Prompts::default(), live());
+        l.state.run = killed(1);
+        let ids = [(); 2].map(|_| chasm_client::new_action_id());
+        l.queued = ids.map(queued).to_vec();
+        l.queued[1].queued_ms = 2;
+        assert_eq!(step(&mut p, &l), [ids[0]]);
+
+        // Chasm restarts an agent it stopped for that.
+        l.queued.pop();
+        let RunState::Ended { outcome, .. } = &mut l.state.run else {
+            unreachable!()
+        };
+        *outcome = RunOutcome::Restarted {};
+        assert_eq!(step(&mut p, &l), [ids[0]]);
+    }
+
+    /// Archiving the session empties its queue.
+    #[test]
+    fn a_prompt_taken_out_of_a_dead_agent_s_queue_is_not_on_its_way() {
+        for blocked in [true, false] {
+            let (mut u, mut p, mut l) = (Underway::default(), Prompts::default(), live());
+            // Sent after the end, so a run could have taken it.
+            l.state.run = killed(if blocked { 0 } else { i64::MAX });
+            let id = add(&mut p, SendMode::Queue);
+            l.queued.push(QueuedPrompt {
+                queued_ms: 1,
+                ..queued(id)
+            });
+            l.resume_blocked = blocked.then(|| "changed".into());
+            assert!(step(&mut p, &l).is_empty());
+            assert!(!follow(&mut u, &p, &l, false));
+            l.queued.clear();
+            // Out of view, only the sidebar follows it.
+            assert!(!follow(&mut u, &p, &l, false));
+            assert!(step(&mut p, &l).is_empty());
+            assert!(p.sessions.is_empty());
+        }
+
+        // The chat left as it went out, before the resume was blocked.
+        let (mut p, mut l) = (Prompts::default(), live());
+        l.state.run = killed(0);
+        let id = add(&mut p, SendMode::Queue);
+        l.queued.push(QueuedPrompt {
+            queued_ms: 1,
+            ..queued(id)
+        });
+        assert_eq!(step(&mut p, &l), [id]);
+        l.resume_blocked = Some("changed".into());
+        l.queued.clear();
+        assert!(step(&mut p, &l).is_empty());
+        assert!(p.sessions.is_empty());
     }
 
     #[test]

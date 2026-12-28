@@ -59,6 +59,7 @@ impl Shell {
             let gate = Gate {
                 held: model.setups.iter().any(|op| op.session == Some(session)),
                 asking_holds: agent.is_some_and(|a| !a.harness.prompts_while_asking()),
+                starting: agent.is_some_and(|a| prompts::starting(&a.status)),
             };
             let working = agent.is_some_and(|a| a.status == SessionStatus::Working {});
             let topic = Topic::Live { session };

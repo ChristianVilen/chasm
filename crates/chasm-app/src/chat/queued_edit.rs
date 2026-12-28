@@ -17,6 +17,7 @@ use gpui::{
 use super::ChatView;
 use super::ui::{Cap, kbd};
 use crate::actions::Busy;
+use crate::actions::prompts::waits_for_user;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
@@ -34,7 +35,9 @@ impl ChatView {
             .filter(|q| !self.sent.iter().any(|p| p.id == q.action))
             // One that waits for nothing but its worktree has the header
             // to say so; one that can't go out needs its Send now.
-            .filter(|q| live.resume_blocked.is_some() || !super::sender::goes_on(q.source.as_ref()))
+            .filter(|q| {
+                !super::sender::goes_on(q.source.as_ref()) || waits_for_user(live, self.gate())
+            })
             .collect()
     }
 

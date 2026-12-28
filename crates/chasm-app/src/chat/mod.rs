@@ -2356,6 +2356,7 @@ impl ChatView {
         Gate {
             held: self.setup_row().is_some(),
             asking_holds: !self.harness().prompts_while_asking(),
+            starting: self.facts.as_ref().is_some_and(|f| f.starting),
         }
     }
 
