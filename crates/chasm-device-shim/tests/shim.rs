@@ -202,21 +202,23 @@ fn locking_a_device_stops_whatever_it_is_used_for() {
 
 #[test]
 fn an_act_settles_and_says_what_changed() {
+    let broke = |message: &str| {
+        What::Log(LogLine {
+            level: LogLevel::Error,
+            process: "app".into(),
+            message: message.into(),
+            ..LogLine::default()
+        })
+    };
     let mut script = script();
     script.rule(
         When::Tap("go".into()),
         [
             (0, What::Show("busy".into())),
             (700, What::Show("done".into())),
-            (
-                300,
-                What::Log(LogLine {
-                    level: LogLevel::Error,
-                    process: "app".into(),
-                    message: "it broke".into(),
-                    ..LogLine::default()
-                }),
-            ),
+            (300, broke("it broke")),
+            (300, broke("it's late")),
+            (300, broke("it broke")),
         ],
     );
     let run = Run::start(script);
@@ -231,7 +233,7 @@ fn an_act_settles_and_says_what_changed() {
             .collect()
     };
     assert_eq!(identifiers(&result.diff.added), ["finished"]);
-    assert_eq!(result.errors, ["app: it broke"]);
+    assert_eq!(result.errors, ["app: it broke (2 times)", "app: it's late"]);
 
     // What it was aimed at is gone now.
     assert_eq!(daemon.act(tap(2, "go")).stop, Stop::NotFound);

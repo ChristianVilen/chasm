@@ -23,7 +23,7 @@ use chasm_device_protocol::journal::{Crash, Cursor, Entry, Kinds};
 use chasm_device_protocol::{
     Act, Action, ActionResult, Actor, Button, Delivered, Doing, Edge, ElementRef, Expectation,
     Expected, Mods, Orientation, Outside, Point, Refusal, Selector, Side, Step, StepPart, Stop,
-    Target, Typed, UiTree, key_without_text,
+    Target, Typed, UiTree, count_errors, counted, key_without_text,
 };
 use chasm_protocol::{
     DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine, DeviceLogs,
@@ -1413,7 +1413,7 @@ impl Driver<'_> {
                 break;
             }
             let (waited, came) = self.wait_until(&|tree| holds(tree) || asks(tree), left())?;
-            result.errors.extend(waited.errors);
+            count_errors(&mut result.errors, waited.errors);
             result.stop = waited.stop;
             if came && arrived.is_some_and(|tree| self.stays(&tree, expect, before)) {
                 result.stop = Stop::Settled;
@@ -1423,7 +1423,7 @@ impl Driver<'_> {
             }
             if came {
                 let still = self.perform(Action::Wait { after: None }, left().max(1))?;
-                result.errors.extend(still.errors);
+                count_errors(&mut result.errors, still.errors);
                 result.stop = still.stop;
             }
             over = !came;
@@ -1495,7 +1495,7 @@ impl Driver<'_> {
                 _ => self.drag(to, on, true)?,
             };
             let mut result = self.perform(action, limit_ms)?;
-            errors.append(&mut result.errors);
+            count_errors(&mut errors, result.errors);
             result.errors = errors.clone();
             if !result.stop.ran_its_course() {
                 return Ok(self.with_changes(
@@ -1556,7 +1556,10 @@ impl Driver<'_> {
     ) -> DeviceReport {
         answer.errors = (result.errors.iter())
             .take(ERRORS)
-            .map(|e| self.plain(e, ERROR_TEXT))
+            .map(|e| match counted(e) {
+                (_, 1) => self.plain(e, ERROR_TEXT),
+                (e, times) => format!("{} ({times} times)", self.plain(e, ERROR_TEXT)),
+            })
             .collect();
         let more = result.errors.len().saturating_sub(ERRORS);
         let mut notes = Vec::new();

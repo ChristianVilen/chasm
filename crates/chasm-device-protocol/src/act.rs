@@ -218,7 +218,8 @@ pub struct ActionResult {
     /// Elements that kept changing and weren't waited for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub noisy: Vec<ElementRef>,
-    /// Crashes and logged errors since the action began, the first of them.
+    /// Crashes and logged errors since the action began, the first of them,
+    /// each once as [`count_errors`] has it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
 }
@@ -249,6 +250,30 @@ impl ActionResult {
         self.noisy.iter_mut().for_each(ElementRef::clip);
         self.errors.truncate(MAX_LISTED);
         self.errors.iter_mut().for_each(clip);
+    }
+}
+
+/// Adds `more` to `errors`. What is there already is counted, as in
+/// `it broke (3 times)`.
+pub fn count_errors(errors: &mut Vec<String>, more: impl IntoIterator<Item = String>) {
+    for error in more {
+        let (text, times) = counted(&error);
+        match errors.iter_mut().find(|e| counted(e).0 == text) {
+            Some(known) => {
+                let times = counted(known).1.saturating_add(times);
+                *known = format!("{text} ({times} times)");
+            }
+            None => errors.push(error),
+        }
+    }
+}
+
+/// An error of [`count_errors`] and how many times it came.
+pub fn counted(error: &str) -> (&str, u32) {
+    let count = |e: &str| e.strip_suffix(" times)")?.parse().ok();
+    match error.rsplit_once(" (") {
+        Some((text, end)) => count(end).map_or((error, 1), |times| (text, times)),
+        None => (error, 1),
     }
 }
 
@@ -392,4 +417,19 @@ fn bound_list<T>(items: &mut Vec<T>, bytes: usize, mut cost: impl FnMut(&mut T) 
         items.truncate(end);
     }
     over.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_that_come_again_are_counted() {
+        let mut errors = Vec::new();
+        let more = |all: &[&str]| all.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>();
+        count_errors(&mut errors, more(&["a", "b (x)", "a"]));
+        assert_eq!(errors, ["a (2 times)", "b (x)"]);
+        count_errors(&mut errors, more(&["b (x)", "a (3 times)"]));
+        assert_eq!(errors, ["a (5 times)", "b (x) (2 times)"]);
+    }
 }

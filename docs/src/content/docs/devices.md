@@ -42,7 +42,7 @@ Chasm records each run locally on your Mac: video, actions, errors, crashes, and
 Click the clock button (or run **Look back on device**) to open the timeline, or click **See what happened** after a crash.
 
 - Drag the track to scrub, and scroll or pinch to zoom. Press `Space` to play, `←` / `→` for frames, `⇧←` / `⇧→` for actions, and `Esc` or **Back to live** to return.
-- Toggle the log button for synced logs; click any line to jump there.
+- Toggle the log button for synced logs, which also show requests that couldn't connect; click any line to jump there.
 - Click **Add to message** to attach the frame, nearby actions, and logs to your draft, or **Show turn** / **Changes** to open the agent turn and diff.
 - Open the video button to replay past runs, delete one, or **Save this one to Downloads** as an MP4 (kept up to 20 runs or 14 days per device, 10 GB total).
 

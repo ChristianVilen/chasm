@@ -25,7 +25,7 @@ use chasm_device_protocol::journal::{
 };
 use chasm_device_protocol::{
     Act, Action, ActionResult, Actor, Aim, Delivered, Doing, Event, InputEvent, MAX_COPIED, Power,
-    Refusal, RequestId, Step, StepPart, Stop, UiTree, clip,
+    Refusal, RequestId, Step, StepPart, Stop, UiTree, clip, count_errors,
 };
 use chasm_run::fence::{Fence, StaleEpoch};
 
@@ -910,11 +910,9 @@ impl Shim {
     fn note_error(&self, mut error: String) {
         self.secrets.known().hide(&mut error);
         clip(&mut error);
-        if let Some(errors) = &mut *lock(&self.errors)
-            && errors.len() < MAX_ERRORS
-            && !errors.contains(&error)
-        {
-            errors.push(error);
+        if let Some(errors) = &mut *lock(&self.errors) {
+            count_errors(errors, [error]);
+            errors.truncate(MAX_ERRORS);
         }
     }
 

@@ -50,6 +50,8 @@ chasm device wait --expect-gone "Loading" --limit 60
   what the app printed if `chasm device launch` started it. Debug messages
   aren't kept. After a crash, `logs --find crash` has the app's own code it was
   in, with file and line, and the path of the report.
+- A request that couldn't connect, timed out or got a bad certificate is an
+  error there. A 401 or 500 isn't: log it in the app.
 - If iOS asks something, as after `open-url`, tap a button of the question
   first.
 - `chasm device source e12` says which file and line made an element, with what
