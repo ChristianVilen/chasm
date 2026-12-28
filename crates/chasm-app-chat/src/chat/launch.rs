@@ -2034,7 +2034,8 @@ impl ChatView {
                 let multi_host = crate::hosts::HostRegistry::try_global(cx)
                     .is_some_and(|r| r.read(cx).is_multi_host());
                 if multi_host {
-                    rows.extend(cross_host_location_rows(&current_host, &query, cx));
+                    let project = facts.project_name.as_deref().unwrap_or_default();
+                    rows.extend(cross_host_location_rows(&current_host, project, &query, cx));
                     return rows;
                 }
                 let shown = |w: &ProjectWorktree| {
@@ -3229,9 +3230,11 @@ impl ChatView {
 
 /// The location list over every machine, each with its rows under it:
 /// `current_host` first, or with a query the machine with the best match,
-/// and its best row first.
+/// and its best row first. `project` is the draft's own, whose files a
+/// server can take.
 fn cross_host_location_rows(
     current_host: &crate::hosts::HostId,
+    project: &str,
     query: &str,
     cx: &App,
 ) -> Vec<PickRow> {
@@ -3285,7 +3288,7 @@ fn cross_host_location_rows(
                 && let crate::hosts::HostId::Remote(server_id) = &host_id
             {
                 add(
-                    &[&host_name, "use current files copy"],
+                    &[&host_name, project, "use current files copy"],
                     None,
                     PickRow::new(
                         Pick::UseCurrentFiles(server_id.clone()),
@@ -4876,6 +4879,17 @@ mod tests {
                 origin: Some(report.to_string_lossy().into_owned()),
             }]
         );
+    }
+
+    #[gpui::test]
+    fn the_projects_name_finds_its_current_files(cx: &mut gpui::TestAppContext) {
+        let (_, _, _, mut cx) = beside_a_server(cx, false);
+        cx.update(|_, cx| {
+            let here = crate::hosts::HostId::Local;
+            let rows = cross_host_location_rows(&here, "trail-tiles", "trail", cx);
+            let offered = |row: &PickRow| matches!(row.pick, Some(Pick::UseCurrentFiles(_)));
+            assert!(rows.iter().any(offered));
+        });
     }
 
     /// The files a failed launch sent are asked for again, and the user can
