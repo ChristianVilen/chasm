@@ -519,6 +519,11 @@ impl AutomationEditor {
         if !self.can_save() {
             return;
         }
+        let prompt = self.prompt.read(cx).text_to_send();
+        if prompt != self.draft.prompt {
+            self.draft.prompt = prompt.to_owned();
+            self.show_draft(cx);
+        }
         let Some(change) = self.draft.change() else {
             return;
         };

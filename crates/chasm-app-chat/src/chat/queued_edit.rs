@@ -108,6 +108,7 @@ impl ChatView {
 
     /// Saves the edit into its prompt; nothing while it is empty.
     pub(super) fn save_queued_edit(&mut self, cx: &mut Context<Self>) {
+        self.leave_out_empty_item(cx);
         let session = self.session;
         if self.actions.update(cx, |a, cx| a.save_edit(session, cx)) {
             self.marking.memory.clear();

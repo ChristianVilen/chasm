@@ -2647,6 +2647,7 @@ impl ChatView {
             return;
         };
         if self.answered(&request, qi) {
+            self.leave_out_empty_item(cx);
             self.advance(&request, &questions, cx);
         }
     }
@@ -2698,6 +2699,9 @@ impl ChatView {
     }
 
     fn submit(&mut self, request: &RequestId, questions: &[Question], cx: &mut Context<Self>) {
+        if self.answering.as_ref().is_some_and(|(r, _)| r == request) {
+            self.leave_out_empty_item(cx);
+        }
         let mut picks = self.picks.get(request).cloned().unwrap_or_default();
         picks.resize(questions.len(), Vec::new());
         self.answer(request, questions, picks, cx);

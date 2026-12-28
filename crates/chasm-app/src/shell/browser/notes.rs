@@ -227,7 +227,7 @@ impl Browser {
         if !self.notes.has_room() {
             return;
         }
-        let text = self.editor.read(cx).text().trim().to_owned();
+        let text = self.editor.read(cx).text_to_send().trim().to_owned();
         if text.is_empty() {
             self.error = Some("Write a comment first.".into());
             cx.notify();
@@ -342,7 +342,7 @@ impl Browser {
         let Some(id) = self.notes.editing.take() else {
             return;
         };
-        let text = self.row_editor.read(cx).text().trim().to_owned();
+        let text = self.row_editor.read(cx).text_to_send().trim().to_owned();
         if save
             && !text.is_empty()
             && let Some(i) = self.notes.index(id)

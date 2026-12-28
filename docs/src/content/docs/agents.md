@@ -29,7 +29,7 @@ Type `/` at the start of a prompt for harness commands, skills, and Chasm's buil
 
 To quote an agent's reply, highlight the text and press `>` (or click the floating quote button). It goes into your draft as a blockquote.
 
-Press `Shift+Enter` for a new line. In a Markdown list it starts the next item: a bullet, an unchecked checkbox or the next number, with the numbers after it moved up. `Backspace` right after takes the marker out, and `Shift+Enter` in an empty item ends the list, or goes out a level in a nested one. Comments on changes and on pages, automation prompts and other fields for an agent do the same.
+Press `Shift+Enter` for a new line. In a Markdown list it starts the next item: a bullet, an unchecked checkbox or the next number, with the numbers after it moved up. `Backspace` right after takes the marker out, and `Shift+Enter` in an empty item ends the list, or goes out a level in a nested one. If you send right after a new item started, the empty item is left out. Comments on changes and on pages, automation prompts and other fields for an agent do the same.
 
 ### Files, images and long text
 

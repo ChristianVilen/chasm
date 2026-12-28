@@ -2268,6 +2268,7 @@ impl ChatView {
             return;
         }
         self.adopt_recalled(cx);
+        self.leave_out_empty_item(cx);
         if self.manual_compact(self.editor.read(cx).text()) {
             if self.compact_hint(cx).is_none() {
                 let session = self.session;
@@ -2300,6 +2301,24 @@ impl ChatView {
             // Sent images are drawn as they went; their marks are done.
             self.marking.memory.clear();
             self.follow_sent(cx);
+        }
+    }
+
+    /// Takes an empty list item that came by itself off the end of what is
+    /// about to be sent. The editor follows as it syncs.
+    pub(super) fn leave_out_empty_item(&mut self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let text = editor.text_to_send();
+        if text.len() == editor.text().len() {
+            return;
+        }
+        let text = text.to_owned();
+        if let Some((request, qi)) = self.answering.clone() {
+            self.own_edited(&request, qi, &text, cx);
+        } else {
+            let session = self.session;
+            self.actions
+                .update(cx, |a, cx| a.composed(session, &text, cx));
         }
     }
 

@@ -296,7 +296,7 @@ impl ChatView {
         }
         let answer = match option {
             Some(i) => &q.options[i],
-            None => self.async_answers[&q.id].read(cx).text(),
+            None => self.async_answers[&q.id].read(cx).text_to_send(),
         }
         .trim();
         if answer.is_empty() {

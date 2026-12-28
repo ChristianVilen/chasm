@@ -137,7 +137,11 @@ impl NewChat {
         if editor.is_composing() || editor.is_read_only() {
             return;
         }
-        let typed = self.take_typed(cx);
+        let text = editor.text_to_send().to_owned();
+        let typed = Typed {
+            text,
+            ..self.take_typed(cx)
+        };
         if typed.is_blank() {
             return self.put_back(typed, cx);
         }

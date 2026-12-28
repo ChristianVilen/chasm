@@ -153,7 +153,7 @@ impl ChatView {
             let Some(editor) = self.denial_feedback.get(request) else {
                 return;
             };
-            let text = editor.read(cx).text().trim();
+            let text = editor.read(cx).text_to_send().trim();
             if text.is_empty()
                 || !self.is_claude()
                 || !self.deny(request, Some(text.to_owned()), cx)

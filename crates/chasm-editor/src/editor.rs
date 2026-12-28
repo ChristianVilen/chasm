@@ -622,6 +622,13 @@ impl Editor {
         self.buffer.text()
     }
 
+    /// The text as it is sent or saved: without an empty list item at its
+    /// end that came by itself (see [`Editor::continue_lists`]) and was the
+    /// last edit. A marker the user typed stays.
+    pub fn text_to_send(&self) -> &str {
+        self.buffer.text_to_send()
+    }
+
     /// Enables the right-click menu (Cut, Copy, Paste, Select All), drawn by
     /// `renderer`.
     pub fn set_context_menu(&mut self, renderer: ContextMenuRenderer) {

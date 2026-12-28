@@ -475,6 +475,35 @@ mod tests {
     }
 
     #[test]
+    fn only_an_empty_item_that_came_by_itself_and_last_is_not_sent() {
+        for (before, sent) in [
+            ("- a|", "- a"),
+            ("1. [x] a|\n", "1. [x] a"),
+            ("- a\n    - |", "- a"),
+            ("- a @file|", "- a @file"),
+            ("```\nx\n```\n- a|", "```\nx\n```\n- a"),
+            // Something is after it, or it is a plain line break.
+            ("- a|\n- b", "- a\n- \n- b"),
+            ("- one| two", "- one\n- two"),
+            ("```\n- a|", "```\n- a\n"),
+        ] {
+            let mut b = buffer(before);
+            b.new_line_in_lists();
+            // Moving the caret changes nothing.
+            b.select_range(0..0, false);
+            assert_eq!(b.text_to_send(), sent, "{before:?}");
+        }
+        // Typed ones are sent, also over one that came by itself.
+        assert_eq!(buffer("- |").text_to_send(), "- ");
+        assert_eq!(buffer("- a\n- |").text_to_send(), "- a\n- ");
+        let mut b = buffer("- a|");
+        b.new_line_in_lists();
+        b.backspace();
+        b.insert("- ");
+        assert_eq!(b.text_to_send(), "- a\n- ");
+    }
+
+    #[test]
     fn backspace_takes_out_only_a_marker_that_came_by_itself() {
         for (before, after) in [
             ("- a|", "- a\n|"),

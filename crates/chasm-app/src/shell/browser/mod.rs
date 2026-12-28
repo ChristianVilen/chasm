@@ -1730,7 +1730,7 @@ impl Browser {
             } => Some(crop),
             _ => None,
         };
-        let comment = self.editor.read(cx).text().trim().to_owned();
+        let comment = self.editor.read(cx).text_to_send().trim().to_owned();
         if card.is_some() && comment.is_empty() {
             self.error = Some("Write a comment first.".into());
             cx.notify();

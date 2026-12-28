@@ -292,7 +292,7 @@ impl ChangesView {
     /// text. One that edits a saved comment has its id.
     fn draft_comment(&self, cx: &App) -> Option<Comment> {
         let drafting = self.drafting.as_ref()?;
-        let text = self.editor.read(cx).text().trim().to_owned();
+        let text = self.editor.read(cx).text_to_send().trim().to_owned();
         (!text.is_empty()).then(|| Comment {
             id: drafting.edit.unwrap_or(self.next_id + 1),
             scope: drafting.scope.clone(),

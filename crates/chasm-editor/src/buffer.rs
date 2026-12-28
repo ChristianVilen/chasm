@@ -384,6 +384,20 @@ impl Buffer {
         true
     }
 
+    /// The text without an empty list item at its end, if a new line put
+    /// that in and nothing was edited since.
+    pub(crate) fn text_to_send(&self) -> &str {
+        match &self.auto_marker {
+            Some((revision, marker))
+                if *revision == self.revision && self.text[marker.end..].trim().is_empty() =>
+            {
+                // With the line break before it.
+                &self.text[..marker.start.saturating_sub(1)]
+            }
+            _ => &self.text,
+        }
+    }
+
     /// Applies `edit` as an undo step of its own.
     fn edit_list(&mut self, edit: ListEdit) {
         let before = self.selection;

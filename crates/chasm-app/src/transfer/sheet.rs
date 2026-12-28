@@ -520,7 +520,7 @@ impl TransferSheet {
                 if !matches!(event, EditorEvent::Edited) {
                     return;
                 }
-                let text = editor.read(cx).text().to_owned();
+                let text = editor.read(cx).text_to_send().to_owned();
                 if let ActiveFlow::UseCurrentFiles(m) = &mut this.flow {
                     let effects = m.apply(UseCurrentFilesEvent::SetPrompt(text));
                     this.dispatch(effects, cx);
