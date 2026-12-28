@@ -2009,43 +2009,54 @@ impl ChatView {
         div()
             .debug_selector(|| "unsent".to_owned())
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_end()
             .gap(style::space::S4)
             .ty(style::ty::CAPTION)
             .child(
-                icon(Icon::StatusFailed, style::icon::I13)
-                    .flex_none()
-                    .text_color(style::fail()),
+                // Too narrow for both, the buttons go under it.
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S4)
+                    .mr(style::space::S4)
+                    .text_color(style::fail())
+                    .child(
+                        icon(Icon::StatusFailed, style::icon::I13)
+                            .flex_none()
+                            .text_color(style::fail()),
+                    )
+                    .child(div().min_w_0().child(why)),
             )
             .child(
                 div()
-                    .min_w_0()
-                    .mr(style::space::S4)
-                    .text_color(style::fail())
-                    .child(why),
+                    .flex_none()
+                    .flex()
+                    .gap(style::space::S4)
+                    .child(resend.when(enabled, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            let row = row.clone();
+                            this.actions.update(cx, |a, cx| {
+                                let text = row.text.unwrap_or_default();
+                                a.resend(session, row.intent_id, text, row.attachments, cx)
+                            });
+                        }))
+                    }))
+                    .child(discard.when(enabled, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            let intent_id = discarded.clone();
+                            this.actions.update(cx, |a, cx| {
+                                a.act(
+                                    Busy::Outbox(session, intent_id.clone()),
+                                    Action::Discard { session, intent_id },
+                                    cx,
+                                )
+                            });
+                        }))
+                    })),
             )
-            .child(resend.when(enabled, |b| {
-                b.on_click(cx.listener(move |this, _, _, cx| {
-                    let row = row.clone();
-                    this.actions.update(cx, |a, cx| {
-                        let text = row.text.unwrap_or_default();
-                        a.resend(session, row.intent_id, text, row.attachments, cx)
-                    });
-                }))
-            }))
-            .child(discard.when(enabled, |b| {
-                b.on_click(cx.listener(move |this, _, _, cx| {
-                    let intent_id = discarded.clone();
-                    this.actions.update(cx, |a, cx| {
-                        a.act(
-                            Busy::Outbox(session, intent_id.clone()),
-                            Action::Discard { session, intent_id },
-                            cx,
-                        )
-                    });
-                }))
-            }))
     }
 
     /// Prompts not in the transcript: those of [`Self::unsent_prompts`],
