@@ -15,7 +15,7 @@
 //! Codex takes approvals on each new turn. Agy takes them at launch
 //! and restarts when switching between asking and bypassing.
 
-use chasm_model::{AgentMode, ApprovalMode};
+use chasm_model::{AgentMode, ApprovalMode, RunState};
 use chasm_protocol::{Action, Preset, StartDefaults};
 use chasm_ui::menu::MenuItem;
 use chasm_ui::tip::Beside as _;
@@ -506,6 +506,7 @@ impl ChatView {
             .and_then(|f| f.mode)
             .map(|m| m.as_str().to_owned())
             .or_else(|| Hand::shown(self.handed.mode.as_ref(), reported.as_ref()));
+        let reported = reported.or_else(|| self.reported.mode());
         let view = self.or_set(SettingView::of(reported, chosen.clone()), |d| &d.mode);
         match self
             .facts
@@ -859,6 +860,7 @@ impl ChatView {
         let chosen = (self.facts.as_ref())
             .and_then(|f| f.effort.clone())
             .or_else(|| Hand::shown(self.handed.effort.as_ref(), reported.as_ref()));
+        let reported = reported.or_else(|| self.reported.effort());
         shown(&SettingView::of(reported, chosen), self.default_effort(cx))
     }
 
@@ -1453,6 +1455,49 @@ impl There {
     }
 }
 
+/// The effort and mode the agent last reported, and the runs that did. A new
+/// run says its own only some time after it starts, Claude's effort not
+/// before its first turn, and until then the last run's show rather than the
+/// defaults. An effort goes with its model.
+#[derive(Default)]
+pub(super) struct Reported {
+    model: Option<String>,
+    effort: Option<(chasm_model::RunSeq, String)>,
+    mode: Option<(chasm_model::RunSeq, String)>,
+}
+
+impl Reported {
+    /// Notes what the agent reports in `live`.
+    pub(super) fn note(&mut self, live: &chasm_model::LiveState) {
+        let run = match &live.run {
+            RunState::NotStarted {} => return *self = Self::default(),
+            RunState::Running { run } | RunState::Ended { run, .. } => *run,
+        };
+        if self.model != live.model {
+            self.model.clone_from(&live.model);
+            self.effort = None;
+        }
+        for (held, now) in [
+            (&mut self.effort, &live.effort),
+            (&mut self.mode, &live.mode),
+        ] {
+            match now {
+                Some(now) => *held = Some((run, now.clone())),
+                // Taken back by the run that reported it, it is gone.
+                None => drop(held.take_if(|(by, _)| *by == run)),
+            }
+        }
+    }
+
+    fn effort(&self) -> Option<String> {
+        self.effort.as_ref().map(|(_, effort)| effort.clone())
+    }
+
+    fn mode(&self) -> Option<String> {
+        self.mode.as_ref().map(|(_, mode)| mode.clone())
+    }
+}
+
 /// The effort and mode chasmd gave the agent that it hasn't reported yet.
 ///
 /// The `Index` names a choice until chasmd gives it to the agent's run,
@@ -1953,6 +1998,41 @@ pub(super) mod tests {
                 .map(str::to_owned)
         });
         assert!(notice.unwrap().starts_with("Couldn't change the effort"));
+    }
+
+    /// A resumed agent says its effort and mode some time after it starts:
+    /// until then the last ones show, not the defaults.
+    #[test]
+    fn what_the_agent_reported_shows_until_its_next_run_tells() {
+        use chasm_model::{LiveState, RunSeq};
+        let state = |run, model: &str, effort: Option<&str>| LiveState {
+            run: RunState::Running { run: RunSeq(run) },
+            model: Some(model.to_owned()),
+            effort: effort.map(str::to_owned),
+            ..LiveState::default()
+        };
+        let mut reported = Reported::default();
+        let mut shown = |state: LiveState| {
+            reported.note(&state);
+            reported.effort()
+        };
+        let high = Some("high".to_owned());
+        assert_eq!(shown(state(1, "a", Some("high"))), high);
+        assert_eq!(shown(state(2, "a", None)), high);
+        // The mode may come before the effort.
+        let mode = Some("plan".to_owned());
+        assert_eq!(
+            shown(LiveState {
+                mode,
+                ..state(2, "a", None)
+            }),
+            high
+        );
+        // Another model may take none.
+        assert_eq!(shown(state(2, "b", None)), None);
+        assert_eq!(shown(state(3, "b", Some("low"))), Some("low".to_owned()));
+        // Taken back by the run that reported it.
+        assert_eq!(shown(state(3, "b", None)), None);
     }
 
     #[test]

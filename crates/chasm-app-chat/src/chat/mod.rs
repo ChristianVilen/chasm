@@ -346,6 +346,8 @@ pub struct ChatView {
     /// The effort and mode the `Index` stopped naming once chasmd gave
     /// them to the agent, shown until the agent reports another.
     handed: settings::Handed,
+    /// What the agent last reported of its effort and mode.
+    reported: settings::Reported,
     /// The run that starts for the prompts in [`Self::sent`], from their
     /// send on.
     restart: Option<model::Restart>,
@@ -1042,6 +1044,7 @@ impl ChatView {
             start_defaults: HashMap::new(),
             there: settings::There::default(),
             handed: settings::Handed::default(),
+            reported: settings::Reported::default(),
             restart: None,
             rechecking: false,
             awaits_agent: false,
@@ -1500,6 +1503,10 @@ impl ChatView {
         match &live {
             Some(live) => self.wakeups_changed(&live.wakeups),
             None => self.wakeup_menu = false,
+        }
+        match &live {
+            Some(live) => self.reported.note(&live.state),
+            None => self.reported = settings::Reported::default(),
         }
         // The dock and composer follow the rest of `Live`.
         if self.live_shown != live {
