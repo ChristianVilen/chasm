@@ -318,8 +318,6 @@ pub struct ChatView {
     /// Where the composer, or its preview, starts, as last painted: its
     /// top edge, across the chat's width.
     composer_edge: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-    #[cfg(test)]
-    preview_line: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// The first Esc of an Esc Esc, while the next one would open the
     /// rewind dock.
     esc: rewind_keys::EscPair,
@@ -772,10 +770,7 @@ impl ChatView {
             this.actions_shown = shown;
             this.unlock_if_let_go(cx);
             this.recheck_attachments(cx);
-            // A read-only chat shows no editor; it catches up once shown.
-            if this.mode != Mode::ReadOnly {
-                this.sync_editor(cx);
-            }
+            this.sync_editor(cx);
             cx.notify();
         })
         .detach();
@@ -1013,8 +1008,6 @@ impl ChatView {
             stash_open: false,
             stash_tab_hovered: false,
             composer_edge: Rc::default(),
-            #[cfg(test)]
-            preview_line: Rc::default(),
             esc: rewind_keys::EscPair::default(),
             rewinding: None,
             latest_reply: None,

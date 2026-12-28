@@ -332,13 +332,6 @@ impl Completing {
     }
 }
 
-/// The composer's padding above and below its text, and the rows it
-/// shows at least, in design pixels: the editor's, and the preview an
-/// inactive pane draws in its place, which takes its exact height.
-const PAD_TOP: f32 = 11.;
-const PAD_BOTTOM: f32 = 4.;
-const MIN_ROWS: usize = 2;
-
 /// The composer's text style.
 pub(super) fn editor_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::current();
@@ -347,9 +340,9 @@ pub(super) fn editor_style() -> EditorStyle {
         font_size: style::ty::BODY.design_size(),
         line_height: style::ty::BODY.design_line(),
         padding_x: px(14.),
-        padding_top: px(PAD_TOP),
-        padding_bottom: px(PAD_BOTTOM),
-        grow_rows: Some((MIN_ROWS, 12)),
+        padding_top: px(11.),
+        padding_bottom: px(4.),
+        grow_rows: Some((2, 12)),
         ..palette.editor_style()
     }
 }
@@ -2459,6 +2452,54 @@ impl ChatView {
         }
     }
 
+    /// Gives the editor the placeholder for what the composer writes now,
+    /// `answering` a form's question or not. Returns it while it shows.
+    fn show_placeholder(
+        &self,
+        answering: bool,
+        follow_up: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<SharedString> {
+        let draft = self.actions.read(cx).composing(self.session);
+        let bare = if answering {
+            self.editor.read(cx).text().is_empty() && !self.has_shown_attachments(cx)
+        } else {
+            self.blank_follow_up(cx) && draft.is_none_or(|d| d.text().is_empty())
+        };
+        // An agent that moves has a chat already, and takes a follow-up.
+        let opening = self.setup_row().filter(|row| row.moves.is_none());
+        let placeholder = if !bare {
+            SharedString::default()
+        } else if answering {
+            match self.beside_workers() {
+                Some(agent) => format!("Type your own answer to {agent}").into(),
+                None => "Type your own answer".into(),
+            }
+        } else if self.editing.is_some() {
+            self.placeholder(follow_up, cx)
+        } else if let Some(row) = opening {
+            let waiting = match self.live_ref(cx) {
+                Some(l) => !l.queued.is_empty(),
+                None => self.opening(cx).is_some(),
+            };
+            // While it runs, the button says when the prompt goes.
+            SharedString::from(if waiting {
+                "Add more while you wait"
+            } else if row.stopped() {
+                "Write the first prompt"
+            } else {
+                "Write the first prompt while the branch opens"
+            })
+        } else if self.needs_agent(cx) {
+            "Write the first prompt while you set up".into()
+        } else {
+            self.placeholder(follow_up, cx)
+        };
+        self.editor
+            .update(cx, |e, _| e.sync_placeholder(placeholder.clone()));
+        bare.then_some(placeholder)
+    }
+
     pub(super) fn composer(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let chips = self.chips(window, cx);
         let turn = Turn::of(self.live_ref(cx));
@@ -2619,10 +2660,6 @@ impl ChatView {
                 .debug_selector(|| "composer-action".to_owned())
                 .into_any_element()
         };
-        // An agent that moves has a chat already, and takes a follow-up.
-        let opening = self.setup_row().is_some_and(|row| row.moves.is_none());
-        // While it runs, the button says when the prompt goes.
-        let setup_stopped = self.setup_row().is_some_and(|row| row.stopped());
         let hint: Option<AnyElement> = if turn.unsupported && !editing {
             Some(hint_text(
                 "Deny the request or interrupt to go on",
@@ -2673,42 +2710,7 @@ impl ChatView {
         } else {
             None
         };
-        let bare = match &answering {
-            Some(_) => self.editor.read(cx).text().is_empty() && !self.has_shown_attachments(cx),
-            None => empty && draft.is_none_or(|d| d.text().is_empty()),
-        };
-        let placeholder_for_editor = if !bare {
-            SharedString::default()
-        } else {
-            match &answering {
-                Some(_) => match self.beside_workers() {
-                    Some(agent) => format!("Type your own answer to {agent}").into(),
-                    None => SharedString::from("Type your own answer"),
-                },
-                None if editing => self.placeholder(follow_up, cx),
-                _ if opening => {
-                    let waiting = match self.live_ref(cx) {
-                        Some(l) => !l.queued.is_empty(),
-                        None => self.opening(cx).is_some(),
-                    };
-                    SharedString::from(if waiting {
-                        "Add more while you wait"
-                    } else if setup_stopped {
-                        "Write the first prompt"
-                    } else {
-                        "Write the first prompt while the branch opens"
-                    })
-                }
-                None if self.needs_agent(cx) => {
-                    SharedString::from("Write the first prompt while you set up")
-                }
-                None => self.placeholder(follow_up, cx),
-            }
-        };
-        self.editor.update(cx, |e, _| {
-            e.sync_placeholder(placeholder_for_editor.clone())
-        });
-        let placeholder_label = bare.then_some(placeholder_for_editor);
+        let placeholder_label = self.show_placeholder(answering.is_some(), follow_up, cx);
         let squeeze = self.foot_squeeze(window, cx);
         // A create on its way took the agent's settings as they were.
         let settable = can_act && !self.launching();
@@ -2958,21 +2960,26 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// A read-only chat's composer, dimmed and inert (`.apv-comp`): the
-    /// draft or a placeholder, and what the session waits on. A click
+    /// A read-only chat's composer, dimmed and inert (`.apv-comp`): what
+    /// the active one writes, drawn by the same editor so that it looks the
+    /// same and keeps its height, and what the session waits on. A click
     /// anywhere in the pane makes the chat the active one.
-    pub(super) fn composer_preview(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn composer_preview(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chips = self.chips(window, cx);
+        let answering = (self.answering.as_ref()).and_then(|(request, qi)| {
+            let (question, n) = self.open_question(request, *qi, cx)?;
+            Some(answer_band(*qi, &question, n))
+        });
+        let turn = Turn::of(self.live_ref(cx));
+        let follow_up = self.show_follow_up(&turn);
+        self.show_placeholder(answering.is_some(), follow_up, cx);
         let squeeze = self.foot_squeeze(window, cx);
         let live = self.live_ref(cx);
-        let turn = Turn::of(live);
-        let follow_up = self.show_follow_up(&turn);
         let waiting = live.map_or(0, |l| l.state.open_requests.len());
-        let draft = self
-            .actions
-            .read(cx)
-            .composing(self.session)
-            .map(|d| attachments::with_summary(d.text().trim(), d.attachments()))
-            .filter(|t| !t.is_empty());
         let status = (waiting > 0).then(|| {
             hint_text(
                 if waiting == 1 {
@@ -2984,74 +2991,24 @@ impl ChatView {
             )
         });
         let editing = self.editing.is_some();
-        let follow_up_action = follow_up && !editing;
+        let follow_up_action = follow_up && !editing && self.blank_follow_up(cx);
         let action = if follow_up_action {
             let key = keymap::composer_shortcut("stop", cx);
             stop_button(key, self.stoppable(&turn), Press::Idle)
         } else {
-            let key = keymap::prompt_keys(cx).primary;
-            let label = if editing { "Save" } else { "Send" };
-            send_button("send", label, key, None, Press::Idle)
-        };
-        // GPUI rounds measured editor heights up to a device pixel, but
-        // fixed heights to the nearest one. Match the editor so switching
-        // panes keeps the bottom of the transcript in place.
-        let style =
-            chasm_ui::theme::zoom_editor(editor_style(), chasm_ui::theme::zoom(cx)).snapped(window);
-        let height = style.line_height * MIN_ROWS as f32 + style.padding_top + style.padding_bottom;
-        let scale = window.scale_factor();
-        let body = div().h((height * scale).ceil() / scale).overflow_hidden();
-        let body = if let Some(draft) = draft {
-            body.pt(style::r(PAD_TOP))
-                .px(style::space::S14)
-                .ty(style::ty::BODY)
-                .text_color(style::text())
-                .child(draft)
-        } else {
-            // A text child's box snaps to device pixels apart from the
-            // padding, which the editor keeps fractional until glyph paint.
-            let label = self.placeholder(follow_up, cx);
-            #[cfg(test)]
-            let preview_line = self.preview_line.clone();
-            body.child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| {
-                        let mut origin =
-                            bounds.origin + gpui::point(style.padding_x, style.padding_top);
-                        let width = (bounds.size.width - style.padding_x * 2.).max(px(1.));
-                        let mut run = window.text_style().to_run(label.len());
-                        run.font = style.font;
-                        run.color = style.faint;
-                        let lines = window
-                            .text_system()
-                            .shape_text(label, style.font_size, &[run], Some(width), None)
-                            .unwrap_or_default();
-                        #[cfg(test)]
-                        preview_line.set(Some(gpui::Bounds::new(
-                            origin,
-                            gpui::size(width, style.line_height),
-                        )));
-                        for line in lines {
-                            line.paint(
-                                origin,
-                                style.line_height,
-                                gpui::TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            )
-                            .ok();
-                            origin.y += line.size(style.line_height).height;
-                        }
-                    },
-                )
-                .size_full(),
-            )
+            let keys = keymap::prompt_keys(cx);
+            let label = match (turn.running, keys.mode) {
+                _ if editing => "Save",
+                (Some(_), SendMode::Steer) => "Steer",
+                _ if follow_up => "Queue",
+                _ => "Send",
+            };
+            send_button("send", label, keys.primary, None, Press::Idle)
         };
         div()
             .id("composer-preview")
-            .flex_none()
+            .flex_shrink(1.)
+            .min_h_0()
             .w_full()
             .flex()
             .flex_col()
@@ -3061,32 +3018,45 @@ impl ChatView {
             .gap(style::space::S8)
             .opacity(0.55)
             .cursor_pointer()
-            .child(composer_box(
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(editing.then(|| self.edit_band(false, true, cx)))
-                    .children(self.launch_rows(false, cx))
-                    .child(body)
-                    .into_any_element(),
-                foot(
-                    live,
-                    self.harness(),
-                    true,
-                    self.model_pill(false, true, cx),
-                    Some(attach_mark(false).into_any_element()),
-                    None,
-                    [
-                        self.mode_pill(false, squeeze, cx),
-                        self.effort_pill(false, squeeze, cx),
-                        self.speed_pill(false, squeeze, cx),
-                    ],
-                    status,
-                    action_slot(action.into_any_element(), follow_up_action, None, cx)
+            .child(
+                composer_box(
+                    div()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        // A press only selects the pane.
+                        .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                            this.allow_mark_seen();
+                            cx.stop_propagation();
+                        }))
+                        .when(editing && answering.is_none(), |b| {
+                            b.child(self.edit_band(false, true, cx))
+                        })
+                        .children(answering)
+                        .children(self.launch_rows(false, cx))
+                        .children(chips)
+                        .child(div().min_h_0().child(self.editor.clone()))
                         .into_any_element(),
-                    self.foot_room.track(cx.entity_id()),
-                ),
-            ))
+                    foot(
+                        live,
+                        self.harness(),
+                        true,
+                        self.model_pill(false, true, cx),
+                        Some(attach_mark(false).into_any_element()),
+                        None,
+                        [
+                            self.mode_pill(false, squeeze, cx),
+                            self.effort_pill(false, squeeze, cx),
+                            self.speed_pill(false, squeeze, cx),
+                        ],
+                        status,
+                        action_slot(action.into_any_element(), follow_up_action, None, cx)
+                            .into_any_element(),
+                        self.foot_room.track(cx.entity_id()),
+                    ),
+                )
+                .min_h_0(),
+            )
             .into_any_element()
     }
 

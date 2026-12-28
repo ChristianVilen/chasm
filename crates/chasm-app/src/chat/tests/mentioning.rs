@@ -270,3 +270,38 @@ fn text_composed_against_a_chip_is_set_apart_once_committed(cx: &mut TestAppCont
     cx.simulate_keystrokes(chasm_editor::secondary!("z"));
     assert_eq!(text(&chat, cx), mention);
 }
+
+#[gpui::test]
+fn a_pane_without_focus_shows_the_draft_as_it_is_now(cx: &mut TestAppContext) {
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
+    let mention = chasm_model::session_mention(crate::sidebar::model::tests::id(9));
+    let first = format!("go on from {mention}");
+    let lives = (1..=3).map(|n| (n, live(1, ""))).collect();
+    serve_live(cx, lives, 0);
+    let write = |draft: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            Actions::global(cx).update(cx, |a, cx| a.composed(session(2), draft, cx))
+        });
+        cx.run_until_parked();
+    };
+    // Written elsewhere, such as in another window.
+    for draft in [first.clone(), format!("{first} and {mention}")] {
+        write(&draft, cx);
+        assert_eq!(text(&chats[1], cx), draft);
+        assert_eq!(
+            editor_chips(&chats[1], cx).len(),
+            draft.matches(&mention).count()
+        );
+        let kept = cx.update(|_, cx| {
+            let actions = Actions::global(cx);
+            actions
+                .read(cx)
+                .draft(session(2))
+                .unwrap()
+                .text()
+                .to_owned()
+        });
+        assert_eq!(kept, draft);
+    }
+}
