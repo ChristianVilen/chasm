@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::time::Instant;
 
 use gpui::{
@@ -12,8 +12,6 @@ use crate::actions::draft::SAVE_DELAY;
 thread_local! {
     /// How many times each chat rendered on this thread.
     pub static RENDERS: RefCell<HashMap<EntityId, usize>> = RefCell::default();
-    /// How many rows of completion menus were built on this thread.
-    pub static MENU_ROWS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// How many times `chat` rendered.
@@ -731,43 +729,6 @@ fn two_chips(
     (home, made)
 }
 
-/// The rows after a send of `id`: its row's index, and that the status
-/// row ends them and nothing shows in the dock.
-fn sent_frame(
-    chat: &Entity<ChatView>,
-    id: chasm_model::ActionId,
-    cx: &mut VisualTestContext,
-) -> usize {
-    cx.run_until_parked();
-    let bubble = cx.debug_bounds("prompt-bubble").unwrap();
-    chat.update_in(cx, |chat, window, cx| {
-        let origin = bubble
-            .origin
-            .scale(window.scale_factor())
-            .map(|p| p.round());
-        let fill = window
-            .painted_quads()
-            .into_iter()
-            .find(|q| q.bounds.origin == origin)
-            .expect("painted prompt bubble")
-            .background
-            .as_solid();
-        assert_eq!(
-            fill,
-            Some(style::panel2().into()),
-            "prompt changed brightness"
-        );
-        assert!(chat.dock(window, cx).is_none(), "the dock showed");
-        let key = RowKey::Item(ScopeId::Main {}, ItemId::for_action(id));
-        let rows: Vec<&RowKey> = chat.rows.iter().map(|r| &r.key).collect();
-        assert_eq!(rows.last(), Some(&&RowKey::Status), "{rows:?}");
-        chat.rows
-            .iter()
-            .position(|r| r.key == key)
-            .unwrap_or_else(|| panic!("the prompt's row is missing: {rows:?}"))
-    })
-}
-
 /// An idle session whose last turn ended as `outcome`, and its
 /// transcript: the turn's prompt, then an error notice of `notice_turn`.
 fn errored(
@@ -1124,7 +1085,6 @@ mod forms;
 mod hashing;
 mod history;
 mod lifecycle;
-mod media;
 mod mentioning;
 mod on_send;
 mod projection;

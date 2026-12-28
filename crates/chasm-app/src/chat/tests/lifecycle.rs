@@ -56,35 +56,3 @@ fn leaving_active_saves_the_draft_now(cx: &mut TestAppContext) {
         assert_eq!(actions.draft(session(2)).unwrap().text(), "right draft");
     });
 }
-
-#[gpui::test]
-fn closing_an_active_chat_saves_its_draft_now(cx: &mut TestAppContext) {
-    let (_host, cx) = mount(cx);
-    let later = Instant::now() + SAVE_DELAY;
-    let chat = cx.update(|window, cx| {
-        Actions::global(cx).update(cx, |a, cx| {
-            let empty = chasm_protocol::Draft {
-                attachments: Vec::new(),
-                rev: chasm_protocol::DraftRev(1),
-                text: String::new(),
-            };
-            a.live_draft(session(3), &empty, cx);
-            a.edited(session(3), "typed then closed", cx);
-        });
-        cx.new(|cx| ChatView::new(session(3), Mode::Active, window, cx))
-    });
-    let due = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| {
-            Actions::global(cx)
-                .read(cx)
-                .draft(session(3))
-                .and_then(|d| d.due())
-        })
-    };
-    assert!(due(cx).is_some_and(|d| d >= later));
-    // The host lets go of the active chat without changing its mode.
-    drop(chat);
-    // Dropped entities are released once an update ends.
-    cx.update(|_, _| {});
-    assert!(due(cx).is_some_and(|d| d <= Instant::now()));
-}

@@ -843,7 +843,6 @@ impl Workers {
             Text::Words(text) => ellipsis(one_line(&text)),
         });
         div()
-            .debug_selector(|| "worker-report".into())
             .flex()
             .items_center()
             .gap(style::space::S8)
@@ -1273,8 +1272,6 @@ impl Workers {
 
 impl Render for Workers {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        tests::RENDERS.set(tests::RENDERS.get() + 1);
         let now = cx.background_executor().now();
         let can_act = self.hub.read(cx).state().can_act();
         let shown = if self.open { self.rows.len() } else { 1 };

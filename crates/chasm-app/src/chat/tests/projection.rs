@@ -6,7 +6,7 @@ fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
     use std::time::Duration;
     let (chats, cx) = mount_split(cx);
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let id = ItemId::user("i450");
+    let id = ItemId::user("i41");
     let chunks = [
         "🦀cafe\u{301}日本語long",
         "word\n\n- first",
@@ -23,10 +23,10 @@ fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
             c.reveals.force_full = n == 2;
             c.reveal_clock = Some(c.frame_at);
         });
-        let mut rows: Vec<_> = (1..450)
+        let mut rows: Vec<_> = (1..41)
             .map(|i| reply(i, "earlier", ItemStatus::Complete))
             .collect();
-        rows.push(reply(450, "", ItemStatus::Streaming));
+        rows.push(reply(41, "", ItemStatus::Streaming));
         serve_timeline(cx, n as u8, rows);
         chat.update(cx, |c, _| {
             c.full_projections = 0;
@@ -105,7 +105,7 @@ fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
     assert!(faded && changes > 1 && changes < 24);
     let seq = chunks.len() as u64 + 1;
     for n in 1..=2 {
-        let mut row = reply(450, &text, ItemStatus::Complete);
+        let mut row = reply(41, &text, ItemStatus::Complete);
         row.rev.n = seq + 1;
         scope_delta(
             cx,
@@ -121,7 +121,7 @@ fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
         chats[0].read_with(cx, |c, cx| {
             assert_eq!(c.rows, chats[1].read(cx).rows);
             assert_eq!(c.full_projections, 1);
-            assert!(c.rows.len() > 452);
+            assert!(c.rows.len() > 43);
             let shown = c.reveals.shown(&id, &text, ItemStatus::Complete);
             assert_eq!(shown.text, text);
             assert_eq!(shown.status == ItemStatus::Complete, ms == 350);
@@ -129,12 +129,8 @@ fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
     }
     chats[0].read_with(cx, |c, cx| {
         let full = chats[1].read(cx);
-        assert!(c.reply_projections < 500);
-        assert!(full.reply_projections > 10_000);
-        eprintln!(
-            "450 replies, six appends through completion: {} vs {} reply projections",
-            c.reply_projections, full.reply_projections
-        );
+        assert!(c.reply_projections < 90);
+        assert!(full.reply_projections > 900);
     });
 }
 

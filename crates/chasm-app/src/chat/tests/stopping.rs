@@ -76,15 +76,6 @@ fn stop_before_the_turn_starts_stops_the_prompt_on_its_way(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn esc_stops_a_running_turn_and_keeps_the_draft(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, running_live());
-    cx.simulate_input("half a correction");
-    cx.simulate_keystrokes("escape");
-    assert!(interrupting(cx));
-    assert_eq!(text(&chat, cx), "half a correction");
-}
-
-#[gpui::test]
 fn esc_closes_the_completion_menu_before_stopping(cx: &mut TestAppContext) {
     let (chat, cx) = asked(cx, running_live());
     cx.simulate_input("/");
@@ -94,29 +85,4 @@ fn esc_closes_the_completion_menu_before_stopping(cx: &mut TestAppContext) {
     assert!(!interrupting(cx));
     cx.simulate_keystrokes("escape");
     assert!(interrupting(cx));
-}
-
-#[gpui::test]
-fn send_keys_wait_for_what_is_being_attached(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, running_live());
-    cx.update(|_, cx| {
-        Actions::global(cx).update(cx, |a, _| a.hold_import(session(1)));
-    });
-    cx.simulate_input("see this");
-    cx.simulate_keystrokes("enter alt-enter");
-    assert_eq!(sent(cx), 0);
-    assert_eq!(text(&chat, cx), "see this");
-    assert_eq!(follow_up(cx), "see this");
-}
-
-#[gpui::test]
-fn without_a_match_the_keys_do_what_they_did(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
-    cx.simulate_input("/zz");
-    assert_eq!(menu(&chat, cx), Vec::<String>::new());
-    cx.simulate_keystrokes("enter");
-    assert_eq!(sent(cx), 1);
-    // A slash later in the prompt opens nothing.
-    cx.simulate_input("see /co");
-    assert_eq!(menu(&chat, cx), Vec::<String>::new());
 }

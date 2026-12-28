@@ -167,14 +167,6 @@ impl FilePicker {
         this
     }
 
-    /// Types `text` and gives the files found.
-    #[cfg(test)]
-    pub fn find(&mut self, text: &str, cx: &mut Context<Self>) -> Vec<String> {
-        self.query.update(cx, |e, cx| e.set_text(text, cx));
-        self.query_changed(cx);
-        self.rows.iter().map(|r| r.path.clone()).collect()
-    }
-
     /// Takes the files as last read: their names as soon as they are in,
     /// then what changed. The highlighted file stays so.
     fn files_changed(&mut self, cx: &mut Context<Self>) {

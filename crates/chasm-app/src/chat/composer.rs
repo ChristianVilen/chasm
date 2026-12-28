@@ -1347,8 +1347,6 @@ impl ChatView {
             if let Some(Err(height)) = in_view.next() {
                 return with_heading.child(div().flex_none().h(style::r(height)));
             }
-            #[cfg(test)]
-            super::tests::MENU_ROWS.with(|n| n.set(n.get() + 1));
             let lit = menu.chosen() == Some(ix);
             let row = match &entry.choice {
                 Choice::Command(command) => {
@@ -3600,7 +3598,6 @@ impl ChatView {
             return attach_mark(false).into_any_element();
         }
         attach_mark(true)
-            .debug_selector(|| "composer-attach".to_owned())
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()))
             .active(|s| s.bg(style::press()))

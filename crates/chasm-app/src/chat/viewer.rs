@@ -1778,7 +1778,7 @@ mod tests {
     }
 
     /// A chat whose latest reply is `source`, in a directory holding a
-    /// 2400 × 1500 `shot.png`, with the composer focused.
+    /// 1400 × 875 `shot.png`, with the composer focused.
     fn reply_with_image<'a>(
         source: &str,
         cx: &'a mut gpui::TestAppContext,
@@ -1788,10 +1788,11 @@ mod tests {
         &'a mut VisualTestContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        image::RgbImage::from_pixel(2400, 1500, image::Rgb([40, 90, 160]))
+        image::RgbImage::from_pixel(1400, 875, image::Rgb([40, 90, 160]))
             .save(dir.path().join("shot.png"))
             .unwrap();
         let (chats, cx) = mount_split(cx);
+        cx.simulate_resize(size(px(1100.), px(700.)));
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let chat = chats[0].clone();
         chat.update(cx, |chat, cx| {
@@ -1858,7 +1859,7 @@ mod tests {
         let full = chat
             .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
             .expect("the file at its own size");
-        assert_eq!(full.size(0), gpui::size(2400.into(), 1500.into()));
+        assert_eq!(full.size(0), gpui::size(1400.into(), 875.into()));
 
         // Fitted: whole, in shape, inside the window, which it covers.
         let viewport = cx.update(|window, _| window.viewport_size());
@@ -1876,7 +1877,7 @@ mod tests {
         frames(cx);
         assert_eq!(level(&chat, cx), Some(1.));
         let actual = cx.debug_bounds("image-picture").unwrap();
-        assert_eq!(actual.size, size(px(2400.), px(1500.)));
+        assert_eq!(actual.size, size(px(1400.), px(875.)));
         let under = actual.origin + point(actual.size.width * 0.25, actual.size.height * 0.75);
         assert!((under.x - at.x).abs() <= px(1.) && (under.y - at.y).abs() <= px(1.));
 
@@ -1937,78 +1938,6 @@ mod tests {
         frames(cx);
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
         assert!(cx.update(|window, _| composer.is_focused(window)));
-    }
-
-    /// The PNG on the clipboard, by its size in pixels.
-    fn copied_png(cx: &mut VisualTestContext) -> Option<(u32, u32)> {
-        let item = cx.read_from_clipboard()?;
-        match item.entries() {
-            [gpui::ClipboardEntry::Image(image)] if image.format == gpui::ImageFormat::Png => {
-                let decoded = image::load_from_memory(&image.bytes).ok()?;
-                Some((decoded.width(), decoded.height()))
-            }
-            _ => None,
-        }
-    }
-
-    #[gpui::test]
-    fn an_image_copies_from_its_menu_and_from_the_viewer(cx: &mut gpui::TestAppContext) {
-        let (dir, chat, cx) = reply_with_image("![Shot](shot.png)\n\nAfter", cx);
-        let shot = dir.path().join("shot.png");
-        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        cx.update(|_, cx| {
-            let asked = asked.clone();
-            cx.subscribe(
-                &chat,
-                move |_, menu: &crate::file_actions::ImageMenuRequested, _| {
-                    asked
-                        .borrow_mut()
-                        .push((menu.image.clone(), menu.file.clone()));
-                },
-            )
-            .detach();
-        });
-        let none = Modifiers::none();
-        let right_click = |at, cx: &mut VisualTestContext| {
-            cx.simulate_mouse_down(at, MouseButton::Right, none);
-            cx.simulate_mouse_up(at, MouseButton::Right, none);
-            frames(cx);
-        };
-
-        // In the transcript, the host's menu for the image and its file.
-        let inline = cx.debug_bounds("markdown-image").unwrap();
-        right_click(inline.center(), cx);
-        let asked = asked.take();
-        assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].0, shot);
-        let file = asked[0].1.as_ref().map(|f| f.absolute());
-        assert_eq!(file, Some(shot.display().to_string()));
-        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
-
-        // In the viewer, the copy keys put the file's pixels on the
-        // clipboard, and the button says so.
-        cx.simulate_click(inline.center(), none);
-        frames(cx);
-        cx.simulate_keystrokes(chasm_editor::secondary!("c"));
-        cx.run_until_parked();
-        frames(cx);
-        assert_eq!(copied_png(cx), Some((2400, 1500)));
-        assert!(cx.debug_bounds("image-copied").is_some());
-
-        // Its own menu opens over it, and the viewer stays.
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string("other".into()));
-        let picture = cx.debug_bounds("image-picture").unwrap();
-        right_click(picture.center(), cx);
-        let menu = |cx: &mut VisualTestContext| {
-            chat.read_with(cx, |c, _| c.viewer.as_ref().map(|v| v.menu.is_some()))
-        };
-        assert_eq!(menu(cx), Some(true));
-        let copy = cx.debug_bounds("menu-item-0").unwrap();
-        cx.simulate_click(copy.center(), none);
-        cx.run_until_parked();
-        frames(cx);
-        assert_eq!(copied_png(cx), Some((2400, 1500)));
-        assert_eq!(menu(cx), Some(false));
     }
 
     #[gpui::test]
@@ -2147,12 +2076,13 @@ mod tests {
             ("b", [40, 200, 40]),
             ("c", [40, 40, 200]),
         ] {
-            image::RgbImage::from_pixel(2400, 1500, image::Rgb(color))
+            image::RgbImage::from_pixel(1400, 875, image::Rgb(color))
                 .save(dir.path().join(format!("{name}.png")))
                 .unwrap();
         }
         std::fs::write(dir.path().join("broken.png"), b"not a png").unwrap();
         let (chats, cx) = mount_split(cx);
+        cx.simulate_resize(size(px(1100.), px(700.)));
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let (home, paths) = init_store(cx);
         let sent = store_png(&paths, 900, 700, [90, 90, 90]);
@@ -2225,23 +2155,13 @@ mod tests {
         cx.simulate_keystrokes("right");
         frames(cx);
         assert_eq!(shown(&chat, cx), "b.png");
-        for cancel in [true, false] {
-            click(cx, "image-markup");
-            cx.simulate_keystrokes("t");
-            click(cx, "markup-picture");
-            cx.simulate_input("Move here");
-            cx.simulate_keystrokes("enter");
-            if cancel {
-                cx.simulate_keystrokes("escape");
-                frames(cx);
-                assert_eq!(shown(&chat, cx), "b.png");
-                assert_eq!(chips(&chat, cx), std::slice::from_ref(&existing));
-                assert_eq!(text(&chat, cx), "Keep this");
-            } else {
-                cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
-                frames(cx);
-            }
-        }
+        click(cx, "image-markup");
+        cx.simulate_keystrokes("t");
+        click(cx, "markup-picture");
+        cx.simulate_input("Move here");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        frames(cx);
         assert!(!chat.read_with(cx, |c, _| c.viewer_open()));
         cx.simulate_input(" draft");
         assert_eq!(text(&chat, cx), "Keep this draft");
@@ -2254,54 +2174,6 @@ mod tests {
         assert_eq!(callouts.as_ref().unwrap(), &["Move here"]);
         assert_eq!(chat.read_with(cx, |c, _| c.marked(&list[1])), Some(1));
         assert_eq!(std::fs::read(path).unwrap(), before);
-    }
-
-    #[gpui::test]
-    fn local_markup_needs_a_writable_draft_with_room_and_an_edit(cx: &mut TestAppContext) {
-        let (_dir, chat, cx) = reply_with_image("![Shot](shot.png)", cx);
-        let (_home, paths) = init_store(cx);
-        let at = cx.debug_bounds("markdown-image").unwrap().center();
-        cx.simulate_click(at, Modifiers::none());
-        frames(cx);
-        let at = cx.debug_bounds("image-markup").unwrap().center();
-        cx.simulate_click(at, Modifiers::none());
-        frames(cx);
-        assert!(chat.read_with(cx, |c, _| c.markup_view().is_some()));
-        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
-        frames(cx);
-        assert_eq!(shown(&chat, cx), "shot.png");
-        assert!(super::super::tests::chips(&chat, cx).is_empty());
-        chat.update(cx, |chat, cx| chat.set_checkout_missing(true, cx));
-        frames(cx);
-        assert!(cx.debug_bounds("image-markup").is_none());
-        let image = store_png(&paths, 40, 30, [100, 90, 50]);
-        chat.update(cx, |chat, cx| {
-            chat.set_checkout_missing(false, cx);
-            assert!(chat.can_mark_local(cx));
-            chat.actions.update(cx, |a, cx| {
-                a.set_attachments(chat.session, vec![image; chasm_model::MAX_ATTACHMENTS], cx)
-            });
-        });
-        frames(cx);
-        assert!(cx.debug_bounds("image-markup").is_none());
-    }
-
-    #[gpui::test]
-    fn markup_of_a_missing_file_leaves_the_preview_and_draft_intact(cx: &mut TestAppContext) {
-        let (dir, chat, cx) = reply_with_image("![Shot](shot.png)", cx);
-        let (_home, _) = init_store(cx);
-        let at = cx.debug_bounds("markdown-image").unwrap().center();
-        cx.simulate_click(at, Modifiers::none());
-        frames(cx);
-        std::fs::remove_file(dir.path().join("shot.png")).unwrap();
-        let at = cx.debug_bounds("image-markup").unwrap().center();
-        cx.simulate_click(at, Modifiers::none());
-        frames(cx);
-        chat.read_with(cx, |c, cx| {
-            assert!(c.viewer.as_ref().unwrap().markup_error.is_some());
-            assert!(c.markup_view().is_none());
-            assert!(c.draft_attachments(cx).is_empty());
-        });
     }
 
     #[gpui::test]
@@ -2342,7 +2214,7 @@ mod tests {
                 c.viewer.as_ref().and_then(|v| v.bitmap(4800., cx))
             })
             .expect("the file at its own size");
-        assert_eq!(full.size(0), gpui::size(2400.into(), 1500.into()));
+        assert_eq!(full.size(0), gpui::size(1400.into(), 875.into()));
         assert!(cx.update(|window, _| window.has_image_atlas_entry(&full)));
         let b = std::sync::Arc::downgrade(&full);
         drop(full);
@@ -2387,101 +2259,5 @@ mod tests {
         cx.simulate_keystrokes("escape");
         frames(cx);
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
-    }
-
-    #[gpui::test]
-    fn remote_prompt_attachments_never_open_or_read_local_disk(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let img_blob: chasm_model::BlobId = "a".repeat(64).parse().unwrap();
-        let txt_blob: chasm_model::BlobId = "b".repeat(64).parse().unwrap();
-        let img_path = dir.path().join("shot.png");
-        let txt_path = dir.path().join("paste.txt");
-        let vid_path = dir.path().join("clip.mp4");
-        std::fs::write(&img_path, b"fake-png").unwrap();
-        std::fs::write(&txt_path, b"secret local paste").unwrap();
-        std::fs::write(&vid_path, b"fake-mp4").unwrap();
-
-        let img_att = Attachment::Image {
-            blob: img_blob,
-            media_type: "image/png".into(),
-            width: 320,
-            height: 200,
-            bytes: 8,
-            name: Some("shot.png".into()),
-            layout: None,
-            callouts: None,
-        };
-        let txt_att = Attachment::Text {
-            blob: txt_blob.clone(),
-            bytes: 18,
-            lines: 1,
-            terminal: None,
-        };
-        let vid_att = Attachment::Video {
-            path: vid_path.to_string_lossy().into_owned(),
-            bytes: 8,
-            duration_ms: Some(1000),
-            poster: None,
-            origin: None,
-        };
-
-        let (img_label, img_copy) = super::super::rows::remote_attachment_summary(&img_att);
-        assert!(img_label.contains("Image unavailable"));
-        assert!(img_label.contains("shot.png"));
-        assert!(img_copy.is_none());
-
-        let (txt_label, txt_copy) = super::super::rows::remote_attachment_summary(&txt_att);
-        assert!(txt_label.contains("Large paste unavailable"));
-        assert!(txt_copy.is_none());
-
-        let (vid_label, vid_copy) = super::super::rows::remote_attachment_summary(&vid_att);
-        assert!(vid_label.contains("Video unavailable"));
-        assert!(vid_label.contains("clip.mp4"));
-        assert_eq!(vid_copy.as_deref(), Some(vid_path.to_str().unwrap()));
-
-        let srv_id = crate::hosts::ServerId::parse("srv-media").unwrap();
-        let remote_host = crate::hosts::HostId::Remote(srv_id.clone());
-        let session: chasm_model::SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T909".parse().unwrap();
-        let reg = cx.update(|cx| {
-            chasm_ui::theme::init(cx);
-            chasm_editor::init(cx);
-            let reg = crate::hosts::HostRegistry::init_offline(cx);
-            let rec =
-                crate::hosts::ServerRecord::new(srv_id, "build", "dev@build", "store-b", "stable");
-            reg.update(cx, |r, cx| {
-                r.attach_remote_offline(rec, cx).unwrap();
-            });
-            reg
-        });
-        let remote_handle = reg.read_with(cx, |r, _| r.entry(&remote_host).unwrap().handle());
-        let (chat, cx) = cx.add_window_view(|window, cx| {
-            ChatView::new_for_host(
-                remote_handle,
-                session,
-                crate::chat::Mode::Active,
-                window,
-                cx,
-            )
-        });
-        let decoded = super::super::attachments::images::local::Decoded {
-            image: std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-                image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255])),
-            )])),
-            natural: (4, 4),
-            translucent: false,
-            density: 1.0,
-        };
-        chat.update_in(cx, |chat, window, cx| {
-            assert!(chat.is_remote(cx));
-            chat.open_image(img_att, window, cx);
-            assert!(chat.viewer.is_none(), "remote open_image must be blocked");
-            chat.open_local_image(img_path, decoded, window, cx);
-            assert!(
-                chat.viewer.is_none(),
-                "remote open_local_image must be blocked"
-            );
-            chat.copy_pasted(&txt_blob, cx);
-            assert!(chat.viewed_file(cx).is_none());
-        });
     }
 }

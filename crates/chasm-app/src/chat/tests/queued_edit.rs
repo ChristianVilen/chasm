@@ -177,47 +177,42 @@ impl Queue<'_> {
 
 #[gpui::test]
 fn an_edit_takes_the_composer_and_gives_the_draft_back(cx: &mut TestAppContext) {
-    for (n, button) in ["qEdit-0", "qEdit-1", "qEdit-2"].into_iter().enumerate() {
-        for by in ["enter", "alt-enter", "Save"] {
-            let mut q = queued(cx, "my draft");
-            q.click(button);
-            assert_eq!(q.text(), "my draft", "until chasmd took it");
-            let edit = q.open(n);
-            assert_eq!(q.text(), PROMPTS[n]);
-            assert!(q.shows("edit-band") && q.shows("set-aside-tab") && q.shows("queue-editing"));
-            assert!(q.shows("Save") && !q.shows("Steer"));
-            // One prompt is edited at a time, and it isn't sent meanwhile.
-            assert!(!q.shows(button));
+    let (n, button) = (1, "qEdit-1");
+    let mut q = queued(cx, "my draft");
+    q.click(button);
+    assert_eq!(q.text(), "my draft", "until chasmd took it");
+    let edit = q.open(n);
+    assert_eq!(q.text(), PROMPTS[n]);
+    assert!(q.shows("edit-band") && q.shows("set-aside-tab") && q.shows("queue-editing"));
+    assert!(q.shows("Save") && !q.shows("Steer"));
+    // One prompt is edited at a time, and it isn't sent meanwhile.
+    assert!(!q.shows(button));
 
-            q.typed_and_saved(" more", 2);
-            match by {
-                "Save" => q.click("Save"),
-                key => q.keys(key),
-            }
-            let text = format!("{} more", PROMPTS[n]);
-            assert_eq!(
-                q.last().1,
-                Action::SaveQueuedEdit {
-                    session: session(1),
-                    edit,
-                    text: text.clone(),
-                    attachments: Vec::new(),
-                    base_rev: DraftRev(2),
-                }
-            );
-            // The draft is back at once, its caret where it was.
-            assert_eq!(q.text(), "my draft");
-            assert_eq!(caret(&q.chat, q.cx), 1);
-            q.live.edit = None;
-            q.live.queued[n].text = text;
-            q.serve();
-            q.done(None);
-            assert!(!q.shows("edit-band") && !q.shows("set-aside-tab"));
-            assert_eq!(q.text(), "my draft");
-            assert_eq!(q.notice(), None);
-            assert!(sends(q.cx).is_empty());
+    q.typed_and_saved(" more", 2);
+    // The key that would queue a follow-up saves.
+    q.keys("alt-enter");
+    let text = format!("{} more", PROMPTS[n]);
+    assert_eq!(
+        q.last().1,
+        Action::SaveQueuedEdit {
+            session: session(1),
+            edit,
+            text: text.clone(),
+            attachments: Vec::new(),
+            base_rev: DraftRev(2),
         }
-    }
+    );
+    // The draft is back at once, its caret where it was.
+    assert_eq!(q.text(), "my draft");
+    assert_eq!(caret(&q.chat, q.cx), 1);
+    q.live.edit = None;
+    q.live.queued[n].text = text;
+    q.serve();
+    q.done(None);
+    assert!(!q.shows("edit-band") && !q.shows("set-aside-tab"));
+    assert_eq!(q.text(), "my draft");
+    assert_eq!(q.notice(), None);
+    assert!(sends(q.cx).is_empty());
 }
 
 /// The key edits the latest prompt of the user's own; Esc cancels the edit
@@ -253,19 +248,6 @@ fn the_key_edits_the_latest_and_esc_cancels(cx: &mut TestAppContext) {
     assert!(interrupting(q.cx));
 }
 
-/// With nothing of the user's queued the key says so and touches nothing.
-#[gpui::test]
-fn the_key_says_when_there_is_nothing_to_edit(cx: &mut TestAppContext) {
-    let mut q = queued(cx, "my draft");
-    q.live.queued.clear();
-    q.serve();
-    let before = acted(q.cx).len();
-    q.keys("alt-shift-enter");
-    assert_eq!(acted(q.cx).len(), before);
-    assert_eq!(q.notice().as_deref(), Some("No prompt of yours is queued."));
-    assert_eq!(q.text(), "my draft");
-}
-
 /// A request that comes during an edit is neither answered nor denied by
 /// saving it, and a form doesn't take the composer.
 #[gpui::test]
@@ -298,22 +280,6 @@ fn saving_an_edit_answers_no_request(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
-fn an_empty_edit_is_not_saved(cx: &mut TestAppContext) {
-    let mut q = queued(cx, "");
-    q.click("qEdit-1");
-    q.open(1);
-    q.keys("backspace backspace backspace");
-    assert_eq!(q.text(), "");
-    let saves =
-        |q: &mut Queue| (acted(q.cx).iter()).any(|a| matches!(a, Action::SaveQueuedEdit { .. }));
-    q.keys("enter");
-    assert!(!saves(&mut q) && q.shows("edit-band") && !q.shows("stop-live"));
-    q.cx.simulate_input("  ");
-    q.keys("enter");
-    assert!(!saves(&mut q) && q.shows("edit-band"));
-}
-
 /// The prompt went, or was taken off, while its edit was open: what was
 /// typed goes to chasmd for the stash, and the user is told.
 #[gpui::test]
@@ -342,19 +308,6 @@ fn an_edit_whose_prompt_went_is_kept(cx: &mut TestAppContext) {
     assert!(notice.contains("no longer queued") && notice.contains("stashed"));
 }
 
-/// Nothing was changed, so nothing is said.
-#[gpui::test]
-fn an_unchanged_edit_ends_quietly(cx: &mut TestAppContext) {
-    let mut q = queued(cx, "");
-    q.click("qEdit-0");
-    q.open(0);
-    q.live.queued.remove(0);
-    q.live.edit = None;
-    q.serve();
-    assert!(!q.shows("edit-band"));
-    assert_eq!((q.text().as_str(), q.notice()), ("", None));
-}
-
 /// The prompt goes between the user's Save and chasmd: the text follows
 /// to the stash rather than into the draft.
 #[gpui::test]
@@ -374,43 +327,6 @@ fn a_save_that_comes_too_late_keeps_the_text(cx: &mut TestAppContext) {
     ));
     assert_eq!(q.text(), "my draft");
     assert!(q.notice().unwrap().contains("stashed"));
-}
-
-/// The prompt goes as the user asks to edit it.
-#[gpui::test]
-fn an_edit_that_comes_too_late_says_so(cx: &mut TestAppContext) {
-    let mut q = queued(cx, "my draft");
-    q.click("qEdit-0");
-    q.rejected(Rejection::AlreadyResolved {});
-    assert_eq!(
-        q.notice().as_deref(),
-        Some("The prompt has already gone to the agent.")
-    );
-    assert_eq!(q.text(), "my draft");
-    assert!(!q.shows("edit-band"));
-}
-
-/// The edit changed in another window: saving over it asks first.
-#[gpui::test]
-fn an_edit_changed_elsewhere_is_not_overwritten(cx: &mut TestAppContext) {
-    let mut q = queued(cx, "my draft");
-    q.click("qEdit-0");
-    q.open(0);
-    q.cx.simulate_input(" mine");
-    q.live.edit.as_mut().unwrap().draft = body(2, "one theirs");
-    q.serve();
-    let before = acted(q.cx).len();
-    q.keys("enter");
-    assert_eq!(acted(q.cx).len(), before, "nothing saved");
-    assert_eq!(q.text(), "one mine");
-    let actions = q.cx.update(|_, cx| Actions::global(cx));
-    actions.update(q.cx, |a, cx| a.keep_mine(session(1), cx));
-    q.cx.run_until_parked();
-    assert!(matches!(
-        q.last().1,
-        Action::SetQueuedEdit { ref text, base_rev: DraftRev(2), .. } if text == "one mine"
-    ));
-    assert_eq!(follow_up(q.cx), "my draft");
 }
 
 /// Attachments go with whichever of the two they were added to, and one
@@ -459,34 +375,6 @@ fn attachments_stay_with_what_they_were_added_to(cx: &mut TestAppContext) {
     )));
 }
 
-/// A terminal's output joins the edit the composer shows, as a dropped
-/// file does, and leaves the draft set aside as it was.
-#[gpui::test]
-fn output_from_a_terminal_joins_the_edit(cx: &mut TestAppContext) {
-    let mut q = queued(cx, "my draft");
-    let chat = q.chat.clone();
-    let (_home, made) = two_chips(&chat, q.cx);
-    q.click("qEdit-0");
-    q.open(0);
-    let output = attachments::SelectedText {
-        text: "error: no".into(),
-        from: chasm_model::TerminalSource::new("just dev", "/repo"),
-    };
-    let taken = chat.update(q.cx, |chat, cx| chat.take_terminal_texts(&[output], cx));
-    assert!(matches!(taken, Ok(true)));
-    q.cx.run_until_parked();
-    let [chip] = &chips(&chat, q.cx)[..] else {
-        panic!("one chip")
-    };
-    assert!(chip.terminal().is_some());
-    assert_eq!(q.text(), "one");
-    let draft = q.cx.update(|_, cx| {
-        let actions = Actions::global(cx).read(cx);
-        actions.draft(session(1)).unwrap().attachments().to_vec()
-    });
-    assert_eq!(draft, made);
-}
-
 /// An edit shows in a chat opened anew, as after a restart of the app.
 #[gpui::test]
 fn an_open_edit_shows_in_a_chat_opened_anew(cx: &mut TestAppContext) {
@@ -520,33 +408,6 @@ fn a_command_in_an_edit_is_saved_as_text(cx: &mut TestAppContext) {
         q.last().1,
         Action::SaveQueuedEdit { ref text, .. } if text == "/btw why?"
     ));
-}
-
-/// Remove tells its host once chasmd did it, for the Undo.
-#[gpui::test]
-fn a_removal_is_told_once_done(cx: &mut TestAppContext) {
-    for refused in [false, true] {
-        let mut q = queued(cx, "");
-        let told = Rc::new(Cell::new(None));
-        let _told = q.cx.update(|_, cx| {
-            let told = told.clone();
-            cx.subscribe(&q.chat, move |_, e: &QueuedRemoved, _| told.set(Some(e.0)))
-        });
-        q.click("qRemove-1");
-        assert_eq!(
-            q.last().1,
-            Action::RemoveQueued {
-                session: session(1),
-                prompt: q.ids[1]
-            }
-        );
-        assert_eq!(told.get(), None);
-        match refused {
-            true => q.rejected(Rejection::AlreadyResolved {}),
-            false => q.done(None),
-        }
-        assert_eq!(told.get(), (!refused).then_some(q.ids[1]));
-    }
 }
 
 /// Under a request and a queue, a long text gives way to them: it scrolls

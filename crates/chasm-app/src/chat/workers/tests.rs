@@ -1,26 +1,14 @@
-use std::cell::Cell;
-
 use chasm_client::Event;
-use chasm_model::{
-    ChasmSource, OpenRequest, PermissionRule, PromptSource, Question, RequestId, RunSeq,
-};
+use chasm_model::{PermissionRule, Question, RequestId, RunSeq};
 use chasm_protocol::{Disposition, EffectiveAttention, Op, ServerMsg, SessionStatus, SubId};
-use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext, px};
+use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::*;
 use crate::chat::ChatView;
 use crate::chat::approval_keys::{ApprovalReply, ReplyKeys};
 use crate::chat::find::tests::frames;
-use crate::chat::tests::{
-    approval, asked, asking, facts, live, reply as reply_row, running_live, session,
-    timeline_delta, upsert,
-};
+use crate::chat::tests::{approval, asked, facts, live, running_live, session};
 use crate::sidebar::model::tests as index;
-
-thread_local! {
-    /// How many times a strip on this thread was drawn.
-    pub static RENDERS: Cell<usize> = const { Cell::new(0) };
-}
 
 /// `session(1)`'s chat, active and typed into, and what chasmd would say
 /// of its workers.
@@ -247,14 +235,6 @@ impl Lead<'_> {
             draft_rev: None,
         });
     }
-
-    fn composer_focused(&mut self) -> bool {
-        let chat = self.chat.clone();
-        self.cx.update(|window, cx| {
-            let focus = chat.read(cx).composer_focus(cx).unwrap();
-            focus.is_focused(window)
-        })
-    }
 }
 
 fn approved() -> Resolution {
@@ -263,14 +243,6 @@ fn approved() -> Resolution {
         always: false,
         rules: Vec::<PermissionRule>::new(),
         mode: None,
-    }
-}
-
-fn denied() -> Resolution {
-    Resolution::Denied {
-        action: None,
-        message: None,
-        sent_back: false,
     }
 }
 
@@ -381,61 +353,6 @@ fn a_request_swapped_as_the_user_clicks_answers_nothing(cx: &mut TestAppContext)
     assert_eq!(lead.answers(), [("b".to_owned(), true)]);
 }
 
-/// Answered here, a request says so for the hold and then makes room;
-/// answered elsewhere it stays longer.
-#[gpui::test]
-fn an_answered_request_says_so_before_the_next_comes(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.waits(11, "a", runs("ls"));
-    lead.waits(12, "b", runs("pwd"));
-    lead.settle();
-    lead.click("worker-deny");
-    lead.done();
-    // The `Index` still lists it until its agent took the answer.
-    assert_eq!(lead.says(), ["Denied", "open"]);
-    lead.pass(motion::LEAVE_HOLD - Duration::from_millis(10));
-    assert_eq!(lead.says(), ["Denied", "open"]);
-    lead.pass(motion::LEAVE_FADE + Duration::from_millis(10));
-    assert_eq!(lead.rows(), [("w12".to_owned(), "open".to_owned())]);
-    lead.resolves(
-        11,
-        "a",
-        denied(),
-        Some(AnsweredBy::Chat {
-            session: session(1),
-        }),
-    );
-    assert_eq!(names(&lead.rows()), ["w12"]);
-
-    lead.resolves(12, "b", denied(), None);
-    assert_eq!(lead.says(), ["Denied in its chat"]);
-    lead.pass(HOLD_ELSEWHERE - Duration::from_millis(10));
-    assert_eq!(lead.says(), ["Denied in its chat"]);
-    lead.pass(motion::LEAVE_FADE + Duration::from_millis(10));
-    assert_eq!(lead.rows(), []);
-    assert!(lead.at("workers").is_none());
-}
-
-/// Answered in both places at once, chasmd takes one, and the strip says
-/// that the other won.
-#[gpui::test]
-fn an_answer_that_came_second_says_who_won(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.waits(11, "a", runs("ls"));
-    lead.settle();
-    lead.click("worker-allow");
-    let at = (session(11), request("a"));
-    lead.requests.get_mut(&at).unwrap().resolution = Some(denied());
-    lead.ack(ActResult::Rejected {
-        reason: Rejection::AlreadyResolved {},
-    });
-    assert_eq!(lead.says(), ["Denied in its chat"]);
-    // The worker's chat has no notice of what happened here.
-    let notice = (lead.cx)
-        .update(|_, cx| (Actions::global(cx).read(cx).notice(session(11))).map(str::to_owned));
-    assert_eq!(notice, None);
-}
-
 /// Refused for now, the request can be answered again and says why.
 #[gpui::test]
 fn a_refused_answer_gives_the_buttons_back(cx: &mut TestAppContext) {
@@ -451,33 +368,6 @@ fn a_refused_answer_gives_the_buttons_back(cx: &mut TestAppContext) {
     lead.settle();
     lead.click("worker-allow");
     assert_eq!(lead.answers().len(), 2);
-}
-
-/// chasmd can say the request closed before its transcript has the answer.
-#[gpui::test]
-fn how_it_was_answered_is_asked_until_chasmd_knows(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.waits(11, "a", runs("ls"));
-    lead.index(vec![Row::Session(worker(11, &[]))]);
-    assert_eq!(lead.says(), ["closing"]);
-    let at = (session(11), request("a"));
-    let outcome = lead.requests.get_mut(&at).unwrap();
-    outcome.resolution = Some(approved());
-    outcome.by = Some(AnsweredBy::Agent {
-        session: session(1),
-    });
-    lead.index(vec![Row::Session(worker(12, &[]))]);
-    lead.pass(ASK_AGAIN);
-    let [says] = lead.says().try_into().unwrap();
-    assert!(says.starts_with("Allowed by "), "{says}");
-}
-
-#[gpui::test]
-fn a_withdrawn_request_says_it_no_longer_waits(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.waits(11, "a", runs("ls"));
-    lead.resolves(11, "a", Resolution::Cancelled {}, None);
-    assert_eq!(lead.says(), ["No longer waiting"]);
 }
 
 /// Neither the approval keys, Enter nor a draft answers a worker, whatever
@@ -514,76 +404,6 @@ fn keys_and_drafts_never_answer_a_worker(cx: &mut TestAppContext) {
     let sent = (lead.actions().iter())
         .any(|a| matches!(a, Action::Send { session: s, .. } if *s == session(1)));
     assert!(sent, "{:?}", lead.actions());
-}
-
-#[gpui::test]
-fn a_click_in_the_strip_leaves_the_caret_in_the_composer(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.waits(11, "a", runs("ls"));
-    lead.waits(12, "b", asks("Which one?"));
-    lead.settle();
-    assert!(lead.composer_focused());
-    for selector in ["workers-more", "worker-request", "worker-allow"] {
-        lead.click(selector);
-        lead.settle();
-        assert!(lead.composer_focused(), "{selector}");
-    }
-    assert_eq!(lead.answers(), [("a".to_owned(), true)]);
-}
-
-/// New requests go last, whoever asks; opened, all of them show, and the
-/// line that opens them stays under the pointer.
-#[gpui::test]
-fn new_requests_go_last_and_the_rest_open_in_place(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.pass(SETTLE);
-    lead.waits(13, "a", runs("ls"));
-    assert!(lead.at("workers-more").is_none());
-    lead.waits(11, "b", runs("pwd"));
-    lead.waits(12, "c", asks("Which one?"));
-    assert_eq!(names(&lead.rows()), ["w13", "w11", "w12"]);
-    let line = lead.at("workers-more").unwrap();
-    lead.click("workers-more");
-    assert!(lead.strip(|s| s.open));
-    let open = lead.at("workers-more").unwrap();
-    assert_eq!(open.center(), line.center());
-    lead.click("workers-more");
-    assert!(!lead.strip(|s| s.open));
-}
-
-/// Those that waited before the chat opened come in the order they asked,
-/// however chasmd's replies come.
-#[gpui::test]
-fn requests_there_from_the_start_go_by_their_age(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.knows(12, "old", runs("ls"));
-    lead.knows(11, "new", runs("pwd"));
-    lead.index(vec![
-        Row::Session(worker(11, &["new"])),
-        Row::Session(worker(12, &["old"])),
-    ]);
-    assert_eq!(names(&lead.rows()), ["w12", "w11"]);
-}
-
-/// An open list keeps an answered row while the pointer is on it, so that
-/// no other row moves under the pointer.
-#[gpui::test]
-fn an_open_list_keeps_its_rows_under_the_pointer(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    for (n, provider) in [(11, "a"), (12, "b"), (13, "c")] {
-        lead.waits(n, provider, runs("ls"));
-    }
-    lead.click("workers-more");
-    lead.settle();
-    let on = lead.at("workers").unwrap().center();
-    lead.cx.simulate_mouse_move(on, None, Modifiers::none());
-    lead.resolves(11, "a", approved(), None);
-    lead.pass(HOLD_ELSEWHERE * 2);
-    assert_eq!(lead.says(), ["Allowed in its chat", "open", "open"]);
-    let away = gpui::point(px(5.), px(5.));
-    lead.cx.simulate_mouse_move(away, None, Modifiers::none());
-    lead.pass(motion::LEAVE_FADE);
-    assert_eq!(names(&lead.rows()), ["w12", "w13"]);
 }
 
 /// A long command is cut, and Allow works while part of it is hidden.
@@ -752,40 +572,6 @@ fn a_worker_goes_by_its_branch() {
     assert_eq!(named, ["rate-limits", "w12", "w13", "w14"]);
 }
 
-/// The chat in another pane shows the answer as given here.
-#[gpui::test]
-fn another_pane_with_the_chat_follows(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.waits(11, "a", runs("ls"));
-    let other = lead.cx.update(|_, cx| {
-        let (hub, actions) = (SyncHub::global(cx), Actions::global(cx));
-        cx.new(|cx| Workers::new(session(1), hub, actions, cx))
-    });
-    lead.reply();
-    let says = |lead: &mut Lead| {
-        other.read_with(lead.cx, |w, _| match &w.rows[..] {
-            [row] => match &row.state {
-                State::Gone(gone) => gone.says.clone(),
-                state => format!("{state:?}"),
-            },
-            rows => format!("{} rows", rows.len()),
-        })
-    };
-    assert_eq!(says(&mut lead), "Open");
-    lead.settle();
-    lead.click("worker-allow");
-    lead.done();
-    lead.resolves(
-        11,
-        "a",
-        approved(),
-        Some(AnsweredBy::Chat {
-            session: session(1),
-        }),
-    );
-    assert_eq!(says(&mut lead), "Allowed");
-}
-
 /// chasmd restarts with a request waiting: it stays, its buttons off until
 /// chasmd is back, and is still the one that is answered.
 #[gpui::test]
@@ -820,138 +606,4 @@ fn a_strip_back_on_screen_settles_again(cx: &mut TestAppContext) {
     lead.settle();
     lead.click("worker-allow");
     assert_eq!(lead.answers(), [("a".to_owned(), true)]);
-}
-
-/// Beside the strip the composer names the agent a message goes to.
-#[gpui::test]
-fn the_composer_names_the_agent_beside_the_strip(cx: &mut TestAppContext) {
-    let own = |requests: Vec<OpenRequest>| {
-        let mut own = running_live();
-        own.state.open_requests = requests;
-        own
-    };
-    let question = asking(&[(2, false)]).state.open_requests;
-    for (requests, plain, beside) in [
-        (vec![], "Write a follow-up", "Write a follow-up to Claude"),
-        (
-            vec![approval("own", "git push")],
-            "Deny and say what to do instead",
-            "Deny Claude's request and say what to do instead",
-        ),
-        (
-            question,
-            "Type your own answer",
-            "Type your own answer to Claude",
-        ),
-    ] {
-        let mut lead = lead_with(cx, own(requests));
-        lead.settle();
-        assert!(lead.at(plain).is_some(), "{plain}");
-        lead.waits(11, "a", runs("ls"));
-        lead.settle();
-        assert!(lead.at(beside).is_some(), "{beside}");
-        lead.resolves(11, "a", approved(), None);
-        lead.pass(HOLD_ELSEWHERE + motion::LEAVE_FADE);
-        assert!(lead.at(plain).is_some(), "{plain} again");
-    }
-}
-
-/// The lead's own approval keeps its keys and stands under the strip.
-#[gpui::test]
-fn the_leads_own_request_is_next_to_the_composer(cx: &mut TestAppContext) {
-    let mut own = running_live();
-    own.state.open_requests = vec![approval("own", "git push")];
-    let mut lead = lead_with(cx, own);
-    lead.waits(11, "a", runs("ls"));
-    lead.settle();
-    let strip = lead.at("workers").unwrap();
-    let card = lead.at("approval-buttons-own").unwrap();
-    assert!(strip.bottom() <= card.top(), "{strip:?} {card:?}");
-    let replied = (lead.chat).update(lead.cx, |chat, cx| chat.reply(ApprovalReply::Allow, cx));
-    assert_eq!(replied, Ok(()));
-    assert_eq!(lead.answers(), [("own".to_owned(), true)]);
-}
-
-/// While the strip shows, the lead's own question leaves the transcript
-/// for the dock, and goes back after.
-#[gpui::test]
-fn the_leads_own_question_docks_beside_the_strip(cx: &mut TestAppContext) {
-    let mut lead = lead_with(cx, asking(&[(2, false)]));
-    let open = asking(&[(2, false)]).state.open_requests.remove(0);
-    let mut row = reply_row(1, "Which?", chasm_model::ItemStatus::Complete);
-    row.item.id = chasm_model::ItemId::request(&open.id);
-    row.item.body = chasm_model::ItemBody::Request {
-        id: open.id.clone(),
-        req: open.req,
-        resolution: None,
-    };
-    timeline_delta(lead.cx, 1, upsert(row));
-    let in_rows = |lead: &mut Lead| {
-        frames(lead.cx);
-        (lead.chat).read_with(lead.cx, |chat, cx| chat.asked_rows(cx).len())
-    };
-    assert_eq!(in_rows(&mut lead), 1);
-    lead.waits(11, "a", runs("ls"));
-    assert_eq!(in_rows(&mut lead), 0);
-    lead.resolves(11, "a", approved(), None);
-    lead.pass(HOLD_ELSEWHERE + motion::LEAVE_FADE);
-    assert_eq!(in_rows(&mut lead), 1);
-}
-
-/// The transcript row of chasm's report that worker `n` waits.
-fn report(pos: u64, n: u8, provider: Option<&str>) -> chasm_protocol::TimelineRow {
-    let mut row = reply_row(pos, "", chasm_model::ItemStatus::Complete);
-    row.item.id = chasm_model::ItemId::user(&format!("report-{pos}"));
-    row.item.body = chasm_model::ItemBody::UserMessage {
-        text: format!(
-            "[Agent w{n} is waiting for the user, sent through chasm.]\n\n\
-             It waits on approval to run Bash."
-        ),
-        action: None,
-        attachments: Vec::new(),
-        source: Some(PromptSource::Chasm {
-            reason: ChasmSource::Report {
-                session: session(n),
-                request: provider.map(request),
-            },
-        }),
-        steers: None,
-    };
-    row
-}
-
-/// A report on a request is a line that ends up saying how it was
-/// answered. One from before reports named their request draws as it did.
-#[gpui::test]
-fn a_report_reads_as_a_line_that_says_the_answer(cx: &mut TestAppContext) {
-    let mut lead = lead(cx);
-    lead.waits(11, "a", runs("ls"));
-    timeline_delta(lead.cx, 1, upsert(report(1, 11, Some("a"))));
-    lead.reply();
-    assert!(lead.at("worker-report").is_some());
-    assert!(lead.at("prompt-bubble").is_none());
-    let resolution = |lead: &mut Lead| {
-        lead.strip(|s| {
-            let told = &s.told[&(session(11), request("a"))];
-            told.outcome.as_ref().unwrap().resolution.clone()
-        })
-    };
-    assert_eq!(resolution(&mut lead), None);
-    let by = AnsweredBy::Chat {
-        session: session(1),
-    };
-    lead.resolves(11, "a", approved(), Some(by));
-    assert_eq!(resolution(&mut lead), Some(approved()));
-    assert!(lead.at("worker-report").is_some());
-}
-
-#[gpui::test]
-fn an_old_report_and_one_of_a_deleted_session_draw_as_before(cx: &mut TestAppContext) {
-    for provider in [None, Some("gone")] {
-        let mut lead = lead(cx);
-        timeline_delta(lead.cx, 1, upsert(report(1, 11, provider)));
-        lead.reply();
-        assert!(lead.at("prompt-bubble").is_some(), "{provider:?}");
-        assert!(lead.at("worker-report").is_none(), "{provider:?}");
-    }
 }

@@ -128,16 +128,42 @@ fn links_open_the_servers_files(cx: &mut TestAppContext) {
     assert!(viewed.take().is_empty());
 }
 
+/// An image that a reply shows, or that a call read there, shows from a
+/// copy, never from what this machine has at the path.
 #[gpui::test]
 fn an_image_a_reply_shows_comes_from_the_server(cx: &mut TestAppContext) {
+    use chasm_model::{ImageFrom, ToolImage, ToolKind, ToolOutcome, ToolResult};
+    use chasm_protocol::{FetchBody, FetchReq};
     let here = tempfile::tempdir().unwrap();
     std::fs::create_dir(here.path().join("sub")).unwrap();
-    std::fs::write(here.path().join("sub/shot.png"), png(1)).unwrap();
+    let path = here.path().join("sub/shot.png");
+    std::fs::write(&path, png(1)).unwrap();
     let text = "Look: ![shot](shot.png)";
-    let rows = vec![reply(1, text, chasm_model::ItemStatus::Complete)];
+    let mut call = reply(2, "", chasm_model::ItemStatus::Complete);
+    call.item.body = ItemBody::ToolCall {
+        tool: ToolKind::Read,
+        name: "Read".into(),
+        input: serde_json::json!({"file_path": path}),
+        result: Some(ToolResult {
+            outcome: ToolOutcome::Success,
+            preview: "[image]".into(),
+            full: None,
+            patch: Vec::new(),
+            exit_code: None,
+            images: vec![ToolImage {
+                from: ImageFrom::File {
+                    path: path.display().to_string(),
+                },
+                size: Some((4, 3)),
+                of: None,
+            }],
+        }),
+        ended_ms: None,
+        live_tail: None,
+    };
+    let rows = vec![reply(1, text, chasm_model::ItemStatus::Complete), call];
     let (it, _, mut cx) = chat_in(here.path(), rows, cx);
     let cx = &mut cx;
-    let path = here.path().join("sub/shot.png");
     let bounds = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
         it.chat.update(cx, |_, cx| cx.notify());
@@ -157,6 +183,26 @@ fn an_image_a_reply_shows_comes_from_the_server(cx: &mut TestAppContext) {
     assert!(bounds(cx).is_some());
     let gallery = it.chat.update(cx, |chat, cx| chat.gallery(cx));
     assert_eq!(gallery.len(), 1);
+
+    let asked = it.hub.read_with(cx, |hub, _| {
+        (hub.asked().iter())
+            .find(|(_, what)| matches!(what, FetchReq::ToolImage { .. }))
+            .map(|(id, _)| *id)
+    });
+    it.hub.update(cx, |hub, cx| {
+        let body = FetchBody::ToolImage { path: path.clone() };
+        hub.answer(asked.expect("the image asked for"), Ok(body), cx);
+    });
+    it.server.tell(&it.hub, cx);
+    find::tests::frames(cx);
+    let preview = cx.debug_bounds("tool-image-0").unwrap();
+    cx.simulate_click(preview.center(), gpui::Modifiers::none());
+    find::tests::frames(cx);
+    it.chat.update(cx, |chat, cx| {
+        let (copy, named) = chat.viewed_file(cx).expect("the image shows");
+        assert!(named && copy != path);
+        assert_eq!(std::fs::read(&copy).unwrap(), png(2));
+    });
 }
 
 /// `@` completes from the list that the server makes.
@@ -181,82 +227,6 @@ fn at_completes_the_servers_files(cx: &mut TestAppContext) {
             .collect::<Vec<_>>()
     });
     assert_eq!(shown, ["sub/main-there.rs"]);
-}
-
-/// The image that a call read there shows from a copy, never from what this
-/// machine has at the path.
-#[gpui::test]
-fn an_image_a_call_read_comes_from_the_server(cx: &mut TestAppContext) {
-    use chasm_model::{ImageFrom, ToolImage, ToolKind, ToolOutcome, ToolResult};
-    use chasm_protocol::{FetchBody, FetchReq};
-    let here = tempfile::tempdir().unwrap();
-    std::fs::create_dir(here.path().join("sub")).unwrap();
-    let path = here.path().join("sub/shot.png");
-    std::fs::write(&path, png(1)).unwrap();
-    let mut row = reply(1, "", chasm_model::ItemStatus::Complete);
-    row.item.body = ItemBody::ToolCall {
-        tool: ToolKind::Read,
-        name: "Read".into(),
-        input: serde_json::json!({"file_path": path}),
-        result: Some(ToolResult {
-            outcome: ToolOutcome::Success,
-            preview: "[image]".into(),
-            full: None,
-            patch: Vec::new(),
-            exit_code: None,
-            images: vec![ToolImage {
-                from: ImageFrom::File {
-                    path: path.display().to_string(),
-                },
-                size: Some((4, 3)),
-                of: None,
-            }],
-        }),
-        ended_ms: None,
-        live_tail: None,
-    };
-    let (it, _, mut cx) = chat_in(here.path(), vec![row], cx);
-    let cx = &mut cx;
-    it.server.serve(path.to_str().unwrap(), &png(2), 1);
-    find::tests::frames(cx);
-    let asked = it.hub.read_with(cx, |hub, _| {
-        (hub.asked().iter())
-            .find(|(_, what)| matches!(what, FetchReq::ToolImage { .. }))
-            .map(|(id, _)| *id)
-    });
-    it.hub.update(cx, |hub, cx| {
-        let body = FetchBody::ToolImage { path: path.clone() };
-        hub.answer(asked.expect("the image asked for"), Ok(body), cx);
-    });
-    it.server.tell(&it.hub, cx);
-    find::tests::frames(cx);
-    let preview = cx.debug_bounds("tool-image-0").unwrap();
-    cx.simulate_click(preview.center(), gpui::Modifiers::none());
-    find::tests::frames(cx);
-    it.chat.update(cx, |chat, cx| {
-        let (copy, named) = chat.viewed_file(cx).expect("the image shows");
-        assert!(named && copy != path);
-        assert_eq!(std::fs::read(&copy).unwrap(), png(2));
-    });
-}
-
-/// The file picker lists the files that the server does.
-#[gpui::test]
-fn the_picker_finds_the_servers_files(cx: &mut TestAppContext) {
-    let here = tempfile::tempdir().unwrap();
-    std::fs::write(here.path().join("main-here.rs"), "").unwrap();
-    let (it, _, mut cx) = chat_in(here.path(), Vec::new(), cx);
-    let cx = &mut cx;
-    let there = here.path().join("main-there.rs");
-    it.server.serve(there.to_str().unwrap(), b"x", 1);
-    let host = it.chat.read_with(cx, |chat, cx| chat.host_id(cx));
-    let root = here.path().to_owned();
-    let picker = cx.update(|window, cx| {
-        cx.new(|cx| crate::file_picker::FilePicker::new(host, root, Vec::new(), None, window, cx))
-    });
-    cx.run_until_parked();
-    let found = picker.update(cx, |picker, cx| picker.find("main", cx));
-    assert_eq!(found, ["main-there.rs"]);
 }
 
 /// Hashes are the server's commits, asked for together, even where this

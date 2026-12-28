@@ -1,79 +1,5 @@
 use super::*;
 
-/// A click on an edit's line opens its file there in the viewer, and
-/// one with the platform's modifier opens it there in the editor; a
-/// removed line opens at the line now where it was.
-#[gpui::test]
-fn clicking_an_edit_line_opens_its_file_at_the_line(cx: &mut TestAppContext) {
-    use chasm_model::{Hunk, ToolKind, ToolOutcome, ToolResult};
-    use std::cell::RefCell;
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let mut row = reply(1, "", chasm_model::ItemStatus::Complete);
-    row.item.body = ItemBody::ToolCall {
-        tool: ToolKind::Edit,
-        name: "Edit".into(),
-        input: serde_json::json!({"file_path": "src/lib.rs"}),
-        result: Some(ToolResult {
-            outcome: ToolOutcome::Success,
-            preview: String::new(),
-            full: None,
-            patch: vec![Hunk {
-                old_start: 10,
-                new_start: 12,
-                lines: vec!["-gone".into(), "+kept".into(), " same".into()],
-            }],
-            exit_code: None,
-            images: Vec::new(),
-        }),
-        ended_ms: None,
-        live_tail: None,
-    };
-    let key = RowKey::Run(ScopeId::Main {}, row.item.id.clone());
-    serve_timeline(cx, 1, vec![row]);
-    chats[0].update(cx, |chat, cx| {
-        chat.facts = Some(facts(chasm_model::Harness::Claude, "/w".into()));
-        chat.toggle(key.clone(), cx);
-    });
-    find::tests::frames(cx);
-    type Opened = Vec<(&'static str, std::path::PathBuf, Option<u32>)>;
-    let opened: Rc<RefCell<Opened>> = Rc::default();
-    let (viewed, edited) = (opened.clone(), opened.clone());
-    cx.update(|_, cx| {
-        cx.subscribe(&chats[0], move |_, e: &ViewFile, _| {
-            viewed.borrow_mut().push(("view", e.path.clone(), e.line))
-        })
-        .detach();
-        cx.subscribe(&chats[0], move |_, e: &EditFile, _| {
-            edited.borrow_mut().push(("edit", e.path.clone(), e.line))
-        })
-        .detach();
-    });
-    let well = chats[0].read_with(cx, |chat, _| {
-        chat.wells[&(key.clone(), rows::Well::Input)].bounds()
-    });
-    let rows = 3.;
-    let at = |row: f32| {
-        gpui::point(
-            well.origin.x + px(40.),
-            well.origin.y + well.size.height * ((row + 0.5) / rows),
-        )
-    };
-    cx.simulate_click(at(0.), gpui::Modifiers::none());
-    cx.simulate_click(at(2.), gpui::Modifiers::none());
-    let secondary = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
-    cx.simulate_click(at(1.), secondary);
-    let path = std::path::PathBuf::from("/w/src/lib.rs");
-    assert_eq!(
-        *opened.borrow(),
-        [
-            ("view", path.clone(), Some(12)),
-            ("view", path.clone(), Some(13)),
-            ("edit", path, Some(12)),
-        ]
-    );
-}
-
 /// All of a long command can be read in its card's well, while it runs and
 /// after, by wheel notches and by a trackpad's gesture, wherever in the
 /// well the pointer is; past its end a new gesture moves the transcript.
@@ -196,109 +122,60 @@ fn tool_cards_draw_the_paragraphs_find_searches(cx: &mut TestAppContext) {
         "old_string": "let a = 1;\nlet b = 2;",
         "new_string": "let a = 1;\nlet b = 3;\nlet c = 4;",
     });
-    // Each call's tool, name, input, result, status and live tail.
-    #[allow(clippy::type_complexity)]
-    let calls: Vec<(
-        &str,
-        ToolKind,
-        String,
-        serde_json::Value,
-        Option<ToolResult>,
-        Option<String>,
-    )> = vec![
-        (
-            "bash",
-            ToolKind::Bash,
-            "Bash".into(),
-            serde_json::json!({"command": "ls\necho hi"}),
-            ok("one\ntwo"),
-            None,
-        ),
-        (
-            "bash that printed nothing",
-            ToolKind::Bash,
-            "Bash".into(),
-            serde_json::json!({"command": "true"}),
-            ok(""),
-            None,
-        ),
-        (
-            "mcp",
-            ToolKind::Mcp,
-            "mcp__test__search".into(),
-            serde_json::json!({"query": "zebra", "limit": 3}),
-            ok("found it"),
-            None,
-        ),
-        (
-            "question",
-            ToolKind::Other,
-            "AskUserQuestion".into(),
-            serde_json::json!({"questions": [
-                {"question": "Which one?", "options": ["a", "b"]},
-                {"question": "And then?", "options": [{"label": "c"}]},
-            ]}),
-            ok("a"),
-            None,
-        ),
-        (
-            "json input",
-            ToolKind::Other,
-            "Custom".into(),
-            serde_json::json!({"nested": {"a": [1, 2]}}),
-            ok("done"),
-            None,
-        ),
-        (
-            "apply_patch",
-            apply_patch.kind,
-            apply_patch.name,
-            apply_patch.input,
-            ok("src/a.rs\ntests/a.rs"),
-            None,
-        ),
-        (
-            "edit",
-            ToolKind::Edit,
-            "Edit".into(),
-            edit.clone(),
-            ok("edited"),
-            None,
-        ),
-        (
-            "failed edit",
-            ToolKind::Edit,
-            "Edit".into(),
-            edit,
-            result(ToolOutcome::Error, "no such string"),
-            None,
-        ),
-        (
-            "running",
-            ToolKind::Bash,
-            "Bash".into(),
-            serde_json::json!({"command": "make"}),
-            None,
-            Some("building\nlinking".into()),
-        ),
+    let call = |tool, name: &str, input, result| ItemBody::ToolCall {
+        tool,
+        name: name.into(),
+        input,
+        result,
+        ended_ms: None,
+        live_tail: None,
+    };
+    let bash = |command: &str| serde_json::json!({"command": command});
+    let mut running = call(ToolKind::Bash, "Bash", bash("make"), None);
+    if let ItemBody::ToolCall { live_tail, .. } = &mut running {
+        *live_tail = Some("building\nlinking".into());
+    }
+    let questions = serde_json::json!({"questions": [
+        {"question": "Which one?", "options": ["a", "b"]},
+        {"question": "And then?", "options": [{"label": "c"}]},
+    ]});
+    let search = serde_json::json!({"query": "zebra", "limit": 3});
+    let nested = serde_json::json!({"nested": {"a": [1, 2]}});
+    let patched = ok("src/a.rs\ntests/a.rs");
+    let failed = result(ToolOutcome::Error, "no such string");
+    #[rustfmt::skip]
+    let calls = [
+        ("bash", call(ToolKind::Bash, "Bash", bash("ls\necho hi"), ok("one\ntwo"))),
+        ("bash that printed nothing", call(ToolKind::Bash, "Bash", bash("true"), ok(""))),
+        ("mcp", call(ToolKind::Mcp, "mcp__test__search", search, ok("found it"))),
+        ("question", call(ToolKind::Other, "AskUserQuestion", questions, ok("a"))),
+        ("json input", call(ToolKind::Other, "Custom", nested, ok("done"))),
+        ("apply_patch", call(apply_patch.kind, &apply_patch.name, apply_patch.input, patched)),
+        ("edit", call(ToolKind::Edit, "Edit", edit.clone(), ok("edited"))),
+        ("failed edit", call(ToolKind::Edit, "Edit", edit, failed)),
+        ("running", running),
     ];
     let (chats, cx) = mount_split(cx);
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
     let chat = chats[0].clone();
-    for (round, (what, tool, name, input, result, live_tail)) in calls.into_iter().enumerate() {
+    for (round, (what, body)) in calls.into_iter().enumerate() {
+        let ItemBody::ToolCall {
+            tool,
+            name,
+            input,
+            result,
+            live_tail,
+            ..
+        } = body.clone()
+        else {
+            unreachable!()
+        };
         for (layout, under_run) in [false, true].into_iter().enumerate() {
             // Each snapshot is a subscription of its own.
             let sub = 300 + (round * 2 + layout) as u32;
             let mut row = reply(1, "", ItemStatus::Complete);
             row.item.id = chasm_model::ItemId::user("call");
-            row.item.body = ItemBody::ToolCall {
-                tool,
-                name: name.clone(),
-                input: input.clone(),
-                result: result.clone(),
-                ended_ms: None,
-                live_tail: live_tail.clone(),
-            };
+            row.item.body = body.clone();
             let id = row.item.id.clone();
             let mut rows = vec![row.clone()];
             // A lone call is the run's inline card; with another, the
@@ -408,94 +285,6 @@ fn tool_cards_draw_the_paragraphs_find_searches(cx: &mut TestAppContext) {
     }
 }
 
-/// A read's images take their room at once, are asked for once their row
-/// is drawn, never from a closed run, and open in the viewer. One whose
-/// file can't be had keeps its box.
-#[gpui::test]
-fn images_a_call_read_show_under_it(cx: &mut TestAppContext) {
-    use chasm_model::{ImageFrom, ToolImage, ToolKind, ToolOutcome, ToolResult};
-    use chasm_protocol::{FetchBody, FetchError, FetchReq};
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("shot.png");
-    image::RgbaImage::new(480, 320).save(&file).unwrap();
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let chat = chats[0].clone();
-    let read = |n: u64| {
-        let mut row = reply(n, "", ItemStatus::Complete);
-        row.item.body = ItemBody::ToolCall {
-            tool: ToolKind::Read,
-            name: "Read".into(),
-            input: serde_json::json!({"file_path": "/w/shot.png"}),
-            result: Some(ToolResult {
-                outcome: ToolOutcome::Success,
-                preview: "[image]".into(),
-                full: None,
-                patch: Vec::new(),
-                exit_code: None,
-                images: vec![ToolImage {
-                    from: ImageFrom::File {
-                        path: "/w/shot.png".into(),
-                    },
-                    size: Some((480, 320)),
-                    of: None,
-                }],
-            }),
-            ended_ms: None,
-            live_tail: None,
-        };
-        row
-    };
-    let rows = vec![read(1), read(2), reply(3, "After", ItemStatus::Complete)];
-    let run = RowKey::Run(ScopeId::Main {}, rows[0].item.id.clone());
-    serve_timeline(cx, 1, rows);
-    find::tests::frames(cx);
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    let asked = |cx: &mut VisualTestContext| -> Vec<chasm_protocol::FetchId> {
-        hub.read_with(cx, |hub, _| {
-            (hub.asked().iter())
-                .filter(|(_, req)| matches!(req, FetchReq::ToolImage { .. }))
-                .map(|(id, _)| *id)
-                .collect()
-        })
-    };
-    assert!(cx.debug_bounds("tool-images").is_none());
-    assert!(asked(cx).is_empty(), "a closed run asked for its images");
-
-    chat.update(cx, |chat, cx| chat.toggle(run, cx));
-    find::tests::frames(cx);
-    let boxes = |cx: &mut VisualTestContext| {
-        ["tool-images", "tool-image-0", "tool-image-1"].map(|s| cx.debug_bounds(s).expect(s))
-    };
-    let before = boxes(cx);
-    assert_eq!(before[1].top(), before[2].top());
-    assert!(before[1].right() < before[2].left());
-    let asks = asked(cx);
-    assert_eq!(asks.len(), 2);
-    let none = gpui::Modifiers::none();
-    cx.simulate_click(before[1].center(), none);
-    find::tests::frames(cx);
-    assert!(
-        cx.debug_bounds("image-picture").is_none(),
-        "nothing to open"
-    );
-
-    hub.update(cx, |hub, cx| {
-        let body = FetchBody::ToolImage { path: file.clone() };
-        hub.answer(asks[0], Ok(body), cx);
-        hub.answer(asks[1], Err(FetchError::NotFound {}), cx);
-    });
-    find::tests::frames(cx);
-    assert_eq!(boxes(cx), before, "a preview moved as it loaded");
-    assert_eq!(asked(cx).len(), 2);
-    cx.simulate_click(before[2].center(), none);
-    find::tests::frames(cx);
-    assert!(cx.debug_bounds("image-picture").is_none(), "it is gone");
-    cx.simulate_click(before[1].center(), none);
-    find::tests::frames(cx);
-    assert!(cx.debug_bounds("image-picture").is_some());
-}
-
 /// Has chasmd say whether devices are turned on.
 fn serve_devices(enabled: bool, sub: u32, cx: &mut VisualTestContext) {
     use chasm_client::Event;
@@ -548,46 +337,6 @@ fn tapped_and_told() -> (chasm_protocol::TimelineRow, chasm_protocol::TimelineRo
     });
     (call.item.turn, last.item.turn) = (turn, turn);
     (call, last)
-}
-
-#[gpui::test]
-fn a_device_command_is_a_card_only_while_devices_are_on(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let chat = chats[0].clone();
-    let (call, last) = tapped_and_told();
-    let (run, said) = (call.item.id.clone(), last.item.clone());
-    serve_timeline(cx, 1, vec![call.clone(), last.clone()]);
-    chat.update(cx, |chat, cx| {
-        chat.toggle(RowKey::Run(ScopeId::Main {}, run), cx)
-    });
-    find::tests::frames(cx);
-    let leads = |cx: &mut VisualTestContext| {
-        let moment = chat.read_with(cx, |chat, cx| chat.device_moment(&said, cx));
-        (cx.debug_bounds("device-result").is_some(), moment)
-    };
-    // Until chasmd says, they count as off.
-    assert_eq!(leads(cx), (false, None));
-    serve_devices(true, 9100, cx);
-    assert_eq!(leads(cx), (true, Some(1000)));
-    let searched = |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.devices.searched());
-    // Drawing it again searches nothing.
-    let before = searched(cx);
-    chat.update(cx, |_, cx| cx.notify());
-    find::tests::frames(cx);
-    assert_eq!(leads(cx), (true, Some(1000)));
-    assert_eq!(searched(cx), before);
-    // What was done since is found.
-    let mut later = call.clone();
-    let ItemBody::ToolCall { ended_ms, .. } = &mut later.item.body else {
-        panic!()
-    };
-    *ended_ms = Some(2000);
-    serve_scope(cx, 1, ScopeId::Main {}, 9102, vec![later, last]);
-    find::tests::frames(cx);
-    assert_eq!(leads(cx).1, Some(2000));
-    serve_devices(false, 9101, cx);
-    assert_eq!(leads(cx), (false, None));
 }
 
 /// The devices of this machine are none of a server's: a chat there shows

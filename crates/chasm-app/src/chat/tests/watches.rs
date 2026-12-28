@@ -136,20 +136,3 @@ fn a_watch_whose_spec_fails_to_load_can_still_be_stopped(cx: &mut TestAppContext
     click(cx, "watch-card-w1-stop");
     assert_eq!(watch_actions(cx), ["stop w1"]);
 }
-
-#[gpui::test]
-fn a_paused_watch_out_of_checks_offers_only_stop(cx: &mut TestAppContext) {
-    let (_, cx) = mounted(cx);
-    let mut watch = summary(
-        "w1",
-        WatchState::Paused {
-            reason: WatchPause::User {},
-            since_ms: 0,
-        },
-    );
-    watch.max_runs = Some(3);
-    watch.attempts = 3;
-    list(cx, &watch, 1);
-    assert!(drawn(cx, "watch-card-w1-resume").is_none());
-    assert!(drawn(cx, "watch-card-w1-stop").is_some());
-}

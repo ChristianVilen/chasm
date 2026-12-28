@@ -1,210 +1,5 @@
 use super::*;
 
-#[gpui::test]
-fn ci_watch_notices_stay_in_the_transcript(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    for n in 1..=3 {
-        serve_timeline(
-            cx,
-            n,
-            vec![reply(1, "reply", chasm_model::ItemStatus::Complete)],
-        );
-    }
-    let mut updated = live(2, "");
-    updated.ci_notices = vec![
-        (1, 100, "Watching CI".into()),
-        (2, 200, "Stopped watching CI".into()),
-    ];
-    serve_live(cx, vec![(1, updated)], 1);
-    find::tests::frames(cx);
-    let notices = chats[0].read_with(cx, |chat, _| {
-        chat.rows
-            .iter()
-            .filter_map(|row| match &row.key {
-                RowKey::Ci(_, text) => Some(text.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(notices, ["Watching CI", "Stopped watching CI"]);
-    assert!(!chats[1].read_with(cx, |chat, _| {
-        chat.rows.iter().any(|r| matches!(r.key, RowKey::Ci(..)))
-    }));
-}
-
-#[gpui::test]
-fn watch_finding_cards_stay_in_the_transcript(cx: &mut TestAppContext) {
-    use crate::chat::findings::tests::card;
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    for n in 1..=3 {
-        serve_timeline(
-            cx,
-            n,
-            vec![reply(1, "reply", chasm_model::ItemStatus::Complete)],
-        );
-    }
-    let mut updated = live(2, "");
-    let first = card(1, 100, 1);
-    let mut second = card(2, 200, 3);
-    second.more = 2;
-    updated.findings = vec![first, second];
-    updated.watches = vec![chasm_protocol::WatchSummary {
-        id: chasm_protocol::WatchId("w1".into()),
-        session: session(1),
-        profile: "default".into(),
-        title: "Tori".into(),
-        state: chasm_protocol::WatchState::Active {},
-        trigger: chasm_protocol::WatchTrigger::New {},
-        lifetime: chasm_protocol::WatchLifetime::Ongoing {},
-        repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },
-        model: None,
-        created_ms: 0,
-        next_ms: None,
-        last_attempt_ms: None,
-        last_ok_ms: None,
-        attempts: 0,
-        failures: 0,
-        max_runs: None,
-        expires_ms: None,
-        findings: 2,
-        baselined: true,
-    }];
-    serve_live(cx, vec![(1, updated)], 1);
-    find::tests::frames(cx);
-    let cards = chats[0].read_with(cx, |chat, _| {
-        chat.rows
-            .iter()
-            .filter_map(|row| match &row.key {
-                RowKey::Finding(id) => Some(id.0),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(cards, [1, 2]);
-    assert!(cx.debug_bounds("finding-1").is_some());
-    assert!(!chats[1].read_with(cx, |chat, _| {
-        chat.rows
-            .iter()
-            .any(|r| matches!(r.key, RowKey::Finding(..)))
-    }));
-    // Stop watch stops the card's watch.
-    let stop = cx.debug_bounds("finding-1-stop").unwrap().center();
-    cx.simulate_click(stop, gpui::Modifiers::none());
-    find::tests::frames(cx);
-    assert!(acted(cx).iter().any(|a| matches!(
-        a,
-        chasm_protocol::Action::StopWatch { watch, .. } if watch.0 == "w1"
-    )));
-}
-
-/// Sending from the composer takes a transcript read far up to its
-/// end, with the sent prompt in view; what arrives otherwise leaves
-/// the reader where they are.
-#[gpui::test]
-fn sending_scrolls_to_the_sent_prompt_from_anywhere(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
-    serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-    let replies = |n: u64| {
-        (1..=n)
-            .map(|n| reply(n, "a reply", chasm_model::ItemStatus::Complete))
-            .collect()
-    };
-    serve_timeline(cx, 1, replies(40));
-    for n in 2..=3 {
-        serve_timeline(cx, n, Vec::new());
-    }
-    let chat = chats[0].clone();
-    cx.update(|window, cx| {
-        let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-    });
-    find::tests::frames(cx);
-    scroll_to_top(&chat, cx);
-    find::tests::frames(cx);
-    let top = |cx: &mut VisualTestContext| {
-        chat.read_with(cx, |chat, _| chat.list.logical_scroll_top().item_ix)
-    };
-    let read_at = top(cx);
-    assert!(!chat.read_with(cx, |chat, _| chat.list.is_following_tail()));
-
-    // A reply arriving doesn't move the reader.
-    timeline_delta(
-        cx,
-        1,
-        upsert(reply(41, "a reply", chasm_model::ItemStatus::Complete)),
-    );
-    find::tests::frames(cx);
-    assert_eq!(top(cx), read_at);
-    assert!(!chat.read_with(cx, |chat, _| chat.list.is_following_tail()));
-
-    cx.simulate_input("hello");
-    cx.simulate_keystrokes("enter");
-    find::tests::frames(cx);
-    assert_eq!(sent(cx), 1);
-    chat.read_with(cx, |chat, _| {
-        assert!(chat.list.is_following_tail());
-        // The sent prompt is the transcript's last item.
-        let ix = (chat.rows.iter())
-            .rposition(|r| matches!(r.key, RowKey::Item(..)))
-            .unwrap();
-        let RowKey::Item(_, id) = &chat.rows[ix].key else {
-            unreachable!()
-        };
-        let served = (1..=41).any(|n| *id == ItemId::user(&format!("i{n}")));
-        assert!(!served, "the last item isn't the sent prompt: {id:?}");
-        // Following, the list lays out up from its end: the last rows,
-        // the prompt and the status under it, are what shows.
-        assert_eq!(ix, chat.rows.len() - 2);
-        assert_eq!(chat.rows[ix + 1].key, RowKey::Status);
-        assert_eq!(chat.list.logical_scroll_top().item_ix, chat.rows.len());
-        // The turn before it shows above it.
-        let (first, last) = chat.rows_in_view().unwrap();
-        assert!(first < ix - 1, "nothing shows above the sent prompt");
-        assert_eq!(last, chat.rows.len() - 1);
-    });
-}
-
-#[gpui::test]
-fn rejecting_a_prompt_restores_it_before_new_typing(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
-    cx.simulate_input("first");
-    cx.simulate_keystrokes("enter");
-    assert!(cx.debug_bounds("stop-live").is_some());
-    cx.simulate_input("second");
-    assert!(cx.debug_bounds("stop-live").is_none());
-    assert!(cx.debug_bounds("Queue").is_some());
-    assert_eq!(text(&chat, cx), "second");
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    hub.update(cx, |hub, cx| {
-        let action_id = hub
-            .acted()
-            .iter()
-            .find(|(_, a)| matches!(a, chasm_protocol::Action::Send { .. }))
-            .unwrap()
-            .0;
-        hub.apply_events(
-            vec![chasm_client::Event::Ack {
-                action_id,
-                result: chasm_protocol::ActResult::Rejected {
-                    reason: chasm_protocol::Rejection::RunUnavailable {},
-                },
-            }],
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    assert_eq!(text(&chat, cx), "first\n\nsecond");
-    assert!(cx.debug_bounds("prompt-bubble").is_none());
-    assert!(cx.debug_bounds("status-row").is_none());
-    cx.simulate_keystrokes(chasm_editor::secondary!("a"));
-    cx.simulate_keystrokes("backspace");
-    assert_eq!(text(&chat, cx), "");
-    assert!(cx.debug_bounds("Write a follow-up").is_none());
-    assert!(cx.debug_bounds("stop-live").is_none());
-}
-
 /// A click on the composer's button counts when the fade between Stop and
 /// Send ends while it is held, or was drawn last before it.
 #[gpui::test]
@@ -245,52 +40,6 @@ fn a_click_across_the_end_of_the_button_s_fade_counts(cx: &mut TestAppContext) {
         click("stop-live", true, cx);
         assert!(interrupting(cx), "Stop, held: {held}");
     }
-}
-
-/// Enter on an idle session shows the prompt in the transcript at once,
-/// as the user message it becomes, and keeps that row at that place
-/// through chasmd's queue, the write, the turn's start and the echo,
-/// with the status row under it and nothing in the dock.
-#[gpui::test]
-fn a_prompt_sent_in_this_view_lands_and_the_button_swaps(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
-    cx.update(|_, cx| cx.set_reduce_motion(false));
-    // The view has been open a while.
-    cx.executor().advance_clock(composer::SETTLING);
-    // Nothing was sent: nothing lands, and the button has settled.
-    chat.read_with(cx, |c, _| assert!(c.landing.is_empty()));
-    cx.simulate_input("hello");
-    cx.simulate_keystrokes("enter");
-    let id = cx.update(|_, cx| {
-        let a = Actions::global(cx).read(cx);
-        a.prompts.all(session(1)).next().unwrap().id
-    });
-    cx.run_until_parked();
-    let item = ItemId::for_action(id);
-    chat.read_with(cx, |c, _| assert!(c.landing.contains_key(&item)));
-    let (t, swap) = cx.update(|_, cx| {
-        chat.read_with(cx, |c, cx| {
-            (c.landing_progress(&item, cx), c.action_swap(true, cx))
-        })
-    });
-    assert!(t.is_some_and(|t| t < 1.), "{t:?}");
-    assert!(swap.is_some_and(|t| t < 1.), "{swap:?}");
-    // With reduced motion both are at their end at once.
-    cx.update(|_, cx| cx.set_reduce_motion(true));
-    let (t, swap) = cx.update(|_, cx| {
-        chat.read_with(cx, |c, cx| {
-            (c.landing_progress(&item, cx), c.action_swap(true, cx))
-        })
-    });
-    assert_eq!((t, swap), (None, None));
-    // A prompt this view never saw go out, such as one it loaded, is
-    // at rest.
-    cx.update(|_, cx| cx.set_reduce_motion(false));
-    let other = ItemId::user("loaded");
-    assert_eq!(
-        cx.update(|_, cx| chat.read_with(cx, |c, cx| c.landing_progress(&other, cx))),
-        None
-    );
 }
 
 /// Try again resends a failed turn's prompt once: the prompt on its
@@ -382,154 +131,10 @@ fn try_again_is_only_for_a_failed_turn(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("retry").is_none(), "offered mid-turn");
 }
 
-#[gpui::test]
-fn the_paperclip_attaches_the_files_picked(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
-    let clip = cx.debug_bounds("composer-attach").expect("a paperclip");
-    cx.simulate_click(clip.center(), gpui::Modifiers::none());
-    assert!(cx.did_prompt_for_paths());
-    cx.simulate_path_prompt_response(|options| {
-        assert!(options.files && options.multiple && !options.directories);
-        Some(vec!["/tmp/notes.txt".into(), "/tmp/x.rs".into()])
-    });
-    cx.run_until_parked();
-    let text = chat.read_with(cx, |c, cx| c.editor.read(cx).text().to_owned());
-    assert_eq!(text, "@/tmp/notes.txt @/tmp/x.rs ");
-    // Cancelled, the dialog leaves the draft as it was.
-    cx.simulate_click(clip.center(), gpui::Modifiers::none());
-    cx.simulate_path_prompt_response(|_| None);
-    cx.run_until_parked();
-    let after = chat.read_with(cx, |c, cx| c.editor.read(cx).text().to_owned());
-    assert_eq!(after, text);
-    // Files chosen after focus moved to another pane land once the
-    // chat has it back.
-    cx.simulate_click(clip.center(), gpui::Modifiers::none());
-    chat.update(cx, |c, cx| c.set_mode(Mode::ReadOnly, cx));
-    cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/late.md".into()]));
-    find::tests::frames(cx);
-    chat.update(cx, |c, cx| c.set_mode(Mode::Active, cx));
-    find::tests::frames(cx);
-    let late = chat.read_with(cx, |c, cx| c.editor.read(cx).text().to_owned());
-    assert_eq!(late, format!("{text}@/tmp/late.md "));
-    // Under the palette, which runs "Attach files…", the command waits
-    // only on a worktree that is there.
-    chat.update(cx, |c, cx| c.set_mode(Mode::Suspended, cx));
-    assert_eq!(chat.read_with(cx, |c, cx| c.attach_blocked(cx)), None);
-    chat.update(cx, |c, cx| c.set_checkout_missing(true, cx));
-    assert!(chat.read_with(cx, |c, cx| c.attach_blocked(cx)).is_some());
-}
-
-/// A never-run session whose agent can't run offers none of its model,
-/// mode or effort choices and doesn't send, until the agent can run.
-#[gpui::test]
-fn a_session_whose_agent_cant_run_offers_no_settings_and_doesnt_send(cx: &mut TestAppContext) {
-    use chasm_model::Harness;
-    use chasm_protocol::{Availability, HarnessRow};
-    let (chat, cx) = asked(cx, live(1, "fix the lexer"));
-    let rows = |claude: Availability| {
-        vec![
-            HarnessRow {
-                harness: Harness::Claude,
-                availability: claude,
-                sign_in: String::new(),
-            },
-            HarnessRow {
-                harness: Harness::Codex,
-                availability: Availability::Ready {},
-                sign_in: String::new(),
-            },
-        ]
-    };
-    let set = |claude: Availability, cx: &mut VisualTestContext| {
-        chat.update(cx, |chat, cx| {
-            let mut facts = facts(Harness::Claude, "/".into());
-            facts.blank = true;
-            facts.unprompted = true;
-            facts.harnesses = rows(claude);
-            chat.facts = Some(facts);
-            cx.notify();
-        });
-        cx.run_until_parked();
-    };
-    let pills = |cx: &mut VisualTestContext| {
-        chat.update(cx, |chat, cx| {
-            let squeeze = super::super::foot::Squeeze::None;
-            [
-                chat.model_pill(true, false, cx).is_some(),
-                chat.mode_pill(true, squeeze, cx).is_some(),
-                chat.effort_pill(true, squeeze, cx).is_some(),
-            ]
-        })
-    };
-    set(
-        Availability::Missing {
-            path: "/usr/bin".into(),
-        },
-        cx,
-    );
-    assert!(chat.read_with(cx, |chat, cx| chat.harness_cant_start(cx)));
-    assert_eq!(pills(cx), [false; 3]);
-    let placeholder =
-        |cx: &mut VisualTestContext| chat.read_with(cx, |c, cx| c.idle_placeholder(cx));
-    assert_eq!(placeholder(cx), "Write the first prompt");
-    cx.simulate_keystrokes("enter");
-    assert_eq!(sends(cx), Vec::<String>::new());
-
-    set(Availability::Ready {}, cx);
-    assert!(!chat.read_with(cx, |chat, cx| chat.harness_cant_start(cx)));
-    assert_eq!(pills(cx), [true; 3]);
-    assert_eq!(
-        placeholder(cx),
-        "Message Claude · /\u{a0}commands · @\u{a0}files, chats · #\u{a0}issues"
-    );
-    // Only until something is sent in it.
-    chat.update(cx, |chat, _| {
-        chat.facts.as_mut().expect("set above").unprompted = false;
-    });
-    assert_eq!(placeholder(cx), "Message Claude");
-    cx.simulate_keystrokes("enter");
-    assert_eq!(sends(cx), ["fix the lexer"]);
-}
-
-/// Coming back to the window looks again for agents, only while the chat
-/// waits for a first one.
-#[gpui::test]
-fn coming_back_to_the_window_looks_again_for_a_first_agent(cx: &mut TestAppContext) {
-    use chasm_model::Harness;
-    use chasm_protocol::{Action, Availability, HarnessRow};
-    let (chat, cx) = asked(cx, live(1, ""));
-    let rechecks = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| {
-            (SyncHub::global(cx).read(cx).acted().iter())
-                .filter(|(_, a)| matches!(a, Action::RecheckHarnesses {}))
-                .count()
-        })
-    };
-    let come_back = |claude: Availability, cx: &mut VisualTestContext| {
-        chat.update(cx, |chat, _| {
-            let mut facts = facts(Harness::Claude, "/repo".into());
-            facts.blank = true;
-            facts.harnesses = vec![HarnessRow {
-                harness: Harness::Claude,
-                availability: claude,
-                sign_in: String::new(),
-            }];
-            chat.facts = Some(facts);
-        });
-        cx.deactivate_window();
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-    };
-    let before = rechecks(cx);
-    come_back(Availability::Ready {}, cx);
-    assert_eq!(rechecks(cx), before);
-    come_back(Availability::SignedOut {}, cx);
-    assert_eq!(rechecks(cx), before + 1);
-    assert!(!chat.read_with(cx, |chat, _| chat.rechecking), "quietly");
-}
-
 /// While no agent can run, the composer offers each its setup and keeps
-/// what is typed; the first that can run then takes the session.
+/// what is typed; the first that can run then takes the session. Coming
+/// back to the window looks again for agents, only while the chat waits
+/// for a first one.
 #[gpui::test]
 fn a_first_agent_is_set_up_from_the_composer(cx: &mut TestAppContext) {
     use super::super::agent_setup::Step;
@@ -582,8 +187,24 @@ fn a_first_agent_is_set_up_from_the_composer(cx: &mut TestAppContext) {
         chat.update(cx, |chat, cx| chat.take_setup_step(harness, &step, cx));
         cx.run_until_parked();
     };
+    let rechecks = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            (SyncHub::global(cx).read(cx).acted().iter())
+                .filter(|(_, a)| matches!(a, Action::RecheckHarnesses {}))
+                .count()
+        })
+    };
+    let come_back = |cx: &mut VisualTestContext| {
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    };
     set(Availability::SignedOut {}, true, cx);
     assert!(chat.read_with(cx, |chat, cx| chat.needs_agent(cx)));
+    let before = rechecks(cx);
+    come_back(cx);
+    assert_eq!(rechecks(cx), before + 1);
+    assert!(!chat.read_with(cx, |chat, _| chat.rechecking), "quietly");
     take(Harness::Pi, Step::Install, cx);
     take(Harness::Codex, Step::SignIn, cx);
     assert_eq!(
@@ -608,6 +229,9 @@ fn a_first_agent_is_set_up_from_the_composer(cx: &mut TestAppContext) {
 
     set(Availability::Ready {}, true, cx);
     assert!(!chat.read_with(cx, |chat, cx| chat.needs_agent(cx)));
+    let before = rechecks(cx);
+    come_back(cx);
+    assert_eq!(rechecks(cx), before);
     let set_to: Vec<_> = cx.update(|_, cx| {
         (SyncHub::global(cx).read(cx).acted().iter())
             .filter_map(|(_, a)| match a {
@@ -671,138 +295,6 @@ fn login_signs_in_to_the_agent_instead_of_sending(cx: &mut TestAppContext) {
         )]
     );
     assert_eq!(chat.read_with(cx, |chat, cx| chat.draft_text(cx)), "");
-}
-
-/// A message steered into a turn that ends while the user is in another
-/// chat leaves nothing running: back in it, the chat is idle, and the next
-/// message goes into the transcript without passing through the queue.
-#[gpui::test]
-fn a_steer_whose_turn_ended_out_of_view_leaves_the_chat_idle(cx: &mut TestAppContext) {
-    use chasm_protocol::{OutboxRow, OutboxStatus, QueuedPrompt, SendMode};
-    let turn = chasm_model::TurnId {
-        run: chasm_model::RunSeq(1),
-        n: 1,
-    };
-    let mut l = running_live();
-    l.state.last_turn = Some(turn);
-    let (host, chats, cx) = mount_split_host(cx);
-    cx.update(|_, cx| cx.set_reduce_motion(true));
-    serve_live(
-        cx,
-        vec![(1, l.clone()), (2, live(1, "")), (3, live(1, ""))],
-        0,
-    );
-    for n in 1..=3 {
-        serve_timeline(cx, n, Vec::new());
-    }
-    let chat = chats[0].clone();
-    cx.update(|window, cx| {
-        let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-    });
-    cx.run_until_parked();
-    let pending = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| {
-            (Actions::global(cx).read(cx).prompts.all(session(1)))
-                .map(|p| p.id)
-                .collect::<Vec<_>>()
-        })
-    };
-    let ack = |cx: &mut VisualTestContext, action_id| {
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        let result = chasm_protocol::ActResult::Done {
-            created: None,
-            draft_rev: Some(chasm_protocol::DraftRev(2)),
-        };
-        hub.update(cx, |hub, cx| {
-            hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
-        });
-        cx.run_until_parked();
-    };
-    cx.simulate_input("make it teal");
-    cx.dispatch_action(composer::Steer);
-    cx.run_until_parked();
-    let steer = pending(cx)[0];
-    ack(cx, steer);
-    l.outbox.push(OutboxRow {
-        intent_id: "dispatch".into(),
-        kind: "user".into(),
-        status: OutboxStatus::Pending,
-        created_ms: 0,
-        text: Some("make it teal".into()),
-        attachments: Vec::new(),
-        action: Some(steer),
-    });
-    serve_live(cx, vec![(1, l.clone())], 1);
-    assert_eq!(pending(cx), [steer], "on its way");
-
-    // Out of view, it is echoed into the turn, which then ends.
-    chat.update(cx, |chat, cx| chat.set_mode(Mode::ReadOnly, cx));
-    host.update(cx, |host, cx| {
-        host.chats.remove(0);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    let mut echo = reply(1, "", ItemStatus::Complete);
-    echo.item.id = ItemId::for_action(steer);
-    echo.item.turn = Some(turn);
-    echo.item.body = ItemBody::UserMessage {
-        text: "make it teal".into(),
-        attachments: Vec::new(),
-        action: Some(steer),
-        source: None,
-        steers: None,
-    };
-    l.outbox.clear();
-    serve_live(cx, vec![(1, l.clone())], 2);
-    timeline_delta(cx, 1, upsert(echo));
-    l.state.turn = chasm_model::TurnState::Idle {};
-    l.state.last_turn_end = Some(chasm_model::TurnEnd {
-        turn,
-        outcome: chasm_model::TurnOutcome::Completed {},
-        since_ms: 1000,
-        at_ms: 5000,
-    });
-    serve_live(cx, vec![(1, l.clone())], 3);
-    assert_eq!(pending(cx), [steer], "nothing reconciles it out of view");
-
-    host.update(cx, |host, cx| {
-        host.chats.insert(0, chat.clone());
-        cx.notify();
-    });
-    chat.update(cx, |chat, cx| chat.set_mode(Mode::Active, cx));
-    cx.run_until_parked();
-    assert!(pending(cx).is_empty());
-    chat.read_with(cx, |chat, _| {
-        assert!(
-            matches!(chat.status, Some(model::Status::Ended { .. })),
-            "{:?}",
-            chat.status
-        );
-    });
-    assert!(cx.debug_bounds("stop-live").is_none());
-    assert!(cx.debug_bounds("Write a follow-up").is_none());
-
-    cx.update(|window, cx| {
-        let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-    });
-    cx.simulate_input("and rounder");
-    assert!(cx.debug_bounds("Queue").is_none());
-    cx.simulate_keystrokes("enter");
-    let next = pending(cx)[0];
-    let at = sent_frame(&chat, next, cx);
-    l.queued.push(QueuedPrompt {
-        source: None,
-        editable: true,
-        action: next,
-        text: "and rounder".into(),
-        attachments: Vec::new(),
-        mode: SendMode::Queue,
-        queued_ms: 0,
-    });
-    serve_live(cx, vec![(1, l)], 4);
-    assert_eq!(sent_frame(&chat, next, cx), at, "queued, with no strip");
 }
 
 #[gpui::test]

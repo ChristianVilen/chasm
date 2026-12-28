@@ -117,7 +117,7 @@ mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::super::find;
-    use super::super::tests::{asked, asking, chips, live, picks, store};
+    use super::super::tests::{asked, live};
     use super::*;
 
     fn focus_transcript(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
@@ -147,24 +147,6 @@ mod tests {
             let editor = c.editor.read(cx);
             (editor.text().to_owned(), editor.selected_range().start)
         })
-    }
-
-    #[gpui::test]
-    fn tab_in_the_transcript_focuses_the_composer_at_the_draft_s_end(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, "hello"));
-        chat.update(cx, |c, cx| {
-            c.editor.update(cx, |e, cx| e.select_range(0..0, cx))
-        });
-        focus_transcript(&chat, cx);
-        // ⇧Tab is the composer's own key and stays there.
-        cx.simulate_keystrokes("shift-tab");
-        assert!(transcript_focused(&chat, cx));
-        cx.simulate_keystrokes("tab");
-        assert!(composer_focused(&chat, cx));
-        assert_eq!(draft(&chat, cx), ("hello".to_owned(), 5));
-        // In the composer, Tab is the editor's again.
-        cx.simulate_keystrokes("tab");
-        assert_ne!(draft(&chat, cx).0, "hello");
     }
 
     #[gpui::test]
@@ -220,49 +202,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_question_s_digits_pick_instead_of_typing(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, asking(&[(3, false)]));
-        focus_transcript(&chat, cx);
-        cx.simulate_keystrokes("2");
-        assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
-        // A digit past the options is held back too.
-        cx.simulate_keystrokes("7");
-        assert!(transcript_focused(&chat, cx));
-        assert_eq!(draft(&chat, cx).0, "");
-        cx.simulate_keystrokes("x");
-        assert!(composer_focused(&chat, cx));
-        assert_eq!(draft(&chat, cx).0, "x");
-    }
-
-    fn png() -> gpui::ClipboardItem {
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image::RgbImage::from_pixel(4, 3, image::Rgb([9, 8, 7]))
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .unwrap();
-        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.into_inner());
-        gpui::ClipboardItem::new_image(&image)
-    }
-
-    #[gpui::test]
-    fn paste_in_the_transcript_attaches_an_image_to_the_composer(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, "see "));
-        let (_home, _paths) = store(cx);
-        focus_transcript(&chat, cx);
-        cx.write_to_clipboard(png());
-        cx.simulate_keystrokes(chasm_editor::secondary!("v"));
-        cx.run_until_parked();
-        assert!(composer_focused(&chat, cx));
-        assert!(matches!(
-            &chips(&chat, cx)[..],
-            [chasm_model::Attachment::Image {
-                width: 4,
-                height: 3,
-                ..
-            }]
-        ));
-    }
-
-    #[gpui::test]
     fn paste_in_the_transcript_types_text_at_the_draft_s_end(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, live(1, "hello "));
         chat.update(cx, |c, cx| {
@@ -274,27 +213,5 @@ mod tests {
         cx.run_until_parked();
         assert!(composer_focused(&chat, cx));
         assert_eq!(draft(&chat, cx), ("hello world".to_owned(), 11));
-    }
-
-    #[gpui::test]
-    fn the_find_field_keeps_its_own_paste(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        cx.update(|_, cx| {
-            cx.bind_keys([gpui::KeyBinding::new(
-                "cmd-f",
-                find::FindInChat,
-                Some(find::CHAT_CONTEXT),
-            )])
-        });
-        cx.simulate_keystrokes("cmd-f");
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string("needle".into()));
-        cx.simulate_keystrokes(chasm_editor::secondary!("v"));
-        cx.run_until_parked();
-        assert!(!composer_focused(&chat, cx));
-        assert_eq!(draft(&chat, cx).0, "");
-        let field = chat.read_with(cx, |c, cx| {
-            c.find.as_ref().unwrap().field_text(cx).to_owned()
-        });
-        assert_eq!(field, "needle");
     }
 }

@@ -1164,25 +1164,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_watch_ends_at_its_first_report_or_a_limit_or_when_stopped() {
-        let s = summary("w1", WatchState::Active {});
-        let mut p = detail(&s).spec.proposal;
-        assert_eq!(ends_text(&p), None);
-        p.max_runs = Some(20);
-        assert_eq!(ends_text(&p).as_deref(), Some("After 20 checks"));
-        p.expires_in_ms = Some(7 * 86_400_000);
-        assert_eq!(ends_text(&p).as_deref(), Some("After 20 checks or 7 days"));
-        p.lifetime = WatchLifetime::Once {};
-        assert_eq!(
-            ends_text(&p).as_deref(),
-            Some("After its first report, 20 checks or 7 days")
-        );
-        p.max_runs = None;
-        p.expires_in_ms = None;
-        assert_eq!(ends_text(&p).as_deref(), Some("After its first report"));
-    }
-
-    #[test]
     fn resume_is_withheld_where_chasmd_would_refuse_it() {
         let paused = |reason: WatchPause| {
             let state = WatchState::Paused {

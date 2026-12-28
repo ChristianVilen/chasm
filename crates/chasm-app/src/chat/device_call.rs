@@ -38,8 +38,6 @@ pub(super) struct Devices {
     /// When the turn of each reply that was asked for last used the device,
     /// until the chat's items change.
     moments: RefCell<HashMap<ItemId, Option<u64>>>,
-    #[cfg(test)]
-    searched: std::cell::Cell<usize>,
 }
 
 impl Devices {
@@ -62,17 +60,9 @@ impl Devices {
             topic,
             on: false,
             moments: RefCell::default(),
-            #[cfg(test)]
-            searched: Default::default(),
         };
         devices.read(hub, cx);
         devices
-    }
-
-    /// How many turns were searched.
-    #[cfg(test)]
-    pub fn searched(&self) -> usize {
-        self.searched.get()
     }
 
     /// The chat's items changed.
@@ -277,8 +267,6 @@ impl ChatView {
             return *at;
         }
         let at = last_of_turn(self.view(self.hub.read(cx), &reply.scope)?, reply);
-        #[cfg(test)]
-        (self.devices.searched).set(self.devices.searched.get() + 1);
         let mut moments = self.devices.moments.borrow_mut();
         moments.insert(reply.id.clone(), at);
         at
