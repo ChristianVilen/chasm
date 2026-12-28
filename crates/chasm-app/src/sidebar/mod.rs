@@ -2457,12 +2457,13 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
             card_name(worktree_label(group), name_color)
                 .group_hover(group_name, |s| s.text_color(style::text())),
         )
-        // The badge's own card shows instead of the heading's.
         .children(worktree_badge(group, cx).map(|badge| {
-            worktree_hover::controls(
-                div().flex_none().flex().child(badge),
-                &cx.props.peek.worktree,
-            )
+            let badge = div().flex_none().flex().child(badge);
+            match group.pr {
+                // Its own card shows instead of the heading's.
+                Some(_) => worktree_hover::badge(badge, &cx.props.peek.worktree),
+                None => worktree_hover::controls(badge, &cx.props.peek.worktree),
+            }
         }))
         .children(diff)
         // Their tooltips, not the heading's card.

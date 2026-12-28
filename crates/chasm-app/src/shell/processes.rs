@@ -820,11 +820,7 @@ impl Shell {
             .with_priority(1)
             .into_any_element()
         };
-        let hover = self
-            .worktree_hover
-            .read(cx)
-            .shown()
-            .map(|(w, at)| (w.clone(), at));
+        let hover = self.worktree_hover.update(cx, |h, _| h.draws(window));
         if let Some((worktree, at)) = hover
             && let Some(card) = self.worktree_card(&worktree, cx)
         {

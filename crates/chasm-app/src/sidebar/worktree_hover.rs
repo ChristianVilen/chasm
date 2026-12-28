@@ -4,12 +4,17 @@
 //! change; while it shows, chasmd samples the worktree often. The pointer
 //! on the heading's buttons ([`controls`]) ends the card, and starts none,
 //! so a button's tooltip is the only thing floating there. The heading's
-//! diff stats keep the card, which says what they count.
+//! diff stats keep the card, which says what they count. The badge of its
+//! pull request has a [card](super::pr_card) of its own, and one of the two
+//! shows at a time: each stays until the other takes its place.
 
 use chasm_protocol::WorktreeRef;
-use gpui::{Context, Div, MouseMoveEvent, Pixels, Point, Stateful, Task, WeakEntity, prelude::*};
+use gpui::{
+    Context, Div, MouseMoveEvent, Pixels, Point, Stateful, Task, WeakEntity, Window, prelude::*,
+};
 
 use super::peek::{DWELL, SLOP};
+use super::pr_card;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Phase {
@@ -27,10 +32,12 @@ enum Phase {
 /// The hover over the sidebar's worktree headings: one per window.
 pub struct WorktreeHover {
     phase: Phase,
-    /// Opens the card once [`DWELL`] passes; dropping it cancels it.
+    /// Opens the card once the pointer rested; dropping it cancels it.
     timer: Option<Task<()>>,
     /// A heading pressed under the pointer: no card until it leaves.
     suppressed: Option<WorktreeRef>,
+    /// The card was on screen when last asked for.
+    drawn: bool,
 }
 
 impl WorktreeHover {
@@ -39,7 +46,17 @@ impl WorktreeHover {
             phase: Phase::Idle,
             timer: None,
             suppressed: None,
+            drawn: false,
         }
+    }
+
+    /// The card to draw in `window`, as [`Self::shown`] has it: none while a
+    /// pull request's shows, and no new one while that is about to.
+    pub fn draws(&mut self, window: &Window) -> Option<(WorktreeRef, Point<Pixels>)> {
+        let free = !pr_card::shows(window) && (self.drawn || !pr_card::rests(window));
+        let card = (self.shown().filter(|_| free)).map(|(w, at)| (w.clone(), at));
+        self.drawn = card.is_some();
+        card
     }
 
     /// The worktree whose card shows, and where the pointer rested.
@@ -61,12 +78,29 @@ impl WorktreeHover {
         self.phase == Phase::Idle && self.suppressed.is_none()
     }
 
-    fn moved(&mut self, worktree: &WorktreeRef, at: Point<Pixels>, cx: &mut Context<Self>) {
+    /// The pointer is at `at` on `worktree`'s heading, where its card opens
+    /// once it rested, or at once, to be there when it can be drawn, while
+    /// the card of a pull request shows (`covered`).
+    fn moved(
+        &mut self,
+        worktree: &WorktreeRef,
+        at: Point<Pixels>,
+        covered: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.suppresses(worktree) {
             return;
         }
         match &mut self.phase {
             Phase::Open { worktree: w, .. } if w == worktree => return,
+            _ if covered => {
+                self.timer = None;
+                self.phase = Phase::Open {
+                    worktree: worktree.clone(),
+                    at,
+                };
+                return cx.notify();
+            }
             Phase::Dwelling {
                 worktree: w,
                 at: origin,
@@ -161,12 +195,13 @@ pub fn hook(
     let (on_move, on_leave, on_press) = (hover.clone(), hover.clone(), hover.clone());
     let (moved, left) = (worktree.clone(), worktree.clone());
     header
-        .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
+        .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
             // A drag reports no hover, so its leave would go unseen.
             if event.pressed_button.is_some() || cx.has_active_drag() {
                 return;
             }
-            let _ = on_move.update(cx, |h, cx| h.moved(&moved, event.position, cx));
+            let covered = pr_card::shows(window);
+            let _ = on_move.update(cx, |h, cx| h.moved(&moved, event.position, covered, cx));
         })
         .on_hover(move |hovered, _, cx| {
             if !hovered {
@@ -186,4 +221,15 @@ pub fn controls(strip: Div, hover: &WeakEntity<WorktreeHover>) -> Div {
         cx.stop_propagation();
         let _ = hover.update(cx, |h, cx| h.dismiss(false, cx));
     })
+}
+
+/// Wires the badge of a pull request, inside its worktree's [`hook`]ed
+/// heading: a press on it, which the heading doesn't hear of, ends the card.
+pub fn badge(strip: Div, hover: &WeakEntity<WorktreeHover>) -> Div {
+    let hover = hover.clone();
+    strip
+        .debug_selector(|| "worktree-pr".into())
+        .capture_any_mouse_down(move |_, _, cx| {
+            let _ = hover.update(cx, |h, cx| h.dismiss(true, cx));
+        })
 }

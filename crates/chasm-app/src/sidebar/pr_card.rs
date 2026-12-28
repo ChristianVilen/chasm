@@ -88,6 +88,19 @@ thread_local! {
     static HOVER: RefCell<Hover> = RefCell::new(Hover::default());
 }
 
+/// Whether a badge's card shows in `window`.
+pub fn shows(window: &Window) -> bool {
+    let id = window.window_handle().window_id();
+    HOVER.with_borrow(|h| h.shown().is_some_and(|(window, _)| *window == id))
+}
+
+/// Whether the pointer rests on a badge in `window`, whose card is about to
+/// show or does.
+pub fn rests(window: &Window) -> bool {
+    let id = window.window_handle().window_id();
+    HOVER.with_borrow(|h| h.target().is_some_and(|(window, _)| *window == id))
+}
+
 fn key(id: &SharedString, window: &Window) -> Key {
     (window.window_handle().window_id(), id.clone())
 }
@@ -107,14 +120,12 @@ fn entered(id: &SharedString, window: &mut Window, cx: &mut App) {
             }
             Phase::Dwelling(k) if *k == key => false,
             _ => {
-                let was_shown = h.shown().is_some();
                 h.phase = Phase::Dwelling(key.clone());
                 h.timer = None;
                 h.anchor = None;
                 h.badge_at = None;
-                if was_shown {
-                    window.refresh();
-                }
+                // The badge says where it is as it is drawn.
+                window.refresh();
                 true
             }
         }
@@ -165,6 +176,8 @@ fn moved(key: Key, spot: Spot, window: &mut Window, cx: &mut App) {
             Phase::Dwelling(k) if *k == key && spot != Spot::Card(true) => {
                 h.phase = Phase::Idle;
                 h.timer = None;
+                // The card of the row around the badge may show now.
+                window.refresh();
                 false
             }
             Phase::Open {
@@ -294,6 +307,7 @@ impl RenderOnce for Gate {
         let hovered = key.clone();
         let mut panel = card(&self.pr, now, cx)
             .id(SharedString::from(format!("{}-card", self.id)))
+            .debug_selector(|| "pr-card".into())
             .occlude()
             .floats()
             .on_hover(move |on, window, cx| {

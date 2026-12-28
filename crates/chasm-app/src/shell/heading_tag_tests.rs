@@ -127,6 +127,66 @@ fn what_landed_keeps_the_card_away(cx: &mut TestAppContext) {
     assert!(!carded(cx, tag));
 }
 
+/// One of the worktree's card and that of its pull request shows at a time,
+/// and one takes the place of the other at once.
+#[gpui::test]
+fn the_pull_request_s_card_takes_the_heading_s_place(cx: &mut TestAppContext) {
+    let with_pull = |branch: &str| {
+        let mut row = worktree("p", "/w", Some(branch), false);
+        if let Row::Worktree(w) = &mut row {
+            w.pr = Some(chasm_protocol::PullRequest {
+                number: 7,
+                ..Default::default()
+            });
+        }
+        row
+    };
+    let (_, cx) = shown(cx, "dev", false, with_pull);
+    let step = Duration::from_millis(25);
+    // Which show at each step of a second.
+    let watch = |cx: &mut VisualTestContext| -> Vec<(bool, bool)> {
+        (0..40)
+            .map(|_| {
+                cx.executor().advance_clock(step);
+                cx.run_until_parked();
+                let pull = cx.debug_bounds("pr-card").is_some();
+                (cx.debug_bounds(CARD).is_some(), pull)
+            })
+            .collect()
+    };
+    let heading = bounds(cx, HEADING);
+    let name = point(heading.left() + px(30.), heading.center().y);
+    let badge = bounds(cx, "worktree-pr").center();
+
+    // Straight onto the badge: the heading's card never shows.
+    hover(cx, badge);
+    let seen = watch(cx);
+    assert!(seen.iter().all(|(heading, _)| !heading), "{seen:?}");
+    assert_eq!(seen.last(), Some(&(false, true)));
+    for (to, last) in [(name, (true, false)), (badge, (false, true))] {
+        hover(cx, to);
+        let seen = watch(cx);
+        assert!(seen.iter().all(|(a, b)| a != b), "{seen:?}");
+        assert_eq!(seen.last(), Some(&last));
+    }
+    // Back from the card, along the heading.
+    let card = bounds(cx, "pr-card").center();
+    hover(cx, card);
+    assert_eq!(watch(cx).last(), Some(&(false, true)));
+    for x in 0..12 {
+        hover(cx, name + point(px(4. * x as f32), px(0.)));
+        cx.executor().advance_clock(step * 2);
+        cx.run_until_parked();
+        let seen = [CARD, "pr-card"].map(|card| cx.debug_bounds(card).is_some());
+        assert!(seen[0] != seen[1], "{x}: {seen:?}");
+    }
+    hover(cx, badge);
+    watch(cx);
+    // A press ends both until the pointer leaves the heading.
+    cx.simulate_click(badge, Modifiers::none());
+    assert_eq!(watch(cx).last(), Some(&(false, false)));
+}
+
 /// The main checkout beside a remote branch it is `behind`, or whose last
 /// check failed.
 fn main_beside(behind: Option<u64>) -> Row {
