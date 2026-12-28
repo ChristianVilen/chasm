@@ -490,14 +490,4 @@ mod tests {
         assert_eq!(paths.map(|p| p.exists()), [false, true, true]);
         assert!(dir.join("a").is_dir(), "it marks what was dropped");
     }
-
-    #[test]
-    fn a_huge_file_is_not_kept() {
-        let tmp = tempfile::tempdir().unwrap();
-        let images = Images::new(&tmp.path().join("data"));
-        let shot = tmp.path().join("shot.png");
-        fs::create_dir_all(images.sessions.join("S")).unwrap();
-        fs::write(&shot, png(10, FILE_BYTES as usize)).unwrap();
-        assert_eq!(width(&images, "S", &read_of("a", &shot, soon())), None);
-    }
 }

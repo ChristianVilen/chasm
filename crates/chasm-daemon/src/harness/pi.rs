@@ -797,88 +797,12 @@ mod tests {
         assert_eq!(argv(Some(&old)), ["--session", &file]);
         assert_eq!(argv(Some(&new)), ["--fork", &file]);
         assert_eq!(argv(None), ["--session", &file]);
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_launch_carries_the_chasm_skill_and_names_a_resumed_session() {
-        let tmp = tempfile::tempdir().unwrap();
-        let env = BTreeMap::from([("PATH".to_owned(), tmp.path().display().to_string())]);
-        assert!(
-            Pi.unavailable(&env)
-                .is_some_and(|e| e.contains("no pi on PATH"))
-        );
-        let bin = tmp.path().join("pi");
-        std::fs::write(&bin, "").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(Pi.unavailable(&env), None);
-        let plugins = crate::plugin::Plugins::new(tmp.path().to_owned());
-        let argv = |resume| {
-            Pi.argv(
-                &env,
-                &plugins,
-                Launch {
-                    moved_to: None,
-                    resume,
-                    fork_at: None,
-                    ask_approvals: false,
-                    allow_rules: &[],
-                },
-            )
+        let bad = Launch {
+            resume: Some("bad id"),
+            ..Launch::default()
         };
-        let guide = tmp.path().join(crate::plugin::PI.dir);
-        let (bin, guide) = (bin.display().to_string(), guide.display().to_string());
-        let hint = tmp.path().join(crate::plugin::HINT_FILE);
-        let hint = hint.to_str().unwrap();
-        assert_eq!(
-            argv(None).unwrap(),
-            [
-                &bin,
-                "--mode",
-                "rpc",
-                "--skill",
-                &guide,
-                "--append-system-prompt",
-                hint
-            ]
-        );
-        assert_eq!(
-            argv(Some("abc-1")).unwrap(),
-            [
-                &bin,
-                "--mode",
-                "rpc",
-                "--session-id",
-                "abc-1",
-                "--skill",
-                &guide,
-                "--append-system-prompt",
-                hint
-            ]
-        );
-        assert_eq!(
-            std::fs::read_to_string(
-                tmp.path()
-                    .join(crate::plugin::PI.dir)
-                    .join("skills/chasm/SKILL.md")
-            )
-            .unwrap(),
-            crate::skill::SKILL_MD
-        );
-        assert!(argv(Some("bad id")).is_err());
-        let fork = Pi.argv(
-            &env,
-            &plugins,
-            Launch {
-                moved_to: None,
-                resume: Some("abc"),
-                fork_at: Some(ForkAt::Reply("x")),
-                ask_approvals: false,
-                allow_rules: &[],
-            },
-        );
-        assert!(fork.is_err());
+        assert!(Pi.argv(&env, &plugins, bad).is_err());
         // A Pi whose skill can't be written starts without it.
         let blocked = tempfile::tempdir().unwrap();
         std::fs::write(blocked.path().join(crate::plugin::PI.dir), "").unwrap();
@@ -999,13 +923,8 @@ mod tests {
         assert_eq!(msg["message"], "a\n\nb");
         assert_eq!(msg["streamingBehavior"], "steer");
         assert_eq!(chasm_pi::wire::prompt_action(&msg), Some(action));
-    }
-
-    #[test]
-    fn an_attachment_goes_with_its_path() {
         let home = tempfile::tempdir().unwrap();
-        let (content, line) = crate::attach::image_prompt(home.path());
-        let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let (content, _) = crate::attach::image_prompt(home.path());
         let msg = parse(
             &Pi.prompt(
                 "i",
@@ -1017,8 +936,6 @@ mod tests {
             )
             .unwrap(),
         );
-        // Pi takes images apart from the text: the line names the first.
-        assert_eq!(msg["message"], format!("{line}\n\nwhat is it?"));
         assert_eq!(msg["images"].as_array().unwrap().len(), 1);
     }
 

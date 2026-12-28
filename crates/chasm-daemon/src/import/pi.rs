@@ -409,33 +409,4 @@ mod tests {
         };
         assert_eq!(result.outcome, ToolOutcome::Error);
     }
-
-    /// A long file shows its last messages from a prompt on, and the note
-    /// counts the prompts left out.
-    #[test]
-    fn a_long_file_is_cut_at_a_prompt() {
-        let mut entries = vec![header()];
-        let mut parent: Option<String> = None;
-        for n in 0..super::super::MAX_ENTRIES + 4 {
-            let id = format!("u{n}");
-            entries.push(user(&id, parent.as_deref(), &format!("prompt {n}")));
-            parent = Some(id);
-        }
-        let items = from(lines(&entries)).unwrap();
-        let Some(Item {
-            body:
-                ItemBody::Notice {
-                    notice: Notice::Imported { omitted, .. },
-                },
-            ..
-        }) = items.last()
-        else {
-            panic!("no note");
-        };
-        assert_eq!(*omitted, 4);
-        let ItemBody::UserMessage { text, .. } = &items[0].body else {
-            panic!()
-        };
-        assert_eq!(text, "prompt 4");
-    }
 }

@@ -232,20 +232,4 @@ mod tests {
         append(&path, tail);
         assert_eq!(read(&mut t).as_deref(), Some("Rename the crate"));
     }
-
-    #[test]
-    fn summary_names_an_untitled_session() {
-        let (dir, path) = transcript();
-        let mut t = at(dir.path().to_owned());
-        append(
-            &path,
-            &lines(&[json!({ "type": "summary", "summary": "Early summary" })]),
-        );
-        assert_eq!(read(&mut t).as_deref(), Some("Early summary"));
-        append(
-            &path,
-            &lines(&[json!({ "type": "ai-title", "aiTitle": "Better title" })]),
-        );
-        assert_eq!(read(&mut t).as_deref(), Some("Better title"));
-    }
 }

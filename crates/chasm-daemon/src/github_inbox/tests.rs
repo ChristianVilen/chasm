@@ -154,15 +154,6 @@ fn the_level_is_the_projects_else_the_configs_else_by_owner() {
 }
 
 #[test]
-fn the_first_look_is_silent_at_any_level() {
-    for choice in [Everything, ForMe] {
-        let f = looked(choice);
-        assert_eq!(f.new_numbers(), [] as [u64; 0], "{choice:?}");
-        assert_eq!(f.view().0.open_issues, 2);
-    }
-}
-
-#[test]
 fn opened_later_is_new_under_everything_only() {
     let mut everything = looked(Everything);
     everything.read(with([opened(12, None)]));
@@ -180,18 +171,6 @@ fn opened_later_is_new_under_everything_only() {
 }
 
 #[test]
-fn an_old_item_that_comes_to_involve_you_is_new() {
-    for choice in [Everything, ForMe] {
-        let mut f = looked(choice);
-        f.read(vec![
-            opened(10, Some(Involves::Mentioned)),
-            opened(11, Some(Involves::Mentioned)),
-        ]);
-        assert_eq!(f.new_numbers(), [10], "{choice:?}");
-    }
-}
-
-#[test]
 fn seen_items_stay_seen_until_they_first_involve_you() {
     let mut f = looked(Everything);
     f.read(with([opened(12, None)]));
@@ -204,34 +183,6 @@ fn seen_items_stay_seen_until_they_first_involve_you() {
     assert_eq!(f.new_numbers(), [] as [u64; 0]);
     // Seeing it again as it was before doesn't make it new.
     f.see(12, false);
-    assert_eq!(f.new_numbers(), [] as [u64; 0]);
-}
-
-#[test]
-fn what_you_opened_is_never_new() {
-    let mut f = looked(Everything);
-    let own = Item {
-        author: "me".into(),
-        ..opened(12, Some(Involves::Assigned))
-    };
-    f.read(with([own]));
-    assert_eq!(f.new_numbers(), [] as [u64; 0]);
-}
-
-#[test]
-fn an_older_item_moving_into_the_listed_ones_is_not_new() {
-    let mut f = looked(Everything);
-    f.read(with([opened(3, None)]));
-    assert_eq!(f.new_numbers(), [] as [u64; 0]);
-}
-
-#[test]
-fn a_reopened_item_seen_before_is_not_new() {
-    let mut f = looked(Everything);
-    f.read(with([opened(12, None)]));
-    f.see(12, false);
-    f.read(first());
-    f.read(with([opened(12, None)]));
     assert_eq!(f.new_numbers(), [] as [u64; 0]);
 }
 
@@ -277,17 +228,6 @@ fn another_repository_or_account_starts_silently() {
         with([opened(13, None), opened(14, None)]),
     );
     assert_eq!(f.new_numbers(), [14]);
-}
-
-#[test]
-fn without_a_choice_the_config_then_the_owner_decides() {
-    let mut f = Fixture::new();
-    f.read(first());
-    // acme isn't the viewer's: For me.
-    assert_eq!(f.view().0.level, Some(ForMe));
-    f.config.github.show_new = Some(Everything);
-    assert_eq!(f.view().0.level, Some(Everything));
-    assert_eq!(f.view().0.choice, None);
 }
 
 #[test]

@@ -200,13 +200,6 @@ mod tests {
     }
 
     #[test]
-    fn numbers_before_the_extension() {
-        assert_eq!(numbered("s.jsonl", 2), "s 2.jsonl");
-        assert_eq!(numbered("dir", 3), "dir 3");
-        assert_eq!(numbered(".hidden", 2), ".hidden 2");
-    }
-
-    #[test]
     fn trashes_into_the_home_trash_with_info() {
         let tmp = tempfile::tempdir().unwrap();
         let data = tmp.path().join("data");

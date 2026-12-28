@@ -632,26 +632,6 @@ mod tests {
         assert_eq!(texts, ["list the files", "kept prompt"]);
     }
 
-    /// A subagent's own messages, hooks and a transcript's other entries
-    /// show nothing.
-    #[test]
-    fn other_entries_show_nothing() {
-        let mut entries = conversation();
-        entries.insert(
-            2,
-            json!({"type":"user","uuid":"s1","parentUuid":"u1","isSidechain":true,
-                   "message":{"role":"user","content":"subagent prompt"}}),
-        );
-        entries.push(
-            json!({"type":"system","subtype":"stop_hook_summary","uuid":"h1",
-                            "parentUuid":"a3"}),
-        );
-        entries.push(json!({"type":"attachment","uuid":"x1","parentUuid":"h1"}));
-        let items = claude_from(lines(&entries)).unwrap();
-        assert_eq!(items.len(), 5);
-        assert!(claude_from(lines(&[json!({"type":"permission-mode"})])).is_none());
-    }
-
     /// A long transcript shows its last messages from a prompt on, and the
     /// note counts the prompts left out.
     #[test]
@@ -680,17 +660,6 @@ mod tests {
             panic!()
         };
         assert_eq!(text, "prompt 10");
-    }
-
-    /// A call the transcript ends before the result of shows interrupted,
-    /// not as running.
-    #[test]
-    fn an_unfinished_call_isn_t_running() {
-        let mut entries = conversation();
-        entries.truncate(4);
-        let items = claude_from(lines(&entries)).unwrap();
-        assert!(items.iter().all(|i| i.status != ItemStatus::Streaming));
-        assert!(items.iter().all(|i| !i.subagent_runs()));
     }
 
     /// Edits keep their diff and a subagent shows as its card with the

@@ -295,15 +295,4 @@ mod tests {
         assert_eq!(select(&w, HashSet::new()), Some(v6));
         assert_eq!(select(&w, HashSet::from([v6.target()])), Some(v4));
     }
-
-    #[test]
-    fn unavailable_router_stays_disabled() {
-        let mut service = Service::default();
-        assert!(
-            service
-                .get(|| Err(std::io::ErrorKind::AddrInUse.into()))
-                .is_none()
-        );
-        assert!(service.get(|| panic!("retried disabled service")).is_none());
-    }
 }

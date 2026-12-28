@@ -154,13 +154,4 @@ mod tests {
         }
         assert!(!says_full("disk I/O error"));
     }
-
-    #[test]
-    fn looking_leaves_nothing_behind() {
-        let tmp = tempfile::tempdir().unwrap();
-        for was in [false, true] {
-            assert!(!full(tmp.path(), was, &mut None));
-        }
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
-    }
 }

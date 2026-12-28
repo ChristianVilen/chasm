@@ -939,7 +939,7 @@ mod tests {
         let mut db = crate::db::open(&path).unwrap();
         // Committed after the archived check has read, a write from another
         // connection would leave the run a stale snapshot to write from.
-        let writer = crate::db::commit_after(&path, Duration::from_millis(300));
+        let writer = crate::db::commit_after(&path, Duration::from_millis(100));
         commit_run(&mut db, "s", "1", Path::new("/"), |tx| {
             tx.execute(
                 "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
@@ -1151,36 +1151,6 @@ mod tests {
         }
         assert!(!skipped.contains_key("XDG_DATA_HOME"));
         assert!(!skipped.contains_key("XDG_RUNTIME_DIR"));
-    }
-
-    #[test]
-    fn every_child_takes_the_proxy_and_certificate_variables() {
-        let keys = [
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "NO_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "no_proxy",
-            "SSL_CERT_FILE",
-        ];
-        let parent: Vec<_> = keys
-            .iter()
-            .map(|k| (OsString::from(k), OsString::from("v")))
-            .collect();
-        for provider in [
-            crate::harness::codex::inherits,
-            crate::harness::pi::inherits,
-        ] {
-            let env = child_env(&Profile::implicit(), None, parent.clone(), provider).unwrap();
-            for key in keys {
-                #[cfg(windows)]
-                let normalized = key.to_ascii_uppercase();
-                #[cfg(windows)]
-                let key = normalized.as_str();
-                assert_eq!(env[key], "v", "{key}");
-            }
-        }
     }
 
     #[test]

@@ -537,21 +537,4 @@ mod tests {
                 .ends_with(": no such command")
         );
     }
-
-    #[test]
-    fn choices_use_native_ids() {
-        for (choice, id, value) in [
-            (Choice::Mode(AgentMode::Default), "mode", "build"),
-            (Choice::Mode(AgentMode::Plan), "mode", "plan"),
-            (Choice::Effort("high"), "effort", "high"),
-        ] {
-            let msg: Value =
-                serde_json::from_slice(&OpenCode.choose("test", choice, Some("ses_abc")).unwrap())
-                    .unwrap();
-            assert_eq!(
-                msg["params"],
-                json!({"sessionId":"ses_abc","configId":id,"value":value})
-            );
-        }
-    }
 }

@@ -291,6 +291,7 @@ mod tests {
             "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
              VALUES ('a', ?1, 'why?', 'queue', 'queued', 0)",
             "UPDATE sessions SET current_run = '1' WHERE session_id = ?1",
+            "UPDATE sessions SET side_chat_of = NULL, discardable = 1 WHERE session_id = ?1",
         ];
         for sql in used {
             let (_tmp, mut db) = seeded();
@@ -301,17 +302,5 @@ mod tests {
             tx.commit().unwrap();
             assert_eq!(sessions(&db), [PARENT, SIDE], "{sql}");
         }
-    }
-
-    /// Any other session continuing a conversation is never untouched.
-    #[test]
-    fn a_discardable_fork_is_kept() {
-        let (_tmp, db) = seeded();
-        db.execute(
-            "UPDATE sessions SET side_chat_of = NULL, discardable = 1 WHERE session_id = ?1",
-            [SIDE],
-        )
-        .unwrap();
-        assert!(!untouched(&db, SIDE).unwrap());
     }
 }

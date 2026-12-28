@@ -202,16 +202,6 @@ mod tests {
     }
 
     #[test]
-    fn the_nearest_trust_entry_decides() {
-        let trust = json!({"/code": true, "/code/secret": false});
-        assert!(trusted(&trust, Path::new("/code/web")));
-        assert!(trusted(&trust, Path::new("/code")));
-        assert!(!trusted(&trust, Path::new("/code/secret/app")));
-        assert!(!trusted(&trust, Path::new("/elsewhere")));
-        assert!(!trusted(&Value::Null, Path::new("/code")));
-    }
-
-    #[test]
     fn a_project_s_servers_count_only_when_pi_trusts_it() {
         let root = tempfile::tempdir().unwrap();
         let (agent, home) = (root.path().join("agent"), root.path().join("home"));

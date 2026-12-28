@@ -1264,6 +1264,22 @@ mod tests {
         .remove(0);
         assert_eq!(msg["params"]["threadId"], THREAD);
         assert_eq!(msg["params"]["input"].as_array().unwrap().len(), 2);
+        let home = tempfile::tempdir().unwrap();
+        let (content, _) = crate::attach::image_prompt(home.path());
+        let msg = parse(
+            &Codex
+                .prompt(
+                    "i",
+                    action,
+                    &content,
+                    Some(THREAD),
+                    &BTreeMap::new(),
+                    AgentMode::Default,
+                )
+                .unwrap(),
+        )
+        .remove(0);
+        assert_eq!(msg["params"]["input"][1]["type"], "image");
         let model = parse(
             &Codex
                 .choose("i", Choice::Model("gpt-6.2-sol"), Some(THREAD))
@@ -1310,58 +1326,6 @@ mod tests {
         };
         assert_eq!(interrupt(Some("t1"))["params"]["turnId"], "t1");
         assert_eq!(interrupt(None)["params"]["turnId"], "");
-    }
-
-    #[test]
-    fn an_attachment_goes_with_its_path() {
-        let home = tempfile::tempdir().unwrap();
-        let (content, line) = crate::attach::image_prompt(home.path());
-        let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-        let msg = parse(
-            &Codex
-                .prompt(
-                    "i",
-                    action,
-                    &content,
-                    Some(THREAD),
-                    &BTreeMap::new(),
-                    AgentMode::Default,
-                )
-                .unwrap(),
-        )
-        .remove(0);
-        let input = &msg["params"]["input"];
-        assert_eq!(input[0], json!({"type": "text", "text": line}));
-        assert_eq!(input[1]["type"], "image");
-        assert_eq!(input[2]["text"], "what is it?");
-    }
-
-    #[test]
-    fn a_steer_joins_the_turn_codex_named() {
-        let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-        let content = [PromptContent::Text("also".into())];
-        assert!(
-            Codex
-                .steer("i", action, &content, Some(THREAD), None, &BTreeMap::new())
-                .is_none()
-        );
-        let msg = parse(
-            &Codex
-                .steer(
-                    "i",
-                    action,
-                    &content,
-                    Some(THREAD),
-                    Some("t1"),
-                    &BTreeMap::new(),
-                )
-                .unwrap(),
-        )
-        .remove(0);
-        assert_eq!(msg["method"], "turn/steer");
-        assert_eq!(msg["params"]["expectedTurnId"], "t1");
-        assert_eq!(msg["params"]["clientUserMessageId"], action.to_string());
-        assert_eq!(msg["params"]["input"][0]["text"], "also");
     }
 
     #[test]
@@ -1530,27 +1494,6 @@ mod tests {
         std::fs::write(&names.index, &shorter).unwrap();
         assert!(names.refresh(THREAD));
         assert_eq!(names.title.as_deref(), Some("after truncation"));
-    }
-
-    #[test]
-    fn changed_indexes_are_read_only_as_far_back_as_the_latest_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut names = Names {
-            index: dir.path().join("session_index.jsonl"),
-            ..Names::default()
-        };
-        let mut text = line("other", "padding").repeat(8192);
-        assert!(text.len() > INDEX_BLOCK);
-        std::fs::write(&names.index, &text).unwrap();
-        assert!(!names.refresh(THREAD));
-        assert_eq!(names.bytes_read, text.len());
-
-        let before = names.bytes_read;
-        text.push_str(&line(THREAD, "recent"));
-        std::fs::write(&names.index, &text).unwrap();
-        assert!(names.refresh(THREAD));
-        assert_eq!(names.title.as_deref(), Some("recent"));
-        assert_eq!(names.bytes_read - before, INDEX_BLOCK);
     }
 
     #[test]

@@ -78,8 +78,6 @@ struct State {
     /// a worktree watched again starts past what was answered before.
     clock: u64,
     next_sweep: Instant,
-    #[cfg(test)]
-    examined: usize,
     watched: HashMap<PathBuf, Watch>,
     failed: HashMap<PathBuf, FailedWatch>,
     /// The waits asked and not yet ended.
@@ -130,8 +128,6 @@ impl Default for Watches {
             state: Arc::new(Mutex::new(State {
                 clock: start,
                 next_sweep: Instant::now(),
-                #[cfg(test)]
-                examined: 0,
                 watched: HashMap::new(),
                 failed: HashMap::new(),
                 asked: HashSet::new(),
@@ -412,10 +408,6 @@ impl Watches {
         state.next_sweep = now + Duration::from_secs(1);
         state.failed.retain(|_, failure| now < failure.retry_at);
         let before = state.watched.len();
-        #[cfg(test)]
-        {
-            state.examined += before;
-        }
         let mut dirty = std::mem::take(&mut registry.retry);
         state.watched.retain(|_, watch| {
             if watch.waiters > 0 || watch.idle_since.elapsed() < LINGER {
@@ -957,34 +949,46 @@ mod tests {
             common: "/repo/.git".into(),
         };
         for (path, expected) in [
-            ("/w/src/a.rs", true),
-            ("/w", true),
-            ("/w/.github/x", true),
-            ("/w/.git/index", true),
-            ("/w/.git/HEAD", true),
-            ("/w/.git/refs/heads/main", true),
-            ("/w/.git/packed-refs", true),
-            ("/w/.git/objects/ab/cd", false),
-            ("/w/.git/index.lock", false),
-            ("/w/.git", false),
-            ("/repo/.git/worktrees/w/index", true),
-            ("/repo/.git/worktrees/w/rebase-merge", true),
-            ("/repo/.git/worktrees/w/rebase-merge/stopped-sha", true),
-            ("/repo/.git/worktrees/w/rebase-apply/next", true),
-            ("/repo/.git/worktrees/w/REBASE_HEAD", true),
-            ("/repo/.git/rebase-merge/done", false),
-            ("/repo/.git/refs/remotes/origin/w", true),
-            ("/repo/.git/shallow", true),
-            ("/repo/.git/worktrees/w/logs/HEAD", false),
-            ("/repo/.git/HEAD", true),
-            ("/repo/.git/refs/heads/feature/x", true),
-            ("/repo/.git/refs/tags/v1", true),
-            ("/repo/.git/info/exclude", true),
-            ("/repo/.git/objects/ab/cd", false),
-            ("/elsewhere/a", false),
+            ("/w/src/a.rs", Change::Local),
+            ("/w/src/lib.rs", Change::Local),
+            ("/w", Change::Local),
+            ("/w/.github/x", Change::Local),
+            ("/w/.chasm.yaml", Change::Shared),
+            ("/w/.git/index", Change::Index),
+            ("/w/.git/HEAD", Change::Heads),
+            ("/w/.git/refs/heads/main", Change::Heads),
+            ("/w/.git/packed-refs", Change::Heads),
+            ("/w/.git/objects/ab/cd", Change::None),
+            ("/w/.git/index.lock", Change::None),
+            ("/w/.git", Change::None),
+            ("/repo/.git/worktrees/w/index", Change::Index),
+            ("/repo/.git/index", Change::None),
+            ("/repo/.git/worktrees/w/rebase-merge", Change::Local),
+            (
+                "/repo/.git/worktrees/w/rebase-merge/stopped-sha",
+                Change::Local,
+            ),
+            ("/repo/.git/worktrees/w/rebase-apply/next", Change::Local),
+            ("/repo/.git/worktrees/w/REBASE_HEAD", Change::Local),
+            ("/repo/.git/rebase-merge/done", Change::None),
+            ("/repo/.git/refs/remotes/origin/w", Change::Shared),
+            ("/repo/.git/refs/remotes/origin/HEAD", Change::Shared),
+            ("/repo/.git/config", Change::Shared),
+            ("/repo/.git/worktrees/w/config.worktree", Change::Shared),
+            ("/repo/.git/shallow", Change::Shared),
+            ("/repo/.git/worktrees/w/logs/HEAD", Change::None),
+            ("/repo/.git/worktrees/w/HEAD", Change::Heads),
+            ("/repo/.git/HEAD", Change::Heads),
+            ("/repo/.git/packed-refs", Change::Heads),
+            ("/repo/.git/refs/heads/main", Change::Heads),
+            ("/repo/.git/refs/heads/feature/x", Change::Heads),
+            ("/repo/.git/refs/tags/v1", Change::Shared),
+            ("/repo/.git/info/exclude", Change::Shared),
+            ("/repo/.git/objects/ab/cd", Change::None),
+            ("/elsewhere/a", Change::None),
         ] {
             assert_eq!(
-                classify(Path::new(path), Path::new("/w"), Some(&linked)) != Change::None,
+                classify(Path::new(path), Path::new("/w"), Some(&linked)),
                 expected,
                 "{path}"
             );
@@ -1024,22 +1028,6 @@ mod tests {
     }
 
     #[test]
-    fn watches_rebound_git_metadata() {
-        let (_tmp, top) = repo();
-        let path = top.join("checkout");
-        fs::create_dir_all(path.join(".git")).unwrap();
-        let watches = Arc::new(Watches::default());
-        let tools = Tools::inherit();
-        watches.diff_stamp(&tools, &path).unwrap();
-        fs::rename(path.join(".git"), top.join("old")).unwrap();
-        fs::write(path.join(".git"), "gitdir: ../.git\n").unwrap();
-        watches.diff_stamp(&tools, &path).unwrap();
-        let registry = watches.registry.lock().unwrap();
-        assert_eq!(registry.watchers.len(), 1);
-        assert!(registry.watchers.contains_key(&top.join(".git")));
-    }
-
-    #[test]
     fn watches_a_recreated_checkout() {
         let (_tmp, top) = repo();
         let path = top.join("checkout");
@@ -1058,65 +1046,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_ne!(seen, moved);
-    }
-
-    #[test]
-    fn tracks_edits_after_force_adding_an_ignored_file() {
-        let (_tmp, top) = repo();
-        let watches = Arc::new(Watches::default());
-        let tools = Tools::inherit();
-        let path = top.join("a.log");
-        let first = watches.stamp(&tools, &top).unwrap();
-        fs::write(&path, "ignored").unwrap();
-        fs::write(top.join("barrier"), "barrier").unwrap();
-        let wait = |seen| {
-            wait_in_thread(&watches, &top, seen, Duration::from_secs(2), (1, 1))
-                .join()
-                .unwrap()
-                .unwrap()
-        };
-        let before = wait(first);
-        assert!(
-            std::process::Command::new("git")
-                .current_dir(&top)
-                .args(["add", "-f", "a.log"])
-                .status()
-                .unwrap()
-                .success()
-        );
-        let staged = wait(before);
-        assert_ne!(before, staged);
-        fs::write(&path, "tracked").unwrap();
-        assert_ne!(staged, wait(staged));
-    }
-
-    #[test]
-    fn only_checkout_files_and_its_own_index_are_local() {
-        let linked = Linked {
-            own: "/repo/.git/worktrees/w".into(),
-            common: "/repo/.git".into(),
-        };
-        let change = |path: &str| classify(Path::new(path), Path::new("/w"), Some(&linked));
-        assert_eq!(change("/w/src/lib.rs"), Change::Local);
-        assert_eq!(change("/repo/.git/worktrees/w/index"), Change::Index);
-        assert_eq!(change("/repo/.git/index"), Change::None);
-        for path in [
-            "/w/.chasm.yaml",
-            "/repo/.git/config",
-            "/repo/.git/worktrees/w/config.worktree",
-            "/repo/.git/refs/remotes/origin/HEAD",
-            "/repo/.git/refs/tags/v1",
-        ] {
-            assert_eq!(change(path), Change::Shared, "{path}");
-        }
-        for path in [
-            "/repo/.git/worktrees/w/HEAD",
-            "/repo/.git/HEAD",
-            "/repo/.git/packed-refs",
-            "/repo/.git/refs/heads/main",
-        ] {
-            assert_eq!(change(path), Change::Heads, "{path}");
-        }
     }
 
     #[test]
@@ -1263,35 +1192,21 @@ mod tests {
     }
 
     #[test]
-    fn idle_poll_scans_once_and_lingers_past_waiters() {
+    fn an_idle_checkout_lingers_past_waiters() {
         let tmp = tempfile::tempdir().unwrap();
         let tools = Tools::inherit();
         let watches = Arc::new(Watches::default());
-        let mut paths = Vec::new();
-        for n in [8, 32] {
-            while paths.len() < n {
-                let path = tmp.path().join(paths.len().to_string());
-                fs::create_dir_all(path.join(".git")).unwrap();
-                watches.stamp(&tools, &path).unwrap();
-                paths.push(path);
-            }
-            {
-                let mut state = watches.state.lock().unwrap();
-                state.next_sweep = std::time::Instant::now();
-                state.examined = 0;
-            }
-            watches.cleanup();
-            for path in &paths {
-                watches.state.lock().unwrap().next_sweep = std::time::Instant::now();
-                watches.diff_stamp(&tools, path).unwrap();
-            }
-            assert_eq!(watches.state.lock().unwrap().examined, n);
-        }
+        let paths = ["0", "1"].map(|name| {
+            let path = tmp.path().join(name);
+            fs::create_dir_all(path.join(".git")).unwrap();
+            watches.stamp(&tools, &path).unwrap();
+            path
+        });
         let first = watches.diff_stamp(&tools, &paths[0]).unwrap();
         {
             let mut state = watches.state.lock().unwrap();
             state.next_sweep = std::time::Instant::now();
-            for path in &paths[..2] {
+            for path in &paths {
                 state.watched.get_mut(path).unwrap().idle_since -= super::LINGER;
             }
             state.watched.get_mut(&paths[1]).unwrap().waiters = 1;
@@ -1470,6 +1385,19 @@ mod tests {
 
         assert_eq!(take(&["a.log", ".git/index"]), (true, 0));
         assert_eq!(take(&["a.log"]), (false, 1));
+
+        // An ignored file that is force-added counts from then on.
+        fs::write(top.join("a.log"), "tracked").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&top)
+                .args(["add", "-f", "a.log"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        take(&[".git/index"]);
+        assert_eq!(take(&["a.log"]), (true, 1));
     }
 
     /// An ignore file that ignores itself still hides the files beside it,
@@ -1518,55 +1446,6 @@ mod tests {
         })
     }
 
-    /// A waiter learns of a file written in the worktree, and not of
-    /// git's objects or of files git ignores.
-    #[test]
-    fn a_wait_ends_when_a_file_git_does_not_ignore_changes() {
-        let (_tmp, top) = repo();
-        let watches = Arc::new(Watches::default());
-        let long = Duration::from_secs(5);
-        // Not watched before: answered at once.
-        let first = wait_in_thread(&watches, &top, 0, long, (1, 1))
-            .join()
-            .unwrap()
-            .unwrap();
-
-        let quiet = wait_in_thread(&watches, &top, first, Duration::from_millis(800), (1, 2));
-        std::thread::sleep(Duration::from_millis(50));
-        fs::write(top.join(".git/objects/ab"), "x").unwrap();
-        for n in 0..20 {
-            fs::write(top.join(format!("target/debug/out{n}")), "x").unwrap();
-        }
-        fs::write(top.join("debug.log"), "x").unwrap();
-        fs::remove_file(top.join("debug.log")).unwrap();
-        assert_eq!(
-            quiet.join().unwrap().unwrap(),
-            first,
-            "ignored files moved it"
-        );
-
-        let waiting = wait_in_thread(&watches, &top, first, long, (1, 3));
-        std::thread::sleep(Duration::from_millis(50));
-        fs::write(top.join("a.txt"), "a").unwrap();
-        let moved = waiting.join().unwrap().unwrap();
-        assert_ne!(moved, first);
-
-        // An ignore file changing counts, and what it ignores is asked again.
-        let waiting = wait_in_thread(&watches, &top, moved, long, (1, 4));
-        std::thread::sleep(Duration::from_millis(50));
-        fs::write(top.join(".gitignore"), "").unwrap();
-        let after = waiting.join().unwrap().unwrap();
-        assert_ne!(after, moved);
-        let waiting = wait_in_thread(&watches, &top, after, long, (1, 5));
-        std::thread::sleep(Duration::from_millis(50));
-        fs::write(top.join("target/debug/out0"), "y").unwrap();
-        assert_ne!(
-            waiting.join().unwrap().unwrap(),
-            after,
-            "target/ no longer ignored"
-        );
-    }
-
     /// npm's workspaces link each of the project's packages from an ignored
     /// directory: a package's files still count, whichever is listed first.
     #[cfg(unix)]
@@ -1602,7 +1481,10 @@ mod tests {
         let long = Duration::from_secs(20);
         let first = wait_in_thread(&watches, &top, 0, long, (1, 1));
         let first = first.join().unwrap().unwrap();
-        std::thread::sleep(super::SETTLE + Duration::from_millis(200));
+        // As if the waiter had been told a while ago.
+        let mut state = watches.state.lock().unwrap();
+        *state.watched.get_mut(&top).unwrap().told.as_mut().unwrap() -= super::SETTLE;
+        drop(state);
 
         let waiting = [(1, 2), (2, 2)].map(|by| wait_in_thread(&watches, &top, first, long, by));
         std::thread::sleep(Duration::from_millis(50));
@@ -1635,14 +1517,14 @@ mod tests {
         let started = std::time::Instant::now();
         let waiting = wait_in_thread(&watches, &top, first, long, (1, 2));
         // Another client's wait isn't ended with it.
-        let other = wait_in_thread(&watches, &top, first, Duration::from_secs(1), (2, 2));
+        let other = wait_in_thread(&watches, &top, first, Duration::from_millis(400), (2, 2));
         std::thread::sleep(Duration::from_millis(100));
         watches.end((1, 2));
         assert_eq!(waiting.join().unwrap().unwrap(), first);
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(other.join().unwrap().unwrap(), first);
         assert!(
-            started.elapsed() >= Duration::from_secs(1),
+            started.elapsed() >= Duration::from_millis(400),
             "the other wait ended early"
         );
 

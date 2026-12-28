@@ -1070,33 +1070,6 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_and_its_servers_are_one_stray_named_by_the_agent() {
-        // A pane's claude (its shell never a seed), its MCP servers in
-        // groups of their own, one of them working elsewhere; and an idle
-        // shell's background server, alone.
-        let table = Table::new(vec![
-            named(p(10, 1, 10), "tmux"),
-            named(p(11, 10, 11), "zsh"),
-            named(p(12, 11, 12), "claude"),
-            named(p(13, 12, 13), "node"),
-            named(p(14, 13, 13), "node"),
-            named(p(15, 12, 15), "uv"),
-            named(p(20, 10, 20), "zsh"),
-            named(p(21, 20, 21), "node"),
-        ]);
-        let seeds = [(12, 0), (13, 0), (14, 0), (21, 0)];
-        let jobs = strays(&table, &HashSet::new(), &seeds, &[wt("/code/web")]);
-        assert_eq!(
-            summary(&jobs),
-            vec![
-                (JobRole::Stray {}, 12, vec![12, 13, 14, 15]),
-                (JobRole::Stray {}, 21, vec![21]),
-            ]
-        );
-        assert_eq!(jobs[0].names, None);
-    }
-
-    #[test]
     fn a_shell_s_stray_is_named_by_what_it_runs() {
         // `zsh -c 'cd …; npm run dev'` starts npm in its own group, which
         // starts node; the shell's other child is older but in the

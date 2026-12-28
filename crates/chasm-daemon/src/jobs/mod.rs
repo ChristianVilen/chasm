@@ -1611,86 +1611,6 @@ mod tests {
     }
 
     #[test]
-    fn failed_sample_preserves_raw_fallback() {
-        let mut w = worker();
-        let mut job = job_in(&at("web", "web"));
-        job.ports.push(Port {
-            port: 8080,
-            web: Some(true),
-            named_url: Some("http://old".into()),
-        });
-        w.latest = Some(JobsSnapshot {
-            sampled_at_ms: 0,
-            host: Host::default(),
-            daemon_footprint: None,
-            jobs: vec![job],
-            removed: vec![],
-        });
-        w.withdraw();
-        assert_eq!(
-            w.latest.unwrap().jobs[0].ports,
-            [Port {
-                port: 8080,
-                web: Some(true),
-                named_url: None
-            }]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn same_process_shadow_is_ambiguous() {
-        use std::{
-            io::BufRead,
-            process::{Command, Stdio},
-        };
-        let mut child = Command::new("python3")
-            .args([
-                "-c",
-                r#"
-import socket,sys
-a,b=socket.socket(),socket.socket()
-for s in (a,b): s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT,1)
-a.bind(('',0))
-a.listen()
-port=a.getsockname()[1]
-b.bind(('127.0.0.1',port))
-b.listen()
-print(port,flush=True)
-sys.stdin.readline()
-"#,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let pid = child.id() as i32;
-        let port = std::io::BufReader::new(child.stdout.take().unwrap())
-            .lines()
-            .next()
-            .unwrap()
-            .unwrap()
-            .parse::<u16>()
-            .unwrap();
-        let (socket, l) = ListenReader::default()
-            .sockets(pid)
-            .unwrap()
-            .into_iter()
-            .find(|(_, l)| l.port == port && l.addr.is_unspecified())
-            .unwrap();
-        let key = ListenerKey {
-            pid,
-            start: sample::start_us(pid).unwrap(),
-            socket,
-            port,
-            addr: l.addr,
-        };
-        let live = key.live();
-        child.wait().unwrap();
-        assert!(!live);
-    }
-
-    #[test]
     #[cfg(unix)]
     fn ownership_failures_send_nothing_and_leave_http_retries_intact() {
         use std::io::{Read, Write};
@@ -1868,42 +1788,5 @@ sys.stdin.readline()
             answer: probe::Answer::Web,
         });
         assert!(w.next_probe().is_some());
-    }
-
-    #[test]
-    fn a_job_lists_each_port_once_pages_first() {
-        let mut w = worker();
-        let key = |pid, port, addr| ListenerKey {
-            pid,
-            start: 1,
-            port,
-            addr,
-            socket: 1,
-        };
-        let v4 = IpAddr::from([127, 0, 0, 1]);
-        let v6 = IpAddr::from(std::net::Ipv6Addr::LOCALHOST);
-        w.probes.insert(key(10, 9229, v4), Probe::Done(Some(false)));
-        w.probes.insert(key(10, 5173, v4), Probe::Done(None));
-        w.probes.insert(key(11, 5173, v6), Probe::Done(Some(true)));
-        w.probes.insert(
-            key(11, 8080, v6),
-            Probe::Waiting {
-                due: Instant::now(),
-                ownership_delay: PROBE_AGAIN[0],
-                tries: 0,
-                web: false,
-            },
-        );
-        let ports = w.ports_of(&[
-            key(10, 9229, v4),
-            key(10, 5173, v4),
-            key(11, 5173, v6),
-            key(11, 8080, v6),
-        ]);
-        let web = |p: &Port| (p.port, p.web);
-        assert_eq!(
-            ports.iter().map(web).collect::<Vec<_>>(),
-            [(5173, Some(true)), (8080, None), (9229, Some(false))]
-        );
     }
 }

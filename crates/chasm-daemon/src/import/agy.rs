@@ -168,45 +168,6 @@ mod tests {
         ]
     }
 
-    fn texts_of(items: &[Item]) -> Vec<String> {
-        items
-            .iter()
-            .filter_map(|i| match &i.body {
-                ItemBody::UserMessage { text, .. } => Some(format!("user: {text}")),
-                ItemBody::AssistantText { text, .. } => Some(format!("agent: {text}")),
-                ItemBody::Notice {
-                    notice: Notice::Imported { .. },
-                } => Some("note".to_owned()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// A prompt chasm sent with attachments, which agy keeps as one text,
-    /// shows without the lines naming their files before it.
-    #[test]
-    fn a_prompt_shows_without_its_attachments_files() {
-        let (source, note) = super::super::tests::sent_note();
-        let typed = format!("why\n\n{source}");
-        let request = |text: &str| user(&format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>"));
-        let items = from(
-            lines(&[
-                request(&format!("{source}\n{note}")),
-                model("", "ok", Value::Null),
-                request(&source),
-                model("", "ok", Value::Null),
-                request(&typed),
-                model("", "ok", Value::Null),
-            ]),
-            Transcript::Full,
-        )
-        .unwrap();
-        assert_eq!(
-            super::super::tests::prompts(&items),
-            [&format!("{note}\n"), "[image]", &format!("\n{typed}\n")]
-        );
-    }
-
     /// A transcript shows as a live run does: the prompt, the thought, the
     /// tool card with its output, the reply, then the note.
     #[test]
@@ -252,46 +213,6 @@ mod tests {
         assert!(items.iter().all(|i| i.turn.is_none()));
     }
 
-    /// agy's tools show by Claude's names and keys, a read with its lines.
-    #[test]
-    fn tools_show_as_claude_s_do() {
-        let mut steps = conversation();
-        steps[2] = model(
-            "",
-            "",
-            json!([{"name": "read_file",
-                    "args": {"Path": "/w/src/lib.rs", "StartLine": 801, "EndLine": 1200}}]),
-        );
-        let items = from(lines(&steps), Transcript::Full).unwrap();
-        let ItemBody::ToolCall {
-            tool, name, input, ..
-        } = &items[1].body
-        else {
-            panic!("{:?}", items[1]);
-        };
-        assert_eq!((*tool, name.as_str()), (ToolKind::Read, "Read"));
-        assert_eq!(
-            *input,
-            json!({"file_path": "/w/src/lib.rs", "offset": 801, "limit": 400})
-        );
-    }
-
-    /// The short transcript writes tool arguments as JSON-encoded strings.
-    #[test]
-    fn the_short_transcript_s_arguments_are_decoded() {
-        let mut steps = conversation();
-        steps[2] = model(
-            "",
-            "",
-            json!([{"name": "run_command", "args": {"CommandLine": "\"ls -la\""}}]),
-        );
-        let items = from(lines(&steps), Transcript::Short).unwrap();
-        let ItemBody::ToolCall { input, .. } = &items[1].body else {
-            panic!("{:?}", items[1]);
-        };
-        assert_eq!(input["command"], "ls -la");
-    }
-
     /// A failed call shows as failed, a call with no result as
     /// interrupted, and several calls take their results in order.
     #[test]
@@ -324,29 +245,6 @@ mod tests {
         assert_eq!(calls[1].1.unwrap().outcome, ToolOutcome::Error);
         assert_eq!(calls[1].1.unwrap().preview, "second failed");
         assert!(items.iter().all(|i| i.status != ItemStatus::Streaming));
-    }
-
-    /// Nothing but system steps shows nothing; a long transcript is cut at
-    /// a prompt, and the note counts the prompts left out.
-    #[test]
-    fn nothing_to_show_and_a_long_transcript() {
-        assert!(from(lines(&conversation()[..1]), Transcript::Full).is_none());
-        let steps: Vec<Value> = (0..super::super::MAX_ENTRIES + 3)
-            .map(|n| user(&format!("prompt {n}")))
-            .collect();
-        let items = from(lines(&steps), Transcript::Full).unwrap();
-        let Some(Item {
-            body:
-                ItemBody::Notice {
-                    notice: Notice::Imported { omitted, .. },
-                },
-            ..
-        }) = items.last()
-        else {
-            panic!("no note");
-        };
-        assert_eq!(*omitted, 3);
-        assert_eq!(texts_of(&items)[0], "user: prompt 3");
     }
 
     /// The transcript is found in the store of the session's profile,

@@ -80,7 +80,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         // The previous chasmd's lease, held on by its git.
         let left = acquire(tmp.path(), Duration::ZERO).unwrap();
-        let held = Duration::from_millis(300);
+        let held = Duration::from_millis(100);
         let started = Instant::now();
         let git = std::thread::spawn(move || {
             std::thread::sleep(held);

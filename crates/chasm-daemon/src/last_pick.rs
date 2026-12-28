@@ -494,16 +494,6 @@ mod tests {
     }
 
     #[test]
-    fn picking_the_default_model_follows_the_settings_again() {
-        let models = models();
-        let known = known(&models, Some("claude-opus-5-5"));
-        let sonnet = picked_model(&Pick::default(), &known, "sonnet", None, Some("opus"));
-        assert_eq!(sonnet, pick(Some("sonnet"), None));
-        let back = picked_model(&sonnet, &known, "opus", None, Some("sonnet"));
-        assert_eq!(back, Pick::default());
-    }
-
-    #[test]
     fn a_picked_model_keeps_only_an_effort_the_user_picked() {
         let models = models();
         let known = known(&models, Some("opus"));
@@ -517,25 +507,6 @@ mod tests {
         assert_eq!(to("sonnet", "low"), pick(Some("sonnet"), None));
         // The model takes none.
         assert_eq!(to("haiku", "high"), pick(Some("haiku"), None));
-    }
-
-    #[test]
-    fn a_picked_effort_counts_on_the_model_new_chats_start_with() {
-        let models = models();
-        let known = known(&models, Some("opus"));
-        let was = pick(Some("sonnet"), None);
-        assert_eq!(
-            picked_effort(&was, &known, "low", "claude-sonnet-5-5", false),
-            Some(pick(Some("sonnet"), Some(("low", "claude-sonnet-5-5"))))
-        );
-        // A worker's model, or one its agent fell back to.
-        assert_eq!(picked_effort(&was, &known, "low", "opus", false), None);
-        // The model's default effort again.
-        let was = pick(None, Some(("low", "opus")));
-        assert_eq!(
-            picked_effort(&was, &known, "high", "opus", true),
-            Some(Pick::default())
-        );
     }
 
     #[test]

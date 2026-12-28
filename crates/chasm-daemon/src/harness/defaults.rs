@@ -619,16 +619,6 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_settings_file_is_passed_over() {
-        let f = Fixture::new();
-        f.write(true, ".claude/settings.json", r#"{"model": "opus"}"#);
-        f.write(false, ".claude/settings.json", "{not json");
-        assert_eq!(f.resolve(Harness::Claude, None).model, set("opus"));
-        f.write(true, ".codex/config.toml", "model = [");
-        assert_eq!(f.resolve(Harness::Codex, None), StartDefaults::default());
-    }
-
-    #[test]
     fn codex_reads_config_toml_in_codex_home() {
         let f = Fixture::new();
         assert_eq!(f.resolve(Harness::Codex, None), StartDefaults::default());

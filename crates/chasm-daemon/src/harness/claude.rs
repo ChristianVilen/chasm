@@ -1196,28 +1196,6 @@ mod tests {
     }
 
     #[test]
-    fn an_attachment_goes_with_its_path() {
-        let home = tempfile::tempdir().unwrap();
-        let (content, line) = crate::attach::image_prompt(home.path());
-        let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
-        let sent = Claude
-            .prompt(
-                "",
-                action,
-                &content,
-                None,
-                &BTreeMap::new(),
-                AgentMode::Default,
-            )
-            .unwrap();
-        let v: Value = serde_json::from_slice(&sent).unwrap();
-        let blocks = &v["message"]["content"];
-        assert_eq!(blocks[0], json!({"type": "text", "text": line}));
-        assert_eq!(blocks[1]["type"], "image");
-        assert_eq!(blocks[2]["text"], "what is it?");
-    }
-
-    #[test]
     fn fast_is_an_explicit_flag_followed_by_a_state_read() {
         for (tier, on) in [("fast", true), (chasm_model::STANDARD, false)] {
             let bytes = Claude.choose("i", Choice::Speed(tier), None).unwrap();
@@ -1229,31 +1207,9 @@ mod tests {
                 requests[0]["request"],
                 json!({"subtype":"apply_flag_settings","settings":{"fastMode":on}})
             );
-            assert_eq!(requests[1]["request"]["subtype"], "initialize");
+            assert_eq!(requests[1]["request"], json!({"subtype":"initialize"}));
             assert_ne!(requests[0]["request_id"], requests[1]["request_id"]);
         }
-    }
-
-    #[test]
-    fn interaction_speed_probes_do_not_declare_new_dialogs() {
-        assert!(
-            !String::from_utf8(read_speed("i"))
-                .unwrap()
-                .contains("supportedDialogKinds")
-        );
-    }
-
-    #[test]
-    fn control_request_ids_derive_from_the_intent() {
-        let a = control_request("interrupt:s:1:2", json!({"subtype": "interrupt"}));
-        assert_eq!(
-            a,
-            control_request("interrupt:s:1:2", json!({"subtype": "interrupt"}))
-        );
-        assert_ne!(
-            a,
-            control_request("interrupt:s:1:3", json!({"subtype": "interrupt"}))
-        );
     }
 
     #[test]

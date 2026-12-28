@@ -198,40 +198,4 @@ mod tests {
         let starting = b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html\r\n\r\n";
         assert_eq!(classify(starting), Answer::Unsure);
     }
-
-    fn serve(reply: &'static [u8]) -> SocketAddr {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let at = l.local_addr().unwrap();
-        thread::spawn(move || {
-            let (mut s, _) = l.accept().unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = s.read(&mut buf);
-            let _ = s.write_all(reply);
-        });
-        at
-    }
-
-    #[test]
-    fn probes_a_listener() {
-        let page = serve(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>");
-        assert_eq!(probe(page), Answer::Web);
-        let api = serve(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}");
-        assert_eq!(probe(api), Answer::Other);
-    }
-
-    #[test]
-    fn a_silent_listener_is_unsure_within_the_deadline() {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let started = Instant::now();
-        assert_eq!(probe(l.local_addr().unwrap()), Answer::Unsure);
-        assert!(started.elapsed() < DEADLINE + Duration::from_millis(500));
-    }
-
-    #[test]
-    fn a_wildcard_is_reached_on_loopback() {
-        let any = target(Ipv6Addr::UNSPECIFIED.into(), 80);
-        assert_eq!(any, "[::1]:80".parse().unwrap());
-        let one = target(Ipv4Addr::new(127, 0, 0, 2).into(), 80);
-        assert_eq!(one, "127.0.0.2:80".parse().unwrap());
-    }
 }

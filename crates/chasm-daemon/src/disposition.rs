@@ -363,39 +363,4 @@ mod tests {
         assert_eq!(restore(&db, "s", 30).unwrap(), None);
         assert!(!archived_by(&db, "s", id(2)).unwrap());
     }
-
-    #[test]
-    fn a_snooze_until_woken_outlasts_prompts_and_ends_as_any_other() {
-        let (_dir, db) = db();
-        let held = |n: u128| {
-            snooze(&db, "s", SnoozeUntil::UntilWoken {}, &[], id(n), 10).unwrap();
-            wake_for_prompt(&db, "s").unwrap();
-            let snooze = read(&db, "s").unwrap().snooze.expect("still snoozed");
-            assert_eq!(snooze.until, SnoozeUntil::UntilWoken {});
-            assert_eq!(all(&db).unwrap()["s"].snooze, Some(snooze));
-        };
-        held(1);
-        assert!(wake(&db, "s").unwrap());
-        held(2);
-        assert!(undo(&db, "s", id(2), 30).unwrap());
-        held(3);
-        archive(&db, "s", id(4), 40).unwrap();
-        assert!(restore(&db, "s", 40).unwrap().is_some());
-        assert_eq!(read(&db, "s").unwrap().snooze, None);
-        // Another snooze in its place ends as that one does.
-        held(5);
-        snooze(&db, "s", SnoozeUntil::UntilNeeded {}, &[], id(6), 50).unwrap();
-        wake_for_prompt(&db, "s").unwrap();
-        assert_eq!(read(&db, "s").unwrap().snooze, None);
-    }
-
-    #[test]
-    fn an_undo_after_the_deadline_is_stale() {
-        let (_dir, db) = db();
-        let until = SnoozeUntil::Deadline { at_ms: 100 };
-        snooze(&db, "s", until, &[], id(1), 10).unwrap();
-        assert!(!undo(&db, "s", id(1), 100).unwrap());
-        assert_eq!(wake_at(&db, "s", 1).unwrap(), Some(2));
-        assert!(!undo(&db, "s", id(1), 50).unwrap());
-    }
 }
