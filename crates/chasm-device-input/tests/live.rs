@@ -4,7 +4,7 @@
 //! time. They need its environment, so an ordinary test run leaves them out.
 #![cfg(target_os = "macos")]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -1249,12 +1249,16 @@ struct Page {
     asked: Receiver<String>,
 }
 
+/// A field that gets the keyboard has the cursor in the middle of its text.
 /// All on one line, which the keyboard leaves in view on a screen on its side,
 /// and large enough that Safari doesn't zoom in on a field.
 const FORM: &str = "<!doctype html><meta name=viewport content='width=device-width'>\
     <title>Test sign-in</title><style>input{width:35%;font-size:16px}</style><form action=/done>\
     <input name=user aria-label=User autocapitalize=off autocorrect=off>\
-    <input name=password type=password aria-label=Password><button>Send</button></form>";
+    <input name=password type=password aria-label=Password><button>Send</button></form>\
+    <script>addEventListener('focusin',e=>setTimeout(()=>{let f=e.target,m=f.value.length>>1;\
+    if(m){f.setSelectionRange(m,m);fetch('/middle')}},50));\
+    addEventListener('input',e=>fetch('/holds-'+encodeURIComponent(e.target.value)))</script>";
 
 impl Page {
     fn serve() -> Self {
@@ -1357,6 +1361,89 @@ fn a_form_in_safaris_sheet_is_filled_in_and_leads_back() {
     app.see("User");
     app.act(Action::Tap(id("Close")));
     app.event("safari-closed");
+}
+
+/// Replaces what two fields of a page hold, 20 times each, with the cursor in
+/// the middle. `told` has what the page was told: `middle` when it had put the
+/// cursor there, and what a field holds after each change.
+#[track_caller]
+fn replace_in_page(app: &Fixture, plain: &str, told: impl Fn() -> Vec<String>) {
+    let long = "All work and no play. ".repeat(12);
+    let texts = ["ada", long.trim_end(), "a👩‍👩‍👧 🇫🇮 👍🏽é e\u{301} b", "two words"];
+    let secrets = ["s3cret", "Größe漢👍🏽", "a much longer password, 0123456789"];
+    let enter = |field: &str, text: &str| {
+        app.act(Action::Tap(label(field)));
+        let before = told().len();
+        let typed = app.enter(label(field), text, true).typed;
+        wait_for(&format!("page that holds {text:?}"), SOON, || {
+            told()[before..].iter().any(|now| now == text).then_some(())
+        });
+        typed
+    };
+    for i in 0..21 {
+        let typed = enter(plain, texts[i % texts.len()]);
+        assert_eq!(typed, Some(Confirmation::Exact), "{i}");
+        let typed = enter("Password", secrets[i % secrets.len()]);
+        assert_eq!(typed, Some(Confirmation::LengthOnly), "{i}");
+    }
+    let middles = told().iter().filter(|now| *now == "middle").count();
+    assert!(
+        middles >= 40,
+        "only {middles} with the cursor in the middle"
+    );
+    assert_eq!(enter(plain, ""), Some(Confirmation::Exact));
+    assert_eq!(enter("Password", ""), Some(Confirmation::LengthOnly));
+}
+
+/// The text that a page made a part of an address of.
+fn decoded(part: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = part.bytes();
+    while let Some(byte) = rest.next() {
+        let mut digit = || char::from(rest.next().unwrap()).to_digit(16).unwrap() as u8;
+        bytes.push(match byte {
+            b'%' => digit() * 16 + digit(),
+            _ => byte,
+        });
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn text_is_replaced_in_safaris_sheet() {
+    let page = Page::serve();
+    let app = Fixture::on("remote");
+    app.opens("safari", &page);
+    app.see("User");
+    let told = RefCell::new(Vec::new());
+    replace_in_page(&app, "User", || {
+        let mut told = told.borrow_mut();
+        told.extend(page.asked.try_iter().filter_map(|path| {
+            let held = path.strip_prefix("/holds-").map(decoded);
+            held.or_else(|| (path == "/middle").then(|| "middle".into()))
+        }));
+        told.clone()
+    });
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn text_is_replaced_in_a_web_view() {
+    let app = Fixture::on("web");
+    app.see("Press me");
+    replace_in_page(&app, "Query", || {
+        let told = app.events("web");
+        told.iter()
+            .map(|e| e["v"].as_str().unwrap().into())
+            .collect()
+    });
+    for (field, old) in [("Notes", "one\ntwo\n\nthree"), ("Editor", "one two")] {
+        for text in [old, "four"] {
+            let typed = app.enter(label(field), text, true).typed;
+            assert_eq!(typed, Some(Confirmation::Exact), "{field}");
+        }
+    }
 }
 
 #[test]

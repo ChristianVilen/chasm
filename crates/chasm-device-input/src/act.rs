@@ -290,7 +290,7 @@ const READY_LIMIT: Duration = Duration::from_secs(6);
 /// How long a field may take to become empty.
 const CLEAR_LIMIT: Duration = Duration::from_millis(300);
 /// The pause after each shortcut that empties a field, for each attempt. An
-/// app takes them at once, but a web page selects text in its own time.
+/// app mostly takes them at once.
 const CLEAR_PAUSES: [Duration; 3] = [
     Duration::ZERO,
     Duration::from_millis(150),
@@ -783,14 +783,36 @@ impl<'a, D: Device> Actor<'a, D> {
         let holds_nothing = |n: &Node| {
             n.secret_len == Some(0) || !n.secure && n.value.as_deref().unwrap_or("").is_empty()
         };
-        // WebKit may crash on the shortcut that goes to the end, and takes
-        // Safari's sheet with it.
-        if field.is_web_content() && holds_nothing(field) {
+        let in_page = field.is_web_content();
+        if in_page && holds_nothing(field) {
             return Ok(());
         }
-        let is_empty = |tree: &UiTree| tree.get(field.element.number).is_some_and(holds_nothing);
+        // An element that a page has made editable keeps an empty line.
+        let is_empty = |tree: &UiTree| {
+            let now = tree.get(field.element.number);
+            now.is_some_and(|n| holds_nothing(n) || in_page && n.value.as_deref() == Some("\n"))
+        };
         for pause in CLEAR_PAUSES {
-            self.perform(&input::clear_field(pause))?;
+            // WebKit may crash on the shortcut that goes to the end, and takes
+            // Safari's sheet with it. It also loses keys that come fast, so a
+            // long text can't be deleted by them.
+            let mut steps = Vec::new();
+            if in_page {
+                // Closes a suggestion for the old text. It would stay over the
+                // field below and take its taps, because the keyboard isn't
+                // told of a value set this way either.
+                steps.extend(input::chord(&[], Key::BACKSPACE));
+                steps.push(Step {
+                    event: InputEvent::SetValue {
+                        element: field.element,
+                        text: String::new(),
+                    },
+                    then: Duration::ZERO,
+                });
+            } else {
+                steps.extend(input::clear_field(pause));
+            }
+            self.perform(&steps)?;
             let cleared = self.device.now();
             loop {
                 if self.device.read_tree().is_ok_and(|tree| is_empty(&tree)) {
@@ -822,7 +844,11 @@ impl<'a, D: Device> Actor<'a, D> {
             then: Duration::ZERO,
         };
         match route {
-            TypeRoute::Unicode if text.is_empty() => {}
+            TypeRoute::Unicode | TypeRoute::Keys(_) if text.is_empty() => {
+                if replace && field.is_web_content() {
+                    steps.extend(tell_page());
+                }
+            }
             TypeRoute::Unicode => steps.push(event(InputEvent::Text(text.to_owned()))),
             TypeRoute::SetValue => {
                 steps.push(event(InputEvent::SetValue {
@@ -830,10 +856,7 @@ impl<'a, D: Device> Actor<'a, D> {
                     text: text.to_owned(),
                 }));
                 if field.is_web_content() {
-                    // A page isn't told of a value set this way, but gets all
-                    // of it with the next key.
-                    steps.extend(input::chord(&[], Key::SPACE));
-                    steps.extend(input::chord(&[], Key::BACKSPACE));
+                    steps.extend(tell_page());
                 }
             }
             TypeRoute::Keys(keys) => {
@@ -902,6 +925,13 @@ impl<'a, D: Device> Actor<'a, D> {
         };
         (stop, met, settler.finish())
     }
+}
+
+/// Keys that leave a field as it is. A page isn't told of a value that was set
+/// without the keyboard, but gets all of it with the next key.
+fn tell_page() -> impl Iterator<Item = Step> {
+    let keys = [Key::SPACE, Key::BACKSPACE];
+    keys.into_iter().flat_map(|key| input::chord(&[], key))
 }
 
 impl Target {

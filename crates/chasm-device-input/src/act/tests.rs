@@ -444,8 +444,11 @@ fn fields(event: &InputEvent, _: Duration, app: &mut Script) {
             }
         }
         InputEvent::SetValue { element, text } => {
-            let field = nodes.iter_mut().find(|n| n.element == *element);
-            field.unwrap().secret_len = Some(text.chars().count());
+            let field = nodes.iter_mut().find(|n| n.element == *element).unwrap();
+            match field.secure {
+                true => field.secret_len = Some(text.chars().count()),
+                false => field.value = Some(text.clone()),
+            }
         }
         _ => {}
     }
@@ -515,16 +518,46 @@ fn text_is_only_replaced_in_an_emptied_field() {
 }
 
 #[test]
-fn an_empty_field_of_a_page_is_not_emptied() {
-    for (value, clears) in [("", false), ("old", true)] {
-        let mut field = text_field(1, "Name", value);
+fn a_field_of_a_page_is_emptied_without_shortcuts() {
+    let in_page = |mut field: Node| {
         field.class = "WebAccessibilityObjectWrapper".into();
-        let mut app = Script::new(tree([field]), fields);
-        let outcome = app.act(type_into(Some(labelled("Name")), "new", true));
-        assert_eq!(outcome.unwrap().typed, Some(Confirmation::Exact));
-        let shortcut = InputEvent::KeyDown(Key::COMMAND);
-        assert_eq!(app.sent.contains(&shortcut), clears);
+        field
+    };
+    let mut secret = text_field(1, "Name", "");
+    (secret.value, secret.secure, secret.secret_len) = (None, true, Some(3));
+    for (field, sets) in [
+        (text_field(1, "Name", ""), 0),
+        (text_field(1, "Name", "old"), 1),
+        (secret, 1),
+    ] {
+        for text in ["new", ""] {
+            let mut app = Script::new(tree([in_page(field.clone())]), fields);
+            let outcome = app.act(type_into(Some(labelled("Name")), text, true));
+            let expected = match field.secure {
+                true => Confirmation::LengthOnly,
+                false => Confirmation::Exact,
+            };
+            assert_eq!(outcome.unwrap().typed, Some(expected));
+            let set = |e: &&InputEvent| matches!(e, InputEvent::SetValue { .. });
+            assert_eq!(app.sent.iter().filter(set).count(), sets);
+            assert!(!app.sent.contains(&InputEvent::KeyDown(Key::COMMAND)));
+        }
     }
+
+    // One that takes no value, such as one that can only be read.
+    let field = in_page(text_field(1, "Name", "old"));
+    let mut app = Script::new(tree([field]), |event, now, app| {
+        let deletes = *event == InputEvent::KeyDown(Key::BACKSPACE);
+        if !deletes && !matches!(event, InputEvent::SetValue { .. }) {
+            fields(event, now, app);
+        }
+    });
+    let refused = app.act(type_into(Some(labelled("Name")), "new", true));
+    assert!(matches!(
+        refused,
+        Err(ActError::Refused(TypeRefusal::OldTextStays))
+    ));
+    assert_eq!(app.screen.nodes[0].value.as_deref(), Some("old"));
 }
 
 #[test]

@@ -234,7 +234,11 @@ void FixtureLog(NSDictionary *event) { Log(event); }
   [web loadHTMLString:@"<meta name=viewport content='width=device-width'><h1>Page</h1><p id=out>none</p>"
       "<button onclick=\"out.textContent='pressed';webkit.messageHandlers.log.postMessage('press')\">Press me</button><br><br>"
       "<input aria-label=Query oninput='webkit.messageHandlers.log.postMessage(this.value)'><br><br>"
-      "<input type=password aria-label=Password oninput='document.body.style.background=this.value?\"red\":\"white\";webkit.messageHandlers.log.postMessage(this.value)'>" baseURL:nil];
+      "<input type=password aria-label=Password oninput='document.body.style.background=this.value?\"red\":\"white\";webkit.messageHandlers.log.postMessage(this.value)'><br><br>"
+      "<textarea aria-label=Notes></textarea><div contenteditable role=textbox aria-label=Editor>old</div>"
+      // A field that gets the keyboard has the cursor in the middle of its text.
+      "<script>addEventListener('focusin',e=>setTimeout(()=>{let f=e.target,m=f.value?.length>>1;"
+      "if(m){f.setSelectionRange(m,m);webkit.messageHandlers.log.postMessage('middle')}},50))</script>" baseURL:nil];
 }
 - (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)m { Log(@{@"e": @"web", @"v": m.body}); }
 @end
