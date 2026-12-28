@@ -172,8 +172,8 @@ git push origin vX.Y.Z
 
 The tag starts a run for each platform, which builds whatever commit the tag
 points at, so what moves `main` meanwhile can't change the release. Once
-it is pushed, merge the release into `main` in the main checkout and push
-that, then delete the release branch and remove the release checkout:
+the release is published, not before, merge it into `main` in the main checkout
+and push that, then delete the release branch and remove the release checkout:
 
 ```sh
 git merge -m "release vX.Y.Z" vX.Y.Z && git push origin main
@@ -199,8 +199,8 @@ gh run rerun RUN --failed
 ```
 
 Nothing else is needed: publication starts by itself once all three have
-succeeded. Fix any other failure on `main` and release the next patch
-version.
+succeeded. For any other failure, fix it and
+[cut the same version again](#cutting-an-unpublished-version-again).
 
 Each platform that succeeds starts a run of `release.yml`. While another
 platform isn't done, that run ends green without publishing, and its summary
@@ -215,6 +215,39 @@ Both are safe at any time. A publication that stopped halfway starts over
 from its draft, and a published release is left alone. If only `update-tap`
 fails, the release is already public: fix the tap or token and rerun that
 job.
+
+### Cutting an unpublished version again
+
+A version is used up only once it is published. Until then nobody has it, so
+fix what failed and release the same version, not the next one. This must say
+`release not found` or `true` (a draft, which publication replaces):
+
+```sh
+gh release view vX.Y.Z --json isDraft --jq .isDraft
+```
+
+If it says `false`, the version is public: leave its tag alone and release the
+next one. Otherwise go back to the commit before the release commit, in the
+release checkout, and commit the fix there:
+
+```sh
+git switch --detach vX.Y.Z^
+```
+
+Push it to the release branch and wait for
+[its checks](#checks-before-tagging), as before the first cut. For a failure in
+a platform's release build, which CI doesn't run, try that build too, such as
+`gh workflow run release-linux.yml --ref release-vX.Y.Z`. Then remove the old
+tag, on GitHub too, as `just release` and `just release-macos-build` refuse a
+tag that exists there:
+
+```sh
+git tag -d vX.Y.Z
+git push origin :refs/tags/vX.Y.Z
+```
+
+Continue from `just release X.Y.Z` above. The macOS app has to be built again,
+since the release commit is a new one.
 
 ### Checks before tagging
 

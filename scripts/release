@@ -105,9 +105,10 @@ if [[ -n "$branch" ]]; then
   echo "  git push --atomic origin main $tag"
 else
   echo "  git push origin $tag"
-  echo "then, in the main checkout, merge it into main and push that:"
+  echo "Once it is published, merge it into main in the main checkout and push that:"
   echo "  git merge -m \"release $tag\" $tag && git push origin main"
 fi
 echo "The tag starts the three platform runs; publication follows by itself."
+echo "If one fails for good, fix it and cut $version again: see dev/releasing.md."
 echo "To be woken when they fail or have all passed, once the tag is pushed:"
 echo "  chasm agent ci watch --tag $tag --success"
