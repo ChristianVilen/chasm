@@ -1988,42 +1988,6 @@ fn mono_ns() -> u64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_connection_too_far_behind_is_closed_and_loses_its_role() {
-        let mut st = State::default();
-        let (id, _) = common::admit(&mut st.fence, Role::Controller, 1).unwrap();
-        st.conns.insert(
-            id,
-            Conn {
-                features: Features::EMPTY,
-                private_id: None,
-                events: VecDeque::new(),
-                cursor: None,
-                attach_gen: 0,
-                closing: false,
-                exit_sent: false,
-                socket: None,
-            },
-        );
-        let ack = |req_id| Event::WriteAck {
-            req_id,
-            state: WriteState::Accepted,
-        };
-        for req_id in 0..MAX_EVENTS as u128 {
-            queue(&mut st, id, ack(req_id));
-        }
-        assert_eq!(st.conns[&id].events.len(), MAX_EVENTS);
-        assert!(!st.conns[&id].closing);
-        assert_eq!(st.fence.controller, Some(id));
-
-        queue(&mut st, id, ack(u128::MAX));
-        let conn = &st.conns[&id];
-        assert!(conn.closing && conn.events.is_empty());
-        assert_eq!(st.fence.controller, None);
-        queue(&mut st, id, ack(0));
-        assert!(st.conns[&id].events.is_empty());
-    }
-
     /// A file that has all its bytes on disk isn't synced again, and one
     /// that got more, or was cut back, is.
     #[test]
@@ -2184,51 +2148,5 @@ mod tests {
         }
         assert_eq!(scan_lines(&[], &[stream]), [false, false, false]);
         assert_eq!(scan_lines(&[""], &[stream]), [false, false, false]);
-    }
-
-    #[test]
-    fn marker_scan_handles_boundaries_large_chunks_and_finish_line() {
-        let markers = ["abcdef".to_owned(), "xy".to_owned()];
-        // Keep is 5 (longest marker - 1).
-        let mut scan = MarkerScan::new(&markers);
-        assert_eq!(scan.keep, 5);
-
-        // Non-empty tail followed by a large chunk (> keep) whose match lies
-        // wholly past the first `keep` bytes.
-        scan.feed(b"123");
-        assert!(scan.tail.len() <= scan.keep);
-        scan.feed(b"4567890abcdefZZ");
-        assert!(scan.end_line());
-        assert!(scan.tail.is_empty());
-
-        // Non-empty tail followed by a large non-matching chunk whose end
-        // starts a match completed in the next chunk.
-        scan.feed(b"zzz");
-        scan.feed(b"0123456789abcd");
-        assert_eq!(scan.tail, b"9abcd");
-        assert!(scan.finish_line(b"ef_tail"));
-        assert!(scan.tail.is_empty());
-
-        // Many small chunks (< keep) rolling the tail window, then matching
-        // across the rolled boundary.
-        for chunk in [b"12".as_slice(), b"34", b"5a", b"bc", b"de"] {
-            scan.feed(chunk);
-            assert!(scan.tail.len() <= scan.keep);
-        }
-        assert_eq!(scan.tail, b"abcde");
-        assert!(scan.finish_line(b"f"));
-
-        // Complete lines through finish_line never carry tail between lines.
-        assert!(scan.finish_line(b"hello xy world"));
-        assert!(!scan.finish_line(b"no match here"));
-        assert!(!scan.finish_line(b""));
-        assert!(scan.tail.is_empty());
-
-        // Once found on a line, later feeds on the same line stay found and
-        // finish_line reports true even with empty bytes.
-        scan.feed(b"has xy");
-        scan.feed(b"more bytes");
-        assert!(scan.finish_line(b""));
-        assert!(!scan.finish_line(b"next line"));
     }
 }

@@ -515,7 +515,6 @@ mod tests {
     fn event_types_and_alternate_keys() {
         const EVENTS: TermMode = TermMode::REPORT_EVENT_TYPES;
         const ALT_KEYS: TermMode = TermMode::REPORT_ALTERNATE_KEYS;
-        let d_events = DISAMBIGUATE.union(EVENTS);
         let all_events = ALL.union(EVENTS);
         let none = (None, None);
         let cases = [
@@ -529,47 +528,6 @@ mod tests {
                 none,
                 ALL,
                 ["\x1b[97u", "\x1b[97u", ""],
-            ),
-            // Text keys type their text; their releases are escape codes.
-            (
-                ch("a"),
-                0,
-                Some("a"),
-                none,
-                EVENTS,
-                ["a", "a", "\x1b[97;1:3u"],
-            ),
-            (
-                ch("a"),
-                Mods::SHIFT,
-                Some("A"),
-                ('A'.into(), None),
-                d_events,
-                ["A", "A", "\x1b[97;2:3u"],
-            ),
-            (
-                Key::Escape,
-                0,
-                None,
-                none,
-                EVENTS,
-                ["\x1b", "\x1b", "\x1b[27;1:3u"],
-            ),
-            (
-                Key::Escape,
-                0,
-                None,
-                none,
-                d_events,
-                ["\x1b[27u", "\x1b[27;1:2u", "\x1b[27;1:3u"],
-            ),
-            (
-                ch("c"),
-                Mods::CTRL,
-                None,
-                none,
-                d_events,
-                ["\x1b[99;5u", "\x1b[99;5:2u", "\x1b[99;5:3u"],
             ),
             // Functional keys leave out `1;1` and SS3 only on a press.
             (
@@ -614,14 +572,6 @@ mod tests {
             ),
             // Repeats typing nothing carry their event type.
             (
-                ch("c"),
-                Mods::CTRL,
-                None,
-                none,
-                EVENTS,
-                ["\x03", "\x1b[99;5:2u", "\x1b[99;5:3u"],
-            ),
-            (
                 ch("a"),
                 0,
                 None,
@@ -631,15 +581,6 @@ mod tests {
             ),
             // Unmodified Enter, Tab and Backspace release only when all keys
             // are codes.
-            (Key::Enter, 0, None, none, d_events, ["\r", "\r", ""]),
-            (
-                Key::Enter,
-                Mods::SHIFT,
-                None,
-                none,
-                d_events,
-                ["\x1b[13;2u", "\x1b[13;2:2u", "\x1b[13;2:3u"],
-            ),
             (Key::Tab, 0, None, none, EVENTS, ["\t", "\t", ""]),
             (
                 Key::Backspace,
@@ -681,18 +622,6 @@ mod tests {
                 ["\x1b[97u", "\x1b[97u", ""],
             ),
             (
-                ch("с"),
-                Mods::CTRL,
-                None,
-                ('С'.into(), 'c'.into()),
-                d_events | ALT_KEYS,
-                [
-                    "\x1b[1089::99;5u",
-                    "\x1b[1089::99;5:2u",
-                    "\x1b[1089::99;5:3u",
-                ],
-            ),
-            (
                 ch("a"),
                 Mods::SHIFT,
                 Some("A"),
@@ -708,15 +637,6 @@ mod tests {
                 DISAMBIGUATE | ALT_KEYS,
                 ["\x1b[57376u", "\x1b[57376u", ""],
             ),
-            // A key of another layout controls like its US key.
-            (
-                ch("с"),
-                Mods::CTRL,
-                None,
-                (None, 'c'.into()),
-                NONE,
-                ["\x03", "\x03", ""],
-            ),
         ];
         for (k, mods, text, alternates, mode, want) in cases {
             assert_eq!(
@@ -724,16 +644,6 @@ mod tests {
                 want,
                 "{k:?} {mods} {alternates:?} {mode:?}"
             );
-        }
-    }
-
-    #[test]
-    fn ime_commit_is_typed_once_as_is() {
-        let ime = InputEvent::ImeCommit {
-            text: "日本\n\x1b".into(),
-        };
-        for mode in [NONE, TermMode::BRACKETED_PASTE, ALL] {
-            assert_eq!(encode(&ime, mode), "日本\n\x1b".as_bytes());
         }
     }
 

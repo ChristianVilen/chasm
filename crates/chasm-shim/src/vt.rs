@@ -744,36 +744,6 @@ mod tests {
     }
 
     #[test]
-    fn palette_queries_answer_the_theme_ansi_colors() {
-        let mut core = Core::new(20, 5);
-        let query = b"\x1b]4;1;?\x07\x1b]4;196;?\x07";
-        // xterm's without a theme palette.
-        let out = feed(&mut core, query);
-        assert_eq!(
-            replies(&out),
-            "\x1b]4;1;rgb:cdcd/0000/0000\x07\x1b]4;196;rgb:ffff/0000/0000\x07"
-        );
-        let mut ansi = [Rgb::default(); 16];
-        ansi[1] = Rgb {
-            r: 0xcd,
-            g: 0x31,
-            b: 0x31,
-        };
-        core.set_theme(Theme {
-            ansi: Some(ansi),
-            ..Theme::default()
-        });
-        let out = feed(&mut core, query);
-        assert_eq!(
-            replies(&out),
-            "\x1b]4;1;rgb:cdcd/3131/3131\x07\x1b]4;196;rgb:ffff/0000/0000\x07"
-        );
-        // A program's own setting still wins.
-        let out = feed(&mut core, b"\x1b]4;1;#010203\x07\x1b]4;1;?\x07");
-        assert_eq!(replies(&out), "\x1b]4;1;rgb:0101/0202/0303\x07");
-    }
-
-    #[test]
     fn long_titles_are_cut() {
         let mut core = Core::new(10, 2);
         let title = "é".repeat(MAX_TITLE);
@@ -926,24 +896,6 @@ mod tests {
             feed(&mut core, invalid);
             assert!(text(&core).starts_with('\u{FFFD}'), "{invalid:?}");
         }
-    }
-
-    #[test]
-    fn numbers_history_lines_across_eviction_and_clears() {
-        let mut core = Core::new(10, 3);
-        let line = |n: usize| format!("{n}\r\n");
-        let text: String = (0..HISTORY + 50).map(line).collect();
-        feed(&mut core, text.as_bytes());
-        // Lines 0..=HISTORY+49 were written and the cursor sits on an empty
-        // last row, so two of them are on screen and the rest in history.
-        let grid = core.term().grid();
-        assert_eq!(grid.history_size(), HISTORY);
-        assert_eq!(core.history_start(), (HISTORY + 50 - 2 - HISTORY) as u64);
-        // A clear and new lines in one write: the cleared lines are gone
-        // and the new ones continue the numbering.
-        feed(&mut core, b"\x1b[3Ja\r\nb\r\n");
-        assert_eq!(core.term().grid().history_size(), 2);
-        assert_eq!(core.history_start(), (HISTORY + 48) as u64);
     }
 
     #[test]

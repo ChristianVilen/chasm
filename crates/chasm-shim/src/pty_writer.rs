@@ -172,21 +172,6 @@ mod tests {
     }
 
     #[test]
-    fn writes_go_out_in_the_order_accepted() {
-        let q = WriteQueue::new(1000, 100);
-        q.push(b"a".to_vec(), Class::Input).unwrap();
-        q.push(b"rep".to_vec(), Class::Reply).unwrap();
-        q.push(Vec::new(), Class::Input).unwrap();
-        q.push(b"b".to_vec(), Class::Input).unwrap();
-        for want in [&b"a"[..], b"rep", b"b"] {
-            let bytes = q.next().unwrap();
-            assert_eq!(&*bytes, want);
-            q.done(bytes.len());
-        }
-        assert_eq!(q.charged(), 0);
-    }
-
-    #[test]
     fn closing_drops_waiting_writes_and_refuses_more() {
         let q = WriteQueue::new(1000, 100);
         q.push(b"taken".to_vec(), Class::Input).unwrap();

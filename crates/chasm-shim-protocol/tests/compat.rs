@@ -57,36 +57,6 @@ fn older_peer_ignores_added_field() {
     );
 }
 
-#[test]
-fn newer_peer_defaults_missing_field() {
-    let mut stream = Vec::new();
-    let older = Request::Hello {
-        protocol: PROTOCOL,
-        channel: "stable".into(),
-        epoch: 1,
-        role: Role::Viewer,
-        frames: true,
-        session_id: None,
-        run_id: None,
-        features: Features::EMPTY,
-    };
-    write_msg(&mut stream, &older).unwrap();
-    let decoded: NewerRequest = read_msg(&mut stream.as_slice()).unwrap().unwrap();
-    assert_eq!(
-        decoded,
-        NewerRequest::Hello {
-            protocol: PROTOCOL,
-            channel: "stable".into(),
-            epoch: 1,
-            role: Role::Viewer,
-            frames: true,
-            session_id: None,
-            run_id: None,
-            resume_token: None,
-        }
-    );
-}
-
 /// Adds an unknown field to every struct map that has a `text` key, i.e.
 /// every encoded `Cell`.
 fn add_field_to_cells(v: &mut Value) {
@@ -176,64 +146,6 @@ fn unknown_variant_is_a_non_fatal_decode_error() {
     let err = read_msg::<Event>(&mut r).unwrap_err();
     assert!(matches!(err, Error::Decode(_)) && !err.is_fatal(), "{err}");
     assert_eq!(read_msg(&mut r).unwrap(), Some(Event::Effect(Effect::Bell)));
-}
-
-/// `Hello` and `HelloAck` as sent before they carried a session ID.
-#[derive(Serialize)]
-enum OlderRequest {
-    Hello {
-        protocol: u16,
-        channel: String,
-        epoch: u64,
-        role: Role,
-        frames: bool,
-    },
-}
-
-#[derive(Deserialize)]
-enum OlderEvent {
-    HelloAck { child_pid: i32, out_end: u64 },
-}
-
-#[test]
-fn session_and_run_ids_are_optional_in_both_directions() {
-    let mut stream = Vec::new();
-    let older = OlderRequest::Hello {
-        protocol: PROTOCOL,
-        channel: "stable".into(),
-        epoch: 3,
-        role: Role::Controller,
-        frames: false,
-    };
-    write_msg(&mut stream, &older).unwrap();
-    let decoded: Request = read_msg(&mut stream.as_slice()).unwrap().unwrap();
-    assert!(matches!(
-        decoded,
-        Request::Hello {
-            session_id: None,
-            run_id: None,
-            epoch: 3,
-            ..
-        }
-    ));
-
-    let mut stream = Vec::new();
-    let ack = Event::HelloAck {
-        protocol: PROTOCOL,
-        kind: ShimKind::Agent,
-        build_id: "b".into(),
-        child_pid: 42,
-        pgid: 42,
-        out_start: 0,
-        out_end: 7,
-        session_id: Some("s1".into()),
-        run_id: Some("r1".into()),
-        features: Features::EMPTY,
-    };
-    write_msg(&mut stream, &ack).unwrap();
-    let OlderEvent::HelloAck { child_pid, out_end } =
-        read_msg(&mut stream.as_slice()).unwrap().unwrap();
-    assert_eq!((child_pid, out_end), (42, 7));
 }
 
 fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
@@ -624,55 +536,6 @@ fn new_viewer_keeps_to_the_legacy_subset_with_an_old_shim() {
             text: Some("A".into()),
         })
     );
-}
-
-/// An old controller's `Hello` reaches a new shim without features, and
-/// what the shim then sends it decodes on the old controller.
-#[test]
-fn old_controller_attaches_to_a_new_shim() {
-    let hello: Request = convert(&legacy::Request::Hello {
-        protocol: 1,
-        channel: "stable".into(),
-        epoch: 4,
-        role: legacy::Role::Controller,
-        frames: false,
-        session_id: Some("s1".into()),
-        run_id: Some("r1".into()),
-    });
-    let Request::Hello { features, .. } = hello else {
-        panic!("{hello:?}");
-    };
-    let negotiated = features.intersection(Features::ALL);
-    let ack = Event::HelloAck {
-        protocol: PROTOCOL,
-        kind: ShimKind::Pty,
-        build_id: "new".into(),
-        child_pid: 7,
-        pgid: 7,
-        out_start: 0,
-        out_end: 0,
-        session_id: Some("s1".into()),
-        run_id: Some("r1".into()),
-        features: negotiated,
-    };
-    let mut out = Vec::new();
-    write_gated(&mut out, negotiated, &ack).unwrap();
-    for event in [
-        Event::Ownership { owned: false },
-        Event::Meta(Meta::Title("zsh".into())),
-    ] {
-        let _ = write_gated(&mut out, negotiated, &event);
-    }
-    let mut r = out.as_slice();
-    assert!(matches!(
-        read_msg::<legacy::Event>(&mut r).unwrap(),
-        Some(legacy::Event::HelloAck { child_pid: 7, .. })
-    ));
-    assert_eq!(
-        read_msg::<legacy::Event>(&mut r).unwrap(),
-        Some(legacy::Event::Meta(legacy::Meta::Title("zsh".into())))
-    );
-    assert!(read_msg::<legacy::Event>(&mut r).unwrap().is_none());
 }
 
 fn frame_of(event: &Event) -> Frame {

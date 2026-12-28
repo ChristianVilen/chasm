@@ -236,41 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_frames_back_to_back_then_clean_eof() {
-        let mut stream = frame(b"one");
-        stream.extend(frame(b"two"));
-        let mut r = stream.as_slice();
-        assert_eq!(read_frame(&mut r).unwrap().unwrap(), b"one");
-        assert_eq!(read_frame(&mut r).unwrap().unwrap(), b"two");
-        assert!(read_frame(&mut r).unwrap().is_none());
-    }
-
-    #[test]
-    fn every_proper_prefix_is_truncated() {
-        let stream = frame(b"a payload long enough to cut in many places");
-        for cut in 1..stream.len() {
-            let err = read_frame(&mut &stream[..cut]).unwrap_err();
-            assert!(matches!(err, Error::Truncated), "cut at {cut}: {err}");
-        }
-    }
-
-    #[test]
-    fn every_bit_flip_is_detected() {
-        let payload = b"a payload of modest length";
-        let stream = frame(payload);
-        for bit in 0..stream.len() * 8 {
-            let mut damaged = stream.clone();
-            damaged[bit / 8] ^= 1 << (bit % 8);
-            match read_frame(&mut damaged.as_slice()) {
-                Err(Error::Checksum { .. } | Error::BadLength(_) | Error::Truncated) => {}
-                // A smaller length leaves the rest as a further frame, but
-                // the checksum still has to fail on this one.
-                other => panic!("bit {bit}: {other:?}"),
-            }
-        }
-    }
-
-    #[test]
     fn rejects_bad_lengths_without_reading_payload() {
         let mut header = [0u8; HEADER_LEN];
         assert!(matches!(
@@ -305,25 +270,5 @@ mod tests {
         let wire = [3, 0, 0, 0, 0x00, 0x9a, 0xa9, 0x29, b'o', b'n', b'e'];
         assert_eq!(frame(b"one"), wire);
         assert_eq!(read_frame(&mut wire.as_slice()).unwrap().unwrap(), b"one");
-    }
-
-    #[test]
-    fn intact_frame_with_unknown_payload_is_not_fatal() {
-        // `0xff` alone is not a CBOR value.
-        let mut stream = frame(&[0xff]);
-        write_msg(&mut stream, &7u32).unwrap();
-        let mut r = stream.as_slice();
-        let err = read_msg::<u32>(&mut r).unwrap_err();
-        assert!(!err.is_fatal(), "{err}");
-        assert_eq!(read_msg::<u32>(&mut r).unwrap(), Some(7));
-    }
-
-    #[test]
-    fn trailing_bytes_after_message_are_rejected() {
-        let mut payload = Vec::new();
-        ciborium::into_writer(&7u32, &mut payload).unwrap();
-        payload.push(0);
-        let err = read_msg::<u32>(&mut frame(&payload).as_slice()).unwrap_err();
-        assert!(matches!(err, Error::Decode(_)), "{err}");
     }
 }

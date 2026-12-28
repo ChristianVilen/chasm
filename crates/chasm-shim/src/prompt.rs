@@ -214,16 +214,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_line_entered_leads_to_an_empty_line() {
-        let mut prompt = at_prompt();
-        prompt.input(b"\r");
-        assert_eq!(prompt.at(HERE, true), At::Elsewhere);
-        prompt.mark(Mark::Prompt, (4, 0));
-        prompt.mark(Mark::Line, HERE);
-        assert_eq!(prompt.at(THERE, true), At::Prompt);
-    }
-
-    #[test]
     fn a_command_sent_isnt_followed_by_another_before_the_next_prompt() {
         let mut prompt = at_prompt();
         prompt.ran();

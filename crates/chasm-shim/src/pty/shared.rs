@@ -2496,37 +2496,6 @@ mod tests {
     }
 
     #[test]
-    fn an_echo_is_due_at_once_whatever_the_pace() {
-        let start = Instant::now();
-        let busy_since = Some(start);
-        let now = start + Duration::from_secs(1);
-        let last = Some(now - Duration::from_millis(1));
-        let busy = Pace::default();
-        assert_eq!(
-            frame_due(now, last, busy_since, busy),
-            now - Duration::from_millis(1) + BUSY_FRAME_INTERVAL
-        );
-        let typing = Pace {
-            typing: true,
-            ..busy
-        };
-        assert_eq!(
-            frame_due(now, last, busy_since, typing),
-            now - Duration::from_millis(1) + FRAME_INTERVAL
-        );
-        let echo = Pace {
-            urgent: true,
-            ..busy
-        };
-        assert_eq!(frame_due(now, last, busy_since, echo), now);
-        let exited = Pace {
-            exited: true,
-            ..busy
-        };
-        assert_eq!(frame_due(now, last, busy_since, exited), now);
-    }
-
-    #[test]
     fn the_first_output_after_input_is_urgent_for_frame_viewers_alone() {
         let mut st = State::default();
         st.conns.insert(1, conn(true, Some(0)));

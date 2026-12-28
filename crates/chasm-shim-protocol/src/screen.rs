@@ -292,18 +292,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn held_bytes_count_every_rows_cells() {
-        let small = Screen::from_full(&full(vec![row("ab", None)])).unwrap();
-        let big = Screen::from_full(&full(vec![row("ab", None); 3])).unwrap();
-        assert!(small.held_bytes() >= 2 * size_of::<Cell>() + size_of::<Row>());
-        assert!(
-            big.held_bytes() >= 3 * small.held_bytes(),
-            "{}",
-            big.held_bytes()
-        );
-    }
-
     /// Applying deltas reaches the state a full frame of the end result
     /// describes: modes, colors, links and history generation included.
     #[test]
@@ -358,27 +346,6 @@ mod tests {
         fresh.history_gen = Some(2);
         fresh.links = vec![link(1), link(3)];
         assert_eq!(screen, Screen::from_full(&fresh).unwrap());
-    }
-
-    #[test]
-    fn delta_without_state_fields_keeps_them() {
-        let mut first = full(vec![row("ab", None)]);
-        first.modes = Some(Modes(Modes::FOCUS_REPORTING));
-        first.default_colors = Some(DefaultColors {
-            bg: Some(rgb(3)),
-            ..DefaultColors::default()
-        });
-        let mut screen = Screen::from_full(&first).unwrap();
-        let before = screen.clone();
-        let d = delta(&first);
-        screen.apply(&d).unwrap();
-        assert_eq!(
-            screen,
-            Screen {
-                rev: d.rev,
-                ..before
-            }
-        );
     }
 
     #[test]

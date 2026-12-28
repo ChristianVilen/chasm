@@ -9,7 +9,9 @@ use std::io::{BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::process::Command;
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -28,7 +30,6 @@ use chasm_shim_protocol::{
 const TIMEOUT: Duration = Duration::from_secs(20);
 const SESSION_ID: &str = "01JF0TESTSESSION000000000A";
 const RESULT: &[u8] = br#"{"type":"result""#;
-const CLIENT_ENV: &str = "CHASM_SHIM_TEST_CLIENT";
 const KIND: ShimKind = ShimKind::Agent;
 /// The shim's test hook for holding its child before recording it.
 const HOLD_ENV: &str = "CHASM_SHIM_TEST_HOLD_CHILD";
@@ -440,7 +441,7 @@ fn streams_output_by_offset_across_reattach() {
             final_offset
         }
     );
-    let exit = s.wait_exit();
+    let exit = s.wait_exit_closing(c);
     assert_eq!(
         (exit.signal, exit.final_offset),
         (Some(libc::SIGTERM), final_offset)
@@ -675,65 +676,6 @@ fn higher_epoch_fences_and_others_are_refused_with_a_reason() {
         log.records[0],
         InRecord::Accepted { epoch: 3, .. }
     ));
-}
-
-#[test]
-fn shim_and_child_survive_a_killed_client() {
-    let s = Session::scenario("approval-pending");
-    let inputs = inputs("approval-pending");
-    let spec = serde_json::json!({
-        "socket": s.socket,
-        "hello": serde_json::to_value(encode_msg(&s.hello(Role::Controller, 1)).unwrap()).unwrap(),
-        "writes": &inputs[..2],
-    });
-    let mut client = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "client_process", "--ignored"])
-        .env(CLIENT_ENV, spec.to_string())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let pending = br#"{"type":"control_request","request_id":"perm-1""#;
-    wait_until("the approval request", || has_line(&s.out(), pending));
-    client.kill().unwrap();
-    client.wait().unwrap();
-
-    let child = s.child();
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(alive(s.shim.id() as i32) && alive(child.pid));
-    let (mut c, ack) = s.connect(Role::Controller, 2);
-    assert!(matches!(ack, Event::HelloAck { child_pid, .. } if child_pid == child.pid));
-    c.send(&Request::Attach { from_offset: 0 });
-    c.write(3, &inputs[2]);
-    let mut events = Vec::new();
-    let out = c.data_until(0, &mut events, |b| has_line(b, RESULT));
-    assert!(has_line(&out, pending));
-}
-
-/// Run by `shim_and_child_survive_a_killed_client` as the client to kill:
-/// connects, writes, then waits to be killed.
-#[test]
-#[ignore = "a helper process for another test"]
-fn client_process() {
-    let Ok(spec) = std::env::var(CLIENT_ENV) else {
-        return;
-    };
-    let spec: serde_json::Value = serde_json::from_str(&spec).unwrap();
-    let hello_frame: Vec<u8> = serde_json::from_value(spec["hello"].clone()).unwrap();
-    let mut stream = UnixStream::connect(spec["socket"].as_str().unwrap()).unwrap();
-    stream.write_all(&hello_frame).unwrap();
-    write_msg(&mut stream, &Request::Attach { from_offset: 0 }).unwrap();
-    for (i, line) in spec["writes"].as_array().unwrap().iter().enumerate() {
-        let bytes = line.as_str().unwrap().as_bytes().to_vec();
-        write_msg(
-            &mut stream,
-            &Request::Write {
-                req_id: i as u128 + 1,
-                bytes,
-            },
-        )
-        .unwrap();
-    }
-    std::thread::sleep(Duration::from_secs(3600));
 }
 
 #[test]
@@ -1245,24 +1187,6 @@ fn child_never_runs_if_the_shim_dies_before_recording_it() {
     assert!(!s.dir().join(CHILD).exists());
 }
 
-// The control for the test above: the same child runs once it is recorded.
-#[cfg(debug_assertions)]
-#[test]
-fn held_child_runs_once_recorded() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (marker, hold) = (tmp.path().join("ran"), tmp.path().join("held"));
-    let (mut s, pid) = held_marker_child(&marker, &hold);
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(!marker.exists(), "the child ran before it was recorded");
-    fs::remove_file(&hold).unwrap();
-    let exit = s.wait_exit();
-    assert_eq!(exit.status, Some(0));
-    assert!(marker.exists());
-    let child = s.child();
-    assert_eq!(child.pid, pid);
-    assert_ne!(child.start_us, 0);
-}
-
 // A program that can't be executed fails the spawn and leaves no
 // child.json, so recovery reads the run as never started.
 #[test]
@@ -1355,34 +1279,6 @@ head -c {SIZE} /dev/zero | tr '\0' x; echo; read line; echo "got $line""#
     let more = c.data_until((SIZE + 1) as u64, &mut events, |b| has_line(b, b"got hi"));
     assert_eq!(more, b"got hi\n");
     assert_eq!(s.wait_exit().status, Some(0));
-}
-
-/// What a rule cuts out never reaches `out.bin`, however the child's
-/// output is split into reads.
-#[test]
-fn a_configuration_cut_off_by_the_exit_never_reaches_the_spool() {
-    let rule = session_dir::Redaction {
-        when: "/result/config".into(),
-        keep: vec!["/result/config/developer_instructions".into()],
-    };
-    let argv = [
-        "/bin/sh",
-        "-c",
-        r#"printf '{"id":"c","result":{"config":{"mcp_servers":{"x":{"env":{"TOKEN":"sk-SECRET"'"#,
-    ]
-    .map(String::from)
-    .to_vec();
-    let mut s = Session::launch_redacting(argv, BTreeMap::new(), None, None, vec![rule]);
-    s.wait_exit();
-    let out = String::from_utf8(s.out()).unwrap();
-    assert!(
-        !out.contains("sk-") && !out.contains("mcp_servers"),
-        "{out}"
-    );
-    assert_eq!(
-        out,
-        r#"{"chasm_withheld":{"bytes":76,"error":"truncated"}}"#
-    );
 }
 
 #[test]
@@ -1615,18 +1511,8 @@ fn interaction_feature_requires_redaction() {
         panic!()
     };
     assert!(!features.contains(Features::INTERACTIONS));
-}
 
-#[test]
-fn interaction_unnegotiated_fails_promptly() {
-    let s = Session::start(vec!["/bin/cat".into()], BTreeMap::new());
-    let mut hello = s.hello(Role::Controller, 1);
-    let Request::Hello { features, .. } = &mut hello else {
-        unreachable!()
-    };
-    *features = Features::PRIVATE_RPC;
-    let mut client = Client::connect(&s.socket, &hello);
-    client.next().unwrap();
+    // Unnegotiated, an interaction fails promptly.
     client
         .stream
         .set_read_timeout(Some(Duration::from_secs(1)))

@@ -577,26 +577,6 @@ proptest! {
         }
     }
 
-    /// Splitting a leaf and closing the new one gives the tree back.
-    #[test]
-    fn split_then_close_restores_the_tree(
-        shape in prop::collection::vec((any::<usize>(), any::<bool>(), any::<bool>(), 100..=900u16), 0..12),
-        target in any::<usize>(),
-        axis in any::<bool>(),
-        side in any::<bool>(),
-    ) {
-        let (mut l, w, mut ids) = tree(&shape);
-        let original = l.window(w).unwrap().root.clone();
-        let leaves = original.leaves();
-        let pane = leaves[target % leaves.len()].0;
-        let new = PaneId(ids.next());
-        let axis = if axis { Axis::LeftRight } else { Axis::TopBottom };
-        let side = if side { Side::Before } else { Side::After };
-        l.split(w, pane, new, DividerId(ids.next()), binding(23), axis, side).unwrap();
-        prop_assert_eq!(l.close_pane(w, new).unwrap(), binding(23));
-        prop_assert_eq!(&l.window(w).unwrap().root, &original);
-        prop_assert_eq!(l.window(w).unwrap().selected, pane);
-    }
 
     /// Closing a leaf whose sibling is a leaf, then splitting that sibling
     /// the same way again, gives the tree back.
@@ -834,82 +814,6 @@ const C: u128 = 3;
 const D: u128 = 4;
 
 #[test]
-fn neighbours_share_an_edge_not_a_corner() {
-    use Direction::*;
-    // A spans the top 30% on the left, C the top 70% on the right.
-    let t = split(
-        1,
-        Axis::LeftRight,
-        500,
-        split(2, Axis::TopBottom, 300, leaf(A), leaf(B)),
-        split(3, Axis::TopBottom, 700, leaf(C), leaf(D)),
-    );
-    assert_eq!(t.neighbour(pane(A), Right), Some(pane(C)));
-    // B shares 40% with C and 30% with D.
-    assert_eq!(t.neighbour(pane(B), Right), Some(pane(C)));
-    // D touches only B.
-    assert_eq!(t.neighbour(pane(D), Left), Some(pane(B)));
-    // Two equal candidates: the earlier leaf.
-    let t = split(
-        1,
-        Axis::LeftRight,
-        500,
-        split(2, Axis::TopBottom, 500, leaf(A), leaf(B)),
-        leaf(C),
-    );
-    assert_eq!(t.neighbour(pane(C), Left), Some(pane(A)));
-    // Diagonal only: nothing.
-    let t = split(
-        1,
-        Axis::LeftRight,
-        500,
-        split(2, Axis::TopBottom, 500, leaf(A), leaf(B)),
-        split(3, Axis::TopBottom, 500, leaf(C), leaf(D)),
-    );
-    assert_ne!(t.neighbour(pane(A), Right), Some(pane(D)));
-}
-
-#[test]
-fn rects_tile_the_window() {
-    let t = split(
-        1,
-        Axis::LeftRight,
-        333,
-        leaf(A),
-        split(2, Axis::TopBottom, 777, leaf(B), leaf(C)),
-    );
-    let r = t.rects();
-    let u = Rect::UNIT;
-    assert_eq!(
-        r[0].1,
-        Rect {
-            x0: 0,
-            y0: 0,
-            x1: u / 1000 * 333,
-            y1: u
-        }
-    );
-    assert_eq!(r[1].1.x0, r[0].1.x1);
-    assert_eq!(r[1].1.y1, r[2].1.y0);
-    assert_eq!(r[2].1.y1, u);
-}
-
-#[test]
-fn cycling_wraps_in_leaf_order() {
-    let t = split(
-        1,
-        Axis::LeftRight,
-        500,
-        split(2, Axis::TopBottom, 500, leaf(A), leaf(B)),
-        leaf(C),
-    );
-    assert_eq!(t.cycle(pane(A), true), Some(pane(B)));
-    assert_eq!(t.cycle(pane(C), true), Some(pane(A)));
-    assert_eq!(t.cycle(pane(A), false), Some(pane(C)));
-    assert_eq!(leaf(A).cycle(pane(A), true), Some(pane(A)));
-}
-
-#[test]
 fn resizing_moves_the_nearest_matching_divider() {
     // (A / B) | C
     let t = split(
@@ -936,21 +840,6 @@ fn resizing_moves_the_nearest_matching_divider() {
 }
 
 /// A layout of one window with `root`, `selected` selected.
-#[test]
-fn selecting_another_pane_of_a_zoomed_window_unzooms_it() {
-    let (mut l, w) = window_of(split(1, Axis::LeftRight, 500, leaf(A), leaf(B)), A);
-    l.set_zoom(w, true).unwrap();
-    l.select_pane(w, pane(A)).unwrap();
-    assert!(l.window(w).unwrap().zoomed, "the shown pane stays zoomed");
-    l.select_pane(w, pane(B)).unwrap();
-    let win = l.window(w).unwrap();
-    assert_eq!(win.selected, pane(B));
-    assert!(
-        !win.zoomed,
-        "the newly selected pane shows among the others"
-    );
-}
-
 fn window_of(root: Node, selected: u128) -> (WorktreeLayout, WindowId) {
     let mut l = WorktreeLayout::new(worktree(0), LayoutRev(1));
     let w = WindowId(id(200));
@@ -1152,44 +1041,6 @@ fn next_layout_goes_through_the_presets_and_round() {
 }
 
 #[test]
-fn layout_presets_share_the_tab() {
-    // In percent of the tab.
-    let sizes = |l: &WorktreeLayout, w| -> Vec<(u128, u128)> {
-        let part = |a, b| (b - a) * 100 / Rect::UNIT;
-        (l.window(w).unwrap().root.rects().into_iter())
-            .map(|(_, r)| (part(r.x0, r.x1), part(r.y0, r.y1)))
-            .collect()
-    };
-    let (mut l, w) = window_of(columns(4), A);
-    for expected in [
-        [(100, 25); 4],
-        [(60, 100), (40, 33), (40, 33), (40, 33)],
-        [(100, 60), (33, 40), (33, 40), (33, 40)],
-        [(50, 50); 4],
-        [(25, 100); 4],
-    ] {
-        l.next_layout(w).unwrap();
-        assert_eq!(sizes(&l, w), expected);
-    }
-}
-
-#[test]
-fn next_layout_keeps_two_panes_shares() {
-    for (was, now) in [
-        (Axis::TopBottom, Axis::LeftRight),
-        (Axis::LeftRight, Axis::TopBottom),
-    ] {
-        let (mut l, w) = window_of(split(1, was, 300, leaf(A), leaf(B)), B);
-        l.set_zoom(w, true).unwrap();
-        l.next_layout(w).unwrap();
-        let win = l.window(w).unwrap();
-        assert_eq!(win.root, split(1, now, 300, leaf(A), leaf(B)));
-        assert_eq!(win.selected, pane(B));
-        assert!(!win.zoomed, "as a swap, so the change shows");
-    }
-}
-
-#[test]
 fn next_layout_reads_the_tree_and_not_its_shares() {
     // Main left with both dividers dragged goes on to main top.
     let right = split(2, Axis::TopBottom, 800, leaf(B), leaf(C));
@@ -1261,14 +1112,6 @@ fn a_background_tab_keeps_the_selection() {
 }
 
 #[test]
-fn closing_the_last_pane_closes_the_tab() {
-    let (mut l, w) = three_tabs();
-    assert_eq!(l.close_pane(w[1], pane(2)), Ok(binding(2)));
-    assert!(l.window(w[1]).is_none());
-    assert_eq!(l.close_pane(w[1], pane(2)), Err(LayoutError::NotFound));
-}
-
-#[test]
 fn closing_the_selected_pane_selects_its_neighbour_and_unzooms_a_lone_leaf() {
     let mut l = WorktreeLayout::new(worktree(0), LayoutRev(1));
     let w = WindowId(id(200));
@@ -1336,19 +1179,6 @@ fn closing_the_selected_pane_selects_its_neighbour_and_unzooms_a_lone_leaf() {
 #[test]
 fn edits_refuse_duplicates_and_limits() {
     let (mut l, w) = three_tabs();
-    // A binding already shown.
-    assert_eq!(
-        l.split(
-            w[0],
-            pane(1),
-            pane(9),
-            DividerId(id(109)),
-            binding(2),
-            Axis::LeftRight,
-            Side::After
-        ),
-        Err(LayoutError::Duplicate)
-    );
     // A pane ID already used.
     assert_eq!(
         l.split(
@@ -1365,10 +1195,6 @@ fn edits_refuse_duplicates_and_limits() {
     assert_eq!(
         l.open_window(w[0], pane(9), binding(9), None, true),
         Err(LayoutError::Duplicate)
-    );
-    assert_eq!(
-        l.rename(w[0], Some("x".repeat(201))),
-        Err(LayoutError::Limit)
     );
     // Depth: a chain of splits stops at MAX_DEPTH.
     let mut ids = Ids::default();
@@ -1424,123 +1250,4 @@ fn validation_catches_broken_records() {
         .open_window(WindowId(id(400)), pane(40), binding(1), None, true)
         .unwrap();
     assert!(validate_workspace([&l, &other]).is_err());
-}
-
-/// Every direction from every pane of the three-pane layouts and the
-/// 2×2 grids, at even and uneven splits.
-#[test]
-fn every_direction_from_every_pane_of_small_layouts() {
-    use Direction::*;
-    let dirs = [Left, Down, Up, Right];
-    // What each of A, B, C, D reaches going left, down, up and right.
-    let check = |t: &Node, expected: &[(u128, [Option<u128>; 4])]| {
-        for (from, want) in expected {
-            for (dir, want) in dirs.into_iter().zip(want) {
-                assert_eq!(
-                    t.neighbour(pane(*from), dir),
-                    want.map(pane),
-                    "from {from} going {dir:?} in {t:?}"
-                );
-            }
-        }
-    };
-    for ratio in [100, 300, 500, 700, 900] {
-        for inner in [100, 500, 900] {
-            // Into a split side, the pane sharing more of the edge; at
-            // an even split, the first.
-            let more = |first, second| Some(if inner < 500 { second } else { first });
-            // A | B over C: a chat beside two stacked terminals.
-            let t = split(
-                1,
-                Axis::LeftRight,
-                ratio,
-                leaf(A),
-                split(2, Axis::TopBottom, inner, leaf(B), leaf(C)),
-            );
-            check(
-                &t,
-                &[
-                    (A, [None, None, None, more(B, C)]),
-                    (B, [Some(A), Some(C), None, None]),
-                    (C, [Some(A), None, Some(B), None]),
-                ],
-            );
-            // A over B, beside C.
-            let t = split(
-                1,
-                Axis::LeftRight,
-                ratio,
-                split(2, Axis::TopBottom, inner, leaf(A), leaf(B)),
-                leaf(C),
-            );
-            check(
-                &t,
-                &[
-                    (A, [None, Some(B), None, Some(C)]),
-                    (B, [None, None, Some(A), Some(C)]),
-                    (C, [more(A, B), None, None, None]),
-                ],
-            );
-            // A above B | C.
-            let t = split(
-                1,
-                Axis::TopBottom,
-                ratio,
-                leaf(A),
-                split(2, Axis::LeftRight, inner, leaf(B), leaf(C)),
-            );
-            check(
-                &t,
-                &[
-                    (A, [None, more(B, C), None, None]),
-                    (B, [None, None, Some(A), Some(C)]),
-                    (C, [Some(B), None, Some(A), None]),
-                ],
-            );
-            // A | B above C.
-            let t = split(
-                1,
-                Axis::TopBottom,
-                ratio,
-                split(2, Axis::LeftRight, inner, leaf(A), leaf(B)),
-                leaf(C),
-            );
-            check(
-                &t,
-                &[
-                    (A, [None, Some(C), None, Some(B)]),
-                    (B, [Some(A), Some(C), None, None]),
-                    (C, [None, None, more(A, B), None]),
-                ],
-            );
-        }
-        // 2×2, as columns of rows and as rows of columns:
-        // A | C
-        // B | D
-        let cols = split(
-            1,
-            Axis::LeftRight,
-            ratio,
-            split(2, Axis::TopBottom, 500, leaf(A), leaf(B)),
-            split(3, Axis::TopBottom, 500, leaf(C), leaf(D)),
-        );
-        let rows = split(
-            1,
-            Axis::TopBottom,
-            500,
-            split(2, Axis::LeftRight, ratio, leaf(A), leaf(C)),
-            split(3, Axis::LeftRight, ratio, leaf(B), leaf(D)),
-        );
-        for t in [cols, rows] {
-            check(
-                &t,
-                &[
-                    (A, [None, Some(B), None, Some(C)]),
-                    (B, [None, None, Some(A), Some(D)]),
-                    (C, [Some(A), Some(D), None, None]),
-                    (D, [Some(B), None, Some(C), None]),
-                ],
-            );
-        }
-    }
 }

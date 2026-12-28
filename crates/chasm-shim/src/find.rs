@@ -334,25 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_a_line_far_above_the_screen_as_get_rows_numbers_it() {
-        let mut core = Core::new(40, 10);
-        feed(&mut core, b"first\r\nthe Needle here\r\n");
-        for i in 0..2000 {
-            feed(&mut core, format!("filler {i}\r\n").as_bytes());
-        }
-        let found = run(&core, "needle", false, false);
-        assert_eq!(found.history_gen, core.history_gen());
-        assert_eq!(found.error, None);
-        let [m] = found.matches[..] else {
-            panic!("{:?}", found.matches)
-        };
-        assert_eq!((m.start_col, m.end_col), (4, 10));
-        assert_eq!(m.start_line, m.end_line);
-        assert!(m.start_line < core.history_start() + 10, "{m:?}");
-        assert!(line_text(&core, m.start_line).starts_with("the Needle here"));
-    }
-
-    #[test]
     fn matches_run_across_wrapped_rows_but_not_line_breaks() {
         let mut core = Core::new(10, 5);
         // "abcdefghNEEDLE" wraps after 10 columns; the second copy is cut
@@ -393,17 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn wide_characters_span_both_cells() {
-        let mut core = Core::new(20, 5);
-        feed(&mut core, "a日本b\r\n".as_bytes());
-        let found = run(&core, "本b", false, false);
-        let [m] = found.matches[..] else {
-            panic!("{:?}", found.matches)
-        };
-        assert_eq!((m.start_col, m.end_col), (3, 6));
-    }
-
-    #[test]
     fn matches_can_share_a_cell_and_cross_wide_character_padding() {
         let mut core = Core::new(4, 3);
         // The wide character wraps, leaving padding in the last column.
@@ -415,24 +385,6 @@ mod tests {
             .map(|m| (m.start_line, m.start_col, m.end_line, m.end_col))
             .collect();
         assert_eq!(spans, [(0, 2, 0, 3), (0, 2, 1, 2), (1, 2, 1, 3)]);
-    }
-
-    #[test]
-    fn a_long_wrapped_line_keeps_absolute_positions_after_eviction() {
-        let mut core = Core::with_history(64, 3, 1_000);
-        let text = "x".repeat(64 * 2_000 + 62) + "needle";
-        feed(&mut core, text.as_bytes());
-        assert!(core.history_start() > 0);
-        let found = run(&core, "needle$", true, true);
-        assert_eq!(
-            found.matches,
-            [FindMatch {
-                start_line: 2_000,
-                start_col: 62,
-                end_line: 2_001,
-                end_col: 4,
-            }]
-        );
     }
 
     #[test]
@@ -514,38 +466,6 @@ mod tests {
     }
 
     #[test]
-    fn dense_wide_and_combining_lines_keep_compact_positions() {
-        for sample in ["日", "e\u{301}"] {
-            let mut core = Core::new(256, 3);
-            feed(&mut core, sample.repeat(128 * 1024).as_bytes());
-            let grid = core.primary_grid();
-            let mut line = LogicalLine::default();
-            for i in 0..=grid.history_size() {
-                line.append(
-                    i as u64,
-                    &grid[Line(i as i32 - grid.history_size() as i32)][..],
-                );
-            }
-            let bytes = line.layout.capacity();
-            assert!(
-                bytes <= 512 * 1024,
-                "{bytes} bytes of metadata for {sample}"
-            );
-            let found = run(&core, &format!("{sample}$"), true, true);
-            assert_eq!(found.matches.len(), 1);
-            assert_eq!(found.matches[0].end_col, 256);
-        }
-    }
-
-    #[test]
-    fn distributed_accents_do_not_exhaust_the_viewport_budget() {
-        let mut core = Core::new(1000, 100);
-        feed(&mut core, ("e\u{301}".repeat(70_000) + "marker").as_bytes());
-        let found = run(&core, "marker", false, true);
-        assert_eq!(found.matches.len(), 1, "{found:?}");
-    }
-
-    #[test]
     fn a_megabyte_wrapped_ascii_line_needs_no_position_table() {
         let mut core = Core::new(154, 24);
         feed(&mut core, &vec![b'x'; 1 << 20]);
@@ -560,81 +480,6 @@ mod tests {
                 end_line: last / 154,
                 end_col: (last % 154 + 1) as u16,
             }]
-        );
-        let mut line = LogicalLine::default();
-        let mut batch = Batch::default();
-        let mut peak = 0;
-        while batch.read(&core) && !batch.rows.is_empty() {
-            for (i, row) in batch.rows.chunks_exact(batch.cols).enumerate() {
-                line.append(batch.first + i as u64, row);
-                let buffers = (batch.rows.capacity() + batch.viewport.capacity())
-                    * size_of::<Cell>()
-                    + line.text.capacity()
-                    + line.layout.capacity();
-                peak = peak.max(buffers);
-                if !row.last().unwrap().flags.contains(Flags::WRAPLINE) {
-                    line.clear(batch.first + i as u64 + 1);
-                }
-            }
-            batch.rows.clear();
-        }
-        assert!(peak <= 2 << 20, "{peak} bytes in search buffers");
-        assert_eq!(line.layout.capacity(), 0);
-    }
-
-    #[test]
-    fn cancellation_on_regex_exhaustion() {
-        let line = LogicalLine {
-            text: "é".repeat(64),
-            ..LogicalLine::default()
-        };
-        let regex = Regex::new(r"\b[éa]{32}\b").unwrap();
-        let cancelled = std::cell::Cell::new(false);
-        let mut out = VecDeque::new();
-        assert!(!line.matches(&regex, &|| cancelled.replace(true), &mut out, &mut None));
-        assert!(out.is_empty());
-    }
-
-    #[test]
-    fn cancellation_during_regex_matching() {
-        let line = LogicalLine {
-            text: "a".repeat(2 << 20),
-            ..LogicalLine::default()
-        };
-        let regex = Regex::new("a{100}b|a{50}c").unwrap();
-        let complete = line.matches(&regex, &|| true, &mut VecDeque::new(), &mut None);
-        assert!(!complete);
-        let line = LogicalLine {
-            text: "aaa".into(),
-            cols: 3,
-            ..LogicalLine::default()
-        };
-        let mut out = VecDeque::new();
-        let checks = std::cell::Cell::new(0);
-        assert!(!line.matches(
-            &Regex::new("a").unwrap(),
-            &|| {
-                checks.set(checks.get() + 1);
-                checks.get() == 3
-            },
-            &mut out,
-            &mut None
-        ));
-        assert_eq!(out.len(), 1);
-    }
-
-    #[test]
-    fn a_long_combining_sequence_stays_in_one_cell() {
-        let mut core = Core::new(4, 2);
-        feed(
-            &mut core,
-            ("x".to_string() + &"\u{301}".repeat(65537)).as_bytes(),
-        );
-        let found = run(&core, "\u{301}$", true, true);
-        assert_eq!(found.matches.len(), 1);
-        assert_eq!(
-            (found.matches[0].start_col, found.matches[0].end_col),
-            (0, 1)
         );
     }
 

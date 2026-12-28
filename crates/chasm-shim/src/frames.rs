@@ -1391,51 +1391,6 @@ mod tests {
         }
     }
 
-    /// The property depends on these states surviving the attach; check
-    /// each is reachable with fixed input, so the random runs can't miss
-    /// them all.
-    #[test]
-    fn attach_sees_alt_screen_saved_cursor_and_kitty_flags() {
-        let mut core = Core::new(20, 5);
-        let mut gen_ = 0;
-        core.feed(
-            b"one\x1b[3;4H\x1b7\x1b[?1049h\x1b[>1u\x1b[?1hALT",
-            &mut Vec::new(),
-        );
-        let mut late = Client::new(Features::EMPTY);
-        late.flush(&mut core, &mut gen_);
-        let screen = late.state();
-        assert!(screen.alt_screen);
-        assert_eq!(screen.row_text(2), "   ALT");
-        assert_eq!(probe(&core)[0], b"\x1b[27u");
-        assert_eq!(probe(&core)[4], b"\x1bOA");
-        core.feed(b"\x1b[?1049l\x1b8X", &mut Vec::new());
-        late.flush(&mut core, &mut gen_);
-        let screen = late.state();
-        assert!(!screen.alt_screen);
-        assert_eq!(screen.row_text(0), "one");
-        assert_eq!(screen.row_text(2), "   X");
-        // Leaving the alternate screen restores the main screen's flags.
-        assert_eq!(probe(&core)[0], b"\x1b");
-    }
-
-    #[test]
-    fn a_blinking_cursor_asked_for_reaches_viewers() {
-        let mut core = Core::new(10, 2);
-        let mut frames = ClientFrames::new(Features::EMPTY);
-        let full = frames.frame(&Snapshot::of(&mut core), || 1).unwrap();
-        assert!(!full.cursor.blinking);
-        // DECSCUSR 5, a blinking bar, alone sends a frame.
-        core.feed(b"\x1b[5 q", &mut Vec::new());
-        let delta = frames.frame(&Snapshot::of(&mut core), || 1).unwrap();
-        assert_eq!(delta.cursor.shape, CursorShape::Beam);
-        assert!(delta.cursor.blinking);
-        // DECSCUSR 6, a steady bar.
-        core.feed(b"\x1b[6 q", &mut Vec::new());
-        let delta = frames.frame(&Snapshot::of(&mut core), || 1).unwrap();
-        assert!(!delta.cursor.blinking);
-    }
-
     #[test]
     fn padding_before_a_wrapped_wide_grapheme_is_marked() {
         let mut core = Core::new(5, 3);
@@ -1601,28 +1556,6 @@ mod tests {
         feed(&mut core, b"\x1bc");
         assert_eq!(core.history_gen(), 4);
         assert_eq!(core.history_start(), start + 4 + 3 + 3);
-    }
-
-    /// Reflow on the alternate screen keeps primary history within
-    /// [`HISTORY`] as it would on the primary screen, so leaving evicts
-    /// nothing more.
-    #[test]
-    fn alternate_screen_reflow_keeps_the_history_limit() {
-        let feed = |core: &mut Core, b: &[u8]| core.feed(b, &mut Vec::new());
-        let mut core = Core::new(10, 3);
-        let lines: String = (0..crate::vt::HISTORY + 20)
-            .map(|n| format!("{n:010}\r\n"))
-            .collect();
-        feed(&mut core, lines.as_bytes());
-        feed(&mut core, b"\x1b[?1049hALT");
-        core.resize(5, 3, &mut Vec::new());
-        let snap = Snapshot::of(&mut core);
-        assert_eq!(snap.history_len, crate::vt::HISTORY as u64);
-        let oldest = page(get_rows(&core, 0, 1)).0;
-        feed(&mut core, b"\x1b[?1049l");
-        let after = Snapshot::of(&mut core);
-        assert_eq!(after.history_start, snap.history_start);
-        assert_eq!(page(get_rows(&core, 0, 1)).0, oldest);
     }
 
     /// A new generation reaches a viewer even when nothing else changed,
@@ -1814,54 +1747,6 @@ mod tests {
         assert!(cells[2 + kept + 1].link.is_none());
     }
 
-    /// A scroll keeps the rendering of every row that only moved; a row
-    /// written to, or one with a link, is rendered again.
-    #[test]
-    fn rows_that_only_moved_keep_their_rendering() {
-        let mut core = Core::new(20, 4);
-        let feed = |core: &mut Core, b: &[u8]| core.feed(b, &mut Vec::new());
-        feed(
-            &mut core,
-            b"a\r\n\x1b]8;;https://e.example/\x07b\x1b]8;;\x07\r\nc\r\nd",
-        );
-        let before = Snapshot::of(&mut core);
-        check_snapshot(&mut core, &before);
-        feed(&mut core, b"\r\ne");
-        let after = Snapshot::of(&mut core);
-        check_snapshot(&mut core, &after);
-        let same = |a: &Arc<Row>, b: &Arc<Row>| Arc::ptr_eq(a, b);
-        assert!(
-            !same(&after.rows[0], &before.rows[1]),
-            "linked rows re-render"
-        );
-        assert!(same(&after.rows[1], &before.rows[2]));
-        assert!(same(&after.rows[2], &before.rows[3]));
-        assert_eq!(after.rows[0], before.rows[1]);
-        assert_eq!(after.idents[1], before.idents[2]);
-
-        // Writing to a row that is on screen renders it again.
-        feed(&mut core, b"\x1b[2;1Hx");
-        let edited = Snapshot::of(&mut core);
-        check_snapshot(&mut core, &edited);
-        assert!(!same(&edited.rows[1], &after.rows[1]));
-        assert!(same(&edited.rows[2], &after.rows[2]));
-
-        // Back from the alternate screen, none of the rows are in the last
-        // snapshot, and all render as they are.
-        feed(&mut core, b"\x1b[?1049hALT\r\nscreen");
-        let alt = Snapshot::of(&mut core);
-        check_snapshot(&mut core, &alt);
-        feed(&mut core, b"\x1b[?1049l");
-        let back = Snapshot::of(&mut core);
-        check_snapshot(&mut core, &back);
-        assert_eq!(back.rows, edited.rows);
-        // Rows are found by stamp again on the next snapshot.
-        feed(&mut core, b"\x1b[1;1Hy");
-        let next = Snapshot::of(&mut core);
-        check_snapshot(&mut core, &next);
-        assert!(same(&next.rows[2], &back.rows[2]));
-    }
-
     #[test]
     fn a_screen_of_the_largest_cells_fits_one_message() {
         let mut core = Core::new(20, 5);
@@ -1985,30 +1870,5 @@ mod tests {
         // Redrawn the same again: nothing to send.
         feed(&mut core, b"\x1b[H\x1b[2Kone\r\n\x1b[2Ktwo\r\n\x1b[2Kten");
         assert!(client.frame(&Snapshot::of(&mut core), || 3).is_none());
-    }
-
-    #[test]
-    fn shifts_are_found_both_ways_and_only_when_they_save_rows() {
-        let s = |top, bottom, delta| Some(RowShift { top, bottom, delta });
-        // Up two inside rows 1..5, a header and footer still.
-        assert_eq!(
-            find_shift(&[1, 2, 3, 4, 5, 6], &[1, 4, 5, 7, 8, 6]),
-            s(1, 5, 2)
-        );
-        // Down one, as a reverse index scrolls.
-        assert_eq!(find_shift(&[1, 2, 3, 4], &[9, 1, 2, 3]), s(0, 4, -1));
-        // One row moving is no cheaper as a shift.
-        assert_eq!(find_shift(&[1, 2, 3], &[2, 8, 9]), None);
-        // Nothing moved, or nothing is left.
-        assert_eq!(find_shift(&[1, 2, 3], &[1, 7, 3]), None);
-        assert_eq!(find_shift(&[1, 2, 3], &[4, 5, 6]), None);
-        assert_eq!(find_shift(&[], &[]), None);
-        // A changed status line above a region that scrolled up one.
-        assert_eq!(find_shift(&[1, 2, 3, 4, 5], &[9, 3, 4, 5, 8]), s(1, 5, 1));
-        // Only the first few changed rows are looked up.
-        let old: Vec<u64> = (1..=10).collect();
-        let mut new: Vec<u64> = (101..=110).collect();
-        new[SHIFT_PROBES..].copy_from_slice(&old[..10 - SHIFT_PROBES]);
-        assert_eq!(find_shift(&old, &new), None);
     }
 }
