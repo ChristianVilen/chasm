@@ -4,24 +4,19 @@
 
 mod afterimage;
 mod app_window;
-mod automation_acts;
 #[cfg(target_os = "linux")]
 mod background;
 mod bindings;
 mod branch_picker;
-mod branches;
 #[cfg(target_os = "linux")]
 mod browser_engine;
 mod changes;
-mod chat;
 mod chooser;
 mod cleanup;
 mod close_project;
-mod commit_menu;
 #[cfg(all(target_os = "macos", any(debug_assertions, feature = "dev-control")))]
 mod demo_clipboard;
 mod dev_control;
-mod file_menu;
 mod file_picker;
 mod file_search_window;
 mod history;
@@ -42,7 +37,6 @@ mod open_folder;
 mod open_links;
 mod opened_files;
 mod palette;
-mod pickers;
 mod prompt;
 mod rebase_busy;
 mod reconnect;
@@ -76,17 +70,18 @@ mod window_state;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
+#[cfg(test)]
+use chasm_app_base::svg_draw;
 use chasm_app_base::{
     control, desktop, display_blob, fmt, folder_dialog, icons, image_clipboard, image_stage,
-    link_policy, links, paths, prefix, sheet, side_line, svg_draw, times, titlebar, tooltip, ui,
-    window,
+    link_policy, links, paths, prefix, sheet, side_line, times, titlebar, tooltip, ui, window,
 };
+use chasm_app_chat::{automation_acts, branches, chat, commit_menu, file_menu, pickers};
 #[cfg(test)]
 use chasm_app_state::fixtures;
 use chasm_app_state::{
-    actions, attachments, closing, file_actions, file_search, files, found_message, harness, hosts,
-    last_place, mentions, open_in, prefill, remote_files, remote_launch, remote_ports,
-    server_files, subagents, sync, workspace,
+    actions, closing, file_actions, file_search, files, harness, hosts, last_place, open_in,
+    remote_files, remote_launch, remote_ports, server_files, subagents, sync, workspace,
 };
 use chasm_core::channel::ChannelPaths;
 use gpui::{App, SharedString, WindowBounds, WindowOptions, prelude::*};
@@ -97,9 +92,7 @@ mod keymap {
 }
 
 mod style {
-    pub use crate::chat::prose::{
-        chat_markup, prompt_markup, review_markup, table_tools, thought_markup,
-    };
+    pub use crate::chat::prose::{chat_markup, prompt_markup, review_markup, table_tools};
     pub use chasm_app_base::style::*;
 }
 

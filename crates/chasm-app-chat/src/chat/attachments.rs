@@ -1,0 +1,1111 @@
+//! A prompt's attachments as drawn ([`crate::attachments`] takes them in):
+//! the composer's tiles and chips for them, the sent images' and videos'
+//! thumbnails in the transcript, and a sent pasted text's contents under
+//! its chip.
+//!
+//! Images and pasted texts are read from the store off the main thread;
+//! the windows draw again as each arrives. Read images are kept up to
+//! a byte budget, the least recently drawn dropped first.
+
+pub mod images;
+pub(super) mod tiles;
+pub mod video;
+
+/// A local media preview read off the main thread for a chat row.
+pub(super) trait MediaRead: Clone + 'static {
+    const KEY: &'static str;
+    const BUDGET: Option<usize> = None;
+
+    fn spawn(path: PathBuf, cx: &App) -> gpui::Task<Option<Self>>;
+    /// The size in pixels the file at `path` will read as, from what is
+    /// cheap to read before the whole of it, if any.
+    fn probe(_path: &Path) -> Option<Size> {
+        None
+    }
+    /// The file at `path` as an earlier read gave it, if that is kept and
+    /// the file hasn't changed since. A row that comes back into view
+    /// shows it at once, at the height it had, rather than without it
+    /// until read again: the list would take the shorter row for its
+    /// height and a reader scrolling over it would be thrown down.
+    fn kept(_path: &Path) -> Option<Self> {
+        None
+    }
+    fn decoded_bytes(&self) -> usize {
+        0
+    }
+    fn drop_images(self, cx: &mut App);
+}
+
+struct MediaSlot<T> {
+    read: Option<T>,
+    failed: bool,
+    size: Option<Size>,
+    /// The version of the row it was last drawn in.
+    ver: u64,
+    /// The file as it was when last read, to read again only if it
+    /// changed.
+    stamp: Option<Stamp>,
+    /// Counts the reads asked for, so that only the latest lands.
+    asked: u64,
+}
+
+/// What tells a file changed: its length and when it was last written.
+type Stamp = (u64, std::time::SystemTime);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+/// A local media preview as far as it has been read.
+pub(super) struct Media<T> {
+    /// The preview's identity among those on screen.
+    pub id: u64,
+    pub read: Option<T>,
+    /// Whether the read is over and gave nothing to show.
+    pub failed: bool,
+    /// The size [`MediaRead::probe`] found before the read.
+    pub size: Option<Size>,
+}
+
+struct MediaJob {
+    path: PathBuf,
+    chat: gpui::WeakEntity<crate::chat::ChatView>,
+    ix: usize,
+    /// The slot's [`MediaSlot::asked`] when asked.
+    asked: u64,
+}
+
+/// Bounded concurrent read queue for local media previews in chat rows.
+pub(super) struct MediaReadQueue<T: MediaRead> {
+    queue: VecDeque<(gpui::WeakEntity<MediaSlot<T>>, MediaJob)>,
+    active: usize,
+    bytes: usize,
+    /// Counts reads started, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    started: usize,
+}
+
+impl<T: MediaRead> Default for MediaReadQueue<T> {
+    fn default() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            active: 0,
+            bytes: 0,
+            #[cfg(any(test, feature = "test-support"))]
+            started: 0,
+        }
+    }
+}
+
+impl<T: MediaRead> Global for MediaReadQueue<T> {}
+
+impl<T: MediaRead> MediaReadQueue<T> {
+    pub(super) fn decoded_bytes(cx: &App) -> usize {
+        cx.try_global::<Self>().map_or(0, |r| r.bytes)
+    }
+
+    /// The preview of the file at `path` in row `ix`, kept for as long as
+    /// the row draws it. A change to the row that leaves the file as it
+    /// was, such as its block settling as its reply streams, keeps the
+    /// pixels; a changed file is read again, its old pixels shown until
+    /// the new ones land.
+    pub(super) fn load(
+        path: PathBuf,
+        chat: gpui::WeakEntity<crate::chat::ChatView>,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Media<T> {
+        let (key, ver) = chat
+            .read_with(cx, |chat, _| {
+                chat.rows.get(ix).map(|row| {
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    std::hash::Hash::hash(&row.key, &mut h);
+                    (std::hash::Hasher::finish(&h), row.ver)
+                })
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let id = crate::chat::model::rehash(key, &path);
+        let state = window.use_keyed_state((T::KEY, id as usize), cx, |_, cx| {
+            cx.on_release(|state: &mut MediaSlot<T>, cx| {
+                if let Some(value) = state.read.take() {
+                    Self::release(value, cx);
+                }
+            })
+            .detach();
+            let mut slot = MediaSlot {
+                read: None,
+                failed: false,
+                size: T::probe(&path),
+                ver,
+                stamp: stamp(&path),
+                asked: 0,
+            };
+            if let Some(value) = T::kept(&path) {
+                if T::BUDGET.is_some() {
+                    cx.default_global::<Self>().bytes += value.decoded_bytes();
+                }
+                slot.read = Some(value);
+            } else {
+                Self::ask(&mut slot, path.clone(), chat.clone(), ix, cx);
+            }
+            slot
+        });
+        let changed = state.read(cx).ver != ver;
+        if changed {
+            state.update(cx, |slot, cx| {
+                slot.ver = ver;
+                let now = stamp(&path);
+                if now != slot.stamp {
+                    slot.stamp = now;
+                    slot.size = T::probe(&path);
+                    Self::ask(slot, path.clone(), chat.clone(), ix, cx);
+                }
+            });
+        }
+        let slot = state.read(cx);
+        Media {
+            id,
+            read: slot.read.clone(),
+            failed: slot.failed,
+            size: slot.size,
+        }
+    }
+
+    /// Queues a read of `path` into `slot`, which lands in place of any
+    /// read before it.
+    fn ask(
+        slot: &mut MediaSlot<T>,
+        path: PathBuf,
+        chat: gpui::WeakEntity<crate::chat::ChatView>,
+        ix: usize,
+        cx: &mut gpui::Context<MediaSlot<T>>,
+    ) {
+        slot.asked += 1;
+        let job = MediaJob {
+            path,
+            chat,
+            ix,
+            asked: slot.asked,
+        };
+        let state = cx.weak_entity();
+        let reads = cx.default_global::<Self>();
+        if reads.queue.len() < 1024 {
+            reads.queue.push_back((state, job));
+            Self::start(cx);
+        }
+    }
+
+    fn release(value: T, cx: &mut App) {
+        if T::BUDGET.is_some() {
+            cx.default_global::<Self>().bytes -= value.decoded_bytes();
+        }
+        value.drop_images(cx);
+    }
+
+    fn start(cx: &mut App) {
+        let reads = cx.default_global::<Self>();
+        if reads.active >= 2 {
+            return;
+        }
+        while let Some((state, job)) = reads.queue.pop_front() {
+            if state.upgrade().is_none() {
+                continue;
+            }
+            reads.active += 1;
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                reads.started += 1;
+            }
+            let MediaJob {
+                path,
+                chat,
+                ix,
+                asked,
+            } = job;
+            let task = T::spawn(path, cx);
+            cx.spawn(async move |cx| {
+                let value = task.await;
+                cx.update(|cx| {
+                    cx.default_global::<Self>().active -= 1;
+                    let landed = state.update(cx, |state, cx| {
+                        if state.asked != asked {
+                            // A later read of a changed file lands instead.
+                            return Err(value);
+                        }
+                        let old = state.read.take();
+                        let freed = old.as_ref().map_or(0, T::decoded_bytes);
+                        state.failed = false;
+                        match value {
+                            Some(value) => {
+                                let bytes = value.decoded_bytes();
+                                let reads = cx.default_global::<Self>();
+                                match T::BUDGET {
+                                    // Over budget, it degrades to its link
+                                    // rather than a blank box.
+                                    Some(budget) if reads.bytes - freed + bytes > budget => {
+                                        state.failed = true;
+                                        value.drop_images(cx);
+                                    }
+                                    Some(_) => {
+                                        reads.bytes += bytes;
+                                        state.read = Some(value);
+                                    }
+                                    None => state.read = Some(value),
+                                }
+                            }
+                            None => state.failed = true,
+                        }
+                        if let Some(old) = old {
+                            Self::release(old, cx);
+                        }
+                        let _ = chat.update(cx, |chat, cx| {
+                            if ix < chat.rows.len() {
+                                chat.list.remeasure_items(ix..ix + 1);
+                                cx.notify();
+                            }
+                        });
+                        Ok(())
+                    });
+                    if let Ok(Err(Some(value))) = landed {
+                        value.drop_images(cx);
+                    }
+                    Self::start(cx);
+                });
+            })
+            .detach();
+            break;
+        }
+    }
+}
+
+pub use crate::attachments::{
+    Intake, Pending, SelectedText, dropped, import, importing, is_here, is_image_path,
+    origin_is_here, pasted, pasted_text, paths, with_summary,
+};
+
+use std::collections::{HashMap, VecDeque};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+use crate::attachments::png_rows::Size;
+
+use chasm_core::channel::ChannelPaths;
+use chasm_model::{Attachment, BlobId};
+use chasm_ui::selectable::Select;
+use chasm_ui::tip::Beside as _;
+use gpui::{
+    AnyElement, App, Div, ElementId, Global, MouseButton, ObjectFit, Pixels, SharedString,
+    Stateful, Window, div, img, prelude::*,
+};
+
+use crate::icons::{Icon, icon};
+use crate::style;
+use crate::style::Typed as _;
+
+/// The most of a pasted text its open chip shows; Copy copies all of it.
+const SHOWN_BYTES: usize = 64 * 1024;
+/// Completed previews kept for reopening chips, counting their decoded text.
+const RECENT_TEXT_BYTES: usize = 2 * 1024 * 1024;
+/// Also bounds empty previews and missing blobs in the recent reads.
+const RECENT_TEXTS: usize = 32;
+
+/// Pasted texts read from the store, as shown, by blob.
+#[derive(Default)]
+struct Texts {
+    read: HashMap<BlobId, gpui::WeakEntity<Pasted>>,
+    /// Recently finished reads, so reopening a chip can draw immediately.
+    recent: VecDeque<(gpui::Entity<Pasted>, usize)>,
+    /// Counts reads finished.
+    settled: u64,
+}
+
+impl Global for Texts {}
+
+impl Texts {
+    fn finished(&mut self, text: gpui::Entity<Pasted>, bytes: usize) {
+        self.settled += 1;
+        self.recent.push_back((text, bytes));
+        let mut total: usize = self.recent.iter().map(|(_, size)| size).sum();
+        while self.recent.len() > RECENT_TEXTS || total > RECENT_TEXT_BYTES {
+            total -= self.recent.pop_front().expect("over budget").1;
+        }
+    }
+}
+
+/// Kept by an open chip, including when find searches it off screen.
+pub(super) struct TextPreview {
+    pub blob: BlobId,
+    text: gpui::Entity<Pasted>,
+}
+
+impl TextPreview {
+    pub fn shown(&self, cx: &App) -> Pasted {
+        self.text.read(cx).clone()
+    }
+
+    pub fn for_chip(slot: &mut Option<Self>, blob: &BlobId, cx: &mut App) -> Pasted {
+        if let Some(preview) = slot
+            && preview.blob == *blob
+        {
+            return preview.shown(cx);
+        }
+        slot.insert(open_text(blob, cx)).shown(cx)
+    }
+}
+
+/// What an open chip shows of a pasted text.
+#[derive(Clone)]
+pub struct Shown {
+    pub text: SharedString,
+    /// Whether the text goes on past [`SHOWN_BYTES`].
+    pub cut: bool,
+}
+
+/// A pasted text as far as it was read from the store.
+#[derive(Clone)]
+pub enum Pasted {
+    Loading,
+    Shown(Shown),
+    /// Its file is gone.
+    Gone,
+}
+
+impl Pasted {
+    pub fn shown(&self) -> Option<&Shown> {
+        match self {
+            Pasted::Shown(shown) => Some(shown),
+            Pasted::Loading | Pasted::Gone => None,
+        }
+    }
+}
+
+pub fn init(paths: ChannelPaths, cx: &mut App) {
+    crate::attachments::init(paths, preview, cx);
+    cx.set_global(images::Images::default());
+}
+
+/// Reads what `made`'s tile shows of it, if that isn't there yet.
+pub(super) fn preview(made: &Attachment, cx: &mut App) -> Option<gpui::Task<()>> {
+    match made {
+        Attachment::Image { .. } => images::prepare(made, cx),
+        Attachment::Video { poster, .. } => {
+            images::prepare(&video::poster_image(poster.as_ref()?), cx)
+        }
+        Attachment::Text { blob, .. } => {
+            let (text, read) = open_text_read(blob, cx);
+            let read = read?;
+            Some(cx.spawn(async move |_| {
+                read.await;
+                drop(text);
+            }))
+        }
+        Attachment::File { .. } => None,
+    }
+}
+
+/// An image attachment's picture, or a video's still, `w`×`h` design
+/// pixels with corners of `radius`, or a placeholder for one whose file is
+/// gone or a video without a still.
+fn picture(
+    a: &Attachment,
+    w: f32,
+    h: f32,
+    radius: Pixels,
+    window: &Window,
+    cx: &mut App,
+) -> AnyElement {
+    let (shown, glyph) = match a {
+        Attachment::Video { poster, .. } => (
+            poster.as_ref().and_then(|p| {
+                let still = video::poster_image(p);
+                images::thumbnail(&still, window, cx)
+            }),
+            Icon::Video,
+        ),
+        Attachment::File { .. } => (None, Icon::File),
+        _ => (images::thumbnail(a, window, cx), Icon::Image),
+    };
+    match shown {
+        Some(source) => cropped(source, w, h, radius).into_any_element(),
+        None => div()
+            .w(style::r(w))
+            .h(style::r(h))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius)
+            .bg(style::panel2())
+            .child(icon(glyph, style::r((w.min(h) * 0.6).min(16.))).text_color(style::faint()))
+            .into_any_element(),
+    }
+}
+
+/// `image` filling a box of `w`×`h` design pixels with corners of
+/// `radius`, cropped to it.
+pub(super) fn cropped(image: impl Into<gpui::ImageSource>, w: f32, h: f32, radius: Pixels) -> Div {
+    // The box clips the picture: an image's own aspect ratio must not
+    // size it, so it fills a box of the given size and is cropped to it.
+    div()
+        .w(style::r(w))
+        .h(style::r(h))
+        .flex_none()
+        .overflow_hidden()
+        .rounded(radius)
+        .child(
+            img(image)
+                .size_full()
+                .aspect_ratio(w / h)
+                .rounded(radius)
+                .object_fit(ObjectFit::Cover),
+        )
+}
+
+/// The decoded image bytes chats keep in memory: see
+/// [`images::decoded_bytes`].
+pub fn decoded_image_bytes(cx: &App) -> usize {
+    images::decoded_bytes(cx)
+}
+
+/// What an open chip shows of pasted text `blob`: up to [`SHOWN_BYTES`]
+/// of it, ending on a line where it can. The first ask starts reading it,
+/// and the windows draw again when it is read.
+pub(super) fn open_text(blob: &BlobId, cx: &mut App) -> TextPreview {
+    let (preview, read) = open_text_read(blob, cx);
+    if let Some(read) = read {
+        read.detach();
+    }
+    preview
+}
+
+/// As [`open_text`], with the read under way if this began it. Dropped, it
+/// stops.
+fn open_text_read(blob: &BlobId, cx: &mut App) -> (TextPreview, Option<gpui::Task<()>>) {
+    let preview = |text| TextPreview {
+        blob: blob.clone(),
+        text,
+    };
+    if let Some(text) = cx
+        .default_global::<Texts>()
+        .read
+        .get(blob)
+        .and_then(|w| w.upgrade())
+    {
+        return (preview(text), None);
+    }
+    let Some(paths) = paths(cx) else {
+        return (preview(cx.new(|_| Pasted::Gone)), None);
+    };
+    let text = cx.new(|cx| {
+        let blob = blob.clone();
+        let id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            let read = &mut cx.default_global::<Texts>().read;
+            if read.get(&blob).is_some_and(|entry| entry.entity_id() == id) {
+                read.remove(&blob);
+            }
+        })
+        .detach();
+        Pasted::Loading
+    });
+    cx.default_global::<Texts>()
+        .read
+        .insert(blob.clone(), text.downgrade());
+    let path = chasm_core::attachments::path(&paths, blob.as_str());
+    let read = cx.background_spawn(async move { read_shown(&path) });
+    let opened = preview(text.clone());
+    let read = cx.spawn(async move |cx| {
+        let pasted = read.await.map_or(Pasted::Gone, Pasted::Shown);
+        let bytes = pasted.shown().map_or(0, |shown| shown.text.len());
+        cx.update(|cx| {
+            text.update(cx, |state, _| *state = pasted);
+            cx.default_global::<Texts>().finished(text, bytes);
+            cx.refresh_windows();
+        });
+    });
+    (opened, Some(read))
+}
+
+/// How many pasted texts have finished reading, to tell when what
+/// [`TextPreview::shown`] gives may have changed.
+pub(super) fn texts_settled(cx: &App) -> u64 {
+    cx.try_global::<Texts>().map_or(0, |t| t.settled)
+}
+
+/// What a chip shows of the text at `path`, reading no more of it than
+/// that and a byte to tell whether it goes on.
+fn read_shown(path: &Path) -> std::io::Result<Shown> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(SHOWN_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(shown(bytes))
+}
+
+/// What a chip shows of a text that starts with `bytes`: all of them if
+/// there are at most [`SHOWN_BYTES`], else up to the last line within
+/// that.
+fn shown(mut bytes: Vec<u8>) -> Shown {
+    let cut = bytes.len() > SHOWN_BYTES;
+    if cut {
+        bytes.truncate(SHOWN_BYTES);
+        let end = match bytes.iter().rposition(|b| *b == b'\n') {
+            Some(end) => end,
+            None => whole_chars(&bytes),
+        };
+        bytes.truncate(end);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    Shown {
+        text: text.trim_end_matches('\n').to_owned().into(),
+        cut,
+    }
+}
+
+/// How much of `bytes` is left with a character a cut split at its end
+/// left out.
+fn whole_chars(bytes: &[u8]) -> usize {
+    let tail = bytes.len().saturating_sub(4);
+    let lead = (tail..bytes.len())
+        .rev()
+        .find(|i| bytes[*i] & 0b1100_0000 != 0b1000_0000);
+    match lead {
+        Some(lead) if std::str::from_utf8(&bytes[lead..]).is_err() => lead,
+        _ => bytes.len(),
+    }
+}
+
+/// Said in place of a text that can't be read.
+pub(super) const TEXT_GONE: &str = "The text's file is gone from Chasm's store.";
+
+/// What text `a` is called, with its glyph: a paste, or the terminal it is
+/// from.
+pub(super) fn text_title(a: &Attachment) -> (Icon, String) {
+    match a.terminal() {
+        Some(from) => (Icon::Terminal, from.label()),
+        None => (Icon::Paste, "Pasted text".to_owned()),
+    }
+}
+
+/// How long a text is: "14 lines".
+fn line_count(lines: u32) -> String {
+    let unit = if lines == 1 { "line" } else { "lines" };
+    format!("{} {unit}", crate::fmt::thousands(lines.into()))
+}
+
+/// The chevron of a pasted text's chip, which opens its contents below.
+fn opener(open: bool) -> AnyElement {
+    let glyph = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    icon(glyph, style::icon::I11)
+        .text_color(style::faint())
+        .into_any_element()
+}
+
+/// What Insert as text does.
+pub type OnEdit = Box<dyn Fn(&mut gpui::Window, &mut App)>;
+
+/// A sent pasted text's contents under its chip: a header with the `copy`
+/// control over
+/// `body`, whose text is [`pasted_body`]. One whose file is gone says so.
+pub fn pasted_panel(a: &Attachment, copy: Stateful<Div>, pasted: &Pasted, body: AnyElement) -> Div {
+    let title = match a.terminal() {
+        Some(from) => format!("{} · {}", from.label(), crate::paths::tilde(&from.dir)),
+        None => "Pasted text".to_owned(),
+    };
+    let shown = pasted.shown();
+    let header = div()
+        .flex()
+        .items_center()
+        .h(style::height::H26)
+        .pl(style::space::S10)
+        .pr(style::space::S4)
+        .bg(style::panel())
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SharedString::from(title)),
+        )
+        .children(
+            shown
+                .is_some()
+                .then_some(copy.bg(gpui::transparent_black())),
+        );
+    let cut = shown.is_some_and(|s| s.cut);
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R8)
+        .overflow_hidden()
+        .child(header)
+        .child(body)
+        .children(cut.then(|| {
+            div()
+                .px(style::space::S10)
+                .py(style::space::S5)
+                .border_t_1()
+                .border_color(style::border())
+                .bg(style::panel())
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child("Later lines not shown · Copy copies all of it")
+        }))
+}
+
+/// The text of a pasted text's panel, in the code face, its paragraph
+/// `select`'s; or why there is none.
+pub fn pasted_body(pasted: &Pasted, select: Option<Select>) -> Div {
+    let body = div()
+        .border_t_1()
+        .border_color(style::border())
+        .bg(style::well())
+        .pt(style::space::S8)
+        .pb(style::space::S9)
+        .pl(style::space::S10)
+        .pr(style::space::S12);
+    match pasted {
+        Pasted::Shown(shown) => body
+            .ty(style::ty::CAPTION.code())
+            .text_color(style::text2())
+            .child(
+                chasm_ui::inline_text::InlineText::new(vec![chasm_ui::inline_text::Segment {
+                    text: shown.text.clone(),
+                    ..Default::default()
+                }])
+                .selectable(select),
+            ),
+        Pasted::Loading => body
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child("Loading…"),
+        Pasted::Gone => body
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child(TEXT_GONE),
+    }
+}
+
+/// A sent text's chip, which opens its contents below on a click.
+fn sent_chip(id: ElementId, a: &Attachment, bytes: u64, lines: u32, open: bool) -> Stateful<Div> {
+    let (glyph, title) = text_title(a);
+    let lead = icon(glyph, style::icon::I12).text_color(style::faint());
+    let detail = format!("{} · {}", line_count(lines), crate::fmt::bytes(bytes));
+    div()
+        .id(id)
+        .flex_none()
+        .h(style::height::H26)
+        .pl(style::r(9.))
+        .pr(style::r(7.))
+        .flex()
+        .items_center()
+        .gap(style::r(7.))
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R6)
+        .bg(style::panel())
+        .ty(style::ty::CAPTION)
+        .text_color(style::text2())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::panel2()))
+        .child(lead)
+        .child(div().min_w_0().truncate().child(SharedString::from(title)))
+        .child(
+            div()
+                .flex_none()
+                .text_color(style::faint())
+                .child(SharedString::from(detail)),
+        )
+        .child(opener(open))
+}
+
+/// A composer chip (`.chip`) for `a`, what has no picture to show as a
+/// [`tiles`] tile: a video without a still. Its × removes it, a click
+/// opens the video, and it is ringed if `picked` for a key to remove. While
+/// `busy`, on its way to a server, a spinner stands for its glyph and how far
+/// it is for its length.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn chip(
+    id: usize,
+    a: &Attachment,
+    picked: bool,
+    busy: Option<tiles::Busy>,
+    on_open: impl Fn(&mut Window, &mut App) + 'static,
+    on_remove: impl Fn(&mut App) + 'static,
+    window: &Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let detail = match a {
+        Attachment::Image {
+            width,
+            height,
+            bytes,
+            ..
+        } => format!("{width}×{height} · {}", crate::fmt::bytes(*bytes)),
+        Attachment::Text { bytes, lines, .. } => {
+            format!("{} · {}", line_count(*lines), crate::fmt::bytes(*bytes))
+        }
+        Attachment::Video {
+            bytes, duration_ms, ..
+        } => video::detail(*duration_ms, *bytes),
+        Attachment::File { bytes, .. } => crate::fmt::bytes(*bytes),
+    };
+    let detail = match busy.and_then(|b| b.percent) {
+        Some(percent) => format!("{percent}%"),
+        None => detail,
+    };
+    let lead = match busy {
+        Some(_) => div()
+            .debug_selector(move || format!("attachment-busy-{id}"))
+            .size(style::r(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::icons::status_icon(
+                Icon::StatusRunning,
+                style::icon::I12,
+                style::muted(),
+            ))
+            .into_any_element(),
+        None => picture(a, 18., 18., style::radius::R3, window, cx),
+    };
+    let path = (a.origin().or(a.path())).map(|p| SharedString::from(p.to_owned()));
+    div()
+        .id(("attachment", id))
+        .debug_selector(move || format!("attachment-{id}"))
+        .flex_none()
+        .max_w(style::r(260.))
+        .h(style::height::H26)
+        .pl(style::r(5.))
+        .pr(style::r(3.))
+        .flex()
+        .items_center()
+        .gap(style::r(7.))
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R6)
+        .bg(style::panel())
+        .ty(style::ty::CAPTION)
+        .text_color(style::text2())
+        .when(picked, |chip| {
+            chip.border_color(style::accent())
+                .bg(style::mix(style::accent(), 0.14, style::panel()))
+                .text_color(style::text())
+        })
+        .child(div().flex_none().child(lead))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(SharedString::from(a.label())),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(style::faint())
+                .child(SharedString::from(detail)),
+        )
+        .when_some(path, |chip, path| {
+            chip.cursor_pointer()
+                .hover(|s| s.bg(style::panel2()))
+                .tooltip(move |_, cx| crate::tooltip::text(path.clone(), cx))
+                .on_click(move |_, window, cx| on_open(window, cx))
+        })
+        .child(
+            div()
+                .id(("attachment-remove", id))
+                .debug_selector(move || format!("attachment-remove-{id}"))
+                .flex_none()
+                .p(style::r(3.))
+                .rounded(style::radius::R4)
+                .cursor_pointer()
+                .hover(|s| s.bg(style::panel2()))
+                .child(icon(Icon::X, style::icon::I11).text_color(style::muted()))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    on_remove(cx)
+                }),
+        )
+}
+
+/// `a` in a one-line row beside a prompt's text: its picture or its kind's
+/// glyph, then, if `named`, what it is called.
+pub fn inline_chip(a: &Attachment, named: bool, window: &Window, cx: &mut App) -> Div {
+    let (lead, title): (AnyElement, String) = match a {
+        Attachment::Image { name, .. } => (
+            picture(a, 16., 16., style::radius::R3, window, cx),
+            name.clone().unwrap_or_else(|| "Image".to_owned()),
+        ),
+        Attachment::Text { lines, .. } => {
+            let (glyph, title) = text_title(a);
+            (
+                icon(glyph, style::icon::I12)
+                    .text_color(style::faint())
+                    .into_any_element(),
+                format!("{title} · {}", line_count(*lines)),
+            )
+        }
+        Attachment::Video { .. } | Attachment::File { .. } => (
+            picture(a, 16., 16., style::radius::R3, window, cx),
+            a.label(),
+        ),
+    };
+    div()
+        .flex_none()
+        .max_w(style::r(200.))
+        .h(style::height::H22)
+        .px(style::r(3.))
+        .flex()
+        .items_center()
+        .gap(style::r(6.))
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R5)
+        .bg(style::panel())
+        .ty(style::ty::CAPTION)
+        .text_color(style::text2())
+        .child(div().flex_none().child(lead))
+        .when(named, |chip| {
+            chip.pr(style::r(7.))
+                .child(div().min_w_0().truncate().child(SharedString::from(title)))
+        })
+}
+
+pub(super) fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    let scale = (240. / w).min(160. / h).min(1.);
+    ((w * scale).max(24.), (h * scale).max(24.))
+}
+
+/// The images of a sent prompt, as thumbnails above its text, which
+/// `on_view` shows at full size by its index, its videos as stills or
+/// chips and its other files as chips, which `on_file` opens, and a chip for
+/// each pasted text, which `on_open` opens or closes by its index, open if `open` says
+/// so. A right click on an image, video or other file asks `on_menu` for
+/// its menu. One that `instead` gives something for shows as that.
+#[allow(clippy::too_many_arguments)]
+pub fn thumbnails(
+    attachments: &[Attachment],
+    instead: &dyn Fn(usize, &Attachment) -> Option<AnyElement>,
+    open: &dyn Fn(usize) -> bool,
+    on_open: impl Fn(usize, &mut App) + Clone + 'static,
+    on_view: impl Fn(usize, &mut gpui::Window, &mut App) + Clone + 'static,
+    on_file: impl Fn(usize, &mut App) + Clone + 'static,
+    on_menu: impl Fn(usize, gpui::Point<gpui::Pixels>, &mut App) + Clone + 'static,
+    window: &Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    if attachments.is_empty() {
+        return None;
+    }
+    let mut item = |i: usize, a: &Attachment| match a {
+        Attachment::Image { width, height, .. } => {
+            let (w, h) = thumbnail_size(*width, *height);
+            let (on_view, on_menu) = (on_view.clone(), on_menu.clone());
+            div()
+                .id(("image", i))
+                .debug_selector(move || format!("sent-image-{i}"))
+                .flex_none()
+                .rounded(style::radius::R8)
+                .border_1()
+                .border_color(style::border())
+                .cursor_pointer()
+                .hover(|s| s.border_color(style::edge()))
+                .on_click(move |_, window, cx| on_view(i, window, cx))
+                .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                    cx.stop_propagation();
+                    on_menu(i, event.position, cx)
+                })
+                .child(picture(a, w, h, style::radius::R7, window, cx))
+                .into_any_element()
+        }
+        Attachment::Text { bytes, lines, .. } => {
+            let on_open = on_open.clone();
+            sent_chip(("pasted", i).into(), a, *bytes, *lines, open(i))
+                .on_click(move |_, _, cx| on_open(i, cx))
+                .into_any_element()
+        }
+        Attachment::Video { .. } | Attachment::File { .. } => {
+            let (on_file, on_menu) = (on_file.clone(), on_menu.clone());
+            sent_file(i, a, window, cx)
+                .on_click(move |_, _, cx| on_file(i, cx))
+                .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                    cx.stop_propagation();
+                    on_menu(i, event.position, cx)
+                })
+                .into_any_element()
+        }
+    };
+    let items: Vec<AnyElement> = (attachments.iter().enumerate())
+        .map(|(i, a)| instead(i, a).unwrap_or_else(|| item(i, a)))
+        .collect();
+    Some(
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap(style::space::S6)
+            .children(items)
+            .into_any_element(),
+    )
+}
+
+/// A sent video in the transcript: its still, with a play mark and its
+/// name and duration under it, or without a still a chip with its icon, as
+/// any other file is.
+fn sent_file(i: usize, a: &Attachment, window: &Window, cx: &mut App) -> Stateful<Div> {
+    let label = SharedString::from(a.label());
+    let card = match a {
+        Attachment::Video {
+            bytes,
+            duration_ms,
+            poster,
+            ..
+        } => {
+            let still = poster.as_ref().map(|poster| {
+                let (w, h) = thumbnail_size(poster.width, poster.height);
+                picture(a, w, h, style::radius::R7, window, cx)
+            });
+            video_card(label, video::detail(*duration_ms, *bytes).into(), still)
+        }
+        Attachment::File { bytes, .. } => {
+            file_chip(Icon::File, label, crate::fmt::bytes(*bytes).into())
+        }
+        Attachment::Image { .. } | Attachment::Text { .. } => div(),
+    };
+    let tip = SharedString::from(a.path().unwrap_or_default().to_owned());
+    card.id(("video", i))
+        .debug_selector(move || format!("sent-file-{i}"))
+        .flex_none()
+        .cursor_pointer()
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+}
+
+/// A file as a chip: its kind's `glyph`, `label` and `detail`.
+fn file_chip(glyph: Icon, label: SharedString, detail: SharedString) -> Div {
+    div()
+        .h(style::height::H26)
+        .max_w(style::r(260.))
+        .pl(style::r(9.))
+        .pr(style::r(9.))
+        .flex()
+        .items_center()
+        .gap(style::r(7.))
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R6)
+        .bg(style::panel())
+        .ty(style::ty::CAPTION)
+        .text_color(style::text2())
+        .hover(|s| s.bg(style::panel2()))
+        .child(icon(glyph, style::icon::I12).text_color(style::faint()))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .child(div().flex_none().text_color(style::faint()).child(detail))
+}
+
+/// A video's card: its `still` with a play mark and `label` and `detail`
+/// over its foot, or without a still a chip with its icon, `label` and
+/// `detail`.
+pub(super) fn video_card(
+    label: SharedString,
+    detail: SharedString,
+    still: Option<AnyElement>,
+) -> Div {
+    let Some(picture) = still else {
+        return file_chip(Icon::Video, label, detail);
+    };
+    let play = div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .size(style::r(28.))
+                .rounded_full()
+                .bg(style::over_picture::scrim())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::Play, style::icon::I12).text_color(style::over_picture::ink())),
+        );
+    let caption = div()
+        .absolute()
+        .bottom(style::r(4.))
+        .left(style::r(4.))
+        .right(style::r(4.))
+        .flex()
+        .gap(style::r(5.))
+        .ty(style::ty::CAPTION)
+        .child(
+            div()
+                .min_w_0()
+                .px(style::r(5.))
+                .rounded(style::radius::R4)
+                .bg(style::over_picture::scrim())
+                .text_color(style::over_picture::ink())
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex_none()
+                .px(style::r(5.))
+                .rounded(style::radius::R4)
+                .bg(style::over_picture::scrim())
+                .text_color(style::over_picture::ink())
+                .child(detail),
+        );
+    div()
+        .relative()
+        .rounded(style::radius::R8)
+        .border_1()
+        .border_color(style::border())
+        .hover(|s| s.border_color(style::edge()))
+        .child(picture)
+        .child(play)
+        .child(caption)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_shown_start_of_a_pasted_text_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blob");
+        std::fs::write(&path, "x\n".repeat(SHOWN_BYTES)).unwrap();
+        let read = read_shown(&path).unwrap();
+        assert!(read.cut);
+        assert_eq!(read.text.len(), SHOWN_BYTES - 1);
+        std::fs::write(&path, "short\n").unwrap();
+        let read = read_shown(&path).unwrap();
+        assert_eq!((read.text.as_ref(), read.cut), ("short", false));
+    }
+}

@@ -1,0 +1,54 @@
+[package]
+name = "chasm-app-chat"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# For the tests of the crates above. Code that runs in the app never needs
+# it: it asks `App::is_test`.
+test-support = ["chasm-app-base/test-support", "chasm-app-state/test-support", "chasm-ui/test-support", "gpui/test-support"]
+
+[dependencies]
+async-channel.workspace = true
+chasm-app-base = { path = "../chasm-app-base" }
+chasm-app-state = { path = "../chasm-app-state" }
+chasm-build = { path = "../chasm-build" }
+chasm-catalog = { path = "../chasm-catalog" }
+chasm-client = { path = "../chasm-client" }
+chasm-config = { path = "../chasm-config" }
+chasm-core = { path = "../chasm-core" }
+chasm-editor = { path = "../chasm-editor" }
+chasm-markup-view = { path = "../chasm-markup-view" }
+chasm-model = { path = "../chasm-model" }
+chasm-opencode = { path = "../chasm-opencode" }
+chasm-protocol = { path = "../chasm-protocol" }
+chasm-ui = { path = "../chasm-ui" }
+chasm-worktree = { path = "../chasm-worktree" }
+chrono = { workspace = true, features = ["clock"] }
+futures-lite.workspace = true
+gpui.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico"] }
+markup = { package = "chasm-markup", path = "../chasm-markup" }
+png = "0.18"
+# The version gpui draws SVGs with: flattens image markup.
+resvg = { workspace = true, features = ["text", "system-fonts"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tempfile.workspace = true
+url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = ["std", "NSWorkspace"] }
+objc2-foundation = { workspace = true, features = ["std", "NSString", "NSURL"] }
+
+[dev-dependencies]
+chasm-app-base = { path = "../chasm-app-base", features = ["test-support"] }
+chasm-app-state = { path = "../chasm-app-state", features = ["test-support"] }
+chasm-codex = { path = "../chasm-codex" }
+chasm-ui = { path = "../chasm-ui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }

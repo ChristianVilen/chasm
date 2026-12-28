@@ -5,8 +5,6 @@
 
 pub(crate) mod agents;
 pub mod bar;
-pub mod pieces;
-pub(crate) mod preview;
 
 use chasm_client::ConnState;
 use chasm_config::UsageMeters;
@@ -27,6 +25,7 @@ use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::state::SyncState;
+pub use chasm_app_chat::status_bar::{DISK_FULL, SETTLE, pieces, preview};
 
 /// What the bar shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -69,10 +68,6 @@ pub enum Own {
     /// The disk is full.
     DiskFull,
 }
-
-/// What a full disk means for the user.
-pub const DISK_FULL: &str = "The disk is full. Agents wait until there is space to save \
-     their work, then go on.";
 
 impl Own {
     const ALL: [Self; 8] = [
@@ -127,10 +122,6 @@ pub fn label(entry: &BarEntry) -> String {
     }
     .to_owned()
 }
-
-/// How long after chasmd did what it was asked the config may still say
-/// otherwise.
-pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// What one of [`Own`] shows.
 #[derive(Clone, Debug, PartialEq)]

@@ -1,10 +1,12 @@
 # Working on the UI
 
-For the GPUI crates: `chasm-app`, `chasm-app-base`, `chasm-app-state`, `chasm-editor`, `chasm-markup-view`, `chasm-terminal-view` and `chasm-ui`.
+For the GPUI crates: `chasm-app`, `chasm-app-base`, `chasm-app-chat`, `chasm-app-state`, `chasm-editor`, `chasm-markup-view`, `chasm-terminal-view` and `chasm-ui`.
 
 `chasm-app-base` has what the app's views share: icons, `style`, `sheet`, `tooltip`, `ui` (buttons and keycaps) and the keymap. chasm-app reaches them under the same names, as `crate::icons`. It can't name anything of chasm-app. A view's own keys are bound by its `init`, which `crates/chasm-app/src/bindings.rs` calls: the order there decides which binding wins.
 
 `chasm-app-state` has what the app knows without drawing it: machines (`hosts`), topics (`sync`), drafts and other `actions`, the `workspace`, files and attachments on their way in. It never reaches up into views: what it needs of them it is given as a hook at start (`closing::WindowHooks`, `attachments::PreparePreview`). `App::is_test` tells running code a test from the app; `cfg(test)` is false in a crate built for the tests of another, whose helpers are behind the `test-support` feature.
+
+`chasm-app-chat` has the chat (`chat`), the pickers of a harness, model and mode (`pickers`), and the menus and status bar pieces that the chat shares with the views around it. It never reaches up into the shell: that listens to a chat's events, and installs what only it can do (`chat::AnswerStore`, `chat::device_call::DeviceMoments`).
 
 ## Changing what is on screen
 

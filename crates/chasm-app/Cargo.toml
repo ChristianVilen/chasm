@@ -24,9 +24,9 @@ async-channel.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 futures-lite.workspace = true
 chasm-app-base = { path = "../chasm-app-base" }
+chasm-app-chat = { path = "../chasm-app-chat" }
 chasm-app-state = { path = "../chasm-app-state" }
 chasm-build = { path = "../chasm-build" }
-chasm-catalog = { path = "../chasm-catalog" }
 chasm-client = { path = "../chasm-client" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
@@ -36,7 +36,6 @@ chasm-doctor = { path = "../chasm-doctor" }
 chasm-editor = { path = "../chasm-editor" }
 chasm-markup-view = { path = "../chasm-markup-view" }
 chasm-model = { path = "../chasm-model" }
-chasm-opencode = { path = "../chasm-opencode" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-terminal-view = { path = "../chasm-terminal-view" }
@@ -53,10 +52,7 @@ grep-searcher = "0.1"
 gpui_platform = { workspace = true, features = ["font-kit"] }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico"] }
 memchr.workspace = true
-png = "0.18"
 regex-syntax = "0.8"
-# The version gpui draws SVGs with: flattens image markup.
-resvg = { workspace = true, features = ["text", "system-fonts"] }
 self_cell = "1.3"
 semver.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -84,7 +80,6 @@ signal-hook = { version = "0.4", default-features = false, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-foundation = { workspace = true, features = ["std", "NSString", "NSURL"] }
 objc2-app-kit = { workspace = true, features = [
     "std",
     "NSApplication",
@@ -102,8 +97,8 @@ raw-window-handle.workspace = true
 
 [dev-dependencies]
 chasm-app-base = { path = "../chasm-app-base", features = ["test-support"] }
+chasm-app-chat = { path = "../chasm-app-chat", features = ["test-support"] }
 chasm-app-state = { path = "../chasm-app-state", features = ["test-support"] }
-chasm-codex = { path = "../chasm-codex" }
 chasm-device-shim = { path = "../chasm-device-shim" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 chasm-terminal-view = { path = "../chasm-terminal-view", features = ["test-support"] }
