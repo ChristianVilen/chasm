@@ -1786,6 +1786,35 @@ fn a_device_is_shut_down_once_the_photos_on_their_way_are_in() {
 }
 
 #[test]
+fn photos_wait_for_a_library_that_would_list_them_twice() {
+    let w = World::new();
+    w.opened("a");
+    let calls = |op: &str| {
+        let calls = w.fake.calls();
+        calls.iter().filter(|c| c.starts_with(op)).count()
+    };
+    let go = held_back(&w, "await-photos");
+    let added = thread::scope(|s| {
+        let added = s.spawn(|| w.sets(None, photos(&w, &["one.png"])));
+        called(&w, "await-photos");
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(calls("add-photos"), 0);
+        go.send(()).unwrap();
+        added.join().unwrap()
+    });
+    assert_eq!(added.outcome, DeviceOutcome::Done, "{added:?}");
+
+    // One that never gets ready takes them all the same, and is waited for
+    // once.
+    w.fake.fault("await-photos", Fault::Hang);
+    for name in ["two.png", "three.png"] {
+        let added = w.sets(None, photos(&w, &[name]));
+        assert_eq!(added.outcome, DeviceOutcome::Done, "{added:?}");
+    }
+    assert_eq!((calls("await-photos"), calls("add-photos")), (2, 3));
+}
+
+#[test]
 fn photos_cut_off_by_a_close_are_told_with_those_that_came() {
     let w = World::new();
     w.opened("a");

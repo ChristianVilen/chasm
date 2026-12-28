@@ -25,7 +25,7 @@ use chasm_protocol::{
 use super::super::core::{Core, Live, Stage, lock};
 use super::super::runs::Run;
 use super::super::screen::Moves;
-use super::super::sim::{Power, Sim, SimError};
+use super::super::sim::{Power, Sim, SimError, Watch};
 use super::super::{check_bundle, store};
 use super::by_hand::in_words;
 use super::{
@@ -56,6 +56,8 @@ pub(in super::super) struct Changing {
     adding: Mutex<()>,
     /// Held while the device takes them. A close waits for it.
     putting: Mutex<()>,
+    /// The library didn't get ready for photos in the time it has.
+    never_ready: AtomicBool,
     /// A close stopped waiting, so the device is shut down meanwhile.
     pub(super) cut: AtomicBool,
     by_user: Mutex<ByUser>,
@@ -655,6 +657,7 @@ impl Driver<'_> {
         let _turn = lock(&self.run.shown.settings.adding);
         // Whoever asked and is gone may have taken the files away.
         self.may_go_on()?;
+        self.await_library();
         let sims = &self.core.sims;
         let all: Vec<PathBuf> = photos.iter().chain(&videos).cloned().collect();
         let names = all.iter().filter_map(|f| f.file_name());
@@ -806,6 +809,37 @@ impl Driver<'_> {
         Ok(answer)
     }
 
+    /// Waits until the device's library takes photos without listing them
+    /// twice, as far as that can be had.
+    fn await_library(&self) {
+        let changing = &self.run.shown.settings;
+        if changing.never_ready.load(Ordering::SeqCst) || !self.scans_photos() {
+            return;
+        }
+        match self.core.sims.await_photos(self.udid, self) {
+            Ok(()) | Err(SimError::Stopped) => {}
+            // They come in all the same, and the next don't wait again.
+            Err(e) => {
+                changing.never_ready.store(true, Ordering::SeqCst);
+                eprintln!("chasmd: photos for {} didn't wait: {e:?}", self.udid);
+            }
+        }
+    }
+
+    /// Whether the device's iOS is one that is known to look through a new
+    /// photo library, and to say when it has.
+    fn scans_photos(&self) -> bool {
+        let Some(id) = self.core.device_of(self.udid) else {
+            return false;
+        };
+        let device = store::device(&self.core.db(), &id).ok().flatten();
+        device.is_some_and(|device| {
+            let version = device.system.rsplit(' ').next().unwrap_or_default();
+            let major = version.split('.').next().unwrap_or_default();
+            major.parse::<u32>().is_ok_and(|major| major >= 26)
+        })
+    }
+
     /// Whether the device was shut down while photos were added, by whoever's
     /// doing.
     fn is_cut_off(&self) -> bool {
@@ -882,6 +916,15 @@ impl Driver<'_> {
         };
         found().unwrap_or_else(|early| *early)
     }
+}
+
+/// While photos wait for the library.
+impl Watch for Driver<'_> {
+    fn stopped(&self) -> bool {
+        self.may_go_on().is_err() || self.core.is_closing(self.udid)
+    }
+
+    fn says(&self, _: &str) {}
 }
 
 /// Names what is `missing`, each once.

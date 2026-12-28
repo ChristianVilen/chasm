@@ -12,7 +12,7 @@
 //! [`containment`](Simulators::containment) checks the result after every
 //! boot, since a system may keep paths somewhere else one day.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -43,8 +43,14 @@ const LIMIT: Duration = Duration::from_secs(300);
 /// How long a look may be held up by what the device is set to.
 const READS: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
+const STARTS: Duration = Duration::from_secs(30);
 /// How long iOS may take to renew a photo library, which a busy Mac draws out.
 const RENEWS: Duration = Duration::from_secs(180);
+/// How long photos may wait for that, which somebody waits for.
+const SCANS: Duration = Duration::from_secs(120);
+/// How long a library has to say that its files were looked through until it
+/// is believed: while it is renewed, it says so for a moment too.
+const STAYS: Duration = Duration::from_secs(3);
 
 pub(crate) struct Simctl {
     set: PathBuf,
@@ -851,14 +857,65 @@ impl Simulators for Simctl {
 
     fn settle_photos(&self, udid: &str) -> Result<(), SimError> {
         let library = self.library(udid);
-        if !awaits_scan(&library) {
+        // One that isn't renewed yet is looked through as part of that.
+        let Some(scanned) = scanned(&library) else {
             return Ok(());
+        };
+        // What was under way as it was shut down. It has iOS look again,
+        // whatever the library says.
+        let begun = library.with_file_name("Caches/ClientServerTransactions");
+        let begun: Vec<_> = match fs::read_dir(begun) {
+            Ok(all) => all.collect::<Result<_, _>>().map_err(failed)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(failed(e)),
+        };
+        if (scanned >= 1 && begun.is_empty()) || !lists_all(&library)? {
+            return Ok(());
+        }
+        for one in begun {
+            match one.file_type().map_err(failed)?.is_dir() {
+                true => fs::remove_dir_all(one.path()),
+                false => fs::remove_file(one.path()),
+            }
+            .map_err(failed)?;
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(library, flags).map_err(failed)?;
         db.busy_timeout(Duration::from_secs(2)).map_err(failed)?;
         let update = "UPDATE ZGLOBALKEYVALUE SET ZINTEGERVALUE = 1 WHERE ZKEY = ?1";
         db.execute(update, [SCANNED]).map(drop).map_err(failed)
+    }
+
+    fn await_photos(&self, udid: &str, watch: &dyn Watch) -> Result<(), SimError> {
+        let library = self.library(udid);
+        let is_scanned = || scanned(&library).is_some_and(|scanned| scanned >= 1);
+        if is_scanned() {
+            return Ok(());
+        }
+        // What does both as it starts. Nothing is seen of it, and one that
+        // runs isn't disturbed.
+        let service = "user/foreground/com.apple.assetsd";
+        let mut start = self.command();
+        start.args(["spawn", udid, "launchctl", "kickstart", service]);
+        if let Err(e) = finish(start, "start its photo service", STARTS, Some(watch)) {
+            // It starts by itself too, only later.
+            eprintln!("chasmd: cannot start the photo service of {udid}: {e:?}");
+        }
+        let end = Instant::now() + SCANS;
+        let mut since = None;
+        loop {
+            since = is_scanned().then(|| since.unwrap_or_else(Instant::now));
+            if since.is_some_and(|since| since.elapsed() >= STAYS) {
+                return Ok(());
+            }
+            if watch.stopped() {
+                return Err(SimError::Stopped);
+            }
+            if Instant::now() >= end {
+                return Err(SimError::TimedOut("look through its photos"));
+            }
+            std::thread::sleep(POLL);
+        }
     }
 
     fn containment(&self, udid: &str) -> Result<Containment, SimError> {
@@ -1222,6 +1279,44 @@ fn awaits_scan(library: &Path) -> bool {
     scanned(library).is_some_and(|scanned| scanned < 1)
 }
 
+/// Whether the library has each photo and video whose file is there. One that
+/// was cut off as it was added may be a file only.
+fn lists_all(library: &Path) -> Result<bool, SimError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(library, flags).map_err(failed)?;
+    let get = "SELECT ZDIRECTORY || '/' || ZFILENAME FROM ZASSET \
+               WHERE ZDIRECTORY IS NOT NULL AND ZFILENAME IS NOT NULL";
+    let mut get = db.prepare(get).map_err(failed)?;
+    let listed = get.query_map([], |r| r.get::<_, String>(0));
+    // The two files of a live photo are one entry.
+    let listed: BTreeSet<_> = listed
+        .and_then(|all| all.map(|p| Ok(Path::new(&p?).with_extension(""))).collect())
+        .map_err(failed)?;
+    let media = library.ancestors().nth(2).unwrap_or(library);
+    let mut dirs = vec![media.join("DCIM")];
+    while let Some(dir) = dirs.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries.map_err(failed)?,
+        };
+        for entry in entries {
+            let entry = entry.map_err(failed)?;
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if entry.file_type().map_err(failed)?.is_dir() {
+                dirs.push(path);
+            } else if !(path.strip_prefix(media))
+                .is_ok_and(|path| listed.contains(&path.with_extension("")))
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// How many photos and videos that aren't deleted came from files of each of
 /// these names, if the library can be read.
 fn photos_named(library: &Path, names: &[String]) -> Option<Vec<u64>> {
@@ -1471,6 +1566,39 @@ mod tests {
     }
 
     #[test]
+    fn a_library_is_settled_only_where_it_lists_each_photo() {
+        let dir = tempfile::tempdir().unwrap();
+        let sims = Simctl::new(dir.path().to_owned());
+        let media = dir.path().join("A/data/Media");
+        let begun = media.join("PhotoData/Caches/ClientServerTransactions/B");
+        let photos = media.join("DCIM/100APPLE");
+        fs::create_dir_all(&photos).unwrap();
+        fs::create_dir_all(&begun).unwrap();
+        let library = sims.library("A");
+        let db = Connection::open(&library).unwrap();
+        db.execute_batch(
+            "CREATE TABLE ZASSET (ZDIRECTORY TEXT, ZFILENAME TEXT);
+             CREATE TABLE ZGLOBALKEYVALUE (ZKEY TEXT, ZINTEGERVALUE INTEGER);
+             INSERT INTO ZASSET VALUES ('DCIM/100APPLE', 'IMG_0001.HEIC');
+             INSERT INTO ZGLOBALKEYVALUE VALUES ('ImportedFileSystemAssets', -1);",
+        )
+        .unwrap();
+        for name in ["IMG_0001.HEIC", "IMG_0001.MOV", "IMG_0002.PNG"] {
+            fs::write(photos.join(name), "").unwrap();
+        }
+        let settled = || {
+            sims.settle_photos("A").unwrap();
+            (scanned(&library), begun.exists())
+        };
+        assert_eq!(settled(), (Some(-1), true));
+        fs::remove_file(photos.join("IMG_0002.PNG")).unwrap();
+        assert_eq!(settled(), (Some(1), false));
+        // Shut down in the middle of something since.
+        fs::create_dir_all(&begun).unwrap();
+        assert_eq!(settled(), (Some(1), false));
+    }
+
+    #[test]
     fn only_a_whole_id_is_one() {
         assert!(is_id("86385C2E-957D-477B-A749-391079DFB109"));
         for text in [
@@ -1655,6 +1783,41 @@ mod tests {
             sims.shutdown(&on.1).unwrap();
         }
         assert_eq!(sims.photos(&on.1, &samples), had);
+        assert_eq!(sims.photos(&on.1, &names), Some(vec![1; names.len()]));
+    }
+
+    /// On one that is shut down as soon as it has booted, with its library as
+    /// it came, half renewed or about to be scanned. Run it with
+    /// the system's version in `CHASM_LIVE_IOS` and a photo in
+    /// `CHASM_LIVE_PHOTO`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "boots real simulators"]
+    fn live_photos_wait_for_a_library_that_is_still_to_be_scanned() {
+        let dir = tempfile::tempdir_in("/private/var/tmp").unwrap();
+        let sims = Simctl::new(dir.path().join("set"));
+        let photo = PathBuf::from(std::env::var("CHASM_LIVE_PHOTO").expect("a photo"));
+        let on = live_booted(&sims);
+        sims.shutdown(&on.1).unwrap();
+        eprintln!("the base says {:?}", scanned(&sims.library(&on.1)));
+        let limit = Duration::from_secs(900);
+        let mut names = Vec::new();
+        for round in 0..2 {
+            sims.settle_photos(&on.1).unwrap();
+            sims.boot(&on.1, limit, &Quiet).unwrap();
+            let begun = Instant::now();
+            sims.await_photos(&on.1, &Quiet).unwrap();
+            eprintln!("waited {:?}", begun.elapsed());
+            for at in 0..3 {
+                let name = format!("photo{round}{at}.{}", ext(&photo));
+                fs::copy(&photo, dir.path().join(&name)).unwrap();
+                sims.add_photos(&on.1, &[dir.path().join(&name)]).unwrap();
+                names.push(name);
+                // iOS would look through the files some seconds later.
+                std::thread::sleep(Duration::from_secs(4));
+            }
+            sims.shutdown(&on.1).unwrap();
+        }
         assert_eq!(sims.photos(&on.1, &names), Some(vec![1; names.len()]));
     }
 

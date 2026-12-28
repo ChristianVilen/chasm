@@ -176,8 +176,15 @@ pub(crate) trait Simulators: Send + Sync {
     }
     /// Keeps iOS from looking through the files of a renewed library, on one
     /// that is shut down. It does so once, at any time after, and then lists
-    /// each photo that is there twice. Does nothing where that isn't to come.
+    /// each photo that is there twice. Does nothing where that isn't to come,
+    /// or where a photo isn't listed yet, which it would list.
     fn settle_photos(&self, _udid: &str) -> Result<(), SimError> {
+        Ok(())
+    }
+    /// Waits until iOS has renewed the photo library of a booted one and
+    /// looked through its files, and has it begin where it hasn't. Photos
+    /// that are added before are listed twice.
+    fn await_photos(&self, _udid: &str, _watch: &dyn Watch) -> Result<(), SimError> {
         Ok(())
     }
     fn containment(&self, udid: &str) -> Result<Containment, SimError>;

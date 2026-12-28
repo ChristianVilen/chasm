@@ -30,7 +30,7 @@ const ACTS: Duration = Duration::from_secs(90);
 const SETS: Duration = Duration::from_secs(30);
 /// How long one lot of photos and videos may take, which is longer than
 /// chasmd waits for it.
-const ADDS: Duration = Duration::from_secs(330);
+const ADDS: Duration = Duration::from_secs(480);
 /// How long it is told what was done, and what couldn't be.
 const GOOD: Duration = Duration::from_secs(5);
 const BAD: Duration = Duration::from_secs(10);

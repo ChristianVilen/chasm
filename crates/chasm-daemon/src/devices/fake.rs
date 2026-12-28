@@ -667,6 +667,11 @@ impl Simulators for Fake {
         name.eq_ignore_ascii_case(scheme)
     }
 
+    fn await_photos(&self, udid: &str, _: &dyn Watch) -> Result<(), SimError> {
+        let then = self.call("await-photos", udid)?;
+        self.told(then)
+    }
+
     fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError> {
         let then = self.call("add-photos", udid)?;
         // One whose name says so isn't taken, as one that can't be decoded.
