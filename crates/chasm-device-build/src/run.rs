@@ -53,6 +53,7 @@ pub(crate) fn xcodebuild(
 /// process group once its own input ends, which it does however the parent
 /// comes to its end. `$1` is the lock's descriptor: this script holds it
 /// until the command is gone, and nothing the command starts can keep it.
+/// Bash would tell of the watcher's death in the log if it weren't disowned.
 #[cfg(unix)]
 const SCRIPT: &str = r#"
 lock=$1; shift
@@ -69,6 +70,7 @@ work=$!
   kill -KILL 0
 ) >/dev/null 2>&1 &
 watch=$!
+disown $watch
 while :; do
   wait $work; code=$?
   kill -0 $work 2>/dev/null || break
