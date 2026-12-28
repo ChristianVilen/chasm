@@ -146,6 +146,14 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
                     None => quiets(div().flex_none().flex().child(tag)).into_any_element(),
                 }
             }))
+            // At the line's end and no taller than it.
+            .children(folded.map(|w| {
+                let badge = folded_badge(w, cx)
+                    .h(style::r(16.))
+                    .min_w(px(0.))
+                    .mr(px(0.));
+                quiets(div().flex_none().flex().ml_auto().child(badge))
+            }))
     };
 
     let on_event = cx.on_event.clone();
@@ -173,15 +181,7 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
         }),
         None => frame,
     };
-    let first = match folded {
-        Some(w) => div()
-            .flex()
-            .items_center()
-            .child(frame.flex_1().min_w_0())
-            .child(folded_badge(w, cx))
-            .into_any_element(),
-        None => frame.into_any_element(),
-    };
+    let first = frame.into_any_element();
     let first = match cx.props.swap {
         Some(swap) => {
             let before = lines_before(swap, worktree);

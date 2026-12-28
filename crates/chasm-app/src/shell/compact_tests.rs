@@ -143,9 +143,21 @@ fn a_compact_leads_workers_fold_from_its_row(cx: &mut TestAppContext) {
     assert!(worker.left() > line(cx, 1).left());
     let fold = at(cx, format!("workers-fold-{}", id(1))).expect("the row folds its workers");
     assert!(line(cx, 1).contains(&fold.center()));
+    let open = line(cx, 1);
     cx.simulate_click(fold.center(), Modifiers::none());
     cx.run_until_parked();
     assert_eq!(at(cx, format!("agent-{}", id(5))), None);
+
+    // The row keeps its size, with the badge in it, on the branch's line.
+    let row = line(cx, 1);
+    assert_eq!(row.size, open.size);
+    let badge = at(cx, format!("workers-badge-{}", id(1))).expect("folded, it counts them");
+    let branch = at(cx, "compact-branch-/told".into()).unwrap();
+    assert!(row.right() >= badge.right() && row.bottom() >= badge.bottom());
+    assert!(badge.top() >= branch.top());
+    cx.simulate_click(badge.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(at(cx, format!("agent-{}", id(5))).is_some());
 }
 
 #[gpui::test]

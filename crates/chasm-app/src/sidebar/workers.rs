@@ -110,8 +110,8 @@ fn disclosure(id: SharedString, open: bool, hides: bool, tip: &'static str) -> S
         }))
 }
 
-/// What a folded lead says of its workers, beside its worktree's or its
-/// own line rather than in it, clear of that line's hover strip: how many
+/// What a folded lead says of its workers, clear of its line's hover strip:
+/// beside its worktree's or its own line, or on a compact row's second. How many
 /// need the user, in the glyph and colour of the most pressing cause, and
 /// going to it; else how many work, behind their rows' ring, or how many
 /// there are, unfolding them.
@@ -125,6 +125,7 @@ pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
     let on_event = cx.on_event.clone();
     let badge = div()
         .id(SharedString::from(format!("workers-badge-{}", w.lead)))
+        .debug_selector(|| format!("workers-badge-{}", w.lead))
         .flex_none()
         .mr(style::r(BADGE_MARGIN))
         // One width whether it counts workers or those working, so that
