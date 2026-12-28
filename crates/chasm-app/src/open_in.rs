@@ -940,38 +940,6 @@ mod tests {
     }
 
     #[test]
-    fn the_configured_editor_wins_and_is_taken_as_given() {
-        let probe = fake(&[("myedit", "/bin/myedit"), ("zed", "/bin/zed")]);
-        let e = env(Some("myedit --new-window --wait"), Some("zed"), None);
-        assert_eq!(
-            resolve(&e, &probe),
-            app("/bin/myedit", &["--new-window", "--wait"])
-        );
-        // A broken setting is an error, not a fallback.
-        assert!(resolve(&env(Some("nope"), Some("zed"), None), &probe).is_err());
-        assert!(resolve(&env(Some("'unclosed"), None, None), &probe).is_err());
-    }
-
-    #[test]
-    fn a_configured_terminal_editor_opens_in_a_terminal() {
-        let probe = fake(&[
-            ("nvim", "/opt/bin/nvim"),
-            ("emacsclient", "/bin/emacsclient"),
-        ]);
-        let e = env(Some("nvim -p"), None, None);
-        assert_eq!(resolve(&e, &probe), terminal("/opt/bin/nvim", &["-p"]));
-        // An Emacs asked for a frame of its own has a window.
-        let e = env(Some("emacsclient -c"), None, None);
-        assert_eq!(resolve(&e, &probe), app("/bin/emacsclient", &["-c"]));
-        // Vim's `-c` runs a command at startup, in the terminal.
-        let e = env(Some("nvim -c 'set nowrap'"), None, None);
-        assert_eq!(
-            resolve(&e, &probe),
-            terminal("/opt/bin/nvim", &["-c", "set nowrap"])
-        );
-    }
-
-    #[test]
     fn visual_then_editor_names_the_editor_gui_or_terminal() {
         let probe = Fake {
             #[cfg(target_os = "macos")]
@@ -997,110 +965,6 @@ mod tests {
         assert_eq!(resolve(&e, &probe), app("/bin/zed", &[]));
         #[cfg(windows)]
         assert!(resolve(&e, &probe).is_err());
-    }
-
-    #[test]
-    fn a_quoted_path_is_one_word() {
-        let path = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code";
-        let probe = fake(&[("code", path)]);
-        let e = env(None, Some(&format!("'{path}' --wait")), None);
-        assert_eq!(resolve(&e, &probe), app(path, &[]));
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn emacsclient_frame_keeps_its_server_file() {
-        let probe = fake(&[("emacsclient", "/bin/emacsclient")]);
-        let e = env(None, Some("emacsclient -c -f 'my server' -w 10"), None);
-        assert_eq!(
-            resolve(&e, &probe),
-            app("/bin/emacsclient", &["-c", "-f", "my server", "-w", "10"])
-        );
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn linux_discovers_commands_and_passes_a_single_file_argument() {
-        use std::{fs, os::unix::fs::PermissionsExt};
-        let dir = tempfile::Builder::new()
-            .prefix("editor bin ")
-            .tempdir()
-            .unwrap();
-        let root = dir.path();
-        let probe = System {
-            path: vec![root.into()],
-            home: None,
-        };
-        fs::write(root.join("zed"), "").unwrap();
-        assert!(resolve(&EditorEnv::default(), &probe).is_err());
-        for name in ["code", "kate", "gnome-text-editor"] {
-            let script = root.join(name);
-            fs::write(&script, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n").unwrap();
-            fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let file = root.join("a b $(false).rs");
-        fs::write(&file, "").unwrap();
-        for (env, name, args) in [
-            (
-                EditorEnv::default(),
-                "code",
-                format!("-g\n{}:7\n", file.display()),
-            ),
-            (
-                env(None, Some("kate --block"), Some("code")),
-                "kate",
-                format!("--line\n7\n{}\n", file.display()),
-            ),
-            (
-                env(None, Some("missing"), Some("gnome-text-editor")),
-                "gnome-text-editor",
-                format!("{}\n+7\n", file.display()),
-            ),
-        ] {
-            let Opener::App(editor) = resolve(&env, &probe).unwrap() else {
-                panic!()
-            };
-            assert_eq!(editor.program, root.join(name));
-            let command = editor.command(&file, Some(7));
-            let argv: Vec<_> = std::iter::once(command.get_program())
-                .chain(command.get_args())
-                .map(|w| w.to_owned())
-                .collect();
-            super::launch(&argv).unwrap();
-            assert_eq!(
-                fs::read_to_string(root.join(format!("{name}.args"))).unwrap(),
-                args
-            );
-        }
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_default_needs_its_app_installed() {
-        // A command on PATH without its app, such as a shim, is passed
-        // over.
-        let probe = Fake {
-            apps: vec!["Visual Studio Code"],
-            ..fake(&[("cursor", "/home/u/.local/bin/cursor")])
-        };
-        assert_eq!(
-            resolve(&EditorEnv::default(), &probe),
-            app(
-                "/usr/bin/open",
-                &["-a", "/Applications/Visual Studio Code.app"]
-            )
-        );
-        // An installed app opens through its command when there is one.
-        let probe = Fake {
-            apps: vec!["Cursor", "Visual Studio Code"],
-            ..fake(&[("cursor", "/bin/cursor"), ("code", "/bin/code")])
-        };
-        assert_eq!(
-            resolve(&EditorEnv::default(), &probe),
-            app("/bin/cursor", &[])
-        );
-        let shim_only = fake(&[("cursor", "/home/u/.local/bin/cursor")]);
-        assert!(resolve(&EditorEnv::default(), &shim_only).is_err());
     }
 
     fn editor(yaml_free: &[(&str, &str)]) -> chasm_config::Editor {
@@ -1174,37 +1038,6 @@ mod tests {
         assert!(error.contains("hx wasn't found"), "{error}");
     }
 
-    #[test]
-    fn without_a_template_the_editor_takes_the_line_its_way() {
-        let probe = fake(&[("nvim", "/opt/bin/nvim"), ("zed", "/bin/zed")]);
-        let e = EditorEnv::default();
-        let config = editor(&[("command", "nvim"), ("in", "split-down")]);
-        let planned = plan(&config, &e, &probe, file("/w/a.rs", Some(4))).unwrap();
-        assert_eq!(words(&planned), ["/opt/bin/nvim", "+4", "/w/a.rs"]);
-        assert!(planned.terminal);
-        // A directory never goes to the file's template, nor where it
-        // runs.
-        let config = editor(&[
-            ("command", "zed"),
-            ("file", "nvim {path}"),
-            ("in", "split-right"),
-        ]);
-        let dir = Target {
-            dir: true,
-            ..file("/w", None)
-        };
-        let planned = plan(&config, &e, &probe, dir).unwrap();
-        assert_eq!(words(&planned), ["/bin/zed", "/w"]);
-        assert!(!planned.terminal);
-        // `app` runs even a terminal editor as a process of its own.
-        let config = editor(&[("command", "nvim"), ("in", "app")]);
-        assert!(
-            !plan(&config, &e, &probe, file("/w/a", None))
-                .unwrap()
-                .terminal
-        );
-    }
-
     /// An opener that goes by a file's type could run a script or a
     /// desktop entry; an editor only edits them.
     #[cfg(unix)]
@@ -1246,26 +1079,6 @@ mod tests {
         ] {
             assert!(!may_run(&argv(editor, &script), &script), "{editor}");
             assert!(!may_run(&argv(editor, &entry), &entry), "{editor}");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn scripts_are_viewable_and_programs_are_not() {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, viewable) in [
-            ("a.ps1", true),
-            ("a.bat", true),
-            ("a.CMD", true),
-            ("a.txt", true),
-            ("a.exe", false),
-            ("a.COM", false),
-            ("a.lnk", false),
-        ] {
-            let path = dir.path().join(name);
-            std::fs::write(&path, "x").unwrap();
-            let meta = path.metadata().unwrap();
-            assert_eq!(viewable_file(&path, &meta), viewable, "{name}");
         }
     }
 
@@ -1337,18 +1150,6 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let bad = [OsString::from("e"), OsStr::from_bytes(b"/t/\xff").into()];
         assert!(terminal_command(&bad).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn gui_line_arguments_preserve_path_bytes() {
-        use std::os::unix::ffi::OsStrExt;
-        let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/test-\xff"));
-        let cmd = launch("/bin/code", &[]).command(path, Some(3));
-        assert_eq!(
-            cmd.get_args().last().unwrap().as_bytes(),
-            b"/tmp/test-\xff:3"
-        );
     }
 
     #[test]

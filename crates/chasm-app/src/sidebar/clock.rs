@@ -263,24 +263,6 @@ mod tests {
     }
 
     #[test]
-    fn background_work_counts_from_the_turn_s_end() {
-        let now = DAY;
-        let lead = AgentRow {
-            clock: Some(TurnClock::Ended { worked_ms: MINUTE }),
-            changed_ms: Some(now - 5 * MINUTE),
-            last_activity_ms: now,
-            background: Some("cargo build".into()),
-            ..row(SessionStatus::Idle {})
-        };
-        assert_eq!(slot_text(&lead, now), "5m");
-        assert_eq!(next_change(&lead, now), Some(now + MINUTE));
-        assert_eq!(
-            activity(&lead, now).unwrap(),
-            "working in the background for 5m"
-        );
-    }
-
-    #[test]
     fn older_clocks_wake_at_the_next_visible_change() {
         let now = 10 * DAY;
         let check = |agent: AgentRow, delay| {

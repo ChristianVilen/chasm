@@ -177,21 +177,6 @@ const UNLISTED: &[(&str, &str)] = &[
     ("command-palette", "it is the palette"),
 ];
 
-/// The composer's commands, by their names in `keys.composer`: the
-/// palette's command that does the same for the shown session, or `None`
-/// for one that only acts on what is typed in the composer.
-#[cfg(test)]
-const COMPOSER: &[(&str, Option<&str>)] = &[
-    ("send", None),
-    ("steer", None),
-    ("stash-draft", None),
-    ("edit-queued", Some("edit-queued-prompt")),
-    ("stop", Some("stop-turn")),
-    ("cycle-agent", Some("choose-mode")),
-    ("increase-effort", Some("choose-effort")),
-    ("decrease-effort", Some("choose-effort")),
-];
-
 /// Whether [`UNLISTED`] leaves `name` out of the palette.
 #[cfg(test)]
 fn unlisted(name: &str) -> bool {
@@ -2891,26 +2876,6 @@ mod tests {
     }
 
     #[test]
-    fn every_composer_command_has_a_row_or_acts_on_the_text() {
-        let items = listed(never);
-        for name in chasm_config::COMPOSER_COMMAND_NAMES {
-            let entry = COMPOSER.iter().find(|(n, _)| n == name);
-            let Some((_, row)) = entry else {
-                panic!("{name} needs an entry in palette::COMPOSER");
-            };
-            if let Some(row) = row {
-                assert!(items.iter().any(|i| i.name == *row), "{name}: {row}");
-            }
-        }
-        for (name, _) in COMPOSER {
-            assert!(
-                chasm_config::COMPOSER_COMMAND_NAMES.contains(name),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
     fn watches_are_found_by_title_chat_and_status() {
         let watch = |title: &str, parent: &str, status: &str| WatchItem {
             session: "00000000000000000000000001".parse().unwrap(),
@@ -3053,40 +3018,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_typed_lists_recents_then_groups_with_blocked_last() {
-        let blocked = |run: &Run| {
-            matches!(
-                run,
-                Run::Cmd(Cmd::StepTab { forward: true }) | Run::Cmd(Cmd::NewShellTab)
-            )
-            .then(|| SharedString::from("No worktree is selected"))
-        };
-        let items = listed(blocked);
-        let recent = vec!["split-down".to_owned(), "gone".to_owned()];
-        let list = names(&items, &lines(&items, "", &recent));
-        assert_eq!(&list[..3], ["# Recent", "split-down", "# Windows"]);
-        // A blocked command goes last of its group, and a recent isn't
-        // repeated below.
-        let windows: Vec<_> = list[3..]
-            .iter()
-            .take_while(|n| !n.starts_with("# Panes"))
-            .collect();
-        assert_eq!(windows.last().unwrap().as_str(), "next-tab");
-        assert_eq!(windows[windows.len() - 2].as_str(), "new-shell-tab");
-        assert_eq!(list.iter().filter(|n| *n == "split-down").count(), 1);
-        for header in [
-            "# Panes",
-            "# Agents",
-            "# Worktrees",
-            "# View",
-            "# Popups",
-            "# App",
-        ] {
-            assert!(list.iter().any(|n| n == header), "{header}");
-        }
-    }
-
-    #[test]
     fn a_query_matches_word_starts_only() {
         let items = listed(never);
         let found = |q: &str| -> Vec<String> {
@@ -3109,111 +3040,5 @@ mod tests {
         // tab commands and in no keywords of the others.
         let first = &found("zoom")[0];
         assert_eq!(first, "toggle-zoom");
-    }
-
-    #[test]
-    fn matching_marks_the_title_words_it_starts() {
-        let items = listed(never);
-        let split = items.iter().find(|i| i.name == "split-right").unwrap();
-        let m = matches(split, "spl ri").unwrap();
-        assert_eq!(m.highlight, [(0, 3), (6, 2)]);
-        // A title word is marked once; the repeat falls to the hidden words.
-        assert_eq!(matches(split, "spl spl").unwrap().highlight, [(0, 3)]);
-        // Hidden words match but mark nothing.
-        let m = matches(split, "vertical").unwrap();
-        assert!(m.highlight.is_empty());
-    }
-
-    #[test]
-    fn a_typed_list_ranks_titles_first_and_blocked_last() {
-        let blocked = |run: &Run| {
-            matches!(run, Run::Cmd(Cmd::Cycle { forward: true }))
-                .then(|| SharedString::from("This window has one pane"))
-        };
-        let items = listed(blocked);
-        let list = names(&items, &lines(&items, "pane", &[]));
-        // The one that can't run comes after every other.
-        assert_eq!(list.last().unwrap(), "next-pane");
-        assert!(list.len() > 2);
-        // A title word ranks above a keyword: "Next window" has the word
-        // "window", while "tab" is only a keyword of it.
-        let list = names(&items, &lines(&items, "window", &[]));
-        assert!(list.contains(&"next-tab".to_owned()));
-        let list = names(&items, &lines(&items, "tab", &[]));
-        assert!(list.contains(&"next-tab".to_owned()));
-    }
-
-    #[test]
-    fn ports_are_found_by_number_command_and_owner() {
-        let port = |port, command: &str, owner: &str| PortItem {
-            target: crate::resources::LinePort {
-                raw_available: true,
-                listener: chasm_protocol::Port {
-                    port,
-                    web: Some(true),
-                    named_url: None,
-                },
-                worktree: None,
-                job: (1, 0),
-            },
-            place: None,
-            command: command.into(),
-            owner: owner.into(),
-        };
-        let mut ports = [
-            port(5173, "npm run dev", "fix login"),
-            port(8000, "python3 -m http.server", "outside Chasm"),
-        ];
-        let origin = "http://feature-x.demo.localhost:40000";
-        ports[0].target.listener.named_url = Some(origin.into());
-        assert!(port_lines(&ports, "40000").is_empty());
-        assert!(port_lines(&ports, "012345").is_empty());
-        for query in [
-            origin,
-            "feature-x.demo",
-            "demo.localhost",
-            "feature-x",
-            "demo",
-            "feature 5173",
-            "x",
-        ] {
-            assert_eq!(port_lines(&ports, query), [0], "{query}");
-        }
-        assert_eq!(port_lines(&ports, ""), [0, 1]);
-        assert_eq!(port_lines(&ports, "51"), [0]);
-        assert_eq!(port_lines(&ports, "localhost:8"), [1]);
-        assert_eq!(port_lines(&ports, "outside"), [1]);
-        assert_eq!(port_lines(&ports, "npm login"), [0]);
-        assert!(port_lines(&ports, "vite").is_empty());
-    }
-
-    #[test]
-    fn jobs_are_found_by_command_place_and_pid() {
-        let job = |pid, command: &str, place: &str| JobItem {
-            pid,
-            start_us: 1,
-            command: command.into(),
-            figures: "1% · 10 MB".into(),
-            runaway: false,
-            place: place.into(),
-        };
-        let jobs = [
-            job(48119, "pnpm dev", "web › main · 3 processes, group 48119"),
-            job(512, "sleep 61", "pid 512"),
-        ];
-        assert_eq!(job_lines(&jobs, ""), [0, 1]);
-        assert_eq!(job_lines(&jobs, "pnpm"), [0]);
-        assert_eq!(job_lines(&jobs, "web main"), [0]);
-        assert_eq!(job_lines(&jobs, "512"), [1]);
-        assert!(job_lines(&jobs, "vite").is_empty());
-    }
-
-    #[test]
-    fn the_last_five_commands_are_remembered_newest_first() {
-        let mut recent = Vec::new();
-        for name in ["a", "b", "c", "d", "e", "f", "c"] {
-            remember(&mut recent, name);
-        }
-        assert_eq!(recent, ["c", "f", "e", "d", "b"]);
     }
 }

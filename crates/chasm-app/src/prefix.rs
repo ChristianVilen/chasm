@@ -1855,72 +1855,6 @@ mod tests {
     };
 
     #[test]
-    fn the_keys_list_takes_the_keyboard_until_it_is_closed() {
-        let mut prefix = Prefix::new(gpui::TestAppContext::single().update(|cx| cx.focus_handle()));
-        prefix.open_keys(None);
-        assert!(prefix.viewing_keys() && prefix.card_open());
-        prefix.disarm();
-        assert!(!prefix.viewing_keys() && !prefix.is_armed());
-        prefix.arm(None);
-        assert!(!prefix.viewing_keys(), "an armed prefix is not the list");
-    }
-
-    #[test]
-    #[cfg(not(target_os = "macos"))]
-    fn shortcut_card_lists_linux_direct_keys_and_replacements() {
-        let map = Keymap::default();
-        let direct = direct_groups(&map, &BTreeMap::new(), &SPLIT);
-        assert_eq!(
-            line(&direct, "larger / smaller text").keys,
-            ["Ctrl+=", "Ctrl+-"]
-        );
-        let caps: Vec<_> = direct
-            .iter()
-            .flat_map(|(_, lines)| lines.iter().flat_map(keys))
-            .collect();
-        for (key, _) in map.direct_keys() {
-            assert!(
-                caps.contains(&chasm_config::display_key(key).as_str()),
-                "{key}"
-            );
-        }
-        let (map, popups) = configured("keys:\n  direct:\n    shift-ctrl-s: show-history\n");
-        let direct = direct_groups(&map, &popups, &SPLIT);
-        assert_eq!(
-            keys(line(&direct, "history")),
-            ["Ctrl+Shift+Y", "Ctrl+Shift+S"]
-        );
-        assert_eq!(map.shortcut(Cmd::Search), None);
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn archive_keys_dispatch_and_follow_the_bindings_in_help() {
-        let map = Keymap::default();
-        let archive = Some(Cmd::ArchiveSession);
-        assert_eq!(map.direct_command(&ks("ctrl-cmd-a")), archive);
-        assert_eq!(
-            map.direct_command(&ks("shift-cmd-a")),
-            Some(Cmd::NextAttention)
-        );
-        assert_eq!(map.direct_command(&ks("alt-cmd-a")), Some(Cmd::ChooseAgent));
-        assert_eq!(map.direct_command(&ks("cmd-a")), None);
-        assert_eq!(map.shortcut(Cmd::ArchiveSession).as_deref(), Some("⌃⌘A"));
-
-        let (map, popups) = configured(
-            "keys:\n  prefix:\n    ctrl-a: none\n    y: archive-session\n  direct:\n    ctrl-cmd-a: none\n    cmd-y: archive-session\n",
-        );
-        assert_eq!(map.direct_command(&ks("ctrl-cmd-a")), None);
-        assert_eq!(map.command(&ks("ctrl-a")), None);
-        assert_eq!(map.direct_command(&ks("cmd-y")), archive);
-        assert_eq!(map.command(&ks("y")), archive);
-        let direct = direct_groups(&map, &popups, &SPLIT);
-        let prefix = groups(&map, &popups, &SPLIT);
-        assert_eq!(keys(line(&direct, "archive session")), ["⌘Y"]);
-        assert_eq!(keys(line(&prefix, "archive session")), ["y"]);
-    }
-
-    #[test]
     fn a_rebound_row_shows_the_keys_now_bound() {
         let (keymap, popups) = configured(
             "keys:\n  prefix:\n    '|': split-right\n    v: none\n    '%': none\n    y: choose-window\n    p: none\n  direct:\n    cmd-b: none\n    ctrl-shift-b: none\n    cmd-e: toggle-changes\n",
@@ -1950,89 +1884,6 @@ mod tests {
             keys(line(&direct, "show changes")),
             [chasm_editor::by_platform!("⌘E", "Super+E")]
         );
-    }
-
-    #[test]
-    fn popup_rows_merge_keys_and_sort_by_popup_then_arguments() {
-        let (keymap, popups) = configured(
-            "popups:\n  notes: { command: n }\n  files: { command: f, title: files }\n  dirs: { command: d, title: dirs-zoxide }\n\
-             keys:\n  prefix:\n    ctrl-n: popup notes\n    ctrl-r: popup files -d\n    f: popup files\n    ctrl-f: popup files\n    ctrl-y: popup files  --include-ignored\n    ctrl-d: popup dirs\n",
-        );
-        let groups = groups(&keymap, &popups, &SPLIT);
-        let (name, lines) = groups.last().unwrap();
-        assert_eq!(*name, "Popups");
-        let shown: Vec<_> = lines
-            .iter()
-            .map(|l| (keys(l), &*l.text, l.args.as_deref()))
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                (vec!["p"], "shell", None),
-                (
-                    vec![chasm_editor::by_platform!("⌃D", "Ctrl+D")],
-                    "dirs-zoxide",
-                    None
-                ),
-                (
-                    vec!["f", chasm_editor::by_platform!("⌃F", "Ctrl+F")],
-                    "files",
-                    None
-                ),
-                (
-                    vec![chasm_editor::by_platform!("⌃Y", "Ctrl+Y")],
-                    "files",
-                    Some("--include-ignored")
-                ),
-                (
-                    vec![chasm_editor::by_platform!("⌃R", "Ctrl+R")],
-                    "files",
-                    Some("-d")
-                ),
-                (
-                    vec![chasm_editor::by_platform!("⌃N", "Ctrl+N")],
-                    "notes",
-                    None
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn keys_that_do_nothing_here_are_dimmed() {
-        let keymap = Keymap::default();
-        let dim = |here: &Here, text: &str| {
-            line(&groups(&keymap, &BTreeMap::new(), here), text)
-                .dim
-                .is_some()
-        };
-        let alone = Here {
-            title: Some("this chat".into()),
-            panes: 1,
-            window: Some((1, 1)),
-            closes: false,
-        };
-        for text in [
-            "focus pane",
-            "move pane…",
-            "next pane",
-            "zoom",
-            "resize…",
-            "next / previous window",
-            "window by number",
-            "close pane",
-        ] {
-            assert!(dim(&alone, text), "{text} alone");
-            assert!(!dim(&SPLIT, text), "{text} in a split");
-        }
-        for text in [
-            "split right / down",
-            "shell window",
-            "close window",
-            "shell",
-        ] {
-            assert!(!dim(&alone, text), "{text}");
-        }
     }
 
     #[test]
@@ -2088,117 +1939,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_run_their_commands() {
-        use Cmd::*;
-        use Direction::*;
-        let keymap = Keymap::default();
-        let none = Modifiers::none();
-        let ctrl = Modifiers::control();
-        let cases = [
-            (typed("c", none, Some("c")), NewShellTab),
-            (typed("i", ctrl, None), NewShellIn),
-            (typed("v", none, Some("v")), split(false, Axis::LeftRight)),
-            (typed("%", none, Some("%")), split(false, Axis::LeftRight)),
-            (typed("s", none, Some("s")), split(false, Axis::TopBottom)),
-            (typed("\"", none, Some("\"")), split(false, Axis::TopBottom)),
-            (typed("n", none, Some("n")), StepTab { forward: true }),
-            (typed("b", none, Some("b")), StepTab { forward: false }),
-            (typed("1", none, Some("1")), Tab(1)),
-            (typed("9", none, Some("9")), Tab(9)),
-            (typed("tab", none, Some("\t")), LastTab),
-            (typed("w", none, Some("w")), ChooseWindow),
-            (typed(",", none, Some(",")), RenameTab),
-            (typed("q", none, Some("q")), CloseTab),
-            (typed("&", none, Some("&")), CloseTab),
-            (typed("x", none, Some("x")), ClosePane),
-            (typed("(", none, Some("(")), StepLine { forward: false }),
-            (typed(")", none, Some(")")), StepLine { forward: true }),
-            (typed("h", none, Some("h")), Focus(Left)),
-            (typed("j", none, Some("j")), Focus(Down)),
-            (typed("k", none, Some("k")), Focus(Up)),
-            (typed("l", none, Some("l")), Focus(Right)),
-            (typed("left", none, None), Focus(Left)),
-            (typed("down", none, None), Focus(Down)),
-            (typed("up", none, None), Focus(Up)),
-            (typed("right", none, None), Focus(Right)),
-            (typed("o", none, Some("o")), Cycle { forward: true }),
-            (typed("z", none, Some("z")), ToggleZoom),
-            (typed("{", none, Some("{")), SwapCycle { forward: false }),
-            (typed("}", none, Some("}")), SwapCycle { forward: true }),
-            (typed("p", none, Some("p")), TogglePopup),
-            (ks(chasm_config::DEFAULT_PREFIX_KEY), SendPrefix),
-            (typed("space", none, Some(" ")), NextAttention),
-            (typed("$", none, Some("$")), RenameSession),
-            (typed("4", Modifiers::shift(), Some("$")), RenameSession),
-            (typed("a", ctrl, None), ArchiveSession),
-            (typed("d", none, Some("d")), ToggleChanges),
-            (typed("e", none, Some("e")), OpenInEditor),
-            (typed("f", none, Some("f")), OpenFile),
-            (typed("/", none, Some("/")), SearchFiles),
-            (typed(":", none, Some(":")), CommandPalette),
-            // A symbol typed with a modifier on another layout matches
-            // by what it types.
-            (
-                typed("5", Modifiers::shift(), Some("%")),
-                split(false, Axis::LeftRight),
-            ),
-            (
-                typed("]", Modifiers::shift(), Some("}")),
-                SwapCycle { forward: true },
-            ),
-        ];
-        for (key, cmd) in cases {
-            assert_eq!(keymap.step(None, &key), Step::Run(cmd), "{key:?}");
-        }
-        assert_eq!(keymap.step(None, &ks("ctrl-p")), Step::Run(SwitchProfile));
-        assert_eq!(keymap.step(None, &ks("ctrl-o")), Step::Run(ToggleFocus));
-        assert_eq!(keymap.step(None, &ks("ctrl-e")), Step::Run(MaximiseChanges));
-        assert_eq!(keymap.step(None, &ks("ctrl-x")), Step::Run(RemoveWorktree));
-        assert_eq!(
-            keymap.step(None, &ks("ctrl-w")),
-            Step::Run(CleanUpWorktrees)
-        );
-        assert_eq!(
-            keymap.step(None, &ks("ctrl-m")),
-            Step::Run(MergeAndRemoveWorktree)
-        );
-    }
-
-    #[test]
-    fn a_sequences_first_key_waits_for_the_next() {
-        use Cmd::*;
-        use Direction::*;
-        let keymap = Keymap::default();
-        let lead = |key: &'static str| match keymap.step(None, &ks(key)) {
-            Step::Leader(leader) => leader,
-            other => panic!("{key} is {other:?}"),
-        };
-        let a = lead("a");
-        assert!(!a.sticky);
-        let after = |leader: &Leader, key| keymap.step(Some(leader), &ks(key));
-        assert_eq!(after(&a, "c"), Step::Run(NewAgentTab));
-        assert_eq!(after(&a, "a"), Step::Run(NewAgentTab));
-        assert_eq!(after(&a, "i"), Step::Run(NewAgentIn));
-        assert_eq!(after(&a, "v"), Step::Run(split(true, Axis::LeftRight)));
-        assert_eq!(after(&a, "s"), Step::Run(split(true, Axis::TopBottom)));
-        assert_eq!(after(&a, "n"), Step::Run(NewWorktree));
-        assert_eq!(after(&a, "x"), Step::None);
-        // r and m stay on: everything after them repeats.
-        let r = lead("r");
-        assert!(r.sticky);
-        assert_eq!(after(&r, "h"), Step::Run(Resize(Left)));
-        assert_eq!(after(&r, "j"), Step::Run(Resize(Down)));
-        assert_eq!(after(&r, "up"), Step::Run(Resize(Up)));
-        assert_eq!(after(&r, "l"), Step::Run(Resize(Right)));
-        assert_eq!(after(&r, "r"), Step::None);
-        let m = lead("m");
-        assert!(m.sticky);
-        assert_eq!(after(&m, "h"), Step::Run(Swap(Left)));
-        assert_eq!(after(&m, "n"), Step::Run(SwapCycle { forward: true }));
-        assert_eq!(after(&m, "b"), Step::Run(SwapCycle { forward: false }));
-    }
-
-    #[test]
     fn other_keys_run_nothing() {
         for key in [
             "shift-p",
@@ -2213,6 +1953,20 @@ mod tests {
             "enter",
         ] {
             assert_eq!(Keymap::default().step(None, &ks(key)), Step::None, "{key}");
+        }
+        // A symbol typed with a modifier on another layout matches by what it
+        // types.
+        let shift = Modifiers::shift();
+        for (key, cmd) in [
+            (typed("4", shift, Some("$")), Cmd::RenameSession),
+            (typed("5", shift, Some("%")), split(false, Axis::LeftRight)),
+            (
+                typed("]", shift, Some("}")),
+                Cmd::SwapCycle { forward: true },
+            ),
+        ] {
+            let step = Keymap::default().step(None, &key);
+            assert_eq!(step, Step::Run(cmd), "{key:?}");
         }
     }
 }

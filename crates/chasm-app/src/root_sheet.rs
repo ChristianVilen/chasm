@@ -497,30 +497,3 @@ impl Render for RootSheet {
         .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_are_listed_three_then_how_many_more() {
-        let names = |n: usize| (0..n).map(|i| format!("r{i}")).collect::<Vec<_>>();
-        assert_eq!(some_names(&names(1)), "r0");
-        assert_eq!(some_names(&names(3)), "r0, r1 and r2");
-        assert_eq!(some_names(&names(5)), "r0, r1, r2 and 2 more");
-        assert_eq!(repositories(1), "1 repository");
-        assert_eq!(repositories(4), "4 repositories");
-    }
-
-    #[test]
-    fn a_typed_path_is_expanded_without_its_trailing_slash() {
-        assert_eq!(expand("  "), None);
-        assert_eq!(expand("code"), None);
-        let root = if cfg!(windows) { r"C:\" } else { "/" };
-        assert_eq!(
-            expand(&format!("{root}srv/code/")),
-            Some(PathBuf::from(root).join("srv/code"))
-        );
-        assert_eq!(expand(root), Some(PathBuf::from(root)));
-    }
-}

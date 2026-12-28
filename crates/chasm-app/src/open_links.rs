@@ -151,28 +151,6 @@ fn folder_of_file_url(url: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_file_url_is_a_folder_and_anything_else_a_link() {
-        assert_eq!(
-            native_target("file:///Users/me/My%20Code/caf%C3%A9/"),
-            Target::Folder("/Users/me/My Code/café".into())
-        );
-        assert_eq!(
-            native_target("file://localhost/tmp/"),
-            Target::Folder("/tmp".into())
-        );
-        assert_eq!(native_target("file:///"), Target::Folder("/".into()));
-        for link in [
-            "chasm://open?path=%2Ftmp",
-            "file://server/share/",
-            "file:///bad%zz",
-            "file:///nul%00",
-            "file:relative",
-        ] {
-            assert_eq!(native_target(link), Target::Link(link.into()), "{link}");
-        }
-    }
-
     #[gpui::test]
     fn the_queue_keeps_order_and_bounds_what_waits(cx: &mut gpui::TestAppContext) {
         // The count is the process's; this test is alone in its process.

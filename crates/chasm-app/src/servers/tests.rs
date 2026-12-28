@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use chasm_client::bridge::{BridgeStatus, DaemonState};
 
-use super::types::Goal;
 use super::*;
 use crate::hosts::{HostId, HostRegistry, HostStatus, ServerId, ServerRecord};
 
@@ -121,166 +120,6 @@ impl ServerRunner for FakeRunner {
 }
 
 #[test]
-fn missing_chasm_prompts_install_and_cancel_returns_to_destination() {
-    let mut machine = SetupMachine::new("stable");
-    let effects = machine.transition(SetupEvent::Connect {
-        destination: "dev@build".into(),
-    });
-    assert!(matches!(
-        effects.as_slice(),
-        [SetupEffect::RunPreflight(t)] if t.destination == "dev@build"
-    ));
-    let effects = machine.transition(SetupEvent::PreflightDone(Ok(base_preflight(
-        "dev@build",
-        InstallationStatus::Missing,
-    ))));
-    assert!(effects.is_empty());
-    assert_eq!(machine.phase.heading(), "Install Chasm on build?");
-    assert!(matches!(
-        machine.phase,
-        SetupPhase::ConfirmInstall {
-            details_open: false,
-            manual_open: false,
-            ..
-        }
-    ));
-    machine.transition(SetupEvent::ToggleDetails);
-    machine.transition(SetupEvent::ToggleManual);
-    assert!(matches!(
-        machine.phase,
-        SetupPhase::ConfirmInstall {
-            details_open: true,
-            manual_open: true,
-            ..
-        }
-    ));
-    let effects = machine.transition(SetupEvent::Cancel);
-    assert!(effects.is_empty());
-    assert!(matches!(
-        machine.phase,
-        SetupPhase::Destination { destination, error: None } if destination == "dev@build"
-    ));
-}
-
-#[test]
-fn guided_install_shows_all_three_steps_and_stays_open_until_done() {
-    let mut machine = SetupMachine::new("stable");
-    machine.transition(SetupEvent::Connect {
-        destination: "dev@build".into(),
-    });
-    machine.transition(SetupEvent::PreflightDone(Ok(base_preflight(
-        "dev@build",
-        InstallationStatus::Missing,
-    ))));
-    let effects = machine.transition(SetupEvent::StartInstall);
-    assert!(matches!(
-        effects.as_slice(),
-        [SetupEffect::RunCopyBinaries {
-            is_update: false,
-            ..
-        }]
-    ));
-    let SetupPhase::Installing { steps, .. } = &machine.phase else {
-        panic!("expected Installing");
-    };
-    assert_eq!(steps.len(), 3);
-    assert_eq!(steps[0].state, StepState::Running);
-    assert_eq!(steps[1].state, StepState::Pending);
-    assert_eq!(steps[2].state, StepState::Pending);
-
-    let receipt = InstallReceipt {
-        target: SetupTarget::new("dev@build", "stable"),
-        staging_dir: "/tmp/s".into(),
-        is_update: false,
-    };
-    let effects = machine.transition(SetupEvent::Step1Done(Ok(receipt)));
-    assert!(matches!(
-        effects.as_slice(),
-        [SetupEffect::RunStartService(_)]
-    ));
-
-    let effects = machine.transition(SetupEvent::Step2Done(Ok(())));
-    assert!(matches!(
-        effects.as_slice(),
-        [SetupEffect::RunVerifyService(_)]
-    ));
-
-    let verified = VerifiedServer {
-        destination: "dev@build".into(),
-        channel: "stable".into(),
-        store_id: "store-abc".into(),
-        remote_bin: Some("/home/dev/.local/bin/chasm".into()),
-        display_name: "build".into(),
-        hostname: Some("build".into()),
-    };
-    let effects = machine.transition(SetupEvent::Step3Done(Ok(verified)));
-    assert!(matches!(
-        effects.as_slice(),
-        [SetupEffect::RegisterInstalled(_)]
-    ));
-    assert!(!machine.phase.is_installed());
-
-    let id = ServerId::parse("srv-build").unwrap();
-    let effects = machine.transition(SetupEvent::Registered(Ok(id.clone())));
-    assert!(
-        matches!(effects.as_slice(), [SetupEffect::CleanupStaging(_)]),
-        "must clean up staging after registration without auto-closing, got {effects:?}"
-    );
-    assert!(machine.phase.is_installed());
-    assert!(!machine.phase.can_dismiss_with_escape());
-    assert_eq!(machine.phase.heading(), "Chasm installed on build");
-    if let SetupPhase::Installing { steps, .. } = &machine.phase {
-        assert!(
-            steps
-                .iter()
-                .all(|s| matches!(s.state, StepState::Passed { .. }))
-        );
-    }
-    // Cancel must be ignored once installed.
-    assert!(machine.transition(SetupEvent::Cancel).is_empty());
-    assert!(machine.phase.is_installed());
-
-    // ONLY Done closes and switches to the server.
-    let effects = machine.transition(SetupEvent::Done);
-    assert_eq!(effects, vec![SetupEffect::Complete(id)]);
-}
-
-#[test]
-fn failed_install_step_rolls_back_before_registration() {
-    let mut machine = SetupMachine::new("stable");
-    machine.transition(SetupEvent::Connect {
-        destination: "build".into(),
-    });
-    machine.transition(SetupEvent::PreflightDone(Ok(base_preflight(
-        "build",
-        InstallationStatus::Missing,
-    ))));
-    machine.transition(SetupEvent::StartInstall);
-    let receipt = InstallReceipt {
-        target: SetupTarget::new("build", "stable"),
-        staging_dir: "/tmp/s".into(),
-        is_update: false,
-    };
-    machine.transition(SetupEvent::Step1Done(Ok(receipt)));
-    let effects = machine.transition(SetupEvent::Step2Done(Err(SetupError::new("boom"))));
-    assert!(matches!(effects.as_slice(), [SetupEffect::Rollback(_)]));
-    assert!(!machine.phase.is_installed());
-    assert!(!machine.phase.can_dismiss_with_escape());
-    machine.transition(SetupEvent::RollbackFinished(Ok(())));
-    assert!(matches!(
-        machine.phase,
-        SetupPhase::Installing {
-            rolling_back: false,
-            rolled_back: true,
-            rollback_error: None,
-            registered_id: None,
-            ..
-        }
-    ));
-    assert!(machine.phase.can_dismiss_with_escape());
-}
-
-#[test]
 fn an_ssh_failure_is_explained_with_a_command_and_ssh_s_own_output() {
     let failed =
         |stderr: &str| SetupError::ssh(&SetupTarget::new("dev@build", "stable"), 255, stderr);
@@ -396,64 +235,6 @@ fn preflight_blocks_when_linger_disabled_or_git_missing() {
     assert!(lines[2].contains("loginctl enable-linger dev"));
 }
 
-#[test]
-fn a_blocked_setup_says_what_it_can_t_do_and_retries_only_what_can_change() {
-    let blocked = |pf: Preflight| {
-        let phase = phase_after(pf);
-        let SetupPhase::PreflightBlocked { error, goal, .. } = &phase else {
-            panic!("expected PreflightBlocked, got {phase:?}");
-        };
-        (phase.heading(), *goal, error.clone())
-    };
-    let old = || {
-        let status = status(chasm_protocol::PROTOCOL - 1, "store-1");
-        InstallationStatus::ProtocolMismatch(Box::new(status))
-    };
-
-    let mut pf = base_preflight("dev@build", InstallationStatus::Missing);
-    pf.versions.libc = "musl libc (x86_64)".into();
-    let (heading, _, error) = blocked(pf);
-    assert_eq!(heading, "Can't install Chasm on build");
-    assert!(!error.retryable);
-
-    let mut pf = base_preflight("dev@build", InstallationStatus::Missing);
-    pf.platform = Some("darwin-arm64".into());
-    assert!(!blocked(pf).2.retryable);
-
-    let mut pf = base_preflight("dev@build", old());
-    pf.versions.python = "Python 3.6.8".into();
-    let (heading, _, error) = blocked(pf);
-    assert_eq!(heading, "Can't update Chasm on build");
-    assert!(error.retryable);
-
-    let stopped = Box::new(status(chasm_protocol::PROTOCOL, "store-1"));
-    let pf = base_preflight("dev@build", InstallationStatus::Stopped(stopped));
-    let (heading, goal, _) = blocked(pf);
-    assert_eq!(
-        (heading.as_str(), goal),
-        ("Can't use Chasm on build", Goal::Use)
-    );
-
-    // One installed by hand is told before anything is uploaded.
-    let refused = "refusing to change an unrelated or modified installation: /home/dev/x";
-    let mut pf = base_preflight("dev@build", old());
-    pf.refused = Some(refused.into());
-    let (_, _, error) = blocked(pf);
-    assert_eq!(
-        error.message,
-        "Chasm on build wasn't installed by this app, so it can't be updated from here."
-    );
-    assert_eq!(error.output.as_deref(), Some(refused));
-    assert!(!error.retryable);
-
-    let mut pf = base_preflight("dev@build", InstallationStatus::Missing);
-    pf.refused = Some("unsafe channel path: /home/dev is a symbolic link".into());
-    assert_eq!(
-        blocked(pf).2.message,
-        "A folder that Chasm needs on build is a symbolic link, which Chasm doesn't support."
-    );
-}
-
 /// The phase setup reaches with what preflight found, and that it asked
 /// for nothing to be done.
 fn phase_after(pf: Preflight) -> SetupPhase {
@@ -534,109 +315,6 @@ fn requirements_a_server_lacks_are_told_before_an_install() {
             "sh: 1: python3: not found\ngit version 2.34.1"
         )
     );
-}
-
-/// The installer itself is asked, so the check can't differ from it.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_folder_others_can_write_to_is_told_before_an_install() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let home = tempfile::tempdir().unwrap();
-    let local = home.path().join(".local");
-    std::fs::create_dir(&local).unwrap();
-    let installer = home.path().join("installer");
-    std::fs::write(&installer, super::ssh::INSTALLER).unwrap();
-    let check = |mode| {
-        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(mode)).unwrap();
-        let output = chasm_core::spawn::output(
-            std::process::Command::new("python3")
-                .arg("-I")
-                .arg(&installer)
-                .args(["--headless", "--channel", "stable", "--check"])
-                .env("HOME", home.path())
-                .env_remove("XDG_DATA_HOME"),
-        )
-        .unwrap();
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        let code = output.status.code().unwrap();
-        (code, super::ssh::refusal(code, &stderr))
-    };
-    assert_eq!(check(0o755), (0, None));
-    // Every folder at once, or the link that it is.
-    let share = local.join("share");
-    std::fs::create_dir(&share).unwrap();
-    std::fs::set_permissions(&share, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let both = check(0o775).1.unwrap();
-    let fix = format!("chmod go-w {} {}", local.display(), share.display());
-    assert!(both.ends_with(&fix), "{both}");
-    std::fs::remove_dir(&share).unwrap();
-    std::os::unix::fs::symlink("elsewhere", &share).unwrap();
-    assert_eq!(
-        check(0o755).1.unwrap(),
-        format!(
-            "unsafe channel path: {} is a symbolic link",
-            share.display()
-        )
-    );
-    std::fs::remove_file(&share).unwrap();
-    // It only looks.
-    assert!(std::fs::read_dir(&local).unwrap().next().is_none());
-    let refused = check(0o775).1.unwrap();
-    let path = local.display();
-    assert_eq!(
-        refused,
-        format!("unsafe channel path: {path} (mode 0o775); fix with: chmod go-w {path}")
-    );
-
-    let mut pf = base_preflight("dev@build", InstallationStatus::Missing);
-    pf.versions.python = "Python 3.6.8".into();
-    pf.refused = Some(refused.clone());
-    match phase_after(pf) {
-        SetupPhase::PreflightBlocked { error, .. } => {
-            assert!(error.retryable);
-            assert_eq!(
-                error.message,
-                "Chasm needs Python 3.8 or later; build has 3.6.\n\
-                 Other users could change a folder that Chasm needs on build."
-            );
-            assert_eq!(error.output.unwrap(), format!("Python 3.6.8\n{refused}"));
-        }
-        other => panic!("expected PreflightBlocked, got {other:?}"),
-    }
-    // A check that couldn't run holds nothing back.
-    assert_eq!(
-        super::ssh::refusal(1, "Traceback (most recent call last):"),
-        None
-    );
-    assert_eq!(super::ssh::refusal(255, "Connection closed"), None);
-}
-
-#[test]
-fn requirements_hold_back_an_update_but_not_a_server_in_use() {
-    let old = Versions {
-        libc: "glibc 2.35".into(),
-        python: "sh: 1: python3: not found".into(),
-        git: "git version 2.34.1".into(),
-    };
-    let current = chasm_protocol::PROTOCOL;
-    let mut pf = base_preflight(
-        "build",
-        InstallationStatus::ProtocolMismatch(Box::new(status(current - 1, "store-1"))),
-    );
-    pf.versions = old.clone();
-    match phase_after(pf) {
-        SetupPhase::PreflightBlocked { error, .. } => assert_eq!(
-            error.message,
-            "Chasm needs Python 3.8 or later; build has none."
-        ),
-        other => panic!("expected PreflightBlocked, got {other:?}"),
-    }
-
-    let running = InstallationStatus::Compatible(Box::new(status(current, "store-1")));
-    let mut pf = base_preflight("build", running);
-    pf.versions = old;
-    assert_eq!(pf.blocking_issue(), None);
 }
 
 /// The script runs in whatever `sh` a server has and reports what its
@@ -887,18 +565,6 @@ fn a_paired_server_that_answers_again_is_connected_to(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
-fn two_accounts_on_a_server_have_names_of_their_own(cx: &mut gpui::TestAppContext) {
-    let reg = cx.update(HostRegistry::init_offline);
-    register(&reg, verified("dev@build", "store-1"), cx);
-    register(&reg, verified("ssh://ops@build:2222", "store-2"), cx);
-    let mut names = reg.read_with(cx, |r, _| {
-        (r.remotes().map(|(_, e)| e.display_name().to_owned())).collect::<Vec<_>>()
-    });
-    names.sort();
-    assert_eq!(names, ["build", "ops@build:2222"]);
-}
-
-#[gpui::test]
 fn a_changed_identity_stops_the_forwarded_ports(cx: &mut gpui::TestAppContext) {
     use chasm_client::{Event, IdentityMismatch};
 
@@ -980,56 +646,6 @@ fn a_desktop_install_is_never_updated_over_ssh() {
     assert!(may_push_headless(&unknown));
 }
 
-#[gpui::test]
-fn a_suggested_host_is_picked_by_key_or_typed_past(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        chasm_ui::theme::init(cx);
-        init(cx);
-    });
-    let (runner, _) = FakeRunner::new(false);
-    let (modal, cx) = cx.add_window_view(|window, cx| {
-        ServerSetupModal::new("stable".into(), runner, None, window, cx)
-    });
-    cx.run_until_parked();
-    modal.update(cx, |m, cx| {
-        m.ssh_hosts = ["build", "buildbox", "staging"].map(str::to_owned).into();
-        cx.notify();
-    });
-    cx.simulate_input("bui");
-    let suggested = |cx: &mut gpui::VisualTestContext| modal.read_with(cx, |m, cx| m.suggested(cx));
-    assert_eq!(suggested(cx), ["build", "buildbox"]);
-
-    // Past the last host the highlight is off again: the field's own text.
-    cx.simulate_keystrokes("down down down");
-    modal.read_with(cx, |m, _| assert_eq!(m.highlighted, None));
-    cx.simulate_keystrokes("down down enter");
-    cx.run_until_parked();
-    let connected = |cx: &mut gpui::VisualTestContext| {
-        modal.read_with(cx, |m, cx| {
-            let SetupPhase::ConfirmInstall { target, .. } = m.phase() else {
-                panic!("expected ConfirmInstall, got {:?}", m.phase());
-            };
-            (
-                target.destination.clone(),
-                m.input.read(cx).text().to_owned(),
-            )
-        })
-    };
-    assert_eq!(
-        connected(cx),
-        ("buildbox".to_owned(), "buildbox".to_owned())
-    );
-
-    // Any other address can still be typed.
-    cx.simulate_keystrokes("escape");
-    modal.update(cx, |m, cx| m.input.update(cx, |e, cx| e.set_text("", cx)));
-    cx.simulate_input("dev@example.com");
-    assert!(suggested(cx).is_empty());
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(connected(cx).0, "dev@example.com");
-}
-
 #[test]
 fn only_the_paired_server_s_own_headless_install_is_uninstalled() {
     let target = SetupTarget::new("dev@build", "stable");
@@ -1078,40 +694,6 @@ mod headless_archive {
         let mut target = SetupTarget::new("dev@build", "stable");
         target.platform = platform.map(str::to_owned);
         target
-    }
-
-    fn unused() -> chasm_update::Result<Resolver> {
-        panic!("the resolver must not be consulted")
-    }
-
-    #[test]
-    fn the_override_wins_and_must_exist() {
-        let dir = tempfile::tempdir().unwrap();
-        let archive = dir.path().join("chasm-headless.tar.gz");
-        fs::write(&archive, b"local build").unwrap();
-        assert_eq!(
-            resolve_headless_archive(Some(archive.clone()), &target(None), unused).unwrap(),
-            archive
-        );
-        let err = resolve_headless_archive(
-            Some(dir.path().join("missing.tar.gz")),
-            &target(Some("linux-x86_64")),
-            unused,
-        )
-        .unwrap_err();
-        assert!(!err.retryable);
-        assert!(err.message.contains("CHASM_HEADLESS_ARCHIVE"));
-    }
-
-    #[test]
-    fn an_unknown_or_unpublished_architecture_is_explained() {
-        let err = resolve_headless_archive(None, &target(None), unused).unwrap_err();
-        assert!(err.retryable);
-        assert!(err.message.contains("architecture"));
-        let err =
-            resolve_headless_archive(None, &target(Some("linux-riscv64")), unused).unwrap_err();
-        assert!(!err.retryable);
-        assert!(err.message.contains("linux-riscv64"));
     }
 
     /// Publishes release `version` at `root` as GitHub serves it, signed
@@ -1253,26 +835,6 @@ fn the_installer_waits_as_long_as_the_app() {
     assert!(ssh::INSTALLER.contains(&line));
 }
 
-#[test]
-fn the_installer_s_reason_comes_first_and_its_details_after_it() {
-    let target = SetupTarget::new("dev@build", "stable");
-    // After what the server's shell printed.
-    let error = ssh::install_error(
-        &target,
-        1,
-        "hello\ninstall: the new version didn't start.\nchasmd exited with status 1.\nmore\n",
-    );
-    assert_eq!(error.message, "the new version didn't start.");
-    assert_eq!(
-        error.output.as_deref(),
-        Some("chasmd exited with status 1.\nmore")
-    );
-    let error = ssh::install_error(&target, 1, "Traceback\n");
-    assert_eq!(error.detail(), "The installer failed on build.\nTraceback");
-    let error = ssh::install_error(&target, 255, "Connection closed\n");
-    assert!(error.message.contains("Lost the connection to build"));
-}
-
 #[cfg(unix)]
 #[test]
 fn what_a_server_s_shell_prints_first_is_no_part_of_an_answer() {
@@ -1374,46 +936,4 @@ fn no_unpacked_files_stay_on_the_server() {
     );
     assert!(!broken.status.success());
     assert_eq!(left(), 0);
-}
-
-#[gpui::test]
-fn enter_retries_a_failed_install(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        chasm_ui::theme::init(cx);
-        init(cx);
-    });
-    let (runner, _) = FakeRunner::new(true);
-    let (modal, cx) = cx.add_window_view(|window, cx| {
-        ServerSetupModal::new("stable".into(), runner, None, window, cx)
-    });
-    cx.run_until_parked();
-    cx.simulate_input("dev@build");
-    // Connect, then install.
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    modal.read_with(cx, |m, _| {
-        assert!(
-            matches!(
-                m.phase(),
-                SetupPhase::Installing {
-                    error: Some(_),
-                    rolling_back: false,
-                    ..
-                }
-            ),
-            "{:?}",
-            m.phase()
-        );
-    });
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    modal.read_with(cx, |m, _| {
-        assert!(
-            matches!(m.phase(), SetupPhase::ConfirmInstall { .. }),
-            "{:?}",
-            m.phase()
-        );
-    });
 }

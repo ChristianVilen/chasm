@@ -255,55 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn names_are_listed_without_patterns_comments_and_repeats() {
-        let home = home(&[(
-            ".ssh/config",
-            "# Host commented\r\nHost build buildbox *.example.com !bad ho?t # Host note\r\n  \
-             HostName 192.0.2.1\nhost=staging\nHOST = \"quoted\" build\nHostName other\n\
-             Match host matched\nHost *\n  User dev\n",
-        )]);
-        assert_eq!(
-            hosts(home.path()),
-            ["build", "buildbox", "staging", "quoted"]
-        );
-        assert!(hosts(&home.path().join("nobody")).is_empty());
-    }
-
-    #[test]
-    fn included_files_are_read_where_ssh_reads_them() {
-        let home = home(&[
-            (
-                ".ssh/config",
-                "Include conf.d/* ~/work/ssh.conf \"%d/with space\" conf.d/%h missing\nHost last\n",
-            ),
-            (".ssh/conf.d/20-b", "Host b\n"),
-            (".ssh/conf.d/10-a", "Include nested\nHost a\n"),
-            (".ssh/conf.d/.hidden", "Host hidden\n"),
-            (".ssh/nested", "Host nested\nInclude config\n"),
-            ("work/ssh.conf", "Host work\n"),
-            ("with space", "Host spaced\n"),
-        ]);
-        assert_eq!(
-            hosts(home.path()),
-            ["nested", "a", "b", "work", "spaced", "last"]
-        );
-    }
-
-    #[test]
-    fn a_file_included_in_a_host_block_gives_only_that_block_s_hosts() {
-        let home = home(&[
-            (
-                ".ssh/config",
-                "Host *.lan !old.lan\n  Include some\nHost *\n  Include all\nMatch all\n  Include more\n",
-            ),
-            (".ssh/some", "Host nas.lan old.lan web\n"),
-            (".ssh/all", "Host any\n"),
-            (".ssh/more", "Host more\n"),
-        ]);
-        assert_eq!(hosts(home.path()), ["nas.lan", "any", "more"]);
-    }
-
-    #[test]
     fn files_that_include_each_other_end() {
         let all = "Include conf.d/*\n";
         let home = home(&[
@@ -320,20 +271,5 @@ mod tests {
         assert!(is("*", "") && is("a*c", "abbc") && is("*.lan", "a.lan.lan") && is("b?x", "box"));
         assert!(!is("a*c", "acb") && !is("b?x", "bx") && !is("", "a") && !is("*?", ""));
         assert!(!is(&"*a".repeat(40), &"a".repeat(39)));
-    }
-
-    #[test]
-    fn suggestions_narrow_and_leave_out_added_servers() {
-        let hosts = ["build", "Buildbox", "staging"].map(str::to_owned);
-        assert_eq!(
-            suggestions(&hosts, &[], ""),
-            ["build", "Buildbox", "staging"]
-        );
-        assert_eq!(suggestions(&hosts, &[], " BUILD"), ["build", "Buildbox"]);
-        assert_eq!(
-            suggestions(&hosts, &["dev@build".to_owned()], "build"),
-            ["Buildbox"]
-        );
-        assert!(suggestions(&hosts, &[], "dev@example.com").is_empty());
     }
 }

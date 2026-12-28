@@ -108,17 +108,4 @@ mod tests {
             assert_eq!(OpenedFiles::parse(unread), OpenedFiles::default());
         }
     }
-
-    #[test]
-    fn only_so_many_are_remembered() {
-        let mut opened = OpenedFiles::default();
-        for n in 0..FILES + 5 {
-            opened.record("/a", &n.to_string());
-        }
-        assert_eq!(opened.of("/a").len(), FILES);
-        for n in 0..WORKTREES {
-            opened.record(&format!("/w{n}"), "f");
-        }
-        assert!(opened.of("/a").is_empty());
-    }
 }

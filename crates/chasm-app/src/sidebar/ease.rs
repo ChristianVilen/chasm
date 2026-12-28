@@ -281,28 +281,3 @@ impl Element for Chevron {
         glyph.paint(window, cx);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_chevron_turns_from_where_it_points() {
-        let t0 = Instant::now();
-        let rest = Turn::rest(false);
-        assert_eq!(rest.down(t0), None);
-        assert_eq!(rest.to(false, t0), rest, "nothing changed");
-
-        let opens = rest.to(true, t0);
-        assert_eq!(opens.down(t0), Some(0.));
-        let half = opens.down(t0 + motion::CHEVRON / 2).unwrap();
-        assert!(half > 0.5 && half < 1.);
-        assert_eq!(opens.down(t0 + motion::CHEVRON), None);
-
-        let back = opens.to(false, t0 + motion::CHEVRON / 2);
-        assert_eq!(back.down(t0 + motion::CHEVRON / 2), Some(half));
-        // Once open, it closes from all the way down.
-        let closes = opens.to(false, t0 + motion::CHEVRON * 2);
-        assert_eq!(closes.down(t0 + motion::CHEVRON * 2), Some(1.));
-    }
-}

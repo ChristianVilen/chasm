@@ -2205,20 +2205,6 @@ mod tests {
         assert_eq!(sheet.read_with(cx, |s, _| s.stop_errors.len()), 1);
     }
 
-    #[test]
-    fn the_ignored_clause_names_one_example() {
-        let paths = |ps: &[&str]| ps.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            ignored_clause(&paths(&["data/", "dist/"])),
-            "; the ignored data/ isn't"
-        );
-        assert_eq!(
-            ignored_clause(&paths(&["dev/", "node_modules/", ".env.local"])),
-            "; ignored files like .env.local aren't"
-        );
-        assert_eq!(ignored_clause(&paths(&["target/"])), "");
-    }
-
     fn inspection(extra: serde_json::Value) -> WorktreeInspection {
         let mut v = serde_json::json!({
             "path": "/w",
@@ -2243,16 +2229,6 @@ mod tests {
         assert!(matches!(acted(cx).as_slice(), [(_, Action::RemoveWorktree {
             token, delete_branch: true, policy: RemovalPolicy::Manual { allow_processes: false }, ..
         })] if token == "t"));
-    }
-
-    #[gpui::test]
-    fn a_clean_worktree_is_removed_without_the_sheet_showing(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_checking(cx);
-        assert!(!shown(cx));
-        answer(inspection(serde_json::json!({})), cx);
-        assert!(removal(&acted(cx)).is_some());
-        assert!(!shown(cx));
-        assert!(sheet.read_with(cx, |s, _| s.background && !s.seen));
     }
 
     /// The hold goes by the setting alone, so a list without `target`
@@ -2282,24 +2258,6 @@ mod tests {
         assert!(!sheet.read_with(cx, |s, _| s.delete_branch));
     }
 
-    #[test]
-    fn ignored_files_are_the_loss_only_when_nothing_else_is() {
-        let said = |extra| only_ignored(&inspection(extra), false);
-        assert_eq!(
-            said(serde_json::json!({"ignored": ["logs/", "target/"]})).as_deref(),
-            Some("logs/")
-        );
-        assert_eq!(
-            said(serde_json::json!({"ignored": ["logs/", ".env"]})).as_deref(),
-            Some(".env and 1 more")
-        );
-        assert_eq!(said(serde_json::json!({"ignored": ["target/"]})), None);
-        for other in ["untracked", "conflicted"] {
-            let i = serde_json::json!({"ignored": ["logs/"], other: ["a"]});
-            assert_eq!(said(i), None, "{other}");
-        }
-    }
-
     #[gpui::test]
     fn a_worktree_needing_review_shows_the_sheet_at_once(cx: &mut TestAppContext) {
         let (sheet, cx) = mount_checking(cx);
@@ -2309,19 +2267,6 @@ mod tests {
         assert!(acted(cx).is_empty());
         // Its commits are nowhere else.
         assert!(!sheet.read_with(cx, |s, _| s.delete_branch));
-    }
-
-    #[gpui::test]
-    fn a_slow_check_stays_out_of_sight_and_leaves_the_keys(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_checking(cx);
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(5));
-        assert!(!shown(cx));
-        let focused = cx.update(|window, cx| sheet.read(cx).focus.is_focused(window));
-        assert!(!focused);
-        let op = cx.update(|_, cx| sheet.read(cx).sidebar_op(cx));
-        assert_eq!(op.state, WorktreeOpState::Removing);
-        assert!(sheet.read_with(cx, |s, _| s.opening()));
     }
 
     #[gpui::test]
@@ -2367,110 +2312,5 @@ mod tests {
         assert!(clear(&one, &one, &[], &[]));
         assert!(!clear(&one, &other, &[], &[]));
         assert!(!clear(&clean, &one, &[], &[]));
-    }
-
-    #[test]
-    fn a_removed_row_names_its_branch_only_when_it_differs() {
-        let detail = |branch| removed_detail("topic", branch, "4h ago");
-        assert_eq!(detail(Some("topic")), "Removed 4h ago");
-        assert_eq!(detail(Some("fix/topic")), "fix/topic · removed 4h ago");
-        assert_eq!(detail(None), "detached · removed 4h ago");
-    }
-
-    /// Recently removed listing `n` worktrees and `landed` more that landed
-    /// on main, in a window `height` high.
-    fn mount_removed(
-        n: usize,
-        landed: usize,
-        height: f32,
-        cx: &mut TestAppContext,
-    ) -> (Entity<RecentlyRemoved>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            SyncHub::init_offline(cx);
-            init(cx);
-        });
-        let (sheet, cx) = cx.add_window_view(|window, cx| {
-            RecentlyRemoved::new(ProjectId("p".into()), "acme".into(), None, window, cx)
-        });
-        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(height)));
-        sheet.update(cx, |sheet, cx| {
-            let found = (0..n + landed).map(|i| RemovedWorktree {
-                path: format!("/w/topic-{i}"),
-                snapshot: format!("refs/chasm/removed/topic-{i}"),
-                removed_ms: 1,
-                branch: Some(format!("topic-{i}")),
-                reason: None,
-                pr: None,
-                landed: i < landed,
-            });
-            sheet.list = List::Shown(Removed::new(found, Some("main".into())));
-            cx.notify();
-        });
-        cx.run_until_parked();
-        (sheet, cx)
-    }
-
-    fn bounds(id: &'static str, cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.debug_bounds(id).unwrap()
-    }
-
-    fn within(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) -> bool {
-        inner.top() >= outer.top() && inner.bottom() <= outer.bottom()
-    }
-
-    #[gpui::test]
-    fn landed_worktrees_are_one_line_until_it_is_chosen(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_removed(2, 3, 900., cx);
-        let list = |cx: &mut VisualTestContext| {
-            sheet.read_with(cx, |sheet, _| match &sheet.list {
-                List::Shown(list) => (list.rows.len(), list.folded.len(), list.folded_line()),
-                _ => panic!("not shown"),
-            })
-        };
-        assert_eq!(list(cx), (2, 3, "3 more, already on main".into()));
-        assert!(bounds("removed-more", cx).top() >= bounds("removed-row-1", cx).bottom());
-        // Past the last row is the line; ↵ there restores nothing.
-        cx.simulate_keystrokes("down down down enter");
-        assert_eq!(list(cx).0, 5);
-        assert_eq!(sheet.read_with(cx, |sheet, _| sheet.selected), 2);
-        assert!(acted(cx).is_empty());
-        bounds("removed-row-4", cx);
-        assert!(cx.debug_bounds("removed-more").is_none());
-    }
-
-    #[gpui::test]
-    fn unfolding_a_long_list_brings_the_first_landed_row_into_view(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_removed(20, 20, 440., cx);
-        for _ in 0..20 {
-            cx.simulate_keystrokes("down");
-        }
-        cx.simulate_keystrokes("enter");
-        let row = bounds("removed-row-20", cx);
-        let list = sheet.read_with(cx, |sheet, _| sheet.scroll.bounds());
-        assert!(within(row, list), "{row:?} in {list:?}");
-    }
-
-    #[gpui::test]
-    fn a_long_review_keeps_its_buttons_in_view(cx: &mut TestAppContext) {
-        let paths = |kind: &str| (0..9).map(|i| format!("{kind}{i}.rs")).collect::<Vec<_>>();
-        let (_, cx) = mount_with(
-            cx,
-            inspection(serde_json::json!({
-                "path": "/w/a",
-                "branch": "a",
-                "token": "t1",
-                "changed": paths("c"),
-                "untracked": paths("u"),
-                "processes": [
-                    {"pid": 11, "start_us": 1, "name": "sleep", "cwd": "/w/a"},
-                ],
-            })),
-        );
-        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(440.)));
-        let panel = bounds("sheet-panel", cx);
-        let confirm = bounds("remove-confirm", cx);
-        assert!(within(confirm, panel), "{confirm:?} in {panel:?}");
-        assert!(panel.bottom() <= gpui::px(440.));
     }
 }

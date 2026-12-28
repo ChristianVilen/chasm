@@ -41,7 +41,7 @@ use machine::SetupMachine;
 #[cfg(test)]
 pub use types::{CheckResult, InstallReceipt, VerifiedServer, Versions, may_uninstall};
 #[cfg(test)]
-use types::{SetupEffect, SetupEvent, SetupPhase, StepState};
+use types::{SetupEffect, SetupEvent, SetupPhase};
 
 actions!(server_setup, [Dismiss, Confirm, Next, Previous]);
 

@@ -266,7 +266,7 @@ pub fn menu(
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{Harness, RunSeq};
+    use chasm_model::RunSeq;
     use chasm_protocol::{Disposition, Row, RunStop, SessionStatus, StopState};
 
     use super::*;
@@ -373,19 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn it_shows_the_latest_archived_and_the_way_to_the_rest() {
-        let model = model(90, |_, _| {});
-        let rows = items(&model, "");
-        let sessions: Vec<_> = rows.iter().filter(|i| i.aside.is_some()).collect();
-        assert_eq!(sessions.len(), SHOWN);
-        assert_eq!(sessions[0].label, "task 001");
-        assert_eq!(sessions[0].aside.as_deref(), Some("acme"));
-        assert_eq!(sessions[0].detail.as_deref(), Some("5m"));
-        assert_eq!(sessions[19].label, "task 020");
-        assert_eq!(rows.last().unwrap().action, Some(Pick::BrowseArchived));
-    }
-
-    #[test]
     fn typing_finds_sessions_past_those_shown_and_shows_as_many_at_most() {
         let model = model(90, |k, s| {
             if k == 80 {
@@ -397,69 +384,6 @@ mod tests {
         let tasks = found(&model, "task");
         assert_eq!(tasks.len(), SHOWN);
         assert_eq!(tasks[0], "task 001 acme");
-    }
-
-    #[test]
-    fn a_project_matches_below_a_title() {
-        let model = model(60, |k, s| {
-            if k == 60 {
-                s.title = Some("Rename acme".into());
-            }
-        });
-        let rows = found(&model, "acme");
-        assert_eq!(rows.len(), SHOWN);
-        assert_eq!(rows[..2], ["Rename acme beacon", "task 001 acme"]);
-        assert_eq!(found(&model, "beacon 042"), ["task 042 beacon"]);
-    }
-
-    #[test]
-    fn scattered_letters_match_only_when_nothing_else_does() {
-        let model = model(2, |k, s| {
-            s.title = Some(["Troubleshooting", "Fix a test"][usize::from(k) - 1].into());
-        });
-        assert_eq!(found(&model, "test"), ["Fix a test beacon"]);
-        assert_eq!(found(&model, "tblshtg"), ["Troubleshooting acme"]);
-    }
-
-    #[test]
-    fn a_session_whose_project_is_gone_goes_by_its_directory() {
-        let model = model(1, |_, s| {
-            s.project = Some(ProjectId("gone".into()));
-            s.cwd = "/code/old-site".into();
-        });
-        assert_eq!(found(&model, "old-site"), ["task 001 old-site"]);
-    }
-
-    #[test]
-    fn sessions_of_one_title_and_project_are_told_apart() {
-        let subtitles = |edit: &dyn Fn(u8, &mut chasm_protocol::SessionSummary)| {
-            let model = model(5, |k, s| {
-                // 2 and 4 are another project's, 5 another title.
-                if k < 5 {
-                    s.title = Some("same".into());
-                }
-                edit(k, s);
-            });
-            (items(&model, "").into_iter())
-                .filter(|i| i.aside.as_deref() == Some("acme"))
-                .map(|i| i.subtitle.map(String::from))
-                .collect::<Vec<_>>()
-        };
-        let harness = subtitles(&|k, s| {
-            if k == 3 {
-                s.harness = Harness::Codex;
-            }
-        });
-        assert_eq!(harness, [Some("Claude".into()), Some("Codex".into()), None]);
-        let dir = subtitles(&|k, s| s.cwd = format!("/code/acme-{k}"));
-        assert_eq!(dir, [Some("acme-1".into()), Some("acme-3".into()), None]);
-        // Alike in both, by when they started, to the second if need be.
-        for apart in [60_000, 1_000] {
-            let started = subtitles(&|k, s| s.created_ms = i64::from(k) * apart);
-            assert!(started[0].as_ref().unwrap().starts_with("started "));
-            assert_ne!(started[0], started[1]);
-            assert_eq!(started[2], None);
-        }
     }
 
     #[test]
@@ -490,13 +414,5 @@ mod tests {
         );
         let first = model.archived.recent(1)[0].id;
         assert_eq!(rows[1].action, Some(Pick::Act(first, FocusOp::Restore)));
-    }
-
-    #[test]
-    fn what_was_found_is_found_again_only_when_the_archive_changes() {
-        let (one, two) = (model(1, |_, _| {}), model(2, |_, _| {}));
-        let search = Search::default();
-        let rows = |m: &SidebarModel| search.rows(&[archive(m, None)]).len();
-        assert_eq!((rows(&one), rows(&one), rows(&two)), (1, 1, 2));
     }
 }

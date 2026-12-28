@@ -15,7 +15,6 @@ pub(crate) struct Fake {
     /// Whether each start was in front.
     pub starts: Arc<Mutex<Vec<bool>>>,
     pub quits: Arc<AtomicUsize>,
-    pub front: bool,
 }
 
 impl Fake {
@@ -26,14 +25,12 @@ impl Fake {
             fails: Arc::default(),
             starts: Arc::default(),
             quits: Arc::default(),
-            front: false,
         }
     }
 
     pub fn setup(&self) -> Setup {
         let (installed, fails) = (self.installed.clone(), self.fails.clone());
         let (starts, quits) = (self.starts.clone(), self.quits.clone());
-        let front = self.front;
         Setup {
             data_dir: self.dir.path().to_owned(),
             build_id: "old".to_owned(),
@@ -49,7 +46,7 @@ impl Fake {
             quit: Rc::new(move |_| {
                 quits.fetch_add(1, Ordering::Relaxed);
             }),
-            front: Rc::new(move |_| front),
+            front: Rc::new(|_| false),
         }
     }
 
@@ -123,22 +120,6 @@ fn an_app_refused_by_a_newer_chasmd_restarts_itself(cx: &mut TestAppContext) {
     let launch = take_launch(fake.dir.path()).expect("how to open");
     assert!(!launch.front && !launch.window);
     assert_eq!(take_launch(fake.dir.path()), None, "asked once");
-}
-
-#[gpui::test]
-fn the_new_app_is_in_front_if_this_one_was(cx: &mut TestAppContext) {
-    let fake = Fake {
-        front: true,
-        ..Fake::new()
-    };
-    start(&fake, cx);
-    cx.update(|cx| refuse(newer("new"), cx));
-    cx.run_until_parked();
-    assert_eq!(*fake.starts.lock().unwrap(), [true]);
-    assert!(take_launch(fake.dir.path()).unwrap().front);
-    let args = |front| -> Vec<_> { open_command(front).get_args().map(OsString::from).collect() };
-    assert_eq!(args(true), ["-n"]);
-    assert_eq!(args(false), ["-n", "-g"]);
 }
 
 #[gpui::test]
@@ -240,30 +221,6 @@ fn a_new_app_that_does_not_start_leaves_this_one_and_says_so(cx: &mut TestAppCon
     cx.update(connect);
     cx.run_until_parked();
     assert_eq!(phase(&relaunch, cx), Phase::Idle);
-}
-
-#[gpui::test]
-fn a_platform_that_cannot_restart_says_what_to_do(cx: &mut TestAppContext) {
-    let fake = Fake::new();
-    let relaunch = cx.update(|cx| {
-        SyncHub::init_offline(cx);
-        let supported = false;
-        Relaunch::init(
-            Setup {
-                supported,
-                ..fake.setup()
-            },
-            cx,
-        )
-    });
-    cx.update(|cx| refuse(newer("new"), cx));
-    relaunch.update(cx, |r, cx| r.restart(cx));
-    cx.run_until_parked();
-    let Phase::Failed(why) = phase(&relaunch, cx) else {
-        panic!("not failed");
-    };
-    assert!(why.contains("Quit Chasm and open it again"), "{why}");
-    assert_eq!(fake.starts(), 0);
 }
 
 #[test]

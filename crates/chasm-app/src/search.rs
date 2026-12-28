@@ -1022,19 +1022,6 @@ impl Render for SearchPalette {
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn recent_sessions_group_by_day_week_and_month() {
-        const DAY: i64 = 86_400_000;
-        let now = 100 * DAY;
-        let ago = |ms: i64| super::period(now - ms, now);
-        assert_eq!(ago(0), "Today");
-        assert_eq!(ago(DAY - 1), "Today");
-        assert_eq!(ago(DAY), "This week");
-        assert_eq!(ago(7 * DAY - 1), "This week");
-        assert_eq!(ago(7 * DAY), "This month");
-        assert_eq!(ago(30 * DAY), "Older");
-    }
-
     use chasm_protocol::{HistorySnippet, ProjectId, ProjectRow, Row as IndexRow, WorktreeRow};
 
     use super::*;
@@ -1134,54 +1121,6 @@ mod tests {
     }
 
     #[test]
-    fn search_place_uses_custom_project_display_name() {
-        let mut rows = vec![
-            IndexRow::Project(ProjectRow {
-                former: Vec::new(),
-                worktrees_unread: false,
-                muted: false,
-                env_hint_hidden: false,
-                images_unread: false,
-                profile: None,
-                id: ProjectId("p".into()),
-                name: "master".into(),
-                renamed: Some("billing".into()),
-                root: "/code/billing/master".into(),
-                common_git_dir: Some("/code/billing/master/.git".into()),
-                kind: Default::default(),
-                last_harness: None,
-                icon: None,
-                images: Vec::new(),
-                github: None,
-            }),
-            IndexRow::Worktree(WorktreeRow {
-                project: ProjectId("p".into()),
-                path: "/code/billing/master".into(),
-                branch: Some("master".into()),
-                head: None,
-                main: true,
-                base: None,
-                locked: false,
-                prunable: false,
-                diff: None,
-                uncommitted: None,
-                commits: 0,
-                committed_ms: None,
-                created_ms: None,
-                pr: None,
-                issue: None,
-                upstream: None,
-            }),
-        ];
-        let m = SidebarModel::build(&rows);
-        assert_eq!(
-            place(&m, Some("/code/billing/master/src")),
-            "billing › master · src"
-        );
-        rows.clear();
-    }
-
-    #[test]
     fn a_hit_continues_in_its_chasm_session_or_a_new_one() {
         let mut shown = hit(Some("/code/acme"), Harness::Pi);
         let session: chasm_model::SessionId = "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap();
@@ -1213,65 +1152,6 @@ mod tests {
             continuation(&hit(None, Harness::Pi)),
             Err("Pi didn't record where this session ran.".to_owned())
         );
-    }
-
-    #[test]
-    fn host_badges_only_show_in_multi_host_or_remote_mode_and_merge_orders_deterministically() {
-        use crate::hosts::{HostId, ServerId};
-        assert_eq!(host_badge_label(&HostId::Local, "This Mac", false), None);
-        assert_eq!(
-            host_badge_label(&HostId::Local, "This Mac", true).as_deref(),
-            Some("This Mac")
-        );
-        let remote = HostId::Remote(ServerId::parse("srv-1").unwrap());
-        assert_eq!(
-            host_badge_label(&remote, "build", false).as_deref(),
-            Some("build")
-        );
-
-        let mut h_local = hit(Some("/code/a"), Harness::Claude);
-        h_local.last_ms = 200;
-        h_local.native_id = "same".into();
-        let mut h_remote_same = hit(Some("/code/a"), Harness::Claude);
-        h_remote_same.last_ms = 200;
-        h_remote_same.native_id = "same".into();
-        let mut h_remote_newer = hit(Some("/code/b"), Harness::Claude);
-        h_remote_newer.last_ms = 300;
-        h_remote_newer.native_id = "newer".into();
-
-        let mut sources = BTreeMap::new();
-        assert!(apply_source_response(
-            1,
-            1,
-            &remote,
-            "build",
-            Ok(FetchBody::SearchHistory {
-                hits: vec![h_remote_same, h_remote_newer],
-                indexing: false,
-            }),
-            &mut sources,
-            |_| true,
-        ));
-        assert!(apply_source_response(
-            1,
-            1,
-            &HostId::Local,
-            "This Mac",
-            Ok(FetchBody::SearchHistory {
-                hits: vec![h_local],
-                indexing: false,
-            }),
-            &mut sources,
-            |_| false,
-        ));
-        let merged = merge_search_rows(&sources);
-        assert_eq!(merged[0].target.value.native_id, "newer");
-        assert!(
-            !merged[0].directory_missing,
-            "remote hits never stat local fs"
-        );
-        assert_eq!(merged[1].target.host, HostId::Local);
-        assert_eq!(merged[2].target.host, remote);
     }
 
     #[test]

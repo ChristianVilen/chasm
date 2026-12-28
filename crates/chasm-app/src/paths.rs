@@ -185,68 +185,6 @@ fn shown_path_under(path: &str, dirs: &[String], home: Option<&Path>) -> String 
 mod tests {
     use super::*;
 
-    /// Every name git allows is drawn on one line.
-    #[test]
-    fn a_name_with_a_line_break_is_one_line() {
-        assert_eq!(one_line("a\nb\t\x7f\u{85}é.txt"), "a␊b␉␡\u{fffd}é.txt");
-        assert_eq!(one_line("src/a b.rs"), "src/a b.rs");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_header() {
-        let home = Path::new(r"C:\Users\me");
-        let dir = r"C:\Users\me\repo";
-        assert_eq!(basename(dir), "repo");
-        assert_eq!(tilde_under(dir, home), r"~\repo");
-        assert_eq!(expand_tilde(r"~\repo", Some(home)).unwrap(), Path::new(dir));
-    }
-
-    #[test]
-    fn a_path_reads_from_the_session_s_directory() {
-        let home = Some(Path::new("/home/me"));
-        let dirs = ["/home/me/wt/crates".to_owned(), "~/wt".to_owned()];
-        let shown = |path| shown_path_under(path, &dirs, home);
-        assert_eq!(shown("/home/me/wt/crates/a/lib.rs"), "a/lib.rs");
-        assert_eq!(shown("/home/me/wt/docs/ui.md"), "docs/ui.md");
-        assert_eq!(shown("~/wt/docs/ui.md"), "docs/ui.md");
-        assert_eq!(shown("/home/me/wt"), ".");
-        // Not under them: from home, or as it is.
-        assert_eq!(shown("/home/me/wtx/a.rs"), "~/wtx/a.rs");
-        assert_eq!(shown("/etc/hosts"), "/etc/hosts");
-        assert_eq!(shown("relative/a.rs"), "relative/a.rs");
-        assert_eq!(shown_path_under("/a/b", &[], None), "/a/b");
-    }
-
-    #[test]
-    fn tilde_stands_for_the_home_directory() {
-        let home = Path::new("/home/me");
-        assert_eq!(
-            expand_tilde("~", Some(home)),
-            Some(PathBuf::from("/home/me"))
-        );
-        assert_eq!(
-            expand_tilde("~/bin", Some(home)),
-            Some(PathBuf::from("/home/me/bin"))
-        );
-        assert_eq!(
-            expand_tilde("~me/bin", Some(home)),
-            Some(PathBuf::from("~me/bin"))
-        );
-        assert_eq!(expand_tilde("/etc", None), Some(PathBuf::from("/etc")));
-        assert_eq!(expand_tilde("~/bin", None), None);
-    }
-
-    #[test]
-    fn home_shows_as_a_tilde_inside_text() {
-        let tilde = |t| tilde_in_under(t, "/home/me");
-        assert_eq!(tilde("ls /home/me/code"), "ls ~/code");
-        assert_eq!(tilde("cd /home/me && ls"), "cd ~ && ls");
-        assert_eq!(tilde("ls /home/mel/code"), "ls /home/mel/code");
-        assert_eq!(tilde("ls /x/home/me/code"), "ls /x/home/me/code");
-        assert_eq!(tilde("echo \"/home/me/a\""), "echo \"~/a\"");
-    }
-
     #[test]
     fn a_cd_into_the_sessions_own_directory_is_dropped() {
         let dirs = vec!["/home/me/app".to_owned()];

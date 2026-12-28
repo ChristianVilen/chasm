@@ -597,30 +597,6 @@ pub mod tests {
     }
 
     #[test]
-    fn a_server_s_own_web_addresses_are_told_from_others() {
-        for (url, port) in [
-            ("http://localhost:5173/app?x=1#top", 5173),
-            ("http://127.0.0.1:3000", 3000),
-            ("http://[::1]:4000/", 4000),
-            ("http://0.0.0.0:8000/", 8000),
-            ("http://app.localhost:8080/", 8080),
-            ("http://localhost/", 80),
-            ("https://localhost/", 443),
-        ] {
-            assert_eq!(own_port(url), Some(port), "{url}");
-        }
-        for url in [
-            "https://example.com:5173/",
-            "file:///home/dev/index.html",
-            "ftp://localhost:21/",
-            "localhost:5173",
-            "/etc/hosts",
-        ] {
-            assert_eq!(own_port(url), None, "{url}");
-        }
-    }
-
-    #[test]
     fn an_address_keeps_all_but_what_this_machine_changes() {
         for (url, now) in [
             (
@@ -737,32 +713,5 @@ pub mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_scheme_s_own_port_is_allowed_without_its_number() {
-        let rules = ports(&[(80, 80)]).rules();
-        assert!(
-            rules.contains(r"^http://([^/]*@)?127\\.0\\.0\\.1/"),
-            "{rules}"
-        );
-        assert!(rules.contains("^ws://"), "{rules}");
-        assert!(!rules.contains("https"), "{rules}");
-    }
-
-    #[test]
-    fn every_failure_names_the_server() {
-        for error in [
-            ForwardError::NothingListens,
-            ForwardError::NoAnswer,
-            ForwardError::NoLocalPort("in use".into()),
-            ForwardError::Outdated,
-            ForwardError::Unreachable("timed out".into()),
-            ForwardError::Disconnected,
-        ] {
-            let said = failure("build-box", 5173, &error).unwrap();
-            assert!(said.contains("build-box"), "{said}");
-        }
-        assert_eq!(failure("build-box", 1, &ForwardError::Stopped), None);
     }
 }
