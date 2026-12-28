@@ -214,6 +214,7 @@ mod tests {
         let ended = StepPart::Ended {
             met: None,
             not_done: None,
+            unsure: None,
         };
         following.deeds.note(61_000 * MS, &step(ended));
         assert_eq!(said(&following, 62_000), (taps, Some(2000)));

@@ -332,6 +332,7 @@ fn a_step_is_recorded_without_the_secrets_it_names() {
     daemon.send(&step(StepPart::Ended {
         met: None,
         not_done,
+        unsure: None,
     }));
     run.wait_entries(|entries| {
         let ended =

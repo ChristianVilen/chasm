@@ -342,6 +342,7 @@ mod tests {
         let ended = StepPart::Ended {
             met: None,
             not_done: None,
+            unsure: None,
         };
         vec![
             (at, step(id, actor.clone(), StepPart::Began { doing })),
@@ -438,6 +439,7 @@ mod tests {
                 did(StepPart::Ended {
                     met: Some(false),
                     not_done: None,
+                    unsure: None,
                 }),
             ),
         ];
@@ -490,6 +492,7 @@ mod tests {
         let ended = StepPart::Ended {
             met: Some(false),
             not_done: None,
+            unsure: None,
         };
         let mut entries = vec![
             (2., did(StepPart::Began { doing })),
@@ -515,6 +518,7 @@ mod tests {
         let ended = StepPart::Ended {
             met: Some(false),
             not_done: None,
+            unsure: None,
         };
         let doing = Doing::Wait {};
         let entries = vec![

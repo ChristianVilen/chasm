@@ -1064,6 +1064,7 @@ fn a_setting_is_a_step_and_waits_only_for_what_is_expected() {
     let ended = |met| StepPart::Ended {
         met,
         not_done: None,
+        unsure: None,
     };
     let began = |to| StepPart::Began {
         doing: Doing::Appearance { to },
@@ -1112,6 +1113,7 @@ fn each_command_is_a_step_that_people_can_follow() {
     let ended = |met, why: Option<&str>| StepPart::Ended {
         met,
         not_done: why.map(Into::into),
+        unsure: None,
     };
     let on = |on: &str| {
         began(Doing::Tap {
@@ -1367,6 +1369,10 @@ fn what_was_there_before_is_met_by_an_expectation_once_it_moved() {
             .and_then(|(parts, _)| parts.last().cloned());
         matches!(last, Some(StepPart::Ended { .. }))
     });
-    let (met, not_done) = (Some(true), None);
-    assert_eq!(last, Some(StepPart::Ended { met, not_done }));
+    let end = StepPart::Ended {
+        met: Some(true),
+        not_done: None,
+        unsure: None,
+    };
+    assert_eq!(last, Some(end));
 }

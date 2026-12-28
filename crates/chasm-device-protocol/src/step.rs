@@ -34,6 +34,10 @@ pub enum StepPart {
         /// Why it couldn't be done, if it couldn't.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         not_done: Option<String>,
+        /// What isn't as it was to be, or isn't known to be, although it was
+        /// done, such as `Only 1 of 2 photos came into the library`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unsure: Option<String>,
     },
 }
 
@@ -194,7 +198,14 @@ impl StepPart {
                 | Doing::AddPhotos { .. } => None,
             },
             StepPart::Awaits { expected } => Some(&mut expected.text),
-            StepPart::Ended { met: _, not_done } => not_done.as_mut(),
+            StepPart::Ended {
+                met: _,
+                not_done,
+                unsure,
+            } => {
+                second = unsure.as_mut();
+                not_done.as_mut()
+            }
         };
         text.into_iter().chain(second)
     }

@@ -239,6 +239,7 @@ fn entries(t: &[String; 4]) -> Vec<Entry> {
         step(StepPart::Ended {
             met: Some(false),
             not_done: Some(format!("Nothing says {:?}. {}", t[0], t[1])),
+            unsure: Some(t[1].clone()),
         }),
         finished(Stop::Settled),
         finished(Stop::TakenOver { by: Actor::User }),

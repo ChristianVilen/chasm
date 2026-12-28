@@ -2065,6 +2065,7 @@ fn ended(done: &DeviceReport, sets: bool) -> StepPart {
             None => (sets && done.outcome == Done).then_some(true),
         },
         not_done,
+        unsure: None,
     }
 }
 

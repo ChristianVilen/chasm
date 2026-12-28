@@ -141,6 +141,7 @@ fn fields_from_a_newer_build_are_passed_over() {
         part: StepPart::Ended {
             met: Some(true),
             not_done: None,
+            unsure: None,
         },
     }));
     let mut state = DeviceState {

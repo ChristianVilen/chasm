@@ -231,7 +231,7 @@ impl Deeds {
                 let deed = self.get_mut(*id)?;
                 match part {
                     StepPart::Awaits { expected } => deed.expected = Some(expected.clone()),
-                    StepPart::Ended { met, not_done } => {
+                    StepPart::Ended { met, not_done, unsure: _ } => {
                         deed.met = *met;
                         deed.not_done.clone_from(not_done);
                         deed.ended = Some(t);
@@ -1167,7 +1167,14 @@ mod tests {
 
     fn ended(id: u128, met: Option<bool>) -> Entry {
         let not_done = None;
-        step(id, StepPart::Ended { met, not_done })
+        step(
+            id,
+            StepPart::Ended {
+                met,
+                not_done,
+                unsure: None,
+            },
+        )
     }
 
     fn awaits(id: u128, text: &str, gone: bool) -> Entry {
@@ -1242,6 +1249,7 @@ mod tests {
         let not_done = StepPart::Ended {
             met: None,
             not_done: Some("Nothing on the screen matches".into()),
+            unsure: None,
         };
         assert_eq!(
             says(tap(), vec![step(1, not_done)]),
@@ -1294,6 +1302,7 @@ mod tests {
         let undone = StepPart::Ended {
             met: None,
             not_done,
+            unsure: None,
         };
         let undone = last(vec![(0, began(1, tap.clone())), (1, step(1, undone))]);
         assert!(undone.failed());
@@ -1458,7 +1467,14 @@ mod tests {
             (0, began(1, tap)),
             (10, started(2, Some(1), note)),
             (200, by_user(StepPart::Began { doing: dark })),
-            (300, by_user(StepPart::Ended { met, not_done })),
+            (
+                300,
+                by_user(StepPart::Ended {
+                    met,
+                    not_done,
+                    unsure: None,
+                }),
+            ),
         ]);
         let last = deeds.last_of(&agent("1")).unwrap();
         assert_eq!(last.says().whole(), "Tapping Add");

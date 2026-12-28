@@ -78,6 +78,7 @@ mod features;
 mod input;
 mod io;
 pub mod journal;
+mod link;
 mod messages;
 pub mod run;
 mod state;
@@ -89,6 +90,7 @@ pub use bound::{MAX_COPIED, MAX_DETAIL, MAX_MESSAGE, MAX_NODES, MAX_REQUEST, MAX
 pub use features::{Features, Gated};
 pub use input::*;
 pub use io::{Error, read_msg, write_gated};
+pub use link::shown_link;
 pub use messages::*;
 pub use state::*;
 pub use step::*;
