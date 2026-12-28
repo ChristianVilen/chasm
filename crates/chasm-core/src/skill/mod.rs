@@ -3,11 +3,9 @@
 //! chasmd's plugin. [`COORDINATOR`] teaches running work across agents,
 //! also a skill, [`COORDINATOR_SKILL_MD`]; [`MERGE`] is the steps a worker
 //! follows to merge its own branch, which a coordinator tells it to read
-//! with `chasm skill merge`. The guide keeps what an agent must know before
-//! it would look further, and points to [`BROWSER`] and [`TERMINAL`] for
-//! the rest on those; [`WATCH`] is how to add a background
-//! watch, which the guide points to as `chasm skill watch`, and
-//! [`STATUSBAR`] how to make a status bar item. [`MERGE`],
+//! with `chasm skill merge`. The main guide keeps only the essentials and
+//! points to [`AGENT`], [`CI`], [`AUTOMATION`], [`BROWSER`], [`TERMINAL`],
+//! [`WATCH`] and [`STATUSBAR`] for the details on each. [`MERGE`],
 //! [`REBASE`], [`PR`], [`WORKTREE`] and [`COORDINATOR_ROLE`] are also what
 //! chasmd puts ahead of a typed `/merge`, `/rebase`, `/pr`, `/worktree` or
 //! `/coordinator`.
@@ -31,8 +29,8 @@ then yield if waiting. Unwatch when done with `chasm agent ci unwatch`.
 If a cheap lookup can tell whether there is work, add a watch, which wakes you only \
 then: `chasm skill watch`.\n\
 - When asked to do something regularly (every night, each Monday), don't do it now: \
-make an automation, which starts a new agent in its own chat each time. The chasm \
-skill says how. A chat whose first message has `<chasm-automation-run>` is a run of one: \
+make an automation, which starts a new agent in its own chat each time: \
+`chasm skill automation`. A chat whose first message has `<chasm-automation-run>` is a run of one: \
 do its job now. Only `heartbeat add --in` or `--at` and `ci watch` work there.\n\
 - When the user asks to continue this conversation or its work in a worktree, or another \
 one, run `chasm agent move --branch <name>` (or `--worktree <name>`) and end your turn: \
@@ -73,6 +71,15 @@ pub const SKILL_MD: &str = concat!(
 
 /// The coordinator guide.
 pub const COORDINATOR: &str = include_str!("skill_coordinator.md");
+
+/// How to start, message, approve, move and remove agents and worktrees.
+pub const AGENT: &str = include_str!("skill_agent.md");
+
+/// How to watch CI checks on PRs, branches, tags and workflow runs.
+pub const CI: &str = include_str!("skill_ci.md");
+
+/// How to schedule and manage automations.
+pub const AUTOMATION: &str = include_str!("skill_automation.md");
 
 /// How to show, read and use a page in a chat's browser split.
 pub const BROWSER: &str = include_str!("skill_browser.md");

@@ -86,8 +86,12 @@ enum Commands {
     /// Check this installation and channel and print a shareable report
     Doctor(doctor::Args),
     /// Print a guide for agents using chasm: by default the main one,
-    /// on agents, history and the rest; `browser` for reading and using a
-    /// page beside a chat, `terminal` for running commands in terminals,
+    /// on agents, history and the rest; `agent` for starting, messaging,
+    /// approving, moving and removing agents and worktrees,
+    /// `automation` for scheduled prompts that start a new agent each time,
+    /// `ci` for watching CI checks in detail,
+    /// `browser` for reading and using a page beside a chat,
+    /// `terminal` for running commands in terminals,
     /// `device` for an iOS Simulator of the worktree's own, off unless
     /// `devices.enabled` is set,
     /// `coordinator` for running work across agents,
@@ -149,6 +153,9 @@ impl From<Split> for chasm_protocol::layout::Direction {
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum SkillTopic {
+    Agent,
+    Automation,
+    Ci,
     Browser,
     Terminal,
     Device,
@@ -238,6 +245,9 @@ fn run() -> Result<ExitCode> {
             "{}",
             match topic {
                 None => chasm_core::skill::BODY,
+                Some(SkillTopic::Agent) => chasm_core::skill::AGENT,
+                Some(SkillTopic::Automation) => chasm_core::skill::AUTOMATION,
+                Some(SkillTopic::Ci) => chasm_core::skill::CI,
                 Some(SkillTopic::Browser) => chasm_core::skill::BROWSER,
                 Some(SkillTopic::Terminal) => chasm_core::skill::TERMINAL,
                 Some(SkillTopic::Device) => chasm_core::skill::DEVICE,
@@ -328,6 +338,9 @@ mod tests {
         use clap::Parser as _;
         let guides = [
             chasm_core::skill::BODY,
+            chasm_core::skill::AGENT,
+            chasm_core::skill::AUTOMATION,
+            chasm_core::skill::CI,
             chasm_core::skill::BROWSER,
             chasm_core::skill::TERMINAL,
             chasm_core::skill::DEVICE,
@@ -341,6 +354,14 @@ mod tests {
         ];
         let mut seen = 0;
         for guide in guides {
+            // Every inline `chasm skill <topic>` reference names a real guide.
+            for rest in guide.split("`chasm skill ").skip(1) {
+                let topic = rest.split('`').next().unwrap();
+                let words = ["chasm", "skill", topic];
+                if let Err(e) = Cli::try_parse_from(words) {
+                    panic!("`chasm skill {topic}`: {e}");
+                }
+            }
             let mut in_block = false;
             let mut here = 0;
             for line in guide.lines() {

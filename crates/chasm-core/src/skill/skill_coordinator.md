@@ -73,4 +73,4 @@ reads and status checks after messages.
   without asking, from outside them. If `chasm agent remove <agent>` stops and
   lists what it would discard, pass `-f` only once you know that each item is
   elsewhere or can be made again. Ask before removing a worktree that neither
-  you nor your workers made. See the Chasm skill for details.
+  you nor your workers made. See `chasm skill agent` for details.
