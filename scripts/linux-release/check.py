@@ -142,8 +142,9 @@ def webkit():
 def browse():
     """Render and freeze a loopback page with the installed helper, away
     from the build tree, then check a moved app runs only its sibling."""
-    built = Path(run(app / "chasm-app", "--print-webkit-helper"))
-    assert not built.exists() and not Path("/target").exists(), built
+    built = subprocess.run([app / "chasm-app", "--print-webkit-helper"], text=True,
+                           capture_output=True, timeout=30)
+    assert built.returncode != 0 and not Path("/target").exists(), built
     check(app)
     moved = home / "moved"
     decoy = home / "decoy"

@@ -31,7 +31,7 @@ fn pkg_config(args: &[&str]) -> Option<String> {
 }
 
 /// Builds `browser_engine/helper.c` into its own executable, which links
-/// WebKitGTK so chasm-app doesn't, and sets `CHASM_WEBKIT_HELPER` to it.
+/// WebKitGTK so chasm-app doesn't, and sets `CHASM_WEBKIT_HELPER_SHA256`.
 /// Without WebKitGTK 4.1's development files, version 2.42 or later, the app
 /// builds without it, unless `CHASM_REQUIRE_WEBKIT=1`, as builds that are
 /// installed set, makes that an error.
@@ -85,18 +85,9 @@ fn linux_page_helper() {
         .status()
         .expect("run the C compiler");
     assert!(status.success(), "compiling {source} failed");
-    // Relative to the profile directory, `<profile>/build/<package>-<hash>/out`:
-    // a checkout's own path in here would keep the crate's build from being
-    // shared with other checkouts.
-    let profile = out
-        .ancestors()
-        .nth(3)
-        .expect("OUT_DIR is in a profile directory");
-    let name = helper
-        .strip_prefix(profile)
-        .expect("the helper is in OUT_DIR");
-    println!("cargo:rustc-env=CHASM_WEBKIT_HELPER={}", name.display());
-    // Ties the installed helper to this app even where it can't run.
+    // How the app finds this helper in the build tree, and what ties an
+    // installed one to it even where it can't run. OUT_DIR won't do: a build
+    // cache restores this output into directories with other names.
     let bytes = std::fs::read(&helper).expect("read the page helper");
     let digest = sha2::Sha256::digest(&bytes);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();

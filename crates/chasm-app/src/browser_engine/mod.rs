@@ -37,12 +37,9 @@ pub(crate) const LOADING: &str = "Loading…";
 /// What Annotate reads of a page's layout, for checks that freeze one.
 const LAYOUT: &str = include_str!("../shell/browser/layout.js");
 
-/// The helper `build.rs` compiled, when WebKitGTK 4.1 was there to build it,
-/// from the Cargo profile directory.
-const HELPER: Option<&str> = option_env!("CHASM_WEBKIT_HELPER");
-
-/// The SHA-256 of that helper, which the installer checks the helper it
-/// installs against.
+/// The SHA-256, in hex, of the helper `build.rs` compiled, when WebKitGTK 4.1
+/// was there to build it. The installer checks the helper it installs
+/// against it.
 const HELPER_SHA256: Option<&str> = option_env!("CHASM_WEBKIT_HELPER_SHA256");
 
 /// The helper's name beside chasm-app in an installation.
@@ -52,28 +49,54 @@ const HELPER_NAME: &str = "chasm-webkit";
 const STARTUP_ERROR_BYTES: usize = 4096;
 
 /// The helper `build.rs` compiled for this build of chasm-app, which an
-/// installation puts beside it as `chasm-webkit`.
+/// installation puts beside it as `chasm-webkit`. Only chasm-app in the Cargo
+/// profile directory that built it finds one.
 pub(crate) fn built_helper() -> io::Result<PathBuf> {
-    let helper = HELPER.ok_or_else(|| {
-        io::Error::other("this build has no WebKitGTK 4.1 2.42 or later, which the page needs")
-    })?;
     let exe = chasm_core::executable()?;
-    let dir = exe
-        .parent()
-        .ok_or_else(|| io::Error::other(format!("no directory holds {}", exe.display())))?;
+    find_built(&exe, built_helper_sha256()?).ok_or_else(|| {
+        io::Error::other(format!(
+            "the page helper built with {} isn't in its build directory",
+            exe.display()
+        ))
+    })
+}
+
+/// The SHA-256, in hex, of the helper built with this chasm-app.
+pub(crate) fn built_helper_sha256() -> io::Result<&'static str> {
+    HELPER_SHA256.ok_or_else(|| {
+        io::Error::other("this build has no WebKitGTK 4.1 2.42 or later, which the page needs")
+    })
+}
+
+/// The helper with this digest in the build tree `exe` is in. Its directory,
+/// `<profile>/build/chasm-app-<hash>/out`, can't be known when chasm-app
+/// compiles, and helpers of earlier builds stay in others like it.
+fn find_built(exe: &Path, sha256: &str) -> Option<PathBuf> {
+    use sha2::Digest;
+    let dir = exe.parent()?;
     // Tests run from `<profile>/deps`.
     let profile = if dir.ends_with("deps") {
-        dir.parent().unwrap_or(dir)
+        dir.parent()?
     } else {
         dir
     };
-    Ok(profile.join(helper))
-}
-
-/// The SHA-256, in hex, of the helper [`built_helper`] names.
-pub(crate) fn built_helper_sha256() -> io::Result<&'static str> {
-    built_helper()?;
-    HELPER_SHA256.ok_or_else(|| io::Error::other("this build has no digest of its page helper"))
+    let builds = std::fs::read_dir(profile.join("build")).ok()?;
+    builds
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("chasm-app-")
+        })
+        .map(|entry| entry.path().join("out").join(HELPER_NAME))
+        .find(|helper| {
+            std::fs::read(helper).is_ok_and(|bytes| {
+                let digest = sha2::Sha256::digest(&bytes);
+                let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                hex == sha256
+            })
+        })
 }
 
 /// The helper to run: the one built with chasm-app while chasm-app runs from
@@ -81,9 +104,7 @@ pub(crate) fn built_helper_sha256() -> io::Result<&'static str> {
 /// `chasm-webkit` beside chasm-app, as installed. A moved app never runs a
 /// helper from the build tree or from PATH.
 fn helper_path() -> io::Result<PathBuf> {
-    let built = built_helper()?;
-    let exe = chasm_core::executable()?;
-    resolve_helper(&exe, &built)
+    resolve_helper(&chasm_core::executable()?, built_helper_sha256()?)
 }
 
 /// Whether the helper can show a page with the libraries installed here.
@@ -115,19 +136,13 @@ fn passes_check(helper: &Path) -> bool {
     quiet.status().is_ok_and(|status| status.success())
 }
 
-fn resolve_helper(exe: &Path, built: &Path) -> io::Result<PathBuf> {
+fn resolve_helper(exe: &Path, sha256: &str) -> io::Result<PathBuf> {
+    if let Some(built) = find_built(exe, sha256) {
+        return Ok(built);
+    }
     let dir = exe
         .parent()
         .ok_or_else(|| io::Error::other(format!("no directory holds {}", exe.display())))?;
-    // `built` is in OUT_DIR, `<profile>/build/<package>-<hash>/out`; tests
-    // run from `<profile>/deps`.
-    let profile = built.ancestors().nth(4).and_then(|p| p.canonicalize().ok());
-    if let Some(profile) = profile
-        && built.is_file()
-        && (dir == profile || dir == profile.join("deps"))
-    {
-        return Ok(built.to_owned());
-    }
     let sibling = dir.join(HELPER_NAME);
     // As installed: a file, not a link to one elsewhere.
     match std::fs::symlink_metadata(&sibling) {

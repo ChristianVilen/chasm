@@ -240,7 +240,7 @@ fn browser_engine_commands_are_length_prefixed() {
 
 #[test]
 fn browser_engine_without_a_helper_reports_why() {
-    if HELPER.is_some() {
+    if HELPER_SHA256.is_some() {
         return;
     }
     let (status, rx) = async_channel::unbounded();
@@ -265,32 +265,33 @@ fn browser_engine_runs_only_the_helper_beside_a_moved_app() {
     let built = profile.join("build/chasm-app-0123/out/chasm-webkit");
     std::fs::create_dir_all(built.parent().unwrap()).unwrap();
     std::fs::create_dir(profile.join("deps")).unwrap();
-    std::fs::write(&built, "").unwrap();
-    std::os::unix::fs::symlink(root.join("target"), root.join("linked")).unwrap();
-    let linked = root.join("linked/release/build/chasm-app-0123/out/chasm-webkit");
-    for built in [&built, &linked] {
-        for exe in ["chasm-app", "deps/chasm_app-4567"] {
-            let found = resolve_helper(&profile.join(exe), built).unwrap();
-            assert_eq!(&found, built);
-        }
+    std::fs::write(&built, "helper").unwrap();
+    // One of an earlier build, with other bytes.
+    let earlier = profile.join("build/chasm-app-0000/out/chasm-webkit");
+    std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+    std::fs::write(&earlier, "earlier").unwrap();
+    let sha256 = "e81d3b0e9d82feaaf5f6e55bdff24731d7eee08632ffa63801e6397290c5d20a";
+    for exe in ["chasm-app", "deps/chasm_app-4567"] {
+        let found = resolve_helper(&profile.join(exe), sha256).unwrap();
+        assert_eq!(found, built);
     }
 
     // Installed, or moved: the build's helper is no stand-in.
     let app = root.join("lib/chasm");
     std::fs::create_dir_all(app.join("chasm-webkit")).unwrap();
-    let missing = resolve_helper(&app.join("chasm-app"), &built).unwrap_err();
+    let missing = resolve_helper(&app.join("chasm-app"), sha256).unwrap_err();
     let want = format!(
         "{} is missing; reinstall Chasm",
         app.join("chasm-webkit").display()
     );
     assert_eq!(missing.to_string(), want);
     std::fs::remove_dir(app.join("chasm-webkit")).unwrap();
-    assert!(resolve_helper(&app.join("chasm-app"), &built).is_err());
+    assert!(resolve_helper(&app.join("chasm-app"), sha256).is_err());
     std::os::unix::fs::symlink(&built, app.join("chasm-webkit")).unwrap();
-    assert!(resolve_helper(&app.join("chasm-app"), &built).is_err());
+    assert!(resolve_helper(&app.join("chasm-app"), sha256).is_err());
     std::fs::remove_file(app.join("chasm-webkit")).unwrap();
     std::fs::write(app.join("chasm-webkit"), "").unwrap();
-    let found = resolve_helper(&app.join("chasm-app"), &built).unwrap();
+    let found = resolve_helper(&app.join("chasm-app"), sha256).unwrap();
     assert_eq!(found, app.join("chasm-webkit"));
 }
 

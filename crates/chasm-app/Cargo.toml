@@ -72,6 +72,7 @@ url.workspace = true
 async-io.workspace = true
 md-5.workspace = true
 rustix = { workspace = true, features = ["net"] }
+sha2.workspace = true
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "open_uri"] }
 open = "5.4.5"
 zbus.workspace = true
@@ -119,14 +120,13 @@ minisign.workspace = true
 cc = "1"
 chasm-build = { path = "../chasm-build", features = ["windows-icon"] }
 
-# The app knows the Linux page helper's digest.
+# The app knows the Linux page helper's digest, and finds it by that.
 [target.'cfg(target_os = "linux")'.build-dependencies]
 sha2.workspace = true
 
 [package.metadata.cargo-machete]
-# build.rs compiles the native page code with cc and hashes the Linux page
-# helper with sha2.
-ignored = ["cc", "sha2"]
+# build.rs compiles the native page code with cc.
+ignored = ["cc"]
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
