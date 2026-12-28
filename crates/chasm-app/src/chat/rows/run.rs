@@ -3,8 +3,7 @@ use super::*;
 impl ChatView {
     /// Several tool calls as one sentence; open, the calls follow as rows.
     /// While any runs, the header names it instead, with how long it has
-    /// run and how many are done, and its last line shows below. Where none
-    /// runs, it names what waits for the user's approval.
+    /// run and how many are done, and its last line shows below.
     pub(in crate::chat::rows) fn run(
         &mut self,
         key: &RowKey,
@@ -39,7 +38,7 @@ impl ChatView {
             .iter()
             .map(|m| match &m.item.body {
                 ItemBody::ToolCall { result, .. } => {
-                    match self.item_state(&m.item, result.as_ref(), cx) {
+                    match self.call_state(m.item.status, result.as_ref()) {
                         ToolState::Running if self.answered_call(key, m, cx) => ToolState::Done,
                         state => state,
                     }
@@ -49,33 +48,19 @@ impl ChatView {
             .collect();
         let count = |state| states.iter().filter(|s| **s == state).count();
         let interrupted = count(ToolState::Interrupted);
-        let of = |state| -> Vec<&Item> {
-            (members.iter().zip(&states))
-                .filter(|(_, s)| **s == state)
-                .map(|(m, _)| &m.item)
-                .collect()
-        };
-        let running = of(ToolState::Running);
-        // What the user is asked about and what comes after it.
-        let waiting: Vec<&Item> = (members.iter().zip(&states))
-            .filter(|(_, s)| matches!(s, ToolState::Waiting | ToolState::Queued))
+        let running: Vec<&Item> = members
+            .iter()
+            .zip(&states)
+            .filter(|(_, s)| **s == ToolState::Running)
             .map(|(m, _)| &m.item)
             .collect();
-        // What the header is about.
-        let (state, at_work) = match running.is_empty() {
-            true if count(ToolState::Waiting) == 0 => (ToolState::Queued, &waiting),
-            true => (ToolState::Waiting, &waiting),
-            false => (ToolState::Running, &running),
-        };
-        let waits = state != ToolState::Running;
-        let aside = if waits { 0 } else { waiting.len() };
         let counts =
             |line: Div| {
                 line.children((interrupted > 0).then(|| {
                     dotted(format!("{interrupted} interrupted"), style::wait()).flex_none()
                 }))
             };
-        let Some(first) = at_work.first() else {
+        let Some(first) = running.first() else {
             let line = div().flex().items_center().min_w_0();
             // A finished turn says how long it worked, then what it ran;
             // one call names what it did, as a run's sentence would only
@@ -98,16 +83,8 @@ impl ChatView {
                 .into_any_element();
         };
         let done = count(ToolState::Done);
-        let since_ms = at_work
-            .iter()
-            .map(|i| i.ran_from_ms())
-            .min()
-            .unwrap_or(first.at_ms);
-        let verb = |tool| match waits {
-            true => waiting_verb(tool),
-            false => tool_verb(tool),
-        };
-        let what = match at_work.as_slice() {
+        let since_ms = running.iter().map(|i| i.at_ms).min().unwrap_or(first.at_ms);
+        let what = match running.as_slice() {
             [one] => {
                 let ItemBody::ToolCall {
                     tool, name, input, ..
@@ -116,7 +93,7 @@ impl ChatView {
                     unreachable!("a run holds tool calls");
                 };
                 if let Some(patch) = Patch::of(&one.body) {
-                    div().child(patch.summary(state))
+                    div().child(patch.summary(ToolState::Running))
                 } else if *tool == ToolKind::Agents {
                     div()
                         .min_w_0()
@@ -127,7 +104,7 @@ impl ChatView {
                         .items_center()
                         .gap(style::space::S5)
                         .min_w_0()
-                        .child(div().flex_none().child(verb(*tool)))
+                        .child(div().flex_none().child(tool_verb(*tool)))
                         .child(
                             ellipsis(match tool {
                                 ToolKind::Mcp => tool_title(name),
@@ -149,69 +126,50 @@ impl ChatView {
                     )
                 });
                 let what = if commands { "commands" } else { "tools" };
-                div().min_w_0().child(match waits {
-                    true => format!("Waiting to run {} {what}", many.len()),
-                    false => format!("Running {} {what}", many.len()),
-                })
+                div()
+                    .min_w_0()
+                    .child(format!("Running {} {what}", many.len()))
             }
         };
-        // The time shows from two seconds, taking no room before. What waits
-        // has none.
-        let time = (!waits).then(|| {
-            div().flex_none().text_color(style::run()).with_animation(
-                ElementId::Name(format!("run-time-{}", first.id).into()),
-                gpui::Animation::new(std::time::Duration::from_secs(1))
-                    .repeat()
-                    .with_max_fps(1.),
-                move |el, _| match crate::sidebar::now_ms() - since_ms {
-                    ms @ 2000.. => el.ml(style::space::S8).child(whole_secs(ms)),
-                    _ => el,
-                },
-            )
-        });
-        let glyph = match state.outcome() {
-            Some(glyph) => glyph,
-            None => ui::spinner(style::icon::I11, style::working()),
-        };
-        let header = foldable(fold_row(glyph), cx.listener(toggle(key))).child(counts(
+        // The time shows from two seconds, taking no room before.
+        let time = div().flex_none().text_color(style::run()).with_animation(
+            ElementId::Name(format!("run-time-{}", first.id).into()),
+            gpui::Animation::new(std::time::Duration::from_secs(1))
+                .repeat()
+                .with_max_fps(1.),
+            move |el, _| match crate::sidebar::now_ms() - since_ms {
+                ms @ 2000.. => el.ml(style::space::S8).child(whole_secs(ms)),
+                _ => el,
+            },
+        );
+        let spinner = ui::spinner(style::icon::I11, style::working());
+        let header = foldable(fold_row(spinner), cx.listener(toggle(key))).child(counts(
             div()
                 .flex()
                 .items_center()
                 .min_w_0()
                 .child(what)
-                .children(time)
-                .children(
-                    (aside > 0)
-                        .then(|| dotted(format!("{aside} waiting"), style::wait()).flex_none()),
-                )
+                .child(time)
                 .children(
                     (done > 0).then(|| dotted(format!("{done} done"), style::faint()).flex_none()),
                 ),
         ));
         // One line under the header: what the call printed last, or the
-        // commands when several run or wait.
-        let open_calls: Vec<(&Item, ToolState)> = (members.iter().zip(&states))
-            .filter(|(_, s)| {
-                matches!(
-                    s,
-                    ToolState::Running | ToolState::Waiting | ToolState::Queued
-                )
-            })
-            .map(|(m, s)| (&m.item, *s))
-            .collect();
-        let lines: Vec<String> = match open_calls.as_slice() {
-            [(one, _)] => match &one.body {
+        // commands when several run.
+        let lines: Vec<String> = match running.as_slice() {
+            [one] => match &one.body {
                 ItemBody::ToolCall {
                     live_tail: Some(tail),
-                    waited_ms: 0,
                     ..
                 } => last_printed(tail, 1),
                 _ => Vec::new(),
             },
             many => many
                 .iter()
-                .filter_map(|(i, state)| match &i.body {
-                    body if let Some(patch) = Patch::of(body) => Some(patch.summary(*state)),
+                .filter_map(|i| match &i.body {
+                    body if let Some(patch) = Patch::of(body) => {
+                        Some(patch.summary(ToolState::Running))
+                    }
                     ItemBody::ToolCall {
                         tool: ToolKind::Bash,
                         input,
@@ -227,10 +185,7 @@ impl ChatView {
                         tool, name, input, ..
                     } => Some(format!(
                         "{} {}",
-                        match state {
-                            ToolState::Waiting | ToolState::Queued => waiting_verb(*tool),
-                            _ => tool_verb(*tool),
-                        },
+                        tool_verb(*tool),
                         match tool {
                             ToolKind::Mcp => tool_title(name),
                             _ => tool_arg(*tool, input, &dirs),
@@ -415,22 +370,6 @@ pub(in crate::chat::rows) fn tool_verb(tool: ToolKind) -> &'static str {
         ToolKind::Mcp => "Calling",
         ToolKind::Agents => "Managing",
         ToolKind::Other => "Working on",
-    }
-}
-
-/// What a call of `tool` that waits for the user's approval is to do.
-pub(in crate::chat::rows) fn waiting_verb(tool: ToolKind) -> &'static str {
-    match tool {
-        ToolKind::Bash => "Waiting to run",
-        ToolKind::Read => "Waiting to read",
-        ToolKind::Edit => "Waiting to edit",
-        ToolKind::Write => "Waiting to write",
-        ToolKind::Glob | ToolKind::Grep | ToolKind::WebSearch => "Waiting to search",
-        ToolKind::WebFetch => "Waiting to fetch",
-        ToolKind::Skill => "Waiting to load",
-        ToolKind::Mcp => "Waiting to call",
-        ToolKind::Agents => "Waiting to manage",
-        ToolKind::Other => "Waiting to use",
     }
 }
 
@@ -693,7 +632,6 @@ mod tests {
                     result: None,
                     ended_ms: None,
                     live_tail: None,
-                    waited_ms: 0,
                 },
             },
             text_total: None,

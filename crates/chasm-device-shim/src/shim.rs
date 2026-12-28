@@ -24,8 +24,8 @@ use chasm_device_protocol::journal::{
     ActionNote, ControlCause, EndReason, Entry, LogLevel, MediaEntry,
 };
 use chasm_device_protocol::{
-    Act, Action, ActionResult, Actor, Aim, Counted, Delivered, Doing, Event, InputEvent,
-    MAX_COPIED, Power, Refusal, RequestId, Step, StepPart, Stop, UiTree, clip, count_errors,
+    Act, Action, ActionResult, Actor, Aim, Delivered, Doing, Event, InputEvent, MAX_COPIED, Power,
+    Refusal, RequestId, Step, StepPart, Stop, UiTree, clip,
 };
 use chasm_run::fence::{Fence, StaleEpoch};
 
@@ -56,7 +56,7 @@ pub(crate) struct Shim {
     pub reports: Arc<Reports>,
     gate: Mutex<Gate>,
     /// What went wrong on the device since the running action began.
-    errors: Mutex<Option<Vec<Counted>>>,
+    errors: Mutex<Option<Vec<String>>>,
     presence: Mutex<Presence>,
     present: Condvar,
 }
@@ -654,35 +654,19 @@ impl Shim {
     pub fn step(&self, client: u64, mut step: Step) -> Result<(), Refused> {
         let mut gate = self.enter(client, true)?;
         gate.check_unlocked()?;
-        // How one that began came out is told whoever has control by then.
-        if let StepPart::Began { doing } = &step.part {
-            check_control(gate.control.as_ref(), &step.actor)?;
-            if takes_control(doing, &step.actor) {
-                self.take(&mut gate, &step.actor)?;
-            }
+        check_control(gate.control.as_ref(), &step.actor)?;
+        if let StepPart::Began { doing } = &step.part
+            && matches!(doing, Doing::Launch { .. } | Doing::OpenUrl { .. })
+        {
+            self.take(&mut gate, &step.actor)?;
         }
         if self.backend.text_focus(false).hides_targets() {
             // It may be a key that enters a secret.
-            if let StepPart::Began { doing } = &mut step.part {
-                match doing {
-                    Doing::Tap { on, .. } | Doing::Pinch { on, .. } => *on = None,
-                    Doing::Drag { from, to } => (*from, *to) = (None, None),
-                    Doing::Type { .. }
-                    | Doing::Press { .. }
-                    | Doing::Scroll { .. }
-                    | Doing::Swipe { .. }
-                    | Doing::Back {}
-                    | Doing::Rotate {}
-                    | Doing::OpenUrl { .. }
-                    | Doing::Launch { .. }
-                    | Doing::Wait {}
-                    | Doing::Appearance { .. }
-                    | Doing::TextSize { .. }
-                    | Doing::Permission { .. }
-                    | Doing::Location { .. }
-                    | Doing::AddPhotos { .. }
-                    | Doing::Quit { .. } => {}
-                }
+            if let StepPart::Began {
+                doing: Doing::Tap { on, .. },
+            } = &mut step.part
+            {
+                *on = None;
             }
         }
         self.note(Entry::Step(step));
@@ -743,7 +727,6 @@ impl Shim {
                 unseen: outcome.unseen,
                 noisy: outcome.noisy,
                 errors: Vec::new(),
-                times: Vec::new(),
             },
             Ok(Err(e)) => ActionResult::stopped(e.into(), partly),
             Err(_) => {
@@ -773,7 +756,7 @@ impl Shim {
             return;
         };
         self.lift(gate, |hold| hold.source == Source::Action(running.id));
-        result.set_errors(lock(&self.errors).take().unwrap_or_default());
+        result.errors = lock(&self.errors).take().unwrap_or_default();
         self.journal.hide_in_result(&mut result);
         result.bound();
         self.note(Entry::ActionFinished {
@@ -912,13 +895,11 @@ impl Shim {
     fn note_error(&self, mut error: String) {
         self.secrets.known().hide(&mut error);
         clip(&mut error);
-        if let Some(errors) = &mut *lock(&self.errors) {
-            let error = Counted {
-                text: error,
-                times: 1,
-            };
-            count_errors(errors, [error]);
-            errors.truncate(MAX_ERRORS);
+        if let Some(errors) = &mut *lock(&self.errors)
+            && errors.len() < MAX_ERRORS
+            && !errors.contains(&error)
+        {
+            errors.push(error);
         }
     }
 
@@ -953,30 +934,6 @@ impl Shim {
         if let Err(e) = self.journal.sync() {
             log!("cannot sync the journal: {e}");
         }
-    }
-}
-
-/// Whether a step takes control by itself, having no action that would. What
-/// the user sets gets in no finger's way.
-fn takes_control(doing: &Doing, actor: &Actor) -> bool {
-    match doing {
-        Doing::Launch { .. } | Doing::OpenUrl { .. } => true,
-        Doing::Appearance { .. }
-        | Doing::TextSize { .. }
-        | Doing::Permission { .. }
-        | Doing::Location { .. }
-        | Doing::AddPhotos { .. }
-        | Doing::Quit { .. } => *actor != Actor::User,
-        Doing::Tap { .. }
-        | Doing::Drag { .. }
-        | Doing::Pinch { .. }
-        | Doing::Type { .. }
-        | Doing::Press { .. }
-        | Doing::Scroll { .. }
-        | Doing::Swipe { .. }
-        | Doing::Back {}
-        | Doing::Rotate {}
-        | Doing::Wait {} => false,
     }
 }
 

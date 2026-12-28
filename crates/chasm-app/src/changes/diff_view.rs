@@ -1,6 +1,7 @@
 //! The diff itself: the list of files, their headers and code rows.
 
 use super::conflict::{self, Part, Version};
+use super::items::On;
 use super::*;
 use crate::icons::covers_ink;
 use chasm_ui::selectable::{Column, ColumnOf, Key};
@@ -24,8 +25,15 @@ impl ChangesView {
             Some(rendered) => &rendered.selection,
             None => self.whole().map_or(&self.selection, |v| &v.selection),
         };
-        if !self.focus.is_focused(window) && !selection.focus_handle(cx).is_focused(window) {
+        let ours = [selection, &self.said.in_diff, &self.said.in_list];
+        if !self.focus.is_focused(window)
+            && !(ours.iter()).any(|s| s.focus_handle(cx).is_focused(window))
+        {
             return;
+        }
+        if self.keys_in_list() {
+            let page = self.tray_scroll.bounds().size.height * 0.9;
+            return self.scroll_list(page * pages as f32 + more, cx);
         }
         let list = self.shown_list().clone();
         let viewport = list.viewport_bounds().size;
@@ -97,6 +105,7 @@ impl ChangesView {
         let ch = ch_width(window);
         self.ch = ch;
         self.scale = window.scale_factor();
+        self.rem = window.rem_size();
         self.cover = style::height::H30.to_pixels(window.rem_size());
         let told = self.told_width.filter(|_| self.rendered().is_none());
         let width = match told {
@@ -186,6 +195,7 @@ impl ChangesView {
             .flex_1()
             .min_h_0()
             .bg(style::well())
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keys_scroll_list = false))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.open_draft(false, window, cx)),
@@ -203,12 +213,14 @@ impl ChangesView {
             }))
             .child(
                 selectable::area(&self.selection, cx).size_full().child(
-                    list(
-                        self.list.clone(),
-                        cx.processor(|this, ix: usize, _, cx| this.item(ix, cx)),
-                    )
-                    .size_full()
-                    .pb(style::space::S8),
+                    selectable::layer(&self.said.in_diff, cx).size_full().child(
+                        list(
+                            self.list.clone(),
+                            cx.processor(|this, ix: usize, _, cx| this.item(ix, cx)),
+                        )
+                        .size_full()
+                        .pb(style::space::S8),
+                    ),
                 ),
             )
             // Under the sticky header, which has an edge of its own.
@@ -405,9 +417,10 @@ impl ChangesView {
             Item::About | Item::Nothing | Item::Next => div().into_any_element(),
             Item::Card(_, id) => self.card(id, cx),
             Item::Draft(_) => {
-                let side = self.drafting.as_ref().and_then(|d| d.anchor.side);
-                self.draft_card(self.split_on && side == Some(Side::New), cx)
+                let column = self.drafting.as_ref().map(|d| d.anchor.column());
+                self.draft_card(column.filter(|_| self.split_on), cx)
             }
+            Item::Thread(_, key, n) => self.thread_card(key, n, cx),
             Item::Whitespace(_) => div()
                 .flex()
                 .items_center()
@@ -504,7 +517,6 @@ impl ChangesView {
         let dir = shown.len() - basename(&shown).len();
         let path = StyledText::new(SharedString::from(shown))
             .with_highlights([(0..dir, style::faint().into())]);
-        let commented = self.comments_on(&file.path).count();
         div()
             .id(("changes-file", index))
             .w_full()
@@ -557,13 +569,7 @@ impl ChangesView {
             .children(self.discard_file_button(place, index, &group, cx))
             .children(self.open_whole_button(place, index, &group, cx))
             .child(self.copy_path_button(index, &group, cx))
-            .when(commented > 0, |d| {
-                d.child(
-                    div()
-                        .text_color(style::accent())
-                        .child(format!("● {commented}")),
-                )
-            })
+            .children(self.waiting_on(&file.path))
             .children(
                 (file.lines)
                     .filter(|_| !(self.ignore_whitespace && file.whitespace_only))
@@ -645,9 +651,9 @@ impl ChangesView {
         let words = prepared.words(row).unwrap_or_default();
         let prepared = &**prepared;
         let line = review::line(prepared, row);
-        let covered = |draft: bool| {
-            (marks.iter()).any(|(placed, side, d)| {
-                *d == draft && review::covers(prepared, *placed, *side, row, column)
+        let covered = |on: On| {
+            (marks.iter()).any(|(placed, side, what)| {
+                *what == on && review::covers(prepared, *placed, *side, row, column)
             })
         };
         let picked = match pick {
@@ -657,9 +663,13 @@ impl ChangesView {
                     && line.is_some()
             }
             None if file.is_none() => line.is_some_and(|l| l.new.is_some() && l.new == opened_at),
-            None => covered(true),
+            None => covered(On::Draft),
         };
-        let marked = covered(false);
+        let marked = match (covered(On::Comment), covered(On::Thread)) {
+            (true, _) => Some(style::accent()),
+            (false, true) => Some(style::muted()),
+            (false, false) => None,
+        };
         let part = labels.as_ref().and_then(|_| conflict::part(prepared, row));
         let sign = match (part, line) {
             (None, Some(line)) => line.sign,
@@ -717,6 +727,13 @@ impl ChangesView {
         let path = path.to_owned();
         // A viewed file's lines take no comments.
         let commentable = line.is_some() && file.is_some();
+        let target = crate::dev_control::when_enabled(|| {
+            let old = column == Some(Side::Old) || sign == diff::Sign::Removed;
+            let side = if old { "old:" } else { "" };
+            let name = format!("diff-line-{}:{side}{number}", basename(&path));
+            crate::dev_control::maybe_target(|| name)
+        })
+        .flatten();
         let gutter = div()
             .id(("changes-gutter", key))
             .group("changes-gutter")
@@ -757,8 +774,8 @@ impl ChangesView {
             .when_some(mark, |d, (line, _)| {
                 d.cursor_pointer().on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        this.press_apart(event, window, cx);
                         if let Some(viewing) = &mut this.viewing {
                             viewing.line = Some(line);
                         }
@@ -800,7 +817,7 @@ impl ChangesView {
                 )
                 .relative()
             })
-            .when(marked && !picked, |d| {
+            .when_some(marked.filter(|_| !picked), |d, color| {
                 // An inset bar inside the sign's: the comment's lines.
                 d.child(
                     div()
@@ -809,7 +826,7 @@ impl ChangesView {
                         .top_0()
                         .bottom_0()
                         .w(px(2.))
-                        .bg(accent),
+                        .bg(color),
                 )
                 .relative()
             })
@@ -834,6 +851,7 @@ impl ChangesView {
                 }))
             })
             .child(gutter)
+            .when_some(target, |d, target| d.relative().child(target))
             .child(match wrap {
                 // Continuation lines hang 4ch in, under the code.
                 true => div()

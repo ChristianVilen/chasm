@@ -6,7 +6,6 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-chasm-device-protocol = { path = "../chasm-device-protocol" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 unicode-segmentation.workspace = true

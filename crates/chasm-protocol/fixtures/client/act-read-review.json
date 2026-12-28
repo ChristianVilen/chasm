@@ -1,0 +1,13 @@
+{
+  "Act": {
+    "action_id": "01JEB6QA00000000000000000A",
+    "action": {
+      "ReadReview": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        }
+      }
+    }
+  }
+}

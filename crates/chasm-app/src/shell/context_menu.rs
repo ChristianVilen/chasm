@@ -328,6 +328,7 @@ impl Shell {
                     .and_then(|p| Some(p.github.as_ref()?.url.as_str()));
                 Some(menu::commit_menu(of, github))
             }
+            MenuTarget::Comment(of) => Some(menu::comment_menu(of)),
             MenuTarget::Image { image, file } => {
                 let blocked = self.editor_blocked(false, cx);
                 Some(menu::image_menu(image, file.as_ref(), blocked))
@@ -710,6 +711,11 @@ impl Shell {
                                     Some(path) => view.discard_file(&worktree, &path, cx),
                                     None => view.discard_all(&worktree, cx),
                                 });
+                            }
+                        }
+                        menu::Pick::SendOnly(only) => {
+                            if let Some(view) = this.shown_changes().cloned() {
+                                view.update(cx, |view, cx| view.send_only(&only, cx));
                             }
                         }
                         menu::Pick::OpenWhole => {

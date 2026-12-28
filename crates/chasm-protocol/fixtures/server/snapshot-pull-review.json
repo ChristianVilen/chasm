@@ -1,0 +1,180 @@
+{
+  "Snapshot": {
+    "sub": 7,
+    "seq": 0,
+    "body": {
+      "PullReview": {
+        "review": {
+          "pull": {
+            "host": "github.com",
+            "owner": "acme",
+            "name": "billing",
+            "number": 219
+          },
+          "at": {
+            "head": "8c7e5a667f1b771847fe88c01c3de34413a1b220",
+            "base": "1f7a7a472abf3dd9643fd615f6da379c4acb3e3a",
+            "read_ms": 1764850000000
+          },
+          "reading": true,
+          "threads": [
+            {
+              "id": "PRRT_1",
+              "path": "src/round.rs",
+              "on": {
+                "Lines": {
+                  "side": "New",
+                  "line": 9,
+                  "hunk": "@@ -4,2 +4,3 @@\n }\n+  return cents;"
+                }
+              },
+              "comments": [
+                {
+                  "id": "PRRC_1",
+                  "author": "coderabbitai",
+                  "bot": true,
+                  "created_ms": 1764850000000,
+                  "url": "https://github.com/acme/billing/pull/219#discussion_r1",
+                  "body": "Every currency has two decimals?"
+                },
+                {
+                  "id": "PRRC_2",
+                  "mine": true,
+                  "created_ms": 1764850000000,
+                  "url": "https://github.com/acme/billing/pull/219#discussion_r1",
+                  "body": "Every currency has two decimals?"
+                }
+              ],
+              "state": {
+                "Open": {}
+              },
+              "checked": true,
+              "new": 1
+            },
+            {
+              "id": "PRRT_2",
+              "path": "src/round.rs",
+              "on": {
+                "File": {}
+              },
+              "comments": [
+                {
+                  "id": "PRRT_2c",
+                  "author": "maria-lind",
+                  "created_ms": 1764850000000,
+                  "url": "https://github.com/acme/billing/pull/219#discussion_r1",
+                  "body": "Every currency has two decimals?"
+                }
+              ],
+              "state": {
+                "Open": {}
+              },
+              "checked": false
+            },
+            {
+              "id": "PRRT_3",
+              "path": "src/round.rs",
+              "on": {
+                "Lines": {
+                  "side": "New",
+                  "line": 9,
+                  "hunk": "@@ -4,2 +4,3 @@\n }\n+  return cents;"
+                }
+              },
+              "comments": [
+                {
+                  "id": "PRRT_3c",
+                  "author": "maria-lind",
+                  "created_ms": 1764850000000,
+                  "url": "https://github.com/acme/billing/pull/219#discussion_r1",
+                  "body": "Every currency has two decimals?"
+                }
+              ],
+              "state": {
+                "Queued": {
+                  "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+                  "prompt": "01JEB6QA00000000000000000A"
+                }
+              },
+              "checked": false
+            },
+            {
+              "id": "PRRT_4",
+              "path": "src/round.rs",
+              "on": {
+                "Lines": {
+                  "side": "New",
+                  "line": 9,
+                  "hunk": "@@ -4,2 +4,3 @@\n }\n+  return cents;"
+                }
+              },
+              "comments": [
+                {
+                  "id": "PRRT_4c",
+                  "author": "maria-lind",
+                  "created_ms": 1764850000000,
+                  "url": "https://github.com/acme/billing/pull/219#discussion_r1",
+                  "body": "Every currency has two decimals?"
+                }
+              ],
+              "state": {
+                "Sent": {
+                  "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+                  "prompt": "01JEB6QA00000000000000000A",
+                  "at_ms": 1764850000000
+                }
+              },
+              "checked": false
+            },
+            {
+              "id": "PRRT_5",
+              "path": "src/round.rs",
+              "on": {
+                "File": {}
+              },
+              "comments": [
+                {
+                  "id": "PRRT_2c",
+                  "author": "maria-lind",
+                  "created_ms": 1764850000000,
+                  "url": "https://github.com/acme/billing/pull/219#discussion_r1",
+                  "body": "Every currency has two decimals?"
+                }
+              ],
+              "state": {
+                "Drafted": {
+                  "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW"
+                }
+              },
+              "checked": false
+            },
+            {
+              "id": "PRRT_6",
+              "path": "src/round.rs",
+              "on": {
+                "File": {}
+              },
+              "comments": [
+                {
+                  "id": "PRRT_2c",
+                  "author": "maria-lind",
+                  "created_ms": 1764850000000,
+                  "url": "https://github.com/acme/billing/pull/219#discussion_r1",
+                  "body": "Every currency has two decimals?"
+                }
+              ],
+              "state": {
+                "Failed": {
+                  "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+                  "prompt": "01JEB6QA00000000000000000C"
+                }
+              },
+              "checked": true
+            }
+          ],
+          "fetched": 1
+        }
+      }
+    }
+  }
+}

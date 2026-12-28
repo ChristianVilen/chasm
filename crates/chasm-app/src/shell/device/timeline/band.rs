@@ -6,18 +6,18 @@ use std::sync::Arc;
 use chasm_device_protocol::Actor;
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PinchEvent, Pixels, Rgba, ScrollDelta, ScrollEvent, SharedString, Stateful,
-    Window, canvas, div, fill, point, prelude::*, px, size,
+    Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PinchEvent, Pixels, Rgba, ScrollDelta, ScrollEvent, SharedString, Stateful, Window, canvas,
+    div, fill, point, prelude::*, px, size,
 };
 
 use super::super::DevicePane;
 use super::super::lease::Card;
 use super::super::phase::Phase;
-use super::super::view::{fitted_words, strip_row};
-use super::axis::{Axis, Laid};
+use super::super::view::strip_row;
+use super::axis::Axis;
 use super::pane::{Timeline, time_of_day};
-use super::story::{Moment, Place, SECOND, Story};
+use super::story::{Moment, Place, SECOND, Story, What, Why};
 use crate::chat::ui;
 use crate::dev_control::maybe_target;
 use crate::icons::{Icon, icon};
@@ -49,7 +49,7 @@ pub(in crate::shell::device) enum Room {
     /// And who the agent is.
     Whole,
     /// Looking back, a usual sentence fits beside the time and the buttons,
-    /// such as `"Medium" didn't appear on the screen after the agent waited for it` with its
+    /// such as `"Medium" didn't appear after the agent waited for it` with its
     /// 300 design pixels.
     Full,
 }
@@ -77,86 +77,48 @@ const NOTCH: f32 = 40.;
 /// How much a scroll by a pixel zooms.
 const ZOOM: f64 = 0.004;
 
-/// What the track marks of a moment. Of several in one place the last here
-/// shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Tick {
-    /// Nothing: it is only told once one is there.
+/// What a column of the track marks. The later ones cover those before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Tick {
+    #[default]
     None,
-    /// Somebody did something.
-    Done,
-    /// That failed, or something else went wrong.
+    Screen,
+    Note,
+    User,
+    Agent,
+    /// What an agent did that failed.
     Failed,
+    Error,
+    Crash,
 }
 
 impl Tick {
-    pub fn of(moment: &Moment) -> Self {
-        match moment.actor() {
-            _ if moment.failed() || moment.is_trouble() => Tick::Failed,
-            Some(_) => Tick::Done,
-            None => Tick::None,
+    fn of(moment: &Moment) -> Self {
+        match (&moment.what, moment.actor()) {
+            _ if moment.failed() => Tick::Failed,
+            (_, Some(Actor::User)) => Tick::User,
+            (_, Some(Actor::Agent { .. })) => Tick::Agent,
+            (What::Error { .. }, _) => Tick::Error,
+            (What::Crash { .. }, _) => Tick::Crash,
+            (What::Screen, _) => Tick::Screen,
+            _ => Tick::Note,
+        }
+    }
+
+    /// Its colour, and how much of the track's height it takes.
+    fn look(self) -> (Rgba, f32) {
+        match self {
+            Tick::None => (style::faint(), 0.),
+            Tick::Screen => (style::alpha(style::text(), 0.22), 0.3),
+            Tick::Note => (style::muted(), 0.45),
+            Tick::User => (style::run(), 0.7),
+            Tick::Agent => (style::accent(), 0.7),
+            Tick::Failed => (style::fail(), 0.7),
+            Tick::Error => (style::fail(), 0.85),
+            Tick::Crash => (style::fail(), 1.),
         }
     }
 }
-
-/// The pixels a mark is wide, and the least from one to the next, so that
-/// many in a row are still seen to be many.
-const MARK: f32 = 2.;
-const APART: f32 = 4.;
-
-/// A mark on the track.
-pub(super) struct Mark {
-    /// Its left side.
-    x: f32,
-    pub tick: Tick,
-    /// The moment it stands for. Of several the first that shows.
-    pub t: u64,
-}
-
-impl Mark {
-    /// How far `along` the track is from it.
-    pub fn away(&self, along: f32) -> f32 {
-        (self.x + MARK / 2. - along).abs()
-    }
-
-    /// The marks on a track `wide` pixels across, in order.
-    pub fn all(story: &Story, laid: &Laid<'_>, wide: f32) -> Vec<Self> {
-        let quiet: Vec<(f32, f32)> = laid.breaks().map(|(a, b, _)| (a, b)).collect();
-        let mut marks: Vec<Self> = Vec::new();
-        for moment in &story.moments {
-            let tick = Tick::of(moment);
-            if tick == Tick::None {
-                continue;
-            }
-            let (x, t) = (laid.place(moment.t), moment.t);
-            if x > wide {
-                break;
-            }
-            if x <= -MARK {
-                continue;
-            }
-            // It stays between the breaks beside it, and on the track.
-            let after = quiet.partition_point(|(_, to)| *to <= x);
-            let least = after.checked_sub(1).map_or(0., |n| quiet[n].1);
-            let most = quiet.get(after).map_or(wide, |(from, _)| from.min(wide));
-            let x = x.min(most - MARK).max(least);
-            match marks.last_mut() {
-                Some(last) if x < last.x + APART => {
-                    if tick > last.tick {
-                        (last.tick, last.t) = (tick, t);
-                    }
-                }
-                _ => marks.push(Self { x, tick, t }),
-            }
-        }
-        marks
-    }
-}
-
-/// How much of the track's height a mark takes.
-const TALL: f32 = 0.55;
-/// The room in pixels at either side of words on the track.
-const ASIDE: f32 = 6.;
 
 /// What the track shows, worked out once for a story, a zoom and a width.
 pub(super) struct Columns {
@@ -164,60 +126,86 @@ pub(super) struct Columns {
     axis: Arc<Axis>,
     view: (f64, f64),
     width: Pixels,
-    /// Where something is recorded, from where to where in pixels.
+    /// From where to where, in pixels.
     films: Vec<(f32, f32)>,
-    /// Where nothing is, and what is said there.
-    gaps: Vec<(f32, f32, &'static str)>,
-    /// The breaks for when nothing happened.
-    quiet: Vec<(f32, f32)>,
-    marks: Vec<Mark>,
+    gaps: Vec<(f32, f32, Why)>,
+    /// The breaks for when nothing happened, and what is said of them.
+    quiet: Vec<(f32, f32, SharedString)>,
+    /// A mark for each two pixels.
+    ticks: Vec<Tick>,
 }
+
+/// The pixels that a dot in a break is across.
+const DOT: f32 = 2.;
+/// The pixels a mark is wide.
+const COLUMN: f32 = 2.;
 
 impl Columns {
     fn of(story: &Arc<Story>, axis: &Arc<Axis>, view: (f64, f64), width: Pixels) -> Self {
         let wide = f32::from(width);
         let laid = axis.lay(view, wide);
         let at = |t: u64| laid.place(t);
-        let quiet: Vec<(f32, f32)> = laid.breaks().map(|(a, b, _)| (a, b)).collect();
+        let breaks: Vec<(f32, f32)> = laid.breaks().map(|(a, b, _)| (a, b)).collect();
+        // The column at `x`, or the one beside the break it would run into.
+        let column = |x: f32| {
+            let column = (x / COLUMN).floor();
+            let (left, right) = (column * COLUMN, (column + 1.) * COLUMN);
+            match breaks.iter().find(|(a, b)| right > *a && left < *b) {
+                Some((a, _)) if x <= *a => (a / COLUMN).floor() - 1.,
+                Some((_, b)) => (b / COLUMN).ceil(),
+                None => column,
+            }
+        };
         let seen = |(from, to): (f32, f32)| {
             (to >= 0. && from <= wide).then_some((from.max(0.), to.min(wide)))
         };
-        // A video that goes on from another is one with it.
-        let mut films: Vec<(f32, f32)> = Vec::new();
-        for film in &story.films {
-            let (from, to) = (at(film.t0), at(film.end));
-            match films.last_mut() {
-                Some(before) if from - before.1 < 1. => before.1 = to.max(before.1),
-                _ => films.push((from, to)),
+        let mut ticks = vec![Tick::None; (wide / COLUMN).ceil().max(1.) as usize];
+        for moment in &story.moments {
+            // The clock's.
+            if axis.quiet_at(moment.t).is_some() {
+                continue;
             }
-        }
-        let mut gaps: Vec<(f32, f32, &str)> = Vec::new();
-        for gap in &story.gaps {
-            // However short, that something is left out can be seen.
-            let (from, to) = (at(gap.from), at(gap.to));
-            let (to, says) = (to.max(from + 3.), gap.why.brief());
-            match gaps.last_mut() {
-                Some(before) if from - before.1 < 1. && says == before.2 => {
-                    before.1 = to.max(before.1);
-                }
-                _ => gaps.push((from, to, says)),
+            let x = at(moment.t);
+            // The last of all would be cut in half at the very end.
+            let column = column(x.min(wide - COLUMN));
+            if column >= 0.
+                && x <= wide
+                && let Some(tick) = ticks.get_mut(column as usize)
+            {
+                *tick = (*tick).max(Tick::of(moment));
             }
         }
         Self {
-            films: films.into_iter().filter_map(seen).collect(),
-            gaps: (gaps.into_iter())
-                .filter_map(|(from, to, says)| {
-                    let (from, to) = seen((from, to))?;
-                    Some((from, to, says))
+            films: (story.films.iter())
+                .filter_map(|f| seen((at(f.t0), at(f.end))))
+                .collect(),
+            gaps: (story.gaps.iter())
+                .filter_map(|g| {
+                    // However short, that something is left out can be seen.
+                    let (from, to) = (at(g.from), at(g.to));
+                    let (from, to) = seen((from, to.max(from + 3.)))?;
+                    Some((from, to, g.why.clone()))
                 })
                 .collect(),
-            quiet: quiet.into_iter().filter_map(seen).collect(),
-            marks: Mark::all(story, &laid, wide),
+            quiet: (laid.breaks())
+                .filter_map(|(from, to, quiet)| {
+                    let (from, to) = seen((from, to))?;
+                    Some((from, to, quiet_says(quiet.long())))
+                })
+                .collect(),
+            ticks,
             story: story.clone(),
             axis: axis.clone(),
             view,
             width,
         }
+    }
+
+    /// The stretches that look unlike the rest, from where to where, and
+    /// why they do.
+    fn explained(&self) -> Vec<(f32, f32, SharedString)> {
+        let gaps = self.gaps.iter().map(|(a, b, why)| (*a, *b, why.says()));
+        self.quiet.iter().cloned().chain(gaps).collect()
     }
 
     fn is_of(&self, story: &Arc<Story>, axis: &Arc<Axis>, view: (f64, f64), width: Pixels) -> bool {
@@ -227,9 +215,7 @@ impl Columns {
             && self.width == width
     }
 
-    /// `at` is the time looked at, which is told above the track.
-    fn paint(&self, track: Bounds<Pixels>, at: Option<u64>, window: &mut Window, cx: &mut App) {
-        let looked = at.map(|t| self.axis.lay(self.view, self.width.into()).place(t));
+    fn paint(&self, track: Bounds<Pixels>, window: &mut Window) {
         let part = |from: f32, to: f32| {
             Bounds::new(
                 track.origin + point(px(from), px(0.)),
@@ -237,75 +223,51 @@ impl Columns {
             )
         };
         for (from, to) in &self.films {
-            let color = style::mix(style::text(), 0.13, style::panel());
+            let color = style::mix(style::text(), 0.13, style::well());
             window.paint_quad(fill(part(*from, *to), color));
         }
-        // Where nothing happened the track is only a line.
-        for (from, to) in &self.quiet {
+        // Where nothing happened the track is cut in two, with the dots of
+        // something left out.
+        for (from, to, _) in &self.quiet {
             let cut = part(*from, *to);
             window.paint_quad(fill(cut, style::panel()));
-            let line = size(cut.size.width, px(2.));
-            let at = point(cut.left(), cut.center().y - line.height / 2.);
-            let color = style::mix(style::text(), 0.25, style::panel());
-            window.paint_quad(fill(Bounds::new(at, line), color));
+            let step = DOT * 2.;
+            if cut.size.width < px(step * 3.) {
+                continue;
+            }
+            let across = point(px(step), px(0.));
+            let first = cut.center() - across - point(px(DOT / 2.), px(DOT / 2.));
+            for n in 0..3 {
+                let at = Bounds::new(first + across * n as f32, size(px(DOT), px(DOT)));
+                window.paint_quad(fill(at, style::muted()).corner_radii(px(DOT / 2.)));
+            }
         }
-        // Where nothing was recorded there is none.
-        for (from, to, says) in &self.gaps {
-            let hole = part(*from, *to);
-            window.paint_quad(fill(hole, style::panel()));
-            let marks = self.marks.iter().map(|mark| mark.x);
-            let mut there = marks.chain(looked).map(|x| track.left() + px(x));
-            say_in(
-                hole,
-                says,
-                |a, b| there.any(|x| x + px(MARK) > a && x < b),
-                window,
-                cx,
-            );
-        }
-        for Mark { x: left, tick, .. } in &self.marks {
-            let height = track.size.height * TALL;
-            let at = Bounds::new(
-                point(track.left() + px(*left), track.center().y - height / 2.),
-                size(px(MARK), height),
-            );
-            let color = match tick {
-                Tick::Failed => style::fail(),
-                _ => style::accent(),
+        for (from, to, why) in &self.gaps {
+            let at = part(*from, *to);
+            let (ground, ink) = match why.is_kept_out() {
+                true => (style::wait(), 0.5),
+                false => (style::text(), 0.16),
             };
+            window.paint_quad(fill(at, style::well()));
+            window.paint_quad(fill(
+                at,
+                gpui::pattern_slash(style::alpha(ground, ink), 1.5, 5.),
+            ));
+        }
+        for (n, tick) in self.ticks.iter().enumerate() {
+            let (color, tall) = tick.look();
+            if tall == 0. {
+                continue;
+            }
+            let height = track.size.height * tall;
+            let left = track.left() + px(n as f32 * COLUMN);
+            let at = Bounds::new(
+                point(left, track.bottom() - height),
+                size(px(COLUMN), height),
+            );
             window.paint_quad(fill(at, color));
         }
     }
-}
-
-/// Says `what` in `hole`, if there is room and nothing is in the way:
-/// `taken` tells that of what is between two sides.
-fn say_in(
-    hole: Bounds<Pixels>,
-    what: &'static str,
-    mut taken: impl FnMut(Pixels, Pixels) -> bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let role = style::ty::CAPTION;
-    let run = gpui::TextRun {
-        len: what.len(),
-        font: gpui::font(role.family()),
-        color: style::muted().into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let rem = window.rem_size();
-    let (font_size, height) = (role.size.to_pixels(rem), role.line.to_pixels(rem));
-    let words = (window.text_system()).shape_line(what.into(), font_size, &[run], None);
-    let half = words.width / 2. + px(ASIDE);
-    let middle = hole.center().x;
-    if half * 2. > hole.size.width || taken(middle - half, middle + half) {
-        return;
-    }
-    let at = hole.center() - point(words.width / 2., height / 2.);
-    let _ = words.paint(at, height, gpui::TextAlign::Left, None, window, cx);
 }
 
 /// What is said of a stretch of `long` in which nothing happened.
@@ -334,8 +296,6 @@ fn before(t: u64, moment: u64) -> Option<String> {
 struct Said {
     time: Option<SharedString>,
     says: SharedString,
-    /// The same in ever fewer words, for where there is no room for it.
-    shorter: Vec<String>,
     color: Rgba,
 }
 
@@ -348,13 +308,12 @@ impl Timeline {
             return Said {
                 time: clock(quiet.since),
                 says: quiet_says(quiet.long()),
-                shorter: Vec::new(),
                 color: style::muted(),
             };
         }
         let time = clock(t);
         let gap = match self.story.place(t) {
-            Place::Gap(gap) => Some(&gap.why),
+            Place::Gap(gap) => Some(gap.why.says()),
             _ => None,
         };
         let latest = self.story.latest(t);
@@ -364,8 +323,7 @@ impl Timeline {
         {
             return Said {
                 time,
-                says: gap.says(),
-                shorter: vec![gap.brief().to_owned()],
+                says: gap,
                 color: style::muted(),
             };
         }
@@ -373,21 +331,16 @@ impl Timeline {
             return Said {
                 time,
                 says: SharedString::default(),
-                shorter: Vec::new(),
                 color: style::muted(),
             };
         };
-        let tellings = self.tellings(moment);
-        let before = before(t, moment.t);
-        // How long before goes first.
-        let mut all = tellings.into_iter().flat_map(|says| {
-            let timed = (before.as_ref()).map(|before| format!("{says} · {before}"));
-            timed.into_iter().chain([says])
-        });
+        let says = self.tell(moment);
         Said {
             time,
-            says: all.next().unwrap_or_default().into(),
-            shorter: all.collect(),
+            says: match before(t, moment.t) {
+                Some(before) => format!("{says} · {before}").into(),
+                None => says,
+            },
             color: match moment.is_trouble() || moment.failed() {
                 true => style::fail(),
                 false => style::text2(),
@@ -400,9 +353,12 @@ impl Timeline {
         let quiet = |says: SharedString| Said {
             time: None,
             says,
-            shorter: Vec::new(),
             color: style::muted(),
         };
+        if let Some((done, _)) = &self.exporting {
+            let done = (done * 100.) as u32;
+            return quiet(format!("Saving the video, {done}%").into());
+        }
         if let Some(why) = &self.failed {
             return quiet(why.clone());
         }
@@ -410,7 +366,6 @@ impl Timeline {
             Some(moment) => Said {
                 time: None,
                 says: self.tell(moment),
-                shorter: self.tellings(moment).split_off(1),
                 color: match moment.is_trouble() || moment.failed() {
                     true => style::fail(),
                     false => style::muted(),
@@ -477,7 +432,6 @@ impl DevicePane {
                 .child(self.band_head(cx))
                 .child(self.track(cx))
                 .children(self.scale())
-                .children(self.clip_rows(cx))
         })
     }
 
@@ -507,14 +461,9 @@ impl DevicePane {
     fn band_head(&self, cx: &Context<Self>) -> Div {
         let timeline = &self.timeline;
         let back = self.looking_back();
-        let Said {
-            time,
-            says,
-            shorter,
-            color,
-        } = match timeline.hover.or(timeline.at) {
-            Some(t) => timeline.say(t),
-            None => timeline.say_live(),
+        let Said { time, says, color } = match timeline.hover.or(timeline.at) {
+            Some(t) if timeline.exporting.is_none() => timeline.say(t),
+            _ => timeline.say_live(),
         };
         let full = says.clone();
         // Nobody can read tenths that run. Their place is kept, for what is
@@ -544,11 +493,12 @@ impl DevicePane {
                 .debug_selector(|| "device-moment".into())
                 .flex_1()
                 .min_w_0()
-                .h(style::ty::LABEL.line)
+                .truncate()
+                .text_color(color)
                 .when(!full.is_empty(), |d| {
                     d.tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
                 })
-                .child(fitted_words(says, shorter, style::ty::LABEL, color)),
+                .child(says),
         );
         let keys = back.then(|| {
             let playing = timeline.is_playing();
@@ -572,7 +522,6 @@ impl DevicePane {
                         cx.listener(|this, _: &ClickEvent, _, cx| this.step_moment(true, cx)),
                     ),
                 )
-                .child(self.clip_button(cx))
         });
         let log_says = match timeline.logs_open {
             true => "Hide the log",
@@ -592,15 +541,6 @@ impl DevicePane {
                     this.go_live(cx)
                 }))
         });
-        if timeline.clip.is_some() {
-            // Its rows are below the track, and the keys go by the handles.
-            return row()
-                .pt(style::space::S4)
-                .h(style::r(28.))
-                .pl(style::space::S6)
-                .child(said)
-                .children(mark);
-        }
         let runs = self.runs_button(cx);
         // Not by how long this moment's words are, or the rows would jump from
         // one to the next.
@@ -637,8 +577,6 @@ impl DevicePane {
     /// What the button that ends looking back says, and its tooltip.
     pub(super) fn way_out(&self) -> (&'static str, &'static str) {
         match self.lease.card().is_none_or(Card::moves) {
-            // All of it has no room beside the other buttons.
-            true if self.timeline.room.get() == Room::Tight => ("Live", "Back to the device now"),
             true => ("Back to live", "Back to the device now"),
             false => ("Done", "Stop looking back"),
         }
@@ -776,10 +714,23 @@ impl DevicePane {
         let axis = timeline.axis.clone();
         let (laid_out, columns) = (timeline.track.clone(), timeline.columns.clone());
         let pane = cx.weak_entity();
-        let clip = timeline.clip.as_ref().map(|clip| clip.ends());
+        // Where they were last painted. The pointer's coming paints anew.
+        let explained = columns.borrow().as_ref().map(Columns::explained);
+        let explained =
+            (explained.into_iter().flatten().enumerate()).map(|(n, (from, to, why))| {
+                div()
+                    .id(("device-stretch", n))
+                    .debug_selector(move || format!("device-stretch-{n}"))
+                    .absolute()
+                    .top_0()
+                    .left(px(from))
+                    .w(px(to - from))
+                    .h_full()
+                    .tooltip_beside(move |_, cx| crate::tooltip::text(why.clone(), cx))
+            });
         let painted = canvas(
             move |bounds, _, _| laid_out.set(Some(bounds)),
-            move |track, _, window, cx| {
+            move |track, _, window, _| {
                 follow_drag(&pane, window);
                 let width = track.size.width;
                 if width < px(1.) || story.is_empty() {
@@ -791,7 +742,7 @@ impl DevicePane {
                     _ => columns.insert(Columns::of(&story, &axis, view, width)),
                 };
                 window.with_content_mask(Some(gpui::ContentMask { bounds: track }), |window| {
-                    columns.paint(track, at, window, cx);
+                    columns.paint(track, window);
                     let laid = axis.lay(view, width.into());
                     let mut line = |t: u64, color: Rgba, wide: Pixels| {
                         let x = (track.left() + px(laid.place(t)))
@@ -806,10 +757,6 @@ impl DevicePane {
                     if let Some(t) = at {
                         line(t, style::text(), px(2.));
                     }
-                    if let Some((from, until)) = clip {
-                        let [from, until] = [from, until].map(|t| laid.place(t));
-                        super::clip::paint(from, until, track, window);
-                    }
                 });
             },
         )
@@ -822,9 +769,10 @@ impl DevicePane {
             .h(style::r(TRACK))
             .rounded(style::radius::R4)
             .overflow_hidden()
+            .bg(style::well())
             .cursor_pointer()
             .child(painted)
-            .children(timeline.handles())
+            .children(explained)
             .children(maybe_target(|| "device-track"))
             .on_mouse_down(
                 MouseButton::Left,
@@ -932,17 +880,13 @@ impl DevicePane {
             Some(Actor::Agent { .. }) => style::accent(),
             None => style::faint(),
         };
-        let mut tellings = match cause {
-            Some(cause) => timeline.tellings(cause),
-            None => vec!["Nobody had done anything yet".to_owned()],
-        };
-        if cause.is_some() && trouble.is_some() {
-            for says in &mut tellings {
-                *says = format!("Before it: {says}");
+        let says: SharedString = match cause {
+            Some(cause) if trouble.is_some() => {
+                format!("Before it: {}", timeline.tell(cause)).into()
             }
-        }
-        let shorter = tellings.split_off(1);
-        let says: SharedString = tellings.remove(0).into();
+            Some(cause) => timeline.tell(cause),
+            None => "Nobody had done anything yet".into(),
+        };
         let told = cause.is_some() && story.latest(t).map(|m| m.t) == cause.map(|m| m.t);
         let to = cause.map(|m| m.t);
         let tip: SharedString = match to {
@@ -958,16 +902,12 @@ impl DevicePane {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .h(style::ty::LABEL.line)
-                    .child(fitted_words(
-                        says,
-                        shorter,
-                        style::ty::LABEL,
-                        match cause.is_some_and(Moment::failed) {
-                            true => style::fail(),
-                            false => style::text(),
-                        },
-                    ))
+                    .truncate()
+                    .text_color(match cause.is_some_and(Moment::failed) {
+                        true => style::fail(),
+                        false => style::text(),
+                    })
+                    .child(says)
                     .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                     .children(maybe_target(|| "device-cause"))
                     .when_some(to, |cause, to| {
@@ -1007,17 +947,16 @@ impl DevicePane {
                     .flex()
                     .gap(style::space::S6)
                     .child(
-                        // Words that fit the narrowest pane don't say what is
-                        // added, so there it is its tooltip that does.
-                        match timeline.room.get() {
-                            Room::Tight => ui::icon_button("device-send-moment", Icon::Quote, true),
-                            _ => ui::small_button(
-                                "device-send-moment",
-                                "Add to message",
-                                ui::Tone::Secondary,
-                                true,
-                            ),
-                        }
+                        ui::small_button(
+                            "device-send-moment",
+                            // Its tooltip says where, too.
+                            match timeline.room.get() {
+                                Room::Tight => "Add",
+                                _ => "Add to message",
+                            },
+                            ui::Tone::Secondary,
+                            true,
+                        )
                         .tooltip_beside(|_, cx| {
                             crate::tooltip::text(
                                 "Add this moment to your message: the picture, \
@@ -1081,7 +1020,7 @@ fn follow_drag(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
     window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
         if phase == gpui::DispatchPhase::Capture && event.button == MouseButton::Left {
             let _ = released.update(cx, |this, cx| {
-                if this.timeline.end_drag() {
+                if std::mem::take(&mut this.timeline.dragging) {
                     this.timeline.hover = None;
                     cx.notify();
                 }

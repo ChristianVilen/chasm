@@ -7,10 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use chasm_device_protocol::AppOutput;
-use chasm_protocol::{
-    DeviceAppearance, DeviceData, DeviceLocation, DevicePermission, DevicePermissionIs,
-    DeviceProblem,
-};
+use chasm_protocol::DeviceProblem;
 
 use super::memory::Room;
 use super::slim::Profile;
@@ -59,10 +56,6 @@ pub(crate) enum SimError {
     /// [`Watch::stopped`] said to stop.
     Stopped,
     Failed(String),
-    /// It can't be done, for a reason that is told in Chasm's own words.
-    Refused(String),
-    /// A part of it was done.
-    Half(String),
 }
 
 impl SimError {
@@ -93,7 +86,7 @@ impl SimError {
                 "The Mac may be too busy; try again when it is quieter",
             ),
             SimError::Stopped => ("stopped".to_owned(), ""),
-            SimError::Failed(e) | SimError::Refused(e) | SimError::Half(e) => (e.clone(), ""),
+            SimError::Failed(e) => (e.clone(), ""),
         };
         DeviceProblem {
             message,
@@ -169,24 +162,6 @@ pub(crate) trait Simulators: Send + Sync {
     fn remove_widgets(&self, _udid: &str) -> Result<(), SimError> {
         Ok(())
     }
-    /// Has a booted one renew its photo library, which iOS otherwise does
-    /// with the first photo.
-    fn renew_photos(&self, _udid: &str, _watch: &dyn Watch) -> Result<(), SimError> {
-        Ok(())
-    }
-    /// Keeps iOS from looking through the files of a renewed library, on one
-    /// that is shut down. It does so once, at any time after, and then lists
-    /// each photo that is there twice. Does nothing where that isn't to come,
-    /// or where a photo isn't listed yet, which it would list.
-    fn settle_photos(&self, _udid: &str) -> Result<(), SimError> {
-        Ok(())
-    }
-    /// Waits until iOS has renewed the photo library of a booted one and
-    /// looked through its files, and has it begin where it hasn't. Photos
-    /// that are added before are listed twice.
-    fn await_photos(&self, _udid: &str, _watch: &dyn Watch) -> Result<(), SimError> {
-        Ok(())
-    }
     fn containment(&self, udid: &str) -> Result<Containment, SimError>;
     /// Has one that is shut down run with the services of `profile` from
     /// its next boot.
@@ -194,8 +169,6 @@ pub(crate) trait Simulators: Send + Sync {
     /// The physical memory a booted one takes, in bytes.
     fn memory(&self, udid: &str) -> Result<u64, SimError>;
 
-    /// The ID of an app bundle.
-    fn bundle(&self, app: &Path) -> Result<String, SimError>;
     /// Installs an app bundle and returns its ID.
     fn install(&self, udid: &str, app: &Path) -> Result<String, SimError>;
     /// Launches an app, ending the one that runs, and returns its pid. It
@@ -213,55 +186,11 @@ pub(crate) trait Simulators: Send + Sync {
     /// Where the bundle of an app that was installed on it is.
     fn app(&self, udid: &str, bundle: &str) -> Option<PathBuf>;
     /// The process of an app that was installed on it.
-    fn pid(&self, udid: &str, bundle: &str) -> Option<u32> {
-        self.pid_at(udid, bundle, &self.app(udid, bundle)?)
-    }
-    /// The process of an app whose bundle is at `app`.
-    fn pid_at(&self, udid: &str, bundle: &str, app: &Path) -> Option<u32>;
-    /// Where the bundle of an app is that came with the system.
-    fn system_app(&self, udid: &str, bundle: &str) -> Result<Option<PathBuf>, SimError>;
+    fn pid(&self, udid: &str, bundle: &str) -> Option<u32>;
     /// What the simulator is called.
     fn name(&self, udid: &str) -> Option<String>;
     /// Has the system open a URL, in the app it belongs to.
     fn open_url(&self, udid: &str, url: &str) -> Result<(), SimError>;
-    /// Whether a booted one is light or dark.
-    fn appearance(&self, udid: &str) -> Result<DeviceAppearance, SimError>;
-    fn set_appearance(&self, udid: &str, to: DeviceAppearance) -> Result<(), SimError>;
-    /// The size of a booted one's text, by the system's name of it.
-    fn text_size(&self, udid: &str) -> Result<String, SimError>;
-    /// Sets the size of text to one that is known to be a size.
-    fn set_text_size(&self, udid: &str, to: &str) -> Result<(), SimError>;
-    /// Sets where a booted one says it is, which it forgets as it shuts down.
-    fn set_location(&self, udid: &str, to: Option<DeviceLocation>) -> Result<(), SimError>;
-    /// Allows or denies an app a service that is known to be one. The app may
-    /// be ended for it.
-    fn set_permission(
-        &self,
-        udid: &str,
-        service: &str,
-        bundle: &str,
-        to: DevicePermission,
-    ) -> Result<(), SimError>;
-    /// How each service stands for an app, as the simulator has it recorded:
-    /// one for each there is, but for `all`.
-    fn permissions(&self, udid: &str, bundle: &str) -> Vec<(&'static str, DevicePermissionIs)>;
-    /// Whether the app at `app` has any of `keys` in its `Info.plist`.
-    fn declares(&self, app: &Path, keys: &[&str]) -> bool;
-    /// Whether the app at `app` opens links of `scheme`.
-    fn opens(&self, app: &Path, scheme: &str) -> bool;
-    fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError>;
-    /// Whether photos are being added to it, asked for by this process or
-    /// not: what an earlier chasmd began goes on without it.
-    fn is_adding(&self, udid: &str) -> bool;
-    /// How many photos and videos in the library came from files of each of
-    /// these names, if it can be read. iOS adds some of its own after a first
-    /// boot.
-    fn photos(&self, udid: &str, names: &[String]) -> Option<Vec<u64>>;
-    /// Ends an app. An error if it doesn't run.
-    fn quit(&self, udid: &str, bundle: &str) -> Result<(), SimError>;
-    /// Where an app keeps its data, if it is installed and has any. Not
-    /// whether it runs.
-    fn data(&self, udid: &str, bundle: &str) -> Result<Option<DeviceData>, SimError>;
     /// Installs an app the simulator has anew, without its data.
     fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError>;
     /// Installs the apps that a reset which was cut off left out.

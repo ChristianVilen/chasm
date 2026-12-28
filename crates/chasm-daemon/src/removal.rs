@@ -110,6 +110,7 @@ pub(crate) fn starts_in(
     // A message to an automation's run waits for the fence to go
     // ([`holds_session`]), and has the worktree brought back then.
     if let Action::Send { session, .. }
+    | Action::SendReview { session, .. }
     | Action::Resend { session, .. }
     | Action::SendQueuedNow { session, .. } = action
         && crate::automation::tree::has_one(tx, *session)?
@@ -122,6 +123,7 @@ pub(crate) fn starts_in(
         | Action::StartSideChat { .. }
         | Action::HandOver { .. } => allocated.map(PathBuf::from).into_iter().collect(),
         Action::Send { session, .. }
+        | Action::SendReview { session, .. }
         | Action::Resend { session, .. }
         | Action::SendQueuedNow { session, .. }
         | Action::Restore { session }

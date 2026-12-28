@@ -582,6 +582,9 @@ fn delete(
         .map_err(|reason| Rejection::CannotDelete { reason })??;
     if !purged.is_empty() {
         crate::discard::forget(shared, &purged, false);
+        for session in &purged {
+            shared.reviews().tell(crate::review::Msg::Session(*session));
+        }
         crate::rewind::delete_dropped(shared);
         shared.publish(GlobalMsg::Workspace);
     }

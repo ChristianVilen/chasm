@@ -276,19 +276,12 @@ pub enum ActionNote {
     Tap {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<Target>,
-        #[serde(default, skip_serializing_if = "is_default")]
-        twice: bool,
     },
     Drag {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Target>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<Target>,
-    },
-    Pinch {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        target: Option<Target>,
-        scale: f64,
     },
     Type {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -312,13 +305,8 @@ impl ActionNote {
     pub fn new(action: &Action, private: bool) -> Self {
         let shown = |target: &Target| (!private).then(|| target.clone());
         match action {
-            Action::Tap { target, twice, .. } => ActionNote::Tap {
+            Action::Tap { target, .. } => ActionNote::Tap {
                 target: shown(target),
-                twice: *twice,
-            },
-            Action::Pinch { target, scale } => ActionNote::Pinch {
-                target: shown(target),
-                scale: *scale,
             },
             Action::Drag { from, to, .. } => ActionNote::Drag {
                 from: shown(from),

@@ -958,16 +958,11 @@ impl ClientCore {
     fn check_synced(&mut self, fx: &mut Effects) {
         // Jobs are sampled on their own schedule: the first sample, slow
         // while chasmd recovers, holds nothing else up. Nor do the user's
-        // status bar items, which nothing else depends on, or devices, which
-        // the system's simulators may keep waiting.
+        // status bar items or a pull request's review, which nothing else
+        // depends on, or devices, which the system's simulators may keep
+        // waiting.
         if self.state == ConnState::Synchronizing
-            && self.topics.values().all(|m| {
-                m.synced
-                    || matches!(
-                        m.topic,
-                        Topic::Jobs {} | Topic::StatusBar {} | Topic::Devices {}
-                    )
-            })
+            && self.topics.values().all(|m| m.synced || m.topic.is_aside())
         {
             self.set_state(ConnState::Ready, fx);
         }

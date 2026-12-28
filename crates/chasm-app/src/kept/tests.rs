@@ -160,7 +160,7 @@ fn a_prompt_on_its_way_goes_again_under_its_id(cx: &mut TestAppContext) {
     // An action this build can't read puts its text back instead.
     let mut kept = saved(dir.path()).unwrap();
     kept.acts[0].1 = serde_json::json!({ "Unknown": {} });
-    write(dir.path(), &kept).unwrap();
+    std::fs::write(dir.path().join(FILE), serde_json::to_vec(&kept).unwrap()).unwrap();
     start(dir.path(), cx);
     assert_eq!(acted(cx), []);
     assert_eq!(text(cx), "do it");

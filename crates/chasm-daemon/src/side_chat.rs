@@ -1188,7 +1188,6 @@ mod tests {
             name: "Bash".into(),
             input: serde_json::json!({ "command": command }),
             live_tail: None,
-            waited_ms: 0,
             result,
             ended_ms: None,
         };

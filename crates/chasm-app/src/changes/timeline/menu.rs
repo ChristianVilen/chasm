@@ -241,7 +241,14 @@ impl ChangesView {
         }
         items.extend([
             MenuItem::action("Copy branch name", HeaderPick::CopyBranch).enabled(branch),
-            MenuItem::action("Refresh", HeaderPick::Refresh),
+            // The mark lies over the row and takes no room in it.
+            MenuItem::action("Refresh", HeaderPick::Refresh).mark(|_| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .children(crate::dev_control::maybe_target(|| "changes-refresh"))
+                    .into_any_element()
+            }),
             keyed("Find in the diff", HeaderPick::Find, Cmd::Find).enabled(diff),
             MenuItem::separator(),
             MenuItem::action("Keys", HeaderPick::Keys).detail("?"),
@@ -277,7 +284,10 @@ impl ChangesView {
                     cx.emit(ChangesEvent::Copy(branch));
                 }
             }
-            HeaderPick::Refresh => self.refresh(cx),
+            HeaderPick::Refresh => {
+                self.refresh(cx);
+                self.read_review(cx);
+            }
             HeaderPick::Find => self.open_find(None, window, cx),
             HeaderPick::Keys => self.show_keys(true, cx),
         }
@@ -285,7 +295,24 @@ impl ChangesView {
     }
 
     /// The header's `…` and its menu.
+    ///
+    /// While what its Refresh asked GitHub for takes long, a ring turns in
+    /// the button: there it moves nothing.
     pub(in crate::changes) fn header_more(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let reading = self.reading_again(cx);
+        let ring = reading.then(|| {
+            let ring = (div().absolute().inset_0().flex().items_center())
+                .justify_center()
+                .rounded(style::radius::R6)
+                .bg(style::bg())
+                .debug_selector(|| "changes-reading".into())
+                .child(crate::chat::ui::spinner(style::icon::I14, style::muted()));
+            chasm_ui::fade::once_slow("changes-reading", div(), ring)
+        });
+        let says = match reading {
+            true => "Reading the review comments…",
+            false => "More",
+        };
         let owner = (cx.entity_id(), "changes-header-menu");
         let menu = self.timeline.menu_open.then(|| {
             let this = cx.entity().downgrade();
@@ -319,8 +346,9 @@ impl ChangesView {
                 draw::bar_button("changes-more", Icon::More, style::icon::I14)
                     .cursor_pointer()
                     .tinted()
+                    .children(ring)
                     .when(self.timeline.menu_open, |d| d.bg(style::hover()))
-                    .tooltip_beside(|_, cx| crate::tooltip::text("More", cx))
+                    .tooltip_beside(move |_, cx| crate::tooltip::text(says, cx))
                     .on_menu_click(owner, {
                         let this = cx.entity().downgrade();
                         move |_, _, cx| {

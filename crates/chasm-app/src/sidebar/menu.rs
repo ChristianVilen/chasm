@@ -201,6 +201,8 @@ pub enum Pick {
     ServerPort(u16, PortPick),
     /// Puts the text on the clipboard.
     Copy(String),
+    /// Sends the comment in the changes panel by itself.
+    SendOnly(crate::changes::OnlyThis),
     /// Puts a diff on the clipboard.
     CopyDiff(String),
     OpenDiff,
@@ -362,6 +364,8 @@ pub enum MenuTarget {
     },
     /// A row of the changes panel's timeline.
     Commit(crate::changes::CommitMenu),
+    /// A comment on a card of the changes panel.
+    Comment(crate::changes::CommentMenu),
     /// The sidebar's order, at its sort button.
     Sort,
     /// Something in the status bar.
@@ -2010,6 +2014,27 @@ pub fn commit_menu(of: &crate::changes::CommitMenu, github: Option<&str>) -> Vec
             true => item("Open on GitHub", None, page),
             false => disabled("Open on GitHub", Some("not pushed".to_owned()), page),
         });
+    }
+    items
+}
+
+/// The menu of a comment on a card of the changes panel.
+pub fn comment_menu(of: &crate::changes::CommentMenu) -> Vec<MenuItem<Pick>> {
+    let copy = chasm_editor::by_platform!("⌘C", "Ctrl+C");
+    let selected = of.selected.clone();
+    let only = Pick::SendOnly(of.only.clone());
+    let mut items = vec![
+        match of.only.blocked {
+            None => item("Send only this", None, only),
+            Some(why) => disabled("Send only this", Some(why.to_owned()), only),
+        },
+        separator(),
+    ];
+    items.extend(selected.map(|text| item("Copy", Some(copy.to_owned()), Pick::Copy(text))));
+    items.push(item("Copy comment", None, Pick::Copy(of.text.clone())));
+    if let Some(url) = &of.url {
+        items.push(separator());
+        items.push(item("Open on GitHub", None, Pick::OpenUrl(url.clone())));
     }
     items
 }

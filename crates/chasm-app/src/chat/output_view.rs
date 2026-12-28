@@ -208,7 +208,7 @@ fn status(
     took: Option<String>,
 ) -> String {
     let outcome = match state {
-        ToolState::Waiting | ToolState::Queued | ToolState::Running | ToolState::Done => None,
+        ToolState::Running | ToolState::Done => None,
         ToolState::Interrupted => Some("Interrupted".to_owned()),
         ToolState::Failed => Some(match exit_code {
             Some(code) if code != 0 => format!("Exit {code}"),
@@ -384,7 +384,6 @@ impl ChatView {
             result,
             live_tail,
             ended_ms,
-            waited_ms: _,
         } = &item.body
         else {
             return None;
@@ -394,7 +393,6 @@ impl ChatView {
         let cut = !matches!(view.scope, ScopeId::Main {}) && self.agent_ended();
         let state = match rows::tool_state(item.status, result.as_ref()) {
             ToolState::Running if cut => ToolState::Interrupted,
-            ToolState::Running => self.item_state(item, result.as_ref(), cx),
             state => state,
         };
         let patch = Patch::of(&item.body);
@@ -441,7 +439,7 @@ impl ChatView {
             live_cut: result.is_none()
                 && live.is_some_and(|tail| tail.len() + 4 > chasm_model::TAIL_MAX),
             exit_code: result.as_ref().and_then(|r| r.exit_code),
-            at_ms: item.ran_from_ms(),
+            at_ms: item.at_ms,
             left_running: self.left_running_since(item, cx),
             ended_ms: *ended_ms,
         })
@@ -508,11 +506,7 @@ impl ChatView {
         {
             match start {
                 // A running call's output is followed wherever its well was.
-                _ if matches!(
-                    shown.state,
-                    ToolState::Running | ToolState::Waiting | ToolState::Queued
-                ) =>
-                {
+                _ if shown.state == ToolState::Running => {
                     view.list.set_follow_mode(FollowMode::Tail)
                 }
                 Start::End => view.list.set_follow_mode(FollowMode::Tail),
@@ -659,14 +653,6 @@ impl ChatView {
         let took = (shown.ended_ms).map(|end| rows::whole_secs(end - shown.at_ms));
         let lines = (!shown.partial).then_some(view.lines.len());
         let status = match shown.state {
-            ToolState::Waiting => div()
-                .text_color(style::wait())
-                .child("Waiting for approval")
-                .into_any_element(),
-            ToolState::Queued => div()
-                .text_color(style::faint())
-                .child("Not started")
-                .into_any_element(),
             ToolState::Running if shown.pending => div()
                 .text_color(style::faint())
                 .child("Preparing")
@@ -1159,7 +1145,6 @@ mod tests {
             }),
             ended_ms: (!running).then_some(2000),
             live_tail: running.then(|| output.to_owned()),
-            waited_ms: 0,
         };
         row
     }

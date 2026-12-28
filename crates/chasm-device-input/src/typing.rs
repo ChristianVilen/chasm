@@ -162,12 +162,8 @@ pub fn confirm(field: &Node, after: Option<&Node>, text: &str, replacing: bool) 
         } else {
             field.secret_len.unwrap_or(0)
         };
-        // One bullet stands for one character as a person counts them, and in
-        // a web page for one unit of UTF-16.
-        let typed = match field.is_web_content() {
-            true => text.encode_utf16().count(),
-            false => text.graphemes(true).count(),
-        };
+        // One bullet stands for one character as a person counts them.
+        let typed = text.graphemes(true).count();
         return if after.secret_len == Some(before + typed) {
             Confirmation::LengthOnly
         } else {
@@ -331,12 +327,6 @@ mod tests {
     fn a_secure_field_is_confirmed_by_length() {
         assert_eq!(
             confirm(&secure(2), Some(&secure(5)), "a👨‍👩‍👧b", false),
-            Confirmation::LengthOnly
-        );
-        let mut in_page = secure(0);
-        in_page.class = "WebAccessibilityObjectWrapper".into();
-        assert_eq!(
-            confirm(&in_page, Some(&secure(5)), "ä👍🏽", false),
             Confirmation::LengthOnly
         );
         assert_eq!(

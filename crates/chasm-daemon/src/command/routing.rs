@@ -19,6 +19,7 @@ impl ActionTarget {
 pub(super) fn target(action: &Action) -> ActionTarget {
     match action {
         Action::Send { session, .. }
+        | Action::SendReview { session, .. }
         | Action::Approve { session, .. }
         | Action::ApproveAlways { session, .. }
         | Action::Deny { session, .. }
@@ -135,6 +136,9 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::RemoveProjectRoot { .. }
         | Action::StatusItem { .. }
         | Action::ArrangeStatusBar { .. }
+        | Action::LeaveOutThreads { .. }
+        | Action::LookedAtThreads { .. }
+        | Action::ReadReview { .. }
         | Action::RecheckHarnesses {}
         | Action::LaunchRemote { .. }
         | Action::CancelLaunch { .. }
@@ -237,6 +241,10 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         Action::ArrangeStatusBar { .. } => Route::Detached(|shared, _, action| {
             crate::status_bar::arrange(shared, action).map(|()| None)
         }),
+        Action::ReadReview { .. } => Route::Detached(|shared, _, action| {
+            crate::review::read(shared, action);
+            Ok(None)
+        }),
         Action::RecheckHarnesses {} => Route::Detached(|shared, _, _| {
             crate::harness::recheck_logins(shared);
             shared.publish(GlobalMsg::Harnesses);
@@ -246,6 +254,9 @@ pub(super) fn route(action: &Action) -> Route<'_> {
             Route::Launch
         }
         Action::Send { .. }
+        | Action::SendReview { .. }
+        | Action::LeaveOutThreads { .. }
+        | Action::LookedAtThreads { .. }
         | Action::AddHeartbeat { .. }
         | Action::RemoveHeartbeat { .. }
         | Action::AddWatch { .. }

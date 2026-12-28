@@ -11,6 +11,7 @@ use crate::index::{
 use crate::jobs::JobsSnapshot;
 use crate::layout::{WorkspaceSelection, WorktreeLayout};
 use crate::live::LiveSnapshot;
+use crate::review::PullReview;
 use crate::status_bar::StatusItemRow;
 
 /// A subscription, chosen by the client.
@@ -50,6 +51,21 @@ pub enum Topic {
     /// The simulators chasmd owns: a whole [`DevicesSnapshot`] on every
     /// change. No `Delta` comes.
     Devices {},
+    /// The review of the pull request of a worktree's branch: a whole
+    /// [`PullReview`] at every change, and no `Delta`. GitHub is read while
+    /// some connection holds this subscription.
+    PullReview { worktree: WorktreeRef },
+}
+
+impl Topic {
+    /// Its state comes on a schedule of its own and nothing depends on it,
+    /// so a client is up to date without it.
+    pub fn is_aside(&self) -> bool {
+        matches!(
+            self,
+            Self::Jobs {} | Self::StatusBar {} | Self::Devices {} | Self::PullReview { .. }
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,6 +127,9 @@ pub enum TopicSnapshot {
     },
     Devices {
         snapshot: Box<DevicesSnapshot>,
+    },
+    PullReview {
+        review: Box<PullReview>,
     },
 }
 

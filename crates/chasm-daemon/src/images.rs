@@ -386,7 +386,6 @@ mod tests {
                 tool: ToolKind::Read,
                 name: "Read".into(),
                 live_tail: None,
-                waited_ms: 0,
                 result: Some(ToolResult {
                     outcome: ToolOutcome::Success,
                     preview: String::new(),

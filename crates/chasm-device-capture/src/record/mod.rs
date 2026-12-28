@@ -26,13 +26,13 @@ pub use reel::{RecordingConfig, RecordingEvent, StopReason};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use encoder::Encoded;
 #[cfg(target_os = "macos")]
-pub use encoder::probe_recording;
+pub(crate) use encoder::Encoder;
 #[cfg(target_os = "macos")]
-pub(crate) use encoder::{Encoder, Pace};
+pub use encoder::probe_recording;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use movie::Movie;
 #[cfg(target_os = "macos")]
-pub(crate) use mp4::{Sample, TIMESCALE, ticks};
+pub(crate) use mp4::{Sample, ticks};
 #[cfg(target_os = "macos")]
 pub(crate) use plain::PlainMovie;
 #[cfg(target_os = "macos")]

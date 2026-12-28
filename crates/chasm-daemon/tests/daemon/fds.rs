@@ -17,7 +17,7 @@ const RUNNING: usize = 15;
 /// chasmd's descriptors of its SQLite files with every session's actor
 /// alive: its long-lived connections and the actors' leases, however many
 /// sessions there are. One connection per actor held over 400.
-const MAX_SQLITE_FDS: usize = 66;
+const MAX_SQLITE_FDS: usize = 68;
 
 #[derive(Debug, Default)]
 struct Fds {

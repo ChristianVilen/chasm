@@ -263,8 +263,15 @@ impl ChangesView {
             .is_none_or(|b| b.size.height <= self.list.viewport_bounds().size.height - self.cover);
         if above && (fits || at < self.list.logical_scroll_top().item_ix) {
             self.jump_near(at);
-        } else if below && fits {
-            self.list.scroll_to_reveal_item(at);
+        }
+        self.reveal_draft |= (above || below) && fits;
+    }
+
+    /// How much of the diff the header kept at its top covers.
+    pub(super) fn headed(&self) -> Pixels {
+        match self.one_scroll() {
+            true => self.cover,
+            false => px(0.),
         }
     }
 
@@ -274,11 +281,7 @@ impl ChangesView {
         let view = self.list.viewport_bounds();
         let top = self.list.logical_scroll_top();
         let begun = at < top.item_ix || at == top.item_ix && top.offset_in_item > px(0.);
-        let cover = if self.one_scroll() {
-            self.cover
-        } else {
-            px(0.)
-        };
+        let cover = self.headed();
         let bounds = self.list.bounds_for_item(at);
         (
             begun || bounds.is_some_and(|b| b.top() < view.top() + cover),
@@ -321,7 +324,12 @@ impl ChangesView {
     /// The saved comments on the file at `path` go with their lines, as
     /// [`Self::follow_lines`] says. Only a scope with the lines of the one
     /// they were last found in moves them.
-    fn follow_saved(&mut self, path: &str, old: Option<&Patch>, rows: Option<&[Option<usize>]>) {
+    pub(super) fn follow_saved(
+        &mut self,
+        path: &str,
+        old: Option<&Patch>,
+        rows: Option<&[Option<usize>]>,
+    ) {
         let Some(Patch::Ready { prepared: new, .. }) = self.patches.get(path) else {
             return;
         };

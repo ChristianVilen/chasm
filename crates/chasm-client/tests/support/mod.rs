@@ -439,7 +439,6 @@ impl Publisher {
             result: None,
             ended_ms: None,
             live_tail: None,
-            waited_ms: 0,
         };
         self.add_item(id, ItemStatus::Complete, body)
     }
@@ -884,6 +883,7 @@ fn snapshot(p: &Publisher, topic: &Topic) -> (TopicSnapshot, TimelinePos) {
         Topic::Jobs {} => unreachable!("the oracle publishes no jobs"),
         Topic::StatusBar {} => unreachable!("the oracle publishes no status bar items"),
         Topic::Devices {} => unreachable!("the oracle publishes no devices"),
+        Topic::PullReview { .. } => unreachable!("the oracle publishes no reviews"),
     }
 }
 

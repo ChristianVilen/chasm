@@ -48,7 +48,6 @@ impl PillName {
 /// `inert`. The tooltip gives the model's `id` as the agent reported it,
 /// and names the model the latest call `ran` on, when the agent's own
 /// record says.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn model_pill(
     harness: Harness,
     name: PillName,
@@ -56,7 +55,6 @@ pub(super) fn model_pill(
     ran: Option<&str>,
     menu: bool,
     inert: bool,
-    named: bool,
     cx: &gpui::App,
 ) -> Stateful<Div> {
     let mut tip = if menu {
@@ -64,15 +62,6 @@ pub(super) fn model_pill(
     } else {
         "The model this session starts with. The others can be chosen once Chasm has listed them, or once it runs.".to_owned()
     };
-    // A pill without its name says it here.
-    if !named {
-        let name = match &name {
-            PillName::Named(name) => name,
-            PillName::Listing => LISTING_MODEL,
-            _ => DEFAULT_MODEL,
-        };
-        tip = format!("{name}\n{tip}");
-    }
     if let Some(id) = id {
         tip.push_str(&format!("\nModel ID: {id}"));
     }
@@ -97,24 +86,22 @@ pub(super) fn model_pill(
             style::ty::LABEL,
             cx,
         ))
-        .when(named, |pill| {
-            pill.child(match name {
-                PillName::Listing => div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .rounded(style::radius::R5)
-                    .bg(style::alpha(style::muted(), 0.14))
-                    .text_color(transparent_black())
-                    .child(LISTING_MODEL),
-                name => div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(match name {
-                        PillName::Named(name) => name,
-                        _ => DEFAULT_MODEL.to_owned(),
-                    }),
-            })
+        .child(match name {
+            PillName::Listing => div()
+                .min_w_0()
+                .overflow_hidden()
+                .rounded(style::radius::R5)
+                .bg(style::alpha(style::muted(), 0.14))
+                .text_color(transparent_black())
+                .child(LISTING_MODEL),
+            name => div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(match name {
+                    PillName::Named(name) => name,
+                    _ => DEFAULT_MODEL.to_owned(),
+                }),
         })
         .when(menu, |pill| {
             pill.child(crate::icons::beside_text(
@@ -133,16 +120,8 @@ pub(super) fn model_pill(
         })
 }
 
-/// How full the context is, in percent, once both its size and the model's
-/// window are known.
-pub(super) fn context_percent(state: &LiveState) -> Option<u8> {
-    let context = state.context.as_ref()?;
-    let (tokens, window) = (context.tokens?, context.window.filter(|w| *w > 0)?);
-    Some(((tokens as f32 / window as f32).min(1.) * 100.).round() as u8)
-}
-
-/// How full the context is, as a ring and, `with_percent`, a percentage, once
-/// both its size and the model's window are known. The popover gives the numbers unless
+/// How full the context is, as a ring and a percentage, once both its size
+/// and the model's window are known. The popover gives the numbers unless
 /// `inert`; its parts too if the harness reports them, and below them what
 /// the whole session used, if the agent says.
 pub(super) fn context_ring(
@@ -150,7 +129,6 @@ pub(super) fn context_ring(
     usage: Option<&ChatUsage>,
     harness: Harness,
     inert: bool,
-    with_percent: bool,
 ) -> Option<AnyElement> {
     let context = state.context.as_ref()?;
     let (tokens, window) = (context.tokens?, context.window.filter(|w| *w > 0)?);
@@ -161,7 +139,7 @@ pub(super) fn context_ring(
         (None, None)
     };
     let pct = (tokens as f32 / window as f32).min(1.);
-    let percent = context_percent(state)?;
+    let percent = (pct * 100.).round() as u8;
     let tone = tone(pct);
     let usage = usage.cloned();
     Some(
@@ -174,7 +152,7 @@ pub(super) fn context_ring(
             .ty(style::ty::CAPTION)
             .text_color(style::faint())
             .child(ring(percent, tone))
-            .children(with_percent.then(|| format!("{percent}%")))
+            .child(format!("{percent}%"))
             .when(!inert, |ring| {
                 ring.tooltip_beside(move |_, cx| {
                     let usage = usage.clone();

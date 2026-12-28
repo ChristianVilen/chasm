@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::index::{ProjectIcon, ProjectId, TurnClock, WorktreeRef, is_default};
 use crate::layout::{Binding, LayoutAction, LayoutRev, Placed};
+use crate::review::{PullRef, ThreadSeen};
 
 /// A draft's revision; compare-and-set on it guards against overwriting a
 /// newer draft.
@@ -218,6 +219,38 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_report: bool,
     },
+    /// Sends a prompt as [`Action::Send`] does for the user, that holds
+    /// review `threads` of a pull request, and records in the same commit
+    /// that it does, as far as they were seen. What becomes of the prompt
+    /// becomes of them: they are queued while it is, sent once it goes out,
+    /// and as they were before when it is taken off the queue.
+    ///
+    /// Rejected as `AlreadyResolved` if one of them is queued or sent in
+    /// another prompt than it was seen in. An earlier prompt that holds one
+    /// and didn't go can't be put back or sent again any more; what the user
+    /// wrote in it goes to its session's draft.
+    SendReview {
+        session: SessionId,
+        text: String,
+        mode: SendMode,
+        threads: (PullRef, Vec<ThreadSeen>),
+    },
+    /// Leaves review threads of `pull` out of what is sent, or has them go,
+    /// again if they went before. A comment someone else adds later has a
+    /// thread go again.
+    LeaveOutThreads {
+        pull: PullRef,
+        threads: Vec<ThreadSeen>,
+        left_out: bool,
+    },
+    /// The user looked at review threads of `pull`, as far as they were
+    /// seen: what comes later is new.
+    LookedAtThreads {
+        pull: PullRef,
+        threads: Vec<ThreadSeen>,
+    },
+    /// Reads the review of the worktree's pull request again now.
+    ReadReview { worktree: WorktreeRef },
     /// Has chasm wake `session` with `prompt` on `cadence`. The prompt is
     /// sent once the session is idle and nothing of the user's waits ahead
     /// of it. Rejected as `BadHeartbeat` for a cadence under a minute, a

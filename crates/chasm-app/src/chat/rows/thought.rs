@@ -80,7 +80,7 @@ impl ChatView {
         else {
             return div().into_any_element();
         };
-        let state = self.item_state(item, result.as_ref(), cx);
+        let state = self.call_state(item.status, result.as_ref());
         let running = state == ToolState::Running;
         let outcome = state.outcome().or_else(|| {
             Some(

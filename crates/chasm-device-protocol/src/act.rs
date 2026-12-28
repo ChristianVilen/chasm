@@ -16,9 +16,6 @@ pub enum Action {
         /// How long the finger stays down; a plain tap's time if absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hold_ms: Option<u32>,
-        /// Once more right after, as one double tap. Not with `hold_ms`.
-        #[serde(default, skip_serializing_if = "is_default")]
-        twice: bool,
     },
     Drag {
         from: Target,
@@ -28,26 +25,6 @@ pub enum Action {
         /// The screen edge a system gesture starts from.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edge: Option<Edge>,
-        /// How long the finger rests on `from` before it goes, at most
-        /// [`Action::MAX_REST_MS`]. Not with `edge`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        hold_ms: Option<u32>,
-        /// How long it rests where it arrives before it is lifted, at most
-        /// [`Action::MAX_REST_MS`], so that nothing flies on. Not with
-        /// `edge`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        rest_ms: Option<u32>,
-        /// Go to this share of the track of `from`, a slider, from 0 to 1.
-        /// `to` is `from` again then, and isn't gone to. Not with `edge`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        share: Option<f32>,
-    },
-    /// Two fingers on `target` that part or meet.
-    Pinch {
-        target: Target,
-        /// How much larger what is there is to get, or below 1 smaller:
-        /// within [`Action::SCALES`].
-        scale: f64,
     },
     /// Enters text exactly as given, into `target` or, without one, the
     /// focused field.
@@ -84,11 +61,6 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<Outside>,
     },
-}
-
-impl Action {
-    pub const MAX_REST_MS: u32 = 10_000;
-    pub const SCALES: std::ops::RangeInclusive<f64> = 0.1..=10.0;
 }
 
 /// What is done to a device without input.
@@ -167,13 +139,6 @@ pub fn folded(text: &str) -> String {
     words.join(" ").to_lowercase()
 }
 
-/// The share, from 0 to 1, that a text such as `40%` or `40,5 %` tells.
-pub fn percent(text: &str) -> Option<f64> {
-    let number = text.trim().strip_suffix('%')?.trim_end();
-    let share = number.replace(',', ".").parse::<f64>().ok()? / 100.0;
-    (0.0..=1.0).contains(&share).then_some(share)
-}
-
 fn says(node: &Node, text: &str) -> bool {
     let text = folded(text);
     // The keys of the on-screen keyboard would match any single letter.
@@ -225,20 +190,9 @@ pub struct ActionResult {
     /// Elements that kept changing and weren't waited for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub noisy: Vec<ElementRef>,
-    /// Crashes and logged errors since the action began, the first of them,
-    /// each once.
+    /// Crashes and logged errors since the action began, the first of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
-    /// How many times each of them came. Not every shim counts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub times: Vec<u32>,
-}
-
-/// An error, and how many times it came.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Counted {
-    pub text: String,
-    pub times: u32,
 }
 
 impl ActionResult {
@@ -254,25 +208,7 @@ impl ActionResult {
             unseen: Vec::new(),
             noisy: Vec::new(),
             errors: Vec::new(),
-            times: Vec::new(),
         }
-    }
-
-    pub fn counted(&self) -> Vec<Counted> {
-        let times = self.times.iter().copied().chain(std::iter::repeat(1));
-        let each = self.errors.iter().cloned().zip(times);
-        each.map(|(text, times)| Counted { text, times }).collect()
-    }
-
-    pub fn set_errors(&mut self, errors: Vec<Counted>) {
-        (self.errors, self.times) = errors.into_iter().map(|e| (e.text, e.times)).unzip();
-    }
-
-    /// Adds those of another action.
-    pub fn add_errors(&mut self, of: &Self) {
-        let mut errors = self.counted();
-        count_errors(&mut errors, of.counted());
-        self.set_errors(errors);
     }
 
     /// Cuts the result to what a message holds.
@@ -285,17 +221,6 @@ impl ActionResult {
         self.noisy.iter_mut().for_each(ElementRef::clip);
         self.errors.truncate(MAX_LISTED);
         self.errors.iter_mut().for_each(clip);
-        self.times.truncate(MAX_LISTED);
-    }
-}
-
-/// Adds `more` to `errors`. What is there already is counted.
-pub fn count_errors(errors: &mut Vec<Counted>, more: impl IntoIterator<Item = Counted>) {
-    for error in more {
-        match errors.iter_mut().find(|e| e.text == error.text) {
-            Some(known) => known.times = known.times.saturating_add(error.times),
-            None => errors.push(error),
-        }
     }
 }
 

@@ -192,6 +192,18 @@ pub enum Cmd {
     },
     /// Shows the changes panel over the tabs, or back beside them.
     MaximiseChanges,
+    /// Goes to the next comment in the changes panel, or the previous one.
+    StepComment {
+        forward: bool,
+    },
+    /// Shows all of the comment gone to in the changes panel, or closes it.
+    OpenComment,
+    /// Leaves the comment gone to out of what is sent, or takes it in again.
+    ChooseComment,
+    /// Opens the menu of who gets the comments in the changes panel.
+    ChooseRecipient,
+    /// Sends the comments chosen in the changes panel.
+    SendComments,
     /// Asks for the name of a project's new worktree.
     NewWorktree,
     /// The picker of a project's branches and pull requests.
@@ -350,18 +362,6 @@ pub enum Cmd {
     /// Points at something on the device beside the chat to get the code
     /// that made it, or goes back to using the device.
     InspectDevice,
-    /// Launches the app that was launched last on the device beside the chat
-    /// again.
-    RelaunchDeviceApp,
-    /// Asks for a link to open on the device beside the chat.
-    OpenDeviceLink,
-    /// Marks a part of what happened on the device to save as a video.
-    ClipDevice,
-    /// Sets the device beside the chat to light or dark.
-    LightDevice,
-    DarkDevice,
-    /// Asks how large the device's text is to be.
-    DeviceTextSize,
     /// Lists the kinds of devices to open one.
     ChooseDevice,
     /// Runs a configured popup: the call `n` of the keymap.

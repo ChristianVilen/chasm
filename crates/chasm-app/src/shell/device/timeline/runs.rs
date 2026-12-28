@@ -1,7 +1,6 @@
 //! The recordings of a worktree's device: opening, exporting and deleting
 //! them.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,13 +9,9 @@ use chasm_ui::menu::{Leads, MenuItem, MenuTrigger as _, anchored_menu};
 use chasm_ui::tip::Beside as _;
 use gpui::{Anchor, ClickEvent, Context, Div, SharedString, Window, div, prelude::*};
 
-use super::super::by_hand::Told;
 use super::super::{DeviceEvent, DevicePane};
-use super::clip::Clip;
 use super::pane::{Watched, local};
-use super::plan::{Plan, Wishes};
-#[cfg(target_os = "macos")]
-use super::save::save;
+use super::story::Story;
 use crate::chat::ui;
 use crate::icons::Icon;
 use crate::style;
@@ -29,16 +24,6 @@ pub(in crate::shell::device) enum RunsMenu {
     All,
     /// Whether to delete the one on show, a level into it.
     Delete,
-}
-
-/// A video that is being written.
-pub(super) struct Saving {
-    pub what: SharedString,
-    /// How much of it is, from 0 to 1.
-    pub done: f32,
-    pub called_off: Arc<AtomicBool>,
-    /// The clip it is of, and its run's directory.
-    pub marked: Option<(Clip, PathBuf)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +155,7 @@ impl DevicePane {
         }
         items.push(MenuItem::separator());
         let films = !timeline.story.films.is_empty() && cfg!(target_os = "macos");
-        items.push(match timeline.saving {
+        items.push(match timeline.exporting {
             Some(_) => MenuItem::action("Stop saving the video", Pick::StopExport),
             None => MenuItem::action("Save this one to Downloads", Pick::Export)
                 .detail("MP4")
@@ -196,11 +181,7 @@ impl DevicePane {
         const OWNER: &str = "device-runs";
         let menu = self.timeline.menu.map(|menu| {
             let items = self.runs_items(menu);
-            let pick = |p: &mut Self, choice, window: &mut Window, cx: &mut Context<Self>| {
-                // Looking back is by the pane's keys.
-                if !matches!(choice, Pick::Menu(_)) {
-                    window.focus(&p.focus, cx);
-                }
+            let pick = |p: &mut Self, choice, _: &mut Window, cx: &mut Context<Self>| {
                 p.pick_run(choice, cx)
             };
             anchored_menu(Self::menu(
@@ -243,7 +224,11 @@ impl DevicePane {
                 }
             }
             Pick::Export => self.export(cx),
-            Pick::StopExport => self.stop_saving(),
+            Pick::StopExport => {
+                if let Some((_, called_off)) = &self.timeline.exporting {
+                    called_off.store(true, Ordering::Relaxed);
+                }
+            }
             Pick::Menu(menu) => self.timeline.menu = Some(menu),
             Pick::Delete => self.delete_run(cx),
         }
@@ -273,119 +258,46 @@ impl DevicePane {
 
     /// Writes the run on show to the user's downloads as one video.
     fn export(&mut self, cx: &mut Context<Self>) {
-        let story = &self.timeline.story;
-        let plan = Plan::of(story, story.start, story.end, Wishes::default());
-        let began = local(story.wall_ms(story.start)).format("%Y-%m-%d %H.%M");
-        let name = format!("{} {began}", self.recorded_model());
-        self.save_video(plan, name, "Saving the recording".into(), "video", cx);
-    }
-
-    /// The model that the run on show is of.
-    pub(super) fn recorded_model(&self) -> String {
-        let run = self.timeline.run.as_ref();
-        let kept = run.and_then(|run| self.timeline.kept.iter().find(|k| k.dir == run.dir));
-        kept.map(|k| k.about.model.clone())
-            .filter(|model| !model.is_empty())
-            // The list may not have been read yet for the one that is open.
-            .or_else(|| {
-                let open = self
-                    .told
-                    .kind
-                    .as_ref()
-                    .filter(|_| run.is_some_and(|run| !run.past));
-                open.map(|(model, _)| model.to_string())
-            })
-            .unwrap_or_else(|| "Device".to_owned())
-    }
-
-    /// Writes the video of `plan` to the user's downloads, to a new file named
-    /// `name`. It goes on wherever the user looks; `what` is said meanwhile.
-    pub(super) fn save_video(
-        &mut self,
-        plan: Option<Plan>,
-        name: String,
-        what: SharedString,
-        of: &'static str,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(plan) = plan else {
-            return self.fail("There is no video of it.", cx);
-        };
-        // What came of the one before is past.
-        self.by_hand.saved = Default::default();
         let story = self.timeline.story.clone();
-        // Of this thread only.
-        let theme = style::current().id;
+        let Some(run) = &self.timeline.run else {
+            return;
+        };
+        let kept = self.timeline.kept.iter().find(|k| k.dir == run.dir);
+        let model = kept
+            .map(|k| k.about.model.clone())
+            .filter(|m| !m.is_empty());
+        let name = format!(
+            "{} {}",
+            model.as_deref().unwrap_or("Device"),
+            local(story.wall_ms(story.start)).format("%Y-%m-%d %H.%M")
+        );
         let called_off = Arc::new(AtomicBool::new(false));
-        self.timeline.saving = Some(Saving {
-            what,
-            done: 0.,
-            called_off: called_off.clone(),
-            marked: None,
-        });
+        self.timeline.exporting = Some((0., called_off.clone()));
         let (told, progress) = async_channel::bounded(1);
         let work = cx.background_spawn(async move {
-            style::with_scheme(theme, || {
-                save(&story, &plan, &name, &|done| {
-                    let _ = told.try_send(done);
-                    !called_off.load(Ordering::Relaxed)
-                })
+            save(&story, &name, &|done| {
+                let _ = told.try_send(done);
+                !called_off.load(Ordering::Relaxed)
             })
         });
         cx.spawn(async move |this, cx| {
             while let Ok(done) = progress.recv().await {
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(saving) = &mut this.timeline.saving
-                        // What nobody can see isn't drawn.
-                        && (saving.done * 100.) as u32 != (done * 100.) as u32
-                    {
-                        saving.done = done;
+                    if let Some((known, _)) = &mut this.timeline.exporting {
+                        *known = done;
                         cx.notify();
                     }
                 });
             }
             let done = work.await;
             let _ = this.update(cx, |this, cx| {
-                let saving = this.timeline.saving.take();
-                if !matches!(done, Ok(Some(_)))
-                    && let Some(saving) = saving
-                {
-                    this.mark_again(saving);
-                }
+                this.timeline.exporting = None;
                 match done {
-                    Ok(Some(file)) => {
-                        let name = file.file_name().unwrap_or_default().to_string_lossy();
-                        let says = format!("Saved {name} in Downloads").into();
-                        let failed = false;
-                        let shorter = vec![
-                            format!("Saved the {of} in Downloads").into(),
-                            "Saved".into(),
-                        ];
-                        this.tell_saved(
-                            Told {
-                                says,
-                                shorter,
-                                failed,
-                            },
-                            Some(file),
-                            cx,
-                        );
-                    }
+                    Ok(Some(name)) => cx.emit(DeviceEvent::Done(
+                        format!("Saved {name} in Downloads").into(),
+                    )),
                     Ok(None) => {}
-                    Err(why) => {
-                        let says = format!("Couldn't save the {of} to Downloads: {why}").into();
-                        let failed = true;
-                        let shorter = Vec::new();
-                        this.tell_saved(
-                            Told {
-                                says,
-                                shorter,
-                                failed,
-                            },
-                            None,
-                            cx,
-                        );
-                    }
+                    Err(why) => this.fail(format!("Couldn't save the video: {why}."), cx),
                 }
                 cx.notify();
             });
@@ -393,25 +305,124 @@ impl DevicePane {
         .detach();
         cx.notify();
     }
-
-    pub(in crate::shell::device) fn saves_video(&self) -> bool {
-        self.timeline.saving.is_some()
-    }
-
-    /// Calls off the video that is being saved.
-    pub(super) fn stop_saving(&mut self) {
-        if let Some(saving) = &self.timeline.saving {
-            saving.called_off.store(true, Ordering::Relaxed);
-        }
-    }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn save(
-    _: &super::story::Story,
-    _: &Plan,
-    _: &str,
-    _: &dyn Fn(f32) -> bool,
-) -> Result<Option<PathBuf>, String> {
+fn save(_: &Story, _: &str, _: &dyn Fn(f32) -> bool) -> Result<Option<SharedString>, String> {
     Err("only macOS can".to_owned())
+}
+
+/// Writes `story` to a new file named `name`, and returns the file's name:
+/// `None` if it was called off.
+#[cfg(target_os = "macos")]
+fn save(
+    story: &Story,
+    name: &str,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<Option<SharedString>, String> {
+    use chasm_device_capture::{ExportError, export};
+
+    let home = crate::paths::home_dir().ok_or("there is no home directory")?;
+    let dir = home.join("Downloads");
+    let (size, parts) = parts(story).ok_or("there is no video of it")?;
+    let file = (1..)
+        .map(|n| match n {
+            1 => format!("{name}.mp4"),
+            n => format!("{name} {n}.mp4"),
+        })
+        .find(|file| !dir.join(file).exists())
+        .expect("a name is free");
+    match export(&dir.join(&file), size, &parts, progress) {
+        Ok(()) => Ok(Some(file.into())),
+        Err(ExportError::CalledOff) => Ok(None),
+        Err(why) => Err(why.to_string()),
+    }
+}
+
+/// How long a card stands for a gap, however long that was.
+#[cfg(target_os = "macos")]
+const CARD: u64 = 2 * super::story::SECOND;
+
+/// The size of the video of `story`, and what it is made of. Gaps are cards
+/// that say what is missing.
+#[cfg(target_os = "macos")]
+fn parts(story: &Story) -> Option<((u32, u32), Vec<chasm_device_capture::Part>)> {
+    use chasm_device_capture::Part;
+
+    // The one that most pictures have.
+    let mut sizes = std::collections::HashMap::<_, usize>::new();
+    for film in &story.films {
+        *sizes.entry(film.index.size()).or_default() += film.index.entries().len();
+    }
+    let size = sizes.into_iter().max_by_key(|(size, n)| (*n, *size))?.0;
+    let mut parts: Vec<(u64, Part)> = Vec::new();
+    for film in &story.films {
+        // A film can only be cut at its end. One that began before what was
+        // left out was over has nothing that may be shown.
+        let hidden = |g: &&super::story::Gap| g.why.is_kept_out() && g.to > film.t0;
+        let first = story.gaps.iter().filter(hidden).map(|g| g.from).min();
+        let until = first.map_or(film.end, |from| film.end.min(from));
+        if until > film.t0 {
+            parts.push((
+                film.t0,
+                Part::Film {
+                    index: film.index.clone(),
+                    until_ns: until - film.t0,
+                },
+            ));
+        }
+    }
+    for gap in &story.gaps {
+        let long = gap.to - gap.from;
+        let secs = (long as f64 / super::story::SECOND as f64).round() as i64;
+        let lasted = crate::fmt::duration(secs);
+        parts.push((
+            gap.from,
+            Part::Card {
+                grey: card(size, &gap.why.says(), &lasted),
+                for_ns: long.min(CARD),
+            },
+        ));
+    }
+    parts.sort_by_key(|(at, _)| *at);
+    Some((size, parts.into_iter().map(|(_, part)| part).collect()))
+}
+
+/// A still of `size` that says `says`, a grey level for each pixel.
+#[cfg(target_os = "macos")]
+fn card((width, height): (u32, u32), says: &str, lasted: &str) -> Arc<[u8]> {
+    const GROUND: u8 = 28;
+    let dark = || vec![GROUND; width as usize * height as usize].into();
+    let font = width as f32 / 22.;
+    let mut lines: Vec<String> = Vec::new();
+    for word in says.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + word.chars().count() < 30 => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines.push(lasted.to_owned());
+    let top = height as f32 / 2. - font * 1.4 * (lines.len() as f32 - 1.) / 2.;
+    let text: String = (lines.iter().enumerate())
+        .map(|(n, line)| {
+            let line = (line.replace('&', "&amp;"))
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            let y = top + font * 1.4 * n as f32;
+            let ink = if n + 1 == lines.len() { "#999" } else { "#eee" };
+            format!("<text x=\"50%\" y=\"{y}\" fill=\"{ink}\">{line}</text>")
+        })
+        .collect();
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\">\
+         <rect width=\"100%\" height=\"100%\" fill=\"#1c1c1c\"/>\
+         <g font-family=\"Helvetica\" font-size=\"{font}\" text-anchor=\"middle\">{text}</g></svg>"
+    );
+    match crate::chat::markup::drawn(&svg, width, height) {
+        Some(rgba) => rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect(),
+        None => dark(),
+    }
 }

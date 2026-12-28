@@ -3,9 +3,8 @@
 //!
 //! These go as [`ctl::Request::Device`](crate::ctl::Request::Device) and
 //! are never stored, as an [`Action`](crate::Action) and its result are:
-//! what is typed may be a secret, and a repeated input is another input. Only
-//! how an app was launched last is kept, to launch it so again. An answer
-//! that doesn't arrive leaves open whether the device was acted on.
+//! what is typed may be a secret, and a repeated input is another input. An
+//! answer that doesn't arrive leaves open whether the device was acted on.
 //!
 //! Text from the device in a [`DeviceReport`] is free of control characters
 //! and of limited length. It is what an app says, never what Chasm does.
@@ -17,14 +16,7 @@ use chasm_model::SessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::index::is_default;
-use crate::{
-    DeviceAppearance, DeviceInspection, DeviceLocation, DevicePart, DeviceSettings, DeviceSource,
-    WorktreeRef,
-};
-
-/// The longest link a device opens, in bytes. `simctl` cuts a longer one and
-/// says nothing.
-pub const DEVICE_LINK_MAX: usize = 2047;
+use crate::{DeviceInspection, DevicePart, DeviceSource, WorktreeRef};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceUse {
@@ -35,11 +27,6 @@ pub struct DeviceUse {
     /// `None` for the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<SessionId>,
-    /// The user does it in the device's pane, as good as by hand: launching
-    /// an app or opening a link takes control as a touch does, at once and
-    /// to keep, and [`DeviceReport::message`] is for people.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub by_hand: bool,
     pub verb: DeviceVerb,
 }
 
@@ -89,27 +76,6 @@ pub enum DeviceVerb {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit_ms: Option<u32>,
     },
-    /// Set the device up. It is done once the device says so, whatever that
-    /// changes on the screen.
-    Set {
-        setting: DeviceSetting,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        expect: Option<DeviceExpect>,
-        /// How long to wait for what is expected.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        limit_ms: Option<u32>,
-    },
-    /// How the device is set up.
-    Settings {},
-    /// How each of [`DEVICE_SERVICES`](crate::DEVICE_SERVICES) stands for
-    /// an app.
-    Permissions {
-        bundle: String,
-    },
-    /// Where an app keeps its data.
-    Data {
-        bundle: String,
-    },
     /// Ask the user for control they have. The answer is a prompt to the
     /// agent.
     Ask {
@@ -123,55 +89,11 @@ impl DeviceVerb {
         matches!(
             self,
             Self::Act {
-                input: DeviceInput::Launch { .. } | DeviceInput::Relaunch {},
+                input: DeviceInput::Launch { .. },
                 ..
             }
         )
     }
-
-    /// Whether it changes anything on the device.
-    pub fn acts(&self) -> bool {
-        matches!(self, Self::Act { .. } | Self::Set { .. })
-    }
-}
-
-/// Something of a device that stays as it is set, or is there from then on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DeviceSetting {
-    Appearance {
-        to: DeviceAppearance,
-    },
-    TextSize {
-        /// One of [`DEVICE_TEXT_SIZES`](crate::DEVICE_TEXT_SIZES).
-        to: String,
-    },
-    Permission {
-        /// The name of one of [`DEVICE_SERVICES`](crate::DEVICE_SERVICES).
-        service: String,
-        bundle: String,
-        to: DevicePermission,
-    },
-    /// Where the device says it is; `None` for nowhere.
-    Location {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        to: Option<DeviceLocation>,
-    },
-    AddPhotos {
-        /// The absolute paths of photos and videos.
-        files: Vec<String>,
-    },
-    /// End an app.
-    Quit {
-        bundle: String,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DevicePermission {
-    Allow,
-    Deny,
-    /// The app has to ask, as if it never had.
-    Ask,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,25 +102,6 @@ pub enum DeviceInput {
         on: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hold_ms: Option<u32>,
-        /// Once more right after, as one double tap. Not with `hold_ms`.
-        #[serde(default, skip_serializing_if = "is_default")]
-        twice: bool,
-    },
-    /// Moves a finger from one element or place to another, where it comes
-    /// to rest before it is lifted.
-    Drag {
-        from: String,
-        /// If `from` is a slider, it may be a share of that, such as `75%`.
-        to: String,
-        /// How long the finger rests before it goes, as to pick up a row.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        hold_ms: Option<u32>,
-    },
-    /// Two fingers that part or meet.
-    Pinch {
-        on: String,
-        /// How large what is there is to get, 100 being as it is.
-        percent: u32,
     },
     /// Replaces what the field holds, unless it `append`s.
     Type {
@@ -237,7 +140,6 @@ pub enum DeviceInput {
         to: DeviceTurn,
     },
     OpenUrl {
-        /// At most [`DEVICE_LINK_MAX`] bytes.
         url: String,
     },
     /// Launch an app, ending the one that runs.
@@ -248,9 +150,6 @@ pub enum DeviceInput {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         env: BTreeMap<String, String>,
     },
-    /// Launch the app that was launched last on the device again
-    /// ([`DeviceRow::launched`](crate::DeviceRow::launched)), as it was then.
-    Relaunch {},
     /// Only wait.
     Wait {},
 }
@@ -294,8 +193,7 @@ pub enum DeviceExpect {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceReport {
     pub outcome: DeviceOutcome,
-    /// What happened, in a sentence or two of Chasm's. Empty for what was done
-    /// by hand and failed for a reason that only a tool's words tell.
+    /// What happened, in a sentence or two of Chasm's.
     pub message: String,
     /// What to do about it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -320,50 +218,6 @@ pub struct DeviceReport {
     pub sources: Vec<DevicePart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspection: Option<Box<DeviceInspection>>,
-    /// How the device is set up, after a look, a launch and
-    /// [`DeviceVerb::Settings`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settings: Option<DeviceSettings>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<DeviceData>,
-    /// What [`DeviceVerb::Permissions`] asked, a service each.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub permissions: Vec<(String, DevicePermissionIs)>,
-    /// The names of the files that should have come into the library and
-    /// didn't, each as often as files of it are missing.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub left_out: Vec<String>,
-}
-
-/// How a service stands for an app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DevicePermissionIs {
-    Allowed,
-    Denied,
-    /// The app has to ask.
-    NotAsked,
-    /// Allowed only what the user chose, such as some photos.
-    Limited,
-    /// The location while the app is used, and so not at any time.
-    WhileUsed,
-    /// The device doesn't tell.
-    Unknown,
-}
-
-/// Where an app keeps its data on the Mac's disk.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceData {
-    pub folder: String,
-    /// The folders it shares with other apps, by their app group.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub groups: BTreeMap<String, String>,
-    /// The shell command that, with a key and a value after it, sets one of
-    /// its preferences. The system keeps those in memory, so that an app
-    /// doesn't see a changed file.
-    pub defaults: String,
-    /// The app runs, and may change them any time.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub running: bool,
 }
 
 /// How it went, for programs.
@@ -392,10 +246,6 @@ pub struct DeviceExpected {
     /// `None` if the action ended before it could be told.
     pub held: Option<bool>,
 }
-
-/// What the answer says where the open device is of a Chasm too old for what
-/// was asked. The pane offers to reopen it.
-pub const DEVICE_OLDER: &str = "The device was opened by an older version of Chasm";
 
 /// Begins the line in which a device command tells an agent how it went,
 /// with its exit code. A chat tells by it which commands of a script ran and
@@ -451,16 +301,6 @@ pub struct DeviceElement {
     pub source: Option<Box<DeviceSource>>,
 }
 
-impl DeviceElement {
-    /// The [`state`](Self::state) of one whose place on the screen isn't
-    /// known. Its frame says nothing.
-    pub const UNPLACED: &str = "place-unknown";
-
-    pub fn is_unplaced(&self) -> bool {
-        self.state.iter().any(|s| s == Self::UNPLACED)
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceScreen {
     /// The frontmost app's bundle ID.
@@ -497,9 +337,6 @@ pub struct DeviceChanges {
     pub changed: Vec<DeviceElement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gone: Vec<DeviceElement>,
-    /// What is in another place among its like, and otherwise as it was.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub moved: Vec<DeviceMoved>,
     /// How many more are gone.
     #[serde(default, skip_serializing_if = "is_default")]
     pub more_gone: u32,
@@ -509,15 +346,6 @@ pub struct DeviceChanges {
     /// The on-screen keyboard came or went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<bool>,
-}
-
-/// An element that was put elsewhere.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceMoved {
-    pub element: DeviceElement,
-    /// The text of what is before it now; `None` if it is the first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

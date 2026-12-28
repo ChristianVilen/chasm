@@ -239,10 +239,6 @@ impl Core {
                 .or(device.profile.as_deref());
             let profile = Profile::named(asked.unwrap_or("stock")).on(&device.system);
             progress.did(self.sims.set_services(&udid, &profile))?;
-            // It does as well without.
-            if let Err(e) = self.sims.settle_photos(&udid) {
-                eprintln!("chasmd: cannot settle the photo library of {udid}: {e:?}");
-            }
             store::set_profile(&self.db(), id, &profile.to_string())?;
             profile
         };
@@ -282,21 +278,6 @@ impl Core {
         })?;
 
         self.sims.put_back(&udid);
-        // One that runs may have been left before it was set.
-        if let Some(place) = device.location
-            && let Err(e) = self.sims.set_location(&udid, Some(place))
-        {
-            eprintln!("chasmd: cannot set the location of {udid} again: {e:?}");
-            // It may be there all the same. Else nobody is to be told of a
-            // place that the device isn't at.
-            if !runs && !matches!(e, SimError::TimedOut(_)) {
-                store::set_location(&self.db(), id, None)?;
-                note.get_or_insert(problem(
-                    "the device's location couldn't be set again",
-                    "It says it is nowhere in particular. Set it with `chasm device location`",
-                ));
-            }
-        }
 
         progress.step(DeviceStep::Connect {})?;
         if !runs {
@@ -317,8 +298,6 @@ impl Core {
             l.used_ms = now_ms();
             l.stage = Stage::Ready;
         });
-        let core = self.clone();
-        thread::spawn(move || core.read_settings(&run, &udid));
         Ok(())
     }
 
@@ -544,13 +523,7 @@ impl Core {
             progress.check()?;
             progress.did(self.sims.install(&udid, Path::new(app)))?;
         }
-        // A base whose photos aren't ready does as well.
-        let renewed = self.sims.renew_photos(&udid, progress);
-        progress.check()?;
         progress.did(self.sims.shutdown(&udid))?;
-        if let Err(e) = renewed.and_then(|()| self.sims.settle_photos(&udid)) {
-            eprintln!("chasmd: cannot get the photo library of {udid} ready: {e:?}");
-        }
         // A base with widgets does as well.
         if let Err(e) = self.sims.remove_widgets(&udid) {
             eprintln!("chasmd: cannot take the widgets off {udid}: {e:?}");
@@ -578,12 +551,6 @@ impl Core {
             Some(l) => (l.run.clone(), l.udid.clone()),
             None => return,
         };
-        if let Some(udid) = &udid {
-            self.let_photos_in(id, run.as_deref(), udid);
-            if self.leaving() {
-                return;
-            }
-        }
         // First, so that its recordings are finished.
         if let Some(run) = run {
             run.end_or_drop();
@@ -622,26 +589,6 @@ impl Core {
         drop(st);
         self.changed();
         self.poke();
-    }
-
-    /// Waits a while for photos on their way to the device. Stopped while it
-    /// takes some, iOS may list those in its library twice after its next
-    /// start. Nothing makes it stop taking them: it goes on without the tool
-    /// that sent them.
-    fn let_photos_in(&self, id: &str, run: Option<&Run>, udid: &str) {
-        // Deleted next, and its photos with it.
-        let is_deleted = || matches!(store::device(&self.db(), id), Ok(None));
-        let end = Instant::now() + self.t.adds;
-        while run.is_some_and(|run| run.shown.is_adding()) || self.sims.is_adding(udid) {
-            if self.leaving() {
-                return;
-            }
-            if Instant::now() >= end || is_deleted() {
-                run.inspect(|run| run.shown.cut_photos());
-                return;
-            }
-            thread::sleep(self.t.tick.min(Duration::from_millis(200)));
-        }
     }
 
     /// Tries until the simulator is off, since it keeps its memory until

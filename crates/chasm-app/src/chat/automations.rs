@@ -313,7 +313,7 @@ impl ChatView {
             .unwrap_or_else(|| prompt.to_owned());
         block
             .debug_selector(|| "automation-card-prompt".into())
-            .child(self.prompt_doc(ix, &shown, cx))
+            .child(self.prompt_doc(ix, &super::model::RowKey::Automation(id), &shown, cx))
             .children(long.then(|| {
                 target("more", id)
                     .mt(style::space::S4)

@@ -33,9 +33,10 @@ fn an_old_notes_draft_shows_as_its_comment_and_its_rewind_still_undoes() {
     assert_eq!(all[&session].draft().text, "tighten card");
     // Stored as it was.
     assert_eq!(draft(&db, &session).unwrap().unwrap().text, old);
-    draft_unprepend(&db, &session, &old, &[crop(None)]).unwrap();
+    assert!(draft_unprepend(&db, &session, &old, &[crop(None)]).unwrap());
     let left = draft(&db, &session).unwrap().unwrap();
     assert_eq!((left.text.as_str(), left.attachments), ("", vec![]));
+    assert!(!draft_unprepend(&db, &session, &old, &[crop(None)]).unwrap());
 }
 
 /// Read in bulk, each session's control is what reading it alone gives.
@@ -368,6 +369,108 @@ fn a_resent_prompt_keeps_the_agent_that_sent_it() {
         .query_row("SELECT count(*) FROM prompt_history", [], |r| r.get(0))
         .unwrap();
     assert_eq!(remembered, 0, "not the user's own prompt");
+}
+
+/// Review threads whose prompt failed, or may have, go once, whether the chat's Resend or
+/// the panel's Send comes first, also if that is to another chat: the other
+/// is refused. What the user wrote with them stays where they can send it.
+#[test]
+fn threads_that_failed_go_once_by_resend_or_by_send() {
+    use chasm_protocol::{PullRef, ThreadSeen};
+    let own = "Review comment on your changes:\n\na.rs:7\nKeep this";
+    let text = format!("{own}\n\nThe review comment from #7 follows. Fix it.\n\n1. b.rs:4\n");
+    for case in 0..8 {
+        let [resend_first, elsewhere, maybe] = [1, 2, 4].map(|bit| case & bit != 0);
+        let status = if maybe { "uncertain" } else { "failed" };
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let session = SessionId(ulid::Ulid::generate());
+        let other = SessionId(ulid::Ulid::generate());
+        for session in [session, other] {
+            insert_session(&db, session, "default", "/", Harness::Claude, false, 0).unwrap();
+        }
+        let act = |action: &Action| {
+            let id = ActionId(ulid::Ulid::generate());
+            let ctx = Ctx {
+                st: &State::default(),
+                worktree_ops: &crate::worktree::Running::default(),
+                steps: &crate::rewind::Steps::default(),
+                close_evidence: None,
+            };
+            let prepared = Prepared {
+                kind: match action {
+                    Action::SendReview { .. } => Prep::Send(Ok(Vec::new())),
+                    _ => Default::default(),
+                },
+                ..Prepared::default()
+            };
+            let fx = &mut Effects::default();
+            (
+                id,
+                decide(&db, ctx, id, action, None, prepared, fx).unwrap(),
+            )
+        };
+        let pull = PullRef {
+            host: "github.com".into(),
+            owner: "acme".into(),
+            name: "billing".into(),
+            number: 7,
+        };
+        let send = |session, text: &str, sent| Action::SendReview {
+            session,
+            text: text.into(),
+            mode: SendMode::Queue,
+            threads: (
+                pull.clone(),
+                vec![ThreadSeen {
+                    thread: "t".into(),
+                    comment: "c".into(),
+                    sent,
+                }],
+            ),
+        };
+        let twice = ActResult::Rejected {
+            reason: Rejection::AlreadyResolved {},
+        };
+        let (first, sent) = act(&send(session, &text, None));
+        assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+        assert_eq!(act(&send(other, "again", None)).1, twice, "not seen queued");
+        let intent = format!("dispatch:{session}:1:{first}");
+        let of = session.to_string();
+        crate::outbox::enqueue(&db, &intent, &of, "1", "user", b"x", 0).unwrap();
+        db.execute_batch(&format!(
+            "UPDATE prompts SET status = 'dispatched', run = '1', intent_id = '{intent}'; \
+             UPDATE outbox SET status = '{status}';"
+        ))
+        .unwrap();
+
+        let resend = Action::Resend {
+            session,
+            intent_id: intent,
+        };
+        let to = if elsewhere { other } else { session };
+        let anew = send(to, "again", Some(first));
+        let (one, late) = match resend_first {
+            true => (&resend, &anew),
+            false => (&anew, &resend),
+        };
+        let (_, taken) = act(one);
+        assert!(matches!(taken, ActResult::Done { .. }), "{taken:?}");
+        assert_eq!(act(late).1, twice, "{resend_first} {elsewhere}");
+        let queued: Vec<String> = (db.prepare("SELECT text FROM prompts WHERE status = 'queued'"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let draft = draft(&db, &of).unwrap().map(|draft| draft.text);
+        let (goes, keeps) = match resend_first {
+            true => (text.as_str(), None),
+            false => ("again", Some(own)),
+        };
+        assert_eq!(queued, [goes]);
+        assert_eq!(draft.as_deref().filter(|d| !d.is_empty()), keeps);
+    }
 }
 
 #[test]

@@ -26,8 +26,6 @@ fn node(number: u32, kind: Kind, frame: Rect) -> Node {
         visible: Some(frame),
         point: None,
         behind: None,
-        layer: None,
-        unplaced: false,
         secure: false,
         secret_len: None,
         editing: false,
@@ -580,31 +578,4 @@ fn a_letter_between_two_plain_fields_drops_no_picture() {
         moves.look(APP, Taker::Field, [plain(1, "")]);
     }
     assert_eq!(moves.guard.stopped(), Some(GapCause::Unknown));
-}
-
-#[test]
-fn a_password_without_a_place_stays_one_when_the_page_shows_it() {
-    let lost = |node: Node| Node {
-        frame: None,
-        unplaced: true,
-        ..node
-    };
-    let mut rig = Rig::new();
-    let hidden = rig.look(APP, Taker::SecureField, [lost(editing(6))]);
-    assert_eq!(hidden, stop(GapCause::Secret));
-    rig.pass(2000);
-    let shown = rig.look(APP, Taker::Nothing, [lost(plain(2, "s3cret"))]);
-    assert_eq!(shown, stop(GapCause::Secret));
-
-    // What was there beside it didn't take its place.
-    let mut rig = Rig::new();
-    let both = [plain(2, "a server"), lost(editing(6))];
-    assert_eq!(
-        rig.look(APP, Taker::SecureField, both),
-        stop(GapCause::Secret)
-    );
-    rig.pass(2000);
-    rig.look(APP, Taker::Nothing, [plain(2, "a server")]);
-    rig.pass(2000);
-    assert!(rig.clear(Taker::Nothing, [plain(2, "a server")]));
 }

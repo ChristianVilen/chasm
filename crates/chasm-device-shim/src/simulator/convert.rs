@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use chasm_device_input::act::{self, ActError, End, Query};
+use chasm_device_input::act::{self, ActError, Query};
 use chasm_device_input::diff::TreeDiff;
 use chasm_device_input::geometry::{self, Rotation};
 use chasm_device_input::input;
@@ -132,41 +132,22 @@ pub fn action(action: &Action) -> Result<act::Action, Stop> {
     Ok(match action {
         Action::Tap {
             target: to,
-            twice: true,
-            hold_ms: _,
-        } => act::Action::DoubleTap(target(to)?),
-        Action::Tap {
-            target: to,
             hold_ms: None,
-            twice: false,
         } => act::Action::Tap(target(to)?),
         Action::Tap {
             target: to,
             hold_ms: Some(ms),
-            twice: false,
         } => act::Action::LongPress(target(to)?, Duration::from_millis((*ms).into())),
         Action::Drag {
             from,
             to,
             duration_ms,
             edge: None,
-            hold_ms,
-            rest_ms,
-            share,
-        } => {
-            let ms = |ms: &Option<u32>| ms.map(|ms| Duration::from_millis(ms.into()));
-            act::Action::Drag {
-                from: target(from)?,
-                to: match share {
-                    Some(share) => End::Share((*share).into()),
-                    None => End::Target(target(to)?),
-                },
-                time: ms(duration_ms).unwrap_or(DRAG),
-                hold: ms(hold_ms).unwrap_or_default(),
-                rest: ms(rest_ms).unwrap_or_default(),
-            }
-        }
-        Action::Pinch { target: on, scale } => act::Action::Pinch(target(on)?, *scale),
+        } => act::Action::Drag {
+            from: target(from)?,
+            to: target(to)?,
+            time: duration_ms.map_or(DRAG, |ms| Duration::from_millis(ms.into())),
+        },
         // The system's own gesture, which has its own way across the screen.
         Action::Drag {
             edge: Some(from), ..
@@ -266,7 +247,6 @@ fn node(node: &tree::Node) -> Node {
         (node.disabled, Traits::DISABLED),
         (node.selected, Traits::SELECTED),
         (node.kind == Kind::Spinner, Traits::BUSY),
-        (node.unplaced, Traits::UNPLACED),
         (
             matches!(
                 node.kind,
@@ -305,13 +285,12 @@ fn unseen(all: &[tree::Unseen]) -> Vec<Unseen> {
 }
 
 pub fn ui_tree(tree: &tree::UiTree, app: Option<String>) -> UiTree {
-    let covers = act::Covers::of(tree);
     UiTree {
         app,
         nodes: (tree.nodes.iter())
             .map(|n| {
                 let mut shown = node(n);
-                if !n.unplaced && covers.is_covered(n) {
+                if act::is_covered(n, tree) {
                     shown.traits.0 |= Traits::COVERED;
                 }
                 shown
@@ -381,10 +360,7 @@ pub fn failure(error: ActError<StepError>) -> Result<Outcome, StepError> {
         },
         ActError::OffScreen(_)
         | ActError::Covered { .. }
-        | ActError::Unplaced(_)
-        | ActError::Turning
         | ActError::Disabled(_)
-        | ActError::NoTrack(_)
         | ActError::PointOffScreen(_)
         | ActError::Refused(_) => Stop::Failed {
             error: error.to_string(),

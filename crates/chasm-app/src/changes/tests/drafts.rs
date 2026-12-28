@@ -58,6 +58,7 @@ fn patched_at(
         within: Vec::new(),
         truncated: false,
         ends: None,
+        ids: Default::default(),
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(view, req.expect("its patch asked for"), body, cx);

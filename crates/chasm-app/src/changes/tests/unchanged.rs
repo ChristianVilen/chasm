@@ -49,6 +49,7 @@ fn patch_of(changes: &[(u32, &[&str])], new: &str) -> FilePatch {
             new: new.into(),
             after: LINES - end,
         }),
+        ids: Default::default(),
     }
 }
 
@@ -240,6 +241,7 @@ fn what_is_shown_stays_as_the_file_changes_elsewhere(cx: &mut TestAppContext) {
             new: NEW.into(),
             after: 77,
         }),
+        ids: Default::default(),
     };
     again(other, cx);
     assert_eq!(hidden(&view, cx), ["⋯ 46", "⋯ 63", "⋯ 77"]);
@@ -463,6 +465,7 @@ fn a_patch_that_doesn_t_tell_the_versions_has_plain_gaps() {
             within: Vec::new(),
             truncated: false,
             ends,
+            ids: Default::default(),
         };
         let Patch::Ready { prepared, .. } = prepare("a.txt", &patch) else {
             panic!("not ready");

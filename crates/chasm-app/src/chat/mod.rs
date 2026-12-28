@@ -235,7 +235,7 @@ pub struct ChatView {
     editing: Option<chasm_model::ActionId>,
     draft_caret: Option<std::ops::Range<usize>>,
     /// The prompts taken off the queue, by the `RemoveQueued` on its way.
-    removing: HashMap<chasm_model::ActionId, chasm_model::ActionId>,
+    removing: HashMap<chasm_model::ActionId, (chasm_model::ActionId, String)>,
     /// Whether files dragged in from outside are over the chat, or over
     /// what its host shows with it (`over_host`), either of which then
     /// takes them into the composer as a drop on it does.
@@ -416,6 +416,8 @@ pub struct ChatView {
     /// The room the replies' tables have, which each list says before it
     /// draws a row, and how the user chose to see each.
     tables: chasm_markup_view::Tables,
+    /// The same for the tables in prompts' bubbles.
+    prompt_tables: chasm_markup_view::Tables,
     /// For prompts' bubbles.
     markup_prompt: Rc<MarkupStyle>,
     /// For thoughts, and for their block still streaming.
@@ -710,6 +712,19 @@ impl ChatView {
             column,
             pane: inside,
         })
+    }
+
+    /// Says that the rows drawn from now on have `room` for tables: a
+    /// reply's all of it, a prompt's what its bubble leaves.
+    fn set_table_room(&self, room: Option<chasm_markup_view::TableRoom>, window: &Window) {
+        self.tables.set_room(room);
+        self.prompt_tables.set_room(room.map(|room| {
+            let column = rows::bubble_room(room.column, window.rem_size());
+            chasm_markup_view::TableRoom {
+                column,
+                pane: column,
+            }
+        }));
     }
 
     /// A chat in `mode`. It leaves focus where it is.
@@ -1051,6 +1066,7 @@ impl ChatView {
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
             markup_plan: Rc::new(style::chat_markup(true, zoom)),
             tables: chasm_markup_view::Tables::default(),
+            prompt_tables: chasm_markup_view::Tables::default(),
             reveals: reveal::Reveals::default(),
             #[cfg(test)]
             reply_projections: 0,
@@ -2645,43 +2661,9 @@ struct Shown {
     cut: Cell<gpui::Pixels>,
     /// The rows painted so far this frame, and where.
     painted: std::cell::RefCell<Vec<(usize, gpui::Bounds<gpui::Pixels>)>>,
-    /// The foreground commands whose row is out of view.
-    off: std::cell::RefCell<HashSet<ItemId>>,
 }
 
 impl Shown {
-    fn is_off(&self, call: &ItemId) -> bool {
-        self.off.borrow().contains(call)
-    }
-
-    /// Takes which of `calls`, each with its row, are out of `viewport`
-    /// by this frame's painted rows. A row shows only whole, as a cut one
-    /// may have lost the line that names the command. Whether they changed.
-    /// Only a layout tells, so a call keeps out of the strip until one has
-    /// placed it.
-    fn settle_off(
-        &self,
-        calls: &[(ItemId, Option<usize>)],
-        viewport: gpui::Bounds<gpui::Pixels>,
-    ) -> bool {
-        let painted = self.painted.borrow();
-        let shows = |ix: usize| {
-            // The last painting of a row is where it stands.
-            (painted.iter().rev().find(|(i, _)| *i == ix)).is_some_and(|(_, row)| {
-                // Less than a pixel is rounding.
-                let slack = gpui::px(1.);
-                row.top() + slack >= viewport.top() && row.bottom() <= viewport.bottom() + slack
-            })
-        };
-        let off: HashSet<ItemId> = (calls.iter())
-            .filter(|(_, row)| !row.is_some_and(shows))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let changed = *self.off.borrow() != off;
-        *self.off.borrow_mut() = off;
-        changed
-    }
-
     /// Takes this frame's painted rows as those in view of `viewport`.
     /// Whether they changed.
     fn settle(
@@ -2753,21 +2735,19 @@ impl ChatView {
         let view = cx.entity_id();
         let new = self.away.row;
         let hidden = self.message_hidden();
-        let commands = self.foreground_rows(cx);
         gpui::canvas(
             move |_, window, cx| {
                 // Nothing undrawn was seen.
                 if hidden {
                     shown.painted.borrow_mut().clear();
-                } else {
-                    // The minimap lights the turns in view, and the strip
-                    // lists the commands out of it.
-                    let bounds = list.viewport_bounds();
-                    let line = style::height::H24.to_pixels(window.rem_size());
-                    let moved = shown.settle_off(&commands, bounds);
-                    if shown.settle(bounds, new, line) | moved {
-                        window.on_next_frame(move |_, cx| cx.notify(view));
-                    }
+                }
+                // The minimap lights the turns in view.
+                else if shown.settle(
+                    list.viewport_bounds(),
+                    new,
+                    style::height::H24.to_pixels(window.rem_size()),
+                ) {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
                 }
                 let Some((serial, pos, rect)) = selection.read(cx).found_reveal() else {
                     return;
@@ -3008,7 +2988,7 @@ impl Render for ChatView {
                 self.glide.clone(),
                 self.list.clone(),
                 cx.processor(move |this, ix: usize, window, cx| {
-                    this.tables.set_room(room);
+                    this.set_table_room(room, window);
                     let key = this.rows.get(ix).map(|row| row.key.clone());
                     let row = this.render_row(ix, window, cx);
                     let row = this.linkable_row(ix, row, cx);

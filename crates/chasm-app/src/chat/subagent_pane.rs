@@ -446,7 +446,7 @@ impl ChatView {
         let body = list(
             self.agent_pane.list.clone(),
             cx.processor(move |this, ix: usize, window, cx| {
-                this.tables.set_room(room);
+                this.set_table_room(room, window);
                 this.agent_pane.drawing = true;
                 let item = this.render_pane_item(ix, count, window, cx);
                 this.agent_pane.drawing = false;

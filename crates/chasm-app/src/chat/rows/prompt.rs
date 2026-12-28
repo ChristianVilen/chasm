@@ -197,7 +197,7 @@ impl ChatView {
             // Copying the whole prompt copies it as typed.
             let source = SharedString::from(shown.clone());
             (self.row_selection()).update(cx, |s, _| s.set_source(ix * 2, Some(source)));
-            self.prompt_doc(ix, &shown, cx)
+            self.prompt_doc(ix, key, &shown, cx)
         });
         let kind = match &from {
             Some(Sender::Agent(_)) => Bubble::Agent,
@@ -523,7 +523,7 @@ impl ChatView {
             // Copying the whole report copies it as sent.
             let source = SharedString::from(report.body.to_owned());
             (self.row_selection()).update(cx, |s, _| s.set_source(ix * 2, Some(source)));
-            self.prompt_doc(ix, report.body, cx)
+            self.prompt_doc(ix, key, report.body, cx)
         } else {
             crate::chat::subagent_cards::paragraph(report.gist.clone()).into_any_element()
         };
@@ -583,10 +583,11 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// `text` as a prompt's markup, in row `ix`.
+    /// `text` as a prompt's markup, in row `ix`, which is `key`'s.
     pub(in crate::chat) fn prompt_doc(
         &mut self,
         ix: usize,
+        key: &RowKey,
         text: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -595,7 +596,7 @@ impl ChatView {
         chasm_markup_view::render_decorated(
             &doc,
             &self.markup_prompt,
-            ElementId::Name("prompt".into()),
+            body_id("prompt", key, 0),
             Some(self.select_body(ix, 0)),
             &|text: &str| decorations.get(&text.as_ptr()).cloned(),
         )
@@ -1009,11 +1010,24 @@ pub(crate) enum Bubble {
     Chasm,
 }
 
+/// The most of the column's width a prompt's bubble takes.
+const BUBBLE_SHARE: f32 = 0.8;
+/// The space on each side of a bubble's text, before `style::r`.
+const BUBBLE_PAD: f32 = 13.;
+
+/// The widest the text of a prompt's bubble gets in a column `column`
+/// wide.
+pub(in crate::chat) fn bubble_room(column: gpui::Pixels, rem: gpui::Pixels) -> gpui::Pixels {
+    let borders = px(2.);
+    let frame = style::r(BUBBLE_PAD).to_pixels(rem) * 2. + borders;
+    (column * BUBBLE_SHARE - frame).max(px(0.))
+}
+
 /// The bubble a prompt's text sits in.
 pub(crate) fn prompt_bubble(kind: Bubble) -> Div {
     let bubble = div()
-        .max_w(relative(0.8))
-        .px(style::r(13.))
+        .max_w(relative(BUBBLE_SHARE))
+        .px(style::r(BUBBLE_PAD))
         .py(style::r(8.))
         .border_1()
         .border_color(match kind {
@@ -1034,7 +1048,8 @@ pub(crate) fn prompt_bubble(kind: Bubble) -> Div {
 }
 
 /// What a prompt too long to show whole shows while folded.
-/// It is the start of the text, so offsets in it are the text's.
+/// It is the start of the text, so offsets in it are the text's. A code block
+/// of which it would show no line that says something isn't in it.
 pub(crate) fn folded_prompt(text: &str) -> Option<String> {
     fold_after(text, USER_LINES)
 }
@@ -1045,7 +1060,48 @@ pub(crate) fn fold_after(text: &str, lines: usize) -> Option<String> {
         return None;
     }
     let end = (text.match_indices('\n').nth(lines - 1)).map_or(text.len(), |(i, _)| i);
+    let end = match empty_block(&text[..end]) {
+        Some(at) if !text[..at].trim().is_empty() => text[..at].trim_end().len(),
+        _ => end,
+    };
     Some(text[..end].trim_end_matches('\r').to_owned())
+}
+
+/// Where a code block starts that `text` ends in, if it has only blank lines
+/// there. A diff's have a sign, and a quoted block's a `>`.
+fn empty_block(text: &str) -> Option<usize> {
+    let mut open: Option<(usize, usize, char, bool)> = None;
+    // The open one is in a quote.
+    let mut in_quote = false;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let quoted = line.trim_start().starts_with('>');
+        if in_quote && !quoted {
+            open = None;
+        }
+        if open.is_none() {
+            in_quote = quoted;
+        }
+        let said = match in_quote {
+            true => line.trim_start_matches(['>', ' ']).trim(),
+            false => line.trim(),
+        };
+        let mark = said.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = mark.map_or(0, |mark| said.chars().take_while(|c| *c == mark).count());
+        match &mut open {
+            // Backticks after them make it code within a line.
+            None if run >= 3 && (mark == Some('~') || !said[run..].contains('`')) => {
+                open = mark.map(|mark| (at, run, mark, true));
+            }
+            None => {}
+            Some((_, fence, of, _)) if run >= *fence && mark == Some(*of) && said.len() == run => {
+                open = None;
+            }
+            Some((.., empty)) => *empty &= matches!(said, "" | "+" | "-"),
+        }
+        at += line.len();
+    }
+    open.filter(|(.., empty)| *empty).map(|(at, ..)| at)
 }
 
 /// A mention of `path` in a sent prompt (`.umen`): its icon, and the path

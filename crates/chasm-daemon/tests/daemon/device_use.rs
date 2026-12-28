@@ -146,7 +146,6 @@ impl World {
         let request = ctl::Request::Device(Box::new(DeviceUse {
             worktree: None,
             from: Some(self.agent),
-            by_hand: false,
             verb,
         }));
         match self.fx.live.ctl(request) {
@@ -173,14 +172,7 @@ impl World {
 
     fn tap(&self, on: &str, expect: Option<&str>) -> DeviceReport {
         let on = on.to_owned();
-        self.act(
-            DeviceInput::Tap {
-                on,
-                hold_ms: None,
-                twice: false,
-            },
-            expect,
-        )
+        self.act(DeviceInput::Tap { on, hold_ms: None }, expect)
     }
 
     fn run_dir(&self) -> PathBuf {
@@ -446,7 +438,6 @@ fn what_a_line_showed_can_be_expected_to_go() {
             input: DeviceInput::Tap {
                 on: "Buy milk".into(),
                 hold_ms: None,
-                twice: false,
             },
             expect: Some(DeviceExpect::Disappears(text.into())),
             limit_ms: Some(2000),
@@ -544,59 +535,6 @@ fn what_the_system_asks_of_a_link_ends_the_wait_for_what_it_shows() {
     );
     assert!(told.next.contains("--expect \"Inbox\""), "{told:?}");
     assert_eq!(told.expected.unwrap().held, Some(false));
-}
-
-/// `test.Old` is in front, and what `when` leads to is only there after a
-/// while, with a bare window first.
-fn slow_to_front(comes: bool) -> World {
-    let mut script = app_script();
-    script["start"] = json!("old");
-    script["apps"] = json!({"old": "test.Old", "bare": "test.App", "login": "test.App"});
-    script["screens"]["old"] = json!([node(50, "Text", "old", "Welcome to the old one", 60, 0)]);
-    script["screens"]["bare"] = json!([node(60, "Window", "window", "", 0, 0)]);
-    let show = |s: &str, ms: u32| json!({"after_ms": ms, "what": {"Show": s}});
-    let then = match comes {
-        true => vec![show("bare", 300), show("login", 600)],
-        false => vec![],
-    };
-    script["rules"] = json!([rule(json!({"Launched": "test.App"}), &then)]);
-    let mut w = World::showing(&script, &["### respond"]);
-    for app in ["/build/App.app", "/build/Old.app"] {
-        let app = app.into();
-        w.command(Some(w.agent), DeviceCommand::Install { app });
-    }
-    w
-}
-
-fn launch_app() -> DeviceInput {
-    DeviceInput::Launch {
-        bundle: "test.App".into(),
-        args: Vec::new(),
-        env: Default::default(),
-    }
-}
-
-#[test]
-fn a_launch_tells_the_first_screen_of_the_new_app_and_never_the_one_before() {
-    let w = slow_to_front(true);
-    let told = w.act(launch_app(), None);
-    assert_eq!(told.outcome, DeviceOutcome::Done, "{told:?}");
-    let screen = format!("{:?}", told.screen.unwrap());
-    assert!(screen.contains("Sign in") && !screen.contains("old one"));
-
-    let w = slow_to_front(false);
-    for expect in [None, Some("Welcome")] {
-        let told = w.act(launch_app(), expect);
-        let as_told = match expect {
-            None => DeviceOutcome::Unsure,
-            Some(_) => DeviceOutcome::Unmet,
-        };
-        assert_eq!(told.outcome, as_told, "{told:?}");
-        assert!(told.message.contains("isn't there yet"), "{told:?}");
-        assert!(told.message.contains("test.Old is still in front"));
-        assert!(told.screen.is_none() && told.changes.is_none(), "{told:?}");
-    }
-    assert!(w.act(DeviceInput::Wait {}, None).screen.is_some());
 }
 
 #[test]
@@ -808,29 +746,6 @@ fn what_an_agent_does_is_recorded_with_its_turn() {
     assert!(acted.iter().all(|a| a.contains(turn)), "{acted:?}");
 }
 
-impl World {
-    fn by_hand(&self, verb: DeviceVerb) -> DeviceReport {
-        let request = ctl::Request::Device(Box::new(DeviceUse {
-            worktree: self.row().map(|r| r.worktree),
-            from: None,
-            by_hand: true,
-            verb,
-        }));
-        match self.fx.live.ctl(request) {
-            ctl::Response::Device(report) => *report,
-            other => panic!("{other:?}"),
-        }
-    }
-}
-
-fn by_hand(input: DeviceInput) -> DeviceVerb {
-    DeviceVerb::Act {
-        input,
-        expect: None,
-        limit_ms: None,
-    }
-}
-
 /// What the run's journal has of steps, each with how many actions it took.
 fn steps_of(w: &World) -> Vec<(Vec<StepPart>, usize)> {
     let journal = w.run_dir().join(run::JOURNAL_DIR);
@@ -866,13 +781,11 @@ fn each_command_is_a_step_that_people_can_follow() {
     let ended = |met, why: Option<&str>| StepPart::Ended {
         met,
         not_done: why.map(Into::into),
-        unsure: None,
     };
     let on = |on: &str| {
         began(Doing::Tap {
             on: Some(on.into()),
             hold: false,
-            twice: false,
         })
     };
     // Whoever watches takes nothing from an action's time or its answer.
@@ -921,214 +834,4 @@ fn each_command_is_a_step_that_people_can_follow() {
     );
     assert_eq!(steps[0].1, 0);
     assert!(steps[1..].iter().all(|(_, actions)| *actions > 0));
-}
-
-/// A slider, a list whose rows a finger picks up, and a map.
-fn gestures_script() -> Value {
-    let show = |s: &str| json!({"what": {"Show": s}});
-    let screen = |rows: &[(u32, &str, i32)], volume: &str| {
-        let mut nodes = vec![
-            node(1, "Text", "title", "Volume", 40, 0),
-            node(2, "Slider", "volume", "Volume", 80, 0),
-            node(3, "Other", "map", "Map", 140, 0),
-            node(4, "Table", "list", "", 200, 1 << 7),
-        ];
-        nodes[1]["value"] = json!(volume);
-        nodes[3]["frame"]["height"] = json!(500.0);
-        for (id, row, y) in rows {
-            let mut row = node(*id, "Cell", row, row, *y, 0);
-            row["parent"] = json!(3);
-            nodes.push(row);
-        }
-        nodes
-    };
-    let rows = [(10, "Ada", 200), (11, "Ben", 240), (12, "Cem", 280)];
-    let further = [(11, "Ben", 200), (12, "Cem", 240), (13, "Dan", 280)];
-    let moved = [(11, "Ben", 200), (10, "Ada", 240), (12, "Cem", 280)];
-    let mut zoomed = screen(&rows, "20%");
-    zoomed.push(node(20, "Text", "street", "Hut Lane", 740, 0));
-    json!({
-        "model": "iPhone 18", "system": "iOS 27.3", "start": "list",
-        "screen": {"width": 400.0, "height": 800.0, "scale": 3.0},
-        "screens": {
-            "list": screen(&rows, "20%"),
-            "further": screen(&further, "20%"),
-            "moved": screen(&moved, "20%"),
-            "loud": screen(&rows, "74%"),
-            "zoomed": zoomed,
-            "quiet": [node(1, "Text", "title", "Settings", 40, 0)],
-        },
-        "rules": [
-            rule(json!({"Drag": {"on": "volume", "to": "Right"}}), &[show("loud")]),
-            rule(json!({"Drop": {"on": "Ada", "onto": "Ben"}}), &[show("moved")]),
-            rule(json!({"Drag": {"on": "Cem", "to": "Top"}}), &[show("further")]),
-            rule(json!({"Drag": {"on": "Dan", "to": "Bottom"}}), &[show("loud")]),
-            rule(json!({"Tap": "street"}), &[show("quiet")]),
-            rule(json!({"Pinch": {"on": "map", "out": true}}), &[show("zoomed")]),
-            rule(json!({"DoubleTap": "map"}), &[show("zoomed")]),
-        ],
-    })
-}
-
-#[test]
-fn a_drag_a_double_tap_and_a_pinch_say_what_they_did() {
-    let drag = |from: &str, to: &str, hold_ms| DeviceInput::Drag {
-        from: from.into(),
-        to: to.into(),
-        hold_ms,
-    };
-    let pinch = |percent| DeviceInput::Pinch {
-        on: "Map".into(),
-        percent,
-    };
-    let twice = DeviceInput::Tap {
-        on: "Map".into(),
-        hold_ms: None,
-        twice: true,
-    };
-    let w = World::showing(&gestures_script(), &["### respond"]);
-    let _user = w.user();
-
-    // Refused with nothing touched.
-    let refused = w.act(drag("Ada", "75%", None), None);
-    assert_eq!(refused.outcome, DeviceOutcome::NotDone, "{refused:?}");
-    assert!(
-        refused.message.contains("\"Ada\" isn't a slider"),
-        "{refused:?}"
-    );
-    let refused = w.act(drag("Ada", "Zoë", None), None);
-    assert_eq!(refused.outcome, DeviceOutcome::NotDone, "{refused:?}");
-
-    let moved = w.act(drag("Ada", "Ben", Some(700)), None);
-    assert_eq!(moved.outcome, DeviceOutcome::Done, "{moved:?}");
-    assert_eq!(moved.message, "Done.");
-    let told = moved.changes.expect("what moved").moved;
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0].element.text, "Ada");
-    assert_eq!(told[0].after.as_deref(), Some("Ben"));
-    // A pinch that shows nothing is as open as a tap that doesn't.
-    let nothing = w.act(pinch(50), None);
-    assert_eq!(nothing.outcome, DeviceOutcome::Unsure, "{nothing:?}");
-    let zoomed = w.act(pinch(200), Some("Hut Lane"));
-    assert_eq!(zoomed.outcome, DeviceOutcome::Done, "{zoomed:?}");
-    let set = w.act(drag("volume", "75%", None), None);
-    assert_eq!(set.outcome, DeviceOutcome::Done, "{set:?}");
-    assert_eq!(set.message, "Done. It is at 74% now.");
-
-    let scrolled = w.act(drag("Cem", "Ada", None), None);
-    assert_eq!(scrolled.outcome, DeviceOutcome::Done, "{scrolled:?}");
-    assert!(scrolled.message.contains("only scrolled"), "{scrolled:?}");
-    assert!(scrolled.next.contains("--hold 700"), "{scrolled:?}");
-    // One that rested first is told that this didn't help.
-    let held = w.act(drag("Dan", "200,780", Some(700)), None);
-    assert!(held.message.contains("only scrolled"), "{held:?}");
-    assert!(held.next.contains("wasn't picked up"), "{held:?}");
-    assert!(!held.next.contains("--hold"), "{held:?}");
-    // It is where it was asked to be, so nothing had to answer.
-    let same = w.act(drag("volume", "74%", None), None);
-    assert_eq!(same.outcome, DeviceOutcome::Done, "{same:?}");
-    assert_eq!(same.message, "Done. It is at 74% now.");
-    let zoomed = w.act(twice, Some("Hut Lane"));
-    assert_eq!(zoomed.outcome, DeviceOutcome::Done, "{zoomed:?}");
-
-    // A slider that was shown and is gone is no other thing.
-    let look = w.act(drag("Hut Lane", "e99", None), None);
-    assert_eq!(look.outcome, DeviceOutcome::NotDone, "{look:?}");
-    let away = DeviceInput::Tap {
-        on: "Hut Lane".into(),
-        hold_ms: None,
-        twice: false,
-    };
-    assert_eq!(w.act(away, None).outcome, DeviceOutcome::Done);
-    let gone = w.act(drag("e2", "75%", None), None);
-    assert_eq!(gone.outcome, DeviceOutcome::NotDone, "{gone:?}");
-    assert!(!gone.message.contains("isn't a slider"), "{gone:?}");
-}
-
-/// The end of the last step, once it is written.
-fn last_end(w: &World, steps: usize) -> StepPart {
-    let mut end = None;
-    wait_until("the last step's end", || {
-        let all = steps_of(w);
-        let last = all.last().filter(|_| all.len() == steps);
-        end = last.and_then(|(parts, _)| parts.last().cloned());
-        matches!(end, Some(StepPart::Ended { .. }))
-    });
-    end.unwrap()
-}
-
-#[test]
-fn a_link_is_recorded_without_its_secrets() {
-    let w = World::new();
-    let url = "myapp://ada:hunter2horse@login/in?token=hunter3horse#hunter4horse".to_owned();
-    let input = || DeviceInput::OpenUrl { url: url.clone() };
-    let told = [w.act(input(), None), w.by_hand(by_hand(input()))];
-    last_end(&w, 2);
-    let kept = files(&w.run_dir());
-    let has = |text: &str| kept.windows(text.len()).any(|k| k == text.as_bytes());
-    assert!(has("myapp://login/in"));
-    for secret in ["hunter2horse", "hunter3horse", "hunter4horse"] {
-        assert!(!has(secret), "{secret}");
-        assert!(!format!("{told:?}").contains(secret), "{told:?}");
-    }
-}
-
-fn is_down(journal: &Path) -> bool {
-    let mut reader = JournalReader::open(journal, Cursor::Start).unwrap();
-    std::iter::from_fn(|| reader.read_next().unwrap())
-        .any(|item| format!("{item:?}").contains("finger is down"))
-}
-
-#[test]
-fn a_drag_the_user_cuts_off_is_told_by_where_the_screen_comes_to_rest() {
-    let holds = tempfile::NamedTempFile::new().unwrap();
-    let held = json!({"what": {"Log": {
-        "level": "Error", "process": "App", "message": "finger is down",
-    }}});
-    let hold = json!({"what": {"Hold": holds.path()}});
-    let mut script = gestures_script();
-    let rules = script["rules"].as_array_mut().unwrap();
-    rules.push(rule(json!({"Down": "Ada"}), &[held, hold]));
-    // What the user touches to have what was lifted find its place.
-    let moved = json!({"what": {"Show": "moved"}});
-    rules.push(rule(json!({"Down": "title"}), &[moved]));
-    let w = World::showing(&script, &["### respond"]);
-    let (mut user, _reader) = w.user();
-    w.look();
-    let journal = w.run_dir().join(run::JOURNAL_DIR);
-    let takes_over = std::thread::spawn(move || {
-        wait_until("the finger to be down", || is_down(&journal));
-        let mut touch_at = |y| {
-            for phase in [TouchPhase::Down, TouchPhase::Up] {
-                let event = InputEvent::Touch {
-                    finger: 0,
-                    phase,
-                    at: Point::new(1.0, y),
-                    edge: None,
-                };
-                let actor = Actor::User;
-                let input = Request::Input { actor, event };
-                write_gated(&mut user, Features::EMPTY, &input).unwrap();
-            }
-        };
-        // Where nothing is, which takes over and changes nothing.
-        touch_at(1.0);
-        std::thread::sleep(Duration::from_millis(200));
-        touch_at(41.0);
-        user
-    });
-    let drag = DeviceInput::Drag {
-        from: "Ada".into(),
-        to: "Ben".into(),
-        hold_ms: Some(700),
-    };
-    let cut = w.act(drag, None);
-    takes_over.join().unwrap();
-    assert_eq!(cut.outcome, DeviceOutcome::NotInControl, "{cut:?}");
-    assert!(cut.message.contains("Part of it was done"), "{cut:?}");
-    let changes = cut.changes.as_ref().expect("where it ended");
-    let moved: Vec<_> = (changes.moved.iter())
-        .map(|m| m.element.text.as_str())
-        .collect();
-    assert_eq!(moved, ["Ada"], "{cut:?}");
 }

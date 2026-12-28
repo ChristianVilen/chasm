@@ -29,6 +29,9 @@ pub struct Comment {
     /// them.
     #[serde(default)]
     pub lost: bool,
+    /// It stays when the others are sent with review threads.
+    #[serde(default)]
+    pub left_out: bool,
 }
 
 impl Comment {
@@ -70,17 +73,32 @@ impl Comment {
     }
 }
 
+/// Has `comments` join `list` again, each where it was written and none
+/// twice.
+pub(super) fn put_back(list: &mut Vec<Comment>, mut comments: Vec<Comment>) {
+    comments.retain(|c| list.iter().all(|there| there.id != c.id));
+    list.extend(comments);
+    list.sort_by_key(|c| c.id);
+}
+
 /// `comments` as one prompt, in the order they were written: each
-/// comment's place, the lines it is on quoted, then what it says.
+/// comment's place, the lines it is on as a diff, then what it says. The
+/// title of such a prompt is [`chasm_model::review_prompt`]'s to read.
 pub fn prompt(comments: &[Comment]) -> String {
+    let what = match comments.len() {
+        1 => "Review comment",
+        _ => "Review comments",
+    };
+    listed(what, comments)
+}
+
+/// [`prompt`], calling the comments `what`.
+pub(super) fn listed(what: &str, comments: &[Comment]) -> String {
     let one_scope = comments
         .first()
         .filter(|first| comments.iter().all(|c| c.scope == first.scope))
         .map(|first| first.scope.as_str());
-    let mut out = match one_scope {
-        Some(scope) => format!("Review comments on {scope}:\n"),
-        None => "Review comments on your changes:\n".to_owned(),
-    };
+    let mut out = format!("{what} on {}:\n", one_scope.unwrap_or("your changes"));
     for comment in comments {
         out.push('\n');
         out.push_str(&comment.place());
@@ -88,13 +106,27 @@ pub fn prompt(comments: &[Comment]) -> String {
             out.push_str(&format!(", in {}", comment.scope));
         }
         out.push('\n');
-        for line in &comment.anchor.excerpt {
-            out.push_str(&format!("> {line}\n"));
-        }
+        out.push_str(&diff(&comment.anchor.excerpt));
         out.push_str(comment.text.trim());
         out.push('\n');
     }
     out
+}
+
+/// `lines`, each after its sign, as a code block none of them ends; nothing
+/// if they are all blank, as only their place tells of those.
+pub(super) fn diff(lines: &[String]) -> String {
+    match blank(lines) {
+        true => String::new(),
+        false => markup::review::fenced("diff", lines.iter().map(String::as_str)) + "\n",
+    }
+}
+
+/// `lines`, each after its sign, have nothing to show, nor has a `…` for those
+/// left out.
+pub(super) fn blank(lines: &[String]) -> bool {
+    let says = |l: &String| l.chars().skip(1).any(|c| !c.is_whitespace());
+    !lines.iter().any(says)
 }
 
 #[cfg(test)]
@@ -118,6 +150,7 @@ mod tests {
             text: text.into(),
             home: None,
             lost: false,
+            left_out: false,
         }
     }
 
@@ -145,13 +178,14 @@ mod tests {
             "Review comments on the changes of the turn “fix the rounding”:\n\
              \n\
              src/round.rs:41-42 (+1 removed)\n\
-             > -    x as i64\n\
-             > +    x.round() as i64\n\
-             >      }\n\
+             ```diff\n\
+             -    x as i64\n\
+             +    x.round() as i64\n     }\n\
+             ```\n\
              Why not floor?\n\
              \n\
              src/old.rs:7 (removed)\n\
-             > -    legacy()\n\
+             ```diff\n-    legacy()\n```\n\
              Keep this\nfor now.\n"
         );
     }
@@ -166,9 +200,19 @@ mod tests {
             prompt(&comments),
             "Review comments on your changes:\n\
              \n\
-             a.rs:1, in the branch's changes\n> +a\none\n\
+             a.rs:1, in the branch's changes\n```diff\n+a\n```\none\n\
              \n\
-             b.rs:2, in the uncommitted changes\n>   b\ntwo\n"
+             b.rs:2, in the uncommitted changes\n```diff\n  b\n```\ntwo\n"
         );
+    }
+
+    #[test]
+    fn blank_lines_are_told_of_by_their_place_alone() {
+        for lines in [&["+"][..], &["+   "], &["-", " \t"], &["+", "…"]] {
+            let says = prompt(&[comment("your changes", "a.rs", "4", lines, "Why?")]);
+            assert_eq!(says, "Review comment on your changes:\n\na.rs:4\nWhy?\n");
+        }
+        let some = prompt(&[comment("your changes", "a.rs", "4-5", &["+", "+x"], "Why?")]);
+        assert!(some.contains("```diff\n+\n+x\n```"));
     }
 }

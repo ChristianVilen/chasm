@@ -65,6 +65,7 @@ mod remote_launch;
 mod remote_ports;
 mod remove_worktree;
 mod resources;
+mod review_failure;
 mod root_sheet;
 mod search;
 mod server_files;
@@ -236,8 +237,6 @@ fn run_shell(links: Vec<String>) -> Result<()> {
     let Some(show_requests) = instance::launch(&paths, first)? else {
         return Ok(());
     };
-    let (runtime_dir, data_dir) = (paths.runtime_dir.clone(), paths.data_dir.clone());
-    std::thread::spawn(move || shell::remove_old_copies(&runtime_dir, &data_dir));
     // The window menu and Mission Control show the title; any channel but
     // stable is named there too.
     let title: SharedString = if paths.channel.as_str() != "stable" {

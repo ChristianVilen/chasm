@@ -58,7 +58,6 @@ use crate::trace;
 use crate::view::{Missing, SelectedText, TerminalFont, TerminalView, ViewRequest};
 
 mod paste;
-pub use paste::{file_drag, restore_drag_hover};
 
 /// How long a refusal or unsent input stays on screen.
 const NOTICE_FOR: Duration = Duration::from_secs(4);

@@ -10,11 +10,15 @@ mod acting;
 mod arrival;
 mod clicking;
 mod columns;
+mod crashed;
 mod drafts;
 mod reading;
 pub(crate) mod recipient;
+mod said;
 mod server;
+pub(crate) mod threads;
 mod timeline;
+mod together;
 mod unchanged;
 mod whole;
 
@@ -127,6 +131,7 @@ fn patched(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
         within: Vec::new(),
         truncated: false,
         ends: None,
+        ids: Default::default(),
     };
     answer(
         view,
@@ -502,6 +507,7 @@ fn patched_nth(
         within: Vec::new(),
         truncated: false,
         ends: None,
+        ids: Default::default(),
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(view, req.expect("the patch asked for"), body, cx);
@@ -952,6 +958,22 @@ fn comments_sit_on_their_lines_wherever_they_show(cx: &mut TestAppContext) {
     });
 }
 
+/// The agent is told of a comment whose lines changed since, as the panel
+/// tells the user.
+#[gpui::test]
+fn an_outdated_comment_goes_as_one(cx: &mut TestAppContext) {
+    let (view, cx) = commented(cx);
+    view.update(cx, |view, cx| view.refresh(cx));
+    listed(&view, cx);
+    patched_with(&view, &[" kept", "-older", "+newer"], cx);
+    view.update(cx, |view, cx| view.send(cx));
+    let text = &prompts(cx)[0].2;
+    assert!(
+        text.contains(" (the line has changed since)\n```diff\n"),
+        "{text}"
+    );
+}
+
 /// Send waits while a saved comment is edited, so it can't send the
 /// old text; saved, it is still one comment.
 #[gpui::test]
@@ -1051,6 +1073,12 @@ fn prompts(cx: &mut VisualTestContext) -> Vec<(ActionId, SessionId, String)> {
                     text,
                     mode: chasm_protocol::SendMode::Queue,
                     ..
+                }
+                | chasm_protocol::Action::SendReview {
+                    session,
+                    text,
+                    mode: chasm_protocol::SendMode::Queue,
+                    ..
                 } => Some((*id, *session, text.clone())),
                 _ => None,
             })
@@ -1068,7 +1096,30 @@ fn ack(action_id: ActionId, result: ActResult, cx: &mut VisualTestContext) {
 }
 
 fn outcome(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<(String, bool)> {
-    view.read_with(cx, |view, _| view.outcome.clone())
+    view.read_with(cx, |view, cx| view.told(cx))
+}
+
+fn connected(on: bool, cx: &mut VisualTestContext) {
+    use chasm_client::{ConnState, Event};
+    let mut events = vec![Event::DaemonReady, Event::State(ConnState::Ready)];
+    if !on {
+        let welcome = Event::Welcome {
+            instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+            build_id: "b".into(),
+            build_seq: 1,
+            projection_epoch: 1,
+            phase: chasm_protocol::DaemonPhase::Ready {},
+            store_id: String::new(),
+        };
+        events = vec![welcome, Event::State(ConnState::Disconnected)];
+    }
+    cx.update(|_, cx| SyncHub::global(cx).update(cx, |hub, cx| hub.apply_events(events, cx)));
+    cx.run_until_parked();
+}
+
+/// chasmd tells of `session`, which holds up actions until it does.
+fn idle(session: SessionId, cx: &mut VisualTestContext) {
+    acting::tells_of(session, &crate::chat::tests::live(1, ""), cx);
 }
 
 const SEND_COMMENT: &str = chasm_editor::secondary!("enter");
@@ -1088,7 +1139,7 @@ fn a_comment_sends_by_itself_and_the_saved_ones_stay(cx: &mut TestAppContext) {
     assert_eq!(sent[0].1, recipient(true).id);
     assert_eq!(
         sent[0].2,
-        "Review comments on the branch's changes:\n\na.txt:2\n> +new\nnow\n"
+        "Review comment on the branch's changes:\n\na.txt:2\n```diff\n+new\n```\nnow\n"
     );
     assert_eq!(saved(&view, cx), ["saved"]);
     view.update_in(cx, |view, window, _| {
@@ -1111,13 +1162,12 @@ fn a_comment_sends_by_itself_and_the_saved_ones_stay(cx: &mut TestAppContext) {
         },
         cx,
     );
-    assert_eq!(
-        outcome(&view, cx),
-        Some(("Sent 1 comment to agent.".to_owned(), true))
-    );
+    let says = Some(("Sent 1 comment to agent.".to_owned(), true));
+    assert_eq!(outcome(&view, cx), says);
+    idle(recipient(true).id, cx);
     let button = cx.debug_bounds("changes-send-one").unwrap();
     cx.simulate_click(button.center(), gpui::Modifiers::default());
-    assert!(prompts(cx)[1].2.ends_with("> -old\nnext\n"));
+    assert!(prompts(cx)[1].2.ends_with("-old\n```\nnext\n"));
     assert_eq!(saved(&view, cx), ["saved"]);
     assert_relisted(&view, cx);
 }
@@ -1159,7 +1209,7 @@ fn a_comment_that_cant_be_sent_stays_in_its_box(cx: &mut TestAppContext) {
     assert_eq!(
         outcome(&view, cx),
         Some((
-            "Not sent: no agent works in this worktree.".to_owned(),
+            "Not sent: no agent works in this worktree".to_owned(),
             false
         ))
     );
@@ -1176,8 +1226,15 @@ fn a_comment_that_cant_be_sent_stays_in_its_box(cx: &mut TestAppContext) {
     kept(&view, cx);
     assert_eq!(
         outcome(&view, cx),
-        Some(("Not sent: it can't be sent now.".to_owned(), false))
+        Some(("Not sent: Chasm is still starting".to_owned(), false))
     );
+    // Why is over once it is back, that it wasn't sent isn't.
+    connected(true, cx);
+    assert_eq!(outcome(&view, cx), Some(("Not sent".to_owned(), false)));
+    view.update(cx, |view, cx| view.set_target(Some(worktree()), None, cx));
+    cx.simulate_keystrokes(SEND_COMMENT);
+    kept(&view, cx);
+    assert!(outcome(&view, cx).is_some());
     // Dropped, why it wasn't sent goes too.
     cx.simulate_keystrokes("escape");
     assert_eq!(outcome(&view, cx), None);
@@ -1323,7 +1380,7 @@ fn comments_come_back_after_a_restart(cx: &mut TestAppContext) {
 
     let (next, cx) = cx.cx.add_window_view(|_, cx| {
         let mut view = ChangesView::new(crate::actions::Actions::global(cx), cx);
-        view.restore_comments(read);
+        view.restore_comments(read, cx);
         view
     });
     next.update(cx, |view, cx| {
@@ -1569,6 +1626,7 @@ fn a_changed_file_switches_between_its_lines_and_its_diff(cx: &mut TestAppContex
         within: Vec::new(),
         truncated: false,
         ends: None,
+        ids: Default::default(),
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(&view, req.expect("the patch asked for"), body, cx);

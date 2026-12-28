@@ -125,7 +125,7 @@ pub(super) struct Timeline {
     body_open: bool,
     menu_open: bool,
     keys_open: bool,
-    area: Area,
+    pub(super) area: Area,
     /// The keys were used last, not the pointer: where they are is marked.
     keyed: bool,
 }
@@ -388,6 +388,7 @@ impl ChangesView {
             return self.set_scope(scope, cx);
         }
         self.scope = scope;
+        self.follow_review(cx);
         for patch in self.patches.values_mut() {
             if let Patch::Ready { stale, .. } = patch {
                 *stale = true;
@@ -760,6 +761,7 @@ impl ChangesView {
             self.scope = scope;
             self.restore();
             self.recard();
+            self.follow_review(cx);
             self.arrive(cx);
         }
     }

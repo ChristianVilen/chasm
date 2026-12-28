@@ -83,6 +83,7 @@ mod partial_json;
 mod preview;
 mod prompt;
 pub mod reducer;
+pub mod review_prompt;
 mod run;
 mod session_mention;
 mod spool;

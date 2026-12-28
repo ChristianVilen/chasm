@@ -183,11 +183,12 @@ impl Pending {
         live.outbox.iter().find(|r| r.action == Some(self.id))
     }
 
-    /// Whether it waited for a worktree and is in the draft again instead.
+    /// Whether it waited for a worktree and is in the draft again instead, but
+    /// for the review threads in it, which are in the changes panel.
     fn back_in_draft(&self, live: &LiveSnapshot) -> bool {
         self.held
             && self.queued(live).is_none()
-            && live.draft.text.contains(&self.text)
+            && (live.draft.text).contains(&chasm_model::review_prompt::own_message(&self.text))
             && (self.attachments.iter()).all(|a| live.draft.attachments.contains(a))
     }
 
@@ -206,6 +207,23 @@ impl Pending {
             && self.queued(live).is_none()
             && self.row(live).is_none()
             && matches!(live.state.run, RunState::Ended { .. })
+    }
+
+    /// Notes how `live` has it, in the queue or being written. False if it
+    /// hasn't.
+    fn note(&mut self, live: &LiveSnapshot, gate: Gate) -> bool {
+        let (queued, row) = (self.queued(live).is_some(), self.row(live));
+        if !queued && row.is_none() {
+            return false;
+        }
+        (self.recovering, self.held) = (
+            row.is_some_and(needs_recovery),
+            (self.held || gate.held) && row.is_none(),
+        );
+        self.seen = true;
+        self.listed |= queued;
+        self.out = None;
+        true
     }
 
     /// On its way to the agent, or with it: being written, or written.
@@ -329,16 +347,7 @@ impl Prompts {
                 // starts.
                 return idle && turn > live.state.last_turn && !p.run_ended(live);
             }
-            let row = p.row(live);
-            if p.queued(live).is_some() || row.is_some() {
-                p.seen = true;
-                p.recovering = row.is_some_and(needs_recovery);
-                p.held = (p.held || gate.held) && row.is_none();
-                p.listed |= p.queued(live).is_some();
-                p.out = None;
-                return true;
-            }
-            if !p.seen {
+            if p.note(live, gate) || !p.seen {
                 return true;
             }
             if p.recovering || p.back_in_draft(live) || p.taken_back(live, gate) {
@@ -352,6 +361,15 @@ impl Prompts {
         });
         if list.is_empty() {
             self.sessions.remove(&session);
+        }
+    }
+
+    /// Notes how the session's `Live` has its prompts while its chat is out
+    /// of view, which reconciles none: what `Live` lacks once the chat is
+    /// opened may have failed and been retired rather than written.
+    pub fn note(&mut self, session: SessionId, live: &LiveSnapshot, gate: Gate) {
+        for p in self.sessions.get_mut(&session).into_iter().flatten() {
+            p.note(live, gate);
         }
     }
 

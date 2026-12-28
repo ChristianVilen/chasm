@@ -14,7 +14,7 @@ use objc2_core_video::{
 };
 
 use super::*;
-use crate::record::{Encoder, Movie, Pace};
+use crate::record::{Encoder, Movie};
 
 const START: u64 = 9_000_000_000_000;
 const FRAME: u64 = 16_666_667;
@@ -95,7 +95,7 @@ fn number_on(past: &Past) -> usize {
 
 /// Records pictures at `times`, each with its number on it.
 fn record(path: &Path, (width, height): (usize, usize), times: &[u64]) -> Index {
-    let encoder = Encoder::new(width as u32, height as u32, 0.4, Pace::Live).expect("an encoder");
+    let encoder = Encoder::new(width as u32, height as u32, 0.4).expect("an encoder");
     let (sent, encoded) = mpsc::channel();
     let mut movie = None;
     let mut take = |encoded: &Receiver<crate::record::Encoded>, wait: bool| {
@@ -239,11 +239,7 @@ fn a_run_becomes_one_plain_movie() {
         let times: Vec<u64> = (0..pictures).map(|n| n * FRAME).collect();
         let index = Arc::new(record(&dir.path().join(name), size, &times));
         let until_ns = index.end_ns();
-        Part::Film {
-            index,
-            from_ns: 0,
-            until_ns,
-        }
+        Part::Film { index, until_ns }
     };
     let size = (480, 640);
     let parts = [
@@ -262,17 +258,9 @@ fn a_run_becomes_one_plain_movie() {
     std::fs::write(&other, "mine").unwrap();
     let files = || std::fs::read_dir(dir.path()).unwrap().count();
     let before = files();
-    export(&out, (480, 640), &parts, None, &|_| true).unwrap();
+    export(&out, (480, 640), &parts, &|_| true).unwrap();
     assert_eq!(std::fs::read(&other).unwrap(), b"mine");
     assert_eq!(files(), before + 1);
-    // The pictures are copied, also beside a card that is encoded here.
-    let Part::Film { index, .. } = &parts[0] else {
-        unreachable!()
-    };
-    let mut film = std::fs::File::open(index.path()).unwrap();
-    let picture = index.read(&mut film, 5).unwrap();
-    let movie = std::fs::read(&out).unwrap();
-    assert!(movie.windows(picture.len()).any(|part| part == picture));
 
     // Read by another program's eyes, where there is one.
     let probe = std::process::Command::new("/usr/bin/avmediainfo")
@@ -286,17 +274,8 @@ fn a_run_becomes_one_plain_movie() {
         );
         println!("{said}");
     }
-    assert!(export(&out, (480, 640), &[], None, &|_| true).is_err());
-    assert!(
-        export(
-            &dir.path().join("no.mp4"),
-            (480, 640),
-            &parts,
-            None,
-            &|_| false
-        )
-        .is_err()
-    );
+    assert!(export(&out, (480, 640), &[], &|_| true).is_err());
+    assert!(export(&dir.path().join("no.mp4"), (480, 640), &parts, &|_| false).is_err());
     assert!(!dir.path().join("no.mp4").exists());
     assert_eq!(files(), before + 1);
 }

@@ -11,7 +11,7 @@ use gpui::{AnyElement, Context, Div, div, prelude::*};
 
 use super::ChatView;
 use super::model::RowKey;
-use super::rows::{DOT, ToolState, Well, ellipsis, plain};
+use super::rows::{DOT, ToolState, Well, ellipsis, plain, tool_state};
 use super::skill::{LineHead, line_error, line_panel};
 use super::ui;
 use crate::icons::{Icon, icon};
@@ -42,8 +42,6 @@ pub(super) struct SubagentType<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum State {
-    /// The user is asked whether it may run.
-    Waiting,
     Defining,
     Defined,
     /// The call failed, with this output.
@@ -54,7 +52,7 @@ pub(super) enum State {
 impl<'a> SubagentType<'a> {
     /// A `define_subagent` call's line, from its input of `Name`,
     /// `Description`, `SystemPrompt` and the `Enable…Tools` flags.
-    pub fn of_call(row: &'a TimelineRow, state: ToolState) -> Option<Self> {
+    pub fn of_call(row: &'a TimelineRow) -> Option<Self> {
         let ItemBody::ToolCall { input, result, .. } = &row.item.body else {
             return None;
         };
@@ -79,8 +77,7 @@ impl<'a> SubagentType<'a> {
         .filter_map(|(key, yes, no)| flag(key).map(|on| if on { *yes } else { *no }))
         .collect::<Vec<_>>()
         .join(DOT);
-        let state = match state {
-            ToolState::Waiting | ToolState::Queued => State::Waiting,
+        let state = match tool_state(row.item.status, result.as_ref()) {
             ToolState::Running => State::Defining,
             ToolState::Done => State::Defined,
             ToolState::Interrupted => State::Interrupted,
@@ -115,9 +112,6 @@ impl ChatView {
             || matches!(&agent.state, State::Failed(e) if !e.is_empty());
         let is_open = opens && self.model.is_open(key);
         let glyph = match &agent.state {
-            State::Waiting => icon(Icon::StatusApproval, style::icon::I12)
-                .text_color(style::wait())
-                .into_any_element(),
             State::Defining => ui::spinner(style::icon::I10, style::working()),
             State::Defined => icon(Icon::Agent, style::icon::I13)
                 .text_color(style::faint())
@@ -130,7 +124,6 @@ impl ChatView {
                 .into_any_element(),
         };
         let verb = match agent.state {
-            State::Waiting => "Waiting to define subagent",
             State::Defining => "Defining subagent",
             State::Defined => "Defined subagent",
             State::Failed(_) => "Couldn't define subagent",
@@ -257,7 +250,6 @@ mod tests {
                     result,
                     ended_ms: None,
                     live_tail: None,
-                    waited_ms: 0,
                 },
             },
             text_total: None,
@@ -288,7 +280,7 @@ mod tests {
             "EnableSubagentTools": false,
         });
         let row = call(input, done(ToolOutcome::Success, ""));
-        let agent = SubagentType::of_call(&row, ToolState::Done).unwrap();
+        let agent = SubagentType::of_call(&row).unwrap();
         assert!(defines_subagent(&row.item.body));
         assert_eq!(agent.name, "proto-worker");
         assert_eq!(agent.description, Some("Focused prototype worker."));
@@ -305,7 +297,7 @@ mod tests {
             None,
         );
         row.item.status = ItemStatus::Streaming;
-        let agent = SubagentType::of_call(&row, ToolState::Running).unwrap();
+        let agent = SubagentType::of_call(&row).unwrap();
         assert_eq!(agent.access, "Read-only");
         assert_eq!(agent.description, None);
         assert_eq!(agent.state, State::Defining);
@@ -315,9 +307,7 @@ mod tests {
             done(ToolOutcome::Error, " name taken\n"),
         );
         assert_eq!(
-            SubagentType::of_call(&failed, ToolState::Failed)
-                .unwrap()
-                .state,
+            SubagentType::of_call(&failed).unwrap().state,
             State::Failed("name taken".into())
         );
     }

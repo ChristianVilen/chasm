@@ -50,8 +50,6 @@ mod backend;
 mod clients;
 mod clock;
 pub mod fake;
-#[cfg(any(target_os = "macos", test))]
-mod fingers;
 mod held;
 mod journal;
 mod media;

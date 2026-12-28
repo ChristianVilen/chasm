@@ -1011,6 +1011,7 @@ impl ChatView {
         self.markup_thought = styled(style::thought_markup(true, self.zoom));
         self.markup_thought_plain = styled(style::thought_markup(false, self.zoom));
         let mut prompt = style::prompt_markup(self.zoom);
+        prompt.tables = Some(style::table_tools(self.prompt_tables.clone(), self.zoom));
         prompt.image = Some(images);
         prompt.web_link = self.web_links.clone();
         prompt.url_link = url_link;

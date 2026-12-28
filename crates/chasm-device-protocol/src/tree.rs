@@ -85,9 +85,6 @@ impl Traits {
     /// Something is over it, so that a tap wouldn't reach it. Not every shim
     /// tells.
     pub const COVERED: u32 = 1 << 8;
-    /// Another process draws it and where isn't known, so it has no frame and
-    /// can only be tapped by its place in a picture. Not every shim tells.
-    pub const UNPLACED: u32 = 1 << 9;
 
     pub const fn has(self, bits: u32) -> bool {
         self.0 & bits == bits

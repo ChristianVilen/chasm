@@ -1,4 +1,0 @@
-The script phase "Check things" failed:
-/w/App/App.swift:4:1: error: name it better
-error: the linter found 1 problem
-more

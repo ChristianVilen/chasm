@@ -35,27 +35,6 @@ impl Picture {
     /// pixel each way. `None` if the area isn't all in the picture, or it
     /// can't be read.
     pub fn rgb(&self, area: [u32; 4], luma_scale: u32) -> Option<Vec<u8>> {
-        self.read(area, luma_scale, |planes| {
-            nv12::rgb(planes, area, luma_scale)
-        })
-    }
-
-    /// The `width` by `height` pixels from its top left, made `to` pixels
-    /// wide and high, as [`Self::rgb`] gives them. It has a luma sample to a
-    /// pixel.
-    pub fn rgb_scaled(&self, [width, height]: [u32; 2], to: [u32; 2]) -> Option<Vec<u8>> {
-        self.read([0, 0, width, height], 1, |planes| {
-            nv12::rgb_scaled(planes, [width, height], to)
-        })
-    }
-
-    /// Has `with` read its planes, if `area` is all in it.
-    fn read<T>(
-        &self,
-        area: [u32; 4],
-        luma_scale: u32,
-        with: impl FnOnce([Plane<'_>; 2]) -> Option<T>,
-    ) -> Option<T> {
         let picture = &*self.0;
         let [left, top, width, height] = area.map(|v| v as usize);
         let scale = luma_scale as usize;
@@ -81,10 +60,10 @@ impl Picture {
             return None;
         }
         let planes = plane(0).zip(plane(1));
-        let read = planes.and_then(|(luma, chroma)| with([luma, chroma]));
+        let rgb = planes.and_then(|(luma, chroma)| nv12::rgb([luma, chroma], area, luma_scale));
         // SAFETY: it was locked above with the same flags, and its planes are
         // read no more.
         unsafe { CVPixelBufferUnlockBaseAddress(picture, flags) };
-        read
+        rgb
     }
 }

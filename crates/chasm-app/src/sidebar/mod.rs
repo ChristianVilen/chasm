@@ -59,6 +59,7 @@ use model::{AgentRow, Setup};
 use workers::*;
 
 use crate::actions::focus::FocusOp;
+use crate::hosts::Hosted;
 use crate::icons::{Icon, icon, status_icon};
 use crate::paths::tilde;
 use crate::prefix::Cmd;
@@ -195,6 +196,9 @@ pub enum SidebarEvent {
     /// The count of commits a main checkout is behind: brings it up to
     /// date.
     UpdateMain(WorktreeRef),
+    /// Opens the changes panel on the worktree at the first review comment
+    /// of its pull request.
+    OpenReview(WorktreeRef),
     NewAgentIn(WorktreeRef),
     NewShell(WorktreeRef),
     /// The + of a project's heading.
@@ -2150,14 +2154,21 @@ fn pr_label_color(state: PrState, checks: Option<Checks>) -> Rgba {
 /// merged, which opens it in the browser. `pill` is the chat header's
 /// and the chooser's: tinted in its state's colour. Otherwise it is the
 /// sidebar card's, plain, coloured only when merged or failing.
-pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> Stateful<Div> {
-    pr_badge_toned(id, pr, pill, Tone::LIVE)
+/// `of` is the worktree whose branch it is of.
+pub fn pr_badge(
+    id: impl Into<SharedString>,
+    pr: &PullRequest,
+    pill: bool,
+    of: Hosted<WorktreeRef>,
+) -> Stateful<Div> {
+    pr_badge_toned(id, pr, pill, of, Tone::LIVE)
 }
 
 fn pr_badge_toned(
     id: impl Into<SharedString>,
     pr: &PullRequest,
     pill: bool,
+    of: Hosted<WorktreeRef>,
     tone: Tone,
 ) -> Stateful<Div> {
     let id: SharedString = id.into();
@@ -2196,7 +2207,7 @@ fn pr_badge_toned(
             crate::dev_control::open_url(&url, cx);
         })
         .children(crate::dev_control::maybe_target(|| id.clone()));
-    pr_card::hook(badge, id, pr)
+    pr_card::hook(badge, id, pr, of)
 }
 
 /// The badge of a worktree made for an issue, in the look of a sidebar
@@ -2476,7 +2487,7 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
             card_name(worktree_label(group), name_color)
                 .group_hover(group_name, |s| s.text_color(style::text())),
         )
-        .children(worktree_badge(group, cx).map(|badge| {
+        .children(worktree_badge(group, worktree, cx).map(|badge| {
             let badge = div().flex_none().flex().child(badge);
             match group.pr {
                 // Its own card shows instead of the heading's.
@@ -2599,12 +2610,17 @@ fn worktree_label(group: &model::WorktreeGroup) -> String {
 
 /// The badge of a worktree's pull request, which says more than the issue
 /// it began with, else of that.
-fn worktree_badge(group: &model::WorktreeGroup, cx: &Ctx) -> Option<Stateful<Div>> {
+fn worktree_badge(
+    group: &model::WorktreeGroup,
+    worktree: &WorktreeRef,
+    cx: &Ctx,
+) -> Option<Stateful<Div>> {
     match (&group.pr, &group.issue) {
         (Some(pr), _) => Some(pr_badge_toned(
             format!("pr-{}", group.path),
             pr,
             false,
+            cx.props.host.bind(worktree.clone()),
             cx.props.tone,
         )),
         (None, Some(issue)) => Some(issue_badge(format!("issue-{}", group.path).into(), issue)),

@@ -27,18 +27,18 @@ const SETTLED: Duration = Duration::from_millis(800);
 /// A session in its first turn, which ends once [`Queue::end_turn`] says
 /// so, with prompts queued behind it. The agent then takes only the
 /// prompts it expects, in their order.
-struct Queue {
-    live: Live,
-    app: App,
+pub(crate) struct Queue {
+    pub live: Live,
+    pub app: App,
     handle: TopicHandle,
-    session: SessionId,
+    pub session: SessionId,
     ids: Vec<ActionId>,
     go: PathBuf,
     _dir: tempfile::TempDir,
 }
 
 impl Queue {
-    fn new(queued: &[&str], expected: &[&str], vars: &[(&'static str, &'static str)]) -> Self {
+    pub fn new(queued: &[&str], expected: &[&str], vars: &[(&'static str, &'static str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let go = dir.path().join("go");
         let u = |n: usize| format!("00000000-0000-4000-8000-{n:012}");
@@ -130,11 +130,11 @@ impl Queue {
         })
     }
 
-    fn end_turn(&self) {
+    pub fn end_turn(&self) {
         fs::write(&self.go, "").unwrap();
     }
 
-    fn sent(&self) -> Vec<String> {
+    pub fn sent(&self) -> Vec<String> {
         (self.live.timeline(&self.session.to_string()).into_iter())
             .filter_map(|(_, item)| match item.body {
                 ItemBody::UserMessage { text, .. } => Some(text),

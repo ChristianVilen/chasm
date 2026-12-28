@@ -51,25 +51,9 @@ pub enum When {
         on: String,
         to: Edge,
     },
-    /// A finger that went down on it was lifted from another element. It is
-    /// a `Drag` as well.
-    Drop {
-        on: String,
-        onto: String,
-    },
-    /// It was tapped again right after. Each of the two is a `Tap` as well.
-    DoubleTap(String),
-    /// Two fingers on it parted, or met if not `out`.
-    Pinch {
-        on: String,
-        out: bool,
-    },
     /// A key went down, by its HID usage.
     Key(u16),
     Button(Button),
-    /// The app was launched. Without a rule for it, every screen that isn't of
-    /// another app is its.
-    Launched(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

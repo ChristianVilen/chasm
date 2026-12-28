@@ -202,23 +202,21 @@ fn locking_a_device_stops_whatever_it_is_used_for() {
 
 #[test]
 fn an_act_settles_and_says_what_changed() {
-    let broke = |message: &str| {
-        What::Log(LogLine {
-            level: LogLevel::Error,
-            process: "app".into(),
-            message: message.into(),
-            ..LogLine::default()
-        })
-    };
     let mut script = script();
     script.rule(
         When::Tap("go".into()),
         [
             (0, What::Show("busy".into())),
             (700, What::Show("done".into())),
-            (300, broke("it broke")),
-            (300, broke("it's late")),
-            (300, broke("it broke")),
+            (
+                300,
+                What::Log(LogLine {
+                    level: LogLevel::Error,
+                    process: "app".into(),
+                    message: "it broke".into(),
+                    ..LogLine::default()
+                }),
+            ),
         ],
     );
     let run = Run::start(script);
@@ -233,8 +231,7 @@ fn an_act_settles_and_says_what_changed() {
             .collect()
     };
     assert_eq!(identifiers(&result.diff.added), ["finished"]);
-    assert_eq!(result.errors, ["app: it broke", "app: it's late"]);
-    assert_eq!(result.times, [2, 1]);
+    assert_eq!(result.errors, ["app: it broke"]);
 
     // What it was aimed at is gone now.
     assert_eq!(daemon.act(tap(2, "go")).stop, Stop::NotFound);
@@ -246,7 +243,6 @@ fn an_act_settles_and_says_what_changed() {
             ..ElementRef::default()
         }),
         hold_ms: None,
-        twice: false,
     };
     let result = daemon.act(stale);
     assert!(matches!(result.stop, Stop::Stale { .. }), "{result:?}");
@@ -333,7 +329,6 @@ fn a_step_is_recorded_without_the_secrets_it_names() {
     daemon.send(&step(StepPart::Ended {
         met: None,
         not_done,
-        unsure: None,
     }));
     run.wait_entries(|entries| {
         let ended =
@@ -378,7 +373,6 @@ fn only_a_step_that_acts_by_itself_takes_control() {
     let tap = Doing::Tap {
         on: Some("Go".into()),
         hold: false,
-        twice: false,
     };
     daemon.send(&began(tap.clone()));
     run.wait_entries(|entries| entries.iter().any(|e| matches!(e, Entry::Step(_))));
@@ -389,48 +383,6 @@ fn only_a_step_that_acts_by_itself_takes_control() {
     viewer.touch();
     viewer.state(|s| s.control == Some(Actor::User));
     daemon.send(&began(tap));
-    assert_eq!(daemon.refusal().0, Refusal::NotInControl);
-}
-
-/// An agent's change of a setting is its use of the device. The user's
-/// leaves an agent at its work.
-#[test]
-fn a_setting_takes_control_for_an_agent_and_not_for_the_user() {
-    let run = Run::start(script());
-    let mut hello = run.hello(Role::Daemon, 1);
-    hello.features = Features::ALL;
-    let mut daemon = run.dial(&Request::Hello(hello));
-    assert!(matches!(daemon.event(), Event::Welcome(_)));
-    let (mut viewer, _) = run.connect(Role::Viewer, 0);
-    let dark = |actor| {
-        Request::Step(Box::new(Step {
-            id: 9,
-            actor,
-            part: StepPart::Began {
-                doing: Doing::Appearance {
-                    to: Appearance::Dark,
-                },
-            },
-        }))
-    };
-    let steps = |n| {
-        run.wait_entries(|entries| {
-            let steps = entries.iter().filter(|e| matches!(e, Entry::Step(_)));
-            steps.count() == n
-        });
-    };
-    let controls = || run.entries(Kinds::CONTROL).len();
-    daemon.send(&dark(Actor::User));
-    steps(1);
-    assert_eq!(controls(), 0);
-    daemon.send(&dark(agent()));
-    viewer.state(|s| s.control == Some(agent()));
-    daemon.send(&dark(Actor::User));
-    steps(3);
-    assert_eq!(controls(), 1);
-    viewer.touch();
-    viewer.state(|s| s.control == Some(Actor::User));
-    daemon.send(&dark(agent()));
     assert_eq!(daemon.refusal().0, Refusal::NotInControl);
 }
 
@@ -514,9 +466,6 @@ fn takeover_races_never_let_the_agent_in_after_the_user() {
                 to: Target::Point(Point::new(50.0, 50.0)),
                 duration_ms: None,
                 edge: None,
-                hold_ms: None,
-                rest_ms: None,
-                share: None,
             },
             ..tap(id, "go")
         })));
@@ -1540,131 +1489,4 @@ fn the_user_s_control_lapses_only_while_nobody_shows_the_device() {
     run.kill();
     run.restart();
     run.wait_state(|s| s.lapsed);
-}
-
-/// Whoever connects without the bits is refused at once and the device isn't
-/// touched, and what the first version knew goes on.
-#[test]
-fn a_gesture_needs_to_be_negotiated_and_within_bounds() {
-    let mut script = script();
-    let go = &mut script.screens.get_mut("form").unwrap()[0];
-    go.value = Some("50%".into());
-    let run = Run::start(script);
-    let hello = |epoch, features| {
-        let mut hello = run.hello(Role::Daemon, epoch);
-        hello.features = features;
-        run.dial(&Request::Hello(hello))
-    };
-    let act = |id, action| {
-        Request::Act(Box::new(Act {
-            action,
-            ..tap(id, "go")
-        }))
-    };
-    let on = |name: &str| Target::Match(Selector::identifier(name));
-    let drag = |hold_ms, rest_ms, share, edge| Action::Drag {
-        from: on("go"),
-        to: on("go"),
-        duration_ms: None,
-        edge,
-        hold_ms,
-        rest_ms,
-        share,
-    };
-    let share = |to: &str| Action::Drag {
-        from: on("go"),
-        to: on(to),
-        duration_ms: None,
-        edge: None,
-        hold_ms: None,
-        rest_ms: None,
-        share: Some(0.5),
-    };
-    let twice = |hold_ms| Action::Tap {
-        target: on("go"),
-        hold_ms,
-        twice: true,
-    };
-    let pinch = |scale| Action::Pinch {
-        target: on("go"),
-        scale,
-    };
-    let gestures = [
-        twice(None),
-        drag(Some(500), None, None, None),
-        drag(None, Some(120), None, None),
-        drag(None, None, Some(0.75), None),
-        pinch(2.0),
-    ];
-    let mut old = hello(1, Features::EMPTY);
-    assert!(matches!(old.event(), Event::Welcome(w) if w.features.is_empty()));
-    for gesture in gestures.clone() {
-        old.send(&act(1, gesture));
-        assert_eq!(old.refusal().0, Refusal::Unsupported);
-    }
-    old.send(&Request::Step(Box::new(Step {
-        id: 9,
-        actor: agent(),
-        part: StepPart::Began {
-            doing: Doing::Quit { app: "Todo".into() },
-        },
-    })));
-    assert_eq!(old.refusal().0, Refusal::Unsupported);
-    assert!(run.entries(Kinds::ACTION.or(Kinds::INPUT)).is_empty());
-    assert_eq!(old.act(tap(2, "go")).stop, Stop::Settled);
-
-    let mut new = hello(2, Features::ALL);
-    let long = Some(Action::MAX_REST_MS + 1);
-    for wrong in [
-        twice(Some(500)),
-        drag(long, None, None, None),
-        drag(None, long, None, None),
-        drag(None, None, Some(1.1), None),
-        drag(None, None, Some(f32::NAN), None),
-        drag(Some(500), None, None, Some(Edge::Left)),
-        drag(None, None, Some(0.5), Some(Edge::Left)),
-        share("other"),
-        Action::Drag {
-            from: Target::Point(Point::new(1.0, 1.0)),
-            to: Target::Point(Point::new(1.0, 1.0)),
-            duration_ms: None,
-            edge: None,
-            hold_ms: None,
-            rest_ms: None,
-            share: Some(0.5),
-        },
-        pinch(0.0),
-        pinch(11.0),
-        pinch(f64::NAN),
-        pinch(f64::INFINITY),
-    ] {
-        new.send(&act(3, wrong.clone()));
-        assert_eq!(new.refusal().0, Refusal::BadRequest, "{wrong:?}");
-    }
-    for (id, gesture) in (4..).zip(gestures) {
-        let act = Act {
-            action: gesture,
-            ..tap(id, "go")
-        };
-        let result = retry_busy(&mut new, act);
-        assert_eq!(result.stop, Stop::Settled, "{result:?}");
-        assert_eq!(result.delivered, Delivered::All);
-    }
-    assert_lifted(&run);
-}
-
-/// Every finger that went down was lifted.
-#[track_caller]
-fn assert_lifted(run: &Run) {
-    let touches = run.touches();
-    let count = |up: bool| {
-        let is = |phase: &TouchPhase| match phase {
-            TouchPhase::Down => !up,
-            TouchPhase::Up | TouchPhase::Cancel => up,
-            TouchPhase::Move => false,
-        };
-        touches.iter().filter(|(_, phase)| is(phase)).count()
-    };
-    assert!(count(false) > 0);
-    assert_eq!(count(false), count(true), "{touches:?}");
 }

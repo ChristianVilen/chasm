@@ -19,7 +19,7 @@ use chasm_ui::tokens::motion;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chasm_model::{ItemBody, ItemId, ScopeId};
+use chasm_model::{ItemBody, ScopeId};
 use gpui::{
     AnimationExt as _, AnyElement, App, ClickEvent, Context, DefiniteLength, Div, ElementId,
     Entity, Focusable, FontWeight, HighlightStyle, KeyDownEvent, Rgba, ScrollHandle, SharedString,
@@ -31,7 +31,6 @@ use super::asked::{Asked, Detail};
 use super::attachments::importing::{self, Step};
 use super::model::RowKey;
 use super::output::CopyOf;
-use super::rows::{ToolState, before_the_rest};
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use super::{ChatView, Mode, attachments};
 use crate::actions::prompts::{needs_recovery, stranded, waits_for_user};
@@ -573,10 +572,8 @@ impl ChatView {
 
     /// The agent's own tasks still running
     /// ([`LiveState::own_background_tasks`]), each with Stop: background
-    /// commands, and commands in the foreground whose row
-    /// ([`Self::foreground_rows`]) isn't whole in view: one that is says
-    /// itself that it runs. A subagent's own commands are
-    /// its pane's.
+    /// commands, and commands in the foreground, which `Live` doesn't
+    /// tell apart. A subagent's own commands are its pane's.
     fn running_tasks(
         &self,
         state: &LiveState,
@@ -584,30 +581,7 @@ impl ChatView {
         actions: &Actions,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let hub = self.hub.read(cx);
-        let main = self.view(hub, &ScopeId::Main {});
-        // Each with since when it has run, as its card counts it.
-        let running: Vec<_> = (state.own_background_tasks())
-            .filter_map(|task| {
-                let call = (task.item.as_ref())
-                    .and_then(|id| main.and_then(|v| v.get(id)))
-                    .map(|r| &r.item);
-                let Some((item, result)) = call.and_then(|item| match &item.body {
-                    ItemBody::ToolCall { result, .. } => Some((item, result)),
-                    _ => None,
-                }) else {
-                    return Some((task, task.started_ms));
-                };
-                let running = self.item_state(item, result.as_ref(), cx) == ToolState::Running;
-                if running {
-                    let shown = !task.backgrounded && !self.shown.is_off(&item.id);
-                    return (!shown).then(|| (task, Some(item.ran_from_ms())));
-                }
-                // Only a command's card counts for itself.
-                let since = self.left_running_since(item, cx);
-                Some((task, since.or(task.started_ms)))
-            })
-            .collect();
+        let running: Vec<_> = state.own_background_tasks().collect();
         if running.is_empty() {
             return None;
         }
@@ -617,13 +591,15 @@ impl ChatView {
             _ => None,
         };
         let session = self.session;
+        let hub = self.hub.read(cx);
         let is_remote = !hub.host().is_local();
+        let main = self.view(hub, &ScopeId::Main {});
         // The command each task's tool call ran, and where it writes.
         // Never extract output paths on remote hosts so task tooltips never
         // open a matching local file on disk.
         let calls: Vec<(Option<String>, Option<String>)> = running
             .iter()
-            .map(|(task, _)| {
+            .map(|task| {
                 let call = (task.item.as_ref())
                     .and_then(|id| main.and_then(|v| v.get(id)))
                     .map(|r| &r.item.body);
@@ -649,7 +625,7 @@ impl ChatView {
                 .bg(style::panel())
                 .overflow_hidden()
                 .children(running.into_iter().zip(calls).enumerate().map(
-                    |(i, ((task, since), (command, output)))| {
+                    |(i, (task, (command, output)))| {
                         let busy = actions.is_busy(&Busy::Stop(session, task.id.clone()));
                         let stop = run
                             .filter(|_| can_act && !busy && self.harness().caps().stop_task)
@@ -686,20 +662,16 @@ impl ChatView {
                         });
                         let tip = (command.clone(), output);
                         let quiet = self.opened_task.as_ref() == Some(&task.id);
-                        // Its length in letters, for what gives way to it.
-                        let words = match &line {
-                            Some(line) => format!("{shown} {line}"),
-                            None => shown.clone(),
-                        };
                         let text = div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap_2()
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    // Leaving the command's line its share.
-                                    .max_w(relative(if line.is_some() { 0.6 } else { 1. }))
+                                    .max_w(relative(0.6))
                                     .min_w_0()
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -762,11 +734,9 @@ impl ChatView {
                             })
                             .child(icon(Icon::Terminal, style::icon::I12).text_color(style::run()))
                             .child(div().flex_none().child("Running"))
-                            .child(match since {
-                                Some(since) => {
-                                    before_the_rest(&words, text, [elapsed(&task.id.0, since)])
-                                }
-                                None => text.flex_1().min_w_0(),
+                            .child(text)
+                            .when_some(task.started_ms, |d, since| {
+                                d.child(elapsed(&task.id.0, since))
                             });
                         div()
                             .flex()
@@ -789,37 +759,6 @@ impl ChatView {
                 ))
                 .into_any_element(),
         )
-    }
-
-    /// The commands running in the foreground, each with the row that
-    /// says so: its own, else the closed run that names it. A frame's
-    /// layout finds which of them are out of view ([`Shown::settle_off`]).
-    ///
-    /// [`Shown::settle_off`]: super::Shown::settle_off
-    pub(super) fn foreground_rows(&self, cx: &App) -> Vec<(ItemId, Option<usize>)> {
-        let Some(live) = self.live_ref(cx) else {
-            return Vec::new();
-        };
-        (live.state.own_background_tasks())
-            .filter(|task| !task.backgrounded)
-            .filter_map(|task| task.item.clone())
-            .map(|id| {
-                let row = self.call_row(&id);
-                (id, row)
-            })
-            .collect()
-    }
-
-    fn call_row(&self, id: &ItemId) -> Option<usize> {
-        let own = RowKey::Item(ScopeId::Main {}, id.clone());
-        (self.rows.iter().position(|r| r.key == own)).or_else(|| {
-            self.rows.iter().position(|r| {
-                matches!(
-                    r.key,
-                    RowKey::Run(ScopeId::Main {}, _) | RowKey::Live(ScopeId::Main {}, _)
-                ) && r.members.contains(id)
-            })
-        })
     }
 
     /// Whether digit keys answer the request `id`, so its card says so:
@@ -2076,8 +2015,12 @@ impl ChatView {
             _ => "Not sent: the agent stopped first",
         };
         let (resend, discard) = (
-            text_button(format!("resend-{}", row.intent_id), "Resend", enabled),
-            text_button(format!("discard-{}", row.intent_id), "Discard", enabled),
+            text_button(format!("resend-{}", row.intent_id), "Resend", enabled)
+                .relative()
+                .children(crate::dev_control::maybe_target(|| "resend")),
+            text_button(format!("discard-{}", row.intent_id), "Discard", enabled)
+                .relative()
+                .children(crate::dev_control::maybe_target(|| "discard")),
         );
         let discarded = row.intent_id.clone();
         div()
@@ -2202,10 +2145,7 @@ impl ChatView {
                 .children(waiting.iter().enumerate().map(|(i, q)| {
                     let blocked = waits_for_user(live, self.gate());
                     let prompt = q.action;
-                    // Only chasm's prompt about watch findings is queued
-                    // with nothing typed or attached: the findings are all
-                    // it carries, so it has nothing to edit.
-                    let findings = q.text.is_empty() && q.attachments.is_empty();
+                    let findings = is_findings(q);
                     let enabled = can_act && !actions.is_busy(&Busy::Queued(session, prompt));
                     let editing = edit.is_some_and(|e| e.prompt == prompt);
                     let act =
@@ -2254,16 +2194,7 @@ impl ChatView {
                                     true => style::muted(),
                                     false => style::text(),
                                 })
-                                .child(match findings {
-                                    true => SharedString::from("Watch findings"),
-                                    false => SharedString::from(attachments::with_summary(
-                                        &first_line(chasm_model::browser_note::shown_with(
-                                            &q.text,
-                                            &q.attachments,
-                                        )),
-                                        &q.attachments,
-                                    )),
-                                }),
+                                .child(SharedString::from(queued_line(q))),
                         )
                         .when(q.mode == SendMode::Steer, |d| {
                             d.child(
@@ -2921,6 +2852,27 @@ impl Render for TaskTip {
                 })
             })
     }
+}
+
+/// What a queued prompt is, in a line: of review comments, how many.
+pub(super) fn queued_line(q: &chasm_protocol::QueuedPrompt) -> String {
+    if is_findings(q) {
+        return "Watch findings".to_owned();
+    }
+    let says = match chasm_model::review_prompt::summary(&q.text) {
+        Some(says) => says,
+        None => first_line(chasm_model::browser_note::shown_with(
+            &q.text,
+            &q.attachments,
+        )),
+    };
+    attachments::with_summary(&says, &q.attachments)
+}
+
+/// Only chasm's prompt about watch findings is queued with nothing typed or
+/// attached: the findings are all it carries, so it has nothing to edit.
+fn is_findings(q: &chasm_protocol::QueuedPrompt) -> bool {
+    q.text.is_empty() && q.attachments.is_empty()
 }
 
 /// `text`'s first line, as a tool-call header shows a command, so a row

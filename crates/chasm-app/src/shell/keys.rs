@@ -11,8 +11,8 @@ use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
 use chasm_protocol::{
-    ActResult, Action, AttentionRank, Created, DeviceAppearance, FetchBody, FetchReq, HistoryHit,
-    Interaction, SessionStatus, WorktreeRef,
+    ActResult, Action, AttentionRank, Created, FetchBody, FetchReq, HistoryHit, Interaction,
+    SessionStatus, WorktreeRef,
 };
 use gpui::{
     AnyView, App, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString,
@@ -81,7 +81,10 @@ pub(super) struct Changes {
     pub open: bool,
     /// It covers the tabs, rather than sitting beside them.
     pub max: bool,
+    /// Running, it puts the comments on disk ([`crate::kept`]).
+    pub(super) keeping: Option<gpui::Task<()>>,
     _events: Subscription,
+    _kept: Vec<Subscription>,
 }
 
 /// The open chooser or search palette.
@@ -224,12 +227,6 @@ fn needs_panes(cmd: Cmd) -> bool {
                 | Cmd::CloseDevice
                 | Cmd::LookBackDevice
                 | Cmd::InspectDevice
-                | Cmd::RelaunchDeviceApp
-                | Cmd::OpenDeviceLink
-                | Cmd::ClipDevice
-                | Cmd::LightDevice
-                | Cmd::DarkDevice
-                | Cmd::DeviceTextSize
                 | Cmd::ChooseDevice
         )
 }
@@ -430,19 +427,28 @@ impl Shell {
             }
             Cmd::LookBackDevice => return self.look_back_on_device(window, cx),
             Cmd::InspectDevice => return self.inspect_device(window, cx),
-            Cmd::RelaunchDeviceApp => return self.relaunch_on_device(window, cx),
-            Cmd::OpenDeviceLink => return self.open_link_on_device(window, cx),
-            Cmd::ClipDevice => return self.clip_on_device(window, cx),
-            Cmd::LightDevice => {
-                return self.set_device_appearance(Some(DeviceAppearance::Light), window, cx);
-            }
-            Cmd::DarkDevice => {
-                return self.set_device_appearance(Some(DeviceAppearance::Dark), window, cx);
-            }
-            Cmd::DeviceTextSize => return self.set_device_appearance(None, window, cx),
             Cmd::ChooseDevice => return self.open_palette(Some(List::Devices), window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
+            Cmd::StepComment { .. }
+            | Cmd::OpenComment
+            | Cmd::ChooseComment
+            | Cmd::ChooseRecipient
+            | Cmd::SendComments => {
+                if let Some(view) = self.shown_changes().cloned() {
+                    view.update(cx, |view, cx| {
+                        view.take_keys(window, cx);
+                        match cmd {
+                            Cmd::StepComment { forward } => view.step_comment(forward, cx),
+                            Cmd::OpenComment => view.open_marked(cx),
+                            Cmd::ChooseComment => view.choose_marked(cx),
+                            Cmd::ChooseRecipient => view.choose_recipient(cx),
+                            _ => view.send(cx),
+                        }
+                    });
+                }
+                return;
+            }
             Cmd::CommandPalette => return self.open_palette(None, window, cx),
             Cmd::SwitchProfile => return self.toggle_switcher(window, cx),
             Cmd::OpenPort => return self.open_palette(Some(List::Ports), window, cx),
@@ -989,7 +995,8 @@ impl Shell {
                         everywhere: false,
                     }
                 });
-                cx.new(|cx| Chooser::windows(rows, scopes, window, cx))
+                let host = self.host.id().clone();
+                cx.new(|cx| Chooser::windows(rows, scopes, window, cx).on(host))
             }
             chooser::Mode::Switch => {
                 let view = match self.hub.read(cx).view(&self.workspace) {
@@ -1004,13 +1011,17 @@ impl Shell {
                     self.current_project().as_ref(),
                     crate::sidebar::now_ms(),
                 );
-                cx.new(|cx| Chooser::new(mode, rows, window, cx))
+                let host = self.host.id().clone();
+                cx.new(|cx| Chooser::new(mode, rows, window, cx).on(host))
             }
             chooser::Mode::Projects(opens) => {
                 let handle = self.host.clone();
                 let model = self.model.clone();
                 let profile = self.profile.clone().filter(|_| self.all.multi());
-                cx.new(|cx| Chooser::projects_on(&handle, model, profile, opens, window, cx))
+                cx.new(|cx| {
+                    let host = handle.id().clone();
+                    Chooser::projects_on(&handle, model, profile, opens, window, cx).on(host)
+                })
             }
         };
         let events = cx.subscribe_in(
@@ -1384,15 +1395,11 @@ impl Shell {
         let changes = self.changes.get_or_insert_with(|| {
             let links = Self::web_links(super::web_links::LinkFrom::Changes, cx);
             let host = self.host.clone();
-            let kept = host
-                .id()
-                .is_local()
-                .then(|| crate::kept::take_comments(cx))
-                .flatten();
+            let kept = crate::kept::take_comments(host.id(), cx);
             let view = cx.new(|cx| {
                 let mut view = ChangesView::new_for_host(host, cx);
                 view.set_web_links(links);
-                view.restore_comments(kept.unwrap_or_default());
+                view.restore_comments(kept.unwrap_or_default(), cx);
                 view
             });
             let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
@@ -1429,11 +1436,28 @@ impl Shell {
                     ),
                     cx,
                 ),
+                ChangesEvent::CommentMenu(of, at) => this.sidebar_event(
+                    SidebarEvent::OpenMenu(
+                        crate::sidebar::menu::MenuTarget::Comment((**of).clone()),
+                        *at,
+                    ),
+                    cx,
+                ),
                 ChangesEvent::ShowTurn {
                     session,
                     prompt,
                     title,
                 } => this.show_prompt(*session, *prompt, title, cx),
+                ChangesEvent::ShowChat(session) => {
+                    let mention = chasm_model::SessionMention {
+                        session: *session,
+                        turn: None,
+                    };
+                    this.uncover_panes(cx);
+                    if let Err(why) = this.show_session_link(mention, cx) {
+                        this.hint(why, cx);
+                    }
+                }
                 ChangesEvent::Said { text, undo } => {
                     let undo = undo.clone().map(ToastAction::UndoGit);
                     this.toast(text.clone(), undo, cx);
@@ -1470,6 +1494,14 @@ impl Shell {
                 ChangesEvent::ChangeBase(worktree, at) => {
                     this.ask_base_branches(worktree.clone(), *at, cx)
                 }
+                ChangesEvent::SignIn(worktree, command) => this.agent_popup(
+                    worktree.clone(),
+                    worktree.path.clone(),
+                    "Sign in to GitHub".to_owned(),
+                    command.clone(),
+                    super::command_popup::Then::ReadReview,
+                    cx,
+                ),
                 ChangesEvent::EditAt(path, line, worktree) => {
                     this.edit_file(path.clone(), *line, Some(worktree), cx)
                 }
@@ -1480,11 +1512,21 @@ impl Shell {
                     cx.notify();
                 }
             });
+            let kept = vec![
+                cx.observe(&view, |this, _, cx| this.keep_comments(cx)),
+                cx.subscribe(&view.read(cx).editor(), |this, _, event, cx| {
+                    if matches!(event, chasm_editor::EditorEvent::Edited) {
+                        this.keep_comments(cx);
+                    }
+                }),
+            ];
             Changes {
                 view,
                 open: false,
                 max: false,
+                keeping: None,
                 _events: events,
+                _kept: kept,
             }
         });
         changes.open = true;
@@ -1497,6 +1539,7 @@ impl Shell {
             view.update(cx, |view, cx| view.refresh(cx));
         }
         window.focus(&view.focus_handle(cx), cx);
+        self.keep_comments(cx);
         cx.notify();
     }
 
@@ -1604,6 +1647,44 @@ impl Shell {
         }
     }
 
+    /// Opens the changes panel on `worktree` at the first review comment of
+    /// its pull request, in place of what floats over the panes.
+    pub(super) fn open_review(
+        &mut self,
+        worktree: WorktreeRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // It chose a worktree, as picking a row does.
+        if self.chooser.take().is_some() && self.picker_from.take().is_some() {
+            cx.emit(super::WindowEvent::PickerEnded { back_to: None });
+        }
+        self.close_processes(cx);
+        if self.review_elsewhere(&worktree, cx) {
+            return cx.notify();
+        }
+        if let Some(view) = self.open_changes(worktree, window, cx) {
+            view.update(cx, |view, cx| view.show_review(cx));
+        }
+    }
+
+    /// Opens the review comments asked for of another profile's worktree,
+    /// once that profile shows.
+    pub(super) fn open_wanted_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switch_pending() {
+            return;
+        }
+        let Some(worktree) = self.review_wanted.take() else {
+            return;
+        };
+        if crate::workspace::gone(&self.model, &worktree) {
+            return self.hint("That worktree is gone", cx);
+        }
+        self.open_review(worktree, window, cx);
+        // Opened in a frame: shown in the next.
+        cx.defer_in(window, |_, _, cx| cx.notify());
+    }
+
     /// Opens the changes panel on `worktree` and gives it the keys.
     pub(super) fn open_changes(
         &mut self,
@@ -1656,6 +1737,7 @@ impl Shell {
                 view.set_maximised(false, cx);
             });
             self.focus_selected = true;
+            self.keep_comments(cx);
             cx.notify();
         }
     }
@@ -1794,12 +1876,33 @@ impl Shell {
             .map(|a| (a.id, a.title.clone()))
             .collect();
         let chat = self.selected_chat().map(|chat| chat.downgrade());
+        let sent_to = view.read(cx).sent_to();
+        // While chasmd is away they are called what they were.
+        let names = (sent_to.is_empty() || self.index_current(cx)).then(|| {
+            (sent_to.into_iter())
+                .map(|id| {
+                    let row = self
+                        .all
+                        .agent(id)
+                        .filter(|_| !self.gone.sessions.contains(&id));
+                    let name = row.map(|row| crate::changes::ChatName {
+                        title: row.title.clone(),
+                        archived: row.archived(),
+                        starting: crate::actions::prompts::starting(&row.status),
+                    });
+                    (id, name)
+                })
+                .collect()
+        });
         let standing = (worktree.as_ref())
             .map(|w| self.standing(w, cx))
             .unwrap_or_default();
         view.update(cx, |view, cx| {
             view.set_agents(titles, chat, cx);
             view.set_offered(offered, cx);
+            if let Some(names) = names {
+                view.set_chat_names(names, cx);
+            }
             let asked = view.set_target(worktree, recipient, cx);
             view.set_standing(standing, cx);
             asked
@@ -2593,7 +2696,9 @@ mod tests {
                 view,
                 open: true,
                 max: false,
+                keeping: None,
                 _events,
+                _kept: Vec::new(),
             });
             // Beside the tabs, it covers nothing.
             assert_eq!(shell.visible_leaves(), [Selection::Terminal(id(1))]);

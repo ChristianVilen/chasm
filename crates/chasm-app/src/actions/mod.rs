@@ -24,7 +24,9 @@ use chasm_model::{
     ActionId, Attachment, Harness, MAX_ATTACHMENTS, OpenRequest, RequestId, SessionId, TaskId,
     TurnId,
 };
-use chasm_protocol::{ActResult, Action, Draft, Rejection, SendMode, WorktreeRef};
+use chasm_protocol::{
+    ActResult, Action, Draft, PullRef, Rejection, SendMode, ThreadSeen, WorktreeRef,
+};
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 
 use crate::chat::attachments;
@@ -195,6 +197,33 @@ pub struct Actions {
     /// starts, by session.
     stopped_prompts: HashSet<(SessionId, ActionId)>,
     commits: commit::Commits,
+}
+
+/// The send of `text`, comments on changes, some of which are the review
+/// `threads` of a pull request.
+pub fn comments_action(
+    session: SessionId,
+    text: String,
+    threads: Option<(PullRef, Vec<ThreadSeen>)>,
+) -> Action {
+    let mode = SendMode::Queue;
+    match threads {
+        Some(threads) => Action::SendReview {
+            session,
+            text,
+            mode,
+            threads,
+        },
+        None => Action::Send {
+            session,
+            text,
+            attachments: Vec::new(),
+            mode,
+            consumes_draft_rev: None,
+            from: None,
+            no_report: false,
+        },
+    }
 }
 
 impl Actions {
@@ -1023,6 +1052,25 @@ impl Actions {
         )
     }
 
+    /// Sends `text` as the prompt `id`, as [`Self::send_text`] does, and has
+    /// chasmd record that the review `threads` in it went. Whether it can be
+    /// sent now.
+    pub fn send_comments(
+        &mut self,
+        id: ActionId,
+        session: SessionId,
+        text: String,
+        threads: Option<(PullRef, Vec<ThreadSeen>)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.can_act(cx) || self.is_busy(&Busy::Comments(session)) {
+            return false;
+        }
+        self.notices.remove(&session);
+        self.send_first(id, session, text, threads, cx);
+        true
+    }
+
     /// Starts a chat of `harness` in `worktree`, as the user's own new chat
     /// starts: with the model and effort they last picked. `None` if chasmd
     /// can't take actions now.
@@ -1050,30 +1098,23 @@ impl Actions {
         Some(self.hub.update(cx, |hub, _| hub.act(action)))
     }
 
-    /// Sends `text` as the first prompt of `session`, which
+    /// [`Self::send_comments`] for the first prompt of `session`, which
     /// [`Self::start_chat`] started. It goes even while views are read, as
     /// the new chat's own are by then; the hub keeps it until chasmd
     /// answers.
     pub fn send_first(
         &mut self,
+        id: ActionId,
         session: SessionId,
         text: String,
+        threads: Option<(PullRef, Vec<ThreadSeen>)>,
         cx: &mut Context<Self>,
-    ) -> ActionId {
-        let action = Action::Send {
-            session,
-            text: text.clone(),
-            attachments: Vec::new(),
-            mode: SendMode::Queue,
-            consumes_draft_rev: None,
-            from: None,
-            no_report: false,
-        };
-        let id = self.hub.update(cx, |hub, _| hub.act(action));
+    ) {
+        let action = comments_action(session, text.clone(), threads);
+        self.hub.update(cx, |hub, _| hub.act_with_id(id, action));
         self.busy.insert(id, Busy::Comments(session));
         (self.prompts).add(session, id, text, Vec::new(), SendMode::Queue);
         cx.notify();
-        id
     }
 
     pub fn send_prompt(
@@ -1256,6 +1297,9 @@ impl Actions {
                         (Busy::Queued(..), Rejection::NotFound {}) => {
                             "The prompt is no longer queued.".to_owned()
                         }
+                        (Busy::Comments(_), Rejection::AlreadyResolved {}) => {
+                            "Some of the comments were sent already.".to_owned()
+                        }
                         _ => capitalized(&describe(reason)),
                     };
                     self.notices.insert(what.session(), why);
@@ -1387,18 +1431,26 @@ impl Actions {
             }
         }
         for (id, action) in acts {
-            if let Action::Send {
-                session,
-                text,
-                attachments,
-                mode,
-                ..
-            } = &action
-                && !of_drafts.contains(&id)
-            {
+            let sent = match &action {
+                Action::Send {
+                    session,
+                    text,
+                    attachments,
+                    mode,
+                    ..
+                } if !of_drafts.contains(&id) => Some((*session, text, attachments.clone(), *mode)),
+                Action::SendReview {
+                    session,
+                    text,
+                    mode,
+                    ..
+                } => Some((*session, text, Vec::new(), *mode)),
+                _ => None,
+            };
+            if let Some((session, text, attachments, mode)) = sent {
                 self.prompts
-                    .add(*session, id, text.clone(), attachments.clone(), *mode);
-                self.busy.insert(id, Busy::Comments(*session));
+                    .add(session, id, text.clone(), attachments, mode);
+                self.busy.insert(id, Busy::Comments(session));
             }
             self.hub.update(cx, |hub, _| hub.act_with_id(id, action));
         }

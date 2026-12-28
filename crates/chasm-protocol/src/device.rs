@@ -10,7 +10,7 @@
 use chasm_model::SessionId;
 use serde::{Deserialize, Serialize};
 
-use crate::{DeviceSettings, ProjectId, WorktreeRef};
+use crate::{ProjectId, WorktreeRef};
 
 /// The minutes after which a device that nobody uses or shows closes.
 pub const DEVICE_UNUSED_MINS: u32 = 10;
@@ -144,12 +144,6 @@ pub struct DeviceRow {
     /// Why it last stopped or failed to start, if not as asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<DeviceProblem>,
-    /// How it is set up, as last read while it runs.
-    #[serde(default, skip_serializing_if = "DeviceSettings::is_unknown")]
-    pub settings: DeviceSettings,
-    /// The name of the app that Chasm launched last on it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launched: Option<String>,
 }
 
 /// Something apps can do that needs services of its own.

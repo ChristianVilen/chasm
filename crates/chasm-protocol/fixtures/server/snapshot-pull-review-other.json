@@ -1,0 +1,23 @@
+{
+  "Snapshot": {
+    "sub": 7,
+    "seq": 1,
+    "body": {
+      "PullReview": {
+        "review": {
+          "pull": {
+            "host": "github.com",
+            "owner": "acme",
+            "name": "billing",
+            "number": 219
+          },
+          "failure": {
+            "Other": {
+              "message": "gh failed"
+            }
+          }
+        }
+      }
+    }
+  }
+}

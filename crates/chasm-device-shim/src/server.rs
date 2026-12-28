@@ -364,50 +364,10 @@ fn check_event(event: &InputEvent) -> Result<(), Refused> {
 fn check_act(act: &Act) -> Result<(), Refused> {
     check_actor(&act.actor)?;
     match &act.action {
-        Action::Tap {
-            target,
-            hold_ms,
-            twice,
-        } => {
-            check_target(target)?;
-            if *twice && hold_ms.is_some() {
-                return Err(bad("a double tap doesn't hold"));
-            }
-        }
-        Action::Drag {
-            from,
-            to,
-            duration_ms: _,
-            edge,
-            hold_ms,
-            rest_ms,
-            share,
-        } => {
+        Action::Tap { target, .. } => check_target(target)?,
+        Action::Drag { from, to, .. } => {
             check_target(from)?;
             check_target(to)?;
-            let rests = [hold_ms, rest_ms];
-            if edge.is_some() && (share.is_some() || rests.iter().any(|ms| ms.is_some())) {
-                return Err(bad("a drag from an edge only goes across the screen"));
-            }
-            if (rests.into_iter().flatten()).any(|ms| *ms > Action::MAX_REST_MS) {
-                return Err(bad("the finger would rest for too long"));
-            }
-            if share.is_some_and(|share| !(0.0..=1.0).contains(&share)) {
-                return Err(bad("the share is out of range"));
-            }
-            if share.is_some() && matches!(from, Target::Point(_)) {
-                return Err(bad("a place has no track"));
-            }
-            if share.is_some() && from != to {
-                return Err(bad("a share is of what the drag begins on"));
-            }
-        }
-        Action::Pinch { target, scale } => {
-            check_target(target)?;
-            // Which nothing that isn't a number is in.
-            if !Action::SCALES.contains(scale) {
-                return Err(bad("the scale is out of range"));
-            }
         }
         Action::Type { target, text, .. } => {
             if text.0.len() > MAX_TEXT {

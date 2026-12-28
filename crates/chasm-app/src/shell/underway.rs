@@ -63,6 +63,11 @@ impl Shell {
             };
             let working = agent.is_some_and(|a| a.status == SessionStatus::Working {});
             let topic = Topic::Live { session };
+            actions.update(cx, |actions, cx| {
+                if let Some(View::Live(Some(live))) = self.hub.read(cx).followed_view(&topic) {
+                    actions.prompts.note(session, live, gate);
+                }
+            });
             let live = match self.hub.read(cx).followed_view(&topic) {
                 Some(View::Live(live)) => live.as_deref(),
                 _ => None,

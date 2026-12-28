@@ -41,14 +41,6 @@ const KEY_FRAME_SECONDS: i32 = 4;
 /// An encoded picture, or the status VideoToolbox failed with.
 pub type Encoded = Result<(Arc<Track>, Picture), i32>;
 
-/// Whether pictures come as they happen. The encoder leaves some out then if
-/// it is too busy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pace {
-    Live,
-    Unhurried,
-}
-
 /// One compression session, for pictures of one size.
 pub struct Encoder {
     session: CFRetained<VTCompressionSession>,
@@ -60,11 +52,10 @@ unsafe impl Send for Encoder {}
 impl Encoder {
     /// Fails with VideoToolbox's status, as when there is no hardware encoder
     /// or it takes no picture of this size.
-    pub fn new(width: u32, height: u32, quality: f32, pace: Pace) -> Result<Self, i32> {
+    pub fn new(width: u32, height: u32, quality: f32) -> Result<Self, i32> {
         let mut session = std::ptr::null_mut();
         let yes = CFBoolean::new(true);
         let no = CFBoolean::new(false);
-        let live = CFBoolean::new(pace == Pace::Live);
         // SAFETY: dictionaries of VideoToolbox's keys to the types they take;
         // a valid out pointer that holds a reference after a success.
         unsafe {
@@ -94,7 +85,7 @@ impl Encoder {
             let seconds = CFNumber::new_i32(KEY_FRAME_SECONDS);
             let frames = CFNumber::new_i32(KEY_FRAME_SECONDS * 60);
             let properties: [(&CFString, &CFType); 9] = [
-                (kVTCompressionPropertyKey_RealTime, live.as_ref()),
+                (kVTCompressionPropertyKey_RealTime, yes.as_ref()),
                 (kVTCompressionPropertyKey_AllowFrameReordering, no.as_ref()),
                 (
                     kVTCompressionPropertyKey_ProfileLevel,
@@ -140,7 +131,12 @@ impl Encoder {
         captured_ns: u64,
         done: impl Fn(Encoded) + Send + 'static,
     ) -> Result<(), i32> {
-        let time = time(captured_ns);
+        let time = CMTime {
+            value: captured_ns as i64,
+            timescale: 1_000_000_000,
+            flags: CMTimeFlags::Valid,
+            epoch: 0,
+        };
         let done = Cell::new(Some(done));
         let handler = RcBlock::new(
             move |status: i32, _flags: VTEncodeInfoFlags, sample: *mut CMSampleBuffer| {
@@ -177,22 +173,6 @@ impl Encoder {
         // SAFETY: an invalid time means all pictures.
         unsafe { self.session.complete_frames(kCMTimeInvalid) };
     }
-
-    /// Returns once the pictures captured by then were given to their `done`,
-    /// or left out, which drops it.
-    pub fn drain_until(&self, captured_ns: u64) {
-        // SAFETY: a valid time.
-        unsafe { self.session.complete_frames(time(captured_ns)) };
-    }
-}
-
-fn time(captured_ns: u64) -> CMTime {
-    CMTime {
-        value: captured_ns as i64,
-        timescale: 1_000_000_000,
-        flags: CMTimeFlags::Valid,
-        epoch: 0,
-    }
 }
 
 impl Drop for Encoder {
@@ -204,7 +184,7 @@ impl Drop for Encoder {
 
 /// Whether this Mac has the encoder that recording needs.
 pub fn probe_recording() -> Result<(), Missing> {
-    let encoder = Encoder::new(1206, 2622, 0.5, Pace::Live);
+    let encoder = Encoder::new(1206, 2622, 0.5);
     encoder.map(drop).map_err(Missing::HevcEncoder)
 }
 

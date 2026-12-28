@@ -251,6 +251,8 @@ pub struct Table<'a> {
     pub snapshot: &'a JobsSnapshot,
     pub project: &'a ProjectGroup,
     pub group: &'a WorktreeGroup,
+    /// Whose worktree it is.
+    pub host: &'a HostId,
     pub model: &'a SidebarModel,
     pub listed: OutsideProcesses,
     /// The agent a nested row's card tells of above the table, which lists
@@ -304,10 +306,10 @@ impl Table<'_> {
             .gap(style::r(8.))
             .text_color(style::text())
             .child(name(g.label.clone(), true).ty(style::ty::LABEL.mono()))
-            .children(
-                g.pr.as_ref()
-                    .map(|pr| sidebar::pr_badge(format!("res-pr-{}", g.path), pr, false)),
-            )
+            .children(g.pr.as_ref().map(|pr| {
+                let of = self.host.bind(self.worktree());
+                sidebar::pr_badge(format!("res-pr-{}", g.path), pr, false, of)
+            }))
             .children(diff);
         let path = div()
             .mt(style::r(-6.))
@@ -1616,6 +1618,7 @@ mod tests {
             snapshot,
             project,
             group: &project.worktrees[0],
+            host: &HostId::Local,
             listed: OutsideProcesses::None,
             told: None,
         }

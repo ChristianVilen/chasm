@@ -1,0 +1,21 @@
+{
+  "Act": {
+    "action_id": "01JEB6QA00000000000000000A",
+    "action": {
+      "LookedAtThreads": {
+        "pull": {
+          "host": "github.com",
+          "owner": "acme",
+          "name": "billing",
+          "number": 219
+        },
+        "threads": [
+          {
+            "thread": "PRRT_1",
+            "comment": "PRRC_2"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -135,8 +135,6 @@ pub(super) struct Gestures {
     down: [Option<Point>; 2],
     /// Fingers rest on the trackpad.
     scrolling: bool,
-    /// They do in a scroll that began beside the device's screen.
-    elsewhere: bool,
     /// Until when what comes is momentum.
     coasting: Option<Instant>,
     out: Vec<InputEvent>,
@@ -148,7 +146,6 @@ impl Default for Gestures {
             gesture: Gesture::None,
             down: [None; 2],
             scrolling: false,
-            elsewhere: false,
             coasting: None,
             out: Vec::new(),
         }
@@ -159,11 +156,6 @@ impl Gestures {
     /// What the device is to get, since this was last asked.
     pub fn take(&mut self) -> Vec<InputEvent> {
         std::mem::take(&mut self.out)
-    }
-
-    /// Whether a finger is on the device.
-    pub fn is_down(&self) -> bool {
-        self.down.iter().any(Option::is_some)
     }
 
     pub fn pressed(&self) -> bool {
@@ -198,33 +190,6 @@ impl Gestures {
         }
     }
 
-    /// Hears of every scroll in the window, before `scroll` does of one over
-    /// the device's screen. The pointer or the pane may move in the middle of
-    /// one, and then neither it nor its momentum is the device's. `still` is
-    /// one that goes nowhere.
-    pub fn scroll_anywhere(&mut self, phase: Phase, still: bool, now: Instant) {
-        match phase {
-            Phase::Started => self.elsewhere = true,
-            // Fingers that only rested on the trackpad leave it with no more
-            // than a scroll that goes nowhere.
-            Phase::Moved if !(self.elsewhere && still) => {
-                if self.coasting.is_some_and(|until| now < until) {
-                    self.leave_momentum(now);
-                }
-            }
-            Phase::Moved | Phase::Ended => {
-                if std::mem::take(&mut self.elsewhere) {
-                    self.leave_momentum(now);
-                }
-            }
-        }
-    }
-
-    /// Takes what comes from now on without a pause as momentum.
-    pub fn leave_momentum(&mut self, now: Instant) {
-        self.coasting = Some(now + COAST);
-    }
-
     /// Moves what is under `at` by `delta`. `notched` is a wheel's.
     pub fn scroll(
         &mut self,
@@ -240,7 +205,6 @@ impl Gestures {
         }
         match phase {
             Phase::Started => {
-                self.elsewhere = false;
                 match &mut self.gesture {
                     // Lifted now it would tap. It goes on with this scroll.
                     Gesture::Scroll { stroke, .. } if stroke.is_new() => {
@@ -257,7 +221,6 @@ impl Gestures {
                 self.coasting = Some(now + COAST);
                 return self.end_scroll(now);
             }
-            Phase::Moved if self.elsewhere && !notched => return,
             Phase::Moved => {}
         }
         if delta == Point::default() || !delta.is_finite() {
@@ -663,34 +626,6 @@ mod tests {
             panic!("{events:?}")
         };
         assert_eq!((moved, lifted), (160, 161));
-    }
-
-    #[test]
-    fn a_scroll_that_began_elsewhere_never_touches_the_device() {
-        let mut g = Gestures::default();
-        let start = Instant::now();
-        let after = |ms| start + Duration::from_millis(ms);
-        let moves = |g: &mut Gestures, ms| {
-            g.scroll_anywhere(Phase::Moved, false, after(ms));
-            g.scroll(
-                at(200., 400.),
-                at(0., -10.),
-                Phase::Moved,
-                false,
-                after(ms),
-                PHONE,
-            );
-            taken(g).len()
-        };
-        g.scroll_anywhere(Phase::Started, true, start);
-        // The pointer is over the device from here on.
-        assert_eq!(moves(&mut g, 8), 0);
-        g.scroll_anywhere(Phase::Ended, true, after(16));
-        for n in 1..60 {
-            assert_eq!(moves(&mut g, 16 + n * 16), 0);
-        }
-        // A wheel turned later has no gesture, and is the device's.
-        assert_eq!(moves(&mut g, 3000), 1);
     }
 
     #[test]

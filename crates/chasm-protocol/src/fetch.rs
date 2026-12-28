@@ -77,6 +77,7 @@ pub enum CiTarget {
 use crate::index::is_default;
 use crate::index::{ProjectId, WorktreeRef};
 use crate::msg::FetchId;
+use crate::review::{PlacedThread, PullRef, ThreadSpot};
 use crate::topic::{TimelinePos, TimelineRow};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -408,6 +409,17 @@ pub enum FetchReq {
         start: u32,
         count: u32,
     },
+    /// Where `threads`, written on commit `head` of `pull`, which is into
+    /// the branch at `base`, are in the worktree's files now, and for lines
+    /// it removed, in what the branch's changes start from. Answered from
+    /// the repository here; a commit it lacks is fetched after that.
+    PlaceThreads {
+        worktree: WorktreeRef,
+        pull: PullRef,
+        head: String,
+        base: String,
+        threads: Vec<ThreadSpot>,
+    },
     /// Answered once the worktree's files or its index, HEAD or branches
     /// changed past `seen`, the `moved` of an earlier
     /// [`FetchBody::FilesMoved`] or [`FetchBody::GitState`] (0 for none),
@@ -715,6 +727,10 @@ pub enum FetchBody {
     UnchangedLines {
         lines: Vec<String>,
     },
+    /// One for each thread asked for, in their order.
+    ThreadsPlaced {
+        threads: Vec<PlacedThread>,
+    },
     FilesMoved {
         /// Grows with each change chasmd saw in the worktree; it may grow
         /// without one, as when chasmd started watching it again.
@@ -931,12 +947,31 @@ pub enum FilePatch {
         /// ask for, as in a file only one side has.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ends: Option<PatchEnds>,
+        /// The contents compared.
+        #[serde(default, skip_serializing_if = "PatchIds::is_empty")]
+        ids: PatchIds,
     },
     Binary {},
     /// Too large to show.
     TooLarge {},
     /// The content is the same: only the mode or the path changed.
     Unchanged {},
+}
+
+/// git's full ids of the content of a file before and after; none for a side
+/// the file isn't on, nor for either where they can't be told.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchIds {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<String>,
+}
+
+impl PatchIds {
+    fn is_empty(&self) -> bool {
+        self.old.is_none() && self.new.is_none()
+    }
 }
 
 /// The two versions of a file its patch compares.

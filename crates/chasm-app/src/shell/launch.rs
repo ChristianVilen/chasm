@@ -155,6 +155,8 @@ impl Shell {
     pub(super) fn retry_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         button("retry", "Retry")
             .debug_selector(|| "retry-connection".to_owned())
+            .relative()
+            .children(crate::dev_control::maybe_target(|| "retry"))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.hub.update(cx, |hub, cx| hub.retry(cx))
             }))

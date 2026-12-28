@@ -17,12 +17,8 @@ struct Script {
     interrupt_at: Option<Duration>,
     failing_until: Duration,
     refuses_input: bool,
-    /// The event that it fails to take, by how many came before.
-    fails_at: Option<usize>,
     /// Until when a sheet slides in.
     moving_until: Duration,
-    /// From when to when the device turns.
-    turning: Option<(Duration, Duration)>,
     /// Where it was told that an action goes.
     aimed: Vec<Aim>,
 }
@@ -39,9 +35,7 @@ impl Script {
             interrupt_at: None,
             failing_until: Duration::ZERO,
             refuses_input: false,
-            fails_at: None,
             moving_until: Duration::ZERO,
-            turning: None,
             aimed: Vec::new(),
         }
     }
@@ -77,17 +71,8 @@ impl Device for Script {
         self.now >= self.moving_until
     }
 
-    fn is_turning(&mut self) -> bool {
-        (self.turning).is_some_and(|(from, to)| (from..to).contains(&self.now))
-    }
-
     fn send(&mut self, event: &InputEvent) -> Result<(), &'static str> {
         if self.refuses_input {
-            return Err("no input");
-        }
-        // A lift that fails is the device's to make good.
-        if self.fails_at == Some(self.sent.len()) && *event != InputEvent::TouchUp {
-            self.fails_at = None;
             return Err("no input");
         }
         self.sent.push(event.clone());
@@ -273,7 +258,7 @@ fn a_tab_bar_covers_the_rows_that_go_on_under_it() {
     let covered = app.act(Action::Tap(labelled("Under"))).unwrap_err();
     assert_eq!(
         covered.to_string(),
-        r#""Under" is behind the tab bar; scroll down a little"#
+        r#""Under" is behind the tab bar; scroll a little further"#
     );
     app.act(Action::Tap(labelled("Half"))).unwrap();
     assert_eq!(tapped_at(&app.sent).y, 700.0);
@@ -322,82 +307,14 @@ fn a_tab_bar_at_the_top_leaves_what_is_below_it() {
     assert_eq!(tapped("Home"), Ok(50.0));
 }
 
-/// A list that fills the screen, with a title bar over it and `rows` in it.
-fn under_a_title(rows: &[(&str, f64, f64)]) -> Vec<Node> {
-    let place = |n: &mut Node, parent, area: Rect| {
-        n.frame = Some(area);
-        n.visible = area.intersection(&crate::testing::screen().bounds());
-        n.parent = parent;
-    };
-    let mut nodes = vec![
-        node(1, Kind::NavigationBar, "Settings"),
-        node(2, Kind::Button, "Edit"),
-        node(3, Kind::Table, "List"),
-    ];
-    place(&mut nodes[0], None, Rect::new(0.0, 60.0, 400.0, 54.0));
-    place(&mut nodes[1], Some(0), Rect::new(330.0, 64.0, 54.0, 36.0));
-    place(&mut nodes[2], None, Rect::new(0.0, 0.0, 400.0, 800.0));
-    for (number, (name, y, height)) in (10..).zip(rows) {
-        let mut row = node(number, Kind::Slider, name);
-        place(&mut row, Some(2), Rect::new(30.0, *y, 330.0, *height));
-        nodes.push(row);
-    }
-    nodes
-}
-
-#[test]
-fn nothing_is_touched_that_is_under_a_title_bar() {
-    let rows = [
-        ("Lamps", -19.0, 31.0),
-        ("Horn", 72.0, 34.0),
-        ("Half", 100.0, 40.0),
-        ("Free", 200.0, 30.0),
-    ];
-    let lamps = || labelled("Lamps");
-    let free = || labelled("Free");
-    let drag = |from, to| Action::Drag {
-        from,
-        to,
-        time: 300 * MS,
-        hold: Duration::ZERO,
-        rest: Duration::ZERO,
-    };
-    for action in [
-        Action::Tap(lamps()),
-        Action::Tap(labelled("Horn")),
-        Action::DoubleTap(lamps()),
-        Action::LongPress(lamps(), 500 * MS),
-        Action::Pinch(lamps(), 2.0),
-        drag(lamps(), End::Share(0.2)),
-        drag(free(), End::Target(lamps())),
-        type_into(Some(lamps()), "x", false),
-    ] {
-        let mut app = Script::new(tree(under_a_title(&rows)), nothing);
-        let error = app.act(action.clone()).unwrap_err().to_string();
-        assert!(
-            error.ends_with("is behind the title bar; scroll up a little"),
-            "{action:?}: {error}"
-        );
-        assert!(app.sent.is_empty(), "{action:?}");
-    }
-    let mut app = Script::new(tree(under_a_title(&rows)), nothing);
-    app.act(Action::Tap(labelled("Half"))).unwrap();
-    assert_eq!(tapped_at(&app.sent).y, 127.0);
-    app.sent.clear();
-    app.act(Action::Tap(labelled("Edit"))).unwrap();
-    assert_eq!(tapped_at(&app.sent).y, 82.0);
-}
-
 #[test]
 fn an_interruption_lifts_the_finger_and_ends_the_action() {
     let mut app = Script::new(tree([node(1, Kind::Button, "Go")]), nothing);
     app.interrupt_at = Some(100 * MS);
     let drag = Action::Drag {
         from: labelled("Go"),
-        to: End::Target(Target::Point(Point::new(300.0, 700.0))),
+        to: Target::Point(Point::new(300.0, 700.0)),
         time: Duration::from_secs(1),
-        hold: Duration::ZERO,
-        rest: Duration::ZERO,
     };
     let outcome = app.act(drag.clone()).unwrap();
     assert_eq!(outcome.stop, StopReason::Interrupted);
@@ -510,11 +427,8 @@ fn fields(event: &InputEvent, _: Duration, app: &mut Script) {
             }
         }
         InputEvent::SetValue { element, text } => {
-            let field = nodes.iter_mut().find(|n| n.element == *element).unwrap();
-            match field.secure {
-                true => field.secret_len = Some(text.chars().count()),
-                false => field.value = Some(text.clone()),
-            }
+            let field = nodes.iter_mut().find(|n| n.element == *element);
+            field.unwrap().secret_len = Some(text.chars().count());
         }
         _ => {}
     }
@@ -572,49 +486,6 @@ fn text_is_only_replaced_in_an_emptied_field() {
 
     let mut app = Script::new(tree([text_field(1, "Name", "old")]), |event, now, app| {
         if *event != InputEvent::KeyDown(Key::BACKSPACE) {
-            fields(event, now, app);
-        }
-    });
-    let refused = app.act(type_into(Some(labelled("Name")), "new", true));
-    assert!(matches!(
-        refused,
-        Err(ActError::Refused(TypeRefusal::OldTextStays))
-    ));
-    assert_eq!(app.screen.nodes[0].value.as_deref(), Some("old"));
-}
-
-#[test]
-fn a_field_of_a_page_is_emptied_without_shortcuts() {
-    let in_page = |mut field: Node| {
-        field.class = "WebAccessibilityObjectWrapper".into();
-        field
-    };
-    let mut secret = text_field(1, "Name", "");
-    (secret.value, secret.secure, secret.secret_len) = (None, true, Some(3));
-    for (field, sets) in [
-        (text_field(1, "Name", ""), 0),
-        (text_field(1, "Name", "old"), 1),
-        (secret, 1),
-    ] {
-        for text in ["new", ""] {
-            let mut app = Script::new(tree([in_page(field.clone())]), fields);
-            let outcome = app.act(type_into(Some(labelled("Name")), text, true));
-            let expected = match field.secure {
-                true => Confirmation::LengthOnly,
-                false => Confirmation::Exact,
-            };
-            assert_eq!(outcome.unwrap().typed, Some(expected));
-            let set = |e: &&InputEvent| matches!(e, InputEvent::SetValue { .. });
-            assert_eq!(app.sent.iter().filter(set).count(), sets);
-            assert!(!app.sent.contains(&InputEvent::KeyDown(Key::COMMAND)));
-        }
-    }
-
-    // One that takes no value, such as one that can only be read.
-    let field = in_page(text_field(1, "Name", "old"));
-    let mut app = Script::new(tree([field]), |event, now, app| {
-        let deletes = *event == InputEvent::KeyDown(Key::BACKSPACE);
-        if !deletes && !matches!(event, InputEvent::SetValue { .. }) {
             fields(event, now, app);
         }
     });
@@ -932,10 +803,10 @@ fn what_is_behind_a_sheet_is_not_touched_and_told_as_that() {
     let error = app.act(Action::Tap(labelled("Add"))).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "\"Add\" is behind a sheet (\"New item\"); close it first"
+        "\"Add\" is behind a sheet (\"New item\")"
     );
     assert!(app.sent.is_empty());
-    let covered = |at: usize| Covers::of(&app.screen).is_covered(&app.screen.nodes[at]);
+    let covered = |at: usize| is_covered(&app.screen.nodes[at], &app.screen);
     assert_eq!([covered(0), covered(1)], [true, false]);
 }
 
@@ -964,7 +835,6 @@ fn where_a_touch_goes_is_told_before_it_and_only_if_it_goes_there() {
     app.act(Action::LongPress(labelled("Go"), long)).unwrap();
     let frame = go.frame.unwrap();
     let aim = Aim {
-        second: None,
         element: Some((go, frame)),
         at: frame.center(),
         hold: Some(long),
@@ -996,26 +866,6 @@ fn a_touch_waits_until_the_picture_is_at_rest() {
     assert!(resolve(500 * MS) < 600 * MS);
     // One that never rests is tapped all the same.
     assert!(resolve(Duration::MAX) < STILL_LIMIT + still * 2);
-}
-
-#[test]
-fn a_touch_waits_until_a_turn_is_over_and_is_refused_if_it_does_not_end() {
-    let tap = |target: Target, turning_until| {
-        let mut app = Script::new(tree([node(1, Kind::Button, "Save")]), nothing);
-        app.turning = Some((Duration::ZERO, turning_until));
-        // The button is elsewhere once the turn is over.
-        let mut moved = node(1, Kind::Button, "Save");
-        let after = Rect::new(200.0, 300.0, 40.0, 40.0);
-        (moved.frame, moved.visible) = (Some(after), Some(after));
-        app.later.push((2000 * MS, tree([moved])));
-        let result = app.act(Action::Tap(target));
-        (result.map(|_| tapped_at(&app.sent)), app.sent.len())
-    };
-    let moved = Point::new(220.0, 320.0);
-    assert_eq!(tap(labelled("Save"), 3000 * MS), (Ok(moved), 2));
-    let refused = || (Err(ActError::Turning), 0);
-    assert_eq!(tap(labelled("Save"), Duration::MAX), refused());
-    assert_eq!(tap(Target::Point(moved), Duration::MAX), refused());
 }
 
 #[test]
@@ -1084,186 +934,4 @@ fn what_is_missing_under_a_menu_that_closes_is_waited_for() {
     let mut app = Script::new(closing(), nothing);
     let outcome = app.act(Action::Tap(labelled("Milk"))).unwrap();
     assert!(outcome.timing.resolve < 200 * MS);
-}
-
-fn drag(from: &str, to: End, hold: Duration) -> Action {
-    Action::Drag {
-        from: labelled(from),
-        to,
-        time: 320 * MS,
-        hold,
-        rest: 200 * MS,
-    }
-}
-
-fn fingers(events: &[InputEvent]) -> Vec<input::Contacts> {
-    let at = |e: &InputEvent| match e {
-        InputEvent::TouchDown { contacts, .. } | InputEvent::TouchMove(contacts) => Some(*contacts),
-        _ => None,
-    };
-    events.iter().filter_map(at).collect()
-}
-
-fn rows() -> UiTree {
-    tree((1..=9).map(|n| node(n, Kind::Cell, &format!("Row {n}"))))
-}
-
-#[test]
-fn a_drag_that_holds_goes_to_where_its_end_is_by_then() {
-    let to = |app: &mut Script, hold| {
-        let end = End::Target(labelled("Row 4"));
-        app.act(drag("Row 2", end, hold)).unwrap();
-        let input::Contacts::One(at) = *fingers(&app.sent).last().unwrap() else {
-            panic!("two fingers")
-        };
-        assert_eq!(app.sent.last(), Some(&InputEvent::TouchUp));
-        at
-    };
-    // Rows move down as one is picked up.
-    let lifts = |event: &InputEvent, _: Duration, app: &mut Script| {
-        if let InputEvent::TouchDown { .. } = event {
-            for n in &mut app.screen.nodes[2..] {
-                let moved = n.frame.map(|f| Rect { y: f.y + 30.0, ..f });
-                (n.frame, n.visible) = (moved, moved);
-            }
-        }
-    };
-    let middle = |app: &Script| app.screen.nodes[3].frame.unwrap().center();
-    let mut app = Script::new(rows(), lifts);
-    let at = to(&mut app, 600 * MS);
-    assert_eq!(at, middle(&app));
-    assert_eq!(app.aimed[0].hold, Some(600 * MS));
-
-    // One that is gone by then is gone to where it was.
-    let mut app = Script::new(rows(), |event, _, app| {
-        if let InputEvent::TouchDown { .. } = event {
-            app.screen.nodes.truncate(2);
-        }
-    });
-    assert_eq!(
-        to(&mut app, 600 * MS),
-        middle(&Script::new(rows(), nothing))
-    );
-}
-
-/// A slider of 235 points, so 200 for the thumb, whose thumb is at `along` of
-/// its way and says `value`.
-fn slider(along: f64, value: &str) -> Node {
-    let mut slider = node(11, Kind::Slider, "Volume");
-    slider.value = Some(value.into());
-    slider.frame = Some(Rect::new(30.0, 100.0, 235.0, 30.0));
-    slider.visible = slider.frame;
-    slider.point = Some(Point::new(47.5 + 200.0 * along, 115.0));
-    slider
-}
-
-#[test]
-fn a_slider_ends_where_it_was_asked_to_be() {
-    // The thumb takes 20 points of a finger's way to be taken, and goes by
-    // steps of a tenth or by none.
-    fn follow(app: &mut Script, step: f64) {
-        let all = fingers(&app.sent);
-        let (Some(input::Contacts::One(from)), Some(input::Contacts::One(at))) =
-            (all.first(), all.last())
-        else {
-            return;
-        };
-        let way = at.x - from.x;
-        let moved = way.signum() * (way.abs() - 20.0).max(0.0);
-        let along = (from.x - 47.5 + moved) / 200.0;
-        let along = match step > 0.0 {
-            true => (along / step).round() * step,
-            false => along,
-        };
-        let along = along.clamp(0.0, 1.0);
-        let slider = &mut app.screen.nodes[0];
-        slider.point = Some(Point::new(47.5 + 200.0 * along, 115.0));
-        if slider.value.as_ref().is_some_and(|v| v.ends_with('%')) {
-            let is_reversed = from.x > 147.5;
-            let told = if is_reversed { 1.0 - along } else { along };
-            slider.value = Some(format!("{:.0} %", told * 100.0));
-        }
-    }
-    let ends = |mut app: Script, share| {
-        app.act(drag("Volume", End::Share(share), Duration::ZERO))
-            .unwrap();
-        assert_eq!(app.sent.last(), Some(&InputEvent::TouchUp));
-        (app.screen.nodes[0].point.unwrap().x - 47.5) / 200.0
-    };
-    let smooth = |along, value| {
-        Script::new(tree([slider(along, value)]), |event, _, app| {
-            if matches!(event, InputEvent::TouchMove(_)) {
-                follow(app, 0.0);
-            }
-        })
-    };
-    // The screen ends before the finger gets there, so it goes twice.
-    let mut narrow = smooth(0.9, "90 %");
-    let frame = Some(Rect::new(0.0, 100.0, 235.0, 30.0));
-    let node = &mut narrow.screen.nodes[0];
-    (node.frame, node.visible) = (frame, frame);
-    node.point = Some(Point::new(17.5 + 180.0, 115.0));
-    narrow
-        .act(drag("Volume", End::Share(0.0), Duration::ZERO))
-        .unwrap();
-    let is_down = |e: &&InputEvent| matches!(e, InputEvent::TouchDown { .. });
-    assert_eq!(narrow.sent.iter().filter(is_down).count(), 2);
-
-    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} for {b}");
-    near(ends(smooth(0.2, "20 %"), 0.75), 0.75);
-    // At either end the thumb is all the way there.
-    assert_eq!(ends(smooth(0.2, "20 %"), 1.0), 1.0);
-    assert_eq!(ends(smooth(0.2, "20 %"), 0.0), 0.0);
-    // One that tells no percentage goes by its thumb.
-    near(ends(smooth(0.2, "10 songs"), 0.75), 0.75);
-    // Read from the right, its least is there.
-    near(ends(smooth(0.8, "20 %"), 0.75), 0.25);
-    let stepped = Script::new(tree([slider(0.2, "2 songs")]), |event, _, app| {
-        if matches!(event, InputEvent::TouchMove(_)) {
-            follow(app, 0.1);
-        }
-    });
-    near(ends(stepped, 0.72), 0.7);
-}
-
-#[test]
-fn no_finger_stays_down_wherever_a_gesture_is_cut_short() {
-    let row = || End::Target(labelled("Row 4"));
-    for action in [
-        drag("Row 2", row(), 600 * MS),
-        drag("Row 2", row(), Duration::ZERO),
-        Action::Pinch(labelled("Row 3"), 2.0),
-        Action::DoubleTap(labelled("Row 3")),
-        drag("Volume", End::Share(0.75), Duration::ZERO),
-    ] {
-        // How many fingers were put down but not lifted. One of two may be
-        // down though putting them down failed, so that is lifted as well.
-        let left_down = |sent: &[InputEvent]| {
-            let of = |up: bool| {
-                let is = |e: &&InputEvent| match e {
-                    InputEvent::TouchUp => up,
-                    InputEvent::TouchDown { .. } => !up,
-                    _ => false,
-                };
-                sent.iter().filter(is).count() as i32
-            };
-            of(false) - of(true)
-        };
-        let screen = || {
-            let mut screen = rows();
-            screen.nodes.push(slider(0.2, "20%"));
-            screen
-        };
-        for at in 0..60 {
-            let mut app = Script::new(screen(), nothing);
-            app.interrupt_at = Some(at * 20 * MS);
-            let _ = app.act(action.clone());
-            assert_eq!(left_down(&app.sent), 0, "{action:?} at {at}");
-
-            let mut app = Script::new(screen(), nothing);
-            app.fails_at = Some(at as usize);
-            let _ = app.act(action.clone());
-            assert!(left_down(&app.sent) <= 0, "{action:?} failing at {at}");
-        }
-    }
 }

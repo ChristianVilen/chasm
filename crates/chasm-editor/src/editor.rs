@@ -1615,16 +1615,6 @@ impl Editor {
         }
     }
 
-    /// The box the text was last laid out in, how far it has scrolled there
-    /// and how far it can.
-    pub fn scrolled(&self) -> (Bounds<Pixels>, Pixels, Pixels) {
-        let Some(layout) = &self.layout else {
-            return Default::default();
-        };
-        let past = layout.content_height - layout.bounds.size.height;
-        (layout.bounds, self.scroll_y, past.max(Pixels::ZERO))
-    }
-
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let line_height = self.style.line_height;
         self.scroll_y -= event.delta.pixel_delta(line_height).y;

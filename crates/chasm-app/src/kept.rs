@@ -1,8 +1,9 @@
 //! What is typed in the app and not with chasmd, kept on disk while the
-//! app starts itself again ([`crate::relaunch`]), and the answers of a
-//! chat that closes until its session's next one: the composers' unsaved
-//! drafts, changes to automations, actions chasmd hasn't acknowledged, answers being written to an
-//! agent's questions, and comments on a worktree's changes.
+//! app starts itself again ([`crate::relaunch`]), the answers of a chat
+//! that closes until its session's next one, and the comments of a window
+//! that closes until the next: the composers' unsaved drafts, changes to
+//! automations, actions chasmd hasn't acknowledged, answers being written to
+//! an agent's questions, and comments on a worktree's changes.
 //!
 //! [`FILE`] in the channel's data directory holds it, private to the user
 //! as the rest there. The next process takes it up: [`Actions`] the drafts
@@ -12,14 +13,24 @@
 //! edited from, so one changed elsewhere meanwhile shows as a conflict
 //! rather than being overwritten.
 //!
+//! The comments of an open changes panel are in the file too, soon after
+//! each change ([`keep_comments`]), so a crash loses none. It is replaced
+//! whole, so one in the middle of that leaves the file before.
+//!
 //! What isn't kept holds the restart instead ([`crate::shell::Shell`]'s
 //! `restart_blocker`). Answers to an agent's private forms are neither: a
 //! chat drops them whenever the connection goes, and they are never
 //! written to disk.
+//!
+//! Comments are kept for each machine apart, a server's under its
+//! registration, and go with it. Drafts, actions and answers are only this
+//! machine's.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{Action, Key};
@@ -31,7 +42,7 @@ use crate::actions::Actions;
 use crate::actions::draft::DraftMachine;
 use crate::changes::KeptComments;
 use crate::chat::KeptAnswers;
-use crate::hosts::HostId;
+use crate::hosts::{HostId, ServerId};
 use crate::shell::AutomationDraft;
 use crate::sync::SyncHub;
 
@@ -50,7 +61,10 @@ pub struct Unsaved {
     /// know one of them.
     pub acts: Vec<(ActionId, Value)>,
     pub answers: Vec<(SessionId, KeptAnswers)>,
+    /// This machine's.
     pub comments: Option<KeptComments>,
+    /// Each server's, by its [`ServerId`].
+    pub server_comments: BTreeMap<String, KeptComments>,
     /// Unsaved changes to automations, with the host of each. One that
     /// another build wrote and this one can't read is left out.
     #[serde(deserialize_with = "readable")]
@@ -77,14 +91,41 @@ impl Unsaved {
             && self.acts.is_empty()
             && self.answers.is_empty()
             && self.comments.is_none()
+            && self.server_comments.is_empty()
             && self.automations.is_empty()
+    }
+
+    fn comments(&self, host: &HostId) -> Option<&KeptComments> {
+        match host {
+            HostId::Local => self.comments.as_ref(),
+            HostId::Remote(id) => self.server_comments.get(id.as_str()),
+        }
+    }
+
+    pub fn take_comments(&mut self, host: &HostId) -> Option<KeptComments> {
+        match host {
+            HostId::Local => self.comments.take(),
+            HostId::Remote(id) => self.server_comments.remove(id.as_str()),
+        }
+    }
+
+    pub fn put_comments(&mut self, host: &HostId, comments: KeptComments) {
+        match host {
+            HostId::Local => self.comments = Some(comments),
+            HostId::Remote(id) => {
+                self.server_comments
+                    .insert(id.as_str().to_owned(), comments);
+            }
+        }
     }
 }
 
 /// What the last process left that nothing here has taken over yet.
 pub struct Kept {
-    dir: PathBuf,
+    file: Arc<File>,
     left: Unsaved,
+    /// The comments of the changes panels that are there, as last kept.
+    shown: HashMap<HostId, KeptComments>,
     /// The file holds what [`save`] wrote for the next process, over what
     /// is left here.
     handed_on: bool,
@@ -106,8 +147,13 @@ pub fn init(data_dir: &Path, cx: &mut App) {
     let hub = SyncHub::global(cx);
     let drafts = left.drafts.clone();
     let kept = cx.new(|cx| Kept {
-        dir: data_dir.to_owned(),
+        file: Arc::new(File {
+            dir: data_dir.to_owned(),
+            latest: AtomicU64::new(0),
+            holds: Mutex::new(None),
+        }),
         left,
+        shown: HashMap::new(),
         handed_on: false,
         _subscriptions: vec![
             cx.observe(&actions, |this: &mut Kept, _, cx| this.settle(cx)),
@@ -138,15 +184,50 @@ fn read(dir: &Path) -> Unsaved {
     })
 }
 
-fn write(dir: &Path, unsaved: &Unsaved) -> io::Result<()> {
-    if unsaved.is_empty() {
-        return match std::fs::remove_file(dir.join(FILE)) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-            _ => Ok(()),
-        };
+/// [`FILE`] as this process writes it, some of it off the main thread.
+struct File {
+    dir: PathBuf,
+    /// The last version asked for.
+    latest: AtomicU64,
+    /// What it holds, once written here: nothing if there is none.
+    holds: Mutex<Option<Vec<u8>>>,
+}
+
+impl File {
+    /// The number of a version that replaces those before it.
+    fn version(&self) -> u64 {
+        self.latest.fetch_add(1, Ordering::SeqCst) + 1
     }
-    let bytes = serde_json::to_vec(unsaved).map_err(io::Error::other)?;
-    chasm_run::session_dir::write_atomic(dir, FILE, &bytes)
+
+    /// Has the file hold `unsaved`, unless it does or a later version was
+    /// asked for.
+    fn write(&self, version: u64, unsaved: &Unsaved) -> io::Result<()> {
+        let bytes = match unsaved.is_empty() {
+            true => Vec::new(),
+            false => serde_json::to_vec(unsaved).map_err(io::Error::other)?,
+        };
+        let mut holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        if version < self.latest.load(Ordering::SeqCst) || holds.as_ref() == Some(&bytes) {
+            return Ok(());
+        }
+        *holds = None;
+        if !bytes.is_empty() {
+            chasm_run::session_dir::write_atomic(&self.dir, FILE, &bytes)?;
+        } else if let Err(err) = std::fs::remove_file(self.dir.join(FILE))
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            return Err(err);
+        }
+        *holds = Some(bytes);
+        Ok(())
+    }
+
+    /// [`Self::write`], with a failure in the log.
+    fn keep(&self, version: u64, unsaved: &Unsaved) {
+        if let Err(err) = self.write(version, unsaved) {
+            eprintln!("chasm-app: save {}: {err}", self.dir.join(FILE).display());
+        }
+    }
 }
 
 fn global(cx: &App) -> Option<Entity<Kept>> {
@@ -176,11 +257,13 @@ pub fn leave_answers(session: SessionId, answers: KeptAnswers, cx: &mut App) {
     });
 }
 
-/// The comments left for the changes panel, which has them from now on.
-pub fn take_comments(cx: &mut App) -> Option<KeptComments> {
+/// The comments left for the changes panel of `host`, which has them from
+/// now on.
+pub fn take_comments(host: &HostId, cx: &mut App) -> Option<KeptComments> {
     global(cx)?.update(cx, |this, _| {
-        let comments = this.left.comments.take()?;
-        this.rewrite();
+        let comments = this.left.take_comments(host)?;
+        // They stay in the file, though nothing has changed yet.
+        this.shown.insert(host.clone(), comments.clone());
         Some(comments)
     })
 }
@@ -217,10 +300,71 @@ pub fn leave_automations(drafts: Vec<(String, AutomationDraft)>, cx: &mut App) {
     }
 }
 
-/// Whether the changes panel was open, with comments to take up.
-pub fn comments_were_open(cx: &App) -> bool {
-    global(cx)
-        .is_some_and(|k| (k.read(cx).left.comments.as_ref()).is_some_and(|comments| comments.open))
+/// Has the file hold what the changes panel of `host` has of comments now,
+/// should the app end before it closes.
+pub fn keep_comments(host: &HostId, comments: Option<KeptComments>, cx: &mut App) {
+    if let Some((file, version, all)) = show_comments(host, comments, cx) {
+        cx.background_spawn(async move { file.keep(version, &all) })
+            .detach();
+    }
+}
+
+/// [`keep_comments`], done once this returns.
+pub fn keep_comments_now(host: &HostId, comments: Option<KeptComments>, cx: &mut App) {
+    show_comments(host, comments, cx);
+    if let Some(kept) = global(cx) {
+        kept.read(cx).rewrite();
+    }
+}
+
+/// Takes what the changes panel of `host` has of comments now, and gives
+/// what the file is to hold then, if that is another.
+fn show_comments(
+    host: &HostId,
+    comments: Option<KeptComments>,
+    cx: &mut App,
+) -> Option<(Arc<File>, u64, Unsaved)> {
+    global(cx)?.update(cx, |this, _| {
+        // Older than the panel's.
+        let left = this.left.take_comments(host);
+        if left.is_none() && this.shown.get(host) == comments.as_ref() {
+            return None;
+        }
+        match comments {
+            Some(comments) => this.shown.insert(host.clone(), comments),
+            None => this.shown.remove(host),
+        };
+        if this.handed_on {
+            return None;
+        }
+        Some((this.file.clone(), this.file.version(), this.all()))
+    })
+}
+
+/// Leaves what the changes panel of `host` has of comments, as its window
+/// closes, for the next one, in this process or another.
+pub fn leave_comments(host: &HostId, comments: Option<KeptComments>, cx: &mut App) {
+    if let Some(kept) = global(cx) {
+        kept.update(cx, |this, _| {
+            this.shown.remove(host);
+            this.left.take_comments(host);
+            if let Some(comments) = comments {
+                this.left.put_comments(host, comments);
+            }
+            this.rewrite();
+        });
+    }
+}
+
+/// Drops the comments left for `server`, which isn't registered any more,
+/// or is another machine now.
+pub fn forget_server(server: &ServerId, cx: &mut App) {
+    leave_comments(&HostId::Remote(server.clone()), None, cx);
+}
+
+/// Whether the changes panel of `host` was open, with comments to take up.
+pub fn comments_were_open(host: &HostId, cx: &App) -> bool {
+    global(cx).is_some_and(|k| (k.read(cx).left.comments(host)).is_some_and(|c| c.open))
 }
 
 /// Writes all that is typed now and not with chasmd, for the next process:
@@ -234,7 +378,7 @@ pub fn save(views: Unsaved, drafts: bool, cx: &mut App) -> io::Result<()> {
     if !drafts {
         all.drafts.clear();
     }
-    write(&kept.read(cx).dir, &all)?;
+    kept.read(cx).write(&all)?;
     kept.update(cx, |this, _| this.handed_on = true);
     Ok(())
 }
@@ -246,8 +390,11 @@ pub fn save_closing(views: Unsaved, cx: &mut App) -> io::Result<()> {
         return Err(io::ErrorKind::Unsupported.into());
     };
     let all = with_the_rest(views, kept.read(cx), cx);
-    write(&kept.read(cx).dir, &all)?;
-    kept.update(cx, |this, _| this.left = all);
+    kept.read(cx).write(&all)?;
+    kept.update(cx, |this, _| {
+        this.left = all;
+        this.shown.clear();
+    });
     Ok(())
 }
 
@@ -269,6 +416,12 @@ fn with_the_rest(mut views: Unsaved, kept: &Kept, cx: &App) -> Unsaved {
     if views.comments.is_none() {
         views.comments = kept.left.comments.clone();
     }
+    for (server, comments) in &kept.left.server_comments {
+        (views.server_comments.entry(server.clone())).or_insert_with(|| comments.clone());
+    }
+    let none = KeptComments::default();
+    views.comments.take_if(|comments| *comments == none);
+    (views.server_comments).retain(|_, comments| *comments != none);
     views
 }
 
@@ -284,12 +437,22 @@ pub fn unsave(cx: &mut App) {
 }
 
 impl Kept {
-    fn rewrite(&self) {
-        if self.handed_on {
-            return;
+    /// What the file is to hold: what is left and what the panels show.
+    fn all(&self) -> Unsaved {
+        let mut all = self.left.clone();
+        for (host, comments) in &self.shown {
+            all.put_comments(host, comments.clone());
         }
-        if let Err(err) = write(&self.dir, &self.left) {
-            eprintln!("chasm-app: save {}: {err}", self.dir.join(FILE).display());
+        all
+    }
+
+    fn write(&self, unsaved: &Unsaved) -> io::Result<()> {
+        self.file.write(self.file.version(), unsaved)
+    }
+
+    fn rewrite(&self) {
+        if !self.handed_on {
+            self.file.keep(self.file.version(), &self.all());
         }
     }
 

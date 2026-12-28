@@ -7,11 +7,9 @@ use super::follow::Shape;
 use super::geometry::Placed;
 use crate::style;
 
-/// Across a finger's mark, and the mark of where one is about to be.
+/// Across a finger's mark, and the mark of where an agent is between touches.
 const FINGER: Pixels = px(26.);
 const REST: Pixels = px(16.);
-/// The ring round a finger's mark in the second tap of a double tap.
-const AGAIN: Pixels = px(40.);
 /// The ring that a long press fills in place of a finger's mark, wide enough
 /// to be seen round a fingertip and to leave what is under it readable:
 /// across it, and its line.
@@ -72,7 +70,7 @@ pub(super) fn drawn(shapes: &[Shape], placed: Placed) -> Vec<Mark> {
             Shape::Finger { at, strength, held } => {
                 let at = placed.to_window(*at);
                 let Some(held) = held else {
-                    marks.extend(ring(at, true, *strength));
+                    marks.extend(finger(at, 1., *strength));
                     continue;
                 };
                 let (across, line) = HELD;
@@ -84,13 +82,6 @@ pub(super) fn drawn(shapes: &[Shape], placed: Placed) -> Vec<Mark> {
                 marks.push(ring(0., 1., accent(0.35 * strength)));
                 marks.push(ring(0., *held, accent(*strength)));
             }
-            Shape::Again { at, strength } => {
-                let at = placed.to_window(*at);
-                let edge = light(0.5 * strength);
-                marks.push(circle(at, AGAIN + px(2.), px(1.), accent(0.), edge));
-                let line = accent(0.8 * strength);
-                marks.push(circle(at, AGAIN, px(2.), accent(0.), line));
-            }
             Shape::Trail { path, strength } => {
                 let path: Vec<_> = path.iter().map(|at| placed.to_window(*at)).collect();
                 let trail = |wider, color| Mark::Filled {
@@ -100,17 +91,16 @@ pub(super) fn drawn(shapes: &[Shape], placed: Placed) -> Vec<Mark> {
                 marks.push(trail(0.75, light(0.35 * strength)));
                 marks.push(trail(0., accent(0.7 * strength)));
             }
-            Shape::Rest { at } => {
-                marks.extend(ring(placed.to_window(*at), false, 1.));
+            Shape::Rest { at, finger: is } => {
+                marks.extend(finger(placed.to_window(*at), *is, 1.));
             }
         }
     }
     marks
 }
 
-/// The mark of a finger that is `down`, or of where one is about to be.
-fn ring(at: Point<Pixels>, down: bool, strength: f32) -> [Mark; 2] {
-    let is = f32::from(u8::from(down));
+/// The mark of a finger, or of where one was the less it `is` one.
+fn finger(at: Point<Pixels>, is: f32, strength: f32) -> [Mark; 2] {
     let accent = |alpha: f32| style::alpha(style::accent(), alpha * strength);
     let across = REST + (FINGER - REST) * is;
     let edge = style::alpha(style::on_accent(), 0.5 * strength);

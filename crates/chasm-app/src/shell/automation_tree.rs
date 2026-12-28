@@ -13,6 +13,7 @@ use gpui::{
 use super::Shell;
 use crate::chat::ui;
 use crate::fmt::plural;
+use crate::hosts::Hosted;
 use crate::icons::{Icon, icon};
 use crate::sidebar::automations as words;
 use crate::sidebar::model::WorktreeGroup;
@@ -225,7 +226,8 @@ impl Shell {
             ),
             None => fate(run, gone, restore.is_some()).to_owned(),
         };
-        let pr = there.as_ref().and_then(|(_, group)| group.pr.as_ref());
+        let pr = (there.as_ref())
+            .and_then(|(worktree, group)| Some((group.pr.as_ref()?, worktree.clone())));
         let line = div()
             .debug_selector(|| "automation-tree".into())
             .relative()
@@ -251,7 +253,10 @@ impl Shell {
                     .child(SharedString::from(name.to_owned()))
                     .beside(style::ty::CAPTION.mono(), style::ty::LABEL)
             }))
-            .children(pr.map(|pr| sidebar::pr_badge("automation-pr", pr, false)))
+            .children(pr.map(|(pr, value)| {
+                let host = self.host.id().clone();
+                sidebar::pr_badge("automation-pr", pr, false, Hosted { host, value })
+            }))
             .child(div().min_w_0().child(SharedString::from(text)))
             .children(acts.and_then(|(worktree, group)| self.run_lines(worktree, group, cx)))
             .child(div().flex_1())

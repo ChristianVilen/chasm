@@ -4,7 +4,9 @@
 //! conflicts. The card stays while the pointer is on the badge or the card,
 //! and for [`GRACE`] after it leaves both, so the pointer can cross the gap
 //! between them. Pressing the badge ends the card, and starts none until
-//! the pointer leaves it. A check in the card opens its details.
+//! the pointer leaves it. A check in the card opens its details, and the
+//! line of its review comments opens them in the changes panel. They are
+//! read while the card shows.
 //!
 //! One card shows at a time across the app: the hover's state is kept per
 //! thread, as GPUI keeps windows on the main thread, keyed by window and
@@ -15,20 +17,28 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use chasm_protocol::{Checks, PrCheck, PrState, PullRequest, Review};
+use chasm_client::View;
+use chasm_protocol::{
+    Action, Checks, PrCheck, PrState, PullRequest, PullReview, Review, Topic, WorktreeRef,
+};
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Div, FontWeight, Pixels, Rgba, SharedString, Stateful, Task,
-    Window, WindowId, anchored, canvas, deferred, div, point, prelude::*, px,
+    Anchor, AnyElement, App, Bounds, Div, Entity, FontWeight, Pixels, Rgba, SharedString, Stateful,
+    Subscription, Task, Window, WindowId, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 
+use crate::hosts::{HostRegistry, Hosted};
 use crate::icons::{Icon, icon};
+use crate::review_failure;
 use crate::style::{self, Typed as _};
+use crate::sync::{Lease, SyncHub};
 use chasm_ui::fade::Hover as Reveal;
 
 /// How long the pointer rests on a badge before its card shows.
 pub const DWELL: Duration = Duration::from_millis(400);
 /// How long a card stays after the pointer leaves it and its badge.
 pub const GRACE: Duration = Duration::from_millis(350);
+/// How old review comments are read again as the card opens.
+const OLD: Duration = Duration::from_secs(60);
 /// The gap between a badge and its card, in design pixels.
 const GAP: f32 = 6.;
 const WIDTH: f32 = 312.;
@@ -50,7 +60,60 @@ enum Phase {
         key: Key,
         badge: bool,
         card: bool,
+        /// Its review comments; `None` when it can have none open.
+        comments: Option<Box<Comments>>,
     },
+}
+
+/// The hold on the review of the pull request a card shows.
+struct Comments {
+    of: Hosted<WorktreeRef>,
+    hub: Entity<SyncHub>,
+    lease: Lease,
+    _told: Subscription,
+}
+
+impl Comments {
+    /// Has the review of `of`'s pull request read, and `window` drawn again
+    /// as it is told.
+    fn read(of: &Hosted<WorktreeRef>, window: &Window, cx: &mut App) -> Option<Box<Self>> {
+        let hosts = HostRegistry::try_global(cx)?;
+        let hub = hosts.read(cx).get(&of.host)?.hub().clone();
+        let worktree = of.value.clone();
+        let topic = Topic::PullReview { worktree };
+        let lease = hub.update(cx, |hub, cx| hub.acquire(topic, cx));
+        let window = window.window_handle();
+        let told = cx.observe(lease.cell(), move |_, cx| {
+            let _ = window.update(cx, |_, window, _| window.refresh());
+        });
+        Some(Box::new(Self {
+            of: of.clone(),
+            hub,
+            lease,
+            _told: told,
+        }))
+    }
+
+    fn told<'a>(&self, cx: &'a App) -> Option<&'a PullReview> {
+        match self.hub.read(cx).view(&self.lease) {
+            Some((View::PullReview(review), _)) => Some(review),
+            _ => None,
+        }
+    }
+
+    /// Has them read again if a hold from before kept what was told so
+    /// long that it may have changed: only a new one tells chasmd that
+    /// they are opened.
+    fn renew(&self, now_ms: i64, cx: &mut App) {
+        let old = |r: &PullReview| {
+            let at = r.at.as_ref().filter(|_| r.failure.is_none() && !r.reading);
+            at.is_some_and(|at| now_ms - at.read_ms > OLD.as_millis() as i64)
+        };
+        if self.told(cx).is_some_and(old) {
+            let worktree = self.of.value.clone();
+            (self.hub).update(cx, |hub, _| hub.act(Action::ReadReview { worktree }));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -105,8 +168,9 @@ fn key(id: &SharedString, window: &Window) -> Key {
     (window.window_handle().window_id(), id.clone())
 }
 
-/// The pointer came onto `id`'s badge.
-fn entered(id: &SharedString, window: &mut Window, cx: &mut App) {
+/// The pointer came onto `id`'s badge. The card reads the review comments
+/// of the pull request of `of`.
+fn entered(id: &SharedString, of: Option<Hosted<WorktreeRef>>, window: &mut Window, cx: &mut App) {
     let key = key(id, window);
     let wait = HOVER.with_borrow_mut(|h| {
         if h.suppressed.as_ref() == Some(&key) {
@@ -135,13 +199,21 @@ fn entered(id: &SharedString, window: &mut Window, cx: &mut App) {
     }
     let timer = window.spawn(cx, async move |cx| {
         cx.background_executor().timer(DWELL).await;
-        let _ = cx.update(|window, _| {
+        let _ = cx.update(|window, cx| {
+            let rests = HOVER.with_borrow(|h| matches!(&h.phase, Phase::Dwelling(k) if *k == key));
+            let comments = of
+                .filter(|_| rests)
+                .and_then(|of| Comments::read(&of, window, cx));
+            if let Some(comments) = &comments {
+                comments.renew(super::now_ms(), cx);
+            }
             let opened = HOVER.with_borrow_mut(|h| match &h.phase {
                 Phase::Dwelling(k) if *k == key => {
                     h.phase = Phase::Open {
                         key: key.clone(),
                         badge: true,
                         card: false,
+                        comments,
                     };
                     h.timer = None;
                     true
@@ -184,6 +256,7 @@ fn moved(key: Key, spot: Spot, window: &mut Window, cx: &mut App) {
                 key: k,
                 badge,
                 card,
+                ..
             } if *k == key => {
                 match spot {
                     Spot::Badge(on) => *badge = on,
@@ -212,6 +285,7 @@ fn moved(key: Key, spot: Spot, window: &mut Window, cx: &mut App) {
                     key: k,
                     badge,
                     card,
+                    ..
                 } if *k == key && !*badge && !*card => {
                     h.phase = Phase::Idle;
                     h.timer = None;
@@ -230,53 +304,59 @@ fn moved(key: Key, spot: Spot, window: &mut Window, cx: &mut App) {
 /// `id`'s badge was pressed: its card or rest ends, and it starts none
 /// until the pointer leaves it.
 pub fn pressed(id: &SharedString, window: &mut Window) {
-    dismiss(id, true, window);
+    let key = key(id, window);
+    HOVER.with_borrow_mut(|h| h.suppressed = Some(key));
+    close(window);
 }
 
-/// Ends the card or rest; a `suppress`ed badge starts none until the
-/// pointer leaves it.
-fn dismiss(id: &SharedString, suppress: bool, window: &mut Window) {
-    let key = key(id, window);
-    let shown = HOVER.with_borrow_mut(|h| {
-        let shown = h.shown().is_some();
+/// Ends the card or rest.
+fn close(window: &mut Window) {
+    HOVER.with_borrow_mut(|h| {
         h.phase = Phase::Idle;
         h.timer = None;
-        if suppress {
-            h.suppressed = Some(key);
-        }
-        shown
     });
-    if shown {
-        window.refresh();
-    }
+    window.refresh();
 }
 
 /// Wires `badge`, whose element ID is `id`, to the hover, and shows its
-/// card for `pr` under it, or over it where there's no room below. The
-/// badge reports its presses with [`pressed`].
-pub fn hook(badge: Stateful<Div>, id: SharedString, pr: &PullRequest) -> Stateful<Div> {
+/// card for `pr`, of `of`'s branch, under it, or over it where there's no
+/// room below. The badge reports its presses with [`pressed`].
+pub fn hook(
+    badge: Stateful<Div>,
+    id: SharedString,
+    pr: &PullRequest,
+    of: Hosted<WorktreeRef>,
+) -> Stateful<Div> {
+    let read = is_live(pr).then(|| of.clone());
     let on_hover = id.clone();
     let drawn = id.clone();
+    let held = SharedString::from(format!("{id}-card-held"));
     badge
         .on_hover(move |hovered, window, cx| {
             if *hovered {
-                entered(&on_hover, window, cx);
+                entered(&on_hover, read.clone(), window, cx);
             } else {
                 moved(key(&on_hover, window), Spot::Badge(false), window, cx);
             }
         })
         .child(
             canvas(
-                move |bounds, window, _| {
+                move |bounds, window, cx| {
                     let key = key(&drawn, window);
-                    HOVER.with_borrow_mut(|h| {
-                        if h.target() == Some(&key) {
+                    let rests = HOVER.with_borrow_mut(|h| {
+                        let rests = h.target() == Some(&key);
+                        if rests {
                             h.badge_at = Some(bounds);
                             if matches!(h.phase, Phase::Dwelling(_)) {
                                 h.anchor = Some(bounds);
                             }
                         }
+                        rests
                     });
+                    // Here, as one laid out only to be measured isn't drawn.
+                    if rests {
+                        window.use_keyed_state(held, cx, |_, _| Drawn(key));
+                    }
                 },
                 |_, _, _, _| {},
             )
@@ -285,7 +365,27 @@ pub fn hook(badge: Stateful<Div>, id: SharedString, pr: &PullRequest) -> Statefu
             .left_0()
             .size_full(),
         )
-        .child(Gate { id, pr: pr.clone() })
+        .child(Gate {
+            id,
+            pr: pr.clone(),
+            of,
+        })
+}
+
+/// Kept while the badge the pointer rests on is drawn. One that stops being
+/// drawn takes its card along, which must hold no review then, nor be back
+/// with the badge.
+struct Drawn(Key);
+
+impl Drop for Drawn {
+    fn drop(&mut self) {
+        // What the card held is dropped after the hover is let go of.
+        let _ = HOVER.try_with(|h| {
+            let mut h = h.try_borrow_mut().ok()?;
+            let its = h.target() == Some(&self.0);
+            its.then(|| (std::mem::take(&mut h.phase), h.timer.take()))
+        });
+    }
 }
 
 /// The card, drawn only in the window and for the badge it shows for.
@@ -293,6 +393,7 @@ pub fn hook(badge: Stateful<Div>, id: SharedString, pr: &PullRequest) -> Statefu
 struct Gate {
     id: SharedString,
     pr: PullRequest,
+    of: Hosted<WorktreeRef>,
 }
 
 impl RenderOnce for Gate {
@@ -305,7 +406,9 @@ impl RenderOnce for Gate {
         let gap = style::r(GAP).to_pixels(window.rem_size());
         let now = super::now_ms();
         let hovered = key.clone();
-        let mut panel = card(&self.pr, now, cx)
+        follow(&self.pr, &self.of, window, cx);
+        let comments = comments_part(&self.pr, &self.of, cx);
+        let mut panel = card(&self.pr, comments, now, cx)
             .id(SharedString::from(format!("{}-card", self.id)))
             .debug_selector(|| "pr-card".into())
             .occlude()
@@ -461,11 +564,7 @@ fn check_row(at: usize, check: &PrCheck) -> AnyElement {
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 crate::dev_control::open_url(&url, cx);
-                HOVER.with_borrow_mut(|h| {
-                    h.phase = Phase::Idle;
-                    h.timer = None;
-                });
-                window.refresh();
+                close(window);
             })
             .into_any_element(),
         None => row.into_any_element(),
@@ -613,6 +712,13 @@ fn review_part(pr: &PullRequest, cx: &App) -> Option<Div> {
                 .filter(|n| !n.is_empty())
                 .map(|n| format!("by {n}")),
         ),
+        // Some of the reviewers' own, where GitHub decides nothing.
+        None if !changes.is_empty() => (
+            Icon::StatusFailed,
+            style::fail(),
+            "Changes requested",
+            Some(format!("by {changes}")),
+        ),
         None if !approved.is_empty() => (
             Icon::Check,
             style::run(),
@@ -654,6 +760,152 @@ fn inline_fact(glyph: Icon, color: Rgba, what: &str, detail: Option<String>, cx:
         }))
 }
 
+/// What the card says of the review comments.
+#[derive(Debug, PartialEq)]
+enum Said {
+    /// None are open, or nothing is known of them yet.
+    Nothing,
+    Reading,
+    Open(usize),
+    /// They couldn't be read, for this reason; `known` were open before.
+    Failed {
+        known: Option<usize>,
+        why: String,
+    },
+}
+
+/// What to say of `review`, as chasmd told it of the pull request `number`.
+/// `cut_off` says why chasmd tells no more, if it doesn't.
+fn said(
+    review: Option<&PullReview>,
+    number: u64,
+    cut_off: Option<String>,
+    why: impl FnOnce(&chasm_protocol::ReviewFailure) -> String,
+) -> Said {
+    // The branch may have another pull request by now.
+    let review = review.filter(|r| r.pull.as_ref().is_none_or(|p| p.number == number));
+    let open = (review.filter(|r| r.at.is_some())).map(|r| r.threads.len());
+    let failed = cut_off.or_else(|| review.and_then(|r| r.failure.as_ref()).map(why));
+    if let Some(why) = failed {
+        let known = open.filter(|n| *n > 0);
+        return Said::Failed { known, why };
+    }
+    match open {
+        Some(0) => Said::Nothing,
+        Some(open) => Said::Open(open),
+        None if review.is_none_or(|r| r.reading) => Said::Reading,
+        None => Said::Nothing,
+    }
+}
+
+/// A badge may come to be of another worktree under a resting pointer, or its
+/// pull request be merged or opened again: the card that shows is then of
+/// `of`'s comments, or of none.
+fn follow(pr: &PullRequest, of: &Hosted<WorktreeRef>, window: &Window, cx: &mut App) {
+    let stays = HOVER.with_borrow(|h| match &h.phase {
+        Phase::Open { comments, .. } => match comments {
+            Some(c) => is_live(pr) && c.of == *of,
+            None => !is_live(pr),
+        },
+        _ => true,
+    });
+    if stays {
+        return;
+    }
+    let read = is_live(pr)
+        .then(|| Comments::read(of, window, cx))
+        .flatten();
+    if let Some(read) = &read {
+        read.renew(super::now_ms(), cx);
+    }
+    HOVER.with_borrow_mut(|h| {
+        if let Phase::Open { comments, .. } = &mut h.phase {
+            *comments = read;
+        }
+    });
+}
+
+/// Whether `pr` can still have comments to answer to.
+fn is_live(pr: &PullRequest) -> bool {
+    matches!(pr.state, PrState::Open | PrState::Draft)
+}
+
+/// The line of the review comments open on GitHub, which opens them in the
+/// changes panel, or why they couldn't be read.
+fn comments_part(pr: &PullRequest, of: &Hosted<WorktreeRef>, cx: &App) -> Option<AnyElement> {
+    let (told, cut_off) = HOVER.with_borrow(|h| match &h.phase {
+        Phase::Open { comments, .. } => comments
+            .as_ref()
+            .map(|c| (c.told(cx), review_failure::cut_off(c.hub.read(cx), cx))),
+        _ => None,
+    })?;
+    let said = said(told, pr.number, cut_off, |failure| {
+        let machine = review_failure::machine(&of.host, cx);
+        review_failure::in_short(failure, machine.as_deref())
+    });
+    comments_line(said, of.clone(), cx)
+}
+
+/// How many review comments: "7 review comments".
+fn counted(open: usize) -> String {
+    crate::fmt::plural(open, "review comment", "review comments")
+}
+
+fn comments_line(said: Said, of: Hosted<WorktreeRef>, cx: &App) -> Option<AnyElement> {
+    let line = match said {
+        Said::Nothing => return None,
+        Said::Reading => {
+            let what = "Reading review comments…";
+            let line = inline_fact(Icon::Comment, style::faint(), what, None, cx);
+            let line = line.debug_selector(|| "pr-card-comments-reading".into());
+            return Some(
+                chasm_ui::fade::once_slow("pr-card-reading", div(), line).into_any_element(),
+            );
+        }
+        Said::Open(open) => fact(Icon::Comment, style::muted(), counted(open), None, cx),
+        Said::Failed { known, why } => {
+            let what = match known {
+                Some(open) => format!("{}, maybe old", counted(open)),
+                None => "Can’t read the review comments".to_owned(),
+            };
+            fact(Icon::Warn, style::wait(), what, Some(why), cx)
+        }
+    };
+    let row = div()
+        .id("pr-card-comments")
+        .debug_selector(|| "pr-card-comments".into())
+        .flex()
+        .items_start()
+        .gap(style::space::S7)
+        // Its ground reaches past the other lines, which its text is in
+        // line with.
+        .mx(-style::space::S5)
+        .my(-style::space::S2)
+        .px(style::space::S5)
+        .py(style::space::S2)
+        .rounded(style::radius::R4)
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .child(line.flex_1())
+        .child(div().flex_none().child(crate::icons::beside_text(
+            icon(Icon::ChevronRight, style::icon::I11).text_color(style::muted()),
+            style::ty::CAPTION,
+            cx,
+        )))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            close(window);
+            let Some(root) = window.root::<crate::shell::Root>().flatten() else {
+                return;
+            };
+            let event = super::SidebarEvent::OpenReview(of.value.clone());
+            root.update(cx, |root, cx| {
+                root.handle_hosted_sidebar_event(of.host.clone(), event, window, cx)
+            });
+        });
+    Some(row.into_any_element())
+}
+
 /// Whether it merges cleanly, while it can still merge.
 fn merge_part(pr: &PullRequest, cx: &App) -> Option<Div> {
     let base = pr.base.as_ref().map(|b| b.branch.as_str());
@@ -678,8 +930,9 @@ fn watch_label(state: &str, row: Option<&chasm_protocol::Row>) -> String {
     }
 }
 
-/// The card's content for `pr`, at `now_ms`.
-pub fn card(pr: &PullRequest, now_ms: i64, cx: &App) -> Div {
+/// The card's content for `pr`, with the line of its review comments, at
+/// `now_ms`.
+fn card(pr: &PullRequest, comments: Option<AnyElement>, now_ms: i64, cx: &App) -> Div {
     let state_color = state_color(pr.state);
     let state = match pr.state {
         PrState::Open => "Open",
@@ -767,11 +1020,16 @@ pub fn card(pr: &PullRequest, now_ms: i64, cx: &App) -> Div {
         ),
     };
     let open = matches!(pr.state, PrState::Open | PrState::Draft);
-    let facts: Vec<Div> = if open {
-        [checks_part(pr, cx), review_part(pr, cx), merge_part(pr, cx)]
-            .into_iter()
-            .flatten()
-            .collect()
+    let facts: Vec<AnyElement> = if open {
+        [
+            checks_part(pr, cx).map(Div::into_any_element),
+            review_part(pr, cx).map(Div::into_any_element),
+            comments,
+            merge_part(pr, cx).map(Div::into_any_element),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     } else {
         Vec::new()
     };
@@ -796,6 +1054,8 @@ pub fn card(pr: &PullRequest, now_ms: i64, cx: &App) -> Div {
     });
     div()
         .w(style::r(WIDTH))
+        // A badge stands in a line that doesn't wrap, and its card in it.
+        .whitespace_normal()
         .flex()
         .flex_col()
         .rounded(style::radius::R8)
@@ -910,7 +1170,7 @@ mod tests {
         struct Demo(PullRequest);
         impl Render for Demo {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                card(&self.0, 0, cx)
+                card(&self.0, None, 0, cx)
             }
         }
         let hub = cx.update(crate::sync::SyncHub::init_offline);
@@ -954,5 +1214,107 @@ mod tests {
                 }
             }
         );
+    }
+
+    /// It lets go of the review, and isn't back with the badge.
+    #[gpui::test]
+    fn a_card_ends_with_its_badge(cx: &mut gpui::TestAppContext) {
+        struct Badge(bool);
+        impl Render for Badge {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let of = Hosted {
+                    host: crate::hosts::HostId::Local,
+                    value: WorktreeRef {
+                        project: chasm_protocol::ProjectId("p".into()),
+                        path: "/w".into(),
+                    },
+                };
+                let badge = div().id("badge").size(px(20.));
+                let pr = PullRequest::default();
+                div()
+                    .size_full()
+                    .children(self.0.then(|| hook(badge, "badge".into(), &pr, of)))
+            }
+        }
+        cx.update(crate::sync::SyncHub::init_offline);
+        let (view, cx) = cx.add_window_view(|_, _| Badge(true));
+        let shows = || HOVER.with_borrow(|h| h.shown().is_some());
+        cx.simulate_mouse_move(point(px(10.), px(10.)), None, gpui::Modifiers::none());
+        view.update(cx, |_, cx| cx.notify());
+        cx.executor().advance_clock(DWELL);
+        cx.run_until_parked();
+        assert!(shows());
+        for drawn in [false, true] {
+            view.update(cx, |view, cx| {
+                view.0 = drawn;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            // State no longer drawn is let go of as the next update ends.
+            cx.update(|_, _| {});
+            assert!(!shows(), "{drawn}");
+        }
+    }
+
+    #[test]
+    fn the_comments_line_says_the_open_ones_or_why_they_are_not_known() {
+        use chasm_protocol::{PullRef, ReviewFailure};
+        let why = |_: &ReviewFailure| "why".to_owned();
+        let of = |failure| PullReview {
+            pull: Some(PullRef {
+                host: "github.com".into(),
+                owner: "acme".into(),
+                name: "billing".into(),
+                number: 7,
+            }),
+            failure,
+            ..Default::default()
+        };
+        let read = |open, failure| PullReview {
+            at: Some(chasm_protocol::ReviewedAt {
+                head: "h".into(),
+                base: "b".into(),
+                read_ms: 0,
+            }),
+            threads: (0..open)
+                .map(|n| chasm_protocol::ReviewThread {
+                    id: n.to_string(),
+                    path: "a.rs".into(),
+                    on: chasm_protocol::ThreadOn::File {},
+                    comments: Vec::new(),
+                    state: chasm_protocol::ThreadState::Open {},
+                    checked: true,
+                    new: 0,
+                    since_sent: 0,
+                })
+                .collect(),
+            ..of(failure)
+        };
+        let failed = |known| Said::Failed {
+            known,
+            why: "why".into(),
+        };
+        assert_eq!(said(None, 7, None, why), Said::Reading);
+        assert_eq!(said(Some(&read(5, None)), 7, None, why), Said::Open(5));
+        assert_eq!(said(Some(&read(0, None)), 7, None, why), Said::Nothing);
+        let mut reading = of(None);
+        reading.reading = true;
+        assert_eq!(said(Some(&reading), 7, None, why), Said::Reading);
+        let offline = || Some(ReviewFailure::Offline {});
+        let old = |open| said(Some(&read(open, offline())), 7, None, why);
+        assert_eq!(old(5), failed(Some(5)));
+        // None open when last read says nothing of now.
+        assert_eq!(old(0), failed(None));
+        let unknown = PullReview {
+            failure: offline(),
+            ..Default::default()
+        };
+        assert_eq!(said(Some(&unknown), 7, None, why), failed(None));
+        let away = || Some("why".to_owned());
+        let cut_off = said(Some(&read(5, None)), 7, away(), why);
+        assert_eq!(cut_off, failed(Some(5)));
+        assert_eq!(said(None, 7, away(), why), failed(None));
+        // Another pull request's number isn't this one's.
+        assert_eq!(said(Some(&read(5, None)), 8, None, why), Said::Reading);
     }
 }

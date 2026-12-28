@@ -23,7 +23,7 @@ use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use chasm_protocol::layout::{LayoutRev, WorkspaceSelection, WorktreeLayout, validate_workspace};
 use chasm_protocol::{
     AppConfig, DevicesSnapshot, ItemRev, JobsSnapshot, Key, LiveSnapshot, Op, PageCursor,
-    ProjectId, Row, ServerMsg, StatusItemRow, SubId, TimelinePos, TimelineRow, Topic,
+    ProjectId, PullReview, Row, ServerMsg, StatusItemRow, SubId, TimelinePos, TimelineRow, Topic,
     TopicSnapshot, WorktreeRef,
 };
 
@@ -76,6 +76,7 @@ pub enum View {
     StatusBar(BTreeMap<String, StatusItemRow>),
     /// Replaced whole by each snapshot.
     Devices(Box<DevicesSnapshot>),
+    PullReview(Box<PullReview>),
 }
 
 /// The `Workspace` topic's state. A delta applies whole or not at all, and
@@ -509,6 +510,9 @@ fn snapshot_view(
             Ok(View::Live(Some(live)))
         }
         (Topic::Jobs {}, TopicSnapshot::Jobs { snapshot }) => Ok(View::Jobs(snapshot)),
+        (Topic::PullReview { .. }, TopicSnapshot::PullReview { review }) => {
+            Ok(View::PullReview(review))
+        }
         (Topic::StatusBar {}, TopicSnapshot::StatusBar { rows }) => {
             let mut items = BTreeMap::new();
             for row in rows {

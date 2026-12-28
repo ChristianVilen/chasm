@@ -16,7 +16,9 @@ use chasm_device_input::settle::SettlePolicy;
 use chasm_device_input::simulator::{Options, Simulator, SimulatorError, TouchStream};
 use chasm_device_input::tree::{self, Scope};
 use chasm_device_protocol::journal::GapCause;
-use chasm_device_protocol::{Action, Expectation, InputEvent, MAX_COPIED, Press, UiTree};
+use chasm_device_protocol::{
+    Action, Expectation, InputEvent, MAX_COPIED, Press, TouchPhase, UiTree,
+};
 
 use super::acting::Acting;
 use super::guard::{FOCUS_ANSWERS, FOCUS_ANSWERS_COPY, Guard};
@@ -24,7 +26,6 @@ use super::tethered::Tether;
 use super::{convert, logs, output, supervise, tethered, watch};
 use crate::backend::{Backend, BackendError, Host, Outcome, TextFocus};
 use crate::clock::{Clock, Halt, lock};
-use crate::fingers::{Digitizer, Fingers};
 use crate::steps::{StepError, Steps};
 
 /// How long a picture may take, as of a device that is starting.
@@ -57,7 +58,7 @@ pub(super) struct Inner {
     /// The set the device is in, if not the user's own.
     pub set: Option<PathBuf>,
     pub guard: Mutex<Guard>,
-    fingers: Mutex<Fingers<TouchStream>>,
+    fingers: Mutex<Fingers>,
     focus: FocusRequests,
     pub capture: OnceLock<Capture>,
     pub host: OnceLock<Host>,
@@ -86,32 +87,10 @@ struct FocusRequests {
     answered: AtomicU64,
 }
 
-impl Digitizer for TouchStream {
-    type Error = SimulatorError;
-
-    fn down(
-        &mut self,
-        contacts: Contacts,
-        edge: Option<geometry::Edge>,
-    ) -> Result<(), SimulatorError> {
-        TouchStream::down(self, contacts, edge)
-    }
-
-    fn move_to(&mut self, contacts: Contacts) -> Result<(), SimulatorError> {
-        TouchStream::move_to(self, contacts)
-    }
-
-    fn up(&mut self) -> Result<(), SimulatorError> {
-        TouchStream::up(self)
-    }
-
-    fn refused(why: &str) -> SimulatorError {
-        SimulatorError::Refused(why.to_owned())
-    }
-
-    fn lost() -> SimulatorError {
-        SimulatorError::TouchLost
-    }
+/// The fingers that are down.
+struct Fingers {
+    stream: TouchStream,
+    down: Vec<(u8, geometry::Point)>,
 }
 
 impl From<SimulatorError> for BackendError {
@@ -133,7 +112,10 @@ impl SimulatorDevice {
         };
         let sim = Simulator::open(udid, options)?;
         Ok(Self(Arc::new(Inner {
-            fingers: Mutex::new(Fingers::new(sim.touches())),
+            fingers: Mutex::new(Fingers {
+                stream: sim.touches(),
+                down: Vec::new(),
+            }),
             sim,
             set,
             guard: Mutex::new(Guard::new(fresh)),
@@ -402,7 +384,7 @@ impl Inner {
 
     /// Forgets the fingers of a device that went off.
     pub fn forget_fingers(&self) {
-        lock(&self.fingers).forget();
+        lock(&self.fingers).down.clear();
     }
 }
 
@@ -430,5 +412,66 @@ fn answer_focus(device: &Arc<Inner>) {
         requests.answered.store(at, Ordering::Release);
         drop(asked);
         requests.changed.notify_all();
+    }
+}
+
+impl Fingers {
+    /// The device takes one gesture of one or two fingers.
+    fn touch(
+        &mut self,
+        finger: u8,
+        phase: TouchPhase,
+        at: geometry::Point,
+        edge: Option<geometry::Edge>,
+    ) -> Result<(), SimulatorError> {
+        let known = self.down.iter().position(|(f, _)| *f == finger);
+        match (phase, known) {
+            (TouchPhase::Down, _) => {
+                if self.down.len() == 2 {
+                    return Err(SimulatorError::Refused("a third finger".to_owned()));
+                }
+                self.down.push((finger, at));
+                let done = match self.contacts() {
+                    Some(contacts @ Contacts::Two(..)) => self.stream.move_to(contacts),
+                    Some(contacts) => self.stream.down(contacts, edge),
+                    None => Ok(()),
+                };
+                if done.is_err() {
+                    self.down.retain(|(f, _)| *f != finger);
+                }
+                done
+            }
+            (TouchPhase::Move, Some(i)) => {
+                self.down[i].1 = at;
+                self.go_on()
+            }
+            (TouchPhase::Up | TouchPhase::Cancel, Some(i)) if self.down.len() > 1 => {
+                self.down.remove(i);
+                self.go_on()
+            }
+            (TouchPhase::Up | TouchPhase::Cancel, Some(_)) => {
+                self.down[0].1 = at;
+                let moved = self.go_on();
+                self.down.clear();
+                moved.and(self.stream.up())
+            }
+            // Its gesture was lost before.
+            (_, None) => Err(SimulatorError::TouchLost),
+        }
+    }
+
+    fn go_on(&mut self) -> Result<(), SimulatorError> {
+        match self.contacts() {
+            Some(contacts) => self.stream.move_to(contacts),
+            None => Ok(()),
+        }
+    }
+
+    fn contacts(&self) -> Option<Contacts> {
+        match self.down[..] {
+            [] => None,
+            [(_, a)] => Some(Contacts::One(a)),
+            [(_, a), (_, b), ..] => Some(Contacts::Two(a, b)),
+        }
     }
 }

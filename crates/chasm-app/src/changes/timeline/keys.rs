@@ -30,6 +30,10 @@ actions!(
         Newer,
         NextFile,
         PreviousFile,
+        NextComment,
+        PreviousComment,
+        /// Leaves the comment gone to out of what is sent, or takes it in.
+        ChooseComment,
         ShowEverything,
         ShowLastTurn,
         ShowUncommitted,
@@ -69,6 +73,9 @@ pub(in crate::changes) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("]", Newer, panel),
         KeyBinding::new("n", NextFile, panel),
         KeyBinding::new("p", PreviousFile, panel),
+        KeyBinding::new("shift-n", NextComment, panel),
+        KeyBinding::new("shift-p", PreviousComment, panel),
+        KeyBinding::new("x", ChooseComment, panel),
         KeyBinding::new("b", ShowEverything, panel),
         KeyBinding::new("l", ShowLastTurn, panel),
         KeyBinding::new("u", ShowUncommitted, panel),
@@ -93,7 +100,7 @@ pub(in crate::changes) fn bindings() -> Vec<KeyBinding> {
 }
 
 /// The keys as the sheet lists them, each key a cap of its own.
-fn listed() -> [(&'static str, Vec<String>); 18] {
+fn listed() -> [(&'static str, Vec<String>); 21] {
     let keys = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect();
     let refer = chasm_editor::by_platform!("⌘", "Ctrl");
     [
@@ -102,6 +109,7 @@ fn listed() -> [(&'static str, Vec<String>); 18] {
         ("Older, newer commit from anywhere", keys(&["[", "]"])),
         ("Commits, files, diff", keys(&["⇥"])),
         ("Next, previous file", keys(&["N", "P"])),
+        ("Next, previous comment", keys(&["⇧N", "⇧P"])),
         ("Everything, last turn, uncommitted", keys(&["B", "L", "U"])),
         ("Group by turn", keys(&["T"])),
         ("Show or hide commits, files", keys(&["H", "F"])),
@@ -112,6 +120,8 @@ fn listed() -> [(&'static str, Vec<String>); 18] {
         ("Refer to what is selected", keys(&["A"])),
         ("Copy the commit's hash", keys(&["Y"])),
         ("Ask the agent to commit", keys(&["C"])),
+        ("Open or close the comment", keys(&["↵"])),
+        ("Leave out or include the comment", keys(&["X"])),
         ("Choose who gets the comments", keys(&["S"])),
         (
             "Send the comments",
@@ -138,6 +148,21 @@ impl ChangesView {
             .on_action(cx.listener(|this, _: &Newer, _, cx| this.key_step(false, false, cx)))
             .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step_file(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousFile, _, cx| this.step_file(false, cx)))
+            .on_action(cx.listener(|this, _: &NextComment, _, cx| {
+                if !this.timeline.keys_open {
+                    this.step_comment(true, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PreviousComment, _, cx| {
+                if !this.timeline.keys_open {
+                    this.step_comment(false, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ChooseComment, _, cx| {
+                if !this.timeline.keys_open {
+                    this.choose_marked(cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &ShowEverything, _, cx| this.key_choose(Row::All, cx)))
             .on_action(cx.listener(|this, _: &ShowLastTurn, _, cx| this.key_choose(Row::Last, cx)))
             .on_action(
@@ -161,7 +186,9 @@ impl ChangesView {
             .on_action(cx.listener(|this, _: &ReferChosen, window, cx| {
                 // It gives the composer the keys. What is typed after
                 // selecting code isn't meant for a prompt.
-                let in_code = this.selection.focus_handle(cx).is_focused(window);
+                let in_code = [&this.selection, &this.said.in_diff, &this.said.in_list]
+                    .iter()
+                    .any(|s| s.focus_handle(cx).is_focused(window));
                 if this.keys_apply() && !in_code {
                     this.refer_chosen(window, cx)
                 }
@@ -275,10 +302,16 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// Goes on from the commits to their files, and from those to the diff.
+    /// Goes on from the commits to their files, and from those to the diff,
+    /// where it opens and closes the comment gone to.
     fn enter_area(&mut self, cx: &mut Context<Self>) {
-        if self.keys_apply() && self.area() != Area::Diff {
-            self.step_area(true, cx);
+        // No comment shows in a whole file.
+        if self.timeline.keys_open || self.whole().is_some() {
+            return;
+        }
+        match self.keys_apply() && self.area() != Area::Diff {
+            true => self.step_area(true, cx),
+            false => self.open_marked(cx),
         }
     }
 
@@ -313,6 +346,7 @@ impl ChangesView {
         };
         if let Some(index) = order.get(to).copied() {
             self.timeline.keyed = true;
+            self.marked = None;
             self.select(index, cx);
             self.reveal_row(Some(index));
         }
@@ -334,6 +368,10 @@ impl ChangesView {
     }
 
     fn scroll_to_end(&mut self, end: bool, cx: &mut Context<Self>) {
+        if self.keys_in_list() {
+            let all = self.tray_scroll.max_offset().y;
+            return self.scroll_list(if end { all } else { -all }, cx);
+        }
         self.went_to = None;
         let list = self.shown_list().clone();
         let item_ix = if end { list.item_count() } else { 0 };

@@ -300,10 +300,7 @@ impl ChangesView {
     /// The unchanged lines the keys show: the first in view.
     fn keys_gap(&self) -> Option<(usize, Gap)> {
         let view = self.list.viewport_bounds();
-        let covered = match self.one_scroll() {
-            true => self.cover,
-            false => px(0.),
-        };
+        let covered = self.headed();
         (self.items.iter().enumerate())
             .skip(self.list.logical_scroll_top().item_ix)
             .map_while(|(ix, item)| Some((item, self.list.bounds_for_item(ix)?)))
@@ -397,13 +394,20 @@ impl ChangesView {
             _ => None,
         };
         let (Some(index), Some(stale)) = (index, current) else {
-            // Of a version no longer shown.
+            // Of a version no longer shown. Threads can be on lines of the
+            // one that is.
+            self.show_threads(Some(&asked.path), cx);
+            self.relist_path(&asked.path);
             self.arrive(cx);
+            cx.notify();
             return true;
         };
         match &fetched.body {
             Ok(FetchBody::UnchangedLines { lines }) => {
-                self.show_lines(index, asked.lines.start, lines, cx);
+                // Threads on others of them waited for these.
+                if self.show_lines(index, asked.lines.start, lines, cx) && !lines.is_empty() {
+                    self.show_threads(Some(&asked.path), cx);
+                }
             }
             // The file changed since its patch was read, which is read again.
             Err(chasm_protocol::FetchError::NotFound {}) if !fixed => *stale = true,
@@ -417,6 +421,8 @@ impl ChangesView {
                 )));
             }
         }
+        // A thread whose lines don't show goes over the file.
+        self.relist_path(&asked.path);
         if fetched.body.is_err() {
             self.going.take_if(|(path, _)| *path == asked.path);
         }
@@ -427,24 +433,31 @@ impl ChangesView {
 
     /// Shows `lines`, from line `start` of the old version on, of the file at
     /// `index`. What is above them stays where it is, or what is in view if
-    /// they are over it.
-    fn show_lines(&mut self, index: usize, start: u32, lines: &[String], cx: &mut Context<Self>) {
+    /// they are over it. False if they don't fit in.
+    fn show_lines(
+        &mut self,
+        index: usize,
+        start: u32,
+        lines: &[String],
+        cx: &mut Context<Self>,
+    ) -> bool {
         let path = self.files()[index].path.clone();
         let Some(Patch::Ready {
             prepared,
             stale,
             source,
             unchanged: Some(around),
+            ids,
             ..
         }) = self.patches.get(&path)
         else {
-            return;
+            return false;
         };
         let mut shown = around.shown.clone();
         shown.extend((start..).zip(lines.iter().cloned()));
         let (hunks, ends) = (around.hunks.clone(), around.ends.clone());
         let Some((mut now, around)) = Unchanged::lay(&path, hunks, ends, shown) else {
-            return;
+            return false;
         };
         now.hidden = prepared.hidden;
         let rows = went(prepared, &now);
@@ -455,6 +468,7 @@ impl ChangesView {
             stale: *stale,
             source: source.clone(),
             unchanged: Some(around),
+            ids: ids.clone(),
         };
         let at = (self.items.iter()).position(|item| {
             self.hidden_in(*item)
@@ -486,6 +500,7 @@ impl ChangesView {
         }
         self.refind_moved(index, &rows, cx);
         cx.notify();
+        true
     }
 
     /// Shows the lines of the comments written on unchanged lines of the
@@ -518,6 +533,23 @@ impl ChangesView {
     /// Asks for the lines of `anchor` in the file at `path` that aren't
     /// shown, with a few around them; false if there are none.
     fn show_anchor(&mut self, path: &str, anchor: &Anchor, cx: &mut Context<Self>) -> bool {
+        self.show_lines_of(path, anchor.first, anchor.last, cx)
+    }
+
+    /// Unchanged lines of the file at `path` are asked for.
+    pub(super) fn showing_lines_of(&self, path: &str) -> bool {
+        self.showing_more.iter().any(|a| a.path == path)
+    }
+
+    /// [`Self::show_anchor`] for the lines from `first` to `last`, each by
+    /// its number in the new version, or without that in the old one.
+    pub(super) fn show_lines_of(
+        &mut self,
+        path: &str,
+        first: (Option<u32>, Option<u32>),
+        last: (Option<u32>, Option<u32>),
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(index) = self.files().iter().position(|f| f.path == path) else {
             return false;
         };
@@ -525,16 +557,18 @@ impl ChangesView {
             return false;
         };
         // The lines an end is among, and its number in the old version.
-        let hidden = |(_, new): (Option<u32>, Option<u32>)| {
-            let new = new?;
-            (prepared.rows.iter()).find_map(|row| match row {
-                Row::Hidden(h) if (h.new..h.new + h.count).contains(&new) => {
+        let hidden = |(old, new): (Option<u32>, Option<u32>)| {
+            (prepared.rows.iter()).find_map(|row| match (row, old, new) {
+                (Row::Hidden(h), _, Some(new)) if (h.new..h.new + h.count).contains(&new) => {
                     Some((*h, h.old + (new - h.new)))
+                }
+                (Row::Hidden(h), Some(old), None) if (h.old..h.old + h.count).contains(&old) => {
+                    Some((*h, old))
                 }
                 _ => None,
             })
         };
-        let (first, last) = (hidden(anchor.first), hidden(anchor.last));
+        let (first, last) = (hidden(first), hidden(last));
         let Some((gap, _)) = first.or(last) else {
             return false;
         };

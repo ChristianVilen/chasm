@@ -187,6 +187,7 @@ fn hunks(view: &Entity<ChangesView>, path: &str, within: &[&str], cx: &mut Visua
         within: within.iter().map(|w| (*w).to_owned()).collect(),
         truncated: false,
         ends: None,
+        ids: Default::default(),
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(view, req.expect("the patch asked for"), body, cx);
@@ -806,12 +807,20 @@ fn the_chosen_agent_is_asked_to_resolve_a_conflict(cx: &mut TestAppContext) {
 
 /// chasmd is there, and tells `live` of the agent asked.
 fn tells(live: &chasm_protocol::LiveSnapshot, cx: &mut VisualTestContext) {
+    tells_of(recipient(false).id, live, cx);
+}
+
+/// The same of the agent `session`.
+pub(super) fn tells_of(
+    session: SessionId,
+    live: &chasm_protocol::LiveSnapshot,
+    cx: &mut VisualTestContext,
+) {
     use chasm_client::{ConnState, Event};
     use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
     thread_local!(static SUB: std::cell::Cell<u32> = const { std::cell::Cell::new(500) });
     cx.update(|_, cx| {
         SyncHub::global(cx).update(cx, |hub, cx| {
-            let session = recipient(false).id;
             let mut events = vec![Event::DaemonReady, Event::State(ConnState::Ready)];
             if let Some(handle) = hub.handle(&Topic::Live { session }) {
                 let sub = SubId(SUB.replace(SUB.get() + 1));

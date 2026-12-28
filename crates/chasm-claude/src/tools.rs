@@ -47,7 +47,6 @@ pub fn body(name: &str, input: &Value) -> ItemBody {
             result: None,
             ended_ms: None,
             live_tail: None,
-            waited_ms: 0,
         },
     }
 }

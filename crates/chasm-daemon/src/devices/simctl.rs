@@ -12,7 +12,7 @@
 //! [`containment`](Simulators::containment) checks the result after every
 //! boot, since a system may keep paths somewhere else one day.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -21,12 +21,7 @@ use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use chasm_device_protocol::AppOutput;
-use chasm_protocol::{
-    DEVICE_SERVICES, DEVICE_TEXT_SIZES, DeviceAppearance, DeviceData, DeviceLocation,
-    DevicePermission, DevicePermissionIs,
-};
 use chasm_run::sample::Proc;
-use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -40,17 +35,7 @@ use super::slim::{self, Profile};
 /// How long an operation that isn't a boot may take. They take seconds on
 /// a quiet Mac and minutes on a busy one.
 const LIMIT: Duration = Duration::from_secs(300);
-/// How long a look may be held up by what the device is set to.
-const READS: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
-const STARTS: Duration = Duration::from_secs(30);
-/// How long iOS may take to renew a photo library, which a busy Mac draws out.
-const RENEWS: Duration = Duration::from_secs(180);
-/// How long photos may wait for that, which somebody waits for.
-const SCANS: Duration = Duration::from_secs(120);
-/// How long a library has to say that its files were looked through until it
-/// is believed: while it is renewed, it says so for a moment too.
-const STAYS: Duration = Duration::from_secs(3);
 
 pub(crate) struct Simctl {
     set: PathBuf,
@@ -80,14 +65,6 @@ impl Simctl {
         let mut cmd = self.command();
         cmd.args(args);
         finish(cmd, what, LIMIT, None)
-    }
-
-    /// What `simctl ui` says of a simulator's look.
-    fn look(&self, what: &'static str, args: [&str; 3]) -> Result<String, SimError> {
-        let mut cmd = self.command();
-        cmd.args(args);
-        let told = finish(cmd, what, READS, None)?;
-        Ok(String::from_utf8_lossy(&told).trim().to_lowercase())
     }
 
     fn device(&self, udid: &str) -> PathBuf {
@@ -131,22 +108,12 @@ impl Simctl {
     /// Whether a `simctl` waits for a copy of a simulator in the set, which
     /// an earlier chasmd may have started.
     fn is_asked_to_copy(&self) -> io::Result<bool> {
-        self.is_asked(&["clone"])
-    }
-
-    /// Whether a `simctl` for the set runs whose arguments begin with
-    /// `command`, whoever started it.
-    fn is_asked(&self, command: &[&str]) -> io::Result<bool> {
         let mut args = chasm_run::sample::ArgsReader::new()?;
         let all = chasm_run::sample::processes()?;
         Ok((all.iter())
             .filter(|p| !p.zombie && p.name == "simctl")
             .filter_map(|p| args.args(p.pid))
-            .any(|args| asks(&args, &self.set, command)))
-    }
-
-    fn library(&self, udid: &str) -> PathBuf {
-        (self.device(udid)).join("data/Media/PhotoData/Photos.sqlite")
+            .any(|args| copies_in(&args, &self.set)))
     }
 
     fn listed_apps(&self, udid: &str) -> Result<BTreeMap<String, App>, SimError> {
@@ -370,114 +337,6 @@ fn contained(apps: &BTreeMap<String, App>, home: &Path, on_disk: &[PathBuf]) -> 
     found
 }
 
-/// Opens a database of iOS's, which may be at it.
-fn database(path: &Path, access: OpenFlags) -> rusqlite::Result<Connection> {
-    let db = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-    db.busy_timeout(Duration::from_secs(2))?;
-    Ok(db)
-}
-
-/// Has iOS take `bundle` as allowed all photos, once `simctl` has recorded
-/// that it is. Version 1 of that record is from before an app could be
-/// allowed some photos only: with it iOS 26 still has the app ask, and
-/// `simctl` writes it there.
-fn all_photos(records: &Path, bundle: &str) -> rusqlite::Result<()> {
-    let db = database(records, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let update = "UPDATE access SET auth_version = 2 \
-                  WHERE service = 'kTCCServicePhotos' AND client = ?1 AND auth_version = 1";
-    db.execute(update, [bundle])?;
-    let allowed = "SELECT 1 FROM access WHERE service = 'kTCCServicePhotos' \
-                   AND client = ?1 AND auth_value = 2 AND auth_version >= 2";
-    db.query_row(allowed, [bundle], |_| Ok(()))
-}
-
-/// What iOS has recorded of `bundle`, by its name of the service: the value
-/// and the version of the record. `None` if that can't be read.
-fn tcc(records: &Path, bundle: &str) -> Option<HashMap<String, (i64, i64)>> {
-    let db = database(records, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    let select = "SELECT service, auth_value, auth_version FROM access WHERE client = ?1";
-    let mut select = db.prepare(select).ok()?;
-    let rows = select.query_map([bundle], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))));
-    rows.ok()?.collect::<Result<_, _>>().ok()
-}
-
-fn in_tcc(records: Option<&HashMap<String, (i64, i64)>>, service: &str) -> DevicePermissionIs {
-    let name = match service {
-        "camera" => "kTCCServiceCamera",
-        "microphone" => "kTCCServiceMicrophone",
-        "photos" => "kTCCServicePhotos",
-        "photos-add" => "kTCCServicePhotosAdd",
-        "contacts" => "kTCCServiceAddressBook",
-        "calendar" => "kTCCServiceCalendar",
-        "reminders" => "kTCCServiceReminders",
-        "media-library" => "kTCCServiceMediaLibrary",
-        "motion" => "kTCCServiceMotion",
-        "siri" => "kTCCServiceSiri",
-        _ => return DevicePermissionIs::Unknown,
-    };
-    let Some(records) = records else {
-        return DevicePermissionIs::Unknown;
-    };
-    match records.get(name) {
-        // With this one iOS still has the app ask: see `all_photos`.
-        Some((2, 1)) if service == "photos" => DevicePermissionIs::Unknown,
-        Some((0, _)) => DevicePermissionIs::Denied,
-        Some((2, _)) => DevicePermissionIs::Allowed,
-        Some((3, _)) => DevicePermissionIs::Limited,
-        Some(_) => DevicePermissionIs::Unknown,
-        // `simctl` can record one answer for all, and how that counts for
-        // each isn't known.
-        None if records.contains_key("kTCCServiceAll") => DevicePermissionIs::Unknown,
-        None => DevicePermissionIs::NotAsked,
-    }
-}
-
-/// How the location stands for `bundle`, by what `locationd` has recorded.
-fn location(clients: &Path, bundle: &str) -> DevicePermissionIs {
-    let key = format!("i{bundle}:").replace('.', "\\.");
-    let mut cmd = Command::new("/usr/bin/plutil");
-    cmd.args([
-        "-extract",
-        &format!("{key}.Authorization"),
-        "raw",
-        "-o",
-        "-",
-    ])
-    .arg(clients);
-    let Ok((read, out, err)) = output(cmd, "read the location permission", READS, None) else {
-        return DevicePermissionIs::Unknown;
-    };
-    let out = String::from_utf8_lossy(&out);
-    match out.trim() {
-        "1" if read => DevicePermissionIs::Denied,
-        "2" if read => DevicePermissionIs::WhileUsed,
-        "4" if read => DevicePermissionIs::Allowed,
-        // It could read the file, and found no record of an answer.
-        _ if !read
-            && [&*out, &err]
-                .iter()
-                .any(|t| t.contains("No value at that key path")) =>
-        {
-            DevicePermissionIs::NotAsked
-        }
-        _ => DevicePermissionIs::Unknown,
-    }
-}
-
-/// Where `app` keeps its data, if it has any.
-fn data_of(app: &App) -> Option<DeviceData> {
-    let folder = |url: &str| real(url).display().to_string();
-    let groups = app.group_containers.iter();
-    Some(DeviceData {
-        folder: folder(app.data_container.as_deref()?),
-        defaults: String::new(),
-        groups: groups
-            .filter_map(|(group, at)| Some((group.clone(), folder(at.as_str()?))))
-            .collect(),
-        running: false,
-    })
-}
-
 /// Whether `simctl` failed to open a URL because no app takes its scheme.
 fn is_unclaimed(why: &str) -> bool {
     why.contains("LSApplicationWorkspaceErrorDomain") && why.contains("code=115")
@@ -531,12 +390,11 @@ fn booted_by(args: &[String]) -> Option<String> {
     Some(data.parent()?.file_name()?.to_str()?.to_owned())
 }
 
-/// Whether a `simctl` started with `args` is to do `command` in `set`.
-fn asks(args: &[String], set: &Path, command: &[&str]) -> bool {
+/// Whether a `simctl` started with `args` copies a simulator in `set`.
+fn copies_in(args: &[String], set: &Path) -> bool {
     let after = args.iter().skip_while(|a| *a != "--set").skip(1);
     let mut after = after.map(String::as_str);
-    after.next().is_some_and(|s| Path::new(s) == set)
-        && command.iter().all(|word| after.next() == Some(word))
+    after.next().is_some_and(|s| Path::new(s) == set) && after.next() == Some("clone")
 }
 
 /// The booted simulators by their ID, with their `launchd_sim`.
@@ -583,16 +441,11 @@ pub(crate) fn device_set(data: &Path) -> PathBuf {
     }
 }
 
-/// What an app's `Info.plist` has under `key`.
-fn info(app: &Path, key: &str, format: &str) -> Result<Vec<u8>, SimError> {
-    let mut cmd = Command::new("/usr/bin/plutil");
-    cmd.args(["-extract", key, format, "-o", "-"])
-        .arg(app.join("Info.plist"));
-    finish(cmd, "read the app's Info.plist", LIMIT, None)
-}
-
 fn bundle_id(app: &Path) -> Result<String, SimError> {
-    let id = info(app, "CFBundleIdentifier", "raw")
+    let mut cmd = Command::new("/usr/bin/plutil");
+    cmd.args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .arg(app.join("Info.plist"));
+    let id = finish(cmd, "read the app's Info.plist", LIMIT, None)
         .map_err(|_| SimError::Failed(format!("{} isn't an app bundle", app.display())))?;
     Ok(String::from_utf8_lossy(&id).trim().to_owned())
 }
@@ -837,94 +690,6 @@ impl Simulators for Simctl {
         Ok(())
     }
 
-    fn renew_photos(&self, udid: &str, watch: &dyn Watch) -> Result<(), SimError> {
-        let library = self.library(udid);
-        if awaits_scan(&library) {
-            return Ok(());
-        }
-        // Its own services don't touch the library, and a photo would stay.
-        self.run("open Photos", ["launch", udid, "com.apple.mobileslideshow"])?;
-        let end = Instant::now() + RENEWS;
-        let mut scanned_since = None;
-        while !awaits_scan(&library) {
-            // While it is renewed, it says so for a moment too.
-            let since = scanned(&library).map(|_| *scanned_since.get_or_insert_with(Instant::now));
-            if since.is_some_and(|since| since.elapsed() > Duration::from_secs(5)) {
-                break;
-            }
-            if watch.stopped() {
-                return Err(SimError::Stopped);
-            }
-            if Instant::now() >= end {
-                return Err(SimError::TimedOut("renew its photo library"));
-            }
-            std::thread::sleep(POLL);
-        }
-        Ok(())
-    }
-
-    fn settle_photos(&self, udid: &str) -> Result<(), SimError> {
-        let library = self.library(udid);
-        // One that isn't renewed yet is looked through as part of that.
-        let Some(scanned) = scanned(&library) else {
-            return Ok(());
-        };
-        // What was under way as it was shut down. It has iOS look again,
-        // whatever the library says.
-        let begun = library.with_file_name("Caches/ClientServerTransactions");
-        let begun: Vec<_> = match fs::read_dir(begun) {
-            Ok(all) => all.collect::<Result<_, _>>().map_err(failed)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(failed(e)),
-        };
-        if (scanned >= 1 && begun.is_empty()) || !lists_all(&library)? {
-            return Ok(());
-        }
-        for one in begun {
-            match one.file_type().map_err(failed)?.is_dir() {
-                true => fs::remove_dir_all(one.path()),
-                false => fs::remove_file(one.path()),
-            }
-            .map_err(failed)?;
-        }
-        let library = database(&library, OpenFlags::SQLITE_OPEN_READ_WRITE);
-        let db = library.map_err(failed)?;
-        let update = "UPDATE ZGLOBALKEYVALUE SET ZINTEGERVALUE = 1 WHERE ZKEY = ?1";
-        db.execute(update, [SCANNED]).map(drop).map_err(failed)
-    }
-
-    fn await_photos(&self, udid: &str, watch: &dyn Watch) -> Result<(), SimError> {
-        let library = self.library(udid);
-        let is_scanned = || scanned(&library).is_some_and(|scanned| scanned >= 1);
-        if is_scanned() {
-            return Ok(());
-        }
-        // What does both as it starts. Nothing is seen of it, and one that
-        // runs isn't disturbed.
-        let service = "user/foreground/com.apple.assetsd";
-        let mut start = self.command();
-        start.args(["spawn", udid, "launchctl", "kickstart", service]);
-        if let Err(e) = finish(start, "start its photo service", STARTS, Some(watch)) {
-            // It starts by itself too, only later.
-            eprintln!("chasmd: cannot start the photo service of {udid}: {e:?}");
-        }
-        let end = Instant::now() + SCANS;
-        let mut since = None;
-        loop {
-            since = is_scanned().then(|| since.unwrap_or_else(Instant::now));
-            if since.is_some_and(|since| since.elapsed() >= STAYS) {
-                return Ok(());
-            }
-            if watch.stopped() {
-                return Err(SimError::Stopped);
-            }
-            if Instant::now() >= end {
-                return Err(SimError::TimedOut("look through its photos"));
-            }
-            std::thread::sleep(POLL);
-        }
-    }
-
     fn containment(&self, udid: &str) -> Result<Containment, SimError> {
         let home = fs::canonicalize(self.device(udid)).map_err(failed)?;
         // The disk first: what is installed meanwhile is then listed.
@@ -955,10 +720,6 @@ impl Simulators for Simctl {
         let top = finish(top, "tell its memory", LIMIT, None)?;
         let ratio = chasm_run::sample::compression_ratio().unwrap_or(1.0);
         Ok(memory::taken(&String::from_utf8_lossy(&top), &pids, ratio))
-    }
-
-    fn bundle(&self, app: &Path) -> Result<String, SimError> {
-        bundle_id(app)
     }
 
     fn install(&self, udid: &str, app: &Path) -> Result<String, SimError> {
@@ -1009,16 +770,9 @@ impl Simulators for Simctl {
         apps.find(|app| bundle_id(app).is_ok_and(|id| id == bundle))
     }
 
-    fn system_app(&self, udid: &str, bundle: &str) -> Result<Option<PathBuf>, SimError> {
-        let app = self.listed_apps(udid)?.remove(bundle);
-        Ok(app.and_then(|app| app.path).map(|path| real(&path)))
-    }
-
-    fn pid_at(&self, udid: &str, _bundle: &str, app: &Path) -> Option<u32> {
-        // An app of the system has one path on all simulators.
-        let own = processes_of(udid).ok()?;
+    fn pid(&self, udid: &str, bundle: &str) -> Option<u32> {
         // Processes tell their path without links.
-        let app = fs::canonicalize(app).ok()?;
+        let app = fs::canonicalize(self.app(udid, bundle)?).ok()?;
         let mut args = chasm_run::sample::ArgsReader::new().ok()?;
         let all = chasm_run::sample::processes().ok()?;
         let mut is_app = |p: &&Proc| {
@@ -1029,7 +783,7 @@ impl Simulators for Simctl {
         };
         let found = all
             .iter()
-            .filter(|p| own.contains(&p.pid) && is_app(p))
+            .filter(|p| is_app(p))
             .max_by_key(|p| p.start_us)?;
         u32::try_from(found.pid).ok()
     }
@@ -1045,7 +799,7 @@ impl Simulators for Simctl {
     fn open_url(&self, udid: &str, url: &str) -> Result<(), SimError> {
         // A URL has a scheme, so it can't be taken for an option.
         if url::Url::parse(url).is_err() {
-            return Err(SimError::Refused(
+            return Err(SimError::Failed(
                 "that isn't a URL with a scheme, such as https: or the app's own".to_owned(),
             ));
         }
@@ -1053,151 +807,10 @@ impl Simulators for Simctl {
         opened.map(drop).map_err(|e| match e {
             SimError::Failed(why) if is_unclaimed(&why) => {
                 let scheme = url.split(':').next().unwrap_or_default();
-                SimError::Refused(format!("no app on the device opens `{scheme}:` links"))
+                SimError::Failed(format!("no app on the device opens `{scheme}:` links"))
             }
             e => e,
         })
-    }
-
-    fn appearance(&self, udid: &str) -> Result<DeviceAppearance, SimError> {
-        let told = self.look("tell its appearance", ["ui", udid, "appearance"])?;
-        match told.as_str() {
-            "light" => Ok(DeviceAppearance::Light),
-            "dark" => Ok(DeviceAppearance::Dark),
-            other => Err(failed(format!("its appearance is {other:?}"))),
-        }
-    }
-
-    fn set_appearance(&self, udid: &str, to: DeviceAppearance) -> Result<(), SimError> {
-        let args = ["ui", udid, "appearance", to.name()];
-        self.run("change its appearance", args).map(drop)
-    }
-
-    fn text_size(&self, udid: &str) -> Result<String, SimError> {
-        let told = self.look("tell its text size", ["ui", udid, "content_size"])?;
-        match DEVICE_TEXT_SIZES.contains(&told.as_str()) {
-            true => Ok(told),
-            false => Err(failed(format!("its text size is {told:?}"))),
-        }
-    }
-
-    fn set_text_size(&self, udid: &str, to: &str) -> Result<(), SimError> {
-        let args = ["ui", udid, "content_size", to];
-        self.run("change its text size", args).map(drop)
-    }
-
-    fn set_location(&self, udid: &str, to: Option<DeviceLocation>) -> Result<(), SimError> {
-        let what = "change its location";
-        match to {
-            Some(place) => self.run(what, ["location", udid, "set", &place.to_string()]),
-            None => self.run(what, ["location", udid, "clear"]),
-        }
-        .map(drop)
-    }
-
-    fn set_permission(
-        &self,
-        udid: &str,
-        service: &str,
-        bundle: &str,
-        to: DevicePermission,
-    ) -> Result<(), SimError> {
-        let to = match to {
-            DevicePermission::Allow => "grant",
-            DevicePermission::Deny => "revoke",
-            DevicePermission::Ask => "reset",
-        };
-        let args = ["privacy", udid, to, service, bundle];
-        self.run("change the permission", args)?;
-        match (service, to) {
-            ("photos", "grant") => {
-                let records = self.device(udid).join("data/Library/TCC/TCC.db");
-                all_photos(&records, bundle).map_err(|e| {
-                    let what = "iOS may still have the app ask for photos";
-                    SimError::Half(format!("{what}: {e}"))
-                })
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn permissions(&self, udid: &str, bundle: &str) -> Vec<(&'static str, DevicePermissionIs)> {
-        let data = self.device(udid).join("data/Library");
-        let recorded = tcc(&data.join("TCC/TCC.db"), bundle);
-        let location = location(&data.join("Caches/locationd/clients.plist"), bundle);
-        (DEVICE_SERVICES.iter())
-            .filter(|(service, _)| *service != "all")
-            .map(|(service, _)| {
-                let is = match *service {
-                    "location" => match location {
-                        DevicePermissionIs::WhileUsed => DevicePermissionIs::Allowed,
-                        is => is,
-                    },
-                    "location-always" => location,
-                    service => in_tcc(recorded.as_ref(), service),
-                };
-                (*service, is)
-            })
-            .collect()
-    }
-
-    fn declares(&self, app: &Path, keys: &[&str]) -> bool {
-        keys.iter().any(|key| info(app, key, "raw").is_ok())
-    }
-
-    fn opens(&self, app: &Path, scheme: &str) -> bool {
-        #[derive(Deserialize)]
-        struct Links {
-            #[serde(rename = "CFBundleURLSchemes", default)]
-            schemes: Vec<String>,
-        }
-        let links: Vec<Links> = info(app, "CFBundleURLTypes", "json")
-            .ok()
-            .and_then(|told| serde_json::from_slice(&told).ok())
-            .unwrap_or_default();
-        (links.iter().flat_map(|l| &l.schemes)).any(|s| s.eq_ignore_ascii_case(scheme))
-    }
-
-    fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError> {
-        let mut cmd = self.command();
-        cmd.args(["addmedia", udid]).args(files);
-        let added = finish(cmd, "add them", LIMIT, None).map(drop);
-        added.map_err(|e| match e {
-            // How `simctl` ends over a file that isn't what its name says.
-            SimError::Failed(why) if why.contains("uncaught exception") => {
-                let why = "the device couldn't read a file: it isn't what its name says";
-                SimError::Refused(why.to_owned())
-            }
-            e => e,
-        })
-    }
-
-    fn is_adding(&self, udid: &str) -> bool {
-        self.is_asked(&["addmedia", udid]).unwrap_or(false)
-    }
-
-    fn photos(&self, udid: &str, names: &[String]) -> Option<Vec<u64>> {
-        photos_named(&self.library(udid), names)
-    }
-
-    fn quit(&self, udid: &str, bundle: &str) -> Result<(), SimError> {
-        self.run("quit the app", ["terminate", udid, bundle])
-            .map(drop)
-    }
-
-    fn data(&self, udid: &str, bundle: &str) -> Result<Option<DeviceData>, SimError> {
-        let mut apps = self.listed_apps(udid)?;
-        let data = apps.remove(bundle).and_then(|app| data_of(&app));
-        Ok(data.map(|data| {
-            let quote = |path: &Path| chasm_core::text::shell_quote(&path.to_string_lossy());
-            let file = format!("Library/Preferences/{bundle}.plist");
-            let defaults = format!(
-                "xcrun simctl --set {} spawn {udid} defaults write {}",
-                quote(&self.set),
-                quote(&Path::new(&data.folder).join(file)),
-            );
-            DeviceData { defaults, ..data }
-        }))
     }
 
     /// Uninstalls and installs it: only the system can take an app's data,
@@ -1260,82 +873,6 @@ impl Simulators for Simctl {
     }
 }
 
-/// Under what a photo library keeps whether iOS looked through its files: 1
-/// once it did, -1 while it is still to.
-const SCANNED: &str = "ImportedFileSystemAssets";
-
-/// What a library that iOS has renewed says under [`SCANNED`].
-fn scanned(library: &Path) -> Option<i64> {
-    let db = database(library, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    let get = "SELECT ZINTEGERVALUE FROM ZGLOBALKEYVALUE WHERE ZKEY = ?1";
-    db.query_row(get, [SCANNED], |r| r.get(0)).ok()
-}
-
-/// Whether iOS has renewed the library and is still to look through its
-/// files.
-fn awaits_scan(library: &Path) -> bool {
-    scanned(library).is_some_and(|scanned| scanned < 1)
-}
-
-/// Whether the library has each photo and video whose file is there. One that
-/// was cut off as it was added may be a file only.
-fn lists_all(library: &Path) -> Result<bool, SimError> {
-    let db = database(library, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)?;
-    let get = "SELECT ZDIRECTORY || '/' || ZFILENAME FROM ZASSET \
-               WHERE ZDIRECTORY IS NOT NULL AND ZFILENAME IS NOT NULL";
-    let mut get = db.prepare(get).map_err(failed)?;
-    let listed = get.query_map([], |r| r.get::<_, String>(0));
-    // The two files of a live photo are one entry.
-    let listed: BTreeSet<_> = listed
-        .and_then(|all| all.map(|p| Ok(Path::new(&p?).with_extension(""))).collect())
-        .map_err(failed)?;
-    let media = library.ancestors().nth(2).unwrap_or(library);
-    let mut dirs = vec![media.join("DCIM")];
-    while let Some(dir) = dirs.pop() {
-        let entries = match fs::read_dir(&dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            entries => entries.map_err(failed)?,
-        };
-        for entry in entries {
-            let entry = entry.map_err(failed)?;
-            let path = entry.path();
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            if entry.file_type().map_err(failed)?.is_dir() {
-                dirs.push(path);
-            } else if !(path.strip_prefix(media))
-                .is_ok_and(|path| listed.contains(&path.with_extension("")))
-            {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
-}
-
-/// How many photos and videos that aren't deleted came from files of each of
-/// these names, if the library can be read.
-fn photos_named(library: &Path, names: &[String]) -> Option<Vec<u64>> {
-    if !library.exists() {
-        return Some(vec![0; names.len()]);
-    }
-    let db = database(library, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    // A device begins with a library of an older make, whose table has
-    // another name, and renews it when it first uses it.
-    let mut count = ["ZASSET", "ZGENERICASSET"].iter().find_map(|assets| {
-        let count = format!(
-            "SELECT count(*) FROM {assets} a \
-             JOIN ZADDITIONALASSETATTRIBUTES b ON b.ZASSET = a.Z_PK \
-             WHERE a.ZTRASHEDSTATE = 0 AND b.ZORIGINALFILENAME = ?1"
-        );
-        db.prepare(&count).ok()
-    })?;
-    (names.iter())
-        .map(|name| count.query_row([name], |r| r.get::<_, u64>(0)).ok())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1373,28 +910,6 @@ mod tests {
     }
 
     #[test]
-    fn a_photo_library_is_read_before_the_device_first_used_it_too() {
-        let dir = tempfile::tempdir().unwrap();
-        let library = dir.path().join("Photos.sqlite");
-        let names = ["a.png".to_owned(), "b.png".to_owned()];
-        assert_eq!(photos_named(&library, &names), Some(vec![0, 0]));
-        let db = Connection::open(&library).unwrap();
-        db.execute_batch(
-            "CREATE TABLE ZGENERICASSET (Z_PK INTEGER PRIMARY KEY, ZTRASHEDSTATE INTEGER);
-             CREATE TABLE ZADDITIONALASSETATTRIBUTES (ZASSET INTEGER, ZORIGINALFILENAME TEXT);
-             INSERT INTO ZGENERICASSET VALUES (1, 0), (2, 1);
-             INSERT INTO ZADDITIONALASSETATTRIBUTES VALUES (1, 'a.png'), (2, 'b.png');",
-        )
-        .unwrap();
-        assert_eq!(photos_named(&library, &names), Some(vec![1, 0]));
-        db.execute_batch("ALTER TABLE ZGENERICASSET RENAME TO ZASSET")
-            .unwrap();
-        assert_eq!(photos_named(&library, &names), Some(vec![1, 0]));
-        db.execute_batch("DROP TABLE ZASSET").unwrap();
-        assert_eq!(photos_named(&library, &names), None);
-    }
-
-    #[test]
     fn dates_outlive_json() {
         let xml = "<dict><key>made</key><date>2026-12-24T09:41:00Z</date>\
                    <key>name</key><string>&lt;date&gt;</string></dict>";
@@ -1426,14 +941,11 @@ mod tests {
     fn a_copy_that_goes_on_is_told_by_its_simctl() {
         let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
         let set = Path::new("/x/Devices");
-        let is = |line| asks(&args(line), set, &["clone"]);
+        let is = |line| copies_in(&args(line), set);
         assert!(is("/bin/simctl --set /x/Devices clone A Chasm 01"));
         assert!(!is("/bin/simctl --set /x/Devices boot clone"));
         assert!(!is("/bin/simctl --set /y/Devices clone A B"));
         assert!(!is("/bin/simctl clone A B"));
-        let adds = |line| asks(&args(line), set, &["addmedia", "A"]);
-        assert!(adds("/bin/simctl --set /x/Devices addmedia A /a.png"));
-        assert!(!adds("/bin/simctl --set /x/Devices addmedia B A"));
     }
 
     #[test]
@@ -1561,39 +1073,6 @@ mod tests {
     }
 
     #[test]
-    fn a_library_is_settled_only_where_it_lists_each_photo() {
-        let dir = tempfile::tempdir().unwrap();
-        let sims = Simctl::new(dir.path().to_owned());
-        let media = dir.path().join("A/data/Media");
-        let begun = media.join("PhotoData/Caches/ClientServerTransactions/B");
-        let photos = media.join("DCIM/100APPLE");
-        fs::create_dir_all(&photos).unwrap();
-        fs::create_dir_all(&begun).unwrap();
-        let library = sims.library("A");
-        let db = Connection::open(&library).unwrap();
-        db.execute_batch(
-            "CREATE TABLE ZASSET (ZDIRECTORY TEXT, ZFILENAME TEXT);
-             CREATE TABLE ZGLOBALKEYVALUE (ZKEY TEXT, ZINTEGERVALUE INTEGER);
-             INSERT INTO ZASSET VALUES ('DCIM/100APPLE', 'IMG_0001.HEIC');
-             INSERT INTO ZGLOBALKEYVALUE VALUES ('ImportedFileSystemAssets', -1);",
-        )
-        .unwrap();
-        for name in ["IMG_0001.HEIC", "IMG_0001.MOV", "IMG_0002.PNG"] {
-            fs::write(photos.join(name), "").unwrap();
-        }
-        let settled = || {
-            sims.settle_photos("A").unwrap();
-            (scanned(&library), begun.exists())
-        };
-        assert_eq!(settled(), (Some(-1), true));
-        fs::remove_file(photos.join("IMG_0002.PNG")).unwrap();
-        assert_eq!(settled(), (Some(1), false));
-        // Shut down in the middle of something since.
-        fs::create_dir_all(&begun).unwrap();
-        assert_eq!(settled(), (Some(1), false));
-    }
-
-    #[test]
     fn only_a_whole_id_is_one() {
         assert!(is_id("86385C2E-957D-477B-A749-391079DFB109"));
         for text in [
@@ -1606,26 +1085,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    struct Quiet;
-    #[cfg(target_os = "macos")]
-    impl Watch for Quiet {
-        fn stopped(&self) -> bool {
-            false
-        }
-        fn says(&self, _: &str) {}
-    }
-    /// A simulator that goes once this is dropped.
-    #[cfg(target_os = "macos")]
-    struct Made<'a>(&'a Simctl, String);
-    #[cfg(target_os = "macos")]
-    impl Drop for Made<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.shutdown(&self.1);
-            let _ = self.0.delete(&self.1);
-        }
-    }
-
     /// On a real simulator, which it makes and deletes. Run it with the
     /// system's version in `CHASM_LIVE_IOS` and an app bundle that writes
     /// where it can in `CHASM_LIVE_APP`.
@@ -1633,6 +1092,20 @@ mod tests {
     #[test]
     #[ignore = "boots real simulators"]
     fn live_a_detached_clone_leaves_its_base_alone() {
+        struct Quiet;
+        impl Watch for Quiet {
+            fn stopped(&self) -> bool {
+                false
+            }
+            fn says(&self, _: &str) {}
+        }
+        struct Made<'a>(&'a Simctl, String);
+        impl Drop for Made<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.shutdown(&self.1);
+                let _ = self.0.delete(&self.1);
+            }
+        }
         fn files(home: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
             let mut found = BTreeMap::new();
             let mut dirs = vec![home.to_owned()];
@@ -1699,60 +1172,5 @@ mod tests {
         let found = sims.containment(&clone.1).unwrap();
         assert_eq!((&found.outside[..], &found.strays[..]), (&[][..], &[][..]));
         assert!(before == all(), "the base changed");
-    }
-
-    #[cfg(target_os = "macos")]
-    fn live_booted(sims: &Simctl) -> Made<'_> {
-        let ios = std::env::var("CHASM_LIVE_IOS").expect("such as 27.3");
-        let system = ios.replace('.', "-");
-        let system = format!("com.apple.CoreSimulator.SimRuntime.iOS-{system}");
-        let model = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
-        let made = Made(
-            sims,
-            sims.create("Chasm live test", model, &system).unwrap(),
-        );
-        let limit = Duration::from_secs(900);
-        sims.boot(&made.1, limit, &Quiet).unwrap();
-        made
-    }
-
-    /// On one that is shut down as soon as it has booted, with its library as
-    /// it came, half renewed or about to be scanned. Run it with
-    /// the system's version in `CHASM_LIVE_IOS` and a photo in
-    /// `CHASM_LIVE_PHOTO`.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "boots real simulators"]
-    fn live_photos_wait_for_a_library_that_is_still_to_be_scanned() {
-        let dir = tempfile::tempdir_in("/private/var/tmp").unwrap();
-        let sims = Simctl::new(dir.path().join("set"));
-        let photo = PathBuf::from(std::env::var("CHASM_LIVE_PHOTO").expect("a photo"));
-        let on = live_booted(&sims);
-        sims.shutdown(&on.1).unwrap();
-        eprintln!("the base says {:?}", scanned(&sims.library(&on.1)));
-        let limit = Duration::from_secs(900);
-        let mut names = Vec::new();
-        for round in 0..2 {
-            sims.settle_photos(&on.1).unwrap();
-            sims.boot(&on.1, limit, &Quiet).unwrap();
-            let begun = Instant::now();
-            sims.await_photos(&on.1, &Quiet).unwrap();
-            eprintln!("waited {:?}", begun.elapsed());
-            for at in 0..3 {
-                let name = format!("photo{round}{at}.{}", ext(&photo));
-                fs::copy(&photo, dir.path().join(&name)).unwrap();
-                sims.add_photos(&on.1, &[dir.path().join(&name)]).unwrap();
-                names.push(name);
-                // iOS would look through the files some seconds later.
-                std::thread::sleep(Duration::from_secs(4));
-            }
-            sims.shutdown(&on.1).unwrap();
-        }
-        assert_eq!(sims.photos(&on.1, &names), Some(vec![1; names.len()]));
-    }
-
-    #[cfg(target_os = "macos")]
-    fn ext(file: &Path) -> &str {
-        file.extension().and_then(|e| e.to_str()).unwrap()
     }
 }

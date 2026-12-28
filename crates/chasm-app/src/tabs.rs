@@ -303,9 +303,6 @@ fn drop_target(element: AnyElement, target: WindowId, props: &Props, on_event: &
     let lands_over = lands.clone();
     div()
         .relative()
-        .flex_none()
-        // A strip narrower than the tab cuts its name, not its end.
-        .max_w_full()
         .flex()
         .items_stretch()
         .child(element)
@@ -488,7 +485,7 @@ fn tab_element(
         .debug_selector(move || format!("tab-{id}"))
         .group(tab_group.clone())
         .relative()
-        .min_w_0()
+        .flex_none()
         .max_w(style::r(240.))
         .flex()
         .items_center()

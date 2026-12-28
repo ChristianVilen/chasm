@@ -361,7 +361,7 @@ impl Shell {
                             )
                         }),
                         paste: chasm_config::Paste::Paste,
-                        recheck: false,
+                        then: None,
                     },
                 });
                 return cx.notify();
@@ -404,9 +404,9 @@ impl Shell {
         self.focus_selected = true;
     }
 
-    /// Runs `command`, which sets an agent up, in a popup over `worktree`
-    /// once the window is at hand; chasmd then checks again which agents
-    /// can run. It has a few lines to say, so its size doesn't grow with
+    /// Runs `command`, which signs in to something or sets an agent up, in a
+    /// popup over `worktree` once the window is at hand, and `then` what
+    /// depends on it. It has a few lines to say, so its size doesn't grow with
     /// the window.
     pub(super) fn agent_popup(
         &mut self,
@@ -414,6 +414,7 @@ impl Shell {
         cwd: String,
         name: String,
         command: String,
+        then: super::command_popup::Then,
         cx: &mut Context<Self>,
     ) {
         self.edit_popup = Some(EditPopup {
@@ -428,7 +429,7 @@ impl Shell {
                     height: chasm_config::Dim::Cells(30),
                 }),
                 paste: chasm_config::Paste::Paste,
-                recheck: true,
+                then: Some(then),
             },
         });
         cx.notify();

@@ -44,6 +44,16 @@ impl Target {
     }
 }
 
+/// What chasmd is to do once a popup's command ends, however it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Then {
+    /// Check again which harnesses can run: it signs in to one.
+    RecheckHarnesses,
+    /// Read the comments of the worktree's pull request again: it signs in
+    /// to GitHub.
+    ReadReview,
+}
+
 /// A command popup's run.
 pub(super) struct CommandRun {
     pub name: String,
@@ -60,8 +70,7 @@ pub(super) struct CommandRun {
     pub failed: Option<String>,
     /// Its size, in cells.
     pub size: (u16, u16),
-    /// Whether chasmd checks again which harnesses can run once it ends.
-    pub recheck: bool,
+    pub then: Option<(Then, chasm_protocol::WorktreeRef)>,
 }
 
 /// A command to run in a popup.
@@ -76,9 +85,7 @@ pub(super) struct PopupCommand {
     pub env: Vec<(String, String)>,
     pub size: chasm_config::SizeSpec,
     pub paste: Paste,
-    /// Whether chasmd checks again which harnesses can run once it ends,
-    /// however it ends: it signs in to one.
-    pub recheck: bool,
+    pub then: Option<Then>,
 }
 
 /// A result waiting for its composer to take input again.
@@ -148,7 +155,7 @@ impl Shell {
             env: Vec::new(),
             size: def.size,
             paste: def.paste,
-            recheck: false,
+            then: None,
         };
         self.open_command_popup(worktree, run, window, cx);
     }
@@ -172,8 +179,9 @@ impl Shell {
             env: extra,
             size,
             paste,
-            recheck,
+            then,
         } = run;
+        let then = then.map(|then| (then, worktree.clone()));
         let focused = window.focused(cx);
         let (target, pane_dir, fg, harness) = self.popup_target(&worktree, focused.as_ref(), cx);
         let dir = match dir {
@@ -226,7 +234,7 @@ impl Shell {
                 terminal: None,
                 failed: None,
                 size,
-                recheck,
+                then,
             })),
             start_grace: Some(self.popup_start_grace(cx)),
         });
@@ -338,9 +346,14 @@ impl Shell {
     /// Ends a command popup that is no longer shown: the command is hung
     /// up, and its result file goes with its terminal.
     pub(super) fn end_command(&mut self, command: &CommandRun, cx: &mut Context<Self>) {
-        if command.recheck {
-            self.hub
-                .update(cx, |hub, _| hub.act(Action::RecheckHarnesses {}));
+        if let Some((then, worktree)) = &command.then {
+            let action = match then {
+                Then::RecheckHarnesses => Action::RecheckHarnesses {},
+                Then::ReadReview => Action::ReadReview {
+                    worktree: worktree.clone(),
+                },
+            };
+            self.hub.update(cx, |hub, _| hub.act(action));
         }
         match command.terminal {
             Some(terminal) => self.close_popup_terminal(terminal, cx),

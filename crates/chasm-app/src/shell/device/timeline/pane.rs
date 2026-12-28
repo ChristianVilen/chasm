@@ -15,17 +15,16 @@ use gpui::{
     UniformListScrollHandle, px,
 };
 
-use super::super::follow::{self, WAITED, shortened};
+use super::super::follow;
 use super::super::geometry::{Shape, is_landscape};
 use super::super::link::Target;
 use super::super::rim::Seen;
 use super::super::{DeviceEvent, DevicePane};
 use super::axis::{Axis, Laid};
-use super::band::{Columns, Mark, Room, Tick};
-use super::clip::Clip;
+use super::band::{Columns, Room};
 use super::playback::{Past, Playback};
 use super::reader::{Found, LogRow, Logs, Reader};
-use super::runs::{RunsMenu, Saving};
+use super::runs::RunsMenu;
 use super::story::{Film, Moment, Place, SECOND, Story, What};
 
 /// How long the line under the device tells of a crash.
@@ -95,8 +94,6 @@ pub(in crate::shell::device) struct Timeline {
     pub(super) open: bool,
     /// The user asked to look back before it was known what on.
     wanted: bool,
-    /// And to mark a clip there.
-    clip_wanted: bool,
     /// How much room the last frame had across.
     pub(in crate::shell::device) room: Rc<Cell<Room>>,
     /// What the track shows, kept while it is the same.
@@ -104,9 +101,7 @@ pub(in crate::shell::device) struct Timeline {
     /// The time under the pointer.
     pub(super) hover: Option<u64>,
     pub(super) dragging: bool,
-    /// The stretch that is being marked for a video.
-    pub(super) clip: Option<Clip>,
-    pub(super) plays: Option<Task<()>>,
+    plays: Option<Task<()>>,
     pub(super) logs_open: bool,
     pub(super) logs: Logs,
     /// The time the log was asked for last.
@@ -130,8 +125,8 @@ pub(in crate::shell::device) struct Timeline {
     answered: u64,
     /// Until the last crash is no news any more.
     fresh: Option<Task<()>>,
-    /// The video that is being saved.
-    pub(super) saving: Option<Saving>,
+    /// How much of the video is written, while one is.
+    pub(super) exporting: Option<(f32, Arc<std::sync::atomic::AtomicBool>)>,
     /// The path of the worktree whose device this is.
     pub(super) worktree: String,
 }
@@ -184,12 +179,10 @@ impl Timeline {
             track: Rc::default(),
             open: false,
             wanted: false,
-            clip_wanted: false,
             room: Rc::default(),
             columns: Rc::default(),
             hover: None,
             dragging: false,
-            clip: None,
             plays: None,
             logs_open: false,
             logs: Logs::default(),
@@ -205,7 +198,7 @@ impl Timeline {
             asked: None,
             answered: 0,
             fresh: None,
-            saving: None,
+            exporting: None,
             worktree,
         }
     }
@@ -217,7 +210,7 @@ impl Timeline {
 
     /// What the track shows as it is laid out, and how far along it `x` in
     /// the window is.
-    pub(super) fn laid_at(&self, x: Pixels) -> Option<(Laid<'_>, f32)> {
+    fn laid_at(&self, x: Pixels) -> Option<(Laid<'_>, f32)> {
         let track = self.track.get()?;
         let width = f32::from(track.size.width);
         let along = f32::from(x - track.left()).clamp(0., width);
@@ -225,7 +218,7 @@ impl Timeline {
     }
 
     /// The time at `x` in the window.
-    pub(super) fn time_at(&self, x: Pixels) -> Option<u64> {
+    fn time_at(&self, x: Pixels) -> Option<u64> {
         let (laid, along) = self.laid_at(x)?;
         Some(laid.t(along))
     }
@@ -242,23 +235,17 @@ impl Timeline {
 
     fn moment_near(&self, x: Pixels) -> Option<u64> {
         let (laid, along) = self.laid_at(x)?;
-        let wide = self.track.get()?.size.width.into();
-        let marks = Mark::all(&self.story, &laid, wide);
-        // Trouble is what most look for, then what shows on the track.
-        let marked = [Tick::Failed, Tick::Done].into_iter().find_map(|tick| {
-            (marks.iter())
-                .filter(|mark| mark.tick == tick && mark.away(along) <= SNAP)
-                .min_by(|a, b| a.away(along).total_cmp(&b.away(along)))
-        });
-        if let Some(mark) = marked {
-            return Some(mark.t);
-        }
-        (self.story.moments.iter())
-            .filter(|m| m.what != What::Screen && Tick::of(m) == Tick::None)
-            .map(|m| ((laid.place(m.t) - along).abs(), m.t))
-            .filter(|(away, _)| *away <= SNAP)
-            .min_by(|(a, _), (b, _)| a.total_cmp(b))
-            .map(|(_, t)| t)
+        let place = |m: &Moment| (laid.place(m.t) - along).abs();
+        // Trouble is what most look for.
+        let of = |trouble: bool| {
+            (self.story.moments.iter())
+                .filter(|m| m.what != What::Screen)
+                .filter(|m| (m.is_trouble() || m.failed()) == trouble)
+                .map(|m| (place(m), m.t))
+                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+                .filter(|(away, _)| *away <= SNAP)
+        };
+        of(true).or_else(|| of(false)).map(|(_, t)| t)
     }
 
     /// Moves the stretch on show so that `t` is in it.
@@ -272,7 +259,7 @@ impl Timeline {
         }
     }
 
-    pub(super) fn set_window(&mut self, from: f64, len: f64) {
+    fn set_window(&mut self, from: f64, len: f64) {
         let all = self.axis.len();
         self.window =
             (len < all).then(|| (from.clamp(0., all - len.max(CLOSEST)), len.max(CLOSEST)));
@@ -317,58 +304,6 @@ impl Timeline {
         }
     }
 
-    /// `moment` in a sentence, then in ever shorter ones for where that has
-    /// no room: long names give way to what was done, and so does who did it
-    /// where it wasn't the user. Why something failed stays longest.
-    pub(super) fn tellings(&self, moment: &Moment) -> Vec<String> {
-        let whole = self.tell(moment).to_string();
-        let (actor, says, done) = match &moment.what {
-            What::Action {
-                actor, says, done, ..
-            } => (actor, says, done.as_ref()),
-            What::Input { actor, says, .. } => (actor, says, None),
-            What::Error {
-                process, message, ..
-            } => {
-                let mut all = vec![whole, format!("{process}: {message}"), message.to_string()];
-                all.extend(follow::shorter_links(message));
-                return all;
-            }
-            _ => return vec![whole],
-        };
-        let mut all = vec![whole.clone()];
-        all.extend([24, 16].map(|most| shortened(&whole, most)));
-        let bare = match (actor, done.and_then(|d| d.says.as_ref())) {
-            (Actor::User, _) => whole,
-            // Of a wait nothing else is to be told.
-            (_, Some(how)) if says.as_ref() == WAITED => {
-                match how.strip_suffix(" didn't appear on the screen") {
-                    Some(what) => format!("Waited for {what}, which didn't come"),
-                    None => how.to_string(),
-                }
-            }
-            (_, Some(how)) => format!("{}, but {how}", crate::fmt::capitalised(says)),
-            (_, None) => crate::fmt::capitalised(says),
-        };
-        all.extend([24, 16, 10].map(|most| shortened(&bare, most)));
-        all.extend([10, 7].map(|most| shortened(&follow::terse(&bare), most)));
-        let last = all.last().map(|says| says.replace(['“', '”'], ""));
-        // The names tell more than that it was a drag, which can be seen.
-        let ends = shortened(says, 10);
-        let ends = ends.strip_prefix("dragged “").map(|ends| {
-            let ends = ends.replace("” to “", " → ");
-            ends.replace('”', "")
-        });
-        all.extend(last.into_iter().chain(ends));
-        if let Some(how) = done.and_then(|d| d.says.as_ref()) {
-            let how = crate::fmt::capitalised(how);
-            all.extend([60, 16, 10].map(|most| shortened(&how, most)));
-            all.push(shortened(&follow::terse(&how), 10));
-        }
-        all.dedup();
-        all
-    }
-
     /// `moment` in a sentence.
     pub(super) fn tell(&self, moment: &Moment) -> SharedString {
         match &moment.what {
@@ -394,7 +329,7 @@ impl Timeline {
                     None => format!("{who} {says}").into(),
                 }
             }
-            What::Input { actor, says, .. } => format!("{} {says}", self.name(actor)).into(),
+            What::Input { actor, says } => format!("{} {says}", self.name(actor)).into(),
             What::Screen => "The screen changed".into(),
             What::Error {
                 process,
@@ -427,7 +362,6 @@ impl Timeline {
             .collect();
         self.story = story;
         self.lay_out();
-        self.plan_clip();
     }
 
     fn lay_out(&mut self) {
@@ -552,7 +486,6 @@ impl DevicePane {
         timeline.window = None;
         timeline.hover = None;
         timeline.dragging = false;
-        timeline.clip = None;
         timeline.logs = Logs::default();
         timeline.logs_asked = None;
         timeline.sought = None;
@@ -584,7 +517,6 @@ impl DevicePane {
                 timeline.age_news(cx);
                 let past = timeline.run.as_ref().is_some_and(|run| run.past);
                 if past && timeline.story.is_empty() {
-                    timeline.clip_wanted = false;
                     timeline.failed = Some("Nothing was recorded".into());
                 }
                 let sought = timeline.sought;
@@ -592,8 +524,7 @@ impl DevicePane {
                     return;
                 }
                 if !self.timeline.story.is_empty() && std::mem::take(&mut self.timeline.wanted) {
-                    self.look_back_once_known(cx);
-                    return self.clip_if_wanted(cx);
+                    return self.look_back_once_known(cx);
                 }
                 let timeline = &mut self.timeline;
                 if first && past && timeline.at.is_none() {
@@ -603,7 +534,7 @@ impl DevicePane {
                     self.look_at(start, cx);
                     // Until the run is read as far as that.
                     self.timeline.sought = sought;
-                    return self.clip_if_wanted(cx);
+                    return;
                 }
                 // What it was may be known only now.
                 self.find_picture();
@@ -616,10 +547,7 @@ impl DevicePane {
                     .logs_scroll
                     .scroll_to_item(at, gpui::ScrollStrategy::Center);
             }
-            Found::Failed(why) => {
-                timeline.failed = Some(why);
-                timeline.clip_wanted = false;
-            }
+            Found::Failed(why) => timeline.failed = Some(why),
         }
         cx.notify();
     }
@@ -638,7 +566,7 @@ impl DevicePane {
             }
             false => {
                 timeline.plays = None;
-                timeline.end_drag();
+                timeline.dragging = false;
                 timeline.hover = None;
                 timeline.playback.pause();
             }
@@ -712,9 +640,7 @@ impl DevicePane {
         let shown = self.looking_back().then(|| self.keep_past());
         let timeline = &mut self.timeline;
         (timeline.open, timeline.wanted) = (false, false);
-        timeline.clip_wanted = false;
         timeline.menu = None;
-        timeline.leave_clip();
         timeline.at = None;
         timeline.hover = None;
         timeline.plays = None;
@@ -763,24 +689,6 @@ impl DevicePane {
             return self.look_for_runs(cx);
         }
         self.toggle_looking_back(cx);
-    }
-
-    /// Looks back and marks a clip, as soon as there is something to mark.
-    pub(in crate::shell::device) fn clip_once_known(&mut self, cx: &mut Context<Self>) {
-        self.timeline.clip_wanted = true;
-        self.look_back_once_known(cx);
-        self.clip_if_wanted(cx);
-    }
-
-    fn clip_if_wanted(&mut self, cx: &mut Context<Self>) {
-        if self.timeline.at.is_some()
-            && !self.timeline.story.is_empty()
-            && std::mem::take(&mut self.timeline.clip_wanted)
-            && self.timeline.clip.is_none()
-        {
-            self.stop_playing();
-            self.begin_clip(cx);
-        }
     }
 
     /// Looks at the time of day `wall_ms`, once the run it was in is found
@@ -851,10 +759,7 @@ impl DevicePane {
             let ours = (self.timeline.kept.iter()).filter(|kept| self.timeline.is_ours(kept));
             match ours.max_by_key(|kept| kept.about.since_ms).cloned() {
                 Some(last) => self.open_kept(&last, cx),
-                None => {
-                    self.timeline.clip_wanted = false;
-                    self.fail("Nothing is recorded of a device here yet.", cx)
-                }
+                None => self.fail("Nothing is recorded of a device here yet.", cx),
             }
         }
         if self.timeline.sought.is_some() && !self.open_sought(cx) {
@@ -996,6 +901,7 @@ impl DevicePane {
         }
         let look = follow::Look {
             t,
+            goes_on: false,
             back: true,
             still: !timeline.is_playing() || cx.reduce_motion(),
         };
@@ -1042,9 +948,8 @@ impl DevicePane {
             return cx.notify();
         }
         let Some(at) = self.timeline.at else { return };
-        let (start, end) = self.timeline.plays_over();
-        // The end's own handle shows the last picture, with nothing after it.
-        if at < start || at.saturating_add(1) >= end {
+        if at >= self.timeline.story.end {
+            let start = self.timeline.story.start;
             self.look_at(start, cx);
         }
         // Along the axis, on which a time without anything takes none.
@@ -1061,9 +966,8 @@ impl DevicePane {
                     };
                     let axis = &this.timeline.axis;
                     let to = axis.t(axis.x(at) + gone).max(at + 1);
-                    let (_, end) = this.timeline.plays_over();
-                    let on = to < end;
-                    this.look_at(to.min(end), cx);
+                    let on = to < this.timeline.story.end;
+                    this.look_at(to, cx);
                     if !on {
                         this.timeline.plays = None;
                     }
@@ -1089,9 +993,6 @@ impl DevicePane {
         if mods.control || mods.alt || mods.platform || mods.function {
             return false;
         }
-        if self.clip_key(key.key.as_str(), mods.shift, cx) {
-            return true;
-        }
         match (key.key.as_str(), mods.shift) {
             ("left", false) => self.step(false, cx),
             ("right", false) => self.step(true, cx),
@@ -1111,9 +1012,6 @@ impl DevicePane {
 
     pub(super) fn press_track(&mut self, x: Pixels, cx: &mut Context<Self>) {
         self.timeline.plays = None;
-        if self.take_handle(x, cx) {
-            return;
-        }
         if let Some(t) = self.timeline.meant_at(x) {
             self.look_at(t, cx);
         }
@@ -1122,17 +1020,10 @@ impl DevicePane {
     }
 
     pub(super) fn drag_track(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        if self.drag_handle(x, cx) {
-            return;
-        }
         if let Some(t) = self.timeline.time_at(x) {
             self.timeline.hover = Some(t);
             self.look_at(t, cx);
         }
-    }
-
-    pub(super) fn stop_playing(&mut self) {
-        self.timeline.plays = None;
     }
 
     pub(super) fn hover_track(&mut self, x: Option<Pixels>, cx: &mut Context<Self>) {

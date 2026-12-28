@@ -3,7 +3,6 @@
 //! shows.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use chasm_device_protocol::Orientation;
 use chasm_model::SessionId;
@@ -27,8 +26,6 @@ use gpui::prelude::*;
 pub(in crate::shell) struct Devices {
     /// chasmd's word on every device, where one can be shown.
     pub(super) topic: Option<crate::sync::Lease>,
-    /// The worktrees with dropped files that wait for their device.
-    pub(super) waiting: HashSet<WorktreeRef>,
     /// The worktrees whose pane is open.
     pub(in crate::shell) opened: Opened,
     /// The panes of worktrees, each made when it is first shown. One that is
@@ -44,20 +41,11 @@ pub(in crate::shell) struct Devices {
 }
 
 impl Devices {
-    pub(in crate::shell) fn new(topic: Option<crate::sync::Lease>, data_dir: &Path) -> Self {
-        let waiting = match topic {
-            Some(_) => super::waiting::worktrees(data_dir),
-            None => HashSet::new(),
-        };
+    pub(in crate::shell) fn new(topic: Option<crate::sync::Lease>) -> Self {
         Self {
             topic,
-            waiting,
             ..Self::default()
         }
-    }
-
-    pub(in crate::shell) fn saves_video(&self, cx: &gpui::App) -> bool {
-        (self.panes.values()).any(|pane| pane.read(cx).saves_video())
     }
 }
 
@@ -78,10 +66,6 @@ impl Shell {
             window,
             move |shell, _, event, window, cx| match event {
                 DeviceEvent::Hide => shell.hide_device(&at, window, cx),
-                DeviceEvent::Waits => {
-                    shell.devices.waiting.insert(at.clone());
-                    shell.settle_photos(window, cx)
-                }
                 DeviceEvent::Take(offer) => shell.take_offer(offer, &at, window, cx),
                 DeviceEvent::Decline => shell.device_tell(&at, DeviceCommand::DeclineAsk {}, cx),
                 DeviceEvent::Maximise(max) => shell.maximise_beside(Some(*max), window, cx),
@@ -93,9 +77,7 @@ impl Shell {
                 DeviceEvent::Attach(chat, png, name) => {
                     shell.attach_screenshot(*chat, png.clone(), name.clone(), cx)
                 }
-                DeviceEvent::Done(what) | DeviceEvent::GaveUp(what) => {
-                    shell.toast(what.clone(), None, cx)
-                }
+                DeviceEvent::Done(what) => shell.toast(what.clone(), None, cx),
                 DeviceEvent::Failed(why) => shell.hint(why.clone(), cx),
                 DeviceEvent::Turn {
                     session,
@@ -281,7 +263,6 @@ impl Shell {
         let device = shown.map(|worktree| self.device_pane(worktree, window, cx));
         self.tell_devices(cx);
         self.park_devices(cx);
-        self.settle_photos(window, cx);
         let Some(device) = device else {
             return (pane, toasts);
         };

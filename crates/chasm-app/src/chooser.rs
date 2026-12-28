@@ -141,6 +141,16 @@ impl Target {
     }
 }
 
+impl Row {
+    /// The worktree it is of or in.
+    fn worktree(&self) -> Option<&WorktreeRef> {
+        match &self.target {
+            Target::Worktree(w) | Target::Tab(w, _) | Target::NewShell(w) => Some(w),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub target: Target,
@@ -1855,6 +1865,8 @@ pub struct Chooser {
     /// Reading the directory a ⇥ completes in; replaced by the next ⇥.
     completing: Option<Task<()>>,
     _edits: Subscription,
+    /// The machine its worktrees are on.
+    host: crate::hosts::HostId,
 }
 
 impl EventEmitter<ChooserEvent> for Chooser {}
@@ -1913,7 +1925,14 @@ impl Chooser {
             focus: cx.focus_handle(),
             completing: None,
             _edits: edits,
+            host: crate::hosts::HostId::Local,
         }
+    }
+
+    /// The same, of the machine `host`.
+    pub fn on(mut self, host: crate::hosts::HostId) -> Self {
+        self.host = host;
+        self
     }
 
     /// The window chooser of the profile shown, `rows`, which with
@@ -3021,11 +3040,10 @@ impl Chooser {
                         base,
                     ),
             )
-            .children(
-                row.pr
-                    .as_ref()
-                    .map(|pr| sidebar::pr_badge(format!("chooser-pr-{at}"), pr, true)),
-            )
+            .children(row.pr.as_ref().zip(row.worktree()).map(|(pr, worktree)| {
+                let of = self.host.bind(worktree.clone());
+                sidebar::pr_badge(format!("chooser-pr-{at}"), pr, true, of)
+            }))
             .when(row.current, |d| {
                 d.child(tag(if tab { "here" } else { "current" }))
             })

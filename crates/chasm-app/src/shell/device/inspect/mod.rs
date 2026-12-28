@@ -129,50 +129,25 @@ fn drop_crop(chosen: Option<Chosen>, cx: &mut App) {
     }
 }
 
-/// Why chasmd gave no report.
-#[derive(Debug)]
-pub(super) enum NoAnswer {
-    /// Nothing was done.
-    Refused(String),
-    /// It was asked and went away, so it may be done.
-    Lost(String),
-}
-
-impl std::fmt::Display for NoAnswer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (NoAnswer::Refused(why) | NoAnswer::Lost(why)) = self;
-        f.write_str(why)
-    }
-}
-
-impl From<NoAnswer> for String {
-    fn from(why: NoAnswer) -> Self {
-        why.to_string()
-    }
-}
-
-/// Has chasmd do `verb` for the user, on the device of `worktree`, as good as
-/// by hand ([`DeviceUse::by_hand`]) or as a command would.
-pub(super) fn ask(
+/// Has chasmd do `verb` for the user, on the device of `worktree`.
+fn ask(
     paths: &ChannelPaths,
     worktree: WorktreeRef,
-    by_hand: bool,
     verb: DeviceVerb,
     patience: Duration,
-) -> Result<Box<DeviceReport>, NoAnswer> {
+) -> Result<Box<DeviceReport>, String> {
     let ask = Request::Device(Box::new(DeviceUse {
         worktree: Some(worktree),
         from: None,
-        by_hand,
         verb,
     }));
     let session = chasm_client::ctl::Session::connect(paths)
-        .map_err(|why| NoAnswer::Refused(format!("cannot reach chasmd: {why}")))?;
-    match session.request_with_timeout(&ask, patience) {
+        .and_then(|session| session.request_with_timeout(&ask, patience));
+    match session {
         Ok(Response::Device(report)) => Ok(report),
-        Ok(Response::Error(why)) => Err(NoAnswer::Refused(why)),
-        Ok(_) => Err(NoAnswer::Lost("chasmd gave another answer.".to_owned())),
-        Err(why) => Err(NoAnswer::Lost(format!("chasmd didn't answer: {why}"))),
+        Ok(Response::Error(why)) => Err(why),
+        Ok(_) => Err("chasmd gave another answer.".to_owned()),
+        Err(why) => Err(format!("chasmd didn't answer: {why}")),
     }
 }
 
@@ -244,7 +219,7 @@ impl DevicePane {
         cx.notify();
         let (paths, worktree) = (self.paths.clone(), self.worktree.clone());
         let answer = cx.background_spawn(async move {
-            let report = ask(&paths, worktree, false, DeviceVerb::Inspect {}, PATIENCE)?;
+            let report = ask(&paths, worktree, DeviceVerb::Inspect {}, PATIENCE)?;
             match report.inspection {
                 Some(screen) => Ok(screen),
                 None => Err(format!("{} {}", report.message, report.next)),
@@ -337,7 +312,7 @@ impl DevicePane {
                 expect: None,
                 limit_ms: None,
             };
-            let report = ask(&paths, worktree, false, verb, LAUNCH)?;
+            let report = ask(&paths, worktree, verb, LAUNCH)?;
             match report.outcome {
                 // One that never rests has been launched all the same.
                 DeviceOutcome::Done | DeviceOutcome::Unmet | DeviceOutcome::Unsure => Ok(()),

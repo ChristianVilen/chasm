@@ -333,10 +333,13 @@ impl Shell {
         });
     }
 
-    /// The toasts, newest at the bottom, over the main area's bottom right.
+    /// The toasts, newest at the bottom, over the main area's bottom right,
+    /// off the line under the diff, which has buttons there.
     pub(super) fn toast_stack(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let mut shown = self.toasts.toasts.iter().peekable();
         shown.peek()?;
+        let tray = (self.shown_changes()).map_or(px(0.), |view| view.read(cx).tray_height());
+        let bottom = style::r(12.).to_pixels(window.rem_size()) + tray;
         let cards = shown.map(|t| {
             let id = t.id;
             let opacity = match t.leaving {
@@ -366,26 +369,20 @@ impl Shell {
                 }))
         });
         Some(
-            div()
-                .absolute()
-                .right(style::r(12.))
-                .bottom(style::r(12.))
-                .child(
-                    div()
-                        .id("toasts")
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .gap(style::r(6.))
-                        .occlude()
-                        .child(chasm_ui::float::mark())
-                        .on_hover(
-                            cx.listener(|this, hovered: &bool, _, cx| {
-                                this.hold_toasts(*hovered, cx)
-                            }),
-                        )
-                        .children(cards),
-                ),
+            div().absolute().right(style::r(12.)).bottom(bottom).child(
+                div()
+                    .id("toasts")
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(style::r(6.))
+                    .occlude()
+                    .child(chasm_ui::float::mark())
+                    .on_hover(
+                        cx.listener(|this, hovered: &bool, _, cx| this.hold_toasts(*hovered, cx)),
+                    )
+                    .children(cards),
+            ),
         )
     }
 }

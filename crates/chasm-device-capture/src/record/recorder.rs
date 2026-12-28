@@ -7,7 +7,7 @@ use dispatch2::{DispatchQueue, DispatchRetained, DispatchTime};
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 
-use super::encoder::{Encoded, Encoder, Pace};
+use super::encoder::{Encoded, Encoder};
 use super::reel::{RecordingConfig, RecordingEvent, Reel, StopReason, Stream};
 use crate::clock::now_ns;
 use crate::geometry::Geometry;
@@ -164,8 +164,7 @@ impl Encoding {
                     geometry,
                 });
                 let even = (width.next_multiple_of(2), height.next_multiple_of(2));
-                let encoder =
-                    Encoder::new(even.0, even.1, RecordingConfig::DEFAULT_QUALITY, Pace::Live)?;
+                let encoder = Encoder::new(even.0, even.1, RecordingConfig::DEFAULT_QUALITY)?;
                 let (stream, encoder) = slot.insert((stream, encoder));
                 (stream, encoder)
             }

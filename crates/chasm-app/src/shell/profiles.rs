@@ -77,6 +77,8 @@ enum Jump {
     Archive(chasm_model::SessionMention),
     /// The worktree, and that tab of it if one is given.
     Worktree(WorktreeRef, Option<WindowId>),
+    /// The review comments of the worktree's pull request.
+    Review(WorktreeRef),
     /// The pending Back or Forward visit, going `forward` or not.
     Navigate {
         forward: bool,
@@ -348,6 +350,24 @@ impl Shell {
         )
     }
 
+    /// Opens the review comments of `worktree`'s pull request once its
+    /// profile shows, if it is another profile's project's; `false` if it
+    /// is the profile shown's.
+    pub(super) fn review_elsewhere(
+        &mut self,
+        worktree: &WorktreeRef,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.pending_jump = None;
+        if self.model.scope.is_none() {
+            return false;
+        }
+        let Some(profile) = self.all.worktree_profile(worktree) else {
+            return false;
+        };
+        self.jump_to(profile.to_owned(), Jump::Review(worktree.clone()), cx)
+    }
+
     /// Switches to `profile` for the pending Back or Forward visit;
     /// `false` if no switch is on its way.
     pub(super) fn switch_for_navigation(
@@ -395,6 +415,10 @@ impl Shell {
                     (true, Some(tab)) => self.select_tab_of(worktree, tab, cx),
                     (false, _) => self.hint("That worktree is gone", cx),
                 };
+            }
+            Jump::Review(worktree) => {
+                self.review_wanted = Some(worktree);
+                return cx.notify();
             }
             Jump::Navigate { forward } => return self.land_navigation(forward, cx),
             Jump::Archive(mention) => {

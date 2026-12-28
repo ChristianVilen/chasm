@@ -17,7 +17,7 @@ use std::time::Duration;
 use chasm_device_protocol::journal::DeviceEntry;
 use chasm_device_protocol::{
     Action, Aim, Availability, Capabilities, Change, Edge, Expectation, InputEvent, Mods, Node,
-    Outside, Point, Power, Press, Stop, Target, TouchPhase, Traits, TreeDiff, Typed, UiTree,
+    Point, Power, Press, Stop, Target, TouchPhase, Traits, TreeDiff, Typed, UiTree,
 };
 
 pub use script::{Effect, Rule, Script, What, When};
@@ -34,12 +34,7 @@ const PNG: &[u8] = &[
     b'D', 0xae, 0x42, 0x60, 0x82,
 ];
 const TAP_MS: u64 = 40;
-/// Between the taps of a double tap, and the most that is taken as one.
-const GAP_MS: u64 = 90;
-const DOUBLE_NS: u64 = 300_000_000;
 const DRAG_MS: u64 = 200;
-/// How far each finger of a pinch is from its middle where they are widest.
-const PINCH_REACH: f32 = 60.0;
 const DRAG_STEPS: u32 = 10;
 /// The interface has settled once it is the same for this many reads in a
 /// row, this far apart.
@@ -60,8 +55,6 @@ struct State {
     now_ns: u64,
     power: Power,
     screen: String,
-    /// The app of the screens that aren't of another.
-    launched: Option<String>,
     screens: BTreeMap<String, Vec<Node>>,
     /// What is on the clipboard, and how many times something was put there.
     copied: String,
@@ -70,8 +63,6 @@ struct State {
     due: Vec<(u64, What)>,
     /// What each finger went down on.
     fingers: BTreeMap<u8, Finger>,
-    /// What was tapped last, and when.
-    tapped: Option<(String, u64)>,
     hold: Option<(PathBuf, bool)>,
     panic: bool,
 }
@@ -79,18 +70,7 @@ struct State {
 struct Finger {
     on: Option<String>,
     at: Point,
-    /// Where it is now.
-    now: Point,
     edge: Option<Edge>,
-    /// It was one of a pinch that is over.
-    spent: bool,
-}
-
-fn between(from: Point, to: Point, part: f32) -> Point {
-    Point::new(
-        from.x + (to.x - from.x) * part,
-        from.y + (to.y - from.y) * part,
-    )
 }
 
 /// The edge a finger moved towards, unless it stayed about where it was.
@@ -114,13 +94,11 @@ impl FakeDevice {
             now_ns: script.start_ns,
             power: Power::On,
             screen: script.start.clone(),
-            launched: None,
             screens: script.screens.clone(),
             copied: String::new(),
             copies: 0,
             due: Vec::new(),
             fingers: BTreeMap::new(),
-            tapped: None,
             hold: None,
             panic: false,
         };
@@ -174,28 +152,6 @@ impl FakeDevice {
         steps: &Steps,
     ) -> Result<Point, Failure> {
         let at = self.resolve(target)?;
-        self.tell_aim(target, at, None, hold_ms, steps)?;
-        Ok(at)
-    }
-
-    /// The same of two fingers.
-    fn aimed_two(
-        &self,
-        target: &Target,
-        [at, second]: [Point; 2],
-        steps: &Steps,
-    ) -> Result<(), Failure> {
-        Ok(self.tell_aim(target, at, Some(second), None, steps)?)
-    }
-
-    fn tell_aim(
-        &self,
-        target: &Target,
-        at: Point,
-        second: Option<Point>,
-        hold_ms: Option<u32>,
-        steps: &Steps,
-    ) -> Result<(), StepError> {
         let nodes = self.nodes();
         let node = nodes.iter().find(|n| match target {
             Target::Point(_) => false,
@@ -207,124 +163,27 @@ impl FakeDevice {
             frame: node.map(|n| n.frame),
             at,
             hold_ms,
-            second,
         };
-        steps.aim(aim)
-    }
-
-    /// From the thumb of the slider at `target` to `share` of its track, which
-    /// is all of its width.
-    fn along(&self, target: &Target, share: f32) -> Result<(Point, Point), Stop> {
-        let middle = self.resolve(target)?;
-        let nodes = self.nodes();
-        let slider = nodes.iter().find(|n| n.frame.center() == middle);
-        let percent = |n: &Node| n.value.as_ref()?.strip_suffix('%')?.parse::<f32>().ok();
-        let Some((node, now)) = slider.and_then(|n| Some((n, percent(n)?))) else {
-            return Err(Stop::Failed {
-                error: "it isn't a slider".to_owned(),
-            });
-        };
-        let at = |share| Point::new(node.frame.x + node.frame.width * share, middle.y);
-        Ok((at(now / 100.0), at(share)))
-    }
-
-    /// Sends what `events` has for each part of a way that takes `ms`.
-    fn go(
-        &self,
-        steps: &Steps,
-        count: u32,
-        ms: u64,
-        events: impl Fn(f32) -> Vec<InputEvent>,
-    ) -> Result<(), StepError> {
-        for i in 1..=count {
-            steps.wait(Duration::from_millis(ms) / count)?;
-            for event in events(i as f32 / count as f32) {
-                steps.input(event)?;
-            }
-        }
-        Ok(())
+        steps.aim(aim)?;
+        Ok(at)
     }
 
     fn perform(&self, action: &Action, steps: &Steps) -> Result<(), Failure> {
         match action {
-            Action::Tap {
-                target,
-                hold_ms,
-                twice,
-            } => {
+            Action::Tap { target, hold_ms } => {
                 let at = self.aimed(target, *hold_ms, steps)?;
                 let hold = hold_ms.map_or(TAP_MS, u64::from);
-                self.tap(steps, at, hold)?;
-                if *twice {
-                    steps.wait(Duration::from_millis(GAP_MS))?;
-                    self.tap(steps, at, hold)?;
-                }
-                Ok(())
+                self.stroke(steps, (at, at), None, 1, hold)
             }
             Action::Drag {
                 from,
                 to,
                 duration_ms,
                 edge,
-                hold_ms,
-                rest_ms,
-                share,
             } => {
-                let (start, end) = match share {
-                    Some(share) => self.along(from, *share)?,
-                    None => (self.resolve(from)?, self.resolve(to)?),
-                };
-                self.tell_aim(from, start, None, *hold_ms, steps)?;
-                let ms = |ms: &Option<u32>| Duration::from_millis(ms.unwrap_or(0).into());
+                let (from, to) = (self.aimed(from, None, steps)?, self.resolve(to)?);
                 let duration = duration_ms.map_or(DRAG_MS, u64::from);
-                let touch = |phase, at| InputEvent::Touch {
-                    finger: 0,
-                    phase,
-                    at,
-                    edge: edge.filter(|_| phase == TouchPhase::Down),
-                };
-                steps.input(touch(TouchPhase::Down, start))?;
-                steps.wait(ms(hold_ms))?;
-                self.go(steps, DRAG_STEPS, duration, |part| {
-                    vec![touch(TouchPhase::Move, between(start, end, part))]
-                })?;
-                steps.wait(ms(rest_ms))?;
-                Ok(steps.input(touch(TouchPhase::Up, end))?)
-            }
-            Action::Pinch { target, scale } => {
-                let at = self.resolve(target)?;
-                let wide = PINCH_REACH;
-                let scale = *scale as f32;
-                let (from, to) = match scale > 1.0 {
-                    true => (wide / scale, wide),
-                    false => (wide, wide * scale),
-                };
-                let places = |reach: f32| {
-                    [
-                        Point::new(at.x - reach, at.y),
-                        Point::new(at.x + reach, at.y),
-                    ]
-                };
-                self.aimed_two(target, places(from), steps)?;
-                let touches = |phase, reach| {
-                    let touch = |(finger, at)| InputEvent::Touch {
-                        finger,
-                        phase,
-                        at,
-                        edge: None,
-                    };
-                    (0..).zip(places(reach)).map(touch).collect::<Vec<_>>()
-                };
-                for event in touches(TouchPhase::Down, from) {
-                    steps.input(event)?;
-                }
-                self.go(steps, DRAG_STEPS, DRAG_MS, |part| {
-                    touches(TouchPhase::Move, from + (to - from) * part)
-                })?;
-                for event in touches(TouchPhase::Up, to) {
-                    steps.input(event)?;
-                }
-                Ok(())
+                self.stroke(steps, (from, to), *edge, DRAG_STEPS, duration)
             }
             Action::Type {
                 target,
@@ -334,7 +193,7 @@ impl FakeDevice {
             } => {
                 if let Some(target) = target {
                     let at = self.aimed(target, None, steps)?;
-                    self.tap(steps, at, TAP_MS)?;
+                    self.stroke(steps, (at, at), None, 1, TAP_MS)?;
                 }
                 if *replace {
                     self.world.clear();
@@ -363,29 +222,37 @@ impl FakeDevice {
                 Ok(())
             }
             Action::Rotate { to } => Ok(steps.input(InputEvent::Rotate { to: *to })?),
-            Action::Wait { after } => {
-                if let Some(Outside::Launched { bundle }) = after {
-                    let when = When::Launched(bundle.clone());
-                    if !self.world.script.rules.iter().any(|r| r.when == when) {
-                        lock(&self.world.state).launched = Some(bundle.clone());
-                    }
-                    self.world.follow(&[when]);
-                }
-                Ok(())
-            }
+            Action::Wait { .. } => Ok(()),
         }
     }
 
-    fn tap(&self, steps: &Steps, at: Point, hold_ms: u64) -> Result<(), StepError> {
-        let touch = |phase| InputEvent::Touch {
+    fn stroke(
+        &self,
+        steps: &Steps,
+        (from, to): (Point, Point),
+        edge: Option<Edge>,
+        count: u32,
+        ms: u64,
+    ) -> Result<(), Failure> {
+        let touch = |phase, at| InputEvent::Touch {
             finger: 0,
             phase,
             at,
-            edge: None,
+            edge: edge.filter(|_| phase == TouchPhase::Down),
         };
-        steps.input(touch(TouchPhase::Down))?;
-        steps.wait(Duration::from_millis(hold_ms))?;
-        steps.input(touch(TouchPhase::Up))
+        steps.input(touch(TouchPhase::Down, from))?;
+        for i in 1..=count {
+            steps.wait(Duration::from_millis(ms) / count)?;
+            if from != to {
+                let part = i as f32 / count as f32;
+                let at = Point::new(
+                    from.x + (to.x - from.x) * part,
+                    from.y + (to.y - from.y) * part,
+                );
+                steps.input(touch(TouchPhase::Move, at))?;
+            }
+        }
+        Ok(steps.input(touch(TouchPhase::Up, to))?)
     }
 
     /// Waits until the interface is quiet, no spinner is new since `before`
@@ -591,13 +458,10 @@ impl Backend for FakeDevice {
         {
             return Ok(UiTree::default());
         }
-        let (screen, launched) = {
-            let state = lock(&self.world.state);
-            (state.screen.clone(), state.launched.clone())
-        };
-        let app = self.world.script.apps.get(&screen).cloned().or(launched);
+        let screen = lock(&self.world.state).screen.clone();
+        let app = self.world.script.apps.get(&screen);
         let tree = UiTree {
-            app: Some(app.unwrap_or_else(|| "fake.app".to_owned())),
+            app: Some(app.map_or("fake.app", String::as_str).to_owned()),
             nodes: self.nodes(),
             closing: self.world.script.closing.contains(&screen),
             ..UiTree::default()
@@ -686,46 +550,32 @@ impl World {
                 let finger_down = Finger {
                     on: on.clone(),
                     at,
-                    now: at,
                     edge,
-                    spent: false,
                 };
                 state.fingers.insert(finger, finger_down);
                 on.map(When::Down).into_iter().collect()
             }
-            TouchPhase::Move => {
-                if let Some(finger) = state.fingers.get_mut(&finger) {
-                    finger.now = at;
-                }
-                Vec::new()
-            }
+            TouchPhase::Move => Vec::new(),
             TouchPhase::Up => match state.fingers.remove(&finger) {
                 None => Vec::new(),
-                Some(down) if down.spent => Vec::new(),
-                Some(down) if !state.fingers.is_empty() => state.pinched(&down, at),
                 Some(down) => match (down.edge, towards(down.at, at)) {
                     (Some(_), _) => Vec::new(),
                     (None, Some(to)) => {
                         let nodes = state.nodes_mut().iter();
                         let under = nodes.filter(|n| n.frame.contains(down.at));
-                        let mut whens: Vec<_> = under
+                        under
                             .filter_map(|n| n.element.identifier.clone())
                             .map(|on| When::Drag { on, to })
-                            .collect();
-                        if let (Some(from), Some(onto)) = (down.on, on)
-                            && from != onto
-                        {
-                            whens.push(When::Drop { on: from, onto });
-                        }
-                        whens
+                            .collect()
                     }
                     (None, None) => on
                         .filter(|on| down.on.as_ref() == Some(on))
                         .map(|on| {
                             state.focus(&on);
-                            state.tap(on)
+                            When::Tap(on)
                         })
-                        .unwrap_or_default(),
+                        .into_iter()
+                        .collect(),
                 },
             },
             TouchPhase::Cancel => {
@@ -818,32 +668,6 @@ impl State {
         self.screens
             .get_mut(&self.screen)
             .map_or(&mut [], Vec::as_mut_slice)
-    }
-
-    /// What a tap on `on` is.
-    fn tap(&mut self, on: String) -> Vec<When> {
-        let now = self.now_ns;
-        let again = |(last, at): &(String, u64)| *last == on && now - at <= DOUBLE_NS;
-        if self.tapped.take().as_ref().is_some_and(again) {
-            return vec![When::Tap(on.clone()), When::DoubleTap(on)];
-        }
-        self.tapped = Some((on.clone(), now));
-        vec![When::Tap(on)]
-    }
-
-    /// What it is that `lifted` was one of two fingers and is lifted `at`.
-    fn pinched(&mut self, lifted: &Finger, at: Point) -> Vec<When> {
-        let Some(other) = self.fingers.values_mut().next() else {
-            return Vec::new();
-        };
-        other.spent = true;
-        let apart = |a: Point, b: Point| (a.x - b.x).hypot(a.y - b.y);
-        let out = apart(at, other.now) > apart(lifted.at, other.at);
-        let middle = between(lifted.at, other.at, 0.5);
-        let on = |n: &&Node| n.element.identifier.is_some() && n.frame.contains(middle);
-        let on = self.nodes_mut().iter().rev().find(on);
-        let on = on.and_then(|n| n.element.identifier.clone());
-        on.map(|on| When::Pinch { on, out }).into_iter().collect()
     }
 
     /// A tapped text field gets the focus.

@@ -23,7 +23,11 @@ use crate::style;
 use crate::style::Typed as _;
 
 /// The user took this prompt off the queue; `RestoreQueued` puts it back.
-pub struct QueuedRemoved(pub ActionId);
+pub struct QueuedRemoved {
+    pub prompt: ActionId,
+    /// What tells it from the others, in a line.
+    pub says: String,
+}
 
 impl EventEmitter<QueuedRemoved> for ChatView {}
 
@@ -178,16 +182,19 @@ impl ChatView {
             a.act(Busy::Queued(session, prompt), action, cx)
         });
         if let Some(id) = sent {
-            self.removing.insert(id, prompt);
+            let queued = self.live_ref(cx).map_or(&[][..], |l| &l.queued);
+            let it = queued.iter().find(|q| q.action == prompt);
+            let says = it.map(super::dock::queued_line).unwrap_or_default();
+            self.removing.insert(id, (prompt, says));
         }
     }
 
     /// Offers the undo of a removal once chasmd did it.
     pub(super) fn removal_acked(&mut self, acked: &crate::sync::Acked, cx: &mut Context<Self>) {
-        if let Some(prompt) = self.removing.remove(&acked.id)
+        if let Some((prompt, says)) = self.removing.remove(&acked.id)
             && matches!(acked.result, ActResult::Done { .. })
         {
-            cx.emit(QueuedRemoved(prompt));
+            cx.emit(QueuedRemoved { prompt, says });
         }
     }
 

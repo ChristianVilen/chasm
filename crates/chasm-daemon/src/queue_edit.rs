@@ -273,6 +273,23 @@ pub(crate) fn remove(
     .map(drop)
 }
 
+/// The text and attachments of `prompt`, which [`remove`] took off the queue.
+pub(crate) fn removed(
+    tx: &Connection,
+    session: &str,
+    prompt: ActionId,
+) -> rusqlite::Result<Option<(String, Vec<Attachment>)>> {
+    tx.query_row(
+        "SELECT text, attachments FROM removed_prompts WHERE session_id = ?1 AND action_id = ?2",
+        [session, &prompt.to_string()],
+        |r| {
+            let attachments = attach::from_json(&r.get::<_, String>(1)?);
+            Ok(attach::editable(r.get(0)?, attachments))
+        },
+    )
+    .optional()
+}
+
 /// Puts `prompt`, which [`remove`] took off the queue, back in its place,
 /// to resume the session from `resume_from` if its run has ended. Whether
 /// it was there.

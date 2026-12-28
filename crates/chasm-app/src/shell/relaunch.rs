@@ -16,7 +16,8 @@ pub(crate) fn typed_in(window: &Window, cx: &App) -> Unsaved {
 }
 
 /// Leaves what is typed in `window`, which closes, and chasmd isn't told of
-/// for the next window: answers being written and changes to automations.
+/// for the next window: answers being written, comments on changes and changes
+/// to automations.
 pub(crate) fn leave_typed(window: &Window, cx: &mut App) {
     let Some(root) = window.root::<Root>().flatten() else {
         return;
@@ -26,18 +27,35 @@ pub(crate) fn leave_typed(window: &Window, cx: &mut App) {
     for chat in chats {
         chat.update(cx, |chat, cx| chat.leave_answers(cx));
     }
+    let shells: Vec<_> = root.read(cx).shells().cloned().collect();
+    for shell in shells {
+        let shell = shell.read(cx);
+        // Without the panel those it would take up are still left.
+        if shell.changes.is_some() {
+            let (host, comments) = (shell.host.id().clone(), shell.kept_comments(cx));
+            crate::kept::leave_comments(&host, comments, cx);
+        }
+    }
     let automations = root.read(cx).unsaved_automations(cx);
     crate::kept::leave_automations(automations, cx);
 }
 
 impl Root {
-    /// What the window holds typed: of this machine all, and of others the
-    /// changes to automations.
+    /// What the window's views hold typed that [`crate::kept`] keeps: of a
+    /// server's only the comments and the changes to automations. A panel
+    /// with none says so.
     pub(crate) fn typed(&self, cx: &App) -> Unsaved {
-        Unsaved {
+        let mut typed = Unsaved {
             automations: self.unsaved_automations(cx),
             ..self.shell().read(cx).typed(cx)
+        };
+        for shell in self.shells().map(|shell| shell.read(cx)) {
+            if shell.changes.is_some() {
+                let comments = shell.kept_comments(cx).unwrap_or_default();
+                typed.put_comments(shell.host.id(), comments);
+            }
         }
+        typed
     }
 
     fn unsaved_automations(&self, cx: &App) -> Vec<(String, AutomationDraft)> {
@@ -57,18 +75,39 @@ impl Shell {
         (self.slots.values().filter_map(|slot| slot.chat.as_ref())).chain(self.loose_chat.as_ref())
     }
 
-    /// What the chats and the changes panel hold typed. The drafts are
-    /// [`Actions`]'.
-    pub(crate) fn typed(&self, cx: &App) -> Unsaved {
+    fn kept_comments(&self, cx: &App) -> Option<crate::changes::KeptComments> {
+        let changes = self.changes.as_ref()?;
+        changes.view.read(cx).kept_comments(changes.open, cx)
+    }
+
+    /// Has what the changes panel holds of comments on disk soon, as it may
+    /// have changed.
+    pub(super) fn keep_comments(&mut self, cx: &mut Context<Self>) {
+        let Some(changes) = self.changes.as_mut().filter(|c| c.keeping.is_none()) else {
+            return;
+        };
+        changes.keeping = Some(cx.spawn(async move |this, cx| {
+            (cx.background_executor())
+                .timer(crate::actions::draft::SAVE_DELAY)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(changes) = &mut this.changes {
+                    changes.keeping = None;
+                }
+                let (host, comments) = (this.host.id().clone(), this.kept_comments(cx));
+                crate::kept::keep_comments(&host, comments, cx);
+            });
+        }));
+    }
+
+    /// What the chats hold typed. The drafts are [`Actions`]'.
+    fn typed(&self, cx: &App) -> Unsaved {
         let answers = self.mounted_chats().filter_map(|chat| {
             let chat = chat.read(cx);
             Some((chat.session(), chat.kept_answers(cx)?))
         });
         Unsaved {
             answers: answers.collect(),
-            comments: (self.changes.as_ref())
-                .and_then(|c| c.view.read(cx).kept_comments(c.open, cx)),
-            automations: Vec::new(),
             ..Default::default()
         }
     }
@@ -100,9 +139,6 @@ impl Shell {
         if (self.renaming.as_ref()).is_some_and(|r| r.editor.read(cx).text() != r.initial) {
             return Some("the name you are typing is entered");
         }
-        if self.devices.saves_video(cx) {
-            return Some("the video of the device is saved");
-        }
         let adding_folder = (self.settings.as_ref())
             .is_some_and(|s| s.view.read(cx).adding_folder(cx))
             || (self.chooser.as_ref())
@@ -111,8 +147,8 @@ impl Shell {
         adding_folder.then_some("the folder you are adding is entered or dismissed")
     }
 
-    /// Whether a remote host's shell has something typed that isn't in a
-    /// draft. [`crate::kept`] keeps only the local host's.
+    /// Whether a remote host's shell has something typed that is neither in
+    /// a draft nor a comment. [`crate::kept`] keeps only the local host's.
     pub(crate) fn typed_on_remote(&self, cx: &App) -> bool {
         !self.host.id().is_local() && !self.typed(cx).is_empty()
     }

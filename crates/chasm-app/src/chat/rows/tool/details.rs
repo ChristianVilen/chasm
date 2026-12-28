@@ -192,9 +192,7 @@ impl ChatView {
             _ if patch.is_some() => {}
             // A call yet to run has no output to wait for.
             ToolState::Running if pending => {}
-            ToolState::Running | ToolState::Waiting | ToolState::Queued => {
-                out.push(note("No output yet.", style::faint()))
-            }
+            ToolState::Running => out.push(note("No output yet.", style::faint())),
             ToolState::Done | ToolState::Failed => {
                 out.push(note("No output.", style::faint()))
             }

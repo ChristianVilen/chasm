@@ -196,6 +196,45 @@ pub(crate) fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -
         )
 }
 
+/// What a checkbox shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Check {
+    On,
+    Off,
+    /// Some of what it stands for is on.
+    Some,
+}
+
+impl From<bool> for Check {
+    fn from(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
+}
+
+/// The box of a checkbox.
+pub(crate) fn check_box(check: Check) -> gpui::Div {
+    let glyph = match check {
+        Check::On => Some(Icon::Check),
+        Check::Some => Some(Icon::Minus),
+        Check::Off => None,
+    };
+    div()
+        .size(style::r(14.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R4)
+        .border_1()
+        .map(|b| match glyph {
+            Some(glyph) => b
+                .border_color(style::accent())
+                .bg(style::accent())
+                .child(icon(glyph, style::icon::I10).text_color(style::on_accent())),
+            None => b.border_color(style::edge()).bg(style::bg()),
+        })
+}
+
 /// A checkbox with its label and, if it has one, the key that toggles it.
 pub(crate) fn checkbox(
     id: &'static str,
@@ -212,26 +251,7 @@ pub(crate) fn checkbox(
         .ty(style::ty::LABEL)
         .text_color(style::muted())
         .hover(|s| s.text_color(style::text()))
-        .child(
-            div()
-                .debug_selector(move || format!("{id}-box"))
-                .size(style::r(14.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(style::radius::R4)
-                .border_1()
-                .map(|b| {
-                    if checked {
-                        b.border_color(style::accent()).bg(style::accent()).child(
-                            icon(Icon::Check, style::icon::I10).text_color(style::on_accent()),
-                        )
-                    } else {
-                        b.border_color(style::edge()).bg(style::bg())
-                    }
-                }),
-        )
+        .child(check_box(checked.into()).debug_selector(move || format!("{id}-box")))
         // Shrinks, so that a long label goes on on the next line.
         .child(div().min_w_0().child(label.into()))
         .children(key.map(|k| kbd(k, Look::Quiet)))

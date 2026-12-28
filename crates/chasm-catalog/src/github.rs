@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 mod follow;
+pub mod threads;
 mod watch;
 pub use follow::*;
 pub use watch::*;
@@ -36,6 +37,8 @@ use crate::proc::Run;
 /// gh's answer for a batch is a few kilobytes per branch, its checks'
 /// names and links most of it.
 const STDOUT_CAP: usize = 16 * 1024 * 1024;
+/// The failure of a `gh` that printed more.
+const INCOMPLETE: &str = "gh's output is incomplete";
 /// Pull requests read per branch and repository; a branch name reused
 /// across forks may have several.
 const PER_BRANCH: usize = 10;
@@ -785,7 +788,19 @@ pub enum GhError {
     Missing,
     /// `gh` has no credentials for the named host, or they were refused.
     Unauthenticated(String),
-    /// Anything else: the network, a timeout, a rate limit, bad output.
+    /// The account can't see what was asked for, as gh says it.
+    NoAccess(String),
+    /// The organisation asked about wants the account to sign in with it,
+    /// as gh says it, and the page to do that on, if gh named one.
+    OrgSignIn(String, Option<String>),
+    /// GitHub answers the account no more for a while, as gh says it, and
+    /// until when, if that is [known](Self::with_reset).
+    RateLimited(String, Option<i64>),
+    /// GitHub couldn't be reached, as gh says it.
+    Offline(String),
+    /// gh was stopped for taking too long.
+    TimedOut,
+    /// Anything else, bad output among it.
     Failed(String),
 }
 
@@ -794,13 +809,33 @@ impl fmt::Display for GhError {
         match self {
             Self::Missing => f.write_str("gh is not installed"),
             Self::Unauthenticated(host) => write!(f, "gh is not signed in to {host}"),
-            Self::Failed(e) => f.write_str(e),
+            Self::TimedOut => f.write_str("gh timed out"),
+            Self::NoAccess(e)
+            | Self::OrgSignIn(e, _)
+            | Self::RateLimited(e, _)
+            | Self::Offline(e)
+            | Self::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+impl GhError {
+    /// The same, with when a rate limit `host` answered with ends, if it
+    /// says.
+    pub fn with_reset(self, tools: &Tools, gh: &Path, host: &str, timeout: Duration) -> Self {
+        match self {
+            Self::RateLimited(said, _) => {
+                Self::RateLimited(said, limited_until(tools, gh, host, timeout))
+            }
+            error => error,
         }
     }
 }
 
 /// Each lookup's answer: its pull request, `Some(None)` when it has none,
-/// and `None` when GitHub's answer for it is incomplete.
+/// and `None` when GitHub's answer for it is incomplete, or it said that
+/// none of the repositories exists, as it does of those the account can't
+/// see.
 pub type Answers = Vec<Option<Option<PullRequest>>>;
 
 /// Hosts whose GitHub rejected the card's fields in [`query`], such as an
@@ -866,6 +901,34 @@ fn rejects_fields(stdout: &[u8]) -> bool {
         })
 }
 
+/// What gh prints before the page an organisation wants a sign-in on.
+const SIGN_IN_AT: &str = "Authorize in your web browser:";
+
+/// When `host` lets the account of `tools` make GraphQL requests again;
+/// `None` if it has some left or doesn't say. Asking costs none.
+fn limited_until(tools: &Tools, gh: &Path, host: &str, timeout: Duration) -> Option<i64> {
+    #[derive(Deserialize)]
+    struct Limits {
+        resources: Resources,
+    }
+    #[derive(Deserialize)]
+    struct Resources {
+        graphql: Limit,
+    }
+    #[derive(Deserialize)]
+    struct Limit {
+        remaining: i64,
+        /// In Unix seconds.
+        reset: i64,
+    }
+    let out = rest(tools, gh, host, "rate_limit", timeout).ok()?;
+    let limit = (serde_json::from_slice::<Limits>(&out.stdout)
+        .ok()?
+        .resources)
+        .graphql;
+    (out.status.success() && limit.remaining == 0).then_some(limit.reset * 1000)
+}
+
 /// What a `gh` run printed, and how it exited.
 pub(crate) struct GhOutput {
     /// The host the run talked to.
@@ -879,13 +942,38 @@ impl GhOutput {
     /// Why the run failed, for a run that exited unsuccessfully.
     pub fn error(&self) -> GhError {
         if self.status.code() == Some(GH_NO_AUTH) || self.stderr.contains("HTTP 401") {
-            GhError::Unauthenticated(self.host.clone())
+            return GhError::Unauthenticated(self.host.clone());
+        }
+        let said = format!("gh failed ({}): {}", self.status, self.stderr.trim());
+        let says = |any: &[&str]| any.iter().any(|text| self.stderr.contains(text));
+        // A limit is answered with 403 too.
+        if says(&["rate limit"]) {
+            GhError::RateLimited(said, None)
+        } else if says(&[
+            "error connecting to",
+            "dial tcp",
+            "no such host",
+            "network is unreachable",
+            "TLS handshake timeout",
+            "i/o timeout",
+            "connection reset by peer",
+        ]) {
+            GhError::Offline(said)
+        } else if says(&["SAML enforcement", SIGN_IN_AT]) {
+            let url = (self.stderr.lines())
+                .find_map(|line| line.split_once(SIGN_IN_AT))
+                .map(|(_, url)| url.trim().to_owned())
+                .filter(|url| url.starts_with("https://"));
+            GhError::OrgSignIn(said, url)
+        } else if says(&[
+            "Could not resolve to a",
+            "HTTP 403",
+            "HTTP 404",
+            "Resource not accessible",
+        ]) {
+            GhError::NoAccess(said)
         } else {
-            GhError::Failed(format!(
-                "gh failed ({}): {}",
-                self.status,
-                self.stderr.trim()
-            ))
+            GhError::Failed(said)
         }
     }
 }
@@ -942,11 +1030,11 @@ fn run_gh(
         .wait(timeout)
         .map_err(|e| GhError::Failed(e.to_string()))?;
     let Some(status) = status else {
-        return Err(GhError::Failed("gh timed out".into()));
+        return Err(GhError::TimedOut);
     };
     let stderr = run.log().text;
     if run.stdout_truncated || !run.stdout_eof {
-        return Err(GhError::Failed("gh's output is incomplete".into()));
+        return Err(GhError::Failed(INCOMPLETE.into()));
     }
     Ok(GhOutput {
         host: host.to_owned(),
@@ -1235,7 +1323,7 @@ pub fn parse(stdout: &[u8], lookups: &[Lookup]) -> Result<Answers, GhError> {
         }
     }
     // A repository GitHub says doesn't exist, or that the user can't see,
-    // has no pull requests to find; any other error leaves it unknown.
+    // adds none to those of the others; any other error leaves it unknown.
     let missing = |alias: &str| {
         response.errors.iter().any(|e| {
             e.kind.as_deref() == Some("NOT_FOUND")
@@ -1258,12 +1346,14 @@ pub fn parse(stdout: &[u8], lookups: &[Lookup]) -> Result<Answers, GhError> {
         .enumerate()
         .map(|(j, lookup)| {
             let mut nodes = Vec::new();
+            let mut any = false;
             for base in &lookup.bases {
                 let i = bases.iter().position(|b| b == &base)?;
                 let alias = format!("r{i}");
                 match data.get(&alias) {
                     Some(serde_json::Value::Null) if missing(&alias) => continue,
                     Some(repo) => {
+                        any = true;
                         let branch = format!("b{j}");
                         if failed(&alias, &branch, repo) {
                             return None;
@@ -1275,7 +1365,7 @@ pub fn parse(stdout: &[u8], lookups: &[Lookup]) -> Result<Answers, GhError> {
                     None => return None,
                 }
             }
-            Some(choose(lookup, nodes))
+            any.then(|| choose(lookup, nodes))
         })
         .collect();
     Ok(answers)
@@ -1975,6 +2065,9 @@ local\t/srv/git/widget.git (fetch)
         let answer = r#"{"data":{"r0":null},"errors":[{"type":"FORBIDDEN","path":["r0"]}]}"#;
         let one = [lookup("acme/widget", "a", &["acme/widget"])];
         assert_eq!(parse(answer.as_bytes(), &one).unwrap(), vec![None]);
+        // Nor is it known of one that is in none the account can see.
+        let answer = answer.replace("FORBIDDEN", "NOT_FOUND");
+        assert_eq!(parse(answer.as_bytes(), &one).unwrap(), vec![None]);
     }
 
     #[test]
@@ -2167,6 +2260,48 @@ echo '{{"data":{{"r0":{{"b0":{{"nodes":[{{"number":7,"url":"https://ghe.example/
             br#"{"data":{"r0":null},"errors":[{"type":"NOT_FOUND","path":["r0"]}]}"#
         ));
         assert!(!rejects_fields(b"gh: not json"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failures_are_told_apart_by_what_gh_prints() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let error = |code: i32, stderr: &str| {
+            GhOutput {
+                host: "github.com".into(),
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: Vec::new(),
+                stderr: stderr.into(),
+            }
+            .error()
+        };
+        let auth = "To get started with GitHub CLI, please run:  gh auth login";
+        for (code, stderr) in [(4, auth), (1, "gh: Bad credentials (HTTP 401)")] {
+            assert_eq!(
+                error(code, stderr),
+                GhError::Unauthenticated("github.com".into())
+            );
+        }
+        for stderr in [
+            "Post \"https://api.github.com/graphql\": proxyconnect tcp: dial tcp \
+             127.0.0.1:9: connect: connection refused",
+            "error connecting to nosuch.invalid\ncheck your internet connection or \
+             https://githubstatus.com",
+            "read tcp 10.0.0.2:5123->140.82.121.6:443: i/o timeout",
+        ] {
+            assert!(matches!(error(1, stderr), GhError::Offline(_)), "{stderr}");
+        }
+        let gone = "gh: Could not resolve to a Repository with the name 'github/none'.";
+        assert!(matches!(error(1, gone), GhError::NoAccess(_)));
+        let limited = "gh: API rate limit exceeded for user ID 1. (HTTP 403)";
+        assert!(matches!(error(1, limited), GhError::RateLimited(..)));
+        let saml = "gh: Resource protected by organization SAML enforcement. You must grant \
+                    your OAuth token access to this organization. (HTTP 403)";
+        assert!(matches!(error(1, saml), GhError::OrgSignIn(_, None)));
+        let page = "https://github.com/orgs/acme/sso?authorization_request=A1";
+        let named = format!("{saml}\nAuthorize in your web browser: {page}\n");
+        assert!(matches!(error(1, &named), GhError::OrgSignIn(_, Some(url)) if url == page));
+        assert!(matches!(error(1, "gh: HTTP 502"), GhError::Failed(_)));
     }
 
     #[test]

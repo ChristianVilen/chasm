@@ -786,7 +786,8 @@ impl SessionPub {
             | Topic::Workspace {}
             | Topic::Jobs {}
             | Topic::StatusBar {}
-            | Topic::Devices {} => {
+            | Topic::Devices {}
+            | Topic::PullReview { .. } => {
                 unreachable!("global topics")
             }
         }
@@ -1981,7 +1982,6 @@ mod tests {
             name: "Write".into(),
             input: serde_json::json!({ "content": "é".repeat(1 << 20), "path": "a" }),
             live_tail: None,
-            waited_ms: 0,
             result: Some(chasm_model::ToolResult {
                 outcome: chasm_model::ToolOutcome::Success,
                 preview: String::new(),

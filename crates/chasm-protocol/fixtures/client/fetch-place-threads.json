@@ -1,0 +1,53 @@
+{
+  "Fetch": {
+    "req": 18,
+    "what": {
+      "PlaceThreads": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        },
+        "pull": {
+          "host": "github.com",
+          "owner": "acme",
+          "name": "billing",
+          "number": 219
+        },
+        "head": "8c7e5a667f1b771847fe88c01c3de34413a1b220",
+        "base": "1f7a7a472abf3dd9643fd615f6da379c4acb3e3a",
+        "threads": [
+          {
+            "thread": "PRRT_1",
+            "path": "src/round.rs",
+            "on": {
+              "Lines": {
+                "side": "New",
+                "start": 8,
+                "line": 9,
+                "hunk": "@@ -4,2 +4,3 @@\n }\n+  return cents;"
+              }
+            }
+          },
+          {
+            "thread": "PRRT_2",
+            "path": "src/round.rs",
+            "on": {
+              "Lines": {
+                "side": "Old",
+                "line": 13,
+                "hunk": "@@ -13 +13 @@\n-x"
+              }
+            }
+          },
+          {
+            "thread": "PRRT_3",
+            "path": "src/lib.rs",
+            "on": {
+              "File": {}
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1787,6 +1787,7 @@ impl Actor {
             }
             Msg::ControlChanged => {
                 self.publish.control_changed();
+                self.tell_queue_moved();
                 // Loaded, so its facts are published.
                 if let Err(e) = self.load() {
                     eprintln!("chasmd: session {}: {e}", self.session);
@@ -1797,6 +1798,7 @@ impl Actor {
                     eprintln!("chasmd: session {}: {e}", self.session);
                 }
                 self.publish.control_changed();
+                self.tell_queue_moved();
                 // The session's harness may have changed, or its list of
                 // commands gone stale.
                 self.refresh_catalog(self.publish.app_watches_live());
@@ -1804,6 +1806,12 @@ impl Actor {
                 // Behind the facts just sent.
                 let _ = self.engine.out.global.send(GlobalMsg::Ack(ack));
             }
+        }
+    }
+
+    fn tell_queue_moved(&self) {
+        if let Ok(id) = self.session.parse() {
+            let _ = self.engine.out.global.send(GlobalMsg::QueueMoved(id));
         }
     }
 

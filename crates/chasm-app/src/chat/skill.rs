@@ -10,7 +10,7 @@ use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, pr
 
 use super::ChatView;
 use super::model::RowKey;
-use super::rows::{ToolState, Well, ellipsis, plain, toggle};
+use super::rows::{ToolState, Well, ellipsis, plain, toggle, tool_state};
 use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -30,8 +30,6 @@ pub(super) struct Skill<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum State {
-    /// The user is asked whether it may run.
-    Waiting,
     /// The call runs.
     Loading,
     /// The agent called it.
@@ -45,17 +43,12 @@ pub(super) enum State {
 
 impl<'a> Skill<'a> {
     /// A skill call (`ToolKind::Skill`) and its instructions.
-    pub fn of_call(
-        row: &'a TimelineRow,
-        instructions: Option<&'a TimelineRow>,
-        state: ToolState,
-    ) -> Option<Self> {
+    pub fn of_call(row: &'a TimelineRow, instructions: Option<&'a TimelineRow>) -> Option<Self> {
         let ItemBody::ToolCall { input, result, .. } = &row.item.body else {
             return None;
         };
         let field = |key| input.get(key).and_then(|v| v.as_str());
-        let state = match state {
-            ToolState::Waiting | ToolState::Queued => State::Waiting,
+        let state = match tool_state(row.item.status, result.as_ref()) {
             ToolState::Running => State::Loading,
             ToolState::Done => State::Used,
             ToolState::Interrupted => State::Interrupted,
@@ -198,12 +191,6 @@ impl ChatView {
             || skill.instructions.is_some();
         let is_open = opens && self.model.is_open(open);
         let (glyph, verb) = match &skill.state {
-            State::Waiting => (
-                icon(Icon::StatusApproval, style::icon::I12)
-                    .text_color(style::wait())
-                    .into_any_element(),
-                "Waiting to load skill",
-            ),
             State::Loading => (
                 ui::spinner(style::icon::I10, style::working()),
                 "Loading skill",

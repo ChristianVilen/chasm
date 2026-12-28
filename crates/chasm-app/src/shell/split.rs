@@ -25,6 +25,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
+use super::command_popup::Then;
 use super::opening::Stage;
 use super::{Notice, Shell, placeholder, read_only};
 use crate::chat::automations::FromCard;
@@ -398,9 +399,13 @@ impl Shell {
         cx.subscribe(&chat, |this, chat, removed: &chat::QueuedRemoved, cx| {
             let action = super::toasts::ToastAction::RestoreQueued {
                 session: chat.read(cx).session(),
-                prompt: removed.0,
+                prompt: removed.prompt,
             };
-            this.toast("Removed from the queue", Some(action), cx);
+            let says = match removed.says.as_str() {
+                "" => "Removed from the queue".to_owned(),
+                says => format!("Off the queue: {says}"),
+            };
+            this.toast(says, Some(action), cx);
         })
         .detach();
         cx.subscribe(&chat, |this, _, edit: &chat::EditFile, cx| {
@@ -537,14 +542,21 @@ impl Shell {
                 h => format!("Sign in to {}", h.display_name()),
             };
             let (worktree, cwd) = (sign_in.worktree.clone(), sign_in.cwd.clone());
-            this.agent_popup(worktree, cwd, name, sign_in.command.clone(), cx);
+            this.agent_popup(
+                worktree,
+                cwd,
+                name,
+                sign_in.command.clone(),
+                Then::RecheckHarnesses,
+                cx,
+            );
         })
         .detach();
         cx.subscribe(&chat, |this, _, install: &chat::InstallAgent, cx| {
             let name = format!("Install {}", install.harness.display_name());
             let command = crate::harness::typed_in(&install.command);
             let (worktree, cwd) = (install.worktree.clone(), install.cwd.clone());
-            this.agent_popup(worktree, cwd, name, command, cx);
+            this.agent_popup(worktree, cwd, name, command, Then::RecheckHarnesses, cx);
         })
         .detach();
         cx.subscribe(&chat, |this, _, open: &chat::OpenCommand, cx| {
@@ -1875,19 +1887,14 @@ impl Shell {
         // It opens the menu that hands the agent over to another harness.
         let harness = agent.map(|a| {
             let model = chat.and_then(|c| c.read(cx).model_name(cx));
-            let name = a.harness.display_name();
             div()
                 .id(SharedString::from(format!("header-harness-{id}")))
-                // Its mark stays; a name there is no room for wraps below
-                // the line, which is all that shows.
-                .min_w(style::r(14. + 2. * 4.))
+                .min_w_0()
                 .flex_shrink(100.)
-                .h(style::ty::LABEL.line)
                 .overflow_hidden()
                 .flex()
-                .flex_wrap()
-                .content_start()
-                .gap_x(style::space::S6)
+                .items_center()
+                .gap(style::space::S6)
                 .px(style::space::S4)
                 .mx(-style::space::S4)
                 .rounded(style::radius::R4)
@@ -1905,19 +1912,15 @@ impl Shell {
                     style::ty::LABEL,
                     cx,
                 ))
-                .child(div().flex_none().child(name))
-                .children(
-                    model
-                        .clone()
-                        .map(|m| div().flex_none().text_color(style::faint()).child(m)),
-                )
-                .tooltip_beside(move |_, cx| {
-                    let text = match &model {
-                        Some(model) => format!("{name} {model}"),
-                        None => name.to_owned(),
-                    };
-                    crate::tooltip::text(text, cx)
-                })
+                .child(div().min_w_0().truncate().child(a.harness.display_name()))
+                .children(model.map(|m| {
+                    div()
+                        .min_w_0()
+                        .flex_shrink(100.)
+                        .truncate()
+                        .text_color(style::faint())
+                        .child(m)
+                }))
         });
         // An agent that bypasses permissions, or will, says so beside it.
         let bypass = chat.and_then(|c| {
@@ -2127,8 +2130,11 @@ impl Shell {
             })
             .map(|stats| div().flex_none().child(stats));
         let pr = agent
-            .and_then(|a| self.model.pr(a))
-            .map(|pr| sidebar::pr_badge(format!("header-pr-{id}"), pr, true));
+            .and_then(|a| self.model.pr(a).zip(a.worktree.clone()))
+            .map(|(pr, worktree)| {
+                let of = self.host.id().bind(worktree);
+                sidebar::pr_badge(format!("header-pr-{id}"), pr, true, of)
+            });
         // A part that gives way takes its separator with it, so no
         // separator is left beside nothing.
         let with_sep = |part: Stateful<Div>, shrink: f32| {

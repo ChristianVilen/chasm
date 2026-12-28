@@ -24,8 +24,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use chasm_protocol::{
-    DEVICE_UNUSED_MINS, DevicePhase, DeviceProblem, DeviceReport, DeviceSettings, DeviceStep,
-    DeviceSystem, DeviceWait, UnrecordedDevice, WorktreeRef,
+    DEVICE_UNUSED_MINS, DevicePhase, DeviceProblem, DeviceReport, DeviceStep, DeviceSystem,
+    DeviceWait, UnrecordedDevice, WorktreeRef,
 };
 use chasm_run::sample::Pressure;
 use rusqlite::Connection;
@@ -78,10 +78,6 @@ pub(super) struct Timings {
     pub known: Duration,
     /// How often it is seen whether the projects still are what they were.
     pub projects: Duration,
-    /// How long iOS may take to end an app whose permission changed.
-    pub ends: Duration,
-    /// How long a device that is closed may go on taking photos in.
-    pub adds: Duration,
 }
 
 impl Default for Timings {
@@ -95,7 +91,6 @@ impl Default for Timings {
             first_boot: secs(900),
             boot: secs(300),
             shows: crate::test_time::or_env("CHASM_TEST_DEVICE_SHOWS_MS", secs(20)),
-            ends: Duration::from_millis(1500),
             listing: secs(60),
             late: secs(600),
             backoff: [secs(5), secs(30), secs(120), secs(600)],
@@ -104,7 +99,6 @@ impl Default for Timings {
             measure: secs(60),
             known: secs(30),
             projects: secs(15),
-            adds: secs(45),
         }
     }
 }
@@ -140,8 +134,6 @@ pub(super) struct Live {
     pub(super) profile: Option<Profile>,
     /// The physical memory it takes.
     pub(super) memory: Option<u64>,
-    /// How it is set up, as last read. Its location is in the database.
-    pub(super) settings: DeviceSettings,
     /// When its memory was last measured, or began to be.
     pub(super) measured: Instant,
 }
@@ -971,8 +963,6 @@ impl Core {
                         used_ms: now,
                         problem: None,
                         profile: None,
-                        location: None,
-                        launched: None,
                     };
                     store::add_device(&db, &device)?;
                     id
@@ -1289,7 +1279,6 @@ impl Live {
             ready: Instant::now(),
             profile: None,
             memory: None,
-            settings: DeviceSettings::default(),
             measured: Instant::now(),
         }
     }

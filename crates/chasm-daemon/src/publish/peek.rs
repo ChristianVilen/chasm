@@ -395,7 +395,6 @@ pub(in crate::publish) mod tests {
             result: None,
             ended_ms: None,
             live_tail: None,
-            waited_ms: 0,
         };
         item(
             ItemId::tool(RunSeq(1), &format!("t{n}")),

@@ -143,7 +143,6 @@ impl ChangesView {
                 _ if wide => d.flex_1().min_h_0(),
                 // Its height is told at the first frame.
                 None => d
-                    .flex_none()
                     .h(style::r(content + 1.))
                     .max_h(match panel > px(0.) {
                         true => (panel * AUTO_SHARE).into(),
@@ -153,7 +152,6 @@ impl ChangesView {
                 // Never taller than its rows, nor kept taller by its
                 // least; the line keeps the share between the two.
                 Some(share) => d
-                    .flex_none()
                     .h(relative(share))
                     .max_h(style::r(content + 1.))
                     .min_h(style::r(content.min(tree_split::least_height()))),
@@ -277,7 +275,6 @@ impl ChangesView {
                 let index = *index;
                 let file = &self.files()[index];
                 let on = self.viewing.is_none() && self.current() == Some(index);
-                let commented = self.comments_on(&file.path).count();
                 let whitespace_only = self.ignore_whitespace && file.whitespace_only;
                 let conflict = self.conflicted(&file.path);
                 let (letter, color) = self.status_mark(file);
@@ -317,14 +314,7 @@ impl ChangesView {
                     )
                     .children(self.discard_file_button("row", index, &group, cx))
                     .child(self.copy_path_button(index, &group, cx))
-                    .when(commented > 0, |d| {
-                        d.child(
-                            div()
-                                .text_color(style::accent())
-                                .child(format!("● {commented}"))
-                                .beside(style::ty::CAPTION, style::ty::LABEL),
-                        )
-                    })
+                    .children(self.waiting_on(&file.path))
                     .when(whitespace_only, |d| {
                         d.child(
                             div()
@@ -351,6 +341,9 @@ impl ChangesView {
                     .children(crate::dev_control::maybe_target(|| {
                         format!("diff-file-{index}")
                     }))
+                    .children(crate::dev_control::maybe_target(|| {
+                        format!("diff-name-{}", basename(&file.path))
+                    }))
                     .children(
                         crate::dev_control::when_enabled(|| {
                             (on && matches!(
@@ -368,6 +361,9 @@ impl ChangesView {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pointed(Some(Area::Files));
+                        this.threads.to_first = false;
+                        // The keys go on from this file.
+                        this.marked = None;
                         this.select(index, cx)
                     }))
                     .into_any_element()
@@ -499,8 +495,9 @@ impl ChangesView {
         index: usize,
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-            cx.stop_propagation();
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            // The menu gives the keys back to who has them now.
+            this.press_apart(event, window, cx);
             if let Some(file) = this.file_target(index, cx) {
                 let at = event.position;
                 cx.emit(ChangesEvent::FileMenu(FileMenuRequested { file, at }));

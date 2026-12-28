@@ -20,7 +20,7 @@ use crate::shell::MomentPicture;
 use crate::style::{self, Pressable as _, Typed as _};
 use crate::sync::{Lease, SyncHub};
 
-/// The card's height, in design pixels: the same with and without a picture.
+/// The card's height, in design pixels: the same before its picture comes.
 const HEIGHT: f32 = 84.;
 
 /// The chat asks its host to show its worktree's device as it was at a time
@@ -79,12 +79,10 @@ impl Devices {
 }
 
 /// The commands of `chasm device` after which the screen says something.
-const SEEN: [&str; 24] = [
+const SEEN: [&str; 16] = [
     "look",
     "screenshot",
     "tap",
-    "drag",
-    "pinch",
     "type",
     "press",
     "scroll",
@@ -98,29 +96,10 @@ const SEEN: [&str; 24] = [
     "reset",
     "install",
     "open",
-    "appearance",
-    "text-size",
-    "permission",
-    "location",
-    "add-photos",
-    "quit",
 ];
 
 /// Those of them that only show what is there.
 const LOOKS: [&str; 4] = ["look", "screenshot", "install", "open"];
-
-/// Whether the last of them in `command`, of which the card tells, changes
-/// what the screen shows. What was waited for may be there only for a moment.
-fn changes(command: &str) -> bool {
-    let last = std::cell::Cell::new(false);
-    runs(command, |verb| {
-        if SEEN.contains(&verb) {
-            last.set(verb != "wait" && !LOOKS.contains(&verb));
-        }
-        false
-    });
-    last.get()
-}
 
 /// The exit code of a command that found no device to use.
 const NO_DEVICE: u8 = 7;
@@ -165,10 +144,10 @@ fn came(line: &str, within: Option<&str>) -> String {
     };
     let limit = |word: &str| within.map_or(String::new(), |time| format!(" {word} {time}"));
     match (what.strip_suffix("\" gone"), held) {
-        (Some(what), true) => format!("{what}\" left the screen"),
-        (Some(what), false) => format!("{what}\" is still on the screen{}", limit("after")),
-        (None, true) => format!("{what} appeared on the screen"),
-        (None, false) => format!("Waited{} for {what}, which didn't come", limit("up to")),
+        (Some(what), true) => format!("{what}\" is gone"),
+        (Some(what), false) => format!("{what}\" is still there{}", limit("after")),
+        (None, true) => format!("{what} appeared"),
+        (None, false) => format!("{what} didn't appear{}", limit("within")),
     }
 }
 
@@ -190,8 +169,8 @@ fn done_at(item: &Item) -> Option<u64> {
     done(item).map(|(at, ..)| at)
 }
 
-/// The same, the command, and what was said of it.
-fn done(item: &Item) -> Option<(u64, &str, Report)> {
+/// The same, whether it [`acts`], and what was said of it.
+fn done(item: &Item) -> Option<(u64, bool, Report)> {
     let ItemBody::ToolCall {
         tool: ToolKind::Bash,
         input,
@@ -207,7 +186,7 @@ fn done(item: &Item) -> Option<(u64, &str, Report)> {
         return None;
     }
     let report = Report::of(&result.preview)?;
-    Some(((*ended).max(0) as u64, command, report))
+    Some(((*ended).max(0) as u64, acts(command), report))
 }
 
 /// When the last device command of the turn that `reply` ends was done.
@@ -299,15 +278,13 @@ impl ChatView {
         if !self.devices.on {
             return None;
         }
-        let (at, command, mut report) = done(item)?;
+        let (at, acted, mut report) = done(item)?;
         let then = self
             .worktree()
-            .map(|w| crate::shell::then(&w.path, at, changes(command), cx))
+            .map(|w| crate::shell::then(&w.path, at, cx))
             .unwrap_or_default();
-        // What is clicked is what the picture shows.
-        let at = then.at.unwrap_or(at);
         // The system's report can come after the command's answer.
-        let crash = then.crash.filter(|_| acts(command));
+        let crash = then.crash.filter(|_| acted);
         if let Some(crash) = &crash {
             report.crashed(crash);
         }
@@ -320,55 +297,25 @@ impl ChatView {
             }
             _ => "Look back at this moment on the device".into(),
         };
-        // A box only for a picture: one on its way holds its place, shaped
-        // as a phone's screen, so what is said of it stays put as it comes.
-        let slot = || {
-            div()
-                .flex_none()
-                .h_full()
-                .w(style::r(56.))
-                .flex()
-                .items_center()
-                .justify_center()
-        };
-        let boxed = || {
-            slot()
-                .rounded(style::radius::R4)
-                .overflow_hidden()
-                .border(px(1.))
-                .border_color(style::border())
-                .bg(style::well())
-        };
         let picture = match then.still {
-            MomentPicture::There(image) => {
-                Some(boxed().child(img(image).size_full().object_fit(ObjectFit::Contain)))
-            }
-            MomentPicture::KeptOut(_) => {
-                Some(boxed().child(icon(Icon::Lock, style::icon::I14).text_color(style::faint())))
-            }
-            MomentPicture::Coming => Some(
-                slot().child(
-                    div()
-                        .h_full()
-                        .w(style::r(33.))
-                        .rounded(style::radius::R4)
-                        .bg(style::well()),
-                ),
-            ),
-            MomentPicture::None => None,
+            MomentPicture::There(image) => img(image)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            other => icon(
+                match other {
+                    MomentPicture::KeptOut(_) => Icon::Lock,
+                    _ => Icon::Device,
+                },
+                style::icon::I14,
+            )
+            .text_color(style::faint())
+            .into_any_element(),
         };
-        // As many lines as the card has room for.
-        let (says, expected, error) = match (&report.expected, &report.error) {
-            (None, None) => (4, 0, 0),
-            (Some(_), None) => (1, 3, 0),
-            (None, Some(_)) => (1, 0, 3),
-            (Some(_), Some(_)) => (1, 1, 2),
-        };
-        let line = |text: String, lines, color| {
+        let line = |text: String, color| {
             div()
                 .w_full()
-                .line_clamp(lines)
-                .text_ellipsis()
+                .truncate()
                 .text_color(color)
                 .child(SharedString::from(text))
         };
@@ -389,7 +336,21 @@ impl ChatView {
                 .tinted()
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ShowOnDevice(at))))
-                .children(picture)
+                .child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .w(style::r(56.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(style::radius::R4)
+                        .overflow_hidden()
+                        .border(px(1.))
+                        .border_color(style::border())
+                        .bg(style::well())
+                        .child(picture),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -399,13 +360,12 @@ impl ChatView {
                         .ty(style::ty::LABEL)
                         .children((!report.says.is_empty()).then(|| {
                             let color = if failed { style::fail() } else { style::text() };
-                            line(report.says, says, color)
+                            line(report.says, color)
                         }))
-                        .children(report.expected.map(|(text, held)| {
-                            let came = came(&text, report.waited.as_deref());
-                            line(came, expected, good(held))
+                        .children(report.expected.map(|(says, held)| {
+                            line(came(&says, report.waited.as_deref()), good(held))
                         }))
-                        .children(report.error.map(|text| line(text, error, style::fail()))),
+                        .children(report.error.map(|says| line(says, style::fail()))),
                 )
                 .into_any_element(),
         )
@@ -437,10 +397,6 @@ mod tests {
         }
         assert!(acts("chasm device tap e12"));
         assert!(!acts("chasm device look; chasm device screenshot"));
-        assert!(changes("chasm device look; chasm device quit a.b"));
-        assert!(!changes(
-            "chasm device tap e1 && chasm device wait --expect Hi"
-        ));
     }
 
     #[test]
@@ -453,7 +409,7 @@ mod tests {
             (report.says, came(&line, report.waited.as_deref()))
         };
         let rice = "Expected \"Rice\": no.";
-        let missed = "Waited up to 3 s for \"Rice\", which didn't come";
+        let missed = "\"Rice\" didn't appear within 3 s";
         for (says, left) in [
             ("It didn't come within 3 s.", ""),
             ("Done, but what you expected didn't come within 3 s.", ""),
@@ -468,7 +424,7 @@ mod tests {
             "It didn't come within 2.5 s.",
             "Expected \"Wait\" gone: no.",
         );
-        assert_eq!(gone.1, "\"Wait\" is still on the screen after 2.5 s");
+        assert_eq!(gone.1, "\"Wait\" is still there after 2.5 s");
         // What doesn't say what was waited for stays as it is.
         assert_eq!(
             says("[device 3] It didn't come within 3 s.\n").unwrap(),
@@ -496,7 +452,6 @@ mod tests {
                 }),
                 ended_ms: Some(1000),
                 live_tail: None,
-                waited_ms: 0,
             },
             ..super::super::tests::reply(1, "", chasm_model::ItemStatus::Complete).item
         };

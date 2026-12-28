@@ -752,6 +752,7 @@ impl Shell {
             snapshot: &sample,
             project,
             group,
+            host: self.host.id(),
             model: &self.model,
             listed: self.outside_processes,
             told: Some(res::Told {
@@ -785,6 +786,7 @@ impl Shell {
             snapshot: &*Latest::get(cx)?,
             project,
             group,
+            host: self.host.id(),
             model: &self.model,
             listed: self.outside_processes,
             told: None,

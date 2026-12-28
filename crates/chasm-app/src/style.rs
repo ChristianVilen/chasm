@@ -248,6 +248,21 @@ pub fn prompt_markup(zoom: f32) -> chasm_markup_view::MarkupStyle {
     s.zoomed(zoom)
 }
 
+/// Markdown in the card of a review comment: [`prompt_markup`] in the size
+/// of the user's own comments, with the language over code.
+pub fn review_markup(zoom: f32) -> chasm_markup_view::MarkupStyle {
+    let (body, code) = (ty::UI, ty::CAPTION);
+    let mut s = prompt_markup(1.);
+    s.text_size = design_px(body.size);
+    s.line_height = body.line.0 / body.size.0;
+    s.text_features = body.features();
+    s.text_color = text2().into();
+    s.code_header = chat_markup(true, 1.).code_header;
+    s.code_text_size = design_px(code.size);
+    s.code_line_height = code.line.0 / code.size.0;
+    s.zoomed(zoom)
+}
+
 /// The ring and long drop shadow under a modal sheet or picker.
 pub(crate) fn modal_shadow() -> Vec<gpui::BoxShadow> {
     vec![

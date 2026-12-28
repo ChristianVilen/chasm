@@ -4,18 +4,13 @@
 use std::time::Instant;
 
 use chasm_device_protocol::{Actor, Button, Capabilities, Orientation, Point as DevicePoint};
-use chasm_protocol::{
-    DEVICE_TEXT_SIZE, DEVICE_TEXT_SIZES, DeviceAppearance, DeviceFeature, DeviceSetting,
-    DeviceSettings,
-};
+use chasm_protocol::DeviceFeature;
 use chasm_ui::menu::{Leads, MenuItem, MenuPanel, MenuTrigger as _, anchored_menu, menu_panel};
-use chasm_ui::scroll_edges::scroll_edges;
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    Anchor, Bounds, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, Focusable as _,
-    FontWeight, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
-    Pixels, Render, Rgba, ScrollDelta, ScrollEvent, SharedString, Stateful, Window, canvas, div,
-    fill, point, prelude::*, px, size,
+    Anchor, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Render, Rgba, ScrollDelta, ScrollEvent,
+    SharedString, Stateful, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
 use super::fitting::Fitting;
@@ -29,15 +24,11 @@ use super::rim::{self, Rim};
 use super::text::{DeviceInput, byte_offset};
 use super::timeline::Room;
 use super::way::Says;
-use super::{
-    CloseLink, DeviceEvent, DevicePane, KEY_CONTEXT, LINK_CONTEXT, Leave, Menu, OpenLink, Shot,
-    by_hand::{self, Row, Takes},
-};
+use super::{DeviceEvent, DevicePane, KEY_CONTEXT, Leave, Menu, Shot};
 use crate::chat::ui;
 use crate::dev_control::maybe_target;
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
-use crate::shell::browser::{note_shadows, trouble};
 use crate::style::{self, Typed as _};
 
 /// The least space around the device, in design pixels.
@@ -83,13 +74,6 @@ enum Pick {
     LookBack,
     AddScreenshot,
     CopyScreenshot,
-    Relaunch,
-    OpenLink,
-    Look(DeviceAppearance),
-    /// One of [`DEVICE_TEXT_SIZES`].
-    TextSize(&'static str),
-    ClearLocation,
-    Defaults,
     /// Goes to another menu in this one's place.
     Menu(Menu),
 }
@@ -97,117 +81,19 @@ enum Pick {
 /// The features `off` on the device, by what they are and the name that
 /// keeps them.
 fn off_items(off: &[DeviceFeature]) -> Vec<MenuItem<Pick>> {
-    let back = back("iOS features left out");
-    // A heading is cut short where it is long.
-    let why = [
-        "Left out to save memory. Turn on",
-        "what your app needs in .chasm.yaml",
-    ]
-    .map(MenuItem::heading);
+    let back = MenuItem::action("Turned off to save memory", Pick::Menu(Menu::More))
+        .icon(Icon::ChevronLeft.path(), 14.)
+        .leads(Leads::Back);
+    let keep = MenuItem::heading("To turn one on, list its name under devices.keep in .chasm.yaml");
     let feature = |f: &DeviceFeature| {
         MenuItem::action(crate::fmt::capitalised(&f.what), Pick::Menu(Menu::Off))
             .detail(f.name.clone())
             .enabled(false)
     };
-    [back, MenuItem::separator()]
+    [back, MenuItem::separator(), keep]
         .into_iter()
-        .chain(why)
         .chain(off.iter().map(feature))
         .collect()
-}
-
-/// The way back from a menu that is a level in.
-fn back(label: &'static str) -> MenuItem<Pick> {
-    MenuItem::action(label, Pick::Menu(Menu::More))
-        .icon(Icon::ChevronLeft.path(), 14.)
-        .leads(Leads::Back)
-}
-
-/// How a device looks, with what is `set` checked.
-fn appearance_items(set: &DeviceSettings) -> Vec<MenuItem<Pick>> {
-    const LARGER: &str = "accessibility-";
-    let look = |label: &'static str, to| {
-        MenuItem::action(label, Pick::Look(to)).checked(set.appearance == Some(to))
-    };
-    let size = |to: &'static str| {
-        let label = match to.trim_start_matches(LARGER) {
-            "extra-small" => "Extra small",
-            "small" => "Small",
-            "medium" => "Medium",
-            "large" => "Large",
-            "extra-large" => "Extra large",
-            "extra-extra-large" => "2× extra large",
-            _ => "3× extra large",
-        };
-        let item = MenuItem::action(label, Pick::TextSize(to));
-        match to == DEVICE_TEXT_SIZE {
-            true => item.detail("default"),
-            false => item,
-        }
-        .checked(set.text_size.as_deref() == Some(to))
-    };
-    let (larger, usual): (Vec<_>, Vec<_>) =
-        (DEVICE_TEXT_SIZES.into_iter()).partition(|to| to.starts_with(LARGER));
-    let mut items = vec![
-        back("Appearance"),
-        MenuItem::separator(),
-        look("Light", DeviceAppearance::Light),
-        look("Dark", DeviceAppearance::Dark),
-        MenuItem::separator(),
-        MenuItem::heading("Text size"),
-    ];
-    items.extend(usual.into_iter().map(size));
-    items.push(MenuItem::heading("Accessibility sizes"));
-    items.extend(larger.into_iter().map(size));
-    items
-}
-
-/// What the user can do to the device other than on its screen.
-fn setup_items(set: &DeviceSettings, relaunches: bool) -> Vec<MenuItem<Pick>> {
-    let mut items = vec![
-        MenuItem::action("Relaunch app", Pick::Relaunch).enabled(relaunches),
-        MenuItem::action("Open link…", Pick::OpenLink),
-        MenuItem::action("Appearance", Pick::Menu(Menu::Appearance)).leads(Leads::In),
-    ];
-    if let Some(place) = set.location {
-        let clear = MenuItem::action("Clear location", Pick::ClearLocation);
-        items.push(clear.detail(place.to_string()));
-    }
-    if !by_hand::to_defaults(set).is_empty() {
-        items.push(MenuItem::action("Back to defaults", Pick::Defaults));
-    }
-    items.push(MenuItem::separator());
-    items
-}
-
-/// The device's own buttons, and its keyboard.
-fn button_items() -> Vec<MenuItem<Pick>> {
-    let press = |label: &'static str, button| MenuItem::action(label, Pick::Press(button));
-    vec![
-        back("Buttons"),
-        MenuItem::separator(),
-        press("Home", Button::Home),
-        press("Side button", Button::Lock),
-        press("Volume up", Button::VolumeUp),
-        press("Volume down", Button::VolumeDown),
-        MenuItem::separator(),
-        // One key, which the device takes as either.
-        press("Show or hide keyboard", Button::Keyboard),
-    ]
-}
-
-/// The ways to hold the device, with the one it is `turned` to checked.
-fn rotate_items(turned: Orientation) -> Vec<MenuItem<Pick>> {
-    let turn =
-        |label: &'static str, to| MenuItem::action(label, Pick::Turn(to)).checked(to == turned);
-    vec![
-        back("Rotate"),
-        MenuItem::separator(),
-        turn("Portrait", Orientation::Portrait),
-        turn("Landscape left", Orientation::LandscapeLeft),
-        turn("Landscape right", Orientation::LandscapeRight),
-        turn("Upside down", Orientation::PortraitUpsideDown),
-    ]
 }
 
 /// The menu of `able` with all the toolbar has, which hides what a narrow
@@ -215,6 +101,7 @@ fn rotate_items(turned: Orientation) -> Vec<MenuItem<Pick>> {
 fn menu_items(
     able: Option<&Capabilities>,
     past: bool,
+    turned: Orientation,
     off: &[DeviceFeature],
 ) -> Vec<MenuItem<Pick>> {
     use chasm_device_protocol::Availability::Available;
@@ -232,13 +119,44 @@ fn menu_items(
         item("Add screenshot to chat", Pick::AddScreenshot, shots),
         item("Copy screenshot", Pick::CopyScreenshot, shots),
         MenuItem::separator(),
-        item("Buttons", Pick::Menu(Menu::Buttons), buttons).leads(Leads::In),
-        item("Rotate", Pick::Menu(Menu::Rotate), rotation).leads(Leads::In),
+        MenuItem::heading("Press"),
     ];
+    items.extend(
+        [
+            ("Home", Button::Home),
+            ("Side button", Button::Lock),
+            ("Volume up", Button::VolumeUp),
+            ("Volume down", Button::VolumeDown),
+        ]
+        .map(|(label, button)| item(label, Pick::Press(button), buttons)),
+    );
+    // One key, which the device takes as either.
+    items.push(MenuItem::separator());
+    items.push(item(
+        "Show or hide keyboard",
+        Pick::Press(Button::Keyboard),
+        buttons,
+    ));
+    items.push(MenuItem::separator());
+    items.push(MenuItem::heading("Rotate"));
+    items.extend(
+        [
+            ("Portrait", Orientation::Portrait),
+            ("Landscape left", Orientation::LandscapeLeft),
+            ("Landscape right", Orientation::LandscapeRight),
+            ("Upside down", Orientation::PortraitUpsideDown),
+        ]
+        .map(|(label, to)| MenuItem {
+            checked: able.is_some() && to == turned,
+            ..item(label, Pick::Turn(to), rotation)
+        }),
+    );
     if !off.is_empty() {
         items.push(MenuItem::separator());
         items.push(
-            MenuItem::action("iOS features left out", Pick::Menu(Menu::Off)).leads(Leads::In),
+            MenuItem::action("Features turned off", Pick::Menu(Menu::Off))
+                .detail(off.len().to_string())
+                .leads(Leads::In),
         );
     }
     items
@@ -291,20 +209,12 @@ impl DevicePane {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        // What is beside a menu only puts it away.
-        if chasm_ui::menu::press_closed_menu(cx) {
-            return;
-        }
         if self.inspecting() {
             // The click that brings the window forward chooses nothing.
             if !event.first_mouse {
                 self.inspect_press(event.position, window, cx);
             }
             return;
-        }
-        // What is beside the card only puts it away.
-        if self.by_hand.link.open {
-            return self.close_link(window, cx);
         }
         window.focus(&self.focus, cx);
         // The click that brings the window forward isn't one on the device,
@@ -336,10 +246,9 @@ impl DevicePane {
         self.send_gestures();
     }
 
-    fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn scrolled(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let phase = gesture::Phase::from(event.touch_phase);
-        let usable = self.phase().is_live() && !self.by_hand.link.open;
-        let placed = self.placed.get().filter(|_| usable);
+        let placed = self.placed.get().filter(|_| self.phase().is_live());
         let Some(placed) = placed else { return };
         // The end of a scroll counts wherever the pointer is by then.
         if phase != gesture::Phase::Ended && !placed.body().contains(&event.position) {
@@ -357,44 +266,26 @@ impl DevicePane {
             return;
         }
         let at = placed.to_device(event.position);
-        let was_down = self.gestures.is_down();
         self.gestures
             .scroll(at, delta, phase, notched, Instant::now(), placed.shape);
-        self.take_keys(was_down, window, cx);
         self.send_gestures();
         self.drive_wheel(cx);
     }
 
-    /// Gives the pane the keys as a finger goes down, which takes control.
-    /// Not again while it is down: the user may have gone on elsewhere.
-    fn take_keys(&self, was_down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !was_down && self.gestures.is_down() {
-            window.focus(&self.focus, cx);
-        }
-    }
-
-    fn pinched(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn pinched(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
         let phase = event.phase.into();
-        let usable = self.phase().is_live() && !self.by_hand.link.open;
-        let placed = self.placed.get().filter(|_| usable);
+        let placed = self.placed.get().filter(|_| self.phase().is_live());
         let Some(placed) = placed else { return };
         cx.stop_propagation();
         if event.delta != 0. && !self.touch_works(cx) {
             return;
         }
         let at = placed.to_device(event.position);
-        let was_down = self.gestures.is_down();
         self.gestures.pinch(at, event.delta, phase, placed.shape);
-        self.take_keys(was_down, window, cx);
         self.send_gestures();
     }
 
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
-        // What is done on the device, or with the pane's keys, has them. The
-        // rest leaves them where the user had them.
-        if matches!(pick, Pick::Press(_) | Pick::Turn(_) | Pick::LookBack) {
-            window.focus(&self.focus, cx);
-        }
         match pick {
             Pick::Press(button) => self.press_button(button, cx),
             Pick::Turn(to) => self.rotate(to, cx),
@@ -402,43 +293,8 @@ impl DevicePane {
             Pick::LookBack => self.toggle_looking_back(cx),
             Pick::AddScreenshot => self.screenshot(Shot::Attach(self.chat_id()), cx),
             Pick::CopyScreenshot => self.screenshot(Shot::Copy, cx),
-            Pick::Relaunch => self.relaunch(window, cx),
-            Pick::OpenLink => self.ask_for_link(window, cx),
-            Pick::Look(to) => self.set_appearance(Some(to), window, cx),
-            Pick::TextSize(to) => {
-                let set = DeviceSetting::TextSize { to: to.to_owned() };
-                self.set_by_hand(set, "The text size couldn't be changed", cx)
-            }
-            Pick::ClearLocation => {
-                let set = DeviceSetting::Location { to: None };
-                self.set_by_hand(set, "The location couldn't be cleared", cx)
-            }
-            Pick::Defaults => self.back_to_defaults(cx),
             Pick::Menu(menu) => self.menu = Some(menu),
         }
-    }
-
-    /// Why nothing of the device can be set.
-    pub(super) fn set_blocked(&self) -> Option<&'static str> {
-        (!self.phase().is_live()).then_some("There is no running device here to set up.")
-    }
-
-    /// Sets how the device looks, or with none opens the menu of that.
-    pub(super) fn set_appearance(
-        &mut self,
-        to: Option<DeviceAppearance>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(to) = to else {
-            // The menu is over the live device.
-            self.show_live(window, cx);
-            self.read_settings(cx);
-            self.menu = Some(Menu::Appearance);
-            return cx.notify();
-        };
-        let set = DeviceSetting::Appearance { to };
-        self.set_by_hand(set, "The appearance couldn't be changed", cx)
     }
 
     fn toolbar(&self, live: bool, cx: &Context<Self>) -> Div {
@@ -583,9 +439,8 @@ impl DevicePane {
             )
     }
 
-    /// The menu of the button `owner`. It is closed, and the keys are back
-    /// where they were, by the time a choice is picked, which can open
-    /// another.
+    /// The menu of the button `owner`. It is closed, and the pane has the
+    /// keys again, by the time a choice is picked, which can open another.
     pub(super) fn menu<A: Clone + 'static>(
         owner: &'static str,
         items: &[MenuItem<A>],
@@ -599,6 +454,7 @@ impl DevicePane {
             move |choice, window, cx| {
                 let _ = picks.update(cx, |this, cx| {
                     close(this);
+                    window.focus(&this.focus, cx);
                     pick(this, choice, window, cx);
                     cx.notify();
                 });
@@ -619,16 +475,8 @@ impl DevicePane {
             let able = self.state.as_ref().map(|s| &s.capabilities);
             let off = &self.told.off;
             let items = match menu {
-                Menu::More => {
-                    let set = &self.told.settings;
-                    let mut items = setup_items(set, self.relaunch_blocked().is_none());
-                    items.extend(menu_items(able, self.has_past(), off));
-                    items
-                }
-                Menu::Appearance => appearance_items(&self.told.settings),
+                Menu::More => menu_items(able, self.has_past(), self.orientation(), off),
                 Menu::Off => off_items(off),
-                Menu::Buttons => button_items(),
-                Menu::Rotate => rotate_items(self.orientation()),
             };
             anchored_menu(Self::menu(OWNER, &items, |p| p.menu = None, Self::pick, cx))
                 .anchor(Anchor::TopRight)
@@ -639,8 +487,6 @@ impl DevicePane {
             .flex_none()
             .child(
                 ui::icon_button(OWNER, Icon::More, live)
-                    // The keys stay where they are, for the menu to give back.
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .tooltip_beside(|_, cx| crate::tooltip::text("More", cx))
                     .when(live, |b| {
                         b.on_menu_click(
@@ -648,10 +494,7 @@ impl DevicePane {
                             cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.menu = match this.menu {
                                     Some(_) => None,
-                                    None => {
-                                        this.read_settings(cx);
-                                        Some(Menu::More)
-                                    }
+                                    None => Some(Menu::More),
                                 };
                                 cx.notify();
                             }),
@@ -659,95 +502,6 @@ impl DevicePane {
                     }),
             )
             .children(menu.map(|menu| div().absolute().bottom_0().right_0().child(menu)))
-    }
-
-    /// That dropped files wait for the device.
-    fn waiting_row(&self) -> Option<Div> {
-        let told = self.waiting_says()?;
-        let full = told.says.clone();
-        Some(
-            strip_row()
-                .debug_selector(|| "device-waiting".into())
-                .child(
-                    div()
-                        .id("device-waiting")
-                        .flex_1()
-                        .min_w_0()
-                        .tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
-                        .child(on_two_lines(told, style::text2())),
-                ),
-        )
-    }
-
-    /// What came of something that the line under the device has no room to
-    /// tell, or isn't there to.
-    fn notice_row(&self, row: Row, cx: &Context<Self>) -> Option<Div> {
-        let (id, close, told) = match row {
-            Row::Saved => (
-                "device-saved",
-                "device-saved-close",
-                &self.by_hand.saved.told,
-            ),
-            Row::Refused => (
-                "device-refused",
-                "device-refused-close",
-                &self.by_hand.refused.told,
-            ),
-        };
-        let told = told.clone()?;
-        let reopens = matches!(row, Row::Refused) && self.by_hand.refused.reopens;
-        let color = match told.failed {
-            true => style::fail(),
-            false => style::text2(),
-        };
-        let file = match row {
-            Row::Saved => self.by_hand.saved.file.clone(),
-            Row::Refused => None,
-        };
-        let narrow = self.timeline.room.get() <= Room::Narrow;
-        let full = told.says.clone();
-        Some(
-            strip_row()
-                .debug_selector(move || id.into())
-                .child(
-                    div()
-                        .id(id)
-                        .flex_1()
-                        .min_w_0()
-                        .tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
-                        .child(on_two_lines(told, color)),
-                )
-                .children(reopens.then(|| {
-                    ui::small_button("device-old-reopen", "Reopen", ui::Tone::Secondary, true)
-                        .tooltip_beside(|_, cx| {
-                            crate::tooltip::text("Close the device and open it again", cx)
-                        })
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            *this.by_hand.notice(row) = Default::default();
-                            cx.emit(DeviceEvent::Take(Offer::Reopen))
-                        }))
-                }))
-                .children(file.map(|file| {
-                    const ID: &str = "device-saved-reveal";
-                    let button = match narrow {
-                        true => ui::icon_button(ID, Icon::Folder, true).tooltip_beside(|_, cx| {
-                            crate::tooltip::text(crate::open_in::REVEAL, cx)
-                        }),
-                        false => {
-                            ui::small_button(ID, crate::open_in::REVEAL, ui::Tone::Secondary, true)
-                        }
-                    };
-                    button.on_click(move |_, _, cx| crate::shell::reveal(&file, cx))
-                }))
-                .child(
-                    ui::icon_button(close, Icon::X, true)
-                        .tooltip_beside(|_, cx| crate::tooltip::text("Close", cx))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            *this.by_hand.notice(row) = Default::default();
-                            cx.notify();
-                        })),
-                ),
-        )
     }
 
     /// Who has control, what that means for the other, and how to give it
@@ -779,11 +533,7 @@ impl DevicePane {
             Control::Nobody => "Nobody is using the device. Click the screen to use it".to_owned(),
             Control::User => format!("{name}. {aside}"),
             Control::Agent { .. } => match said {
-                Some(said) => {
-                    let why = said.why.as_ref();
-                    let why = why.map_or(String::new(), |why| format!(": {why}"));
-                    format!("{name}: {}{why}. {aside}", said.whole())
-                }
+                Some(said) => format!("{name}: {}. {aside}", said.whole()),
                 None => format!("{name} {does}. {aside}"),
             },
         };
@@ -795,8 +545,6 @@ impl DevicePane {
         let crash = (self.timeline.fresh_crash())
             .filter(|_| live)
             .and_then(|m| Some((m.crashed()?.clone(), m.crash()?)));
-        let done = self.by_hand.says().filter(|_| live);
-        let crash = crash.filter(|_| done.is_none());
         let crashed = crash.is_some();
         let hands_back = self.leaving_hands_back();
         let (way_out, leaves) = match hands_back {
@@ -830,7 +578,6 @@ impl DevicePane {
         // Its word gives way too: the dot is plain by itself. What an agent
         // does needs more room than who has control.
         let brief = crashed
-            || done.is_some()
             || match agent {
                 true => room < Room::Wider && !self.tells_of_a_halt(),
                 false => tight || user && room == Room::Narrow,
@@ -849,9 +596,7 @@ impl DevicePane {
             .when(live, |strip| {
                 strip
                     .children((!nobody).then(|| ui::halo_dot(color)))
-                    .child(if let Some(done) = done {
-                        said_by_hand(done)
-                    } else if let Some((app, full)) = crash {
+                    .child(if let Some((app, full)) = crash {
                         let full = match nobody {
                             true => full,
                             false => format!("{full}. {who_says}").into(),
@@ -880,9 +625,6 @@ impl DevicePane {
                         // that nothing moves from one action to the next.
                         let named = said.is_none() || room >= Room::Whole;
                         let aside = (said.is_none() || room >= Room::Ample).then_some(aside);
-                        // Cut by its letters, so that what follows stays with
-                        // it: a box that cuts it off leaves a gap.
-                        let name = follow::cut(&name, if tight { 14 } else { 24 });
                         control
                             // With nothing to say of the agent, how to take
                             // over wraps out of sight where it doesn't fit.
@@ -1380,129 +1122,6 @@ impl DevicePane {
         )
     }
 
-    /// What dropping the files that are held over the pane does, or why it
-    /// does nothing.
-    fn drop_card(&self) -> Option<Div> {
-        let over = self.by_hand.over.as_ref()?;
-        let says = match self.takes_photos() {
-            Takes::No(why) => why.to_owned(),
-            Takes::Later if !over.is_empty() => format!("{} when it's ready", over.offers()),
-            Takes::Now | Takes::Later => over.offers(),
-        };
-        let card = div()
-            .debug_selector(|| "device-drop".into())
-            .max_w(self.card_room())
-            .text_center()
-            .ty(style::ty::BODY)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(on_black(1.))
-            .child(together(&says));
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(style::space::S16)
-                .child(card),
-        )
-    }
-
-    /// The card that asks for a link to open.
-    fn link_card(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
-        /// The widest it is, in design pixels.
-        const WIDE: f32 = 320.;
-        // Inside the device's frame, as far as its buttons fit there.
-        let wide = style::r(WIDE).to_pixels(window.rem_size());
-        let wide = self.placed.get().map_or(wide, |placed| {
-            (placed.screen.size.width - px(16.)).clamp(CARD.0, wide.max(CARD.0))
-        });
-        let link = &self.by_hand.link;
-        if !link.open || self.by_hand.over.is_some() {
-            return None;
-        }
-        let opening = link.opening.is_some();
-        let focused = link.editor.focus_handle(cx).is_focused(window);
-        let empty = link.editor.read(cx).text().trim().is_empty();
-        let ready = !opening && !empty;
-        let field = div()
-            .key_context(LINK_CONTEXT)
-            .debug_selector(|| "device-link-field".into())
-            .relative()
-            .min_h(style::r(30.))
-            .px(style::space::S8)
-            .py(style::space::S4)
-            .flex()
-            .items_center()
-            .rounded(style::radius::R6)
-            .border_1()
-            .border_color(match focused {
-                true => style::accent(),
-                false => style::edge(),
-            })
-            .bg(style::bg())
-            .child(div().flex_1().min_w_0().child(link.editor.clone()))
-            .child(scroll_edges("device-link-edges", &link.editor).vertical())
-            .children(maybe_target(|| "device-link-field"));
-        let cancel = ui::button("device-link-cancel", "Cancel", ui::Tone::Secondary, true)
-            .relative()
-            .children(maybe_target(|| "device-link-cancel"))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_link(window, cx)));
-        let label = if opening { "Opening…" } else { "Open" };
-        let open = ui::button("device-link-open", label, ui::Tone::Primary, ready)
-            .relative()
-            .children(maybe_target(|| "device-link-open"))
-            .when(ready, |open| {
-                open.on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.open_link(window, cx)),
-                )
-            });
-        let card = div()
-            .debug_selector(|| "device-link".into())
-            .w_full()
-            .max_w(wide)
-            .p(style::space::S14)
-            .flex()
-            .flex_col()
-            .gap(style::space::S12)
-            .rounded(style::radius::R10)
-            .border_1()
-            .border_color(style::edge())
-            .bg(style::panel2())
-            .shadow(note_shadows())
-            // A press on the card is not one on the screen under it.
-            .occlude()
-            .cursor_default()
-            .child(
-                div()
-                    .ty(style::ty::UI)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(style::text())
-                    .child("Open link"),
-            )
-            .child(field)
-            .children(link.error.as_deref().map(trouble))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(style::space::S8)
-                    .child(cancel)
-                    .child(open),
-            );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(style::space::S16)
-                .child(card),
-        )
-    }
-
     /// The text an input method is composing, over the device's lower end.
     fn composing(&self) -> Option<Div> {
         let preedit = self.preedit.as_ref()?;
@@ -1551,7 +1170,6 @@ impl DevicePane {
             && self.faded_in(cx) == 1.
             && self.preedit.is_none()
             && !self.covered
-            && !self.by_hand.link.open
             && !cx.has_active_drag()
     }
 
@@ -1563,9 +1181,6 @@ impl DevicePane {
         let inspecting = self.inspecting();
         let held = self.inspector.still();
         let outlined = self.outlined();
-        let over = self.by_hand.over.is_some();
-        let takes = (self.by_hand.over.as_ref()).is_some_and(|over| !over.is_empty())
-            && !matches!(self.takes_photos(), Takes::No(_));
         let kept = self.kept.as_ref().map(|kept| kept.picture.clone());
         let (past, now) = match back {
             true => (Some(self.past_painter()), None),
@@ -1670,14 +1285,6 @@ impl DevicePane {
                     outlined.paint(placed, window);
                 }
                 marks::paint(&marks::drawn(&shapes, placed), window);
-                if over {
-                    let line = if takes {
-                        style::accent()
-                    } else {
-                        style::edge()
-                    };
-                    rim.cover(gpui::black().opacity(0.7).into(), line, px(3.), window);
-                }
                 rim.paint(
                     rim::Colors {
                         behind: style::bg(),
@@ -1697,8 +1304,7 @@ impl DevicePane {
 }
 
 /// Moves and the release of a press on the device go to it wherever the
-/// pointer goes, as a swipe off its screen needs. Scrolls are told of
-/// wherever they are, as one that began elsewhere isn't the device's.
+/// pointer goes, as a swipe off its screen needs.
 fn follow_press(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
     let moved = pane.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -1707,16 +1313,6 @@ fn follow_press(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
                 if this.gestures.pressed() {
                     this.mouse_moved(event.position)
                 }
-            });
-        }
-    });
-    let scrolled = pane.clone();
-    window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
-        if phase == gpui::DispatchPhase::Capture {
-            let _ = scrolled.update(cx, |this, _| {
-                let still = event.delta.pixel_delta(px(1.)) == gpui::Point::default();
-                let phase = event.touch_phase.into();
-                this.gestures.scroll_anywhere(phase, still, Instant::now())
             });
         }
     });
@@ -1734,91 +1330,6 @@ fn follow_press(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
     });
 }
 
-/// How what the user did from the pane went, on two lines where it is long.
-fn said_by_hand(told: by_hand::Told) -> Stateful<Div> {
-    let full = told.says.clone();
-    let color = match told.failed {
-        true => style::fail(),
-        false => style::text(),
-    };
-    div()
-        .id("device-by-hand")
-        .debug_selector(|| "device-by-hand".into())
-        .flex_1()
-        .min_w_0()
-        .tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
-        .child(on_two_lines(told, color))
-}
-
-/// What `told` says, on one line if either of its first two ways of saying it
-/// fits one. Else the first that fits on two, in smaller letters, for the
-/// strip to have room around them.
-fn on_two_lines(told: by_hand::Told, color: Rgba) -> impl IntoElement {
-    let room_for_two = style::ty::CAPTION.line * 2.;
-    canvas(
-        move |room, window, cx| {
-            let rem = window.rem_size();
-            let mut font = window.text_style().font();
-            font.weight = FontWeight::NORMAL;
-            font.family = style::ty::LABEL.family();
-            font.features = style::ty::LABEL.features();
-            let fits = |says: &&SharedString, role: style::ty::Type, most: usize| {
-                let run = gpui::TextRun {
-                    len: says.len(),
-                    font: font.clone(),
-                    color: color.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let text = window.text_system();
-                let across = Some(room.size.width);
-                let size = role.size.to_pixels(rem);
-                let shaped = text.shape_text((*says).clone(), size, &[run], across, None);
-                shaped.is_ok_and(|lines| {
-                    lines
-                        .iter()
-                        .map(|l| l.wrap_boundaries().len() + 1)
-                        .sum::<usize>()
-                        <= most
-                })
-            };
-            let all: Vec<_> = (std::iter::once(told.says).chain(told.shorter)).collect();
-            let one = (all.iter().take(2)).find(|says| fits(says, style::ty::LABEL, 1));
-            let (says, role, line) = match one {
-                Some(says) => (Some(says), style::ty::LABEL, style::ty::LABEL.line),
-                None => {
-                    let two = all.iter().find(|says| fits(says, style::ty::CAPTION, 2));
-                    let role = style::ty::CAPTION;
-                    (two.or(all.last()), role, style::ty::MICRO.line)
-                }
-            };
-            let mut words = div()
-                .w(room.size.width)
-                .h(room.size.height)
-                .flex()
-                .items_center()
-                .ty(role)
-                .line_height(line)
-                .text_color(color)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .children(says.cloned()),
-                )
-                .into_any_element();
-            words.prepaint_as_root(room.origin, room.size.into(), window, cx);
-            words
-        },
-        |_, mut words, window, cx| words.paint(window, cx),
-    )
-    .w_full()
-    .h(room_for_two)
-}
-
 /// What the agent does, in one line of which the name is cut short first.
 fn say(say: &Say) -> Div {
     let (color, name) = match say.tone {
@@ -1826,89 +1337,24 @@ fn say(say: &Say) -> Div {
         follow::Tone::Good => (style::done(), style::done()),
         follow::Tone::Bad => (style::fail(), style::fail()),
     };
-    // One text, which is cut only at its end: parts of their own would each
-    // leave a gap where they are.
-    let line = |say: &Say| {
-        let why = say.why.as_ref().map(|why| format!(": {why}"));
-        let why = SharedString::from(why.unwrap_or_default());
-        let mut whole = String::new();
-        let mut names = Vec::new();
-        for (text, is_name) in [
-            (&say.before, false),
-            (&say.name, true),
-            (&say.after, false),
-            (&say.end, true),
-            (&why, false),
-        ] {
-            let from = whole.len();
-            whole.push_str(text);
-            if is_name && whole.len() > from {
-                names.push((from..whole.len(), gpui::HighlightStyle::color(name.into())));
-            }
-        }
-        (whole.into(), names)
+    let part = |text: &SharedString| {
+        let text = SharedString::from(text.trim().to_owned());
+        (!text.is_empty()).then(|| div().child(text))
     };
+    let alone = say.name.is_empty();
     div()
         .flex_1()
         .min_w_0()
-        .h(style::ty::LABEL.line)
-        .child(fitted(
-            say.shorter().iter().map(line).collect(),
-            style::ty::LABEL,
-            color,
-        ))
-}
-
-/// A text and how parts of it stand out.
-type Line = (
-    SharedString,
-    Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
-);
-
-/// `says`, or the first of `shorter` that fits where it doesn't.
-pub(super) fn fitted_words(
-    says: SharedString,
-    shorter: Vec<String>,
-    role: style::ty::Type,
-    color: Rgba,
-) -> impl IntoElement {
-    let shorter = shorter.into_iter().map(SharedString::from);
-    let lines = [says].into_iter().chain(shorter);
-    fitted(lines.map(|says| (says, Vec::new())).collect(), role, color)
-}
-
-/// How wide `text` is as a label, in design pixels.
-fn label_width(window: &Window, text: &str) -> f32 {
-    crate::sidebar::text_width(window, text, style::ty::LABEL, FontWeight::NORMAL).ceil()
-}
-
-/// The first of `lines` that fits whole, or the last, cut at its end.
-fn fitted(lines: Vec<Line>, role: style::ty::Type, color: Rgba) -> impl IntoElement {
-    canvas(
-        move |room, window, cx| {
-            let rem = window.rem_size();
-            let fits = |(says, _): &&Line| {
-                let normal = FontWeight::NORMAL;
-                let width = crate::sidebar::text_width(window, says, role, normal).ceil();
-                style::r(width).to_pixels(rem) <= room.size.width
-            };
-            let but_last = &lines[..lines.len().saturating_sub(1)];
-            let line = but_last.iter().find(fits).or(lines.last());
-            let (says, names) = line.cloned().unwrap_or_default();
-            let mut line = div()
-                .w(room.size.width)
-                .h(room.size.height)
-                .truncate()
-                .ty(role)
-                .text_color(color)
-                .child(gpui::StyledText::new(says).with_highlights(names))
-                .into_any_element();
-            line.prepaint_as_root(room.origin, room.size.into(), window, cx);
-            line
-        },
-        |_, mut line, window, cx| line.paint(window, cx),
-    )
-    .size_full()
+        .flex()
+        .gap(style::space::S4)
+        .overflow_hidden()
+        .text_color(color)
+        .children(part(&say.before).map(|before| match alone {
+            true => before.min_w_0().truncate(),
+            false => before.flex_none(),
+        }))
+        .children(part(&say.name).map(|part| part.min_w_0().truncate().text_color(name)))
+        .children(part(&say.after).map(|after| after.flex_none()))
 }
 
 /// The colour of what is on the device's screen while that is black, which
@@ -1944,7 +1390,10 @@ fn first_that_fits(says: Vec<String>, color: Rgba, why: String) -> impl IntoElem
     canvas(
         move |room, window, cx| {
             let rem = window.rem_size();
-            let width = |text: &str| label_width(window, text);
+            let width = |text: &str| {
+                let normal = FontWeight::NORMAL;
+                crate::sidebar::text_width(window, text, style::ty::LABEL, normal).ceil()
+            };
             let across = |design: f32| style::r(design).to_pixels(rem);
             let fits = |says: &&String| across(width(says)) <= room.size.width;
             let says = says.iter().find(fits).or(says.last());
@@ -2015,10 +1464,6 @@ impl Render for DevicePane {
         let phase = self.phase();
         let inspecting = self.inspecting();
         self.keep_keys(window, cx);
-        self.keep_link_keys(window, cx);
-        if !cx.has_active_drag() {
-            self.by_hand.over = None;
-        }
         self.follow_way(&phase, cx);
         let faded_in = self.faded_in(cx);
         if self.way_shows() && faded_in < 1. {
@@ -2043,7 +1488,6 @@ impl Render for DevicePane {
             .child(self.screen(&phase, window, cx))
             .children(
                 match back {
-                    _ if self.by_hand.over.is_some() => None,
                     true => self.gap_card(),
                     false if inspecting => None,
                     false => (self.underway(&phase, cx))
@@ -2073,9 +1517,6 @@ impl Render for DevicePane {
                     .child(text)
             }))
             .children(self.inspection(window, cx))
-            .children(self.link_card(window, cx))
-            // Over any card.
-            .children(self.drop_card())
             .children(maybe_target(|| "device-screen"))
             .when(inspecting, |body| {
                 body.cursor(gpui::CursorStyle::Crosshair)
@@ -2100,17 +1541,6 @@ impl Render for DevicePane {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Leave, _, cx| this.leave(cx)))
-            .on_action(cx.listener(|this, _: &OpenLink, window, cx| this.open_link(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseLink, window, cx| this.cancel_link(window, cx)))
-            .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, window, cx| {
-                    let over = event.bounds.contains(&event.event.position);
-                    let files = over.then(|| event.drag(cx).clone());
-                    this.drag_files(files.as_ref(), cx);
-                    chasm_terminal_view::file_drag(event, window, cx);
-                }),
-            )
-            .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.drop_files(files, cx)))
             // Bound outside every context, for what the window undoes; the
             // device has its own.
             .on_action(Self::edit::<chasm_editor::Undo>(cx, |p, _| {
@@ -2134,10 +1564,6 @@ impl Render for DevicePane {
             .child(body)
             .children(self.log_panel(cx))
             .children(self.band(cx))
-            .children(self.saving_row(cx))
-            .children(self.notice_row(Row::Saved, cx))
-            .children(self.notice_row(Row::Refused, cx))
-            .children(self.waiting_row())
             .children(news)
             .child(match back {
                 true => self.past_strip(cx),

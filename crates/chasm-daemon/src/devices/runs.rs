@@ -24,8 +24,8 @@ use chasm_core::ipc::IpcStream;
 use chasm_device_protocol::journal::{Cursor, Entry, JournalReader, Kinds, Record};
 use chasm_device_protocol::run::{self, About, BackendIntent, Intent, Limits, Retention, Status};
 use chasm_device_protocol::{
-    Act, ActionResult, Actor, DeviceState, Event, Features, Gated, Hello, PROTOCOL, Refusal,
-    Request, RequestId, Role, Step, UiTree, read_msg, write_gated,
+    Act, ActionResult, Actor, DeviceState, Event, Features, Hello, PROTOCOL, Refusal, Request,
+    RequestId, Role, Step, UiTree, read_msg, write_gated,
 };
 use chasm_protocol::{DeviceControl, DeviceLink, DeviceRun};
 use chasm_run::session_dir::{self, INTENT, SHIM_LOG};
@@ -43,9 +43,6 @@ const POLL: Duration = Duration::from_millis(50);
 const START: Duration = Duration::from_secs(30);
 /// How many shims in a row may die before serving.
 const TRIES: u32 = 3;
-/// What chasmd asks of shims beyond the first version. The picture isn't for
-/// it.
-const OFFERED: Features = Features::GESTURES.union(Features::SETTINGS);
 /// How long a shim gets to finish its recordings and end the run.
 const END: Duration = Duration::from_secs(12);
 const KEEP: Retention = Retention {
@@ -251,9 +248,6 @@ struct Inner {
     /// How often the user was seen to take control.
     user_came: u64,
     stream: Option<IpcStream>,
-    /// Those of [`OFFERED`] that the shim knows, which may be of an older
-    /// build than chasmd.
-    features: Features,
     /// Whether nobody may use the device yet, which each shim of the run is
     /// told. `None` leaves it as the shim has it.
     locked: Option<bool>,
@@ -268,7 +262,7 @@ impl Inner {
     fn tell_lock(&mut self) {
         let Some(locked) = self.locked else { return };
         if let Some(stream) = self.stream.as_mut() {
-            let _ = write_gated(stream, self.features, &Request::Lock { locked });
+            let _ = write_gated(stream, Features::EMPTY, &Request::Lock { locked });
         }
     }
 
@@ -296,15 +290,6 @@ pub(super) struct NoAnswer {
     /// The shim may have the request, and may have carried it out.
     pub sent: bool,
     pub why: String,
-}
-
-/// Why a step may not begin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NotBegun {
-    /// The shim doesn't know what it does.
-    TooOld,
-    /// None is connected.
-    NoShim,
 }
 
 /// Hands `f` the records of the journal in `dir` from `from` on, and
@@ -390,7 +375,6 @@ impl Run {
                 state: DeviceState::default(),
                 user_came: 0,
                 stream: None,
-                features: Features::EMPTY,
                 locked: None,
                 asked: HashMap::new(),
                 last_req: 0,
@@ -526,63 +510,14 @@ impl Run {
         });
     }
 
-    /// Counts `actor`, whose control was taken from it, as without it from
-    /// now on: the shim tells so only a moment later.
-    pub fn let_go(&self, actor: &Actor) {
-        let control = &mut self.inner().state.control;
-        if control.as_ref().is_some_and(|c| c.same_holder(actor)) {
-            *control = None;
-        }
-    }
-
     /// Has the shim record this of a step, for people to follow it by.
     pub fn note_step(&self, step: Step) {
         self.tell(&Request::Step(Box::new(step)));
     }
 
     fn tell(&self, request: &Request) {
-        let mut inner = self.inner();
-        let features = inner.features;
-        if let Some(stream) = &mut inner.stream {
-            let _ = write_gated(stream, features, request);
-        }
-    }
-
-    /// As [`Self::note_step`], of a step that begins. Where only some shims
-    /// know it, which one there is is waited for: nothing may be done before
-    /// that. A run that can't be served has none to be too old, unless the
-    /// step `has_to_arrive`, as one by which the user takes control.
-    pub fn begin_step(&self, step: Step, has_to_arrive: bool) -> Result<(), NotBegun> {
-        let request = Request::Step(Box::new(step));
-        let needs = request.required_features();
-        let deadline = Instant::now() + START;
-        loop {
-            {
-                let mut inner = self.inner();
-                let features = inner.features;
-                if let Some(stream) = &mut inner.stream {
-                    if !features.contains(needs) {
-                        return Err(NotBegun::TooOld);
-                    }
-                    let written = write_gated(stream, features, &request);
-                    return match written {
-                        Err(_) if has_to_arrive => Err(NotBegun::NoShim),
-                        _ => Ok(()),
-                    };
-                }
-                let unavailable = matches!(inner.link, DeviceLink::Unavailable { .. });
-                if has_to_arrive && unavailable {
-                    return Err(NotBegun::NoShim);
-                }
-                if !has_to_arrive && (needs.is_empty() || unavailable) {
-                    return Ok(());
-                }
-            }
-            let closing = self.stopped() || self.ending.load(Ordering::SeqCst);
-            if closing || Instant::now() >= deadline {
-                return Err(NotBegun::NoShim);
-            }
-            thread::sleep(POLL);
+        if let Some(stream) = &mut self.inner().stream {
+            let _ = write_gated(stream, Features::EMPTY, request);
         }
     }
 
@@ -606,8 +541,7 @@ impl Run {
     }
 
     /// Sends a request and waits for its answer, over as many shims as it
-    /// takes. One that is too old to know the request isn't sent it, and
-    /// [`Refusal::Unsupported`] is the answer if none before it was.
+    /// takes.
     fn ask(
         &self,
         id: u128,
@@ -638,24 +572,11 @@ impl Run {
                 if let DeviceLink::Unavailable { why } = &inner.link {
                     return failed(why);
                 }
-                let Inner {
-                    stream,
-                    asked,
-                    features,
-                    ..
-                } = &mut *inner;
-                if stream.is_some() && !features.contains(request.required_features()) {
-                    let why = "the device's viewer is too old for this";
-                    // An earlier shim may have carried it out.
-                    return match sent {
-                        true => failed(why),
-                        false => Ok(Answer::Refused(Refusal::Unsupported, why.to_owned())),
-                    };
-                }
+                let Inner { stream, asked, .. } = &mut *inner;
                 stream.as_mut().map(|stream| {
                     let (tx, rx) = mpsc::channel();
                     asked.insert(id, tx);
-                    if write_gated(stream, *features, request).is_err() {
+                    if write_gated(stream, Features::EMPTY, request).is_err() {
                         asked.remove(&id);
                     }
                     rx
@@ -678,7 +599,9 @@ impl Run {
                 }
                 if !canceled && gone.load(Ordering::SeqCst) {
                     canceled = true;
-                    self.tell(&Request::CancelAct { id });
+                    if let Some(stream) = &mut self.inner().stream {
+                        let _ = write_gated(stream, Features::EMPTY, &Request::CancelAct { id });
+                    }
                 }
             }
             // The connection is about to be noticed as lost.
@@ -889,7 +812,7 @@ impl Run {
             epoch: self.shims.epoch,
             device_id: self.device.clone(),
             run_id: self.id.clone(),
-            features: OFFERED,
+            features: Features::EMPTY,
         };
         let Ok(mut write) = stream.try_clone() else {
             return Ok(None);
@@ -924,7 +847,6 @@ impl Run {
         self.set(|inner| {
             inner.link = DeviceLink::Connected {};
             inner.follow(welcome.state);
-            inner.features = welcome.features;
             inner.stream = Some(write);
             // Before anything else, which it might let through.
             inner.tell_lock();

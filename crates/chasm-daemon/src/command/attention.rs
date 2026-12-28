@@ -111,8 +111,9 @@ pub(super) fn decide(
                 else {
                     return Ok(rejected(Rejection::NotFound {}));
                 };
+                let part = crate::review::marks::users_part(tx, &prompt.to_string(), &text)?;
                 super::composer::unqueue(tx, &session, *prompt)?;
-                let rev = draft_prepend(tx, &session, &text, &attachments)?;
+                let rev = draft_prepend(tx, &session, &part.unwrap_or(text), &attachments)?;
                 // The rest of the queue may go now.
                 fx.poke = true;
                 return Ok(ActResult::Done {

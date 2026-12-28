@@ -60,9 +60,7 @@
 //!   with defaults, and never renamed, removed or retyped. Decoders ignore
 //!   fields they don't know.
 //! - A new variant of an enum in a message needs a [`Features`] bit, which
-//!   [`Gated`] states and [`write_gated`] enforces. So does a new field that
-//!   changes what a request does, as an older shim would leave it out and
-//!   say that all was done.
+//!   [`Gated`] states and [`write_gated`] enforces.
 //! - A new kind of journal record needs nothing: a reader that doesn't know
 //!   it gets [`journal::Entry::Unknown`] with its time and number.
 //!
@@ -78,7 +76,6 @@ mod features;
 mod input;
 mod io;
 pub mod journal;
-mod link;
 mod messages;
 pub mod run;
 mod state;
@@ -90,7 +87,6 @@ pub use bound::{MAX_COPIED, MAX_DETAIL, MAX_MESSAGE, MAX_NODES, MAX_REQUEST, MAX
 pub use features::{Features, Gated};
 pub use input::*;
 pub use io::{Error, read_msg, write_gated};
-pub use link::shown_link;
 pub use messages::*;
 pub use state::*;
 pub use step::*;

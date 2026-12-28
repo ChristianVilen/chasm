@@ -44,20 +44,7 @@ pub enum ItemStatus {
     Interrupted,
 }
 
-fn is_zero(n: &i64) -> bool {
-    *n == 0
-}
-
 impl Item {
-    /// When a tool call began to run, for clocks and how long it took: its
-    /// start, later by as long as it waited for the user's approval.
-    pub fn ran_from_ms(&self) -> i64 {
-        match &self.body {
-            ItemBody::ToolCall { waited_ms, .. } => self.at_ms + waited_ms,
-            _ => self.at_ms,
-        }
-    }
-
     /// Whether it is a subagent still at work: one with no end recorded,
     /// that wasn't cut short and hasn't failed. A detached subagent's
     /// launch, once acknowledged, says nothing of its work, so it isn't.
@@ -123,8 +110,6 @@ impl Item {
             _ if ended_ms.is_some() => SubagentPhase::Finished,
             _ => match task.as_ref().and_then(|id| live.task(id)) {
                 Some(task) => task.phase(live),
-                // Asked for before it has a task.
-                None if live.asks_to_run(&self.id) => SubagentPhase::NeedsApproval,
                 None if self.status == ItemStatus::Streaming => SubagentPhase::Starting,
                 // A harness that reports no tasks says no more of it.
                 None => SubagentPhase::Working,
@@ -531,10 +516,6 @@ pub enum ItemBody {
         /// and for a call closed by a later run's start.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ended_ms: Option<i64>,
-        /// How long it waited for the user's approval, or behind a call
-        /// that did, which is no part of how long it ran. The reducer sets it once a request is answered.
-        #[serde(default, skip_serializing_if = "is_zero")]
-        waited_ms: i64,
     },
     /// A subagent the agent started. Its own items are in
     /// [`ScopeId::Agent`] with this item as their parent.

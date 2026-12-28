@@ -242,7 +242,6 @@ fn bash(cmd: &str) -> ItemBody {
         result: None,
         ended_ms: None,
         live_tail: None,
-        waited_ms: 0,
     }
 }
 
@@ -1273,7 +1272,6 @@ fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
         result: None,
         ended_ms: None,
         live_tail: None,
-        waited_ms: 0,
     };
     let revised = f.ev(completed(&tool, main(), None, other.clone()));
     assert!(matches!(&revised[..], [ItemChange::Upsert { item, .. }] if item.body == other));

@@ -264,6 +264,9 @@ pub(crate) struct Prepared {
     pub hidden: usize,
     /// Where each hunk starts in the old file and the new, if known.
     starts: Vec<Option<(u32, u32)>>,
+    /// The first row of each line of the old file and of the new, by its
+    /// number, once one is asked for.
+    numbered: std::cell::OnceCell<[HashMap<u32, usize>; 2]>,
     /// Each side's tokens as looked up last.
     tokens: [Option<markup::highlight::Tokens>; 2],
     /// Rows' code styled with `tokens`, by row; at most [`STYLED_ROWS`].
@@ -388,6 +391,7 @@ impl Prepared {
             removed,
             hidden,
             starts: hunks.iter().map(|h| h.start).collect(),
+            numbered: Default::default(),
             tokens: [None, None],
             styled: HashMap::new(),
             styled_revision: None,
@@ -395,6 +399,22 @@ impl Prepared {
             carried: false,
             settled: false,
         }
+    }
+
+    /// The row of line `number` of the `new` file, or of the old one.
+    pub(crate) fn row_of(&self, new: bool, number: u32) -> Option<usize> {
+        let numbered = self.numbered.get_or_init(|| {
+            let mut all = [HashMap::new(), HashMap::new()];
+            for (row, line) in self.rows.iter().enumerate() {
+                if let Row::Line { at, .. } = line {
+                    for (all, number) in all.iter_mut().zip([at.0, at.1]) {
+                        number.map(|number| all.entry(number).or_insert(row));
+                    }
+                }
+            }
+            all
+        });
+        numbered[usize::from(new)].get(&number).copied()
     }
 
     /// Draws the rows of `old`, which went to `rows` here, as they were
@@ -1467,7 +1487,6 @@ mod tests {
                     result: Some(result(vec![reported(1, 1, lines)])),
                     ended_ms: None,
                     live_tail: None,
-                    waited_ms: 0,
                 },
             )
         };

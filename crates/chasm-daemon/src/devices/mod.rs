@@ -236,7 +236,6 @@ pub(crate) fn drive(shared: &Arc<Shared>, used: &DeviceUse, gone: &AtomicBool) -
             actor,
             verb: &used.verb,
             probe,
-            by_hand: used.by_hand && used.from.is_none(),
             gone,
         },
     )
@@ -395,11 +394,8 @@ fn perform(
             let app = absolute(app)?;
             let _permit = permit()?;
             let sims = &core.sims;
-            let path = worktree()?.path;
-            let bundle = sims.bundle(app).map_err(|e| e.problem())?;
-            let (id, bundle) = ending(core, &path, &bundle, || {
-                core.using(&path, session, |udid| sims.install(udid, app))
-            })?;
+            let (id, bundle) =
+                core.using(&worktree()?.path, session, |udid| sims.install(udid, app))?;
             Ok(DeviceDone {
                 bundle: Some(bundle),
                 ..done(id)
@@ -409,9 +405,8 @@ fn perform(
             check_bundle(bundle)?;
             let _permit = permit()?;
             let sims = &core.sims;
-            let path = worktree()?.path;
-            let (id, ()) = ending(core, &path, bundle, || {
-                core.using(&path, session, |udid| sims.reset_app(udid, bundle))
+            let (id, ()) = core.using(&worktree()?.path, session, |udid| {
+                sims.reset_app(udid, bundle)
             })?;
             Ok(DeviceDone {
                 bundle: Some(bundle.clone()),
@@ -436,13 +431,6 @@ fn perform(
         DeviceCommand::DeleteBase { base } => core.delete_base(base).map(|()| done(base.clone())),
         DeviceCommand::DeclineAsk {} => core.decline_ask(&worktree()?.path).map(done),
     }
-}
-
-/// Does `work`, which installs an app anew and so ends it, if it runs.
-fn ending<T>(core: &Core, worktree: &str, bundle: &str, work: impl FnOnce() -> T) -> T {
-    let run = core.run_of(worktree).map(|(_, run)| run);
-    let _ending = run.as_ref().map(|run| run.shown.ending(bundle));
-    work()
 }
 
 fn absolute(app: &str) -> Result<&Path, DeviceProblem> {

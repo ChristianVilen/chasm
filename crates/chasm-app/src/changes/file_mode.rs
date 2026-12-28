@@ -1545,7 +1545,8 @@ impl ChangesView {
                     .child(step("changes-back", false, self))
                     .child(step("changes-forward", true, self))
                     .child(name)
-                    .children(state),
+                    .children(state)
+                    .children(self.machine_tag(cx).map(|tag| tag.ml(style::space::S10))),
             )
             .children(diff_controls.into_iter().flatten())
             .when(fit.tools && !lines_less, |d| d.child(find).child(edit))

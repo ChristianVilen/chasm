@@ -4,6 +4,10 @@
 //! [`refresh`] fetches the remote's copy of a base branch without anyone at
 //! hand: it never asks for a password, a key or a host, ends in a set time,
 //! and shares what a fetch just before it found.
+//!
+//! [`commits`] fetches commits by their ids, for looking at only. No ref or
+//! FETCH_HEAD names them, so a prune can take them away again, and there is
+//! no ref lock to meet on: it waits for no other fetch and holds none up.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,10 +15,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use chasm_catalog::Tools;
 use chasm_catalog::upstream::Tracked;
 
 use crate::hooks::{self, FailKind, StepCtx, StepError};
-use crate::publish;
+use crate::{git, publish};
 
 /// How often one that waits for its turn looks whether it was stopped.
 const STOP_POLL: Duration = Duration::from_millis(50);
@@ -180,6 +185,43 @@ fn fetch(root: &Path, of: &Tracked, by: Instant, ctx: &mut StepCtx<'_>) -> Resul
         .arg(format!("+refs/heads/{}:{}", of.branch, of.reference));
     let left = by.saturating_duration_since(Instant::now());
     hooks::watch_git(cmd, &label, left, ctx)
+}
+
+/// The repository at `dir` lacks history its remote has. A fetch of one
+/// commit into it can bring all of that along, or changes where it ends.
+pub fn is_shallow(tools: &Tools, dir: &Path) -> Result<bool, git::Error> {
+    let out = git::text(tools, dir, ["rev-parse", "--is-shallow-repository"])?;
+    Ok(out.trim() == "true")
+}
+
+/// Has the repository at `dir` get `commits` from `remote`, asking nobody
+/// anything and leaving everything else as it is.
+pub fn commits(
+    tools: &Tools,
+    dir: &Path,
+    remote: &str,
+    commits: &[String],
+    deadline: Instant,
+) -> Result<(), git::Error> {
+    let cmd = publish::unattended(tools, dir)?;
+    let mut args = vec![
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "maintenance.auto=false",
+        "fetch",
+        "-q",
+        "--no-tags",
+        "--no-prune",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+        // Without all their content, no diff of them can be read.
+        "--no-filter",
+        "--",
+        remote,
+    ];
+    args.extend(commits.iter().map(String::as_str));
+    git::run_with_by(cmd, args, Some(deadline)).map(drop)
 }
 
 #[cfg(all(test, unix))]

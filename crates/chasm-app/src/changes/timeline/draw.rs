@@ -364,8 +364,8 @@ impl ChangesView {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.press_apart(event, window, cx);
                     this.open_commit_menu(row, event.position, cx);
                 }),
             )

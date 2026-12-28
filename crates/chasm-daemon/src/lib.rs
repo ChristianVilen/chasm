@@ -105,6 +105,7 @@ mod removal;
 mod repos;
 mod request_guard;
 pub mod resume;
+mod review;
 pub(crate) mod rewind;
 mod role;
 pub mod schedule;
@@ -795,6 +796,26 @@ impl Shared {
         let _ = self.publisher.jobs.send(msg);
     }
 
+    /// The pull request of `worktree`'s branch is looked up now, and the
+    /// answer told to the [`review`] thread.
+    pub(crate) fn look_for_pull(&self, worktree: chasm_protocol::WorktreeRef) {
+        let _ = (self.publisher.prs).send(publish::pr::PrMsg::Look { worktree });
+    }
+
+    /// Has the pull requests of `worktrees` looked for often, as their
+    /// comments are on screen, and no others.
+    pub(crate) fn watch_pulls(
+        &self,
+        worktrees: std::collections::HashSet<chasm_protocol::WorktreeRef>,
+    ) {
+        let _ = (self.publisher.prs).send(publish::pr::PrMsg::Watched(worktrees));
+    }
+
+    /// The [`review`] thread.
+    pub(crate) fn reviews(&self) -> &review::Reviews {
+        &self.publisher.reviews
+    }
+
     /// The [`status_bar`] thread.
     pub(crate) fn status_bar(&self) -> &status_bar::StatusBar {
         &self.publisher.status_bar
@@ -828,6 +849,7 @@ impl Shared {
         let _ = self.publisher.prs.send(publish::pr::PrMsg::Focused);
         self.inbox(publish::inbox::InboxMsg::Focused);
         self.upstreams(publish::upstream::UpstreamMsg::Focused);
+        self.reviews().tell(review::Msg::Focused);
     }
 
     /// Tells the inbox thread `msg`.

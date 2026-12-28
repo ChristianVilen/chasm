@@ -1617,6 +1617,7 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     if !missed_steers.is_empty() {
         let mut db = shared.db();
         let tx = db.transaction().map_err(|e| e.to_string())?;
+        let mut returned = false;
         for action in missed_steers {
             let action = action.to_string();
             let intent = format!("{}:steer", IntentId::dispatch(session, &run, &action));
@@ -1626,6 +1627,7 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
                 params![session, action, intent],
             ).map_err(|e| e.to_string())?;
             if changed > 0 {
+                returned = true;
                 tx.execute(
                     "UPDATE stopped_jobs SET carried_by=NULL WHERE session_id=?1 AND carried_by=?2",
                     params![session, action],
@@ -1635,6 +1637,10 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
+        // They can wait there for a turn to end.
+        if returned {
+            shared.engine().control_changed(session);
+        }
     }
     let mut writes = Vec::new();
     if let Some((key, payload)) = control

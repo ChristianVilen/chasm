@@ -10,7 +10,8 @@
 //! A lookup is read again after an interval set by what it found: soon
 //! while checks are pending, more slowly for an open pull request, and
 //! slowly for none, a merged or a closed one. Each answer that changes
-//! nothing doubles the interval, up to a cap. Every [`PROBE`] the
+//! nothing doubles the interval, up to a cap. One whose comments somebody has
+//! on screen is read at the first interval meanwhile. Every [`PROBE`] the
 //! repository's refs are read locally; a remote-tracking ref that moved, as
 //! a push moves it, makes its lookup due. So does an app window becoming
 //! active, for lookups not tried for a while that aren't backing off.
@@ -22,7 +23,7 @@
 //! to a profile's account on a host, the same holds for that profile's
 //! lookups on that host only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,7 +34,7 @@ use std::time::{Duration, Instant};
 use chasm_catalog::Tools;
 use chasm_catalog::github::{self, GhError, Lookup, Refs};
 use chasm_protocol::{
-    CheckCounts, Checks, PrCheck, PrReviewer, PrState, ProjectId, PullRequest, Review,
+    CheckCounts, Checks, PrCheck, PrReviewer, PrState, ProjectId, PullRequest, Review, WorktreeRef,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -132,6 +133,26 @@ struct Entry {
     /// Not read before this, nor brought forward: `gh` isn't signed in to
     /// the lookup's account.
     paused: Option<Instant>,
+    /// Why the last read failed; `None` once one didn't.
+    error: Option<GhError>,
+    /// Somebody has the comments of its pull request on screen.
+    watched: bool,
+}
+
+impl Entry {
+    /// When it is read next: sooner than `due` while it is watched.
+    fn next(&self) -> Instant {
+        match (&self.known, self.tried) {
+            (Some(Some(pr)), Some(tried))
+                if self.watched
+                    && self.failures == 0
+                    && matches!(pr.state, PrState::Open | PrState::Draft) =>
+            {
+                self.due.min(tried + intervals(Some(pr)).0)
+            }
+            _ => self.due,
+        }
+    }
 }
 
 impl<K: Clone + Eq + Hash> Default for Schedule<K> {
@@ -163,6 +184,8 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
                     tried: now.checked_sub(age),
                     hold: None,
                     paused: None,
+                    error: None,
+                    watched: false,
                 }
             }
             None => Entry {
@@ -173,8 +196,18 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
                 tried: None,
                 hold: None,
                 paused: None,
+                error: None,
+                watched: false,
             },
         });
+    }
+
+    /// The keys `which` accepts, and no others, have their pull request's
+    /// comments on screen. Their intervals go on growing beneath that.
+    pub fn watch(&mut self, mut which: impl FnMut(&K) -> bool) {
+        for (key, e) in &mut self.entries {
+            e.watched = which(key);
+        }
     }
 
     /// Stops scheduling the keys `keep` rejects.
@@ -187,6 +220,22 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         self.entries.get(key)?.known.as_ref()
     }
 
+    /// Why the last read of `key` failed.
+    pub fn error(&self, key: &K) -> Option<&GhError> {
+        self.entries.get(key)?.error.as_ref()
+    }
+
+    /// The last read of the keys `which` accepts failed with `error`;
+    /// returns whether that is news of any.
+    pub fn blame(&mut self, error: &GhError, mut which: impl FnMut(&K) -> bool) -> bool {
+        let mut news = false;
+        for (_, e) in self.entries.iter_mut().filter(|(k, _)| which(k)) {
+            news |= e.error.as_ref() != Some(error);
+            e.error = Some(error.clone());
+        }
+        news
+    }
+
     /// The keys due by `by`; none while paused at `now`.
     pub fn due(&self, now: Instant, by: Instant) -> Vec<K> {
         if self.paused_until.is_some_and(|t| t > now) {
@@ -194,7 +243,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         }
         self.entries
             .iter()
-            .filter(|(_, e)| e.due <= by && e.hold.is_none_or(|h| h <= now))
+            .filter(|(_, e)| e.next() <= by && e.hold.is_none_or(|h| h <= now))
             .filter(|(_, e)| e.paused.is_none_or(|p| p <= now))
             .map(|(k, _)| k.clone())
             .collect()
@@ -209,13 +258,14 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
                 [e.hold, e.paused]
                     .into_iter()
                     .flatten()
-                    .fold(e.due, Instant::max)
+                    .fold(e.next(), Instant::max)
             })
             .min()?;
         Some(self.paused_until.map_or(due, |p| p.max(due)))
     }
 
-    /// Records an answer; returns whether it differs from the last one.
+    /// Records an answer; returns whether it differs from the last one, or
+    /// follows a failure.
     pub fn answered(&mut self, key: &K, pr: Option<PullRequest>, now: Instant) -> bool {
         let Some(e) = self.entries.get_mut(key) else {
             return false;
@@ -243,7 +293,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         e.hold = None;
         e.paused = None;
         self.paused_until = None;
-        changed
+        e.error.take().is_some() || changed
     }
 
     /// Has `key` read again within `wait` of its last answer, unless it is
@@ -309,6 +359,12 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         }
     }
 
+    /// `key` is read now, whatever holds it back.
+    pub fn ask(&mut self, key: &K, now: Instant) {
+        self.paused_until = None;
+        self.renew(now, |k| k == key);
+    }
+
     /// `key`'s branch was pushed: it is read shortly, at its first interval
     /// again.
     pub fn pushed(&mut self, key: &K, now: Instant) {
@@ -355,6 +411,13 @@ pub enum PrMsg {
     /// The config changed: lookups failing, as for a project with no
     /// profile, are read again now.
     Reconfigured,
+    /// The pull request of `worktree`'s branch is read now, and told to the
+    /// reviews whatever the answer.
+    Look {
+        worktree: WorktreeRef,
+    },
+    /// The worktrees whose pull request's comments are on screen.
+    Watched(HashSet<WorktreeRef>),
 }
 
 /// A lookup, for one project.
@@ -392,6 +455,18 @@ impl Project {
     }
 }
 
+/// The branch of the worktree at `path`, what is looked up for it, and
+/// whether it is on its remote, by a project's `targets` and `oids`.
+fn aim<'a>(
+    targets: &'a HashMap<String, (String, github::Target)>,
+    oids: &HashMap<String, Option<String>>,
+    path: &str,
+) -> Option<(&'a str, &'a Lookup, bool)> {
+    let (branch, target) = targets.get(path)?;
+    let pushed = oids.get(&target.tracking).is_some_and(Option::is_some);
+    Some((branch, &target.lookup, pushed))
+}
+
 struct Worker {
     ci: crate::ci::Polls,
     gh_state: Arc<Gh>,
@@ -401,6 +476,7 @@ struct Worker {
     db: Connection,
     global: Sender<GlobalMsg>,
     inbox: Sender<InboxMsg>,
+    shared: std::sync::Weak<crate::Shared>,
     schedule: Schedule<Key>,
     projects: HashMap<ProjectId, Project>,
     /// The projects whose refs can't be read, and why, as logged.
@@ -409,6 +485,11 @@ struct Worker {
     logged: Option<String>,
     /// Hosts that don't answer the card's fields.
     summary_hosts: github::SummaryHosts,
+    /// The worktrees whose pull request was asked for with [`PrMsg::Look`]
+    /// and isn't told yet.
+    asked: Vec<WorktreeRef>,
+    /// As [`PrMsg::Watched`] told last.
+    watched: HashSet<WorktreeRef>,
 }
 
 /// Where `gh` can't answer, as the poller last found: missing, or not
@@ -503,11 +584,14 @@ pub fn spawn(
             db,
             global,
             inbox,
+            shared: shared.clone(),
             schedule: Schedule::default(),
             projects: HashMap::new(),
             unread: Default::default(),
             logged: None,
             summary_hosts: Default::default(),
+            asked: Vec::new(),
+            watched: HashSet::new(),
         };
         if let Some(shared) = shared.upgrade() {
             let _ = worker.ci.pass(&shared, &worker.db);
@@ -540,11 +624,19 @@ pub fn spawn(
                 worker.log(&e)
             }
             worker.read_due();
+            worker.answer_asked();
         }
     });
 }
 
 impl Worker {
+    /// Publishes what is known now of the worktrees asked for, news or not.
+    fn answer_asked(&mut self) {
+        for worktree in std::mem::take(&mut self.asked) {
+            self.publish(&worktree.project, |path| path == worktree.path);
+        }
+    }
+
     fn handle(&mut self, msg: PrMsg) {
         match msg {
             PrMsg::Ci => {}
@@ -580,6 +672,18 @@ impl Worker {
                 }
                 self.publish(&project, |_| true);
             }
+            PrMsg::Look { worktree } => {
+                let project = self.projects.get(&worktree.project);
+                if let Some((_, target)) = project.and_then(|p| p.targets.get(&worktree.path)) {
+                    let key = (worktree.project.clone(), target.lookup.clone());
+                    self.schedule.ask(&key, Instant::now());
+                }
+                self.asked.push(worktree);
+            }
+            PrMsg::Watched(watched) => {
+                self.watched = watched;
+                self.watch();
+            }
             PrMsg::Reconfigured => self.schedule.retry_failing(Instant::now()),
             PrMsg::Focused => {
                 let now = Instant::now();
@@ -599,6 +703,17 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Has the schedule know the lookups of what is watched.
+    fn watch(&mut self) {
+        let keys: Vec<Key> = (self.watched.iter())
+            .filter_map(|w| {
+                let (_, target) = self.projects.get(&w.project)?.targets.get(&w.path)?;
+                Some((w.project.clone(), target.lookup.clone()))
+            })
+            .collect();
+        self.schedule.watch(|key| keys.contains(key));
     }
 
     /// [`PrMsg::Changed`].
@@ -636,7 +751,8 @@ impl Worker {
 
     /// Reads `id`'s refs: its worktrees' targets, and the pushes since the
     /// last probe. Publishes every worktree's known pull request when
-    /// `publish`, else those whose target changed.
+    /// `publish`, else those whose target changed or whose branch is on its
+    /// remote now or no longer, which [`Self::unanswered`] goes by.
     fn probe(&mut self, id: &ProjectId, publish: bool) {
         let now = Instant::now();
         // Read with the profile's tools, so the GitHub hosts its remotes
@@ -692,19 +808,18 @@ impl Worker {
             }
             oids.insert(target.tracking.clone(), oid);
         }
+        let was = (
+            std::mem::replace(&mut project.targets, targets),
+            std::mem::replace(&mut project.oids, oids),
+        );
+        let is = (&project.targets, &project.oids);
         let changed: Vec<String> = project
             .worktrees
             .iter()
             .map(|(path, _)| path)
-            .filter(|path| {
-                publish
-                    || project.targets.get(*path).map(|(b, t)| (b, &t.lookup))
-                        != targets.get(*path).map(|(b, t)| (b, &t.lookup))
-            })
+            .filter(|path| publish || aim(&was.0, &was.1, path) != aim(is.0, is.1, path))
             .cloned()
             .collect();
-        project.targets = targets;
-        project.oids = oids;
         for (_, target) in project.targets.values() {
             let key = (id.clone(), target.lookup.clone());
             let oid = project.oids.get(&target.tracking).cloned().flatten();
@@ -732,6 +847,7 @@ impl Worker {
                 .get(p)
                 .is_some_and(|p| p.targets.values().any(|(_, t)| &t.lookup == lookup))
         });
+        self.watch();
         for lookup in self.runs_wait(id) {
             let key = (id.clone(), lookup);
             self.schedule.within(&key, now, scaled(RUN_WAITS));
@@ -746,28 +862,86 @@ impl Worker {
         let Some(project) = self.projects.get(id) else {
             return;
         };
+        let mut pulls = Vec::new();
         let prs: Vec<_> = project
             .worktrees
             .iter()
             .filter(|(path, _)| which(path))
             .map(|(path, branch)| {
-                let pr = (project.targets.get(path)).filter(|(_, t)| {
-                    !answers_unavailable(&self.gh_state, &self.db, id, &t.lookup.head.host)
-                });
-                let pr = pr.and_then(|(_, t)| {
+                let target = project.targets.get(path).map(|(_, target)| target);
+                let known = target.and_then(|t| {
                     self.schedule
                         .known(&(id.clone(), t.lookup.clone()))
                         .cloned()
                         .flatten()
                 });
+                // The last found even where `gh` can't answer now: the
+                // review says that itself.
+                let found = match (&known, target) {
+                    (None, Some(target)) => self.unanswered(id, target).map_or(Ok(None), Err),
+                    _ => Ok(known.clone()),
+                };
+                pulls.push((path.clone(), found));
+                let pr = known.filter(|_| {
+                    target.is_some_and(|t| {
+                        !answers_unavailable(&self.gh_state, &self.db, id, &t.lookup.head.host)
+                    })
+                });
                 (path.clone(), branch.clone(), pr)
             })
             .collect();
+        if let Some(shared) = self.shared.upgrade() {
+            shared.reviews().tell(crate::review::Msg::Pulls {
+                project: id.clone(),
+                pulls,
+            });
+        }
         if !prs.is_empty() {
             let _ = self.global.send(GlobalMsg::Prs {
                 project: id.clone(),
                 prs,
             });
+        }
+    }
+
+    /// Why it isn't known whether `target`'s branch has a pull request,
+    /// where it may have one: a branch that was never pushed has none. A
+    /// failure that passes by itself doesn't cast doubt on an answer that
+    /// there is none.
+    fn unanswered(&self, id: &ProjectId, target: &github::Target) -> Option<GhError> {
+        let key = (id.clone(), target.lookup.clone());
+        let host = &target.lookup.head.host;
+        let error = match self.schedule.error(&key) {
+            Some(error) => error.clone(),
+            // Not even tried, as others were in vain.
+            None if unavailable(&self.gh_state).missing => GhError::Missing,
+            None if answers_unavailable(&self.gh_state, &self.db, id, host) => {
+                GhError::Unauthenticated(host.clone())
+            }
+            None => return None,
+        };
+        let lasts = matches!(
+            error,
+            GhError::Missing
+                | GhError::Unauthenticated(_)
+                | GhError::NoAccess(_)
+                | GhError::OrgSignIn(..)
+        );
+        let pushed =
+            (self.projects.get(id)?.oids.get(&target.tracking)).is_some_and(Option::is_some);
+        (pushed && (lasts || self.schedule.known(&key).is_none())).then_some(error)
+    }
+
+    /// Publishes the worktrees of `ids`, whose pull requests couldn't be
+    /// read. While `gh` ran, a branch can have gone from its remote, or the
+    /// remote from GitHub, and then there is nothing to say of it: the refs
+    /// are read first.
+    fn publish_failure(&mut self, ids: &[ProjectId]) {
+        for id in ids {
+            if (self.projects.get(id)).is_some_and(|p| !p.targets.is_empty()) {
+                self.probe(id, false);
+            }
+            self.publish(id, |_| true);
         }
     }
 
@@ -836,7 +1010,15 @@ impl Worker {
                 by_project.entry(project).or_default().push(lookup);
             }
         }
+        // Who asked isn't kept waiting for the others, each of which can
+        // take until its time is out.
+        let asked: HashSet<ProjectId> = self.asked.iter().map(|w| w.project.clone()).collect();
+        let mut by_project: Vec<_> = by_project.into_iter().collect();
+        by_project.sort_by_key(|(project, _)| !asked.contains(project));
         for (project, mut lookups) in by_project {
+            if !asked.contains(&project) {
+                self.answer_asked();
+            }
             lookups.sort_by(|a, b| a.head.host.cmp(&b.head.host).then_with(|| a.cmp(b)));
             let (account, tools) = match self.tools_of(&project) {
                 Ok(found) => found,
@@ -846,6 +1028,7 @@ impl Worker {
                         self.schedule
                             .failed(&(project.clone(), lookup.clone()), now);
                     }
+                    self.blame(&project, &lookups, &GhError::Failed(e));
                     continue;
                 }
             };
@@ -865,7 +1048,8 @@ impl Worker {
                     &mut self.summary_hosts,
                     batch,
                     GH_TIMEOUT,
-                );
+                )
+                .map_err(|e| e.with_reset(&tools, &self.gh, host, GH_TIMEOUT));
                 if !summary_only && self.summary_hosts.contains(host) {
                     self.log(&format!(
                         "{host} has no pull request card fields; reading summaries only"
@@ -878,8 +1062,10 @@ impl Worker {
                         self.log(&e.to_string());
                         if matches!(e, GhError::Missing) {
                             self.schedule.pause(now);
+                            self.schedule.blame(&e, |_| true);
                             if !std::mem::replace(&mut unavailable(&self.gh_state).missing, true) {
-                                self.publish_all();
+                                let ids: Vec<_> = self.projects.keys().cloned().collect();
+                                self.publish_failure(&ids);
                             }
                             return;
                         }
@@ -890,8 +1076,9 @@ impl Worker {
                             let host = host.clone();
                             signed_out.push((account.clone(), host.clone()));
                             let ids = self.projects_of(&account);
-                            self.schedule
-                                .pause_some(now, |(p, l)| l.head.host == host && ids.contains(p));
+                            let theirs = |(p, l): &Key| l.head.host == host && ids.contains(p);
+                            self.schedule.pause_some(now, theirs);
+                            self.schedule.blame(&e, theirs);
                             let first = {
                                 let mut unavailable = unavailable(&self.gh_state);
                                 let signed_out = (account.clone(), host);
@@ -902,9 +1089,7 @@ impl Worker {
                                 first
                             };
                             if first {
-                                for id in &ids {
-                                    self.publish(id, |_| true);
-                                }
+                                self.publish_failure(&ids);
                             }
                             continue;
                         }
@@ -912,6 +1097,7 @@ impl Worker {
                             self.schedule
                                 .failed(&(project.clone(), lookup.clone()), now);
                         }
+                        self.blame(&project, batch, &e);
                         continue;
                     }
                 };
@@ -936,10 +1122,12 @@ impl Worker {
                 }
                 let recovered = missing || signed_in;
                 let mut changed = Vec::new();
+                let mut unanswered = Vec::new();
                 for (lookup, answer) in batch.iter().zip(answers) {
                     let key = (project.clone(), lookup.clone());
                     let Some(pr) = answer else {
                         self.schedule.failed(&key, now);
+                        unanswered.push(lookup.clone());
                         continue;
                     };
                     let pr = pr.map(convert);
@@ -950,6 +1138,11 @@ impl Worker {
                     if self.schedule.answered(&key, pr, now) {
                         changed.push(lookup.clone());
                     }
+                }
+                let partly =
+                    GhError::Failed("GitHub answered only a part of what was asked".into());
+                if !unanswered.is_empty() {
+                    self.blame(&project, &unanswered, &partly);
                 }
                 if recovered {
                     self.publish_all();
@@ -966,6 +1159,15 @@ impl Worker {
                     self.publish(&project, |path| paths.iter().any(|p| p == path));
                 }
             }
+        }
+    }
+
+    /// `lookups` of `project` couldn't be read, which their worktrees are
+    /// told unless they know.
+    fn blame(&mut self, project: &ProjectId, lookups: &[Lookup], error: &GhError) {
+        let news = (self.schedule).blame(error, |(p, l)| p == project && lookups.contains(l));
+        if news {
+            self.publish_failure(std::slice::from_ref(project));
         }
     }
 
@@ -1244,6 +1446,45 @@ mod tests {
             assert!(!s.answered(&"k", Some(pr(PrState::Merged, None)), t));
         }
         assert_eq!(s.next().unwrap() - t, S(3600));
+    }
+
+    /// Only what is watched stays at its first interval, and only meanwhile.
+    #[test]
+    fn a_watched_pull_request_is_not_backed_off() {
+        let t = Instant::now();
+        let mut s = Schedule::default();
+        let open = pr(PrState::Open, None);
+        for key in ["k", "other"] {
+            s.track(key, t, || Some((Some(open.clone()), S(0))));
+            for _ in 0..4 {
+                s.answered(&key, Some(open.clone()), t);
+            }
+        }
+        assert_eq!(s.next(), Some(t + S(900)));
+        s.watch(|k| *k == "k");
+        assert_eq!(s.next(), Some(t + S(120)));
+        assert_eq!(s.due(t + S(899), t + S(899)), ["k"]);
+        let now = t + S(120);
+        s.answered(&"k", Some(open.clone()), now);
+        assert_eq!(s.next(), Some(now + S(120)));
+        // Failures back off all the same.
+        s.failed(&"k", now);
+        s.failed(&"k", now);
+        s.watch(|k| *k == "k");
+        assert_eq!(s.next(), Some(now + S(120)));
+        s.failed(&"k", now);
+        s.watch(|k| *k == "k");
+        assert_eq!(s.next(), Some(now + S(240)));
+        // Nobody looks: it is as far apart as it had grown, at once.
+        s.answered(&"k", Some(open), now);
+        assert_eq!(s.next(), Some(now + S(120)));
+        s.watch(|_| false);
+        assert_eq!(s.due(now + S(899), now + S(899)), ["other"]);
+        // One merged has nothing to look at so often.
+        s.watch(|k| *k == "k");
+        s.answered(&"k", Some(pr(PrState::Merged, None)), now);
+        s.answered(&"k", Some(pr(PrState::Merged, None)), now);
+        assert_eq!(s.due(now + S(1199), now + S(1199)), ["other"]);
     }
 
     #[test]

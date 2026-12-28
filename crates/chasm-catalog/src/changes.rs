@@ -96,9 +96,9 @@ pub enum Patch {
         within: Vec<String>,
         /// Lines past [`PATCH_LINES`] were cut off.
         truncated: bool,
-        /// The two versions compared; `None` unless the file is there on
-        /// both sides and is the same kind of file.
-        blobs: Option<Blobs>,
+        /// The content of each side the file is on; none for either where
+        /// its type changed.
+        ids: Ids,
     },
     Binary,
     /// git's output passed [`PATCH_CAP`].
@@ -115,6 +115,24 @@ pub enum Patch {
 pub struct Blobs {
     pub old: String,
     pub new: String,
+}
+
+/// The full id of a file's content on each side it is on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ids {
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+impl Ids {
+    /// The two versions compared; `None` unless the file is there on both
+    /// sides and is the same kind of file.
+    pub fn both(&self) -> Option<Blobs> {
+        Some(Blobs {
+            old: self.old.clone()?,
+            new: self.new.clone()?,
+        })
+    }
 }
 
 /// Part of a patch: where it starts in the old and the new file, from 1
@@ -176,7 +194,7 @@ pub fn empty_tree(tools: &Tools, dir: &Path, deadline: Instant) -> Result<String
 }
 
 /// The arguments every comparison's `git diff` takes, before its ends.
-const DIFF: &[&str] = &[
+pub(crate) const DIFF: &[&str] = &[
     "-c",
     "core.splitIndex=false",
     "-c",
@@ -360,7 +378,7 @@ fn file_diff(
 }
 
 /// The content of `blob`, or `None` past [`BLOB_CAP`].
-fn content(
+pub(crate) fn content(
     tools: &Tools,
     dir: &Path,
     blob: &str,
@@ -382,12 +400,13 @@ pub fn lines_after(tools: &Tools, dir: &Path, patch: &Patch, deadline: Instant) 
     let Patch::Hunks {
         hunks,
         truncated: false,
-        blobs: Some(blobs),
+        ids,
         ..
     } = patch
     else {
         return 0;
     };
+    let Some(blobs) = ids.both() else { return 0 };
     let Some(last) = hunks.last() else { return 0 };
     let context = (last.lines.iter().rev())
         .take_while(|line| line.starts_with(' '))
@@ -627,7 +646,7 @@ impl ScopeDiff {
 /// match the directory's files too. A path with another of `paths` under
 /// it keeps its directory, as excluding it would exclude that one; the
 /// sections [`parse_patch`] keeps leave the directory's other files out.
-fn exact(paths: &[&str]) -> Vec<String> {
+pub(crate) fn exact(paths: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     for path in paths {
         out.push(format!(":(top,literal){path}"));
@@ -734,7 +753,7 @@ fn swapped(files: &mut [ChangedFile]) {
 /// The `diff --git` lines of the sections of the file at `path`, at
 /// `old_path` before a rename or copy: the rename's, or the file's on its
 /// own, and a type change's second section.
-fn sections(path: &str, old_path: Option<&str>) -> Vec<String> {
+pub(crate) fn sections(path: &str, old_path: Option<&str>) -> Vec<String> {
     let mut out = vec![format!("diff --git a/{path} b/{path}")];
     if let Some(old) = old_path {
         out.push(format!("diff --git a/{old} b/{path}"));
@@ -760,12 +779,21 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
     let mut index: Vec<Blobs> = Vec::new();
     // A file of another type has a section for each, and one that is only
     // on one side has no content on the other.
-    let blobs = |index: Vec<Blobs>| {
-        let there = |id: &str| id.bytes().any(|b| b != b'0');
-        <[Blobs; 1]>::try_from(index)
-            .ok()
-            .map(|[blobs]| blobs)
-            .filter(|b| there(&b.old) && there(&b.new))
+    let read = |hunks, within, truncated, index: Vec<Blobs>| {
+        let there = |id: String| id.bytes().any(|b| b != b'0').then_some(id);
+        let ids = <[Blobs; 1]>::try_from(index).map_or_else(
+            |_| Ids::default(),
+            |[Blobs { old, new }]| Ids {
+                old: there(old),
+                new: there(new),
+            },
+        );
+        Patch::Hunks {
+            hunks,
+            within,
+            truncated,
+            ids,
+        }
     };
     for line in text.lines() {
         if left == (0, 0) {
@@ -781,12 +809,7 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
             } else if let Some((ranges, place)) = hunk_header(line) {
                 let (old_start, old_lines, new_start, new_lines) = ranges;
                 if kept >= PATCH_LINES {
-                    return Patch::Hunks {
-                        hunks,
-                        within,
-                        truncated: true,
-                        blobs: blobs(index),
-                    };
+                    return read(hunks, within, true, index);
                 }
                 hunks.push(Hunk {
                     old_start,
@@ -813,12 +836,7 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
         };
         left = (left.0.saturating_sub(old), left.1.saturating_sub(new));
         if kept >= PATCH_LINES {
-            return Patch::Hunks {
-                hunks,
-                within,
-                truncated: true,
-                blobs: blobs(index),
-            };
+            return read(hunks, within, true, index);
         }
         kept += 1;
         let line = if line.is_empty() { " " } else { line };
@@ -828,12 +846,7 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
     if hunks.is_empty() {
         return Patch::Unchanged;
     }
-    Patch::Hunks {
-        hunks,
-        within,
-        truncated: false,
-        blobs: blobs(index),
-    }
+    read(hunks, within, false, index)
 }
 
 fn patch_line(line: &str) -> String {
@@ -861,7 +874,7 @@ type Ranges = (u32, u32, u32, u32);
 /// The old start and count and the new start and count of
 /// `@@ -a[,b] +c[,d] @@`, where a count left out is 1, and the line after
 /// it.
-fn hunk_header(line: &str) -> Option<(Ranges, &str)> {
+pub(crate) fn hunk_header(line: &str) -> Option<(Ranges, &str)> {
     let rest = line.strip_prefix("@@ -")?;
     let (ranges, place) = rest.split_once(" @@")?;
     let (old, new) = ranges.split_once(" +")?;
@@ -945,10 +958,10 @@ mod tests {
                 ],
                 within: vec!["fn main".into(), String::new()],
                 truncated: false,
-                blobs: Some(Blobs {
-                    old: "1".into(),
-                    new: "2".into(),
-                }),
+                ids: Ids {
+                    old: Some("1".into()),
+                    new: Some("2".into()),
+                },
             }
         );
     }

@@ -36,42 +36,6 @@ pub fn rgb(
     Some(rgb)
 }
 
-/// A picture of `width` by `height` pixels made `to` pixels wide and high, in
-/// [`rgb`]'s format. Each pixel is the mean of a few spread over what it
-/// stands for, so that a small picture costs little however large the whole
-/// is.
-pub fn rgb_scaled([luma, chroma]: [Plane<'_>; 2], from: [u32; 2], to: [u32; 2]) -> Option<Vec<u8>> {
-    /// How many each way.
-    const SPREAD: usize = 4;
-    let [from, to] = [from, to].map(|side| side.map(|v| v as usize));
-    let mut rgb = Vec::with_capacity(to[0] * to[1] * 3);
-    // The middles of equal parts of what the pixel stands for.
-    let spread = |along: usize, at: usize| {
-        (0..SPREAD)
-            .map(move |n| ((at * SPREAD + n) * 2 + 1) * from[along] / (to[along] * SPREAD * 2))
-    };
-    for y in 0..to[1] {
-        let mut rows = [(&[][..], &[][..]); SPREAD];
-        for (row, y) in rows.iter_mut().zip(spread(1, y)) {
-            *row = (luma.row(y)?, chroma.row(y / 2)?);
-        }
-        for x in 0..to[0] {
-            let mut sum = [0; 3];
-            for (luma, chroma) in rows {
-                for x in spread(0, x) {
-                    let at = x / 2 * 2;
-                    let of = [*luma.get(x)?, *chroma.get(at)?, *chroma.get(at + 1)?];
-                    sum = std::array::from_fn(|n| sum[n] + usize::from(of[n]));
-                }
-            }
-            let count = SPREAD * SPREAD;
-            let [y, cb, cr] = sum.map(|sum| ((sum + count / 2) / count) as u8);
-            rgb.extend(to_rgb(y, cb, cr));
-        }
-    }
-    Some(rgb)
-}
-
 /// The inverse of `convert.metal`, whose chroma is centred between 127 and
 /// 128.
 fn to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
@@ -84,16 +48,6 @@ fn to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
         y + 58_065 * cb,
     ]
     .map(|v| ((v + (1 << 15)) >> 16).clamp(0, 255) as u8)
-}
-
-/// Something to draw over a movie, from `left`, `top` of its picture.
-pub struct Patch {
-    pub left: u32,
-    pub top: u32,
-    pub width: u32,
-    pub height: u32,
-    /// sRGB with its alpha multiplied in, four bytes to a pixel, row by row.
-    pub rgba: Vec<u8>,
 }
 
 #[cfg(test)]

@@ -1378,7 +1378,6 @@ impl CodexMapper {
             result: None,
             ended_ms: None,
             live_tail: None,
-            waited_ms: 0,
         };
         out.push(CanonicalEvent::ItemStarted {
             id: id.clone(),
@@ -1490,7 +1489,6 @@ impl CodexMapper {
                     result: Some(self.tool_result(item, streamed, at)),
                     ended_ms: None,
                     live_tail: None,
-                    waited_ms: 0,
                 },
             },
         }
@@ -1545,7 +1543,6 @@ impl CodexMapper {
                         result: None,
                         ended_ms: None,
                         live_tail: None,
-                        waited_ms: 0,
                     },
                 },
             });

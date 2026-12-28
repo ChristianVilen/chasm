@@ -431,42 +431,6 @@ const SPECS: &[Spec] = &[
         "ios simulator element view source code annotate note point pick",
     ),
     spec(
-        "relaunch-device-app",
-        "Relaunch app on device",
-        Group::Panes,
-        "ios simulator iphone ipad restart launch again start run",
-    ),
-    spec(
-        "open-device-link",
-        "Open link on device…",
-        Group::Panes,
-        "ios simulator iphone ipad url deep universal scheme browser",
-    ),
-    spec(
-        "clip-device",
-        "Clip device recording…",
-        Group::Panes,
-        "ios simulator iphone ipad video save cut mp4 film movie downloads",
-    ),
-    spec(
-        "light-device",
-        "Light appearance on device",
-        Group::Panes,
-        "ios simulator iphone ipad mode theme",
-    ),
-    spec(
-        "dark-device",
-        "Dark appearance on device",
-        Group::Panes,
-        "ios simulator iphone ipad mode theme night",
-    ),
-    spec(
-        "device-text-size",
-        "Text size on device…",
-        Group::Panes,
-        "ios simulator iphone ipad appearance dynamic type font larger smaller accessibility",
-    ),
-    spec(
         "close-device",
         "Close device",
         Group::Panes,
@@ -837,6 +801,42 @@ const SPECS: &[Spec] = &[
         "diff review full",
     ),
     spec(
+        "next-comment",
+        "Next comment",
+        Group::View,
+        "review thread changes pull request go",
+    ),
+    spec(
+        "previous-comment",
+        "Previous comment",
+        Group::View,
+        "review thread changes pull request go",
+    ),
+    spec(
+        "open-comment",
+        "Open or close comment",
+        Group::View,
+        "review thread changes show more less expand fold unfold",
+    ),
+    spec(
+        "leave-out-comment",
+        "Leave out or include comment",
+        Group::View,
+        "review thread changes check uncheck choose skip",
+    ),
+    spec(
+        "choose-comment-chat",
+        "Choose who gets the comments",
+        Group::View,
+        "review thread changes agent chat recipient send to",
+    ),
+    spec(
+        "send-comments",
+        "Send comments",
+        Group::View,
+        "review threads changes agent prompt",
+    ),
+    spec(
         "show-processes",
         "Show processes",
         Group::App,
@@ -1136,6 +1136,21 @@ pub fn banner_toggle(enabled: bool) -> Item {
     }
 }
 
+/// The key that runs `cmd` while Changes has the keyboard, which the keymap
+/// doesn't hold, written as the panel's key sheet has it: a bare `N` there
+/// is another key than `⇧N`.
+fn panel_key(cmd: Cmd) -> Option<&'static str> {
+    match cmd {
+        Cmd::StepComment { forward: true } => Some("⇧N"),
+        Cmd::StepComment { forward: false } => Some("⇧P"),
+        Cmd::OpenComment => Some("↵"),
+        Cmd::ChooseComment => Some("X"),
+        Cmd::ChooseRecipient => Some("S"),
+        Cmd::SendComments => Some(chasm_editor::by_platform!("⌘↵", "Ctrl+↵")),
+        _ => None,
+    }
+}
+
 /// The commands to list: every one of [`SPECS`] that exists, then the
 /// popups, with their keys from `keymap` and why each can't run, if
 /// `blocked` says.
@@ -1181,6 +1196,12 @@ pub fn items(
             }
             _ => spec.title.to_owned(),
         };
+        let mut keys = keymap.bound_to(cmd);
+        keys.extend(panel_key(cmd).map(|key| Bound {
+            key: key.to_owned(),
+            direct: true,
+            line: None,
+        }));
         Some(Item {
             name: spec.name.to_owned(),
             title,
@@ -1188,7 +1209,7 @@ pub fn items(
             keywords: spec.keywords,
             run: Run::Cmd(cmd),
             blocked: None,
-            keys: keymap.bound_to(cmd),
+            keys,
             lost: keymap.lost_of(spec.name),
         })
     });
@@ -2976,6 +2997,16 @@ mod tests {
         let keys: Vec<_> = choose.keys.iter().map(|k| (&*k.key, k.line)).collect();
         // ⌘P is the built-in key; the file's `y` comes after it.
         assert_eq!(keys, [(choose_key, None), ("y", Some(4))]);
+        // The panel's own key counts as one.
+        let shown = |name| display_key(&get(name).keys[0].key);
+        assert_eq!(shown("next-comment"), "⇧N");
+        assert_eq!(shown("open-comment"), "↵");
+        assert_eq!(shown("leave-out-comment"), "X");
+        assert_eq!(shown("choose-comment-chat"), "S");
+        assert_eq!(
+            shown("send-comments"),
+            chasm_editor::by_platform!("⌘↵", "Ctrl+↵")
+        );
         // `w` was taken away and unbound.
         assert_eq!(
             choose.lost,

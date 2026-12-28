@@ -135,11 +135,18 @@ impl ChangesView {
         let laid_out = self.tree_split.laid_out.clone();
         let view = cx.entity_id();
         let line = self.tree_rows_show().then(|| self.tree_line(cx));
+        let count = self.tree_held.unwrap_or(self.tree_shown.len());
+        let rows = content_height(count, self.hide_tests) + 1.;
+        let tree_least = match self.tree_rows_show() {
+            true => rows.min(least_height()),
+            false => 0.,
+        };
         div()
             .flex()
             .flex_col()
             .flex_1()
-            .min_h_0()
+            // The tree and the file's header give way to nothing under them.
+            .min_h(style::r(tree_least + 30.))
             .on_children_prepainted(move |children, _, _| {
                 if let [tree, diff] = children[..] {
                     laid_out.set(Some(LaidOut {
@@ -177,7 +184,7 @@ impl ChangesView {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(style::height::H30)
                     .child(diff)
                     .children(line),
             )

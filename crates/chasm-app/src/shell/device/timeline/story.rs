@@ -59,20 +59,11 @@ pub(in crate::shell::device) enum What {
         id: u128,
         actor: Actor,
         says: SharedString,
-        /// A finger went down for it.
-        touched: bool,
-        /// The user only set the device up.
-        aside: bool,
         /// `None` while it is going on.
         done: Option<Done>,
     },
     /// Input that is part of no action.
-    Input {
-        actor: Actor,
-        says: SharedString,
-        /// It is a finger's.
-        touched: bool,
-    },
+    Input { actor: Actor, says: SharedString },
     /// The interface changed.
     Screen,
     /// The first of its kind.
@@ -179,12 +170,6 @@ pub(in crate::shell::device) enum Why {
 #[cfg(any(target_os = "macos", test))]
 const SOON: u64 = 30 * SECOND;
 
-/// How long a screen is still that has settled. What a command leads to may
-/// begin only after it is done, as an app that quits leaves the screen.
-const CALM: u64 = 800 * MS;
-/// The longest that a screen is given to settle.
-const SETTLES: u64 = 3 * SECOND;
-
 /// The longest that a crash report is taken to be under way.
 pub(super) const LATE: u64 = 120 * SECOND;
 
@@ -208,14 +193,6 @@ impl Why {
             Why::Failed(why) => format!("Not recorded: {why}").into(),
             Why::Deleted => "Deleted to keep the recording within its size".into(),
             Why::Unknown => "Not recorded".into(),
-        }
-    }
-
-    /// The same in the fewest words, without the reason.
-    pub fn brief(&self) -> &'static str {
-        match self {
-            Why::Deleted => "Deleted",
-            _ => "Not recorded",
         }
     }
 
@@ -325,35 +302,6 @@ impl Story {
             Some(number) => Place::Picture { film, number },
             None => Place::Nothing,
         }
-    }
-
-    /// When the screen shows what was done by `t`: once it has been still for
-    /// a moment, or as something else is done or it never is. `None` if that
-    /// isn't known by `now`.
-    pub fn settled(&self, t: u64, now: u64) -> Option<u64> {
-        let Place::Picture { film, number } = self.place(t) else {
-            return Some(t);
-        };
-        let input = |m: &&Moment| matches!(m.what, What::Input { .. });
-        let later = &self.moments[self.moments.partition_point(|m| m.t <= t)..];
-        let end = (later.iter().find(input).map(|m| m.t).into_iter())
-            .chain(self.deeds.next_after(t))
-            .chain(self.gaps.iter().map(|gap| gap.from).find(|from| *from > t))
-            .chain([t + SETTLES])
-            .min()?;
-        let mut last = t;
-        // Another film may go on from where this one ends.
-        let later = self.films[film..].iter().enumerate().flat_map(|(n, film)| {
-            let first = if n == 0 { number + 1 } else { 0 };
-            (first..).map_while(|n| Some(film.t0 + film.index.time_ns(n)?))
-        });
-        for at in later.take_while(|at| *at < end) {
-            if at - last >= CALM {
-                break;
-            }
-            last = at;
-        }
-        (now >= end.min(last + CALM)).then_some(last)
     }
 
     /// Whether anything between two times was left out on purpose.
@@ -585,10 +533,6 @@ impl Scribe {
                     (Some(Actor::User), None, _) => "You handed control back",
                     _ => "Control was given up",
                 };
-                // A command begins, and takes control as it first does
-                // something.
-                let since = to.and_then(|to| self.story.deeds.at_since(&to));
-                let t = since.map_or(t, |since| since.saturating_sub(1));
                 self.say(t, seq, says);
             }
             Entry::Input {
@@ -604,16 +548,7 @@ impl Scribe {
             Entry::SecureInput { actor, action } => {
                 if action.is_none() {
                     let says = "typed something private".into();
-                    let touched = false;
-                    self.add(
-                        t,
-                        seq,
-                        What::Input {
-                            actor,
-                            says,
-                            touched,
-                        },
-                    );
+                    self.add(t, seq, What::Input { actor, says });
                 }
             }
             Entry::Log(line) => {
@@ -786,18 +721,9 @@ impl Scribe {
     }
 
     fn input(&mut self, t: u64, seq: u64, actor: Actor, event: InputEvent, typing: Option<u64>) {
-        let touched = matches!(event, InputEvent::Touch { .. });
         let says = |scribe: &mut Self, says: SharedString| {
             let actor = actor.clone();
-            scribe.add(
-                t,
-                seq,
-                What::Input {
-                    actor,
-                    says,
-                    touched,
-                },
-            );
+            scribe.add(t, seq, What::Input { actor, says });
         };
         match event {
             InputEvent::Touch {
@@ -896,8 +822,6 @@ impl Scribe {
             id: deed.id,
             actor: deed.actor.clone(),
             says: deed.did(),
-            touched: deed.touched(),
-            aside: deed.is_aside(),
             done: over.then_some(Done {
                 says: how,
                 failed,
@@ -1381,7 +1305,6 @@ pub(super) mod tests {
             actor: agent(),
             action: ActionNote::Tap {
                 target: Some(Target::Match(Selector::text("Sign in"))),
-                twice: false,
             },
             step: None,
         };

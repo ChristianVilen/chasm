@@ -154,16 +154,17 @@ impl ChangesView {
             })
             .collect();
         // The header held at the top covers what is under it.
-        let covered = if self.one_scroll() {
-            self.cover
-        } else {
-            px(0.)
-        };
+        let covered = self.headed();
         let read =
             |spot: &Spot| spot.line || matches!(spot.item, Item::Note(_) | Item::Whitespace(_));
         let seen = (reading.spots.iter().enumerate())
             .filter(|(_, s)| read(s) && (s.bottom > covered || s.bottom == s.top));
+        // The comment being written is what the user looks at.
+        let writing = (reading.spots.iter().enumerate())
+            .filter(|(_, s)| matches!(s.item, Item::Draft(_)) && s.bottom > covered)
+            .find_map(|(k, s)| Some((k, now[k]?, s.top)));
         let kept = seen.clone().find_map(|(k, s)| Some((k, now[k]?, s.top)));
+        let kept = writing.or(kept);
         if let Some((k, ix, top)) = kept {
             // All of it from the top on is as it was: so is the scroll.
             let first = ix.checked_sub(k);
@@ -174,12 +175,22 @@ impl ChangesView {
             }
             return self.put(ix, px(0.), Some(top));
         }
-        // The card alone was in view.
-        if let (Item::About, Some(ix)) = (reading.spots[0].item, now[0])
-            && !reading.spots.iter().any(|s| s.line)
-        {
-            let down = reading.settling.then(|| reading.spots[0].top);
-            return self.put(ix, reading.offset, down);
+        // Cards alone were in view.
+        let card = |item: Item| {
+            matches!(
+                item,
+                Item::About | Item::Thread(..) | Item::Card(..) | Item::Draft(..)
+            )
+        };
+        let cards = (reading.spots.iter().enumerate())
+            .filter(|(_, s)| card(s.item) && (s.bottom > covered || s.bottom == s.top));
+        let kept = (cards.filter(|_| seen.clone().next().is_none()))
+            .find_map(|(k, s)| Some((k, now[k]?, s.top)));
+        if let Some((k, ix, top)) = kept {
+            return match k {
+                0 => self.put(ix, reading.offset, reading.settling.then_some(top)),
+                _ => self.put(ix, px(0.), Some(top)),
+            };
         }
         let before = reread.as_ref().map_or(0, |r| r.rows.len());
         let first = seen.map(|(_, s)| s).next().unwrap_or(&reading.spots[0]);
@@ -304,12 +315,90 @@ impl ChangesView {
         if self.whole().is_some() || self.list.viewport_bounds().size.width <= px(0.) {
             return;
         }
+        self.follow_height();
         if let Some(down) = self.settling.take()
             && down != px(0.)
         {
             let list = self.list.clone();
             self.scroll_measured(&list, None, -down, window, cx);
         }
+        if let Some((key, n)) = self.opened.take() {
+            let its = |i: &Item| matches!(i, Item::Thread(_, of, m) if *of == key && n.is_none_or(|n| n == *m));
+            let first = self.items.iter().position(its);
+            if let Some((first, last)) = first.zip(self.items.iter().rposition(its)) {
+                self.reveal(last, Some((first, n.is_none())), window, cx);
+            }
+        }
+        if std::mem::take(&mut self.reveal_draft)
+            && let Some(at) = (self.items.iter()).position(|i| matches!(i, Item::Draft(_)))
+        {
+            self.reveal(at, None, window, cx);
+        }
+    }
+
+    /// Has the comment being written stay in view, if it is, over a change of
+    /// the cards above it that the user makes.
+    pub(super) fn keep_writing(&mut self) {
+        let (height, end) = self.writing_in;
+        self.reveal_draft |= self.drafting.is_some() && end.is_some_and(|end| end <= height);
+    }
+
+    /// The comment being written stays in view to its end as the diff gets
+    /// lower, such as when the list under it grows.
+    fn follow_height(&mut self) {
+        let view = self.list.viewport_bounds();
+        let (was, end) = std::mem::take(&mut self.writing_in);
+        if view.size.height < was && end.is_some_and(|end| end <= was && end > view.size.height) {
+            self.reveal_draft = true;
+        }
+        let draft = (self.items.iter()).position(|i| matches!(i, Item::Draft(_)));
+        let end = (draft.and_then(|at| self.list.bounds_for_item(at)))
+            .map(|bounds| bounds.bottom() - view.top());
+        self.writing_in = (view.size.height, end);
+    }
+
+    /// Scrolls the diff down no further than it takes for the item at `at` to
+    /// be in view to its end, nor past the start of the one at `from`, to
+    /// which it scrolls up if told to.
+    fn reveal(
+        &mut self,
+        at: usize,
+        from: Option<(usize, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let list = self.list.clone();
+        let was = list.logical_scroll_top();
+        if at < was.item_ix {
+            return;
+        }
+        let height = list.viewport_bounds().size.height;
+        list.scroll_to(ListOffset {
+            item_ix: at + 1,
+            offset_in_item: px(0.),
+        });
+        self.scroll_measured(&list, None, -height, window, cx);
+        let place = |at: ListOffset| (at.item_ix, at.offset_in_item);
+        let mut to = list.logical_scroll_top();
+        let mut least = was;
+        if let Some((item_ix, up)) = from {
+            list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+            self.scroll_measured(&list, None, -self.headed(), window, cx);
+            let most = list.logical_scroll_top();
+            if place(most) < place(to) {
+                to = most;
+            }
+            if up && place(most) < place(was) {
+                least = most;
+            }
+        }
+        if place(to) < place(least) {
+            to = least;
+        }
+        list.scroll_to(to);
     }
 }
 

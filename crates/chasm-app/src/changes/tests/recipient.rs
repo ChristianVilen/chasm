@@ -12,7 +12,7 @@ fn sid(n: u8) -> SessionId {
     format!("{n:026}").parse().unwrap()
 }
 
-fn chat(n: u8, title: &str) -> Chat {
+pub(super) fn chat(n: u8, title: &str) -> Chat {
     Chat {
         to: Recipient {
             id: sid(n),
@@ -53,6 +53,34 @@ fn empty(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestContex
     (view, cx)
 }
 
+/// Types `text` into the box of a comment on a line of a file.
+pub(crate) fn write_comment(view: &Entity<ChangesView>, text: &str, cx: &mut VisualTestContext) {
+    let editor = view.update(cx, |view, _| {
+        view.drafting.get_or_insert_with(|| Drafting {
+            path: "a.txt".into(),
+            old_path: None,
+            anchor: Anchor {
+                side: None,
+                first: (None, None),
+                last: (None, None),
+                lines: Vec::new(),
+                range: "1".into(),
+                excerpt: Vec::new(),
+            },
+            press: (None, None),
+            edit: None,
+            scope: "the branch's changes".into(),
+            home: None,
+            lost: false,
+        });
+        view.editor()
+    });
+    editor.update_in(cx, |editor, window, cx| {
+        gpui::EntityInputHandler::replace_text_in_range(editor, None, text, window, cx)
+    });
+    cx.run_until_parked();
+}
+
 /// Saves a comment on `view`'s worktree, without a diff to write it on.
 pub(crate) fn save_comment(view: &Entity<ChangesView>, text: &str, cx: &mut VisualTestContext) {
     view.update(cx, |view, cx| {
@@ -73,6 +101,7 @@ pub(crate) fn save_comment(view: &Entity<ChangesView>, text: &str, cx: &mut Visu
             text: text.into(),
             home: None,
             lost: false,
+            left_out: false,
         };
         let worktree = view.worktree.clone().unwrap();
         view.comments.entry(worktree).or_default().push(comment);
@@ -154,6 +183,7 @@ fn a_chat_picked_by_key_gets_one_comment_and_then_the_rest(cx: &mut TestAppConte
     let sent = prompts(cx);
     assert_eq!((sent.len(), sent[0].1), (1, sid(2)));
     ack(sent[0].0, done(None), cx);
+    idle(sid(2), cx);
     assert_eq!(goes_to(&view, cx).as_deref(), Some("two"));
 
     cx.simulate_keystrokes(SEND_COMMENT);
@@ -338,7 +368,7 @@ fn a_restart_keeps_what_wasnt_sent_and_the_pick(cx: &mut TestAppContext) {
     let json = serde_json::to_vec(&kept).unwrap();
     let next = cx.update(|_, cx| cx.new(|cx| ChangesView::new(Actions::global(cx), cx)));
     next.update(cx, |view, cx| {
-        view.restore_comments(serde_json::from_slice(&json).unwrap());
+        view.restore_comments(serde_json::from_slice(&json).unwrap(), cx);
         view.set_target(Some(worktree()), Some(recipient(false)), cx);
         assert_eq!(view.pending()[0].text, "saved");
         assert_eq!(view.picked_recipients(), [(worktree(), SendTo::New)]);

@@ -9,7 +9,6 @@
 //! The picture is an iOS Simulator's, so only macOS has the pane.
 
 mod beside;
-mod by_hand;
 mod fitting;
 mod follow;
 mod frames;
@@ -44,7 +43,6 @@ mod text;
 mod timeline;
 mod unasked;
 mod view;
-mod waiting;
 mod way;
 #[cfg(all(test, unix))]
 mod way_tests;
@@ -69,8 +67,6 @@ use gpui::{
 };
 
 pub(super) use beside::Devices;
-use by_hand::ByHand;
-pub(crate) use by_hand::remove_old_copies;
 use fitting::Fitting;
 use frames::Frames;
 use geometry::{Placed, Shape};
@@ -92,12 +88,10 @@ use timeline::{MomentNote, Timeline};
 pub(crate) use timeline::{MomentPicture, then};
 use way::Way;
 
-actions!(device, [Leave, OpenLink, CloseLink]);
+actions!(device, [Leave]);
 
 /// The pane's key context.
 pub(super) const KEY_CONTEXT: &str = "Device";
-/// The key context around the field of a link to open.
-const LINK_CONTEXT: &str = "DeviceLink";
 /// Gives the device back to agents, if the user has control, and the keyboard
 /// back to the chat. Esc alone is the device's.
 const LEAVE_KEY: &str = "shift-escape";
@@ -107,12 +101,7 @@ const PRESS: Duration = Duration::from_millis(60);
 const COMPLAINT: Duration = Duration::from_secs(4);
 
 pub(super) fn bind_keys(cx: &mut App) {
-    let link = format!("{LINK_CONTEXT} > Editor");
-    cx.bind_keys([
-        KeyBinding::new(LEAVE_KEY, Leave, Some(KEY_CONTEXT)),
-        KeyBinding::new("enter", OpenLink, Some(&link)),
-        KeyBinding::new("escape", CloseLink, Some(&link)),
-    ]);
+    cx.bind_keys([KeyBinding::new(LEAVE_KEY, Leave, Some(KEY_CONTEXT))]);
 }
 
 /// What the pane asks of the window.
@@ -132,9 +121,6 @@ enum DeviceEvent {
     Maximise(bool),
     /// Something the user asked for is done.
     Done(SharedString),
-    /// What went on by itself didn't work out, and the user may be busy with
-    /// something else by then.
-    GaveUp(SharedString),
     Failed(SharedString),
     /// Shows the turn of an agent of `session` that was going on at a time
     /// of day, or the files it changed.
@@ -149,8 +135,6 @@ enum DeviceEvent {
     Source(String, Option<u32>),
     /// The note on what was inspected is in the chat.
     NoteSent,
-    /// Dropped files wait for the device.
-    Waits,
 }
 
 /// The most read of a screenshot's file.
@@ -171,12 +155,6 @@ enum Menu {
     More,
     /// The features that are off, a level into it.
     Off,
-    /// How apps look, a level into it.
-    Appearance,
-    /// The device's buttons, a level into it.
-    Buttons,
-    /// How it is held, a level into it.
-    Rotate,
 }
 
 /// A device that the side button put to sleep.
@@ -242,7 +220,6 @@ struct DevicePane {
     /// Until when that may be waited for.
     waits: Option<Task<()>>,
     inspector: Inspector,
-    by_hand: ByHand,
     /// The last shape known, kept so the outline stays as it is while
     /// nothing says what the screen is.
     shape: Shape,
@@ -325,7 +302,7 @@ impl DevicePane {
             this.frames.leave(cx);
         })
         .detach();
-        let mut pane = Self {
+        Self {
             paths,
             worktree,
             focus,
@@ -341,7 +318,6 @@ impl DevicePane {
             kept: None,
             waits: None,
             inspector: Inspector::new(cx),
-            by_hand: ByHand::new(cx),
             shape: Shape::PHONE,
             shape_of: SharedString::default(),
             way: Way::default(),
@@ -368,9 +344,7 @@ impl DevicePane {
             ticks: None,
             _draws: draws,
             _subscriptions: subscriptions,
-        };
-        pane.read_waiting(cx);
-        pane
+        }
     }
 
     fn set_lease(&mut self, lease: Lease, cx: &mut Context<Self>) {
@@ -445,12 +419,7 @@ impl DevicePane {
 
     fn disconnect(&mut self, cx: &App) {
         self.way.leave();
-        // The device that is opened next may well do what this one couldn't.
-        if self.by_hand.refused.reopens {
-            self.by_hand.refused = Default::default();
-        }
         self.menu = None;
-        self.by_hand.link.open = false;
         self.link = None;
         self.hears = None;
         self.connection = Connection::Connecting;
@@ -547,13 +516,8 @@ impl DevicePane {
 
     fn lose(&mut self, cx: &mut Context<Self>) {
         self.way.had = Some(self.who());
-        // They are drawn only while the device runs, and would come back.
+        // It is drawn only while the device runs, and would come back.
         self.menu = None;
-        self.by_hand.link.open = false;
-        // The device that is opened next may well do what this one couldn't.
-        if self.by_hand.refused.reopens {
-            self.by_hand.refused = Default::default();
-        }
         self.forget_input();
         self.frames.set_service(None);
         self.copies.clear();
@@ -640,7 +604,6 @@ impl DevicePane {
         self.shown = shown;
         self.frames.set_visible(shown, cx);
         if shown {
-            self.gestures.leave_momentum(Instant::now());
             self.await_picture(cx);
         }
         self.show_timeline(shown, cx);
@@ -658,7 +621,6 @@ impl DevicePane {
         self.wheel = None;
         // They would come back with the pane.
         self.menu = None;
-        self.by_hand.link.open = false;
         self.timeline.menu = None;
     }
 
@@ -753,9 +715,6 @@ impl DevicePane {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.has_active_drag() {
-            chasm_terminal_view::restore_drag_hover(window, cx);
-        }
         if self.inspector.soon {
             self.inspector.soon = event.keystroke.key != "escape";
             return cx.stop_propagation();
@@ -782,14 +741,6 @@ impl DevicePane {
             return self.paste(cx);
         }
         if !self.phase().is_live() {
-            return;
-        }
-        if key.modifiers == gpui::Modifiers::command_shift() && key.key == "h" {
-            cx.stop_propagation();
-            // As in Apple's Simulator. Held, it is still one press.
-            if !event.is_held {
-                self.press_button(Button::Home, cx);
-            }
             return;
         }
         if let Some(events) = self.keys.down(key, event.is_held) {
@@ -951,7 +902,6 @@ impl DevicePane {
         if self.leaving_hands_back() {
             self.hand_back(cx);
         }
-        self.by_hand.link.open = false;
         cx.emit(DeviceEvent::Leave);
     }
 

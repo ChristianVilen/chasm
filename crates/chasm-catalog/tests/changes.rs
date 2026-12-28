@@ -601,7 +601,7 @@ fn hidden_whitespace_counts_and_patches_only_other_changes_and_keeps_every_file(
 fn around(sandbox: &Sandbox, dir: &Path, patch: &Patch) -> (Option<Blobs>, u32) {
     let after = changes::lines_after(&sandbox.tools, dir, patch, deadline());
     match patch {
-        Patch::Hunks { blobs, .. } => (blobs.clone(), after),
+        Patch::Hunks { ids, .. } => (ids.both(), after),
         other => panic!("hunks expected, got {other:?}"),
     }
 }

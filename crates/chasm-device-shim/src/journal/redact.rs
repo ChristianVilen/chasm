@@ -62,7 +62,6 @@ pub(super) fn entry(known: &Known, entry: Entry, privacy: Privacy) -> Entry {
                 frame: _,
                 at: _,
                 hold_ms: _,
-                second: _,
             } = aim;
             if let Some(element) = element {
                 hide_in_element(known, element);
@@ -153,9 +152,7 @@ pub(super) fn clean_tree(known: &Known, tree: &mut UiTree) {
 
 fn hide_in_note(known: &Known, note: &mut ActionNote) {
     let targets = match note {
-        ActionNote::Tap { target, twice: _ }
-        | ActionNote::Pinch { target, scale: _ }
-        | ActionNote::Type { target } => [target.as_mut(), None],
+        ActionNote::Tap { target } | ActionNote::Type { target } => [target.as_mut(), None],
         ActionNote::Drag { from, to } => [from.as_mut(), to.as_mut()],
         ActionNote::Wait { after } => {
             match after {
@@ -243,7 +240,6 @@ fn hide_in_result(known: &Known, result: &mut ActionResult) {
         unseen: _,
         noisy,
         errors,
-        times: _,
     } = result;
     hide_in_stop(known, stop);
     let TreeDiff {

@@ -49,7 +49,7 @@ use gpui::{
 use super::completion::{self, Choice, Entry, Kind, Trigger};
 use super::file_mention;
 use super::follow_up::{Does, OnSend};
-use super::foot::{self, Squeeze};
+use super::foot;
 use super::github_mention::{Items, Lookup};
 use super::mentions;
 use super::recall;
@@ -2753,7 +2753,7 @@ impl ChatView {
                 self.live_ref(cx),
                 harness,
                 false,
-                self.model_pill(settable, false, squeeze, cx),
+                self.model_pill(settable, false, cx),
                 Some(self.attach_button(cx)),
                 self.mcp_indicator(window, cx),
                 [
@@ -2763,8 +2763,7 @@ impl ChatView {
                 ],
                 hint,
                 foot_action,
-                squeeze,
-                self.foot_room_probe(squeeze, window, cx),
+                self.foot_room.track(cx.entity_id()),
             ),
         )
         .when(answering.is_some(), |b| {
@@ -3074,7 +3073,7 @@ impl ChatView {
                     live,
                     self.harness(),
                     true,
-                    self.model_pill(false, true, squeeze, cx),
+                    self.model_pill(false, true, cx),
                     Some(attach_mark(false).into_any_element()),
                     None,
                     [
@@ -3085,8 +3084,7 @@ impl ChatView {
                     status,
                     action_slot(action.into_any_element(), follow_up_action, None, cx)
                         .into_any_element(),
-                    squeeze,
-                    self.foot_room_probe(squeeze, window, cx),
+                    self.foot_room.track(cx.entity_id()),
                 ),
             ))
             .into_any_element()
@@ -3226,7 +3224,6 @@ impl ChatView {
         &self,
         enabled: bool,
         inert: bool,
-        squeeze: Squeeze,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         if self.harness_cant_start(cx) {
@@ -3247,9 +3244,7 @@ impl ChatView {
             true => meta::PillName::Listing,
             false => meta::PillName::of(view.now),
         };
-        let named = squeeze < Squeeze::NoName;
-        let ran = ran.as_deref();
-        let pill = meta::model_pill(harness, name, id, ran, choosable, inert, named, cx);
+        let pill = meta::model_pill(harness, name, id, ran.as_deref(), choosable, inert, cx);
         let items = || {
             let hide_older = (self.app_config(cx)).is_some_and(|c| c.hides_older_models(harness));
             let choices = self.model_choices(view.checked.as_deref(), hide_older, cx);
@@ -3479,7 +3474,6 @@ pub(crate) fn sample(draft: &'static str, selected: &'static str, cx: &App) -> D
         None,
         true,
         true,
-        true,
         cx,
     );
     let send = send_button(
@@ -3501,7 +3495,6 @@ pub(crate) fn sample(draft: &'static str, selected: &'static str, cx: &App) -> D
             [None, None, None],
             None,
             send.into_any_element(),
-            Squeeze::None,
             div(),
         ),
     )
@@ -3528,7 +3521,6 @@ fn foot(
     settings: [Option<AnyElement>; 3],
     hint: Option<AnyElement>,
     action: AnyElement,
-    squeeze: Squeeze,
     room: impl IntoElement,
 ) -> Div {
     div()
@@ -3567,10 +3559,11 @@ fn foot(
                 .overflow_hidden()
                 .children(attach)
                 .children(mcp)
-                .children(live.and_then(|l| {
-                    let percent = squeeze < Squeeze::NoPercent;
-                    meta::context_ring(&l.state, l.usage.as_ref(), harness, inert, percent)
-                }))
+                .children(
+                    live.and_then(|l| {
+                        meta::context_ring(&l.state, l.usage.as_ref(), harness, inert)
+                    }),
+                )
                 .children(hint),
         )
         .child(action)

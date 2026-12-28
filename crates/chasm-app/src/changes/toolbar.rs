@@ -90,7 +90,7 @@ impl ChangesView {
                         cx.emit(ChangesEvent::BringBack(wt.clone()));
                     }))
             });
-        div()
+        self.keep_keys(div())
             .flex_none()
             .h(style::r(43.))
             .pl(style::space::S12)
@@ -108,6 +108,7 @@ impl ChangesView {
             .when(changes, |d| {
                 d.children(self.pr_pill()).children(self.push_pill(cx))
             })
+            .children(self.machine_tag(cx).map(|tag| tag.ml(style::space::S6)))
             .child(div().flex_1())
             .children(departure_toggle)
             .children(bring_back)
@@ -116,6 +117,30 @@ impl ChangesView {
             .child(maximise)
             .child(close)
             .into_any_element()
+    }
+
+    /// The server the worktree is on, where the panel is over what else tells.
+    pub(super) fn machine_tag(&self, cx: &App) -> Option<gpui::Div> {
+        let name = crate::review_failure::machine(self.hub.read(cx).host(), cx)?;
+        self.maximised.then(|| {
+            let color = style::accent();
+            div()
+                .min_w_0()
+                .max_w(style::r(180.))
+                .flex()
+                .items_center()
+                .gap(style::space::S4)
+                .ty(style::ty::LABEL)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(color)
+                .children(crate::dev_control::maybe_target(|| "changes-machine"))
+                .child(
+                    icon(Icon::Server, style::icon::I12)
+                        .flex_none()
+                        .text_color(color),
+                )
+                .child(div().min_w_0().truncate().child(name))
+        })
     }
 
     /// Under dev control, targets that name what the diff shows and how
@@ -192,7 +217,12 @@ impl ChangesView {
     pub(super) fn files_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let summary = self.files_summary(cx)?;
         let buttons = (!self.wide()).then(|| self.diff_controls(cx));
-        Some(bar().child(summary).children(buttons).into_any_element())
+        Some(
+            self.keep_keys(bar())
+                .child(summary)
+                .children(buttons)
+                .into_any_element(),
+        )
     }
 
     /// The bar over the diff with the files beside it: what the diff shows,
@@ -216,7 +246,7 @@ impl ChangesView {
             false => self.opener(cx).into_any_element(),
         };
         Some(
-            bar()
+            self.keep_keys(bar())
                 .child(what)
                 .children(self.steppers(cx))
                 .child(self.diff_controls(cx).pl(style::space::S6))

@@ -52,7 +52,7 @@ pub(crate) use automation_draft::Draft as AutomationDraft;
 pub(crate) use desktop::open_url;
 pub(crate) use device::{
     DeviceMark, Kind as DeviceKind, MomentPicture, has_devices,
-    init_replace as init_replace_device, remove_old_copies, then,
+    init_replace as init_replace_device, then,
 };
 use device::{ReplaceDevice, ReplaceEvent};
 pub(crate) use relaunch::{leave_typed, typed_in};
@@ -726,6 +726,9 @@ pub struct Shell {
     archive: Option<archive::Open>,
     /// The archived session to show, once its profile shows.
     archive_wanted: Option<chasm_model::SessionMention>,
+    /// The worktree whose review comments are to open, its profile being
+    /// shown.
+    review_wanted: Option<WorktreeRef>,
     /// What the app was asked to open from outside, being opened.
     opener: open_links::Opener,
     /// The changes panel, kept while hidden so its comments stay.
@@ -1125,11 +1128,8 @@ impl Shell {
         })
         .detach();
         if let Some(devices) = &devices {
-            cx.observe_in(devices.cell(), window, |this, _, window, cx| {
-                this.devices_changed(cx);
-                this.settle_photos(window, cx)
-            })
-            .detach();
+            cx.observe(devices.cell(), |this, _, cx| this.devices_changed(cx))
+                .detach();
         }
         if is_local {
             // What the app is asked to open is opened in a frame.
@@ -1247,7 +1247,7 @@ impl Shell {
             cx.observe(&relaunch, |_, _, cx| cx.notify()).detach();
         }
         let actions_shown = ActionsShown::of(actions.read(cx));
-        let devices = device::Devices::new(devices, &paths.data_dir);
+        let reopen_changes = crate::kept::comments_were_open(host.id(), cx);
         let mut shell = Self {
             host,
             actions,
@@ -1323,7 +1323,7 @@ impl Shell {
             place_to_open: None,
             browser_divider: Default::default(),
             beside_max: None,
-            devices,
+            devices: device::Devices::new(devices),
             closing: HashMap::new(),
             leaving: Default::default(),
             gone: Default::default(),
@@ -1333,7 +1333,7 @@ impl Shell {
             notice: None,
             restart_focus: cx.focus_handle(),
             restart_covered: false,
-            reopen_changes: crate::kept::comments_were_open(cx),
+            reopen_changes,
             stale: None,
             left_stale: None,
             rebasing: HashMap::new(),
@@ -1366,6 +1366,7 @@ impl Shell {
             history_wanted: None,
             archive: None,
             archive_wanted: None,
+            review_wanted: None,
             opener: open_links::Opener::default(),
             changes: None,
             hint: None,
@@ -1970,6 +1971,7 @@ impl Shell {
             update: crate::updates::Updates::try_global(cx).and_then(|u| u.read(cx).item()),
             layout: &self.bar_layout,
             now_ms,
+            host: self.host.id(),
         });
         if let Some(ov) = local_override {
             state.conn = ov.conn;
@@ -3101,6 +3103,7 @@ impl Shell {
             | SidebarEvent::History
             | SidebarEvent::Settings
             | SidebarEvent::OpenChanges(..)
+            | SidebarEvent::OpenReview(_)
             | SidebarEvent::HideSidebar
             | SidebarEvent::Mention(_)
             | SidebarEvent::MentionWorktree(_)
@@ -6527,6 +6530,7 @@ impl Root {
         self.peers.remove(host_id);
         self.collapsed_hosts.remove(host_id);
         if let HostId::Remote(srv_id) = host_id {
+            crate::kept::forget_server(srv_id, cx);
             self.while_away.remove(srv_id);
             self.recovery.cancel(srv_id);
             self.recovery_rev = self.recovery_rev.wrapping_add(1);
@@ -7292,6 +7296,7 @@ impl Root {
                     | SidebarEvent::OpenChanges(_, _)
                     // Its banner may ask something.
                     | SidebarEvent::UpdateMain(_)
+                    | SidebarEvent::OpenReview(_)
                     | SidebarEvent::OpenGithub(_, _)
                     | SidebarEvent::OpenSubagent(_)
                     | SidebarEvent::OpenMenu(_, _)
@@ -7348,6 +7353,7 @@ impl Root {
             SidebarEvent::OpenChanges(worktree, scope) => {
                 this.open_changes_at(worktree, scope, window, cx)
             }
+            SidebarEvent::OpenReview(worktree) => this.open_review(worktree, window, cx),
             SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
             SidebarEvent::HideSidebar => this.set_sidebar_hidden(true, window, cx),
             SidebarEvent::Mention(session) => {
@@ -7821,6 +7827,7 @@ impl Shell {
         self.open_pending_message(cx);
         self.open_queued(window, cx);
         self.open_wanted_archive(window, cx);
+        self.open_wanted_review(window, cx);
         self.open_wanted_history(window, cx);
         self.run_pending_cmd(cx);
         self.flush_insert(window, cx);

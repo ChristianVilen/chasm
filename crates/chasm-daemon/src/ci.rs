@@ -375,7 +375,7 @@ fn changed(shared: &Shared, id: &str) {
     shared.engine().control_changed(id);
     reread(shared);
 }
-fn tools(shared: &Shared, project: &ProjectId) -> Result<Tools, String> {
+pub(crate) fn tools(shared: &Shared, project: &ProjectId) -> Result<Tools, String> {
     let p = crate::profile::of_project(shared, project)?;
     if p.is_configured() {
         crate::worktree::profile_tools(&p)

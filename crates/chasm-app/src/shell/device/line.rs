@@ -102,6 +102,7 @@ impl Following {
     pub fn shapes(&self, still: bool) -> (Vec<Shape>, bool) {
         self.deeds.shapes(Look {
             t: self.now(),
+            goes_on: self.work != Work::None,
             back: false,
             still,
         })
@@ -202,7 +203,6 @@ mod tests {
         let doing = Doing::Tap {
             on: Some("Add".into()),
             hold: false,
-            twice: false,
         };
         following
             .deeds
@@ -213,7 +213,6 @@ mod tests {
         let ended = StepPart::Ended {
             met: None,
             not_done: None,
-            unsure: None,
         };
         following.deeds.note(61_000 * MS, &step(ended));
         assert_eq!(said(&following, 62_000), (taps, Some(2000)));

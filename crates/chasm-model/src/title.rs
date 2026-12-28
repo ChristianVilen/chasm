@@ -50,7 +50,8 @@ pub const PROMPT_TITLE: usize = 80;
 ///
 /// A file mention (`@"a path/Plan.md"`, `@/abs/path`, `@~/x`) is not
 /// text: it is dropped, and a prompt of nothing else is titled by the
-/// first mentioned file's name.
+/// first mentioned file's name. One of review comments is titled as
+/// [`review_prompt`](crate::review_prompt) names it.
 pub fn prompt_title(text: &str) -> Option<String> {
     // A browser note is titled by its comment, never its layout.
     shown_title(crate::browser_note::shown(text))
@@ -64,6 +65,14 @@ pub fn prompt_title_with(text: &str, attachments: &[crate::Attachment]) -> Optio
 
 /// [`prompt_title`] of the text a chat shows of a prompt.
 fn shown_title(text: &str) -> Option<String> {
+    if let Some(name) = crate::review_prompt::name(text) {
+        return (name.own.and_then(typed_title)).or(name.theirs);
+    }
+    typed_title(text)
+}
+
+/// [`prompt_title`] of what a person typed.
+fn typed_title(text: &str) -> Option<String> {
     let (typed, first_file) = title_mentions(text);
     title_of(&typed).or_else(|| first_file.map(|name| shorten(&name, PROMPT_TITLE)))
 }

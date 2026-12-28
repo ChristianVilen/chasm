@@ -65,6 +65,7 @@ use crate::Shared;
 use crate::command::{Control, Worker};
 use crate::jobs::JobsMsg;
 use crate::pool::Pool;
+use crate::review::Msg as ReviewMsg;
 use crate::status_bar::Msg as StatusBarMsg;
 
 /// The lock an app holds for as long as it is connected.
@@ -880,6 +881,7 @@ pub struct Publisher {
     pub prs: Sender<pr::PrMsg>,
     pub jobs: Sender<crate::jobs::JobsMsg>,
     pub(crate) status_bar: crate::status_bar::StatusBar,
+    pub(crate) reviews: crate::review::Reviews,
     pub meta: Arc<global::MetaInbox>,
     /// Where `gh` can't answer, as the pull request poller found.
     pub gh: Arc<pr::Gh>,
@@ -914,6 +916,7 @@ pub struct Inboxes {
     prs: Receiver<pr::PrMsg>,
     jobs: Receiver<crate::jobs::JobsMsg>,
     status_bar: Receiver<StatusBarMsg>,
+    reviews: Receiver<ReviewMsg>,
     inbox: Receiver<inbox::InboxMsg>,
     upstreams: Receiver<upstream::UpstreamMsg>,
 }
@@ -926,6 +929,7 @@ impl Publisher {
         let (prs, prs_rx) = mpsc::channel();
         let (jobs, jobs_rx) = mpsc::channel();
         let (status_bar, status_bar_rx) = crate::status_bar::StatusBar::channel();
+        let (reviews, reviews_rx) = crate::review::Reviews::channel();
         let (inbox, inbox_rx) = mpsc::channel();
         let (upstreams, upstreams_rx) = mpsc::channel();
         (
@@ -935,6 +939,7 @@ impl Publisher {
                 prs,
                 jobs,
                 status_bar,
+                reviews,
                 meta: Arc::default(),
                 gh: Arc::default(),
                 inbox,
@@ -948,6 +953,7 @@ impl Publisher {
                 prs: prs_rx,
                 jobs: jobs_rx,
                 status_bar: status_bar_rx,
+                reviews: reviews_rx,
                 inbox: inbox_rx,
                 upstreams: upstreams_rx,
             },
@@ -971,6 +977,11 @@ impl Inboxes {
             publisher.gh.clone(),
             self.prs,
         );
+        crate::review::spawn(
+            Arc::downgrade(shared),
+            crate::db::open(&db_path).map_err(|e| e.to_string())?,
+            self.reviews,
+        )?;
         inbox::spawn(
             db_path.clone(),
             publisher.global.clone(),
@@ -1121,6 +1132,7 @@ enum Route {
     Jobs,
     StatusBar,
     Devices,
+    Review,
     /// Unsubscribed. The owning actor drops the subscription from the
     /// connection's queue later, so the ID stays taken: a new subscription
     /// under it could be dropped by that late unsubscribe.
@@ -1226,12 +1238,20 @@ fn serve_conn(shared: &Arc<Shared>, stream: IpcStream, slot: Arc<ConnSlot>, shut
         shared.status_bar().tell(StatusBarMsg::Closed(conn.id));
     }
     shared.devices.closed(conn.id);
+    if routes.values().any(|r| matches!(r, Route::Review)) {
+        shared.reviews().tell(ReviewMsg::Closed(conn.id));
+    }
     crate::merge_removal::closed(shared, conn.id);
     let sessions: std::collections::HashSet<String> = routes
         .into_values()
         .filter_map(|r| match r {
             Route::Session(session) => Some(session),
-            Route::Global | Route::Jobs | Route::StatusBar | Route::Devices | Route::Gone => None,
+            Route::Global
+            | Route::Jobs
+            | Route::StatusBar
+            | Route::Devices
+            | Route::Review
+            | Route::Gone => None,
         })
         .collect();
     for session in sessions {
@@ -1258,8 +1278,8 @@ fn handle(
             eprintln!("chasmd: closing a connection that reused subscription {sub:?}");
             return false;
         }
-        ClientMsg::Subscribe { sub, topic } => match &topic {
-            Topic::Index {} | Topic::Workspace {} => {
+        ClientMsg::Subscribe { sub, topic } => match topic {
+            topic @ (Topic::Index {} | Topic::Workspace {}) => {
                 routes.insert(sub, Route::Global);
                 shared.publish(GlobalMsg::Subscribe {
                     conn: conn.clone(),
@@ -1281,11 +1301,19 @@ fn handle(
                     sub,
                 });
             }
+            Topic::PullReview { worktree } => {
+                routes.insert(sub, Route::Review);
+                shared.reviews().tell(ReviewMsg::Subscribe {
+                    conn: conn.clone(),
+                    sub,
+                    worktree,
+                });
+            }
             Topic::Devices {} => {
                 routes.insert(sub, Route::Devices);
                 shared.devices.subscribe(conn.clone(), sub);
             }
-            Topic::Live { session } | Topic::Timeline { session, .. } => {
+            Topic::Live { ref session } | Topic::Timeline { ref session, .. } => {
                 let session = session.to_string();
                 routes.insert(sub, Route::Session(session.clone()));
                 shared
@@ -1302,6 +1330,10 @@ fn handle(
                 (shared.status_bar()).tell(StatusBarMsg::Unsubscribe { conn, sub });
             }
             Some(Route::Devices) => shared.devices.unsubscribe(conn.id, sub),
+            Some(Route::Review) => {
+                let conn = conn.id;
+                (shared.reviews()).tell(ReviewMsg::Unsubscribe { conn, sub });
+            }
             Some(Route::Gone) => {}
             None => {
                 routes.remove(&sub);
@@ -1818,7 +1850,8 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
         }
         what @ (FetchReq::Changes { .. }
         | FetchReq::ChangedFile { .. }
-        | FetchReq::UnchangedLines { .. }) => {
+        | FetchReq::UnchangedLines { .. }
+        | FetchReq::PlaceThreads { .. }) => {
             let deadline = crate::changes::deadline();
             let job_shared = shared.clone();
             let listed = what.clone();

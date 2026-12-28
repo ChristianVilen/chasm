@@ -1267,6 +1267,9 @@ impl Render for SidebarView {
                 sidebar::SidebarEvent::OpenChanges(worktree, scope) => {
                     this.open_changes_at(worktree, scope, window, cx)
                 }
+                sidebar::SidebarEvent::OpenReview(worktree) => {
+                    this.open_review(worktree, window, cx)
+                }
                 sidebar::SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
                 sidebar::SidebarEvent::OpenGithub(project, at) => {
                     this.open_github(project, at, window, cx)

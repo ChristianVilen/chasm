@@ -9,7 +9,7 @@
 use crate::chat::diff::{Prepared, Row, Sign};
 
 /// Lines of a range the prompt quotes; past them, `…`.
-const QUOTED: usize = 8;
+pub(super) const QUOTED: usize = 8;
 
 /// One row of a file's diff as comments see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +76,17 @@ pub struct Anchor {
     pub range: String,
     /// Its lines as a diff prints them, at most [`QUOTED`] and then `…`.
     pub excerpt: Vec<String>,
+}
+
+impl Anchor {
+    /// The column of side by side it is in: the one it was picked in, or
+    /// that of its last line, which it is under.
+    pub fn column(&self) -> Side {
+        self.side.unwrap_or(match self.last.1 {
+            Some(_) => Side::New,
+            None => Side::Old,
+        })
+    }
 }
 
 /// The lines from row `a` to row `b` that are on `side`, as an anchor;
@@ -430,6 +441,17 @@ mod tests {
             "11-12 (removed)"
         );
         assert_eq!(anchor(&rows, 3, 3, Some(Side::Old)), None);
+    }
+
+    /// One written in one column is under its last line's side in two.
+    #[test]
+    fn a_comment_goes_in_the_column_of_its_line() {
+        let rows = sample();
+        let column = |a, b, side| anchor(&rows, a, b, side).unwrap().column();
+        assert_eq!(column(1, 2, None), Side::Old);
+        assert_eq!(column(1, 3, None), Side::New);
+        assert_eq!(column(4, 4, None), Side::New);
+        assert_eq!(column(4, 4, Some(Side::Old)), Side::Old);
     }
 
     #[test]

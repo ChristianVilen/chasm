@@ -24,11 +24,14 @@
 //! Esc drops it. Comments are kept per worktree until sent: "Send to"
 //! sends them as one prompt ([`comments::prompt`]) to the chat [`recipient`]
 //! tells, queued while it works, without touching its composer, or to one
-//! started for them.
+//! started for them. Over the whole branch's changes, the open review
+//! [`threads`] of its pull request show on their lines too, and go in the
+//! same prompt.
 
 mod acting;
 mod ahead;
 mod arrival;
+mod cited;
 mod comment_cards;
 mod commenting;
 pub mod comments;
@@ -47,6 +50,11 @@ mod reading;
 mod recipient;
 mod rendered;
 pub mod review;
+mod said;
+mod sent;
+mod stepping;
+mod thread_cards;
+mod threads;
 mod timeline;
 mod toolbar;
 mod tray;
@@ -60,6 +68,8 @@ pub use self::kept::KeptComments;
 pub use self::prefs::ChangesPrefs;
 use self::recipient::Goes;
 pub use self::recipient::{Chat, Offered, SendTo};
+pub use self::said::{CommentMenu, OnlyThis};
+pub use self::sent::ChatName;
 pub use self::timeline::CommitMenu;
 pub use self::tree_split::TreeShare;
 pub(crate) use self::whole::WHOLE_KEY;
@@ -73,7 +83,7 @@ use chasm_editor::{Editor, EditorStyle};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     ActResult, ChangeScope, ChangedFile, Changes, Created, FetchBody, FetchId, FetchReq, FilePatch,
-    PatchEnds, TurnSummary, WorktreeRef,
+    PatchEnds, PatchIds, PullRef, ThreadSeen, TurnSummary, WorktreeRef,
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -89,6 +99,7 @@ pub use self::find::{Find, FindNext, FindPrevious};
 use self::items::Item;
 use self::reading::{Reading, Reread};
 use self::review::{Anchor, Placed, Side};
+use self::stepping::{Listed, Marked};
 use self::timeline::{Area, Card};
 use self::tree::TreeRow;
 use chasm_ui::inline_text::InlineText;
@@ -200,6 +211,8 @@ pub enum ChangesEvent {
     Copy(String),
     /// Open the menu of a row of the timeline, where it was asked for.
     CommitMenu(Box<CommitMenu>, gpui::Point<Pixels>),
+    /// Open the menu of a comment, where it was asked for.
+    CommentMenu(Box<CommentMenu>, gpui::Point<Pixels>),
     /// The commit of this hash, asked to be shown, isn't in the branch.
     NoCommit(String),
     /// Go to the prompt that started a turn, in its chat.
@@ -208,6 +221,8 @@ pub enum ChangesEvent {
         prompt: ActionId,
         title: String,
     },
+    /// Show this chat.
+    ShowChat(SessionId),
     /// Say so, with an Undo if it can be undone.
     Said {
         text: String,
@@ -233,6 +248,9 @@ pub enum ChangesEvent {
     ChatStarting(ActionId, WorktreeRef),
     /// Start an agent in the worktree and ask it to commit.
     StartToCommit(WorktreeRef),
+    /// Run this command, which signs `gh` in, in a terminal over the
+    /// worktree, and read its pull request's comments again after.
+    SignIn(WorktreeRef, String),
     /// Open this file of the worktree in the editor, at the line.
     EditAt(std::path::PathBuf, Option<u32>, WorktreeRef),
 }
@@ -273,6 +291,8 @@ enum Patch {
         source: Option<std::rc::Rc<acting::Source>>,
         /// The unchanged lines around its hunks, where they can be shown.
         unchanged: Option<unchanged::Unchanged>,
+        /// The contents it compares.
+        ids: PatchIds,
     },
     /// Why there is no diff to show.
     Note(String),
@@ -316,6 +336,8 @@ enum Goal {
     Comment(Anchor),
     /// A line by its number in the file now, or the file's top.
     Line(Option<u32>),
+    /// A review thread's card, by its key.
+    Thread(u64),
 }
 
 /// The file the panel shows in place of the changes: whole and
@@ -380,18 +402,33 @@ struct Pick {
     to: usize,
 }
 
+/// What became of the last thing the user did with comments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// It went, in words, where no card tells.
+    Sent(String),
+    /// It wasn't done, and why, in words.
+    Refused(String),
+    /// Nothing could be sent then.
+    NotNow,
+}
+
 /// Comments sent and not yet acknowledged.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Sending {
     id: ActionId,
     worktree: WorktreeRef,
-    to: String,
+    /// The chat they go to; none while `id` starts it, and they aren't sent
+    /// yet.
+    to: Option<SessionId>,
+    /// What that is called.
+    name: String,
     comments: Vec<Comment>,
-    /// Where among the saved comments they go back if refused.
-    at: usize,
+    /// The review threads that go with them.
+    threads: Option<(PullRef, Vec<ThreadSeen>)>,
+    text: String,
     /// They were all the worktree had.
     all: bool,
-    /// `id` starts the chat they go to: they aren't sent yet.
-    starting: bool,
 }
 
 /// A folder project's folder, which has no changes to show.
@@ -498,10 +535,10 @@ pub struct ChangesView {
     tree_held: Option<usize>,
     /// The line between the file tree and the diff.
     tree_split: tree_split::TreeSplit,
-    /// Where the comments and the comment being written are in each
-    /// file's diff, by path: their rows, the column each was picked in,
-    /// and whether it is the one being written.
-    marks: HashMap<String, Vec<(Placed, Option<Side>, bool)>>,
+    /// Where the comments, the comment being written and the review
+    /// threads are in each file's diff, by path: their rows and the column
+    /// each is on.
+    marks: HashMap<String, Vec<(Placed, Option<Side>, items::On)>>,
     /// Each shown file's rows side by side, by path, while split.
     pairs: HashMap<String, Vec<review::Pair>>,
     /// The diff is drawn side by side: asked for, with room for it.
@@ -553,6 +590,8 @@ pub struct ChangesView {
     /// The heights of what was in view before a change not drawn yet, by
     /// path and as an item of file 0.
     heights: Vec<(String, Item, Pixels)>,
+    /// The window's rem in the frame drawn.
+    rem: Pixels,
     /// The height of the header held over the top of the one scroll.
     cover: Pixels,
     /// How far long lines are scrolled to the left.
@@ -575,6 +614,14 @@ pub struct ChangesView {
     /// The files changed since the lines of the comment being written
     /// were last found where it was written.
     draft_behind: bool,
+    /// The review threads of the branch's pull request.
+    threads: threads::Threads,
+    /// Those of worktrees shown before, the last left last.
+    kept_threads: Vec<threads::Threads>,
+    /// What their cards say.
+    said: said::Said,
+    /// The comment the keys went to.
+    marked: Option<Marked>,
     /// Comments not sent yet, by worktree.
     comments: HashMap<WorktreeRef, Vec<Comment>>,
     drafting: Option<Drafting>,
@@ -605,6 +652,23 @@ pub struct ChangesView {
     next_id: u64,
     /// The comments are listed above the tray's bar.
     tray_open: bool,
+    /// How far its list is scrolled.
+    tray_scroll: gpui::ScrollHandle,
+    tray_height: std::rc::Rc<std::cell::Cell<Pixels>>,
+    /// The list scrolls to a row next, wherever that is.
+    tray_jumps: std::cell::Cell<Option<usize>>,
+    /// The height of the diff and where in it the comment being written
+    /// ended, as laid out last.
+    writing_in: (Pixels, Option<Pixels>),
+    /// The comment being written is to be brought into view whole, once it
+    /// can be measured.
+    reveal_draft: bool,
+    /// The thread, by key, that opened, or the comment of it that shows whole
+    /// now, which is to be in view as far as it fits.
+    opened: Option<(u64, Option<usize>)>,
+    /// The keys scroll the list under the diff while the comment gone to
+    /// last is open in it.
+    keys_scroll_list: bool,
     /// The text of the comment being written changed since the last frame.
     typed: bool,
     /// The comment being written has the cursor and isn't under its lines:
@@ -614,8 +678,21 @@ pub struct ChangesView {
     /// The editor's, which the list keeps drawn while it has the keys.
     editor_focus: FocusHandle,
     sending: Option<Sending>,
-    /// What the last send came to.
-    outcome: Option<(String, bool)>,
+    /// The sessions that have threads shown queued.
+    queues: HashMap<SessionId, sent::Following>,
+    /// What the chats that comments went to are called; `None` for one that
+    /// is no more.
+    chat_names: HashMap<SessionId, Option<ChatName>>,
+    /// With the worktree it was in.
+    outcome: Option<(WorktreeRef, Outcome)>,
+    /// The prompts that failed before the user went on.
+    gone_on: HashSet<ActionId>,
+    /// The box clicked last, which tells no more of itself until the pointer
+    /// leaves it.
+    quiet_tip: Option<SharedString>,
+    /// The comment whose box was clicked last without ⇧, where a range
+    /// starts.
+    check_from: Option<Marked>,
     /// The panel takes the keys back at the next render, the comment's
     /// editor having gone.
     refocus: bool,
@@ -690,6 +767,13 @@ impl ChangesView {
         .detach();
         cx.observe(&actions, |this, _, cx| this.commit_changed(cx))
             .detach();
+        cx.observe(&hub, |this, _, cx| {
+            // Why it couldn't be may be over.
+            if matches!(this.outcome, Some((_, Outcome::NotNow))) {
+                cx.notify();
+            }
+        })
+        .detach();
         let list = ListState::new(0, ListAlignment::Top, px(200.));
         let view = cx.entity().downgrade();
         // The reader scrolled: the file a tree click went to is no
@@ -697,11 +781,17 @@ impl ChangesView {
         list.set_scroll_handler(move |_, _, cx| {
             let _ = view.update(cx, |this, cx| {
                 this.settling = None;
+                this.keys_scroll_list = false;
+                this.threads.to_first = false;
+                this.going
+                    .take_if(|(_, goal)| matches!(goal, Goal::Thread(_)));
                 if this.went_to.take().is_some() {
                     cx.notify();
                 }
             });
         });
+        let selection = code_selection(&list, cx);
+        let tray_scroll = gpui::ScrollHandle::new();
         let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| comment_style(), cx));
         cx.subscribe(&editor, |this: &mut Self, _, event, cx| {
             if matches!(event, chasm_editor::EditorEvent::Edited) {
@@ -798,12 +888,14 @@ impl ChangesView {
             laid_wide: false,
             items: Vec::new(),
             says_reading: None,
-            selection: code_selection(&list, cx),
+            said: said::Said::new(&list, &tray_scroll, &selection, cx),
+            selection,
             list,
             pending_pages: 0,
             pending_scroll: 0.,
             settling: None,
             heights: Vec::new(),
+            rem: px(16.),
             cover: px(0.),
             scroll_x: px(0.),
             watching: false,
@@ -813,6 +905,9 @@ impl ChangesView {
             watch_retry: None,
             held: false,
             draft_behind: false,
+            threads: Default::default(),
+            kept_threads: Vec::new(),
+            marked: None,
             comments: HashMap::new(),
             drafting: None,
             parked: HashMap::new(),
@@ -828,12 +923,24 @@ impl ChangesView {
             sources: HashSet::new(),
             next_id: 0,
             tray_open: false,
+            tray_scroll,
+            tray_height: Default::default(),
+            tray_jumps: Default::default(),
+            writing_in: Default::default(),
+            reveal_draft: false,
+            opened: None,
+            keys_scroll_list: false,
             typed: false,
             draft_boxed: false,
             editor_focus: editor.read(cx).focus_handle(cx),
             editor,
             sending: None,
+            queues: HashMap::new(),
+            chat_names: HashMap::new(),
             outcome: None,
+            gone_on: HashSet::new(),
+            quiet_tip: None,
+            check_from: None,
             refocus: false,
             copied: None,
             viewer: None,
@@ -1006,12 +1113,15 @@ impl ChangesView {
             self.reset_timeline();
             self.reset_acting();
             self.collapsed.clear();
-            self.outcome = None;
+            (self.outcome).take_if(|(_, outcome)| matches!(outcome, Outcome::Sent(_)));
+            self.quiet_tip = None;
+            self.check_from = None;
             self.recipients.close();
             self.moved = None;
             self.unwatch(cx);
             self.park(left, cx);
             self.going = None;
+            self.swap_threads(cx);
         }
         if moved || turn_gone {
             self.scope = self.first_scope();
@@ -1022,6 +1132,7 @@ impl ChangesView {
         if moved {
             self.arriving();
         }
+        self.follow_review(cx);
         cx.notify();
         if moved || turn_gone || other_agent {
             self.refresh(cx);
@@ -1040,6 +1151,7 @@ impl ChangesView {
     pub fn set_watching(&mut self, watching: bool, cx: &mut Context<Self>) {
         self.watching = watching;
         self.follow_recipient(cx);
+        self.follow_review(cx);
         if !watching {
             self.unwatch(cx);
             self.moved = None;
@@ -1141,6 +1253,7 @@ impl ChangesView {
         self.tree_held = None;
         self.selected = None;
         self.patches.clear();
+        self.drop_waiting();
         self.compares.clear();
         self.wanted.clear();
         self.went_to = None;
@@ -1306,6 +1419,7 @@ impl ChangesView {
     /// Shows `scope`. A file shown stays over it.
     fn set_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
         self.scope_default = false;
+        self.threads.to_first = false;
         match scope == *self.scope_picked() {
             true => self.refresh(cx),
             false => self.switch_scope(scope, cx),
@@ -1314,6 +1428,7 @@ impl ChangesView {
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
         self.take_fetched(fetched, cx);
+        self.go_to_first(cx);
         self.arrived(cx);
     }
 
@@ -1323,6 +1438,7 @@ impl ChangesView {
             || self.history_fetched(fetched, cx)
             || self.ahead_fetched(fetched, cx)
             || self.more_fetched(fetched, cx)
+            || self.threads_placed(fetched, cx)
         {
             return;
         }
@@ -1353,10 +1469,10 @@ impl ChangesView {
             cx.notify();
         } else if let Some(at) = self.asked.iter().position(|a| a.id == fetched.req) {
             let asked = self.asked.remove(at);
-            self.patched(&asked, &fetched.body);
-            self.show_commented(&asked.what, cx);
+            if let Some(asked) = self.wait_for_places(asked, &fetched.body, cx) {
+                self.take_patch(&asked, &fetched.body, cx);
+            }
             self.arrive(cx);
-            self.refind(cx);
             self.pump(cx);
             self.prefetch(cx);
             self.read_ahead(cx);
@@ -1369,6 +1485,21 @@ impl ChangesView {
             self.watch_req = None;
             self.files_moved(&fetched.body, cx);
         }
+    }
+
+    /// The patch `asked` for came: shows it, with the lines of what is on it.
+    fn take_patch(
+        &mut self,
+        asked: &Asked,
+        body: &Result<FetchBody, chasm_protocol::FetchError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.patched(asked, body);
+        self.show_commented(&asked.what, cx);
+        if let FetchReq::ChangedFile { path, .. } = &asked.what {
+            self.show_threads(Some(path), cx);
+        }
+        self.refind(cx);
     }
 
     fn listed(&mut self, changes: Changes, cx: &mut Context<Self>) {
@@ -1407,6 +1538,7 @@ impl ChangesView {
                 self.patches.insert(new.clone(), patch);
             }
         }
+        self.rename_threads(&renamed);
         // The files may have changed since their patches were read: they
         // show as read until read again.
         self.generation += 1;
@@ -1443,6 +1575,7 @@ impl ChangesView {
         self.arrive(cx);
         self.settle_tab(cx);
         self.refind(cx);
+        self.place_threads(cx);
         cx.notify();
     }
 
@@ -1652,6 +1785,7 @@ impl ChangesView {
             self.patches.get(&file.path),
             Some(Patch::Note(_) | Patch::Ready { stale: false, .. })
         ) || (self.asked.iter()).any(|a| Some(&a.what) == self.patch_want(index).as_ref())
+            || (self.patch_want(index)).is_some_and(|what| self.is_waiting(&what))
         {
             return;
         }
@@ -1771,6 +1905,7 @@ impl ChangesView {
                 prepared,
                 widest,
                 unchanged,
+                ids,
                 ..
             } => Patch::Ready {
                 prepared,
@@ -1778,6 +1913,7 @@ impl ChangesView {
                 stale,
                 source: from,
                 unchanged,
+                ids,
             },
             note => note,
         };
@@ -1832,9 +1968,23 @@ impl ChangesView {
         self.go(comment.path, comment.anchor, cx);
     }
 
+    /// The list of comments leaves the diff, if that is drawn, some room.
+    pub(super) fn has_room(&self) -> bool {
+        let drawn = self.viewing.is_none() && !self.items.is_empty();
+        let room = self.list.viewport_bounds().size.height;
+        !drawn
+            || self.panel_size.get().height <= px(0.)
+            || room >= style::r(LEAST_SHOWN).to_pixels(self.rem)
+    }
+
     /// Goes to `goal` in the file at `path`: a line on the branch's
     /// changes, a comment in this scope if it has the file.
     fn go_to(&mut self, path: String, goal: Goal, cx: &mut Context<Self>) {
+        self.threads.to_first = false;
+        // The list of comments gives way.
+        if !self.has_room() {
+            self.tray_open = false;
+        }
         // The diff of the file shown is where its own comments are.
         let here = (self.viewing.as_ref()).is_some_and(|v| v.tab == Tab::Diff && v.path == path);
         if !here {
@@ -1857,7 +2007,7 @@ impl ChangesView {
             return None;
         };
         match goal {
-            Goal::TurnFile => None,
+            Goal::TurnFile | Goal::Thread(_) => None,
             Goal::Comment(anchor) => (review::place(prepared, anchor).filter(|p| !p.stale))
                 .or_else(|| review::place_new(prepared, anchor))
                 .or_else(|| review::place(prepared, anchor)),
@@ -1894,9 +2044,11 @@ impl ChangesView {
         };
         if matches!(goal, Goal::TurnFile) {
             self.going = None;
+            self.marked = None;
             return self.select(index, cx);
         }
         let path = path.clone();
+        self.reveal_row(Some(index));
         if self.one_scroll() {
             if self.folded.remove(&path) {
                 self.relist_file(index);
@@ -1910,6 +2062,28 @@ impl ChangesView {
         let Some((_, goal)) = &self.going else {
             return;
         };
+        if let &Goal::Thread(key) = goal {
+            let card = Item::Thread(index, key, 0);
+            let header = self.items.iter().position(|i| *i == Item::Header(index));
+            let at = match self.items.iter().position(|i| *i == card) {
+                // A few rows above it are the lines it is on.
+                Some(at) => {
+                    self.going = None;
+                    self.jump_near(at);
+                    self.opened = Some((key, None));
+                    return cx.notify();
+                }
+                // Drawing the file reads what places it.
+                None => header,
+            };
+            if let Some(item_ix) = at {
+                self.jump(ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.),
+                });
+            }
+            return cx.notify();
+        }
         let Some(placed) = self.goal_rows(&path, goal) else {
             // Its rows aren't read yet: drawing its note reads them.
             if let Some(at) = self.items.iter().position(|i| *i == Item::Header(index)) {
@@ -1935,6 +2109,10 @@ impl ChangesView {
             }
             return cx.notify();
         };
+        let drafting = self.drafting.as_ref();
+        self.reveal_draft = drafting.is_some_and(|d| {
+            d.path == path && matches!(goal, Goal::Comment(anchor) if *anchor == d.anchor)
+        });
         self.going = None;
         if let Some(at) = self.item_of(index, &path, placed.a) {
             self.jump_near(at);
@@ -1943,13 +2121,21 @@ impl ChangesView {
     }
 
     /// Scrolls to the item at `at` with a few rows above it, which show what
-    /// leads to it in its file.
+    /// leads to it, as far as no card or header is in between.
     fn jump_near(&mut self, at: usize) {
-        let header = (self.items[..at].iter()).rposition(|i| matches!(i, Item::Header(_)));
+        let rows = (self.items[..at].iter().rev().take(3))
+            .take_while(|i| matches!(i, Item::Row(..) | Item::Pair(..)))
+            .count();
+        let above = at.checked_sub(rows + 1).map(|above| self.items[above]);
+        let headed = matches!(above, Some(Item::Header(_)));
         self.jump(ListOffset {
-            item_ix: at.saturating_sub(3).max(header.unwrap_or(0)),
+            item_ix: at - rows - usize::from(headed),
             offset_in_item: px(0.),
         });
+        // The header kept at the top covers no more than the rows above it.
+        if rows < 3 && !headed && self.one_scroll() {
+            self.settling = Some(self.cover);
+        }
     }
 
     /// The file in view and the line to open it at, with the worktree it
@@ -2085,6 +2271,7 @@ fn prepare_showing(path: &str, patch: &FilePatch, shown: unchanged::Shown) -> Pa
             hunks,
             truncated,
             ends,
+            ids,
             ..
         } => {
             let hunks = diff::patch_hunks(hunks);
@@ -2098,7 +2285,7 @@ fn prepare_showing(path: &str, patch: &FilePatch, shown: unchanged::Shown) -> Pa
                 // The cut-off lines aren't counted, only said to be.
                 prepared.hidden = prepared.hidden.max(1);
             }
-            ready(prepared, around)
+            ready(prepared, around, ids.clone())
         }
         FilePatch::Binary {} => Patch::Note("A binary file: its changes aren't shown.".into()),
         FilePatch::TooLarge {} => Patch::Note("Its changes are too large to show.".into()),
@@ -2109,13 +2296,14 @@ fn prepare_showing(path: &str, patch: &FilePatch, shown: unchanged::Shown) -> Pa
 }
 
 /// `prepared`, ready to draw.
-fn ready(prepared: Prepared, unchanged: Option<unchanged::Unchanged>) -> Patch {
+fn ready(prepared: Prepared, unchanged: Option<unchanged::Unchanged>, ids: PatchIds) -> Patch {
     Patch::Ready {
         widest: widest(&prepared),
         prepared: Box::new(prepared),
         stale: false,
         source: None,
         unchanged,
+        ids,
     }
 }
 
@@ -2224,15 +2412,23 @@ fn whole(path: &str, lines: Vec<String>) -> Patch {
             .map(|line| (diff::Sign::Same, line))
             .collect(),
     };
-    ready(Prepared::capped(path, &[hunk], usize::MAX), None)
+    ready(
+        Prepared::capped(path, &[hunk], usize::MAX),
+        None,
+        PatchIds::default(),
+    )
 }
 
 /// A selection over the code of the lines in `list`, which the pane draws
 /// again as it changes.
 fn code_selection(list: &ListState, cx: &mut Context<ChangesView>) -> Entity<TextSelection> {
+    selection(Scroller::List(list.clone()), cx)
+}
+
+fn selection(scroller: Scroller, cx: &mut Context<ChangesView>) -> Entity<TextSelection> {
     let selection = cx.new(|cx| {
         let mut selection = TextSelection::new(cx);
-        selection.set_scroller(Some(Scroller::List(list.clone())));
+        selection.set_scroller(Some(scroller));
         let (found, current) = chasm_ui::find_bar::found_colors();
         selection.set_found_colors(found, current);
         selection
@@ -2241,26 +2437,64 @@ fn code_selection(list: &ListState, cx: &mut Context<ChangesView>) -> Entity<Tex
     selection
 }
 
-/// A comment's card where it opens: `right`, under the right column of
-/// side by side. A press on it, as into its field, selects no code.
-fn beside(right: bool, card: impl IntoElement) -> AnyElement {
+/// A comment's card where it opens: under its `column` of side by side. A
+/// press on it, as into its field, selects no code.
+fn beside(
+    column: Option<Side>,
+    card: impl IntoElement,
+    cx: &mut Context<ChangesView>,
+) -> AnyElement {
     div()
         .w_full()
-        .when(right, |d| d.pl(relative(0.5)))
+        .map(|d| match column {
+            Some(Side::Old) => d.pr(relative(0.5)),
+            Some(Side::New) => d.pl(relative(0.5)),
+            None => d,
+        })
         .child(
             div()
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(ChangesView::press_apart),
+                )
                 .child(card),
         )
         .into_any_element()
 }
 
 impl ChangesView {
+    /// Gives the panel the keys, unless the comment being written has them,
+    /// or text selected in the panel, which is copied with them.
+    pub fn take_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = [
+            self.shown_selection(),
+            &self.said.in_diff,
+            &self.said.in_list,
+        ];
+        let selected = (selected.iter())
+            .any(|s| s.focus_handle(cx).is_focused(window) && s.read(cx).range().is_some());
+        if !selected && !self.editor_focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// A press on what isn't part of what is around it, such as the code or
+    /// the row it is in. It gives the panel the keys, as any other does.
+    fn press_apart(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        self.take_keys(window, cx);
+    }
+
     /// The text selected in the diff or the file shown, if it has focus.
     pub fn focused_text(&self, window: &Window, cx: &App) -> Option<String> {
-        let selection = self.shown_selection();
-        (selection.focus_handle(cx).contains_focused(window, cx))
-            .then(|| selection.read(cx).selected_text())
+        let on_cards = [&self.said.in_diff, &self.said.in_list];
+        (on_cards.into_iter())
+            .find(|s| s.focus_handle(cx).is_focused(window))
+            .or_else(|| {
+                let shown = self.shown_selection();
+                (shown.focus_handle(cx).contains_focused(window, cx)).then_some(shown)
+            })
+            .map(|s| s.read(cx).selected_text())
     }
 
     fn shown_selection(&self) -> &Entity<TextSelection> {
@@ -2310,33 +2544,64 @@ fn control(
         .children(crate::dev_control::maybe_target(|| id))
 }
 
-/// A comment's card under its lines.
+/// The least of the diff that shows what is gone to, in design pixels: a few
+/// lines and the head of the card under them.
+const LEAST_SHOWN: f32 = 90.;
+
+/// The most a comment's card is wide, in design pixels.
+const CARD: f32 = 560.;
+
+/// A comment's card under its lines, which [`edged`] finishes.
 fn bubble() -> gpui::Div {
+    bubble_part(true, true, false)
+}
+
+/// A part of a comment's card that is drawn in several, one over another: the
+/// `first`, the `last` or one between. It stands out if `marked`.
+fn bubble_part(first: bool, last: bool, marked: bool) -> gpui::Div {
     div()
-        .mt(style::space::S4)
-        .mb(style::space::S8)
-        .mr(style::space::S12)
-        .ml(style::space::S10)
-        .max_w(style::r(560.))
         .px(style::space::S10)
         .py(style::space::S8)
-        .relative()
-        .rounded(style::radius::R6)
-        .border_1()
-        .border_color(style::edge())
+        .border_x_1()
+        .border_color(match marked {
+            true => marked_edge(),
+            false => style::edge(),
+        })
+        .when(first, |d| d.border_t_1().rounded_t(style::radius::R6))
+        .when(last, |d| d.border_b_1().rounded_b(style::radius::R6))
         .bg(style::panel2())
         .ty(style::ty::UI)
         .whitespace_normal()
-        // The accent edge of a comment, inside its border.
+}
+
+/// The edge of the card the keys act on, as the composer's with the cursor.
+fn marked_edge() -> gpui::Rgba {
+    style::mix(style::accent(), 0.55, style::edge())
+}
+
+/// Puts `card`, a [`bubble_part`], in its place with a bar of the color `edge`
+/// over its left border, which follows its corners. The bar is beside the card,
+/// not in it: a border is drawn over what it holds. It is as wide as two
+/// corners, or theirs would be less round than the card's.
+fn edged(card: impl IntoElement, edge: gpui::Rgba, first: bool, last: bool) -> gpui::Div {
+    div()
+        .relative()
+        .mx(style::space::S10)
+        .max_w(style::r(CARD))
+        .when(first, |d| d.mt(style::space::S6))
+        .when(last, |d| d.mb(style::space::S6))
+        .child(card)
         .child(
             div()
                 .absolute()
                 .left_0()
                 .top_0()
                 .bottom_0()
-                .w(px(2.))
-                .rounded_l(style::radius::R6)
-                .bg(style::accent()),
+                .w(style::space::S12)
+                .border_l_2()
+                .border_color(edge)
+                .when(first, |d| d.rounded_tl(style::radius::R6))
+                .when(last, |d| d.rounded_bl(style::radius::R6)),
         )
 }
 
@@ -2434,7 +2699,9 @@ impl ChangesView {
             return;
         }
         self.syntax = style::well_syntax_colors();
-        style::refresh_found_colors(&self.selection, cx);
+        for selection in [&self.selection, &self.said.in_diff, &self.said.in_list] {
+            style::refresh_found_colors(selection, cx);
+        }
         if let Some(viewing) = self.viewing.as_mut() {
             style::refresh_found_colors(&viewing.selection, cx);
             if let Some(rendered) = viewing.rendered.as_mut() {
@@ -2530,6 +2797,8 @@ impl Render for ChangesView {
             cx.drop_image(image, Some(window));
         }
         let panel_size = self.panel_size.clone();
+        let (diff, high) = (self.list.clone(), self.list.viewport_bounds().size.height);
+        let writing = self.drafting.is_some();
         let panel = self
             .with_keys(div(), cx)
             .key_context(KEY_CONTEXT)
@@ -2538,7 +2807,8 @@ impl Render for ChangesView {
             // The first child is as large as the panel.
             .on_children_prepainted(move |children, window, _| {
                 let size = children.first().map(|b| b.size).unwrap_or_default();
-                if panel_size.replace(size) != size {
+                let lower = writing && diff.viewport_bounds().size.height < high;
+                if panel_size.replace(size) != size || lower {
                     // What went by the size before is drawn again. A
                     // `refresh` is dropped while the window draws.
                     window.request_animation_frame();
@@ -2585,6 +2855,7 @@ impl Render for ChangesView {
                         };
                         d.child(self.file_bar(window, cx))
                             .child(self.searched(file, window, cx))
+                            .children(self.tray(window, cx))
                     }
                     (Some(Tab::Diff), _) => {
                         let diff = self.diff_view(cx);

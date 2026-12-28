@@ -751,7 +751,7 @@ mod tests {
                 env: Vec::new(),
                 size: chasm_config::SizeSpec::Preset("medium".into()),
                 paste: chasm_config::Paste::Paste,
-                recheck: false,
+                then: None,
             };
             shell.open_command_popup(wt("p", "/repo"), run, window, cx);
         });

@@ -66,7 +66,6 @@ mod action;
 mod automation;
 pub mod ctl;
 mod device;
-mod device_settings;
 mod device_source;
 mod device_use;
 mod fetch;
@@ -82,6 +81,7 @@ mod msg;
 pub mod pane;
 pub mod queue;
 mod remote;
+mod review;
 mod schedule;
 pub mod secret;
 mod session_info;
@@ -99,7 +99,6 @@ pub use chasm_model::{
     WindowId,
 };
 pub use device::*;
-pub use device_settings::*;
 pub use device_source::*;
 pub use device_use::*;
 pub use fetch::*;
@@ -111,6 +110,7 @@ pub use live::*;
 pub use machines::*;
 pub use msg::*;
 pub use remote::*;
+pub use review::*;
 pub use schedule::*;
 pub use session_info::*;
 pub use status_bar::*;
@@ -126,4 +126,4 @@ pub use watch::*;
 /// and refuses a `Hello` whose range lacks it, so a client built for
 /// another version is stopped at the handshake instead of failing on rows
 /// it can't decode.
-pub const PROTOCOL: u16 = 163;
+pub const PROTOCOL: u16 = 164;

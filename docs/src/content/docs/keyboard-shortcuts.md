@@ -100,13 +100,7 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Show / hide device | *(bind `toggle-device` in config)* | - | - |
 | Open device… | *(bind `choose-device` in config)* | - | - |
 | Inspect device | *(bind `inspect-device` in config)* | - | - |
-| Relaunch app on device | *(bind `relaunch-device-app` in config)* | - | - |
-| Open link on device… | *(bind `open-device-link` in config)* | - | - |
 | Look back on device | *(bind `look-back-device` in config)* | - | - |
-| Clip device recording… | *(bind `clip-device` in config)* | - | - |
-| Light appearance on device | *(bind `light-device` in config)* | - | - |
-| Dark appearance on device | *(bind `dark-device` in config)* | - | - |
-| Text size on device… | *(bind `device-text-size` in config)* | - | - |
 | Close device | *(bind `close-device` in config)* | - | - |
 | Open project | - | `⌘O` | `Ctrl+Shift+O` |
 | [Open a file by name](#opening-a-file-by-name) | `f` | `⌘E` | `Ctrl+Alt+E` (Linux), `Ctrl+Shift+U` (Windows) |
@@ -248,6 +242,9 @@ These work while the Changes panel has focus.
 | Show / hide the commit list | `H` |
 | Show / hide the file list | `F` |
 | Refer to the selection in the chat | `A` |
+| Next / previous comment, yours or from the pull request's review | `⇧N` / `⇧P` |
+| Open or close the comment you went to | `Enter` |
+| Leave the comment you went to out of what is sent, or include it again | `X` |
 | Choose which chat gets your comments | `S` |
 | Send your comments | `⌘↩` (macOS) / `Ctrl+Enter` (Linux/Windows) |
 | Copy the commit's hash | `Y` |
@@ -259,6 +256,8 @@ These work while the Changes panel has focus.
 | Undo the last discard or rebase | `⌘Z` (macOS) / `Ctrl+Z` (Linux/Windows) |
 | Go to a line | `⌃G` |
 | Show these keys in the panel | `?` |
+
+To use other keys for comments, bind `next-comment`, `previous-comment`, `open-comment`, `leave-out-comment`, `choose-comment-chat` and `send-comments` in [Configuration](/configuration/).
 
 ## Chat composer
 

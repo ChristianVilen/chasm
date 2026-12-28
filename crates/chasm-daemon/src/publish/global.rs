@@ -196,6 +196,9 @@ pub enum GlobalMsg {
         session: SessionId,
         facts: Box<SessionFacts>,
     },
+    /// The session's queue or outbox may have moved, even with its facts
+    /// unchanged.
+    QueueMoved(SessionId),
     /// A project was loaded: its row and current worktrees, as of the
     /// catalog's load `generation`, which grows with each load.
     Project {
@@ -1155,6 +1158,11 @@ impl Actor {
                     if self.adopt(session, facts) {
                         self.publish_session(session);
                     }
+                }
+            }
+            GlobalMsg::QueueMoved(session) => {
+                if let Some(shared) = self.setup.shared.upgrade() {
+                    shared.reviews().tell(crate::review::Msg::Session(session));
                 }
             }
             GlobalMsg::Facts { session, facts } => {

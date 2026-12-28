@@ -142,7 +142,7 @@ fn a_command_s_popup_goes_by_its_title(cx: &mut TestAppContext) {
         env: Vec::new(),
         size: chasm_config::SizeSpec::Preset(chasm_config::POPUP_SHELL_PRESET.into()),
         paste: chasm_config::Paste::Paste,
-        recheck: false,
+        then: None,
     };
     let worktree = WorktreeRef {
         project: ProjectId("p".into()),

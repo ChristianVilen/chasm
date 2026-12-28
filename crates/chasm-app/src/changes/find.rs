@@ -569,7 +569,8 @@ impl ChangesView {
         div()
             .relative()
             .flex_1()
-            .min_h_0()
+            // The list under it never takes the file's header.
+            .min_h(style::height::H30)
             .flex()
             .flex_col()
             .child(body)

@@ -30,7 +30,7 @@ use chasm_core::text::is_hex_oid;
 use chasm_model::{Hunk, ItemBody, ScopeId, SessionId};
 use chasm_protocol::{
     ChangeScope, ChangedFile, Changes, FetchBody, FetchError, FetchReq, FilePatch,
-    MAX_CHANGED_FILES, PatchEnds, TurnSummary, WorktreeRef,
+    MAX_CHANGED_FILES, PatchEnds, PatchIds, ThreadOn, ThreadSpot, TurnSummary, WorktreeRef,
 };
 use chasm_worktree::history;
 
@@ -292,6 +292,39 @@ pub(crate) fn fetch(
             let lines = lines.ok_or(FetchError::NotFound {})?;
             Ok(FetchBody::UnchangedLines { lines })
         }
+        FetchReq::PlaceThreads {
+            worktree,
+            pull,
+            head,
+            base,
+            threads,
+        } => {
+            let named = |t: &ThreadSpot| match &t.on {
+                ThreadOn::Lines(lines) => lines.commit.as_deref().is_none_or(is_hex_oid),
+                ThreadOn::File {} => true,
+            };
+            let sound = |t: &ThreadSpot| plain(&t.path) && named(t);
+            if !is_hex_oid(head) || !is_hex_oid(base) || !threads.iter().all(sound) {
+                return Err(FetchError::NotFound {});
+            }
+            let (catalog, at) = checkout(shared, worktree, deadline)?;
+            let dir = catalog.worktrees[at].path.clone();
+            let place = (&worktree.project, &*dir);
+            let steps = shared.steps.count(&dir);
+            let scope = ChangeScope::Branch {};
+            let find = || ends(shared, &tools, (&catalog, at), &scope, deadline, steps);
+            let threads = settled(find, |found| {
+                let Ends { from, .. } = found.map_err(internal)?;
+                let versions = chasm_catalog::placing::Versions {
+                    head,
+                    base,
+                    from: &from,
+                };
+                crate::review::place(shared, &tools, place, pull, versions, threads, deadline)
+                    .map_err(internal)
+            })?;
+            Ok(FetchBody::ThreadsPlaced { threads })
+        }
         _ => unreachable!("only change fetches come here"),
     }
 }
@@ -397,7 +430,7 @@ fn file_patch(tools: &Tools, dir: &Path, patch: Patch, deadline: Instant) -> Fil
             hunks,
             within,
             truncated,
-            blobs,
+            ids,
         } => FilePatch::Hunks {
             hunks: (hunks.into_iter())
                 .map(|h| Hunk {
@@ -411,7 +444,11 @@ fn file_patch(tools: &Tools, dir: &Path, patch: Patch, deadline: Instant) -> Fil
                 false => within,
             },
             truncated,
-            ends: blobs.map(|Blobs { old, new }| PatchEnds { old, new, after }),
+            ends: (ids.both()).map(|Blobs { old, new }| PatchEnds { old, new, after }),
+            ids: PatchIds {
+                old: ids.old,
+                new: ids.new,
+            },
         },
         Patch::Binary => FilePatch::Binary {},
         Patch::TooLarge => FilePatch::TooLarge {},

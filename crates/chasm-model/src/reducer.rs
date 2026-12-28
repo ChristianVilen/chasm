@@ -222,10 +222,6 @@ pub struct State {
     /// ([`CanonicalEvent::AnsweredLocally`]): it ends with no work time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answered_locally: Option<TurnId>,
-    /// When a call was last let run: one that began before then was queued
-    /// behind it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    let_ms: Option<i64>,
     /// Who asked each call sent back this turn, a subagent or the agent
     /// itself (`None`), since the user last answered one of its flagged
     /// calls: [`MAX_SENT_BACK`] each.
@@ -748,24 +744,15 @@ impl State {
                     asked = Some((req.clone(), to, by_user));
                     *resolution = Some(how);
                 }
-                let opened_ms = (self.live.open_requests.iter())
-                    .find(|r| r.id == id)
-                    .map(|r| r.opened_ms);
+                let waited = self.live.open_requests.iter().any(|r| r.id == id);
                 self.live.open_requests.retain(|r| r.id != id);
                 self.live.sending_back.retain(|r| r.id != id);
                 if let Some((req, to, by_user)) = asked {
-                    let from = match opened_ms.is_some() {
+                    let from = match waited {
                         true => StepState::Waiting,
                         false => StepState::Running,
                     };
                     self.step_asked(&req, from, to);
-                    if let Some(opened_ms) = opened_ms
-                        && let Request::Approval {
-                            item: Some(call), ..
-                        } = &req
-                    {
-                        self.call_waited(call, opened_ms, ev.at_ms, &mut out);
-                    }
                     if by_user && flagged(&req) {
                         self.sent_back.retain(|by| by.as_ref() != req.subagent());
                     }
@@ -1528,14 +1515,12 @@ impl State {
                 if let ItemBody::ToolCall {
                     live_tail,
                     ended_ms,
-                    waited_ms,
                     ..
                 } = &mut item.body
                 {
                     // The reducer's alone.
                     *live_tail = None;
                     *ended_ms = None;
-                    *waited_ms = 0;
                 }
                 // Its place in the timeline first, then what is already
                 // known of its end.
@@ -1547,38 +1532,6 @@ impl State {
                 });
                 self.completed(self.open.len() - 1, ev.at_ms, out);
             }
-        }
-    }
-
-    /// Counts as waiting the time since `opened_ms`, when the user was asked
-    /// to let `call` run, until its last request is answered. One queued
-    /// behind another's request, having printed nothing, waited since it
-    /// began.
-    fn call_waited(
-        &mut self,
-        call: &ItemId,
-        opened_ms: i64,
-        at_ms: i64,
-        out: &mut Vec<ItemChange>,
-    ) {
-        let let_ms = self.let_ms;
-        if !self.live.asks_to_run(call)
-            && let Some(open) = self.open.iter_mut().find(|o| &o.item.id == call)
-            && let began_ms = open.item.at_ms
-            && let ItemBody::ToolCall {
-                result: None,
-                live_tail,
-                waited_ms,
-                ..
-            } = &mut open.item.body
-        {
-            let since_ms = match (*waited_ms, live_tail) {
-                (0, None) if let_ms.is_some_and(|ms| began_ms < ms) => began_ms,
-                _ => opened_ms,
-            };
-            *waited_ms += (at_ms - since_ms).max(0);
-            self.let_ms = Some(at_ms);
-            out.push(open.upsert());
         }
     }
 
@@ -1628,14 +1581,12 @@ impl State {
             ItemBody::ToolCall {
                 result: before,
                 ended_ms: end,
-                waited_ms: waited,
                 ..
             },
             ItemBody::ToolCall {
                 result: Some(after),
                 ended_ms,
                 live_tail,
-                waited_ms,
                 ..
             },
         ) = (&old.item.body, &mut item.body)
@@ -1646,7 +1597,6 @@ impl State {
                 after.preview.clone_from(&before.preview);
             }
             *ended_ms = *end;
-            *waited_ms = *waited;
             *live_tail = None;
         } else if matches!(item.body, ItemBody::ToolCall { .. }) {
             return;
@@ -1883,7 +1833,6 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
             result: None,
             ended_ms: None,
             live_tail: None,
-            waited_ms: 0,
         },
         ItemKind::Subagent {} => ItemBody::Subagent {
             task: None,
@@ -1928,14 +1877,12 @@ fn carry_attachments(from: &ItemBody, to: &mut ItemBody) {
                 result: from_result,
                 live_tail: from_tail,
                 ended_ms: from_ended,
-                waited_ms: from_waited,
                 ..
             },
             ItemBody::ToolCall {
                 result,
                 live_tail,
                 ended_ms,
-                waited_ms,
                 ..
             },
         ) => {
@@ -1949,7 +1896,6 @@ fn carry_attachments(from: &ItemBody, to: &mut ItemBody) {
                 None
             };
             *ended_ms = *from_ended;
-            *waited_ms = *from_waited;
         }
         (
             ItemBody::Subagent {

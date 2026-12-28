@@ -159,7 +159,6 @@ fn an_image_a_reply_shows_comes_from_the_server(cx: &mut TestAppContext) {
             }],
         }),
         ended_ms: None,
-        waited_ms: 0,
         live_tail: None,
     };
     let rows = vec![reply(1, text, chasm_model::ItemStatus::Complete), call];

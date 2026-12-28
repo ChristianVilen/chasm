@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use chasm_protocol::{
-    DeviceExpect, DeviceInput, DeviceOutcome, DevicePicture, DeviceReport, DeviceSetting,
-    DeviceSide, DeviceText, DeviceTurn, DeviceUse, DeviceVerb, WorktreeRef, ctl,
+    DeviceExpect, DeviceInput, DeviceOutcome, DevicePicture, DeviceReport, DeviceSide, DeviceText,
+    DeviceTurn, DeviceUse, DeviceVerb, WorktreeRef, ctl,
 };
 
 use super::{At, Cli, report};
@@ -76,41 +76,6 @@ pub enum Verb {
         /// Hold the finger down this long, in milliseconds
         #[arg(long, value_name = "MS")]
         hold: Option<u32>,
-        /// Tap twice, as one double tap
-        #[arg(long, conflicts_with = "hold")]
-        twice: bool,
-        #[command(flatten)]
-        until: Until,
-        #[command(flatten)]
-        at: At,
-    },
-    /// Drag a finger from one element or place to another, as to move a
-    /// slider, a row or a card. It stops before it is lifted, so nothing
-    /// flies on.
-    #[command(display_order = 1)]
-    Drag {
-        /// Where to begin: a reference (e12), the element's exact text, or a
-        /// place (120,340). A slider is taken by its thumb.
-        from: String,
-        /// Where to go: the same, or a share of the slider (75%)
-        to: String,
-        /// Rest this long before going, in milliseconds. About 700 picks up
-        /// a row to reorder it, or a card.
-        #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(..=10_000))]
-        hold: Option<u32>,
-        #[command(flatten)]
-        until: Until,
-        #[command(flatten)]
-        at: At,
-    },
-    /// Zoom with two fingers: 2 for twice as large, 0.5 for half
-    #[command(display_order = 1)]
-    Pinch {
-        /// A reference (e12), the element's exact text, or a place (120,340)
-        target: String,
-        /// How much larger, from 0.1 to 10
-        #[arg(value_parser = percent)]
-        scale: u32,
         #[command(flatten)]
         until: Until,
         #[command(flatten)]
@@ -203,7 +168,6 @@ pub enum Verb {
     /// Open a URL, such as one of the app's own scheme
     #[command(display_order = 1)]
     OpenUrl {
-        /// The link, such as https://example.com or myapp://page
         url: String,
         #[command(flatten)]
         until: Until,
@@ -284,44 +248,12 @@ pub struct Until {
 
 impl Until {
     pub fn act(self, input: DeviceInput) -> DeviceVerb {
+        let gone = self.expect_gone.map(DeviceExpect::Disappears);
         DeviceVerb::Act {
             input,
+            expect: self.expect.map(DeviceExpect::Appears).or(gone),
             limit_ms: Some(self.limit * 1000),
-            expect: self.what(),
         }
-    }
-
-    pub fn set(self, setting: DeviceSetting) -> DeviceVerb {
-        DeviceVerb::Set {
-            setting,
-            limit_ms: Some(self.limit * 1000),
-            expect: self.what(),
-        }
-    }
-
-    /// Refuses to wait where nothing is done that it could be for.
-    pub fn is_none(&self) -> Result<()> {
-        if self.expect.is_some() || self.expect_gone.is_some() {
-            bail!("only a change can be waited for: say what to set");
-        }
-        Ok(())
-    }
-
-    fn what(self) -> Option<DeviceExpect> {
-        let gone = self.expect_gone.map(DeviceExpect::Disappears);
-        self.expect.map(DeviceExpect::Appears).or(gone)
-    }
-}
-
-/// A pinch's scale in percent.
-fn percent(scale: &str) -> Result<u32, String> {
-    let scale: f64 = scale.parse().map_err(|_| "it isn't a number".to_owned())?;
-    if !(0.1..=10.0).contains(&scale) {
-        return Err("it goes from 0.1 to 10".to_owned());
-    }
-    match (scale * 100.0).round() as u32 {
-        100 => Err("1 changes nothing: 2 zooms in, 0.5 zooms out".to_owned()),
-        percent => Ok(percent),
     }
 }
 
@@ -369,40 +301,12 @@ pub fn run(cli: &mut Cli<'_>, verb: Verb) -> Result<ExitCode> {
         Verb::Tap {
             target,
             hold,
-            twice,
             until,
             at,
         } => {
             let input = DeviceInput::Tap {
                 on: target,
                 hold_ms: hold,
-                twice,
-            };
-            (at, until.act(input))
-        }
-        Verb::Drag {
-            from,
-            to,
-            hold,
-            until,
-            at,
-        } => {
-            let input = DeviceInput::Drag {
-                from,
-                to,
-                hold_ms: hold,
-            };
-            (at, until.act(input))
-        }
-        Verb::Pinch {
-            target,
-            scale,
-            until,
-            at,
-        } => {
-            let input = DeviceInput::Pinch {
-                on: target,
-                percent: scale,
             };
             (at, until.act(input))
         }
@@ -469,42 +373,11 @@ impl Cli<'_> {
         json: bool,
         picture: Option<Picture>,
     ) -> Result<ExitCode> {
-        let looks = matches!(verb, DeviceVerb::Look { .. } | DeviceVerb::Screenshot {});
-        let seen = looks || verb.acts();
-        let mut told = self.ask(worktree, verb)?;
-        let code = report::code(told.outcome);
-        let mut mark = if (seen || code != 0) && !json {
-            report::mark(code)
-        } else {
-            String::new()
-        };
-        if let (Some(asked), Some(taken)) = (picture, &mut told.picture) {
-            let (points, full) = (taken.size[0], asked.full);
-            save(taken, asked)?;
-            let about = about(taken.size, points, full);
-            told.message = pictured(
-                &taken.file,
-                &std::mem::take(&mut mark),
-                &about,
-                &told.message,
-            );
-        }
-        if json {
-            println!("{}", serde_json::to_string(&told)?);
-        } else {
-            // Before the line that says how the command went.
-            print!("{}{mark}{}", report::set_up(&told), report::text(&told));
-        }
-        Ok(code.into())
-    }
-
-    /// Asks chasmd and gives its answer.
-    pub(super) fn ask(&mut self, worktree: &WorktreeRef, verb: DeviceVerb) -> Result<DeviceReport> {
-        let acts = verb.acts();
+        let acts = matches!(verb, DeviceVerb::Act { .. });
+        let seen = acts || matches!(verb, DeviceVerb::Look { .. } | DeviceVerb::Screenshot {});
         let request = ctl::Request::Device(Box::new(DeviceUse {
             worktree: Some(worktree.clone()),
             from: crate::agent::me(),
-            by_hand: false,
             verb,
         }));
         let mut session = chasm_client::ctl::Session::connect(self.paths)?;
@@ -517,7 +390,29 @@ impl Cli<'_> {
         };
         told.message = self.named(told.message);
         told.next = self.named(told.next);
-        Ok(told)
+        let code = report::code(told.outcome);
+        let mut mark = if seen && !json {
+            report::mark(code)
+        } else {
+            String::new()
+        };
+        if let (Some(asked), Some(taken)) = (picture, &mut told.picture) {
+            let (points, full) = (taken.size[0], asked.full);
+            save(taken, asked)?;
+            told.message = format!(
+                "{}\n{}{}",
+                taken.file,
+                // The path is alone on its line, for scripts to take.
+                std::mem::take(&mut mark),
+                about(taken.size, points, full)
+            );
+        }
+        if json {
+            println!("{}", serde_json::to_string(&told)?);
+        } else {
+            print!("{mark}{}", report::text(&told));
+        }
+        Ok(code.into())
     }
 }
 
@@ -535,19 +430,7 @@ fn lost(e: &io::Error) -> DeviceReport {
         picture: None,
         sources: Vec::new(),
         inspection: None,
-        settings: None,
-        data: None,
-        permissions: Vec::new(),
-        left_out: Vec::new(),
     }
-}
-
-/// What is printed of a picture: its path, alone on its line for scripts to
-/// take, what it is, and what chasmd `said`, which it says only once.
-fn pictured(file: &str, mark: &str, about: &str, said: &str) -> String {
-    format!("{file}\n{mark}{about} {said}")
-        .trim_end()
-        .to_owned()
 }
 
 /// What is said of a picture of `w` by `h` pixels, `points` wide.

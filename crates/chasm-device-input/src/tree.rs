@@ -110,12 +110,6 @@ pub struct Node {
     /// What the app opened over it, such as `a sheet ("New item")`, if that
     /// leaves nothing of it to see or to touch.
     pub behind: Option<String>,
-    /// Which of the app's own screen, a sheet, a popover, a menu and so on it
-    /// is in, by a number of its own. Bars lie only over what is in theirs.
-    pub layer: Option<usize>,
-    /// Another process draws it and where that is on the screen isn't known,
-    /// so it has no frame, and `visible` is all it may be in.
-    pub unplaced: bool,
     /// A password field. Its text is never read, and text typed into it must
     /// not be recorded.
     pub secure: bool,
@@ -223,21 +217,12 @@ impl UiTree {
     /// The area of the on-screen keyboard with the bars above and below its
     /// keys, or `None` while it isn't shown.
     pub fn keyboard(&self) -> Option<Rect> {
-        self.keyboard_window().map(|(_, area)| area)
-    }
-
-    /// The window that has the keyboard, or what is in its place, and the
-    /// [keyboard's area](Self::keyboard).
-    pub(crate) fn keyboard_window(&self) -> Option<(usize, Rect)> {
         let keys = self
             .nodes
             .iter()
             .position(|n| n.kind == Kind::Keyboard && n.is_on_screen())?;
         let top_of = |mut at: usize| {
-            // One that belongs to another process is in a window of the app.
-            while self.nodes[at].kind != Kind::Window
-                && let Some(parent) = self.nodes[at].parent.filter(|p| *p != 0)
-            {
+            while let Some(parent) = self.nodes[at].parent.filter(|p| *p != 0) {
                 at = parent;
             }
             at
@@ -253,7 +238,7 @@ impl UiTree {
             }
             area = area.union(&part);
         }
-        Some((window, area))
+        Some(area)
     }
 
     /// Whether the app has laid itself out for another screen than this one,

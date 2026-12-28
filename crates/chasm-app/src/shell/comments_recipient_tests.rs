@@ -7,7 +7,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::machines_tests::{Machines, mount, server};
 use super::*;
 use crate::changes::ChangesView;
-use crate::changes::tests::recipient::{goes_to, listed_now, save_comment};
+use crate::changes::tests::recipient::{goes_to, listed_now, save_comment, write_comment};
 use crate::sidebar::model::tests::id as sid;
 
 fn checkout() -> WorktreeRef {
@@ -213,4 +213,120 @@ fn an_archived_pick_falls_back_to_the_default(cx: &mut TestAppContext) {
     redraw(cx);
     assert_eq!(goes_to(&view, cx).as_deref(), Some("chat 1"));
     assert_eq!(titles(&view, cx), ["chat 1", "New chat"]);
+}
+
+/// A comment not sent outlives its window, on disk for the next process too.
+#[gpui::test]
+fn comments_are_left_for_the_next_window(cx: &mut TestAppContext) {
+    comments_are_left(HostId::Local, cx);
+}
+
+fn comments_are_left(here: HostId, cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    let dir = tempfile::tempdir().unwrap();
+    m.connect(&here, chats(&[1]), 1, cx);
+    cx.update(|_, cx| crate::kept::init(dir.path(), cx));
+    let view = panel(&m, &here, cx);
+    let kept = view.read_with(cx, |view, cx| view.kept_comments(true, cx));
+    assert!(kept.is_some());
+    cx.update(|window, cx| {
+        crate::shell::leave_typed(window, cx);
+        crate::kept::init(dir.path(), cx);
+        assert_eq!(crate::kept::take_comments(&here, cx), kept);
+        // Sent or dropped since, they don't come back.
+        view.update(cx, |view, _| view.drop_comments_for_test());
+        crate::shell::leave_typed(window, cx);
+        assert_eq!(crate::kept::take_comments(&here, cx), None);
+    });
+}
+
+/// A crash closes nothing, so what the panel holds is on disk soon after it
+/// changes: comments, one half written, and those in a prompt that waits.
+#[gpui::test]
+fn comments_are_on_disk_soon_after_a_change(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build"], cx);
+    for host in [HostId::Local, server("build")] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(crate::kept::FILE);
+        m.connect(&host, chats(&[1]), 1, cx);
+        cx.update(|_, cx| crate::kept::init(dir.path(), cx));
+        let view = panel(&m, &host, cx);
+        let on_disk = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(crate::actions::draft::SAVE_DELAY);
+            cx.run_until_parked();
+            let unsaved = std::fs::read(&file).ok()?;
+            let mut unsaved: crate::kept::Unsaved = serde_json::from_slice(&unsaved).unwrap();
+            unsaved.take_comments(&host)
+        };
+        let has = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| view.kept_comments(true, cx))
+        };
+        assert!(has(cx).is_some());
+        assert_eq!(on_disk(cx), has(cx), "{host:?}");
+
+        write_comment(&view, "half", cx);
+        assert!(serde_json::to_string(&has(cx)).unwrap().contains("half"));
+        assert_eq!(on_disk(cx), has(cx), "{host:?}");
+
+        // Drawn again without a change, nothing is written.
+        std::fs::remove_file(&file).unwrap();
+        view.update(cx, |_, cx| cx.notify());
+        assert_eq!(on_disk(cx), None, "{host:?}");
+        write_comment(&view, " and more", cx);
+        assert_eq!(on_disk(cx), has(cx), "{host:?}");
+
+        serve(&m, &host, cx);
+        view.update(cx, |view, cx| view.send(cx));
+        cx.run_until_parked();
+        let sent = acted(&m, &host, cx).pop().unwrap().0;
+        assert!(
+            serde_json::to_string(&has(cx))
+                .unwrap()
+                .contains(&sent.to_string())
+        );
+        assert_eq!(on_disk(cx), has(cx), "{host:?}");
+
+        // Taken up after the crash, they are still there for another.
+        cx.update(|_, cx| {
+            crate::kept::init(dir.path(), cx);
+            let taken = crate::kept::take_comments(&host, cx);
+            crate::kept::init(dir.path(), cx);
+            assert!(taken.is_some());
+            assert_eq!(crate::kept::take_comments(&host, cx), taken);
+        });
+    }
+}
+
+/// Each machine's comments come back on it alone, also where projects and
+/// paths are the same, and go with a server that is removed.
+#[gpui::test]
+fn comments_of_one_machine_never_show_on_another(cx: &mut TestAppContext) {
+    let (m, cx) = mount(&["build", "test"], cx);
+    let [here, build, test] = [HostId::Local, server("build"), server("test")];
+    let dir = tempfile::tempdir().unwrap();
+    for host in [&here, &build, &test] {
+        m.connect(host, chats(&[1]), 1, cx);
+    }
+    cx.update(|_, cx| crate::kept::init(dir.path(), cx));
+    let view = panel(&m, &build, cx);
+    let kept = view.read_with(cx, |view, cx| view.kept_comments(true, cx));
+    // As a restart for an update writes them.
+    let typed = m.root.read_with(cx, |root, cx| root.typed(cx));
+    cx.update(|_, cx| {
+        crate::kept::save(typed, true, cx).unwrap();
+        crate::kept::init(dir.path(), cx);
+        for other in [&here, &test] {
+            assert!(!crate::kept::comments_were_open(other, cx));
+            assert_eq!(crate::kept::take_comments(other, cx), None);
+        }
+        assert!(crate::kept::comments_were_open(&build, cx));
+        assert_eq!(crate::kept::take_comments(&build, cx), kept);
+        crate::kept::leave_comments(&build, kept, cx);
+    });
+    let id = build.remote_id().unwrap().clone();
+    let gone = m.reg.update(cx, |r, cx| r.remove_remote(&id, cx));
+    assert!(gone.unwrap().is_some());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(crate::kept::take_comments(&build, cx), None));
 }

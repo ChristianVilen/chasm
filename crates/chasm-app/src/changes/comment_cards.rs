@@ -11,8 +11,9 @@ impl ChangesView {
         let Some(comment) = self.pending().iter().find(|c| c.id == id) else {
             return div().into_any_element();
         };
-        let right = self.split_on && comment.anchor.side == Some(Side::New);
-        let card = bubble()
+        let column = self.split_on.then(|| comment.anchor.column());
+        let marked = self.marked == Some(Marked::Own(id));
+        let card = bubble_part(true, true, marked)
             .child(
                 div()
                     .flex()
@@ -30,12 +31,14 @@ impl ChangesView {
                             .child(comment.place()),
                     )
                     .child(
-                        div()
+                        self.keep_keys(div())
                             .id(("changes-drop", id as usize))
                             .text_color(style::faint())
                             .cursor_pointer()
                             .hover(|d| d.text_color(style::text()))
                             .tooltip_beside(|_, cx| crate::tooltip::text("Remove", cx))
+                            // What goes isn't made the one the keys act on.
+                            .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::press_apart))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.remove_comment(id, cx)),
                             )
@@ -59,12 +62,13 @@ impl ChangesView {
                     )
                     .child(SharedString::from(comment.text.clone())),
             );
-        beside(right, card)
+        let card = self.with_own_menu(edged(card, style::accent(), true, true), comment, cx);
+        beside(column, card, cx)
     }
 
-    /// The comment being written, under its last line, in the `right` column
-    /// of side by side, or over the list.
-    pub(super) fn draft_card(&self, right: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// The comment being written, in `column` if side by side: under its last
+    /// line, or over the list.
+    pub(super) fn draft_card(&self, column: Option<Side>, cx: &mut Context<Self>) -> AnyElement {
         let Some(drafting) = &self.drafting else {
             return div().into_any_element();
         };
@@ -149,8 +153,9 @@ impl ChangesView {
                             ),
                     ),
             );
+        let card = edged(card, style::accent(), true, true);
         if self.nudged == 0 {
-            return beside(right, card);
+            return beside(column, card, cx);
         }
         let card = gpui::AnimationExt::with_animation(
             card,
@@ -161,7 +166,7 @@ impl ChangesView {
                 card.relative().left(px(shake))
             },
         );
-        beside(right, card)
+        beside(column, card, cx)
     }
 
     /// The button that sends the comment being written by itself, and

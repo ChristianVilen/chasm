@@ -16,6 +16,10 @@
 //! ([`TextSelection::set_columns`]). A selection then stays in the column its
 //! press was in, wherever the pointer goes; only selecting all takes both.
 //!
+//! Text of other kinds among a surface's own, such as comments between lines
+//! of code, has a selection apart from it: a [`layer`] inside the surface's
+//! [`area`], in which each [`part`] starts selections that stay in it.
+//!
 //! Besides the selection, a surface can tint what a search found
 //! ([`TextSelection::set_found`]) and report where the match the search is
 //! at was placed, to scroll to it.
@@ -216,6 +220,9 @@ pub struct TextSelection {
     /// The column the selection is in; none if it takes every paragraph
     /// between its ends.
     column: Option<Column>,
+    /// The bodies of the [`part`] the last press was in, which a selection
+    /// stays in.
+    part: Option<Range<usize>>,
     found: Found,
     /// While the button is down: what the drag extends by and the unit it
     /// started on, which stays selected whichever way it goes.
@@ -291,6 +298,7 @@ impl TextSelection {
             head: None,
             columns: None,
             column: None,
+            part: None,
             found: Found::default(),
             dragging: None,
             scroller: None,
@@ -326,8 +334,12 @@ impl TextSelection {
         })
     }
 
-    /// Paragraph `key` is in `column`, or anywhere with none.
+    /// Paragraph `key` is in `column`, or anywhere with none, and in the part
+    /// selected in.
     fn is_in(&self, key: Key, column: Option<Column>) -> bool {
+        if (self.part.as_ref()).is_some_and(|part| !part.contains(&key.0)) {
+            return false;
+        }
         match (self.columns, column) {
             (Some(of), Some(_)) => of(key).1 == column,
             _ => true,
@@ -475,6 +487,32 @@ impl TextSelection {
     pub fn set_paragraphs(&mut self, body: usize, texts: impl IntoIterator<Item = SharedString>) {
         self.texts.retain(|key, _| key.0 != body);
         (self.texts).extend(texts.into_iter().enumerate().map(|(n, t)| ((body, n), t)));
+    }
+
+    /// The bodies of the [`part`] the selection is in.
+    pub fn part(&self) -> Option<Range<usize>> {
+        self.part.clone()
+    }
+
+    /// Sets the paragraphs of the part selected in to `texts`, all it has,
+    /// drawn or not.
+    pub fn know(&mut self, texts: BTreeMap<Key, SharedString>) {
+        if let Some(part) = &self.part {
+            self.texts.retain(|key, _| !part.contains(&key.0));
+            self.texts.extend(texts);
+        }
+    }
+
+    /// Clears the selection, if paragraphs of its part
+    /// aren't those of `texts` any more, which are all of it.
+    pub fn keep_part(&mut self, texts: &BTreeMap<Key, SharedString>, cx: &mut Context<Self>) {
+        let Some(part) = &self.part else { return };
+        let known = self.texts.range((part.start, 0)..(part.end, 0));
+        if !known.eq(texts.iter()) {
+            self.part = None;
+            self.texts.clear();
+            self.clear(cx);
+        }
     }
 
     /// Sets the text body `body` was typed as, such as a prompt's markdown,
@@ -819,9 +857,11 @@ impl TextSelection {
         )
     }
 
-    /// Selects every paragraph drawn so far and every body with a source.
+    /// Selects every paragraph drawn so far and every body with a source, of
+    /// the part selected in.
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        let first = (self.texts.first_key_value())
+        let all = || self.texts.iter().filter(|(key, _)| self.is_in(**key, None));
+        let first = (all().next())
             .map(|(key, _)| Pos {
                 key: *key,
                 offset: 0,
@@ -829,7 +869,7 @@ impl TextSelection {
             .into_iter()
             .chain(self.sources.keys().next().map(|b| Pos::start_of(*b)))
             .min();
-        let last = (self.texts.last_key_value())
+        let last = (all().next_back())
             .map(|(key, text)| Pos {
                 key: *key,
                 offset: text.len(),
@@ -856,22 +896,66 @@ impl TextSelection {
 /// in `content` that stop their mouse-down's propagation don't start a
 /// selection.
 pub fn area(state: &Entity<TextSelection>, cx: &App) -> Div {
+    let state = state.clone();
+    surface(&state, |_| true, cx).on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        state.update(cx, |this, cx| {
+            this.part = None;
+            this.mouse_down(event, window, cx)
+        })
+    })
+}
+
+/// Wraps text selectable with `state` as the bodies `bodies` of a [`layer`],
+/// one part of what the layer has. A press in it selects nothing of what is
+/// around it.
+pub fn part(state: &Entity<TextSelection>, bodies: Range<usize>) -> Div {
+    let state = state.clone();
+    div().on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        cx.stop_propagation();
+        state.update(cx, |this, cx| {
+            // One in another part is no start to extend from.
+            if this.part.as_ref() != Some(&bodies) {
+                this.clear(cx);
+                this.part = Some(bodies.clone());
+            }
+            this.mouse_down(event, window, cx)
+        })
+    })
+}
+
+/// [`area`] for `content` in which only its [`part`]s start a selection. While
+/// another thing in it has the keys, copying and selecting all are of what is
+/// around it.
+pub fn layer(state: &Entity<TextSelection>, cx: &App) -> Div {
+    let focus = state.read(cx).focus.clone();
+    surface(state, move |window| focus.is_focused(window), cx)
+}
+
+/// What drives the selection of `state` but for presses. It copies and
+/// selects all while `own` says that is asked of it.
+fn surface(
+    state: &Entity<TextSelection>,
+    own: impl Fn(&Window) -> bool + Clone + 'static,
+    cx: &App,
+) -> Div {
     let focus = state.read(cx).focus.clone();
     let frame = state.clone();
     div()
         .track_focus(&focus)
         .key_context(KEY_CONTEXT)
         .on_action({
-            let state = state.clone();
-            move |_: &CopySelection, _, cx| state.update(cx, |this, cx| this.copy(cx))
+            let (state, own) = (state.clone(), own.clone());
+            move |_: &CopySelection, window, cx| match own(window) {
+                true => state.update(cx, |this, cx| this.copy(cx)),
+                false => cx.propagate(),
+            }
         })
         .on_action({
             let state = state.clone();
-            move |_: &SelectAllText, _, cx| state.update(cx, |this, cx| this.select_all(cx))
-        })
-        .on_mouse_down(MouseButton::Left, {
-            let state = state.clone();
-            move |event, window, cx| state.update(cx, |this, cx| this.mouse_down(event, window, cx))
+            move |_: &SelectAllText, window, cx| match own(window) {
+                true => state.update(cx, |this, cx| this.select_all(cx)),
+                false => cx.propagate(),
+            }
         })
         .on_mouse_down_out({
             let state = state.clone();

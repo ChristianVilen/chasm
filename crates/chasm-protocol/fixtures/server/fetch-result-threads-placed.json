@@ -1,0 +1,87 @@
+{
+  "FetchResult": {
+    "req": 18,
+    "body": {
+      "Ok": {
+        "ThreadsPlaced": {
+          "threads": [
+            {
+              "thread": "PRRT_1",
+              "path": "src/round.rs",
+              "at": {
+                "Lines": {
+                  "side": "New",
+                  "blob": "1f7a7a472abf3dd9643fd615f6da379c4acb3e3a",
+                  "first": 10,
+                  "last": 11
+                }
+              }
+            },
+            {
+              "thread": "PRRT_2",
+              "path": "src/round.rs",
+              "at": {
+                "Nowhere": {
+                  "why": {
+                    "Changed": {}
+                  }
+                }
+              }
+            },
+            {
+              "thread": "PRRT_3",
+              "path": "src/round.rs",
+              "at": {
+                "Nowhere": {
+                  "why": {
+                    "FileGone": {}
+                  }
+                }
+              }
+            },
+            {
+              "thread": "PRRT_4",
+              "path": "src/round.rs",
+              "at": {
+                "Nowhere": {
+                  "why": {
+                    "HeadMissing": {}
+                  }
+                }
+              }
+            },
+            {
+              "thread": "PRRT_5",
+              "path": "src/round.rs",
+              "at": {
+                "Nowhere": {
+                  "why": {
+                    "BaseMissing": {}
+                  }
+                }
+              }
+            },
+            {
+              "thread": "PRRT_6",
+              "path": "src/round.rs",
+              "at": {
+                "Nowhere": {
+                  "why": {
+                    "Fetching": {}
+                  }
+                }
+              }
+            },
+            {
+              "thread": "PRRT_7",
+              "path": "src/round.rs",
+              "at": {
+                "File": {}
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

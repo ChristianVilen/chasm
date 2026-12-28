@@ -156,18 +156,29 @@ impl Shell {
             Cmd::ToggleDevice | Cmd::ChooseDevice => return self.device_blocked(cx).and_then(why),
             Cmd::LookBackDevice => return self.device_past_blocked(cx).and_then(why),
             Cmd::InspectDevice => return self.device_inspect_blocked(cx).and_then(why),
-            Cmd::RelaunchDeviceApp => return self.device_relaunch_blocked(cx).and_then(why),
-            Cmd::OpenDeviceLink => return self.device_link_blocked(cx).and_then(why),
-            Cmd::ClipDevice => return self.device_past_blocked(cx).and_then(why),
-            Cmd::LightDevice | Cmd::DarkDevice | Cmd::DeviceTextSize => {
-                return self.device_set_blocked(cx).and_then(why);
-            }
             Cmd::CloseDevice => return self.device_close_blocked(cx).and_then(why),
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::StepProject { .. } => {
                 return self.project_blocked(cmd, cx).and_then(why);
             }
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
+            Cmd::StepComment { .. }
+            | Cmd::OpenComment
+            | Cmd::ChooseComment
+            | Cmd::ChooseRecipient
+            | Cmd::SendComments => {
+                let Some(changes) = self.shown_changes().map(|c| c.read(cx)) else {
+                    return why("The Changes panel is closed.");
+                };
+                return match cmd {
+                    Cmd::OpenComment => changes.open_blocked().and_then(why),
+                    Cmd::ChooseComment => changes.choose_blocked().and_then(why),
+                    Cmd::ChooseRecipient => changes.recipient_blocked().and_then(why),
+                    Cmd::SendComments => changes.send_blocked().and_then(why),
+                    _ if changes.has_some_comment() => None,
+                    _ => why("There are no comments."),
+                };
+            }
             Cmd::ShowSettings
             | Cmd::ShowDiagnostics
             | Cmd::ShowUsage
@@ -656,12 +667,6 @@ impl Shell {
                         | Cmd::CloseDevice
                         | Cmd::LookBackDevice
                         | Cmd::InspectDevice
-                        | Cmd::RelaunchDeviceApp
-                        | Cmd::OpenDeviceLink
-                        | Cmd::ClipDevice
-                        | Cmd::LightDevice
-                        | Cmd::DarkDevice
-                        | Cmd::DeviceTextSize
                         | Cmd::ChooseDevice
                 )
             };

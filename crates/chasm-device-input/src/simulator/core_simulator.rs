@@ -1,10 +1,9 @@
 //! CoreSimulator, the framework `simctl` is built on: finding a device,
 //! looking up its services and starting processes in it.
 
-use std::collections::HashSet;
 use std::ffi::{CString, c_void};
 use std::os::fd::{AsRawFd, BorrowedFd};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use block2::RcBlock;
 use chasm_device_simulator::send::{self, Failure};
@@ -76,65 +75,12 @@ pub fn developer_dir() -> Result<&'static Path> {
         .ok_or_else(|| SimulatorError::Unavailable("a selected Xcode".into()))
 }
 
-/// The apps and extensions that a device runs, as they are at one moment.
-#[derive(Debug)]
-pub struct Programs {
-    /// The device's `launchd`, which starts all others.
-    parent: i32,
-    /// All that it had started, other processes included.
-    before: HashSet<i32>,
-}
-
-impl Programs {
-    /// Those of the device that runs `process`, an app.
-    pub fn beside(process: i32) -> Option<Self> {
-        // SAFETY: it is plain numbers, for which zeros are valid.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = size_of_val(&info) as i32;
-        let into = (&raw mut info).cast();
-        // SAFETY: `info` is valid for writes of its size.
-        let read = unsafe { libc::proc_pidinfo(process, libc::PROC_PIDTBSDINFO, 0, into, size) };
-        let parent = i32::try_from(info.pbi_ppid).ok()?;
-        (read == size && parent > 1).then(|| Self {
-            parent,
-            before: started_by(parent),
-        })
-    }
-
-    /// Whether the device has started an app or an extension since, and still
-    /// runs it.
-    pub fn has_new(&self) -> bool {
-        let is_program = |process: &i32| {
-            executable(*process).is_some_and(|path| {
-                let bundle = path.parent().and_then(Path::extension);
-                bundle.is_some_and(|e| e == "app" || e == "appex")
-            })
-        };
-        (started_by(self.parent).difference(&self.before)).any(is_program)
-    }
-}
-
-/// The processes that `parent` has started and that still run.
-fn started_by(parent: i32) -> HashSet<i32> {
-    let mut found = vec![0i32; 4096];
-    let size = size_of_val(found.as_slice()) as i32;
-    // SAFETY: `found` is valid for writes of its size.
-    let count = unsafe { libc::proc_listchildpids(parent, found.as_mut_ptr().cast(), size) };
-    found.truncate(usize::try_from(count).unwrap_or(0));
-    found.into_iter().filter(|p| *p > 0).collect()
-}
-
-fn executable(process: i32) -> Option<PathBuf> {
+/// The identifier of the bundle whose executable `process` runs.
+pub(crate) fn app(process: i32) -> Option<String> {
     let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `path` is valid for writes of its length.
     let len = unsafe { libc::proc_pidpath(process, path.as_mut_ptr().cast(), path.len() as u32) };
-    let path = std::str::from_utf8(path.get(..usize::try_from(len).ok()?)?).ok()?;
-    (!path.is_empty()).then(|| path.into())
-}
-
-/// The identifier of the bundle whose executable `process` runs.
-pub(crate) fn app(process: i32) -> Option<String> {
-    let path = executable(process)?;
+    let path = Path::new(std::str::from_utf8(path.get(..usize::try_from(len).ok()?)?).ok()?);
     let bundle = path.parent()?.to_str()?;
     autoreleasepool(|_| {
         let bundle = NSBundle::bundleWithPath(&NSString::from_str(bundle))?;

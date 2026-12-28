@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-pub use core_simulator::{Power, Programs, developer_dir};
+pub use core_simulator::{Power, developer_dir};
 pub use error::{Result, SimulatorError};
 pub use helper::Entry;
 pub use touch::TouchStream;
@@ -38,9 +38,8 @@ use hid::Hid;
 use screens::Screens;
 use touch::Fingers;
 
-use crate::act::TURN_LIMIT;
 use crate::capability::{Availability, Capabilities, Capability};
-use crate::geometry::{Rotation, Screen, Size};
+use crate::geometry::{Screen, Size};
 use crate::input::Orientation;
 use crate::keys::{Button, Key};
 use crate::tree::{Focus, Scope, UiTree};
@@ -73,40 +72,6 @@ struct Link {
     /// Held while connecting, which must not hold up `input`.
     connecting: Mutex<()>,
     screens: Mutex<Option<Arc<Screens>>>,
-    turned: Mutex<Turned>,
-}
-
-/// How the screen is turned, and since when a turn may go on.
-#[derive(Debug, Default)]
-struct Turned {
-    rotation: Option<Rotation>,
-    /// Since when, until the turn is known to be over.
-    at: Option<Instant>,
-}
-
-impl Turned {
-    /// Takes in how the screen was turned at `now`.
-    fn see(&mut self, rotation: Rotation, now: Instant) {
-        let before = self.rotation.replace(rotation);
-        if before.is_some_and(|before| before != rotation) {
-            self.at = Some(now);
-        }
-    }
-
-    /// Whether the turn may still go on at `now`, when nothing has moved on
-    /// the screen for `still`.
-    fn goes_on(&mut self, now: Instant, still: Duration) -> bool {
-        self.at = self.at.filter(|at| {
-            let ago = now - *at;
-            // What moved right after it may be from before.
-            let was_seen = still.saturating_add(TURN_BEGINS) < ago;
-            let over = ago >= TURN_FORGOTTEN
-                || was_seen && still >= TURN_ENDS
-                || ago >= TURN_UNSEEN && !was_seen;
-            !over
-        });
-        self.at.is_some()
-    }
 }
 
 /// The input connection and what is held down through it.
@@ -164,19 +129,6 @@ impl<Motion> Turning<Motion> {
 
 /// How long reading the state of the screen may take.
 const SCREEN_LIMIT: Duration = Duration::from_secs(5);
-/// How long the picture must have been still for a turn to be over. After a
-/// half turn an iPad may keep a window that shows nothing over the app, which
-/// takes the touches, for about half a second longer than anything moves. The
-/// tree doesn't have it, and a hit test finds the app.
-const TURN_ENDS: Duration = Duration::from_secs(1);
-/// How soon after a turn begins what moves is certainly part of it.
-const TURN_BEGINS: Duration = Duration::from_millis(300);
-/// How long ago a turn must have been to be over if nothing has moved since:
-/// it hasn't begun to show, the app doesn't turn, or nobody looks.
-const TURN_UNSEEN: Duration = Duration::from_millis(2500);
-/// When what still moves is something else: while a touch still waits for the
-/// turn to end.
-const TURN_FORGOTTEN: Duration = Duration::from_secs(TURN_LIMIT.as_secs() - 1);
 /// How long a menu may take to fold back.
 const CLOSING: Duration = Duration::from_secs(2);
 
@@ -195,12 +147,6 @@ impl Input {
 
 impl Link {
     fn screen(&self, limit: Duration) -> Result<Screen> {
-        let screen = self.read_screen(limit)?;
-        lock(&self.turned).see(screen.rotation, Instant::now());
-        Ok(screen)
-    }
-
-    fn read_screen(&self, limit: Duration) -> Result<Screen> {
         self.device.require_booted()?;
         let started = Instant::now();
         // Not held during the request, so that a slow one delays no other.
@@ -268,7 +214,6 @@ impl Simulator {
                 input: Mutex::default(),
                 connecting: Mutex::default(),
                 screens: Mutex::default(),
-                turned: Mutex::default(),
             }),
             helper: Mutex::new(Helper::new(helper_dir)),
             closing_since: Mutex::default(),
@@ -309,12 +254,6 @@ impl Simulator {
     /// The screen in use, with its current rotation.
     pub fn screen(&self) -> Result<Screen> {
         self.link.screen(SCREEN_LIMIT)
-    }
-
-    /// Whether a turn of the screen may still go on, when nothing has moved on
-    /// it for `still`. Touches may go elsewhere until then, or be lost.
-    pub fn is_turning(&self, still: Duration) -> bool {
-        lock(&self.link.turned).goes_on(Instant::now(), still)
     }
 
     /// The panel's size and scale from the device's type, known without
@@ -386,9 +325,7 @@ impl Simulator {
             Some(Turning::Motion(hid)) if hid.is_valid() => hid.rotate(orientation),
             Some(Turning::Purple) => purple::rotate(&self.link.device, orientation),
             Some(Turning::Motion(_)) | None => Err(SimulatorError::NotConnected),
-        }?;
-        lock(&self.link.turned).at = Some(Instant::now());
-        Ok(())
+        }
     }
 
     /// Opens or closes a folding device: 0 degrees is closed and 180 is flat.

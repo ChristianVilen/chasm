@@ -181,6 +181,8 @@ struct Effects {
     reseeded: bool,
     /// Side chats whose disposition changed with the action's session's.
     dispositions: Vec<SessionId>,
+    /// The sessions whose prompts didn't go and hold what was sent since.
+    retired: Vec<SessionId>,
     /// A project's last harness changed.
     projects: bool,
     /// A heartbeat was added or removed: the deadline thread looks again.
@@ -517,12 +519,11 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         Action::SaveQueuedEdit {
             text, attachments, ..
         } => prepared.kind = prepare_prompt(shared, text, attachments),
-        Action::Send {
-            session,
-            text,
-            attachments,
-            ..
-        } => {
+        Action::Send { session, text, .. } | Action::SendReview { session, text, .. } => {
+            let attachments: &[Attachment] = match action {
+                Action::Send { attachments, .. } => attachments,
+                _ => &[],
+            };
             prepared.kind = prepare_prompt(shared, text, attachments);
             prepared.begins = crate::side_chat::begin(shared, *session, text, attachments)
                 .map(|context| context.map(Box::new));
@@ -1658,6 +1659,7 @@ fn decide(
         | Action::RemoveProjectRoot { .. }
         | Action::StatusItem { .. }
         | Action::ArrangeStatusBar { .. }
+        | Action::ReadReview { .. }
         | Action::RecheckHarnesses {}
         | Action::MoveProjectProfile { .. }
         | Action::AssignPlaceProfile { .. }
@@ -1902,6 +1904,9 @@ fn decide(
         | Action::RestoreStashed { .. }
         | Action::DropStashed { .. }
         | Action::Send { .. }
+        | Action::SendReview { .. }
+        | Action::LeaveOutThreads { .. }
+        | Action::LookedAtThreads { .. }
         | Action::Resend { .. }
         | Action::Discard { .. }
         | Action::EditQueued { .. }

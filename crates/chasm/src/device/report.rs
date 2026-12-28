@@ -5,9 +5,8 @@
 use std::fmt::Write as _;
 
 use chasm_protocol::{
-    DeviceChanges, DeviceData, DeviceElement, DeviceExpect, DeviceExpected, DeviceLogs,
-    DeviceOutcome, DevicePart, DevicePermissionIs, DevicePlace, DeviceReport, DeviceScreen,
-    device_mark,
+    DeviceChanges, DeviceElement, DeviceExpect, DeviceExpected, DeviceLogs, DeviceOutcome,
+    DevicePart, DevicePlace, DeviceReport, DeviceScreen, device_mark,
 };
 
 /// The most elements that are told on the line of the row they are in.
@@ -34,15 +33,6 @@ pub fn mark(exit: u8) -> String {
     }
 }
 
-/// The line that says how the device is set up, if not as usual.
-pub fn set_up(report: &DeviceReport) -> String {
-    let unusual = report.settings.as_ref().map(|s| s.unusual());
-    match unusual.unwrap_or_default() {
-        what if what.is_empty() => what,
-        what => format!("Device: {what}\n"),
-    }
-}
-
 pub fn text(report: &DeviceReport) -> String {
     let mut out = String::new();
     if !report.message.is_empty() {
@@ -51,10 +41,8 @@ pub fn text(report: &DeviceReport) -> String {
         if !message.ends_with(['.', '…']) {
             message.push('.');
         }
-        // Not of a name that begins small, such as iOS or a bundle ID.
-        let first = message.split_whitespace().next().unwrap_or_default();
-        let named = first.chars().nth(1).is_some_and(char::is_uppercase)
-            || first.trim_end_matches(['.', '…']).contains('.');
+        // Not of a name that begins small, such as iOS.
+        let named = message.chars().nth(1).is_some_and(char::is_uppercase);
         if let Some(first) = message.get(..1).filter(|_| !named) {
             message.replace_range(..1, &first.to_uppercase());
         }
@@ -84,33 +72,7 @@ pub fn text(report: &DeviceReport) -> String {
     if !report.sources.is_empty() {
         sources(&mut out, &report.sources);
     }
-    if let Some(d) = &report.data {
-        data(&mut out, d);
-    }
-    for (service, is) in &report.permissions {
-        let is = match is {
-            DevicePermissionIs::Allowed => "allowed",
-            DevicePermissionIs::Denied => "denied",
-            DevicePermissionIs::NotAsked => "not asked",
-            DevicePermissionIs::Limited => "limited to what the user chose",
-            DevicePermissionIs::WhileUsed => "only while used",
-            DevicePermissionIs::Unknown => "unknown",
-        };
-        let _ = writeln!(out, "  {service:<16} {is}");
-    }
     out
-}
-
-fn data(out: &mut String, d: &DeviceData) {
-    let _ = writeln!(out, "{}", d.folder);
-    for (group, folder) in &d.groups {
-        let _ = writeln!(out, "{group}: {folder}");
-    }
-    let _ = writeln!(
-        out,
-        "To set a preference, as the app doesn't see a changed file:\n{} KEY VALUE",
-        d.defaults
-    );
 }
 
 /// What made an element, then what made each that it is in.
@@ -171,8 +133,7 @@ fn quoted(text: &str) -> String {
 }
 
 fn changes(out: &mut String, c: &DeviceChanges) {
-    let same =
-        c.added.is_empty() && c.changed.is_empty() && c.gone.is_empty() && c.moved.is_empty();
+    let same = c.added.is_empty() && c.changed.is_empty() && c.gone.is_empty();
     if same && c.keyboard.is_none() && c.more == 0 {
         *out += "The screen is as you last saw it.\n";
         return;
@@ -185,13 +146,6 @@ fn changes(out: &mut String, c: &DeviceChanges) {
     }
     if c.more > 0 {
         let _ = writeln!(out, "  {} more: `chasm device look`", c.more);
-    }
-    for m in &c.moved {
-        let place = match &m.after {
-            Some(before) => format!("now after {}", quoted(before)),
-            None => "now first".to_owned(),
-        };
-        let _ = writeln!(out, "moved: {}, {place}", element(&m.element, false));
     }
     if !c.gone.is_empty() {
         let gone: Vec<_> = (c.gone.iter())
@@ -311,7 +265,7 @@ fn element(e: &DeviceElement, detailed: bool) -> String {
     for state in &e.state {
         let _ = write!(out, " {state}");
     }
-    if detailed && !e.is_unplaced() {
+    if detailed {
         let _ = write!(out, " [{}]", place(e.frame));
     }
     if let Some(source) = &e.source {
@@ -350,7 +304,6 @@ fn logs(out: &mut String, l: &DeviceLogs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chasm_protocol::DeviceMoved;
 
     fn button(id: &str, text: &str) -> DeviceElement {
         DeviceElement {
@@ -375,10 +328,6 @@ mod tests {
             picture: None,
             sources: Vec::new(),
             inspection: None,
-            settings: None,
-            data: None,
-            permissions: Vec::new(),
-            left_out: Vec::new(),
         }
     }
 
@@ -397,16 +346,6 @@ mod tests {
                     ..button("e4", "Sign in")
                 }],
                 gone: vec![button("e2", "Help")],
-                moved: vec![
-                    DeviceMoved {
-                        element: button("e5", "Fir"),
-                        after: Some("Cedar".into()),
-                    },
-                    DeviceMoved {
-                        element: button("e6", "Elm"),
-                        after: None,
-                    },
-                ],
                 more_gone: 2,
                 more: 0,
                 keyboard: Some(false),
@@ -421,8 +360,6 @@ mod tests {
              Screen changes:\n\
              ~ e4 button \"Sign in\" disabled\n\
              + e9 button \"Log out\"\n\
-             moved: e5 button \"Fir\", now after \"Cedar\"\n\
-             moved: e6 button \"Elm\", now first\n\
              - \"Help\" and 2 more\n\
              The keyboard is gone.\n"
         );
@@ -439,8 +376,6 @@ mod tests {
         };
         assert_eq!(first("the device is off"), "The device is off.");
         assert_eq!(first("iOS asks \"Open?\"."), "iOS asks \"Open?\".");
-        assert_eq!(first("com.example.App quit."), "com.example.App quit.");
-        assert_eq!(first("waited."), "Waited.");
     }
 
     #[test]

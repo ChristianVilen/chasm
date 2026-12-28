@@ -562,7 +562,7 @@ impl ChangesView {
             .relative()
             .flex_none()
             // A press here isn't one on the row, which opens the base.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_apart))
             .child(
                 bar_button("changes-base-more", Icon::More, style::icon::I13)
                     .size(style::height::H22)

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::queue_edit;
+use crate::review::marks;
 
 pub(super) fn decide(
     env: Env<'_>,
@@ -17,12 +18,6 @@ pub(super) fn decide(
         config,
         ..
     } = env;
-    let Prepared {
-        owner,
-        begins,
-        kind,
-        ..
-    } = prepared;
     Ok(match action {
         Action::SetDraft {
             session,
@@ -123,102 +118,57 @@ pub(super) fn decide(
             from,
             no_report,
         } => {
-            if let Some(reason) = fenced(tx, &session.to_string())? {
-                return Ok(rejected(reason));
+            let sending = Sending {
+                session: *session,
+                text,
+                attachments,
+                mode: *mode,
+                consumes_draft_rev: *consumes_draft_rev,
+                from: *from,
+                no_report: *no_report,
+            };
+            return send(env, fx, prepared, sending);
+        }
+        Action::SendReview {
+            session,
+            text,
+            mode,
+            threads,
+        } => {
+            if marks::went_elsewhere(tx, threads)? {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
             }
-            if unsupported(live) {
-                return Ok(rejected(Rejection::UnsupportedRequest {}));
-            }
-            let session = session.to_string();
-            // The user's own prompt ends a snooze, except one until woken;
-            // an agent's leaves it, so a coordinator doesn't undo the
-            // snooze of a worker it prompts. Ended only if the prompt is
-            // accepted.
-            if from.is_none() {
-                crate::disposition::wake_for_prompt(tx, &session)?;
-            }
-            let harness = crate::harness::session_harness(tx, &session)?;
-            let mut draft_rev = None;
-            if let Some(rev) = consumes_draft_rev {
-                let current = draft(tx, &session)?.unwrap_or(empty_draft());
-                if current.rev != *rev {
-                    return Ok(rejected(Rejection::DraftConflict { current }));
+            let sending = Sending {
+                session: *session,
+                text,
+                attachments: &[],
+                mode: *mode,
+                consumes_draft_rev: None,
+                from: None,
+                no_report: false,
+            };
+            let result = send(env, fx, prepared, sending)?;
+            if matches!(result, ActResult::Done { .. }) {
+                for was in marks::supersede(tx, threads, action_id)? {
+                    let attachments = attach::from_json(&was.attachments);
+                    draft_prepend(tx, &was.session, &was.text, &attachments)?;
+                    fx.retired.extend(was.session.parse::<SessionId>().ok());
                 }
-                let next = DraftRev(rev.0 + 1);
-                set_draft(tx, &session, next, "", &[])?;
-                draft_rev = Some(next);
+                marks::sent(tx, threads, *session, action_id, now)?;
             }
-            let command = matches!(harness, Harness::Codex | Harness::Agy)
-                .then(|| harness.context_command(text))
-                .flatten();
-            if command.is_some() && !attachments.is_empty() {
-                return Ok(rejected(Rejection::BadAttachment {
-                    reason: format!("{} can't take attachments", text.trim()),
-                }));
-            }
-            let compacting =
-                from.is_none() && command == Some(chasm_model::ContextCommand::Compact);
-            // The open thread compacts now. Without one, the compaction
-            // queues as a prompt would, starting or resuming the run, and
-            // goes once its thread is open ([`crate::scheduler`]).
-            if compacting && compacts_now(tx, &session, live)? {
-                return compact(env, fx, &session, draft_rev);
-            }
-            // Codex starts its new thread, agy its new session, and Codex
-            // compacts, between turns, never in one.
-            let mode = match command {
-                Some(chasm_model::ContextCommand::Clear) => SendMode::Queue,
-                _ if compacting => SendMode::Queue,
-                _ => *mode,
-            };
-            // A prompt to a session with no live run starts one.
-            if !matches!(live.run, RunState::Running { .. })
-                && let Err(reason) = startable_now(tx, config, &session)?
-            {
-                return Ok(rejected(reason));
-            }
-            let content = match kind.send() {
-                Ok(content) => content,
-                Err(reason) => return Ok(rejected(reason)),
-            };
-            if let Err(reason) = fits_a_write(tx, config, &session, action_id, &content)? {
-                return Ok(rejected(reason));
-            }
-            if let Some(owner) = &owner
-                && !prompted(tx, &session)?
-            {
-                remember_harness(tx, &owner.project, harness)?;
-                fx.projects = true;
-            }
-            if let Err(reason) = begin_side_chat(tx, fx, &session, begins)? {
-                return Ok(rejected(reason));
-            }
-            queue(
-                tx,
-                now,
-                Prompt {
-                    action_id,
-                    session: &session,
-                    text,
-                    attachments,
-                    mode,
-                    from: from.map(|session| PromptSource::Agent {
-                        session,
-                        no_report: *no_report,
-                    }),
-                },
-            )?;
-            // The user's own message carries the findings there are as it
-            // is sent; a context command carries none.
-            if from.is_none() && harness.context_command(text).is_none() {
-                let cutoff = crate::watches::carry::cutoff(tx, &session)?;
-                set_finding_cutoff(tx, action_id, cutoff)?;
-            }
-            fx.poke = true;
-            ActResult::Done {
-                created: None,
-                draft_rev,
-            }
+            result
+        }
+        Action::LeaveOutThreads {
+            pull,
+            threads,
+            left_out,
+        } => {
+            marks::leave_out(tx, pull, threads, *left_out, now)?;
+            done()
+        }
+        Action::LookedAtThreads { pull, threads } => {
+            marks::look_at(tx, pull, threads, now)?;
+            done()
         }
         Action::Resend { session, intent_id } | Action::Discard { session, intent_id } => {
             let session = session.to_string();
@@ -288,6 +238,7 @@ pub(super) fn decide(
                 )?;
                 // About the findings it was sent about.
                 set_finding_cutoff(tx, action_id, cutoff)?;
+                marks::sent_again(tx, intent_id, action_id, now)?;
                 fx.poke = true;
             }
             done()
@@ -363,7 +314,7 @@ pub(super) fn decide(
                     reason: format!("{} can't take attachments", text.trim()),
                 }));
             }
-            let content = match kind.send() {
+            let content = match prepared.kind.send() {
                 Ok(content) => content,
                 Err(reason) => return Ok(rejected(reason)),
             };
@@ -430,13 +381,21 @@ pub(super) fn decide(
         }
         Action::RemoveQueued { session, prompt } => {
             let session = session.to_string();
-            if let Err(reason) = queued_text(tx, &session, *prompt)? {
-                return Ok(rejected(reason));
-            }
+            let (text, attachments) = match queued_text(tx, &session, *prompt)? {
+                Ok(queued) => queued,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            let draft_rev = match marks::users_part(tx, &prompt.to_string(), &text)? {
+                Some(part) => Some(draft_prepend(tx, &session, &part, &attachments)?),
+                None => None,
+            };
             queue_edit::remove(tx, &session, *prompt, now)?;
             // The rest of the queue may go now.
             fx.poke = true;
-            done()
+            ActResult::Done {
+                created: None,
+                draft_rev,
+            }
         }
         Action::RestoreQueued { session, prompt } => {
             let session = session.to_string();
@@ -444,9 +403,18 @@ pub(super) fn decide(
                 return Ok(rejected(reason));
             }
             let resume_from = resume_mark(tx, &session)?;
-            if !queue_edit::restore(tx, &session, *prompt, resume_from.as_deref())? {
+            let Some((text, attachments)) = queue_edit::removed(tx, &session, *prompt)? else {
                 return Ok(rejected(Rejection::NotFound {}));
+            };
+            // What removing it left in the draft is in the queue again.
+            let part = marks::users_part(tx, &prompt.to_string(), &text)?;
+            if let Some(part) = part.filter(|part| !part.is_empty() || !attachments.is_empty())
+                && !draft_unprepend(tx, &session, &part, &attachments)?
+            {
+                // The user changed or sent it: it would go twice.
+                return Ok(rejected(Rejection::AlreadyResolved {}));
             }
+            queue_edit::restore(tx, &session, *prompt, resume_from.as_deref())?;
             fx.poke = true;
             done()
         }
@@ -471,6 +439,141 @@ pub(super) fn decide(
             done()
         }
         _ => unreachable!("routed to its own domain"),
+    })
+}
+
+/// What [`Action::Send`] and [`Action::SendReview`] send.
+struct Sending<'a> {
+    session: SessionId,
+    text: &'a str,
+    attachments: &'a [Attachment],
+    mode: SendMode,
+    consumes_draft_rev: Option<DraftRev>,
+    from: Option<SessionId>,
+    no_report: bool,
+}
+
+/// Queues a prompt, or carries out the context command it is.
+fn send(
+    env: Env<'_>,
+    fx: &mut Effects,
+    prepared: Prepared,
+    sending: Sending<'_>,
+) -> rusqlite::Result<ActResult> {
+    let Env {
+        tx,
+        action_id,
+        live,
+        now,
+        config,
+        ..
+    } = env;
+    let Prepared {
+        owner,
+        begins,
+        kind,
+        ..
+    } = prepared;
+    let Sending {
+        session,
+        text,
+        attachments,
+        mode,
+        consumes_draft_rev,
+        from,
+        no_report,
+    } = sending;
+    if let Some(reason) = fenced(tx, &session.to_string())? {
+        return Ok(rejected(reason));
+    }
+    if unsupported(live) {
+        return Ok(rejected(Rejection::UnsupportedRequest {}));
+    }
+    let session = session.to_string();
+    // The user's own prompt ends a snooze, except one until woken;
+    // an agent's leaves it, so a coordinator doesn't undo the
+    // snooze of a worker it prompts. Ended only if the prompt is
+    // accepted.
+    if from.is_none() {
+        crate::disposition::wake_for_prompt(tx, &session)?;
+    }
+    let harness = crate::harness::session_harness(tx, &session)?;
+    let mut draft_rev = None;
+    if let Some(rev) = consumes_draft_rev {
+        let current = draft(tx, &session)?.unwrap_or(empty_draft());
+        if current.rev != rev {
+            return Ok(rejected(Rejection::DraftConflict { current }));
+        }
+        let next = DraftRev(rev.0 + 1);
+        set_draft(tx, &session, next, "", &[])?;
+        draft_rev = Some(next);
+    }
+    let command = matches!(harness, Harness::Codex | Harness::Agy)
+        .then(|| harness.context_command(text))
+        .flatten();
+    if command.is_some() && !attachments.is_empty() {
+        return Ok(rejected(Rejection::BadAttachment {
+            reason: format!("{} can't take attachments", text.trim()),
+        }));
+    }
+    let compacting = from.is_none() && command == Some(chasm_model::ContextCommand::Compact);
+    // The open thread compacts now. Without one, the compaction
+    // queues as a prompt would, starting or resuming the run, and
+    // goes once its thread is open ([`crate::scheduler`]).
+    if compacting && compacts_now(tx, &session, live)? {
+        return compact(env, fx, &session, draft_rev);
+    }
+    // Codex starts its new thread, agy its new session, and Codex
+    // compacts, between turns, never in one.
+    let mode = match command {
+        Some(chasm_model::ContextCommand::Clear) => SendMode::Queue,
+        _ if compacting => SendMode::Queue,
+        _ => mode,
+    };
+    // A prompt to a session with no live run starts one.
+    if !matches!(live.run, RunState::Running { .. })
+        && let Err(reason) = startable_now(tx, config, &session)?
+    {
+        return Ok(rejected(reason));
+    }
+    let content = match kind.send() {
+        Ok(content) => content,
+        Err(reason) => return Ok(rejected(reason)),
+    };
+    if let Err(reason) = fits_a_write(tx, config, &session, action_id, &content)? {
+        return Ok(rejected(reason));
+    }
+    if let Some(owner) = &owner
+        && !prompted(tx, &session)?
+    {
+        remember_harness(tx, &owner.project, harness)?;
+        fx.projects = true;
+    }
+    if let Err(reason) = begin_side_chat(tx, fx, &session, begins)? {
+        return Ok(rejected(reason));
+    }
+    queue(
+        tx,
+        now,
+        Prompt {
+            action_id,
+            session: &session,
+            text,
+            attachments,
+            mode,
+            from: from.map(|session| PromptSource::Agent { session, no_report }),
+        },
+    )?;
+    // The user's own message carries the findings there are as it
+    // is sent; a context command carries none.
+    if from.is_none() && harness.context_command(text).is_none() {
+        let cutoff = crate::watches::carry::cutoff(tx, &session)?;
+        set_finding_cutoff(tx, action_id, cutoff)?;
+    }
+    fx.poke = true;
+    Ok(ActResult::Done {
+        created: None,
+        draft_rev,
     })
 }
 
@@ -742,7 +845,7 @@ pub(super) fn drop_stash(tx: &Connection, session: &str, id: ActionId) -> rusqli
 }
 
 /// Puts `text` and `attachments` into the session's draft, above what it
-/// holds, as a new revision, which it returns.
+/// holds, as a new revision, unless there is neither. The draft's revision.
 pub(crate) fn draft_prepend(
     tx: &Connection,
     session: &str,
@@ -750,6 +853,9 @@ pub(crate) fn draft_prepend(
     attachments: &[Attachment],
 ) -> rusqlite::Result<DraftRev> {
     let current = draft(tx, session)?.unwrap_or(empty_draft());
+    if text.trim().is_empty() && attachments.is_empty() {
+        return Ok(current.rev);
+    }
     let text = match current.text.trim() {
         "" => text.to_owned(),
         _ => format!("{text}\n\n{}", current.text),
@@ -763,30 +869,36 @@ pub(crate) fn draft_prepend(
 
 /// Puts the prompts the user queued for `session` after the one of row
 /// `since` back into its draft, above what it holds, so that none is sent.
+/// Review threads in one go to the panel instead.
 /// Prompts queued before, and those of agents and chasm, stay queued, for
 /// the run there is now.
 pub(crate) fn queued_to_draft(tx: &Connection, session: &str, since: i64) -> rusqlite::Result<()> {
-    let taken: Vec<(String, String)> = tx
+    let taken: Vec<(String, String, String)> = tx
         .prepare(
-            "SELECT text, attachments FROM prompts WHERE session_id = ?1 AND status = 'queued' \
+            "SELECT text, attachments, action_id FROM prompts \
+             WHERE session_id = ?1 AND status = 'queued' \
              AND source IS NULL AND seq > ?2 ORDER BY seq",
         )?
-        .query_map(params![session, since], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map(params![session, since], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     if !taken.is_empty() {
-        let texts: Vec<&str> = (taken.iter().map(|(text, _)| text.as_str()))
-            .filter(|text| !text.trim().is_empty())
-            .collect();
+        let mut texts = Vec::new();
+        for (text, _, action) in &taken {
+            texts.push(marks::users_part(tx, action, text)?.unwrap_or_else(|| text.clone()));
+        }
+        texts.retain(|text| !text.trim().is_empty());
         let attachments: Vec<Attachment> = (taken.iter())
-            .flat_map(|(_, attachments)| attach::from_json(attachments))
+            .flat_map(|(_, attachments, _)| attach::from_json(attachments))
             .collect();
         draft_prepend(tx, session, &texts.join("\n\n"), &attachments)?;
-        tx.execute(
-            "DELETE FROM prompts WHERE session_id = ?1 AND status = 'queued' \
-             AND source IS NULL AND seq > ?2",
-            params![session, since],
-        )?;
     }
+    tx.execute(
+        "DELETE FROM prompts WHERE session_id = ?1 AND status = 'queued' \
+         AND source IS NULL AND seq > ?2",
+        params![session, since],
+    )?;
     if let Some(run) = resume_mark(tx, session)? {
         tx.execute(
             "UPDATE prompts SET resume_from = ?2 WHERE session_id = ?1 AND status = 'queued'",
@@ -798,29 +910,30 @@ pub(crate) fn queued_to_draft(tx: &Connection, session: &str, since: i64) -> rus
 
 /// Takes `text` and `attachments`, which [`draft_prepend`] put into the
 /// session's draft, back out of it, as a new revision, if the draft still
-/// starts with them as they were put there.
+/// starts with them as they were put there. Whether it did.
 pub(crate) fn draft_unprepend(
     tx: &Connection,
     session: &str,
     text: &str,
     attachments: &[Attachment],
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     let Some(current) = draft(tx, session)? else {
-        return Ok(());
+        return Ok(false);
     };
     let rest = match current.text.strip_prefix(text) {
         Some("") => "",
         Some(rest) => match rest.strip_prefix("\n\n") {
             Some(rest) => rest,
-            None => return Ok(()),
+            None => return Ok(false),
         },
-        None => return Ok(()),
+        None => return Ok(false),
     };
     if !current.attachments.starts_with(attachments) {
-        return Ok(());
+        return Ok(false);
     }
     let left = &current.attachments[attachments.len()..];
-    set_draft(tx, session, DraftRev(current.rev.0 + 1), rest, left)
+    set_draft(tx, session, DraftRev(current.rev.0 + 1), rest, left)?;
+    Ok(true)
 }
 
 /// A prompt to queue for `session`; `from` is who sent it, if the user

@@ -6,17 +6,13 @@
 //! With a file to keep them in they outlive the process, as the real ones
 //! do.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use chasm_device_protocol::AppOutput;
-use chasm_protocol::{
-    DEVICE_SERVICES, DEVICE_TEXT_SIZE, DeviceAppearance, DeviceData, DeviceLocation,
-    DevicePermission, DevicePermissionIs,
-};
 use chasm_run::sample::Pressure;
 use serde::{Deserialize, Serialize};
 
@@ -40,24 +36,6 @@ pub(crate) struct FakeSim {
     /// The one it is a copy of, until all of it is copied.
     #[serde(default)]
     pub copied_from: Option<String>,
-    #[serde(default)]
-    pub dark: bool,
-    #[serde(default)]
-    pub text_size: Option<String>,
-    /// Forgotten as it shuts down.
-    #[serde(default)]
-    pub location: Option<DeviceLocation>,
-    /// What each app may do, by the service and the app.
-    #[serde(default)]
-    pub permissions: BTreeMap<String, DevicePermission>,
-    /// The apps that were ended since they were launched.
-    #[serde(default)]
-    pub ended: BTreeSet<String>,
-    #[serde(default)]
-    pub photos: Vec<String>,
-    /// Set by an import, for the library to be found unreadable once.
-    #[serde(default)]
-    pub library_busy: bool,
 }
 
 type Then = Arc<dyn Fn(&Fake) -> Result<(), SimError> + Send + Sync>;
@@ -109,9 +87,6 @@ struct World {
     /// told to end.
     #[serde(skip)]
     lingers: bool,
-    /// The simulators that an earlier chasmd's photos still go to.
-    #[serde(skip)]
-    adding: BTreeSet<String>,
     /// What was done to a simulator being copied.
     #[serde(skip)]
     broken: Vec<String>,
@@ -276,16 +251,6 @@ impl Fake {
         self.world().elsewhere = udids.iter().map(|u| u.to_string()).collect();
     }
 
-    /// Photos of an earlier chasmd go to it, or no longer do.
-    #[cfg(test)]
-    pub fn keeps_adding(&self, udid: &str, still: bool) {
-        let mut w = self.world();
-        match still {
-            true => w.adding.insert(udid.to_owned()),
-            false => w.adding.remove(udid),
-        };
-    }
-
     pub fn delete_outside(&self, udid: &str) {
         self.world().sims.retain(|s| s.udid != udid);
     }
@@ -328,19 +293,6 @@ impl Fake {
 
     pub fn set_free(&self, bytes: u64) {
         self.world().free = Some(bytes);
-    }
-
-    /// Takes a photo out of the libraries, as if it hadn't come in.
-    pub fn lose_photo(&self, name: &str) {
-        let mut w = self.world();
-        (w.sims.iter_mut()).for_each(|s| s.photos.retain(|p| p != name));
-    }
-
-    /// A photo comes into the library of each that is booted.
-    pub fn get_photo(&self, name: &str) {
-        let mut w = self.world();
-        let on = w.sims.iter_mut().filter(|s| s.boot.is_some());
-        on.for_each(|s| s.photos.push(name.to_owned()));
     }
 
     pub fn set_leaky(&self) {
@@ -478,7 +430,7 @@ impl Simulators for Fake {
 
     fn shutdown(&self, udid: &str) -> Result<(), SimError> {
         let then = self.call("shutdown", udid)?;
-        self.with(udid, |s| (s.boot, s.location) = (None, None))?;
+        self.with(udid, |s| s.boot = None)?;
         self.told(then)
     }
 
@@ -535,14 +487,10 @@ impl Simulators for Fake {
         Ok(self.world().each)
     }
 
-    fn bundle(&self, app: &Path) -> Result<String, SimError> {
-        let name = app.file_stem().unwrap_or_default().to_string_lossy();
-        Ok(format!("test.{name}"))
-    }
-
     fn install(&self, udid: &str, app: &Path) -> Result<String, SimError> {
         let then = self.call("install", udid)?;
-        let bundle = self.bundle(app)?;
+        let bundle = app.file_stem().unwrap_or_default().to_string_lossy();
+        let bundle = format!("test.{bundle}");
         self.with(udid, |s| s.apps.insert(bundle.clone(), udid.to_owned()))?;
         self.told(then).map(|()| bundle)
     }
@@ -559,7 +507,6 @@ impl Simulators for Fake {
         if !self.with(udid, |s| s.apps.contains_key(bundle))? {
             return Err(SimError::Failed(format!("no app {bundle} is installed")));
         }
-        self.with(udid, |s| s.ended.remove(bundle))?;
         self.told(then).map(|()| 4242)
     }
 
@@ -574,13 +521,9 @@ impl Simulators for Fake {
         has.then(|| PathBuf::from(format!("/build/{name}.app")))
     }
 
-    fn pid_at(&self, udid: &str, bundle: &str, _app: &Path) -> Option<u32> {
-        let ended = self.with(udid, |s| s.ended.contains(bundle));
-        (ended == Ok(false)).then_some(1)
-    }
-
-    fn system_app(&self, _udid: &str, _bundle: &str) -> Result<Option<PathBuf>, SimError> {
-        Ok(None)
+    fn pid(&self, udid: &str, bundle: &str) -> Option<u32> {
+        // Its apps never end.
+        self.app(udid, bundle).map(|_| 1)
     }
 
     fn name(&self, _udid: &str) -> Option<String> {
@@ -590,133 +533,6 @@ impl Simulators for Fake {
     fn open_url(&self, udid: &str, _url: &str) -> Result<(), SimError> {
         let then = self.call("openurl", udid)?;
         self.told(then)
-    }
-
-    fn appearance(&self, udid: &str) -> Result<DeviceAppearance, SimError> {
-        self.call("appearance", udid)?;
-        self.with(udid, |s| match s.dark {
-            true => DeviceAppearance::Dark,
-            false => DeviceAppearance::Light,
-        })
-    }
-
-    fn set_appearance(&self, udid: &str, to: DeviceAppearance) -> Result<(), SimError> {
-        let then = self.call("set-appearance", udid)?;
-        self.with(udid, |s| s.dark = to == DeviceAppearance::Dark)?;
-        self.told(then)
-    }
-
-    fn text_size(&self, udid: &str) -> Result<String, SimError> {
-        self.call("text-size", udid)?;
-        let size = self.with(udid, |s| s.text_size.clone())?;
-        Ok(size.unwrap_or_else(|| DEVICE_TEXT_SIZE.to_owned()))
-    }
-
-    fn set_text_size(&self, udid: &str, to: &str) -> Result<(), SimError> {
-        let then = self.call("set-text-size", udid)?;
-        self.with(udid, |s| s.text_size = Some(to.to_owned()))?;
-        self.told(then)
-    }
-
-    fn set_location(&self, udid: &str, to: Option<DeviceLocation>) -> Result<(), SimError> {
-        let then = self.call("set-location", udid)?;
-        self.with(udid, |s| s.location = to)?;
-        self.told(then)
-    }
-
-    /// An app that is denied something is ended.
-    fn set_permission(
-        &self,
-        udid: &str,
-        service: &str,
-        bundle: &str,
-        to: DevicePermission,
-    ) -> Result<(), SimError> {
-        let then = self.call("set-permission", udid)?;
-        self.with(udid, |s| {
-            s.permissions.insert(format!("{service} {bundle}"), to);
-            if to == DevicePermission::Deny {
-                s.ended.insert(bundle.to_owned());
-            }
-        })?;
-        self.told(then)
-    }
-
-    fn permissions(&self, udid: &str, bundle: &str) -> Vec<(&'static str, DevicePermissionIs)> {
-        let is = |s: &mut FakeSim, service: &str| match s
-            .permissions
-            .get(&format!("{service} {bundle}"))
-        {
-            Some(DevicePermission::Allow) => DevicePermissionIs::Allowed,
-            Some(DevicePermission::Deny) => DevicePermissionIs::Denied,
-            Some(DevicePermission::Ask) | None => DevicePermissionIs::NotAsked,
-        };
-        let each = |s: &mut FakeSim| {
-            let services = DEVICE_SERVICES.iter().filter(|(name, _)| *name != "all");
-            services.map(|(name, _)| (*name, is(s, name))).collect()
-        };
-        self.with(udid, each).unwrap_or_default()
-    }
-
-    fn declares(&self, _app: &Path, keys: &[&str]) -> bool {
-        !keys.contains(&"NSMotionUsageDescription")
-    }
-
-    fn opens(&self, app: &Path, scheme: &str) -> bool {
-        let name = app.file_stem().unwrap_or_default();
-        name.eq_ignore_ascii_case(scheme)
-    }
-
-    fn await_photos(&self, udid: &str, _: &dyn Watch) -> Result<(), SimError> {
-        let then = self.call("await-photos", udid)?;
-        self.told(then)
-    }
-
-    fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError> {
-        let then = self.call("add-photos", udid)?;
-        let names = files.iter().filter_map(|f| f.file_name());
-        let names = names.map(|name| name.to_string_lossy().into_owned());
-        self.with(udid, |s| {
-            s.photos.extend(names);
-            s.library_busy = true;
-        })?;
-        self.told(then)
-    }
-
-    fn is_adding(&self, udid: &str) -> bool {
-        self.world().adding.contains(udid)
-    }
-
-    fn photos(&self, udid: &str, names: &[String]) -> Option<Vec<u64>> {
-        self.call("photos", udid)
-            .and_then(|then| self.told(then))
-            .ok()?;
-        let has = |s: &FakeSim, name| s.photos.iter().filter(|p| *p == name).count() as u64;
-        let each = |s: &mut FakeSim| {
-            let busy = std::mem::take(&mut s.library_busy);
-            (!busy).then(|| names.iter().map(|name| has(s, name)).collect())
-        };
-        self.with(udid, each).ok().flatten()
-    }
-
-    fn quit(&self, udid: &str, bundle: &str) -> Result<(), SimError> {
-        let then = self.call("quit", udid)?;
-        self.with(udid, |s| s.ended.insert(bundle.to_owned()))?;
-        self.told(then)
-    }
-
-    fn data(&self, udid: &str, bundle: &str) -> Result<Option<DeviceData>, SimError> {
-        self.call("data", udid)?;
-        let has = self.with(udid, |s| s.apps.contains_key(bundle))?;
-        Ok(has.then(|| DeviceData {
-            folder: format!("/fake/{udid}/data/{bundle}"),
-            defaults: format!("defaults write {bundle}"),
-            groups: BTreeMap::from([(
-                "group.test".to_owned(),
-                format!("/fake/{udid}/groups/test"),
-            )]),
-            running: false,
-        }))
     }
 
     fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError> {

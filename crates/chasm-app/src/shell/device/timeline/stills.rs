@@ -14,8 +14,6 @@ const KEPT: usize = 96;
 #[derive(Clone, Default)]
 pub(crate) struct Then {
     pub still: MomentPicture,
-    /// The time of day of the picture, once there is one.
-    pub at: Option<u64>,
     /// The crash that the last thing done by then led to, in words. The
     /// system reports it seconds late.
     pub crash: Option<gpui::SharedString>,
@@ -28,16 +26,13 @@ pub(crate) enum MomentPicture {
     There(Arc<RenderImage>),
     /// It was left out of the recording on purpose, and why.
     KeptOut(gpui::SharedString),
-    /// It is being looked for.
-    Coming,
-    /// There is none.
+    /// There is none, or not yet.
     #[default]
     None,
 }
 
-/// A worktree's path, a time of day, and whether the picture is the one once
-/// the screen has settled.
-type Key = (String, u64, bool);
+/// A worktree's path and a time of day.
+type Key = (String, u64);
 
 #[derive(Default)]
 struct Stills {
@@ -50,24 +45,18 @@ struct Stills {
 
 impl Global for Stills {}
 
-/// How it was on the device of the worktree at `path` at `wall_ms`, or once
-/// the screen `settled` after that. If that isn't known yet the windows are
-/// drawn again once it is.
-pub(crate) fn then(path: &str, wall_ms: u64, settled: bool, cx: &mut App) -> Then {
-    let key = (path.to_owned(), wall_ms, settled);
+/// How it was on the device of the worktree at `path` at `wall_ms`. If that
+/// isn't known yet the windows are drawn again once it is.
+pub(crate) fn then(path: &str, wall_ms: u64, cx: &mut App) -> Then {
+    let key = (path.to_owned(), wall_ms);
     if let Some(then) = cx.default_global::<Stills>().known.get(&key) {
         return then.clone();
     }
     if !ask(&key, cx) {
         return Then::default();
     }
-    let coming = Then {
-        still: MomentPicture::Coming,
-        at: None,
-        crash: None,
-    };
-    keep(key, coming.clone(), cx);
-    coming
+    keep(key, Then::default(), cx);
+    Then::default()
 }
 
 /// Makes room for `key` in place of what was asked for longest ago.
@@ -135,7 +124,6 @@ mod work {
     use chasm_device_protocol::run::{self, Kept};
     use gpui::RenderImage;
 
-    use super::super::super::follow::MS;
     use super::super::reader::Glance;
     use super::super::story::{Place, Story};
     use super::{Key, MomentPicture, Then};
@@ -168,7 +156,7 @@ mod work {
         since: Instant,
         key: Key,
         /// What was found, where only a crash may still come.
-        found: Option<(MomentPicture, u64)>,
+        found: Option<MomentPicture>,
     }
 
     impl Work {
@@ -212,7 +200,7 @@ mod work {
             }
         }
 
-        fn serve(&mut self, key: Key, since: Instant, found: Option<(MomentPicture, u64)>) {
+        fn serve(&mut self, key: Key, since: Instant, found: Option<MomentPicture>) {
             let now = chasm_core::clock::system_ms().max(0) as u64;
             let age = now.saturating_sub(key.1);
             let again = |found| Waiting {
@@ -222,44 +210,30 @@ mod work {
                 found,
             };
             let story = (age > WRITTEN).then(|| self.story(&key, now)).flatten();
-            // Long after the time, a run that isn't there never will be.
-            let settled = age > WRITTEN + GIVE_UP.as_millis() as u64;
-            let none = Then::default();
             let Some(story) = story else {
-                if since.elapsed() < GIVE_UP && !settled {
+                if since.elapsed() < GIVE_UP {
                     self.waiting.push(again(found));
-                } else if found.is_none() {
-                    let _ = self.found.try_send((key, none));
                 }
                 return;
             };
             let crash = story.crash_after(story.at_wall(key.1));
             let first = found.is_none();
-            let Some((still, at)) = found.or_else(|| self.still(&story, &key, now)) else {
+            let Some(still) = found.or_else(|| self.still(&story, key.1)) else {
                 if since.elapsed() < GIVE_UP {
                     self.waiting.push(again(None));
-                } else {
-                    let _ = self.found.try_send((key, Then { crash, ..none }));
                 }
                 return;
             };
             if crash.is_none() && age < REPORTED {
-                self.waiting.push(again(Some((still.clone(), at))));
+                self.waiting.push(again(Some(still.clone())));
             }
             if first || crash.is_some() {
-                let _ = self.found.try_send((
-                    key,
-                    Then {
-                        still,
-                        at: Some(at),
-                        crash,
-                    },
-                ));
+                let _ = self.found.try_send((key, Then { still, crash }));
             }
         }
 
         /// The run there was at the time, as it is known now.
-        fn story(&mut self, (worktree, wall, _): &Key, now: u64) -> Option<Arc<Story>> {
+        fn story(&mut self, (worktree, wall): &Key, now: u64) -> Option<Arc<Story>> {
             let of = |kept: &&Kept| {
                 let end = kept.ended.as_ref().map_or(u64::MAX, |e| e.wall_ms);
                 kept.about.worktree.as_ref() == Some(worktree)
@@ -276,18 +250,8 @@ mod work {
             self.open.as_mut()?.story_until(late.max(*wall))
         }
 
-        /// The picture and its time of day. `None` if it isn't known by `now`.
-        fn still(
-            &mut self,
-            story: &Story,
-            (_, wall, settled): &Key,
-            now: u64,
-        ) -> Option<(MomentPicture, u64)> {
-            let mut t = story.at_wall(*wall);
-            if *settled {
-                t = story.settled(t, story.at_wall(now.saturating_sub(WRITTEN)))?;
-            }
-            let still = match story.place(t) {
+        fn still(&mut self, story: &Story, wall: u64) -> Option<MomentPicture> {
+            match story.place(story.at_wall(wall)) {
                 Place::Picture { film, number } => {
                     let film = &story.films[film];
                     let past = self.decode(&film.index, number)?;
@@ -297,9 +261,7 @@ mod work {
                     Some(MomentPicture::KeptOut(gap.why.says()))
                 }
                 Place::Gap(_) | Place::Nothing => Some(MomentPicture::None),
-            };
-            // Not just before the picture came.
-            Some((still?, story.wall_ms(t + MS - 1).max(*wall)))
+            }
         }
 
         fn decode(
@@ -333,10 +295,10 @@ mod work {
     }
 
     fn small(past: &Past) -> Option<Arc<RenderImage>> {
+        let whole = image::RgbImage::from_raw(past.width, past.height, past.rgb()?)?;
         let scale = SIDE as f32 / past.width.max(past.height) as f32;
         let side = |v: u32| ((v as f32 * scale.min(1.)) as u32).max(1);
-        let [width, height] = [past.width, past.height].map(side);
-        let small = image::RgbImage::from_raw(width, height, past.rgb_scaled(width, height)?)?;
+        let small = image::imageops::thumbnail(&whole, side(past.width), side(past.height));
         Some(super::super::super::drawable(&small))
     }
 }
@@ -357,7 +319,7 @@ mod tests {
     impl Render for Cards {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             for n in 0..std::mem::take(&mut self.asks) {
-                keep(("/w".into(), n as u64, false), Then::default(), cx);
+                keep(("/w".into(), n as u64), Then::default(), cx);
             }
             div().size_full().child(img(self.shows.clone()).size_full())
         }
@@ -370,10 +332,9 @@ mod tests {
         cx.update(|cx| {
             let then = Then {
                 still: MomentPicture::There(image.clone()),
-                at: None,
                 crash: None,
             };
-            keep(("/w".into(), u64::MAX, false), then, cx);
+            keep(("/w".into(), u64::MAX), then, cx);
         });
         let shows = image.clone();
         let (cards, cx) = cx.add_window_view(|_, _| Cards { shows, asks: 0 });

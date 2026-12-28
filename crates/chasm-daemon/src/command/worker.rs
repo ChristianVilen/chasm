@@ -127,6 +127,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         shared.engine().control_changed(&session.to_string());
         shared.publish(GlobalMsg::Disposition(*session));
     }
+    for session in &fx.retired {
+        shared.engine().control_changed(&session.to_string());
+    }
     for (session, run) in fx.stops {
         shared.engine().control_changed(&session);
         shared.wake_stop(stop::Wake::Run((session, run)));
@@ -260,6 +263,13 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         shared.inbox(InboxMsg::Listed);
         shared.upstreams(crate::publish::upstream::UpstreamMsg::Listed);
     }
+    // Ahead of the Ack too, so a client told of it has the review as it is.
+    if matches!(
+        action,
+        Action::SendReview { .. } | Action::LeaveOutThreads { .. } | Action::LookedAtThreads { .. }
+    ) {
+        shared.reviews().marked();
+    }
     let (done, queued) = mpsc::channel();
     let ack = Ack {
         conn: conn.clone(),
@@ -282,7 +292,8 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
                 session,
                 from: None,
                 ..
-            } => Some(*session),
+            }
+            | Action::SendReview { session, .. } => Some(*session),
             _ => None,
         },
     };

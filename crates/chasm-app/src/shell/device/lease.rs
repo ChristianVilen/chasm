@@ -3,8 +3,8 @@
 
 use chasm_protocol::{
     DEVICE_UNUSED_MINS, DeviceAsk, DeviceBaseState, DeviceControl, DeviceFeature, DeviceLink,
-    DevicePhase, DeviceProblem, DeviceRow, DeviceRun, DeviceSettings, DeviceStep, DeviceSystem,
-    DeviceWait, DevicesSnapshot, WorktreeRef,
+    DevicePhase, DeviceProblem, DeviceRow, DeviceRun, DeviceStep, DeviceSystem, DeviceWait,
+    DevicesSnapshot, WorktreeRef,
 };
 use gpui::SharedString;
 
@@ -255,9 +255,6 @@ pub(super) struct Told {
     pub off: Vec<DeviceFeature>,
     /// What isn't as it was left, though it runs.
     pub news: Option<News>,
-    pub settings: DeviceSettings,
-    /// The app that Chasm launched last on it.
-    pub launched: Option<SharedString>,
 }
 
 /// Something about a run that its user has to know.
@@ -303,8 +300,6 @@ impl Told {
             ask: row.and_then(|r| r.run.as_ref()?.ask.clone()),
             off: row.map(|r| r.off.clone()).unwrap_or_default(),
             news: row.and_then(News::of),
-            settings: row.map(|r| r.settings.clone()).unwrap_or_default(),
-            launched: row.and_then(|r| r.launched.clone()).map(Into::into),
         }
     }
 }

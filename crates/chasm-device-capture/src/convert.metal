@@ -127,57 +127,6 @@ kernel void fit(texture2d<float> from_lumas [[texture(0)]],
     chromas.write(float4(c.yz, 0, 1), p);
 }
 
-// `struct Compose` of compose.rs.
-struct Compose {
-    // Where the film's picture is in the movie's, and how large.
-    float2 origin;
-    float2 extent;
-    // Pixels of the film to one of the movie.
-    float2 ratio;
-    uint count;
-    // The left top of each patch.
-    uint2 places[4];
-};
-
-// A movie's picture: a film's, black around it, and patches over them, whose
-// alpha is multiplied in. One thread to a chroma sample.
-kernel void compose(texture2d<float> from_lumas [[texture(0)]],
-                    texture2d<float> from_chromas [[texture(1)]],
-                    texture2d<float, access::write> lumas [[texture(2)]],
-                    texture2d<float, access::write> chromas [[texture(3)]],
-                    array<texture2d<float, access::read>, 4> patches [[texture(4)]],
-                    constant Compose &how [[buffer(0)]],
-                    uint2 p [[thread_position_in_grid]]) {
-    Fit fit{how.ratio, 1};
-    float4 sums[4] = {0, 0, 0, 0};
-    for (uint i = 0; i < 4; i++) {
-        uint2 q = p * 2 + uint2(i & 1, i >> 1);
-        float2 at = float2(q) - how.origin;
-        bool inside = all(at + 0.5 > 0) && all(at + 0.5 < how.extent);
-        float y = inside ? fitted(from_lumas, from_chromas, max(at, 0), fit).x : 0;
-        for (uint n = 0; n < how.count; n++) {
-            // Left of it or above, this is past its other end.
-            uint2 within = q - how.places[n];
-            if (within.x < patches[n].get_width() && within.y < patches[n].get_height()) {
-                float4 ink = patches[n].read(within);
-                y = y * (1 - ink.a) + luma(ink.rgb);
-                sums[n] += ink / 4;
-            }
-        }
-        lumas.write(y, q);
-    }
-    // The middle of the four.
-    float2 at = float2(p * 2) + 0.5 - how.origin;
-    bool inside = all(at + 0.5 > 0) && all(at + 0.5 < how.extent);
-    float2 c = inside ? fitted(from_lumas, from_chromas, max(at, 0), fit).yz : 128.0 / 255;
-    for (uint n = 0; n < how.count; n++) {
-        // `chroma` has the grey of what is opaque.
-        float4 ink = sums[n];
-        c = c * (1 - ink.a) + chroma(ink.rgb) - 0.5 * (1 - ink.a);
-    }
-    chromas.write(float4(c, 0, 1), p);
-}
-
 // The way back, onto a layer: what GPUI's surface shader draws of a picture
 // that `fit` has made as large, so that it looks the same whichever of the
 // two shows it.

@@ -2,7 +2,6 @@
 
 mod build;
 mod report;
-mod settings;
 mod verbs;
 
 use std::collections::BTreeMap;
@@ -61,8 +60,7 @@ pub enum Command {
     Launch {
         /// The app's bundle ID, such as com.example.App
         bundle: String,
-        /// Set an environment variable for the app. Kept with the arguments,
-        /// readable on this Mac, to relaunch it
+        /// Set an environment variable for the app
         #[arg(long, value_name = "NAME=VALUE", value_parser = variable)]
         env: Vec<(String, String)>,
         /// Arguments for the app, after --
@@ -93,8 +91,6 @@ pub enum Command {
     },
     #[command(flatten)]
     Use(verbs::Verb),
-    #[command(flatten)]
-    Set(settings::Verb),
     /// List, add, refresh or delete the bases devices are made from
     Bases {
         #[command(subcommand)]
@@ -214,7 +210,6 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<ExitCode> {
         }
         Command::Build(_) => unreachable!("done above"),
         Command::Use(verb) => return verbs::run(&mut cli, verb),
-        Command::Set(verb) => return settings::run(&mut cli, verb),
         Command::Reset { bundle, at } => {
             let worktree = cli.worktree(&at)?;
             let done = cli.on_device(&worktree, DeviceCommand::ResetApp { bundle })?;
@@ -561,8 +556,8 @@ fn off(row: &DeviceRow) -> Option<String> {
     if !row.off.is_empty() {
         let names: Vec<_> = row.off.iter().map(|f| f.name.as_str()).collect();
         lines.push(format!(
-            "iOS features left out on this device, so not the app's fault if it fails: {}. \
-             To turn some on, list them under `devices.keep` in .chasm.yaml, then close and open the device",
+            "Off on this device, so not the app's fault if it fails: {}. To turn some on, \
+             list them under `devices.keep` in .chasm.yaml, then close and open the device",
             names.join(", ")
         ));
     }

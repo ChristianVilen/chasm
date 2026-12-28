@@ -73,7 +73,7 @@ impl Goes {
         }
     }
 
-    fn to(&self) -> SendTo {
+    pub fn to(&self) -> SendTo {
         match self {
             Self::Chat(chat) => SendTo::Chat(chat.id),
             Self::New(_) => SendTo::New,
@@ -101,10 +101,13 @@ impl Goes {
 }
 
 impl ChangesView {
-    /// Comments are being written, wait or are on their way, so who can get
-    /// them matters.
+    /// Comments are being written, wait or are on their way, or there are
+    /// threads to send, so who can get them matters.
     pub fn has_comments(&self) -> bool {
-        !self.pending().is_empty() || self.drafting.is_some() || self.sending.is_some()
+        !self.pending().is_empty()
+            || self.drafting.is_some()
+            || self.sending.is_some()
+            || !self.threads().is_empty()
     }
 
     /// Who can get what is written in the worktree shown.
@@ -115,19 +118,26 @@ impl ChangesView {
         }
     }
 
-    /// Who gets what is sent now.
+    /// Who gets what is sent now. While something is on its way, it says who
+    /// gets that, and what didn't reach a chat goes there again unless another
+    /// is picked.
     pub(super) fn goes(&self) -> Option<Goes> {
         let Offered { chats, new } = &self.recipients.offered;
-        let picked = (self.worktree.as_ref()).and_then(|w| self.recipients.picked.get(w));
+        let here = self.worktree.as_ref();
+        let sending = (self.sending.as_ref())
+            .filter(|s| here == Some(&s.worktree))
+            .map(|s| s.to.map_or(SendTo::New, SendTo::Chat));
+        let picked = here.and_then(|w| self.recipients.picked.get(w)).copied();
+        let failed = self.failed_at().map(SendTo::Chat);
         let new = new.map(Goes::New);
-        let picked = match picked {
-            Some(SendTo::Chat(id)) => (chats.iter())
-                .find(|c| c.to.id == *id)
+        let known = |to| match to {
+            SendTo::Chat(id) => (chats.iter())
+                .find(|c| c.to.id == id)
                 .map(|c| Goes::Chat(c.to.clone())),
-            Some(SendTo::New) => new.clone(),
-            None => None,
+            SendTo::New => new.clone(),
         };
-        picked
+        ([sending, picked, failed].into_iter().flatten())
+            .find_map(known)
             .or_else(|| self.recipient.clone().map(Goes::Chat))
             .or(new)
     }
@@ -158,14 +168,25 @@ impl ChangesView {
         picked.map(|(w, to)| (w.clone(), *to)).collect()
     }
 
-    /// There is someone to pick from.
+    /// There is someone to pick from, and something to send.
     fn can_choose(&self) -> bool {
-        !self.recipients.offered.chats.is_empty()
-            && !self.pending().is_empty()
-            && self.sending.is_none()
+        self.recipient_blocked().is_none()
     }
 
-    pub(super) fn choose_recipient(&mut self, cx: &mut Context<Self>) {
+    /// Why who gets the comments can't be chosen now, if it can't.
+    pub fn recipient_blocked(&self) -> Option<&'static str> {
+        if !self.has_some_comment() {
+            Some("There are no comments.")
+        } else if self.recipients.offered.chats.is_empty() {
+            Some("There is no chat to choose.")
+        } else if self.sending.is_some() {
+            Some("Other comments are still on their way.")
+        } else {
+            None
+        }
+    }
+
+    pub fn choose_recipient(&mut self, cx: &mut Context<Self>) {
         if self.can_choose() {
             self.recipients.menu = Some(self.recipients.offered.clone());
             cx.notify();
@@ -183,6 +204,7 @@ impl ChangesView {
 
     fn recipient_picked(&mut self, to: SendTo, cx: &mut Context<Self>) {
         self.recipients.menu = None;
+        self.go_on();
         if let Some(worktree) = self.worktree.clone() {
             self.pick_recipient(worktree, to);
         }
@@ -194,7 +216,7 @@ impl ChangesView {
     pub(super) fn recipient_items(&self, listed: &Offered) -> Vec<MenuItem<SendTo>> {
         let goes = self.goes().map(|g| g.to());
         let now = &self.recipients.offered.chats;
-        let item = |was: &Chat| {
+        let item = |(n, was): (usize, &Chat)| {
             let chat = now.iter().find(|c| c.to.id == was.to.id);
             let gone = chat.is_none();
             let chat = chat.unwrap_or(was);
@@ -204,7 +226,7 @@ impl ChangesView {
                 .icon(glyph.path(), 14.)
                 .icon_color(color)
                 .when_some(chat.to.harness, |item, harness| {
-                    item.mark(harness_mark(harness))
+                    item.mark(chat_mark(harness, n))
                 })
                 .detail(match gone {
                     true => "gone".to_owned(),
@@ -214,11 +236,12 @@ impl ChangesView {
                 .checked(goes == Some(to))
         };
         let (workers, own): (Vec<&Chat>, Vec<&Chat>) = listed.chats.iter().partition(|c| c.worker);
-        let mut items: Vec<_> = own.iter().map(|c| item(c)).collect();
+        let mut listed_at = own.iter().chain(&workers).copied().enumerate();
+        let mut items: Vec<_> = listed_at.by_ref().take(own.len()).map(item).collect();
         if !own.is_empty() && !workers.is_empty() {
             items.push(MenuItem::heading("Started by other chats"));
         }
-        items.extend(workers.iter().map(|c| item(c)));
+        items.extend(listed_at.map(item));
         if let Some(harness) = listed.new {
             items.push(MenuItem::separator());
             items.push(
@@ -261,7 +284,13 @@ impl ChangesView {
                     .flex_none()
                     .text_color(color)
             }))
-            .child(div().min_w_0().truncate().child(goes.name().to_owned()))
+            .child(div().min_w_0().truncate().child(match &goes {
+                // No menu tells which agent a new chat runs.
+                Goes::New(harness) if !chooses => {
+                    format!("{} · {}", goes.name(), crate::harness::short_name(*harness))
+                }
+                _ => goes.name().to_owned(),
+            }))
             .when(chooses, |d| {
                 d.child(
                     crate::icons::icon(Icon::ChevronDown, style::icon::I10)
@@ -338,6 +367,21 @@ impl ChangesView {
                         .children(menu),
                 ),
         )
+    }
+}
+
+/// The mark of the `n`th chat of the menu, counted from 0.
+fn chat_mark(harness: Harness, n: usize) -> impl Fn(bool) -> gpui::AnyElement {
+    let mark = harness_mark(harness);
+    move |enabled| {
+        div()
+            .relative()
+            .flex_none()
+            .child(mark(enabled))
+            .children(crate::dev_control::maybe_target(|| {
+                format!("changes-send-chat-{n}")
+            }))
+            .into_any_element()
     }
 }
 

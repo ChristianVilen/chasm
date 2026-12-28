@@ -311,15 +311,7 @@ impl SyncState {
             && self
                 .store
                 .handles()
-                // Jobs, sampled on their own schedule, the user's status bar
-                // items, and devices, which few actions are about, hold none
-                // up.
-                .all(|h| {
-                    let apart = |t: &Topic| {
-                        matches!(t, Topic::Jobs {} | Topic::StatusBar {} | Topic::Devices {})
-                    };
-                    (self.store.get(h)).is_some_and(|t| t.is_current() || apart(&t.topic))
-                })
+                .all(|h| (self.store.get(h)).is_some_and(|t| t.is_current() || t.topic.is_aside()))
     }
 
     /// Whether chasmd takes actions now, whatever the views. Drafts are

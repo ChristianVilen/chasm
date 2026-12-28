@@ -1,6 +1,7 @@
 //! Session lifecycle and settings actions.
 
 use super::*;
+use crate::review::marks;
 
 pub(super) fn decide(
     env: Env<'_>,
@@ -845,19 +846,35 @@ fn forced(
 
 /// Sets `session`'s queued prompts aside as stashed drafts, so that none
 /// is sent. chasm's prompt about watch findings is dropped instead: its
-/// text says nothing without the findings it carries.
+/// text says nothing without the findings it carries. Review threads in one
+/// go to the panel.
 pub(crate) fn stash_queued(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO draft_stash (stash_id, session_id, text, attachments, stashed_at) \
-         SELECT action_id, session_id, text, attachments, ?2 FROM prompts \
-         WHERE session_id = ?1 AND status = 'queued' AND source IS NOT ?3 ORDER BY seq",
-        params![session, now, crate::watches::wake::source()],
-    )?;
+    let queued: Vec<(String, String, String)> = tx
+        .prepare(
+            "SELECT action_id, text, attachments FROM prompts \
+             WHERE session_id = ?1 AND status = 'queued' AND source IS NOT ?2 ORDER BY seq",
+        )?
+        .query_map(params![session, crate::watches::wake::source()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (action, text, attachments) in queued {
+        let part = marks::users_part(tx, &action, &text)?;
+        let empty = |part: &String| part.trim().is_empty() && attachments == "[]";
+        if part.as_ref().is_some_and(empty) {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO draft_stash (stash_id, session_id, text, attachments, stashed_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![action, session, part.unwrap_or(text), attachments, now],
+        )?;
+    }
     tx.execute(
         "DELETE FROM prompts WHERE session_id = ?1 AND status = 'queued'",
         [session],
-    )?;
-    Ok(())
+    )
+    .map(drop)
 }
 
 /// Archives `session`, if nothing it does could race its stop: no request

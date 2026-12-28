@@ -140,7 +140,7 @@ impl ChangesView {
                     d.tooltip_beside(move |_, cx| crate::tooltip::keyed(tip.clone(), Some("C"), cx))
                 })
                 // A press here isn't one on the row, which shows the changes.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::press_apart))
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.ask_to_commit(cx);

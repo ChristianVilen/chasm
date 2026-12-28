@@ -22,6 +22,7 @@ use gpui::{
 };
 
 pub use self::bar::StatusBar;
+use crate::hosts::{HostId, Hosted};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
@@ -40,6 +41,8 @@ pub struct BarState {
     /// The sidebar's agents; unknown until the index is.
     pub agents: Option<agents::Summary>,
     pub pr: Option<PullRequest>,
+    /// The worktree shown, whose pull request that is.
+    pub worktree: Option<Hosted<WorktreeRef>>,
     pub meters: Vec<Meter>,
     /// How the meters are drawn.
     pub usage_meters: UsageMeters,
@@ -137,7 +140,7 @@ enum Shown {
     Agents(agents::Summary),
     /// Whether the Processes popover is open.
     Memory(crate::resources::StatusItem, bool),
-    PullRequest(Box<PullRequest>),
+    PullRequest(Box<(PullRequest, Hosted<WorktreeRef>)>),
     NoSkill(String),
     DiskFull,
     Update(crate::updates::Item),
@@ -164,7 +167,8 @@ impl BarState {
                 (self.resources.clone()).map(|item| Shown::Memory(item, self.processes_open))
             }
             Own::Part(BarPart::PullRequest) => {
-                self.pr.clone().map(|pr| Shown::PullRequest(Box::new(pr)))
+                let of = self.pr.clone().zip(self.worktree.clone());
+                of.map(|of| Shown::PullRequest(Box::new(of)))
             }
             Own::Part(BarPart::Update) => self.update.clone().map(Shown::Update),
             Own::Part(BarPart::Usage) => (!self.meters.is_empty())
@@ -390,6 +394,8 @@ pub struct Inputs<'a> {
     pub update: Option<crate::updates::Item>,
     pub layout: &'a BarLayout,
     pub now_ms: i64,
+    /// The machine shown.
+    pub host: &'a HostId,
 }
 
 pub fn derive(i: &Inputs) -> BarState {
@@ -408,6 +414,7 @@ pub fn derive(i: &Inputs) -> BarState {
         channel: channel_label(i.channel),
         agents: agents::Summary::of(i.machines),
         pr,
+        worktree: i.worktree.map(|w| i.host.bind(w.clone())),
         meters: meters(i.usage, i.now_ms),
         usage_meters: i.usage_meters,
         plugin_problem: i.plugin_problem.map(str::to_owned),
@@ -523,7 +530,7 @@ impl Render for PartView {
             Shown::PullRequest(pr) => part
                 .gap(style::space::S5)
                 .child("PR")
-                .child(sidebar::pr_badge("status-pr", pr, false)),
+                .child(sidebar::pr_badge("status-pr", &pr.0, false, pr.1.clone())),
             Shown::NoSkill(problem) => {
                 let tip = SharedString::from(format!(
                     "Agents start without Chasm's skill, so they don't know the \
@@ -1324,6 +1331,7 @@ pub(crate) mod tests {
                 update: None,
                 layout: &BarLayout::default(),
                 now_ms: 0,
+                host: &HostId::Local,
             })
         };
         assert_eq!(state("stable").channel, None);
@@ -1354,6 +1362,7 @@ pub(crate) mod tests {
                 update: None,
                 layout: &BarLayout::default(),
                 now_ms: 0,
+                host: &HostId::Local,
             })
         };
         let full = state(true);
@@ -1418,6 +1427,7 @@ pub(crate) mod tests {
                 update: None,
                 layout: &BarLayout::default(),
                 now_ms: 0,
+                host: &HostId::Local,
             })
         };
         let focused = state(Some("/acme-login"));

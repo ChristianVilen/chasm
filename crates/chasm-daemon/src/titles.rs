@@ -229,9 +229,10 @@ pub(crate) fn asker(
 }
 
 /// Claims `session` for a generation, unless it isn't to have one: the
-/// text of its first prompt sent, without an agent's header or a browser
-/// note's layout. A session whose first prompt has no text (only
-/// attachments, say) isn't claimed.
+/// text of its first prompt sent, without an agent's header, a browser
+/// note's layout or what others wrote in review comments. A session whose
+/// first prompt has no text of the user's (only attachments, say) isn't
+/// claimed.
 fn claim(db: &rusqlite::Connection, session: &str) -> rusqlite::Result<Option<String>> {
     let first: Option<(String, String)> = db
         .query_row(
@@ -245,7 +246,10 @@ fn claim(db: &rusqlite::Connection, session: &str) -> rusqlite::Result<Option<St
         .map(|(t, attachments)| {
             let text = chasm_model::without_agent_header(&t);
             let attachments = crate::attach::from_json(&attachments);
-            (chasm_model::browser_note::shown_with(text, &attachments).trim()).to_owned()
+            let text = chasm_model::browser_note::shown_with(text, &attachments);
+            chasm_model::review_prompt::own_words(text)
+                .trim()
+                .to_owned()
         })
         .filter(|t| !t.is_empty())
     else {
@@ -649,6 +653,26 @@ mod tests {
             .unwrap();
             assert_eq!(claim(&db, session).unwrap().as_deref(), Some(title));
         }
+    }
+
+    #[test]
+    fn others_review_comments_make_no_title() {
+        let (_dir, db) = db();
+        let ask = "Fix what is right, and say what you left and why.";
+        let pull = "from #7 (https://github.com/o/r/pull/7)";
+        add(
+            &db,
+            "theirs",
+            &format!("Review comments {pull}. {ask}\n\n1. a.rs\nx:\n> Hi\n"),
+        );
+        assert_eq!(claim(&db, "theirs").unwrap(), None);
+        let own = format!(
+            "1 review comment {pull}, and my comment on the branch's changes, which comes \
+             first:\n\na.rs:1\nName it."
+        );
+        let both = format!("{own}\n\nThe review comments from #7 follow. {ask}\n\n1. b.rs\n> Hi\n");
+        add(&db, "both", &both);
+        assert_eq!(claim(&db, "both").unwrap(), Some(own));
     }
 
     #[test]

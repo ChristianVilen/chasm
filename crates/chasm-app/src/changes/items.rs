@@ -1,6 +1,7 @@
 //! The diff's items: what its list draws, and bringing them up to date
 //! with the files, their patches and the comments on them.
 
+use super::threads::At;
 use super::*;
 
 /// One item of the diff's list.
@@ -24,6 +25,10 @@ pub(super) enum Item {
     Card(usize, u64),
     /// The comment being written, under its last line.
     Draft(usize),
+    /// A comment, by its place, of a review thread, by its key: under the
+    /// thread's last line, or without one, over the file's rows. A folded
+    /// thread has the first only.
+    Thread(usize, u64, usize),
     /// The card on the commit, range or turn shown, over its files.
     About,
     /// Under the card, why there are no files.
@@ -45,6 +50,7 @@ impl Item {
             Item::Pair(_, k) => Item::Pair(index, k),
             Item::Card(_, id) => Item::Card(index, id),
             Item::Draft(_) => Item::Draft(index),
+            Item::Thread(_, key, n) => Item::Thread(index, key, n),
             Item::About | Item::Nothing | Item::Next => self,
         }
     }
@@ -60,10 +66,19 @@ impl Item {
             | Item::Whitespace(f)
             | Item::Pair(f, _)
             | Item::Card(f, _)
-            | Item::Draft(f) => f,
+            | Item::Draft(f)
+            | Item::Thread(f, ..) => f,
             Item::About | Item::Nothing | Item::Next => usize::MAX,
         }
     }
+}
+
+/// What lines of a diff are marked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum On {
+    Comment,
+    Draft,
+    Thread,
 }
 
 /// A file's items in the diff's list, as [`ChangesView::file_items`]
@@ -71,7 +86,7 @@ impl Item {
 pub(super) struct FileItems {
     items: Vec<Item>,
     /// Where its comments are, once its rows are read.
-    marks: Option<Vec<(Placed, Option<Side>, bool)>>,
+    marks: Option<Vec<(Placed, Option<Side>, On)>>,
     /// Its rows side by side, once read, while split.
     pairs: Option<Vec<review::Pair>>,
 }
@@ -180,6 +195,18 @@ impl ChangesView {
         if self.one_scroll() && self.folded.contains(path) {
             return none(items);
         }
+        let mut threads = Vec::new();
+        for thread in self.threads().iter().filter(|t| self.on_file(t, file)) {
+            match self.thread_at(thread) {
+                At::Top(_) => items.extend(
+                    (0..self.thread_parts(thread)).map(|n| Item::Thread(index, thread.key, n)),
+                ),
+                At::Lines(placed, side) => {
+                    threads.push((thread.key, self.thread_parts(thread), placed, side))
+                }
+                At::Away | At::Unknown => {}
+            }
+        }
         if self.ignore_whitespace && file.whitespace_only {
             items.push(Item::Whitespace(index));
             return none(items);
@@ -189,16 +216,15 @@ impl ChangesView {
             return none(items);
         };
         let (under, marks) = under(
+            index,
+            &threads,
             (self.comments_on(path)).filter_map(|c| Some((c, self.comment_at(c, prepared)?))),
             (self.drafting.as_ref()).and_then(|d| Some((d, self.draft_at(d, path, prepared)?))),
             self.drafting.as_ref().and_then(|d| d.edit),
         );
         let cards = |items: &mut Vec<Item>, rows: [Option<usize>; 2]| {
             let on = (under.iter()).filter(|(at, _)| rows[0] == Some(*at) || rows[1] == Some(*at));
-            items.extend(on.map(|(_, what)| match what {
-                Some(id) => Item::Card(index, *id),
-                None => Item::Draft(index),
-            }));
+            items.extend(on.map(|(_, item)| *item));
         };
         // Over a hunk that can be discarded is its line, which takes the
         // place of a gap right above it.
@@ -334,25 +360,33 @@ impl ChangesView {
     }
 }
 
-/// The saved comments (by id) and the comment being written (none) on a
-/// file's diff, by the row they go under; and where they are.
+/// The review `threads`, each with how many items it takes, the saved comments and the comment being written
+/// on the diff of the file at `index`, by the row they go under; and where
+/// they are.
 #[allow(clippy::type_complexity)]
 fn under<'a>(
+    index: usize,
+    threads: &[(u64, usize, Placed, Side)],
     comments: impl Iterator<Item = (&'a Comment, Placed)>,
     draft: Option<(&Drafting, Placed)>,
     editing: Option<u64>,
-) -> (Vec<(usize, Option<u64>)>, Vec<(Placed, Option<Side>, bool)>) {
+) -> (Vec<(usize, Item)>, Vec<(Placed, Option<Side>, On)>) {
     let mut under = Vec::new();
     let mut marks = Vec::new();
+    for (key, parts, placed, side) in threads {
+        under.extend((0..*parts).map(|n| (placed.b, Item::Thread(index, *key, n))));
+        marks.push((*placed, Some(*side), On::Thread));
+    }
     for (c, placed) in comments.filter(|(c, p)| Some(c.id) != editing && !p.stale) {
-        under.push((placed.b, Some(c.id)));
-        marks.push((placed, c.anchor.side, false));
+        under.push((placed.b, Item::Card(index, c.id)));
+        marks.push((placed, c.anchor.side, On::Comment));
     }
     if let Some((drafting, placed)) = draft {
-        under.push((placed.b, None));
-        marks.push((placed, drafting.anchor.side, true));
+        under.push((placed.b, Item::Draft(index)));
+        marks.push((placed, drafting.anchor.side, On::Draft));
     }
-    // Stable: comments in the order written, the draft after them.
+    // Stable: threads in their order, comments in the order written, the
+    // draft after them.
     under.sort_by_key(|(row, _)| *row);
     (under, marks)
 }

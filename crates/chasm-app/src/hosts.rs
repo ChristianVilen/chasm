@@ -3091,6 +3091,9 @@ mod tests {
                             Topic::Devices {} => TopicSnapshot::Devices {
                                 snapshot: Default::default(),
                             },
+                            Topic::PullReview { .. } => TopicSnapshot::PullReview {
+                                review: Default::default(),
+                            },
                         };
                         events.push(chasm_client::Event::Resubscribed { handle, sub });
                         events.push(chasm_client::Event::Topic {

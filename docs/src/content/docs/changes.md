@@ -37,13 +37,29 @@ Commit hashes in an agent's reply are links too, short or full. Point at one to 
 
 ## Send feedback to an agent
 
-To give targeted feedback, click any line in the diff to write an inline comment. Press `↩` or click **Add comment** to collect it. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send comments** at the bottom of the panel, or press `⌘↩` (`Ctrl+Enter` on Linux/Windows) while the panel has focus, to deliver all of them as one structured prompt.
+To give targeted feedback, click any line in the diff to write an inline comment. Press `↩` or click **Add comment** to collect it. Comments are collected per worktree as you review across files and scopes; when you're ready, click **Send** at the bottom of the panel, or press `⌘↩` (`Ctrl+Enter` on Linux/Windows) while the panel has focus, to deliver them as one structured prompt.
 
 The line above the button says which chat gets them. To choose another chat in the worktree, or **New chat**, click it or press `S`. Chats that other chats started are listed last. Your choice stays until those comments are sent; if the chosen chat is archived or moved to another worktree first, the line shows the chat that gets them instead. In a worktree without a chat, sending starts a new one with your comments as its first prompt, using the agent, model and mode you last picked.
 
-To send a single comment right away, press `⌘↩` or click **Send** in the comment box. It goes to the same chat, and comments you've already collected stay unsent. Either way, the prompt is queued automatically if the agent is still busy.
+To send a single comment right away, press `⌘↩` or click **Send** in the comment box. It goes to the same chat, and comments you've already collected stay unsent. To send one you've collected, right-click it and choose **Send only this**. Either way, the prompt is queued automatically if the agent is still busy.
+
+A comment of yours leaves the panel once it's sent. In the chat you can take the queued message back, or resend one that didn't reach its agent. Comments you haven't sent are kept when you quit Chasm.
 
 To ask an agent about a commit, a turn or a range, choose it and press `A`, or `⌘`-click it (`Ctrl`-click on Linux/Windows). A reference to it is added to your draft.
+
+## Review comments from GitHub
+
+When the branch has an open pull request, its open review comments show on their lines under **Everything since**, next to your own. This needs the [`gh` CLI](https://cli.github.com), signed in, on the machine the worktree is on. Resolved and outdated comments aren't shown, nor are review summaries or the pull request's conversation.
+
+A comment whose line has changed here, or can't be found, sits at the top of its file with the code it was written on. One on a file that isn't in the diff is only in the list of comments at the bottom of the panel.
+
+Comments start checked. Uncheck those you don't want to send, or use the box at the bottom to check all of them or none. **Send** takes the checked ones together with your own. Press `⇧N` and `⇧P` to go from comment to comment, and `X` to check or uncheck the one you're on. Right-click a comment to copy it or open it on GitHub.
+
+The agent gets each comment with its replies, quoted as other people's words, without pictures or the folded parts of a bot's comment. It's asked to fix what is right, to say what it left and why, and not to reply to or resolve anything on GitHub. Chasm doesn't write to GitHub either.
+
+A sent comment stays in the panel, marked as queued or sent. That doesn't mean it's fixed: it goes away once it's resolved or outdated on GitHub. Check it to send it again. A new reply from someone else checks it for you. Review comments are also checked again if you take the queued message back or it doesn't reach its agent.
+
+Chasm reads the comments again when the pull request changes and when you return to the window. If it can't read them, the panel says why.
 
 ## Change the branch
 

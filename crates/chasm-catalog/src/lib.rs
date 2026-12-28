@@ -16,6 +16,7 @@ mod git;
 pub mod github;
 pub mod images;
 pub mod inbox;
+pub mod placing;
 pub mod proc;
 pub mod pulls;
 pub mod upstream;
