@@ -6,7 +6,7 @@ use gpui::{
     px,
 };
 
-use crate::dev_control::maybe_target;
+use crate::control::maybe_target;
 use crate::icons::{Icon, icon, status_icon};
 use crate::style;
 use crate::style::{Pressable as _, Typed as _};

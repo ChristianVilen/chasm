@@ -4,7 +4,7 @@
 /// Returns `true` for URLs that refer to a machine-local address (`file://`,
 /// `localhost`, `127.0.0.0/8`, `::1`, `::ffff:127.0.0.1`, or `0.0.0.0`) so
 /// remote views never open them against the local desktop.
-pub(crate) fn is_local_only_url(raw: &str) -> bool {
+pub fn is_local_only_url(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw) else {
         return raw.trim_start().to_ascii_lowercase().starts_with("file:");
     };
@@ -30,7 +30,7 @@ pub(crate) fn is_local_only_url(raw: &str) -> bool {
 
 /// Whether a link from a server opens on this machine: a web or mail
 /// address that means the same here as there.
-pub(crate) fn opens_from_remote(raw: &str) -> bool {
+pub fn opens_from_remote(raw: &str) -> bool {
     url::Url::parse(raw).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "mailto"))
         && !is_local_only_url(raw)
 }

@@ -1,0 +1,54 @@
+//! The clock, and times as the app writes them.
+
+use chrono::{Local, TimeZone as _};
+
+/// Now, by Chasm's clock, which a demo can hold still.
+pub fn now_ms() -> i64 {
+    chasm_core::clock::now_ms()
+}
+
+/// [`now_ms`] in the local time zone.
+pub fn local_now() -> chrono::DateTime<Local> {
+    chrono::DateTime::from_timestamp_millis(now_ms())
+        .map_or_else(Local::now, |t| t.with_timezone(&Local))
+}
+
+/// How long ago `ms` was, briefly: now, 5m, 3h, 2d.
+pub fn ago(ms: i64, now_ms: i64) -> String {
+    let minutes = (now_ms - ms).max(0) / 60_000;
+    match minutes {
+        0 => "now".to_owned(),
+        m if m < 60 => format!("{m}m"),
+        m if m < 1440 => format!("{}h", m / 60),
+        m => format!("{}d", m / 1440),
+    }
+}
+
+/// How long ago `ms` was, briefly: 5m, 3h, 6d, 3w, 4mo, 2y.
+pub fn age(ms: i64, now_ms: i64) -> String {
+    let days = (now_ms - ms).max(0) / 86_400_000;
+    match days {
+        0..14 => ago(ms, now_ms),
+        14..63 => format!("{}w", days / 7),
+        63..730 => format!("{}mo", days / 30),
+        _ => format!("{}y", days / 365),
+    }
+}
+
+/// [`age`] in a sentence: "just now", "3d ago".
+pub fn ago_in_words(ms: i64, now_ms: i64) -> String {
+    match age(ms, now_ms).as_str() {
+        "now" => "just now".to_owned(),
+        a => format!("{a} ago"),
+    }
+}
+
+/// `ms` as the local time of day, with the date when it isn't today.
+pub fn clock(ms: i64, now: i64) -> String {
+    let at = |ms| Local.timestamp_millis_opt(ms).single();
+    match (at(ms), at(now)) {
+        (Some(t), Some(n)) if t.date_naive() == n.date_naive() => t.format("%H:%M").to_string(),
+        (Some(t), _) => t.format("%b %-d %H:%M").to_string(),
+        _ => String::new(),
+    }
+}

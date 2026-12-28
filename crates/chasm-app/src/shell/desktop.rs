@@ -68,10 +68,12 @@ fn handled(result: Result<(), ashpd::Error>) -> bool {
     )
 }
 
-pub(crate) fn open_url(url: &str, cx: &App) {
-    if cx.is_test() {
-        return cx.open_url(url);
-    }
+/// Has links and files opened through here.
+pub(crate) fn init(cx: &mut App) {
+    cx.set_global(crate::desktop::Desktop { open_url, reveal });
+}
+
+fn open_url(url: &str, cx: &App) {
     let url = url.to_owned();
     dispatch(cx, move || {
         let uri = ashpd::Uri::parse(&url).map_err(|_| "Invalid link".to_owned())?;
@@ -95,7 +97,7 @@ pub(crate) fn open_url(url: &str, cx: &App) {
     });
 }
 
-pub(super) fn reveal(path: &Path, cx: &App) {
+fn reveal(path: &Path, cx: &App) {
     let path = path.to_owned();
     dispatch(cx, move || {
         show(&path, session(), |dir| {

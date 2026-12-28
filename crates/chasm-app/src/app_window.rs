@@ -8,11 +8,14 @@
 use std::rc::Rc;
 
 use anyhow::Result;
-use gpui::{App, Global, KeyContext, QuitMode, Task, Window, WindowHandle, WindowId};
+use gpui::{App, Global, QuitMode, Task, Window, WindowHandle, WindowId};
 
 use crate::actions::Actions;
 use crate::notifications::Notifier;
 use crate::shell::{Quit, Root};
+#[cfg(target_os = "linux")]
+pub use crate::window::configured;
+pub use crate::window::key_contexts;
 
 /// Whether the app outlives its last window.
 pub fn keeps_running(cx: &App) -> bool {
@@ -35,17 +38,6 @@ pub fn may_start_windowless(channel: &chasm_core::channel::Channel) -> bool {
         let _ = channel;
         cfg!(target_os = "macos")
     }
-}
-
-/// The config file as it is now, for `channel`, for what is needed before
-/// chasmd tells it. `None` if it doesn't read.
-#[cfg(not(target_os = "macos"))]
-pub fn configured(channel: &str) -> Option<chasm_config::Config> {
-    let home = chasm_core::os::home_dir()?;
-    let home = std::path::Path::new(&home);
-    let path = chasm_config::path(|name| std::env::var_os(name), home);
-    let text = std::fs::read_to_string(path).ok()?;
-    chasm_config::parse(&text, channel, home).config
 }
 
 type Open = Rc<dyn Fn(bool, &mut App) -> Task<Result<WindowHandle<Root>>>>;
@@ -136,18 +128,6 @@ pub fn current(cx: &App) -> Option<WindowHandle<Root>> {
     cx.windows()
         .into_iter()
         .find_map(|window| window.downcast::<Root>())
-}
-
-/// The key contexts around what has focus in `window`, outermost first.
-/// None until the window has drawn its first frame: nothing in it has the
-/// keys, and [`Window::context_stack`] panics.
-#[expect(clippy::disallowed_methods, reason = "asks only once a frame is drawn")]
-pub fn key_contexts(window: &Window, cx: &App) -> Vec<KeyContext> {
-    // GPUI lists a window once its first frame is drawn.
-    if !cx.windows().contains(&window.window_handle()) {
-        return Vec::new();
-    }
-    window.context_stack()
 }
 
 /// Opens the shell's window, which none is open for. The task carries on

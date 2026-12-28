@@ -596,7 +596,7 @@ pub(crate) fn url_handoff(url: &BrowserAuth, _cx: &gpui::App) -> bool {
         // The opener runs off the UI thread and reports a failure as a
         // shell notice that never includes the URL.
         if !simulate {
-            crate::shell::open_url(url.as_str(), _cx);
+            crate::desktop::open_unnoted(url.as_str(), _cx);
         }
         true
     }

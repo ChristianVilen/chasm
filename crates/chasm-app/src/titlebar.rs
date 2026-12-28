@@ -319,13 +319,7 @@ pub fn decorations_setting(channel: &str) -> chasm_config::WindowDecorations {
             }
             parsed
         })
-        .or_else(|| {
-            Some(
-                crate::app_window::configured(channel)?
-                    .ui
-                    .window_decorations,
-            )
-        })
+        .or_else(|| Some(crate::window::configured(channel)?.ui.window_decorations))
         .unwrap_or_default()
 }
 
@@ -375,7 +369,7 @@ fn demo_layout() -> Option<WindowButtonLayout> {
         static LAYOUT: std::sync::OnceLock<Option<WindowButtonLayout>> = std::sync::OnceLock::new();
         *LAYOUT.get_or_init(|| {
             let value = std::env::var("CHASM_DEMO_DECORATIONS").ok()?;
-            (crate::dev_control::enabled())
+            (crate::control::enabled())
                 .then(|| WindowButtonLayout::parse(&value).ok())
                 .flatten()
         })
@@ -433,7 +427,7 @@ pub fn sidebar_button(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
-        .children(crate::dev_control::maybe_target(|| "sidebar-toggle"))
+        .children(crate::control::maybe_target(|| "sidebar-toggle"))
         .child(
             icon(Icon::Sidebar, style::icon::I14)
                 .text_color(style::faint())

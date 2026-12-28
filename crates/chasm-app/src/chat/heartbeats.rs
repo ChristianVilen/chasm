@@ -15,6 +15,7 @@ use super::ChatView;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
+pub(crate) use crate::times::clock;
 
 /// The longest a prompt shows in the popover and the row, in lines.
 const PROMPT_LINES: usize = 2;
@@ -55,16 +56,6 @@ pub(crate) fn wake_parts(text: &str) -> (&str, &str, Option<&str>) {
         Some((body, foot)) if foot.starts_with("(Remove it with ") => (head, body, Some(foot)),
         _ if rest.starts_with("(Remove it with ") => (head, "", Some(rest)),
         _ => (head, rest, None),
-    }
-}
-
-/// `ms` as the local time of day, with the date when it isn't today.
-pub(crate) fn clock(ms: i64, now: i64) -> String {
-    let at = |ms| Local.timestamp_millis_opt(ms).single();
-    match (at(ms), at(now)) {
-        (Some(t), Some(n)) if t.date_naive() == n.date_naive() => t.format("%H:%M").to_string(),
-        (Some(t), _) => t.format("%b %-d %H:%M").to_string(),
-        _ => String::new(),
     }
 }
 

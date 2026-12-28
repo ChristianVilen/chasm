@@ -3,35 +3,21 @@
 //!
 //! The prefix's next key, or the key after a sequence's first, is looked
 //! up here ([`Keymap::step`]); the prefix key, the direct keys and the
-//! composer's are bound in gpui ([`apply`]), which rebuilds all of gpui's
-//! bindings, so a changed config leaves nothing of the old one.
-
-use std::rc::Rc;
+//! composer's are bound in gpui by the app's `bindings`, which rebuilds all of
+//! gpui's bindings, so a changed config leaves nothing of the old one.
 
 pub use chasm_config::display_key;
 use chasm_config::{KeyBinding, canonical, parse_key};
 use chasm_protocol::layout::{Axis, Direction};
 use chasm_protocol::{Interaction, SendMode};
 use chasm_terminal_view::Scroll;
-use gpui::{
-    Action, App, Global, KeyBinding as GpuiBinding, KeyBindingContextPredicate,
-    KeybindingKeystroke, Keystroke, NoAction, OperatingSystem, SharedString,
-};
+use gpui::{App, Global, KeybindingKeystroke, Keystroke, OperatingSystem, SharedString};
 
-use crate::prefix::{ArmPrefix, Cmd, Run};
+pub use crate::bindings::apply;
+use crate::prefix::Cmd;
 
 pub const KEY_OS: OperatingSystem =
     chasm_editor::by_platform!(OperatingSystem::Mac, OperatingSystem::Linux);
-
-/// Where a key bound by [`apply`] works.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reach {
-    /// The shell, a terminal included, the composer and History's search.
-    Everywhere,
-    /// The same but a terminal, whose program owns ⌃ and ⌥ chords, and
-    /// the composer's completion menu.
-    NotTerminal,
-}
 
 /// A popup a key runs: its name in `popups` and the arguments appended to
 /// its command.
@@ -330,6 +316,12 @@ impl Keymap {
         self.direct.iter().map(|(k, c, _)| (k.as_str(), *c))
     }
 
+    /// What each key of the composer's text field does, in the order they are
+    /// bound: a command of `keys.composer`, or `None` for the editor's own.
+    pub fn composer_bindings(&self) -> &[(String, Option<&'static str>)] {
+        &self.composer
+    }
+
     /// The command a direct key runs, if `keystroke` is one, matched as a
     /// binding is.
     /// Whether `key` is the prefix key or runs a direct command.
@@ -549,7 +541,7 @@ fn lost_keys(keys: &chasm_config::Keys) -> Vec<(&'static str, Lost)> {
 impl Cmd {
     /// Whether its direct keys work in a focused terminal alone, as
     /// [`chasm_config::keys::terminal_only`] says of its name.
-    fn terminal_only(self) -> bool {
+    pub fn terminal_only(self) -> bool {
         matches!(self, Cmd::TerminalScroll(_) | Cmd::TerminalSendToChat)
     }
 
@@ -737,41 +729,15 @@ impl Cmd {
     }
 }
 
-/// Binds `key`, as the config spells it, to `action` in `context`; a key
-/// or context gpui can't read binds nothing.
-fn bind<A: Action>(cx: &mut App, key: &str, action: A, context: &str) {
-    bind_boxed(cx, key, Box::new(action), context);
-}
-
-/// Gives `key` back to whatever had it before a binding took it: the editor's
-/// own action in an editor, nothing elsewhere.
-fn unbind(cx: &mut App, key: &str, context: &str) {
-    let editor = (context.ends_with("> Editor"))
-        .then(|| Keystroke::parse_with_os(key, KEY_OS).ok())
-        .flatten()
-        .and_then(|k| chasm_editor::action_for(&k));
-    bind_boxed(
-        cx,
-        key,
-        editor.unwrap_or_else(|| Box::new(NoAction)),
-        context,
-    );
-}
-
-fn bind_boxed(cx: &mut App, key: &str, action: Box<dyn Action>, context: &str) {
-    let Ok(predicate) = KeyBindingContextPredicate::parse(context) else {
-        return;
-    };
-    let binding = GpuiBinding::load(key, action, Some(Rc::new(predicate)), false, None, cx);
-    if let Ok(binding) = binding {
-        cx.bind_keys([binding]);
-    }
-}
-
 /// The keymap in force, for the hints that name a key.
 struct Current(Keymap);
 
 impl Global for Current {}
+
+/// Has hints name the keys of `keymap`.
+pub fn set_current(keymap: &Keymap, cx: &mut App) {
+    cx.set_global(Current(keymap.clone()));
+}
 
 /// How `cmd`'s key is shown in a hint, as the keymap in force has it; `None`
 /// if no key runs it.
@@ -836,165 +802,6 @@ fn composer_command(name: &str) -> Option<&'static str> {
         .iter()
         .find(|n| **n == name)
         .copied()
-}
-
-/// Binds every key that doesn't depend on the config: the editor's, the
-/// terminals', the lists', sheets' and dialogs', and the keys the app owns,
-/// with the composer's `composer` keys among them. Bindings added later
-/// win in a context both name, so the editor goes first.
-pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
-    chasm_ui::menu::init(cx);
-    chasm_ui::selectable::init(cx);
-    chasm_editor::init(cx);
-    crate::chat::composer::bind_fixed(cx);
-    // The composer's keys, over the editor's, under the completion menu's.
-    let ctx = "Composer > Editor";
-    for (key, command) in composer {
-        match command {
-            Some(name) => bind_boxed(cx, key, crate::chat::composer::action(name), ctx),
-            // A key the file gave back is the editor's own action again.
-            None => unbind(cx, key, ctx),
-        }
-    }
-    crate::chat::composer::bind_menu(cx);
-    crate::chat::find::init(cx);
-    crate::chat::launch::init(cx);
-    crate::chat::viewer::init(cx);
-    crate::chat::markup::init(cx);
-    crate::chat::output_view::init(cx);
-    crate::chat::minimap::init(cx);
-    crate::remove_worktree::init(cx);
-    crate::cleanup::init(cx);
-    crate::chat::rewind::init(cx);
-    crate::close_project::init(cx);
-    crate::rebase_busy::init(cx);
-    crate::shell::init_replace_device(cx);
-    crate::prompt::init(cx);
-    crate::open_folder::init(cx);
-    crate::root_sheet::init(cx);
-    crate::servers::init(cx);
-    crate::updates::sheet::init(cx);
-    crate::changes::init(cx);
-    crate::chooser::init(cx);
-    crate::file_search_window::init(cx);
-    crate::theme_picker::init(cx);
-    crate::transfer::sheet::init(cx);
-    crate::history::init(cx);
-    crate::settings::init(cx);
-    crate::shell::automation_editor::init(cx);
-    crate::usage::init(cx);
-    crate::history::delete::init(cx);
-    crate::tabs::init(cx);
-    crate::shell::bind_static(cx);
-    chasm_terminal_view::bind_keys(cx);
-}
-
-/// Rebuilds gpui's key bindings for `keymap`: all of them cleared, the
-/// static ones bound again, then the prefix key, the direct keys and the
-/// composer's. Nothing of an earlier keymap survives, and an armed prefix
-/// is left to the caller to cancel.
-pub fn apply(keymap: &Keymap, cx: &mut App) {
-    cx.set_global(Current(keymap.clone()));
-    // A terminal's find bar names the keys of the app's find commands.
-    cx.set_global(chasm_terminal_view::FindKeys {
-        older: keymap.shortcut(Cmd::FindNext),
-        newer: keymap.shortcut(Cmd::FindPrev),
-    });
-    cx.clear_key_bindings();
-    bind_static(&keymap.composer, cx);
-    // ⌘ and ⌃ shortcuts and the prefix don't run while the prefix is armed,
-    // its next key being its own, or while the chooser is open.
-    let guarded = format!(
-        "Shell && !{} && !{} && !{}",
-        crate::prefix::KEY_CONTEXT,
-        crate::chooser::KEY_CONTEXT,
-        crate::switcher::KEY_CONTEXT
-    );
-    let anywhere = format!(
-        "Shell && !{} && !{}",
-        crate::prefix::KEY_CONTEXT,
-        crate::switcher::KEY_CONTEXT
-    );
-    let history_field = format!("{} > Editor", crate::history::KEY_CONTEXT);
-    let not_terminal = format!("{guarded} && !{}", chasm_terminal_view::KEY_CONTEXT);
-    let contexts = |reach: Reach| -> Vec<String> {
-        match reach {
-            Reach::Everywhere => vec![
-                guarded.clone(),
-                "Composer > Editor".to_owned(),
-                history_field.clone(),
-            ],
-            Reach::NotTerminal => vec![
-                not_terminal.clone(),
-                "Composer && !Completion > Editor".to_owned(),
-            ],
-        }
-    };
-    for (key, cmd, _) in &keymap.direct {
-        // The terminal's own action, so a key it doesn't take goes on to
-        // the program.
-        if let Cmd::TerminalScroll(scroll) = cmd {
-            bind(cx, key, *scroll, chasm_terminal_view::KEY_CONTEXT);
-            continue;
-        }
-        // The shell passes it on while no text is selected.
-        if cmd.terminal_only() {
-            bind(cx, key, Run(*cmd), chasm_terminal_view::KEY_CONTEXT);
-            continue;
-        }
-        let reach = if chasm_config::terminal_direct(key) {
-            Reach::Everywhere
-        } else {
-            Reach::NotTerminal
-        };
-        for ctx in contexts(reach) {
-            bind(cx, key, Run(*cmd), &ctx);
-        }
-        // Pressed again in the window chooser, its key lists every
-        // profile's windows, or the profile shown's again.
-        if *cmd == Cmd::ChooseWindow {
-            let field = format!("{} > Editor", crate::chooser::KEY_CONTEXT);
-            for ctx in [crate::chooser::KEY_CONTEXT, field.as_str()] {
-                bind(cx, key, crate::chooser::ToggleProfiles, ctx);
-            }
-        }
-        // And in the project picker, its key goes to the next machine.
-        if *cmd == Cmd::OpenProject {
-            let field = format!("{} > Editor", crate::chooser::KEY_CONTEXT);
-            for ctx in [crate::chooser::KEY_CONTEXT, field.as_str()] {
-                bind(cx, key, crate::chooser::NextMachine, ctx);
-            }
-        }
-        // In the file picker and the search of the files, the editor's key
-        // opens what is chosen there.
-        if *cmd == Cmd::OpenInEditor
-            && let Ok(pressed) = parse_key(key)
-        {
-            let contexts = (crate::file_picker::EDIT_CONTEXTS.iter())
-                .chain(&crate::file_search_window::CONTEXTS);
-            for ctx in contexts {
-                let edit = crate::file_picker::EditFile(pressed.key.clone());
-                bind(cx, key, edit, ctx);
-            }
-        }
-    }
-
-    crate::shell::bind_browser_keys(|key| keymap.takes(key), |key| keymap.file_binds(key), cx);
-
-    // The prefix key, in editors too. Without one, ⌃F and the rest are the
-    // editor's and the terminals' again.
-    if let Some(key) = keymap.prefix_key.as_deref() {
-        bind(cx, key, ArmPrefix, &anywhere);
-        for ctx in ["Composer > Editor", history_field.as_str()] {
-            bind(cx, key, ArmPrefix, ctx);
-        }
-    }
-
-    // The keys the menu bar shows, which GPUI reads from the bindings.
-    for (key, action) in crate::menu_bar::shortcuts(keymap) {
-        bind_boxed(cx, &key, action, crate::menu_bar::KEY_CONTEXT);
-    }
-    crate::menu_bar::refresh(cx);
 }
 
 /// How a prefix key is named in the bar: `⌃F`.
@@ -1217,69 +1024,6 @@ mod tests {
 
     const SWAPPED: &str = "keys:\n  composer:\n    enter: send\n    alt-enter: steer\n";
 
-    fn assert_send(cx: &mut gpui::VisualTestContext, key: &str, body: &str, mode: SendMode) {
-        cx.simulate_keystrokes(key);
-        cx.update(|_, cx| {
-            let sends: Vec<_> = crate::sync::SyncHub::global(cx)
-                .read(cx)
-                .acted()
-                .iter()
-                .filter_map(|(_, action)| match action {
-                    chasm_protocol::Action::Send { text, mode, .. } => Some((text.as_str(), *mode)),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(sends, [(body, mode)]);
-        });
-    }
-
-    fn running_composer(cx: &mut gpui::TestAppContext, map: Keymap) -> gpui::VisualTestContext {
-        use crate::chat::tests::{asked, running_live};
-        let (_, mut window_cx) = asked(cx, running_live());
-        let cx = &mut window_cx;
-        cx.update(|_, cx| apply(&map, cx));
-        cx.simulate_input("one");
-        window_cx
-    }
-
-    #[gpui::test]
-    fn enter_steers_and_shift_enter_inserts_a_newline(cx: &mut gpui::TestAppContext) {
-        let mut cx = running_composer(cx, Keymap::default());
-        let cx = &mut cx;
-        cx.simulate_keystrokes("shift-enter");
-        cx.simulate_input("two");
-        assert_send(cx, "enter", "one\ntwo", SendMode::Steer);
-    }
-
-    #[gpui::test]
-    fn option_enter_queues_a_follow_up(cx: &mut gpui::TestAppContext) {
-        let mut cx = running_composer(cx, Keymap::default());
-        let cx = &mut cx;
-        assert_send(cx, "alt-enter", "one", SendMode::Queue);
-    }
-
-    #[gpui::test]
-    fn idle_enter_sends_a_normal_prompt(cx: &mut gpui::TestAppContext) {
-        use crate::chat::tests::{asked, live};
-        let (_, mut cx) = asked(cx, live(1, ""));
-        let cx = &mut cx;
-        cx.update(|_, cx| apply(&Keymap::default(), cx));
-        cx.simulate_input("one");
-        assert_send(cx, "enter", "one", SendMode::Queue);
-    }
-
-    #[gpui::test]
-    fn unbound_enter_edits_and_a_custom_key_sends(cx: &mut gpui::TestAppContext) {
-        let map = configured(
-            "keys:\n  composer:\n    enter: none\n    alt-enter: none\n    cmd-enter: send\n",
-        );
-        let mut cx = running_composer(cx, map);
-        let cx = &mut cx;
-        cx.simulate_keystrokes("enter alt-enter");
-        cx.simulate_input("two");
-        assert_send(cx, "cmd-enter", "one\ntwo", SendMode::Queue);
-    }
-
     #[test]
     fn every_built_in_key_is_one_gpui_reads() {
         for (key, _) in chasm_config::DEFAULT_DIRECT {
@@ -1320,207 +1064,5 @@ mod tests {
             keymap.shortcut(Cmd::NewShellIn).as_deref(),
             by_platform!(Some("⇧⌘I"), None)
         );
-    }
-
-    #[test]
-    fn applying_a_keymap_replaces_the_bindings_instead_of_adding_to_them() {
-        let cx = gpui::TestAppContext::single();
-        let count =
-            |cx: &gpui::TestAppContext| cx.update(|cx| cx.key_bindings().borrow().bindings().len());
-        cx.update(|cx| apply(&Keymap::default(), cx));
-        let with_prefix = count(&cx);
-        cx.update(|cx| apply(&Keymap::default(), cx));
-        assert_eq!(count(&cx), with_prefix, "the same keymap binds the same");
-        // No prefix: ⌃F is nobody's but the editor's and the terminal's.
-        cx.update(|cx| apply(&configured("keys:\n  prefix_key: none\n"), cx));
-        let without = count(&cx);
-        assert!(without < with_prefix);
-        cx.update(|cx| apply(&Keymap::default(), cx));
-        assert_eq!(count(&cx), with_prefix, "turning it back on binds it again");
-    }
-
-    /// The shell with a focused terminal in it whose key-down listener
-    /// takes every key, as a program reading raw input would.
-    struct ShellOverTerminal {
-        focus: gpui::FocusHandle,
-        ran: Vec<Cmd>,
-        typed: Vec<String>,
-    }
-
-    impl gpui::Render for ShellOverTerminal {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            use gpui::{InteractiveElement, ParentElement, Styled};
-            gpui::div()
-                .key_context("Shell")
-                .size_full()
-                .on_action(cx.listener(|this, run: &Run, _, _| this.ran.push(run.0)))
-                .child(
-                    gpui::div()
-                        .key_context(chasm_terminal_view::KEY_CONTEXT)
-                        .track_focus(&self.focus)
-                        .size_full()
-                        .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
-                            this.typed.push(e.keystroke.key.clone());
-                            cx.stop_propagation();
-                        })),
-                )
-        }
-    }
-
-    #[gpui::test]
-    fn a_focused_terminal_leaves_the_direct_focus_keys_to_the_shell(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| apply(&Keymap::default(), cx));
-        let (view, mut vcx) = cx.add_window_view(|_, cx| ShellOverTerminal {
-            focus: cx.focus_handle(),
-            ran: Vec::new(),
-            typed: Vec::new(),
-        });
-        let vcx = &mut vcx;
-        vcx.update(|window, cx| {
-            let focus = view.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        });
-        #[cfg(not(target_os = "macos"))]
-        let keys = [
-            ("ctrl-shift-h", Direction::Left),
-            ("ctrl-shift-j", Direction::Down),
-            ("ctrl-shift-k", Direction::Up),
-            ("ctrl-shift-l", Direction::Right),
-        ];
-        #[cfg(target_os = "macos")]
-        let keys = [
-            ("ctrl-cmd-h", Direction::Left),
-            ("ctrl-cmd-j", Direction::Down),
-            ("ctrl-cmd-k", Direction::Up),
-            ("ctrl-cmd-l", Direction::Right),
-            ("ctrl-cmd-left", Direction::Left),
-            ("ctrl-cmd-down", Direction::Down),
-            ("ctrl-cmd-up", Direction::Up),
-            ("ctrl-cmd-right", Direction::Right),
-            ("alt-cmd-up", Direction::Up),
-        ];
-        for (key, _) in keys {
-            vcx.simulate_keystrokes(key);
-        }
-        vcx.simulate_keystrokes(by_platform!("cmd-[ cmd-] alt-cmd-[ alt-cmd-] shift-cmd-[ shift-cmd-]","ctrl-pageup ctrl-pagedown ctrl-shift-pageup ctrl-shift-pagedown ctrl-shift-tab ctrl-tab"));
-        vcx.simulate_keystrokes(
-            "k alt-up alt-down enter alt-enter ctrl-c ctrl-v ctrl-z ctrl-y ctrl-r ctrl-w alt-b alt-pageup alt-pagedown",
-        );
-        view.read_with(vcx, |view, _| {
-            let mut want: Vec<Cmd> = keys.iter().map(|(_, d)| Cmd::Focus(*d)).collect();
-            want.extend([
-                Cmd::Navigate { forward: false },
-                Cmd::Navigate { forward: true },
-                Cmd::Cycle { forward: false },
-                Cmd::Cycle { forward: true },
-                Cmd::StepTab { forward: false },
-                Cmd::StepTab { forward: true },
-            ]);
-            assert_eq!(view.ran, want);
-            assert_eq!(
-                view.typed,
-                [
-                    "k", "up", "down", "enter", "enter", "c", "v", "z", "y", "r", "w", "b",
-                    "pageup", "pagedown"
-                ]
-            );
-        });
-    }
-
-    /// The key that sends a terminal's selection is bound there alone: in the
-    /// composer it still sends the draft.
-    #[gpui::test]
-    fn the_key_that_sends_a_selection_is_the_terminals(cx: &mut gpui::TestAppContext) {
-        const KEY: &str = by_platform!("cmd-enter", "ctrl-alt-enter");
-        let contexts = |cx: &mut gpui::TestAppContext| -> Vec<(String, String)> {
-            cx.update(|cx| {
-                (cx.key_bindings().borrow().bindings())
-                    .filter(|b| {
-                        let run = b.action().as_any().downcast_ref::<Run>();
-                        run.is_some_and(|run| run.0 == Cmd::TerminalSendToChat)
-                    })
-                    .map(|b| {
-                        let context = b.predicate().map(|p| p.to_string());
-                        let key = b.keystrokes()[0].inner().unparse(KEY_OS);
-                        (canonical(&key), context.unwrap_or_default())
-                    })
-                    .collect()
-            })
-        };
-        let in_terminal = |key: &str| (canonical(key), chasm_terminal_view::KEY_CONTEXT.to_owned());
-        cx.update(|cx| apply(&Keymap::default(), cx));
-        assert_eq!(contexts(cx), [in_terminal(KEY)]);
-        let map = Keymap::default();
-        let sends = by_platform!("cmd-enter", "ctrl-enter");
-        assert!((map.composer.iter()).any(|(k, c)| k == sends && *c == Some("steer")));
-        let map = configured(&format!(
-            "keys:\n  direct:\n    {KEY}: none\n    alt-s: terminal-send-to-chat\n"
-        ));
-        assert_eq!(
-            map.for_hints(true).bound_to(Cmd::TerminalSendToChat).len(),
-            1
-        );
-        cx.update(|cx| apply(&map, cx));
-        assert_eq!(contexts(cx), [in_terminal("alt-s")]);
-    }
-
-    /// The keys that scroll a terminal are bound there alone, reach its
-    /// program when the terminal lets them, and give way to the file's.
-    #[gpui::test]
-    fn terminal_scroll_keys_are_the_terminals_until_rebound(cx: &mut gpui::TestAppContext) {
-        const KEYS: [&str; 4] = by_platform!(
-            ["cmd-pageup", "cmd-pagedown", "cmd-home", "cmd-end"],
-            ["shift-pageup", "shift-pagedown", "shift-home", "shift-end"]
-        );
-        let bound = |cx: &mut gpui::TestAppContext| -> Vec<(String, String)> {
-            cx.update(|cx| {
-                (cx.key_bindings().borrow().bindings())
-                    .filter(|b| b.action().as_any().is::<Scroll>())
-                    .map(|b| {
-                        let context = b.predicate().map(|p| p.to_string());
-                        let key = b.keystrokes()[0].inner().unparse(KEY_OS);
-                        (canonical(&key), context.unwrap_or_default())
-                    })
-                    .collect()
-            })
-        };
-        let in_terminal = |key: &str| (canonical(key), chasm_terminal_view::KEY_CONTEXT.to_owned());
-        cx.update(|cx| apply(&Keymap::default(), cx));
-        assert_eq!(bound(cx), KEYS.map(in_terminal));
-
-        let map = configured(&format!(
-            "keys:\n  direct:\n    {}: search\n    {}: none\n    alt-x: terminal-page-up\n",
-            KEYS[2], KEYS[3]
-        ));
-        assert!(
-            map.for_hints(true)
-                .bound_to(Cmd::TerminalScroll(Scroll::PageUp))
-                .len()
-                == 2
-        );
-        cx.update(|cx| apply(&map, cx));
-        assert_eq!(bound(cx), [KEYS[0], KEYS[1], "alt-x"].map(in_terminal));
-
-        // This terminal scrolls nothing, as on the alternate screen.
-        let (view, mut vcx) = cx.add_window_view(|_, cx| ShellOverTerminal {
-            focus: cx.focus_handle(),
-            ran: Vec::new(),
-            typed: Vec::new(),
-        });
-        let vcx = &mut vcx;
-        vcx.update(|window, cx| {
-            let focus = view.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        });
-        vcx.simulate_keystrokes(&KEYS.join(" "));
-        vcx.simulate_keystrokes("alt-x");
-        view.read_with(vcx, |view, _| {
-            assert_eq!(view.ran, [Cmd::Search]);
-            assert_eq!(view.typed, ["pageup", "pagedown", "end", "x"]);
-        });
     }
 }

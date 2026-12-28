@@ -14,7 +14,7 @@ pub fn choose(
     prompt: &'static str,
     cx: &App,
 ) -> Option<impl Future<Output = Result<Option<PathBuf>, ()>> + use<>> {
-    if crate::dev_control::enabled() {
+    if crate::control::enabled() {
         return None;
     }
     let chosen = cx.prompt_for_paths(PathPromptOptions {
@@ -40,8 +40,8 @@ pub fn choose(
 /// never shows a window of the system's, it answers with the files its
 /// `pick` command queued, or `None` at once without any.
 pub fn choose_files(cx: &App) -> Option<impl Future<Output = Result<Vec<PathBuf>, ()>> + use<>> {
-    let picked = match crate::dev_control::enabled() {
-        true => Some(crate::dev_control::take_picked()?),
+    let picked = match crate::control::enabled() {
+        true => Some(crate::control::take_picked()?),
         false => None,
     };
     let chosen = picked.is_none().then(|| {
@@ -75,8 +75,8 @@ pub fn choose_file(
     prompt: &'static str,
     cx: &App,
 ) -> Option<impl Future<Output = Result<Option<PathBuf>, ()>> + use<>> {
-    let picked = match crate::dev_control::enabled() {
-        true => Some(crate::dev_control::take_picked()?),
+    let picked = match crate::control::enabled() {
+        true => Some(crate::control::take_picked()?),
         false => None,
     };
     let chosen = picked.is_none().then(|| {

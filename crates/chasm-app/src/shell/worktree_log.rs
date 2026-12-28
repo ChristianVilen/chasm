@@ -14,6 +14,8 @@ use crate::fmt::plural;
 use crate::sidebar::model::WorktreeGroup;
 use crate::style;
 use crate::style::Typed as _;
+pub(super) use crate::times::age;
+pub(crate) use crate::times::ago_in_words as ago;
 
 /// Commits of its own the log lists before counting the rest.
 pub(super) const LISTED: u32 = 8;
@@ -233,25 +235,6 @@ pub(super) fn summary(log: &WorktreeLog, pr: Option<&PullRequest>, now_ms: i64) 
         commits,
         more,
         sits_on,
-    }
-}
-
-/// How long ago `ms` was, briefly: 5m, 3h, 6d, 3w, 4mo, 2y.
-pub(super) fn age(ms: i64, now_ms: i64) -> String {
-    let days = (now_ms - ms).max(0) / 86_400_000;
-    match days {
-        0..14 => crate::sidebar::ago(ms, now_ms),
-        14..63 => format!("{}w", days / 7),
-        63..730 => format!("{}mo", days / 30),
-        _ => format!("{}y", days / 365),
-    }
-}
-
-/// [`age`] in a sentence: "just now", "3d ago".
-pub(crate) fn ago(ms: i64, now_ms: i64) -> String {
-    match age(ms, now_ms).as_str() {
-        "now" => "just now".to_owned(),
-        a => format!("{a} ago"),
     }
 }
 

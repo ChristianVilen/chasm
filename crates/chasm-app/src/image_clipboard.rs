@@ -58,9 +58,13 @@ fn png(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Tests read it back from gpui's clipboard on every platform.
-#[cfg(any(not(target_os = "linux"), test))]
 async fn write(png: Vec<u8>, cx: &mut gpui::AsyncApp) -> Result<(), String> {
+    // Tests read it back from gpui's clipboard on every platform.
+    #[cfg(target_os = "linux")]
+    if !cx.is_test() {
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+        return (cx.background_spawn(async move { pipe(wayland, &png) })).await;
+    }
     let image = gpui::Image::from_bytes(gpui::ImageFormat::PNG, png);
     cx.update(|cx| {
         cx.write_clipboard(
@@ -73,14 +77,7 @@ async fn write(png: Vec<u8>, cx: &mut gpui::AsyncApp) -> Result<(), String> {
 
 /// Hands `png` to the session's clipboard tool, which serves it after
 /// it returns.
-#[cfg(all(target_os = "linux", not(test)))]
-async fn write(png: Vec<u8>, cx: &mut gpui::AsyncApp) -> Result<(), String> {
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-    cx.background_spawn(async move { pipe(wayland, &png) })
-        .await
-}
-
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(target_os = "linux")]
 fn pipe(wayland: bool, png: &[u8]) -> Result<(), String> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};

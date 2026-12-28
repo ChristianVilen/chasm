@@ -7,6 +7,7 @@ mod afterimage;
 mod app_window;
 #[cfg(target_os = "linux")]
 mod background;
+mod bindings;
 mod branch_picker;
 #[cfg(target_os = "linux")]
 mod browser_engine;
@@ -15,8 +16,10 @@ mod chat;
 mod chooser;
 mod cleanup;
 mod close_project;
+mod control;
 #[cfg(all(target_os = "macos", any(debug_assertions, feature = "dev-control")))]
 mod demo_clipboard;
+mod desktop;
 mod dev_control;
 mod display_blob;
 mod file_actions;
@@ -40,6 +43,7 @@ mod last_place;
 #[cfg(feature = "demo-capture")]
 mod launch_demo;
 mod launch_env;
+mod link_policy;
 mod links;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -87,15 +91,18 @@ mod text_search;
 mod text_size;
 mod theme_picker;
 mod themes;
+mod times;
 mod titlebar;
 mod toast;
 mod tooltip;
 mod transfer;
 #[cfg(target_os = "linux")]
 mod tray;
+mod ui;
 mod updates;
 mod usage;
 mod visits;
+mod window;
 mod window_state;
 mod workspace;
 
@@ -267,6 +274,8 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         // Every key binding: the editor's first, so the app's win in its
         // context.
         shell::init(cx);
+        #[cfg(target_os = "linux")]
+        shell::init_desktop(cx);
         #[cfg(target_os = "linux")]
         browser_engine::warm();
         menu_bar::init(cx);

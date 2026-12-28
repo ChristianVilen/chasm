@@ -38,5 +38,5 @@ pub fn side_line(id: &'static str, dragging: bool) -> Stateful<Div> {
                 })
                 .group_hover(group, |s| s.bg(style::stripe())),
         )
-        .children(crate::dev_control::maybe_target(|| id))
+        .children(crate::control::maybe_target(|| id))
 }

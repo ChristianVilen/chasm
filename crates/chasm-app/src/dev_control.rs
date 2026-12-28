@@ -120,9 +120,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use chasm_core::channel::ChannelPaths;
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Hitbox, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    AnyWindowHandle, App, AsyncApp, Bounds, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
-    ScrollEvent, SharedString, Styled, TouchPhase, Window, point, px, size,
+    ScrollEvent, TouchPhase, Window, point, px, size,
 };
 
 #[cfg_attr(target_os = "macos", path = "dev_control/appkit.rs")]
@@ -142,6 +142,10 @@ mod platform;
 pub(crate) use platform::run_headless;
 use platform::{float, hide, ignore_pointer, ordered_in, request_frame, to_corner};
 
+pub use crate::control::*;
+use crate::control::{self, painted};
+pub use crate::desktop::open_url;
+
 /// Native frame in screen points, or the offscreen viewport at (0, 0).
 struct ScreenFrame {
     number: isize,
@@ -152,8 +156,6 @@ struct ScreenFrame {
     visible: bool,
 }
 
-/// Starts the control socket when set to `1`.
-pub const ENV: &str = "CHASM_DEV_CONTROL";
 /// The socket's name in the channel's runtime directory.
 pub const SOCKET: &str = "dev-control.sock";
 
@@ -166,90 +168,6 @@ const TICK: Duration = Duration::from_micros(16_667);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long `start` waits for another app on the socket to quit.
 const QUIT_GRACE: Duration = Duration::from_secs(5);
-
-/// With [`ENV`], lifts GPUI's frame rate cap for inactive windows when
-/// `1`, so a controlled window draws at the display's rate like the active
-/// window a user types into.
-pub const UNTHROTTLED: &str = "CHASM_DEV_UNTHROTTLED";
-
-pub fn unthrottled() -> bool {
-    enabled() && std::env::var_os(UNTHROTTLED).is_some_and(|v| v == "1")
-}
-
-/// URLs [`open_url`] was asked to open.
-static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// Opens `url` in the user's own application, or under dev control only
-/// notes it, for `opened` to tell.
-pub fn open_url(url: &str, cx: &App) {
-    if enabled() {
-        eprintln!("chasm-app: open url {url}");
-        OPENED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(url.to_owned());
-    } else {
-        #[cfg(any(target_os = "macos", windows))]
-        cx.open_url(url);
-        #[cfg(target_os = "linux")]
-        crate::shell::open_url(url, cx);
-    }
-}
-
-/// Paths [`reveal`] was asked to show.
-static REVEALED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// Notes that `path` would be revealed, for `revealed` to tell.
-pub fn reveal(path: &std::path::Path) {
-    eprintln!("chasm-app: reveal {}", path.display());
-    REVEALED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(path.display().to_string());
-}
-
-/// Files [`edited`] was told of, as `PATH` or `PATH:LINE`.
-static EDITED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// Notes that `path` was asked to open in the editor at `line`, for
-/// `edited` to tell.
-pub fn edited(path: &std::path::Path, line: Option<u32>) {
-    let shown = match line {
-        Some(line) => format!("{}:{line}", path.display()),
-        None => path.display().to_string(),
-    };
-    eprintln!("chasm-app: edit {shown}");
-    EDITED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(shown);
-}
-
-/// The files the next file dialog answers with, as `pick` queued them.
-static PICKED: std::sync::Mutex<Option<Vec<std::path::PathBuf>>> = std::sync::Mutex::new(None);
-
-/// The files `pick` queued for the next file dialog, taken.
-pub fn take_picked() -> Option<Vec<std::path::PathBuf>> {
-    PICKED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-}
-
-pub fn enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        (cfg!(debug_assertions) || cfg!(feature = "dev-control"))
-            && std::env::var_os(ENV).is_some_and(|v| v == "1")
-    })
-}
-
-/// Whether `window` counts as on screen for what pauses while it isn't
-/// (terminal frames, clocks, spinners): a controlled window always does,
-/// since dev control draws it and takes its pictures hidden.
-pub fn shown(window: &Window) -> bool {
-    enabled() || window.is_visible()
-}
 
 /// How many requests are read and not yet answered.
 static UNANSWERED: AtomicUsize = AtomicUsize::new(0);
@@ -609,18 +527,9 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             }
             Ok(serde_json::to_string(&rows)?)
         }),
-        (Some("opened"), []) => Ok(OPENED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .join(" ")),
-        (Some("edited"), []) => Ok(EDITED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .join(" ")),
-        (Some("revealed"), []) => Ok(REVEALED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .join(" ")),
+        (Some("opened"), []) => Ok(control::opened().join(" ")),
+        (Some("edited"), []) => Ok(control::edited_files().join(" ")),
+        (Some("revealed"), []) => Ok(control::revealed().join(" ")),
         (Some("device"), words) => {
             let shell = cx
                 .update(|cx| crate::app_window::current(cx))
@@ -635,10 +544,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             Ok(at)
         }
         (Some("pick"), files) if !files.is_empty() => {
-            *PICKED
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(files.iter().map(std::path::PathBuf::from).collect());
+            control::pick(files.iter().map(std::path::PathBuf::from).collect());
             Ok(String::new())
         }
         (Some("wait-id"), [id]) => {
@@ -960,96 +866,6 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
              mark TEXT, update ARGS..., relaunch ARGS..., info"
         ),
     }
-}
-
-/// Only the hits painted during one explicit draw count. A cached view can
-/// otherwise keep a button's old position, or a button that has gone away.
-struct Probe {
-    id: SharedString,
-    hits: Vec<Hitbox>,
-}
-
-impl gpui::Global for Probe {}
-
-/// With [`ENV`], draws the named targets in an optimized build too when `1`,
-/// for a benchmark that waits for what is on screen (`scripts/bench rewind`).
-pub const TARGETS: &str = "CHASM_DEV_TARGETS";
-
-/// Keep the extra elements out of the optimized builds used to time frames.
-pub fn targets_enabled() -> bool {
-    static TARGETED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    enabled()
-        && *TARGETED.get_or_init(|| {
-            cfg!(debug_assertions) || std::env::var_os(TARGETS).is_some_and(|v| v == "1")
-        })
-}
-
-/// Runs `build` only when dev-control targets are enabled.
-pub fn when_enabled<T>(build: impl FnOnce() -> T) -> Option<T> {
-    targets_enabled().then(build)
-}
-
-/// A painted dev-control probe element attached to a control.
-pub struct Target(gpui::Canvas<Option<Hitbox>>);
-
-impl gpui::IntoElement for Target {
-    type Element = gpui::Canvas<Option<Hitbox>>;
-
-    fn into_element(self) -> Self::Element {
-        self.0
-    }
-}
-
-/// [`target`] for the control named by `id()`, where targets are drawn.
-pub fn maybe_target<S: Into<SharedString>>(id: impl FnOnce() -> S) -> Option<Target> {
-    when_enabled(|| target(id()))
-}
-
-/// An absolute child of the control named by `id`. Its hitbox blocks
-/// nothing and sees the same clipping and occluding overlays as the control.
-fn target(id: impl Into<SharedString>) -> Target {
-    let id = id.into();
-    Target(
-        gpui::canvas(
-            move |bounds, window, cx| {
-                cx.try_global::<Probe>()
-                    .filter(|probe| probe.id == id)
-                    .map(|_| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
-            },
-            |_, hit, _, cx| {
-                if let Some(hit) = hit {
-                    cx.global_mut::<Probe>().hits.push(hit);
-                }
-            },
-        )
-        .absolute()
-        .inset_0(),
-    )
-}
-
-fn painted(id: &str, window: &mut Window, cx: &mut App) -> Result<Option<Bounds<Pixels>>> {
-    cx.set_global(Probe {
-        id: id.to_owned().into(),
-        hits: Vec::new(),
-    });
-    window.refresh();
-    window.draw(cx).clear(cx);
-    let probe = cx.remove_global::<Probe>();
-    let hit = match probe.hits.as_slice() {
-        [] => return Ok(None),
-        [hit] => hit,
-        hits => bail!("ambiguous target {id:?}: {} painted", hits.len()),
-    };
-    let bounds = hit.bounds;
-    let viewport = Bounds::new(Point::default(), window.viewport_size());
-    let clip = viewport.intersect(&hit.content_mask.bounds);
-    if bounds.is_empty() || bounds.intersect(&clip) != bounds {
-        bail!("target {id:?} is empty or clipped");
-    }
-    if !hit.is_hovered_at(bounds.center(), window) {
-        bail!("target {id:?} is covered");
-    }
-    Ok(Some(bounds))
 }
 
 async fn wait_for_target(

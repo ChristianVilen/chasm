@@ -68,6 +68,7 @@ use crate::prefix::Cmd;
 use crate::shell::DeviceMark;
 use crate::style;
 use crate::style::Typed as _;
+pub use crate::times::{ago, local_now, now_ms};
 use crate::titlebar;
 use crate::workspace::Selection;
 
@@ -2049,28 +2050,6 @@ fn on_right_click(row: Stateful<Div>, id: SessionId, cx: &Ctx) -> Stateful<Div> 
             )
         },
     )
-}
-
-/// Now, by Chasm's clock, which a demo can hold still.
-pub fn now_ms() -> i64 {
-    chasm_core::clock::now_ms()
-}
-
-/// [`now_ms`] in the local time zone.
-pub fn local_now() -> chrono::DateTime<chrono::Local> {
-    chrono::DateTime::from_timestamp_millis(now_ms())
-        .map_or_else(chrono::Local::now, |t| t.with_timezone(&chrono::Local))
-}
-
-/// How long ago `ms` was, briefly: now, 5m, 3h, 2d.
-pub fn ago(ms: i64, now_ms: i64) -> String {
-    let minutes = (now_ms - ms).max(0) / 60_000;
-    match minutes {
-        0 => "now".to_owned(),
-        m if m < 60 => format!("{m}m"),
-        m if m < 1440 => format!("{}h", m / 60),
-        m => format!("{}d", m / 1440),
-    }
 }
 
 /// When a snooze of the coming week ends, briefly: wakes in 5m, wakes in

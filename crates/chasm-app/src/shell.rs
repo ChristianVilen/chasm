@@ -48,8 +48,6 @@ mod ease_tests;
 mod edit;
 mod link_diff;
 pub(crate) use automation_draft::Draft as AutomationDraft;
-#[cfg(target_os = "linux")]
-pub(crate) use desktop::open_url;
 pub(crate) use device::{
     DeviceMark, Kind as DeviceKind, MomentPicture, has_devices,
     init_replace as init_replace_device, then,
@@ -71,7 +69,6 @@ mod last_command_tests;
 mod launch;
 mod launch_logo;
 mod leaving;
-pub(crate) mod link_policy;
 #[cfg(test)]
 mod machines_tests;
 mod marks;
@@ -215,38 +212,24 @@ use crate::titlebar;
 use crate::visits::{self, Resume, Visits};
 use crate::workspace::{self, AgentIntent, LayoutOps, Outcome, Overlay, Place, Selection};
 use automation_editor::{DiscardChanges, DiscardEvent};
+#[cfg(target_os = "linux")]
+pub(crate) use desktop::init as init_desktop;
 use marks::Seen;
 use opening::{ChatAhead, Spot};
 use rename::{RenameTarget, Renaming};
 use sidebar_view::{ActionsShown, Peekable, SidebarView};
 use toasts::{ToastAction, ToastStack};
 
+#[cfg(test)]
+pub(crate) use crate::desktop::REVEALED;
+pub(crate) use crate::desktop::reveal;
+pub(crate) use crate::link_policy;
+pub(crate) use crate::window::edge;
+
 actions!(
     shell,
     [Quit, RestartApp, TextLarger, TextSmaller, TextReset]
 );
-
-#[cfg(test)]
-thread_local! {
-    /// Paths [`reveal`] was asked to show on this test's thread.
-    pub(crate) static REVEALED: std::cell::RefCell<Vec<std::path::PathBuf>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-pub(crate) fn reveal(path: &std::path::Path, cx: &App) {
-    if crate::dev_control::enabled() {
-        return crate::dev_control::reveal(path);
-    }
-    if cx.is_test() {
-        #[cfg(test)]
-        REVEALED.with_borrow_mut(|revealed| revealed.push(path.to_owned()));
-        return;
-    }
-    #[cfg(any(target_os = "macos", windows))]
-    cx.reveal_path(path);
-    #[cfg(target_os = "linux")]
-    desktop::reveal(path, cx);
-}
 
 /// Binds the window's keys the config doesn't set: quitting and
 /// restarting here, and the keys the armed prefix leaves to itself. A
@@ -8248,14 +8231,6 @@ impl Shell {
             .collect();
         spinners.update(cx, |spinners, _| spinners.set_scopes(scopes));
     }
-}
-
-/// An element of no height that keeps where it was last painted in
-/// `cell`: the top edge of what follows it, across its parent's width.
-pub(crate) fn edge(cell: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>) -> impl IntoElement {
-    gpui::canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
-        .w_full()
-        .h_0()
 }
 
 impl Render for Shell {
