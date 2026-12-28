@@ -874,21 +874,23 @@ mod tests {
 sleep 120 & echo $! >> "$0"
 bash -c 'trap "" TERM; while :; do sleep 0.1; done' & echo $! >> "$0"
 trap "" TERM
-sleep 0.3; echo ready; wait"#,
+sleep 0.3; echo ready; sleep 0.3; echo later; wait"#,
         ])
         .arg(&pids);
         let mut run = Run::spawn_lines(&mut cmd).unwrap();
         let stop = AtomicBool::new(false);
-        let mut stopped = Instant::now();
+        // At the first line: more come after the stop, from some shells also
+        // how each job ended.
+        let mut stopped = None;
         let ended = run
             .wait_lines(WAIT, &stop, &mut |_| {
-                stopped = Instant::now();
+                stopped.get_or_insert_with(Instant::now);
                 stop.store(true, Ordering::Relaxed)
             })
             .unwrap();
         assert_eq!(ended, Ended::Stopped);
         // What ignores SIGTERM is killed only once the grace has run out.
-        assert!(stopped.elapsed() >= TERM_GRACE);
+        assert!(stopped.unwrap().elapsed() >= TERM_GRACE);
         let pids = std::fs::read_to_string(&pids).unwrap();
         assert_eq!(pids.lines().count(), 2);
         for pid in pids.lines() {
