@@ -381,6 +381,27 @@ fn a_held_key_is_let_go_of_as_command_goes_down(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn command_shift_h_goes_to_the_home_screen_and_types_nothing(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    cx.update(|window, cx| {
+        let focus = pane.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-shift-h");
+    cx.executor().advance_clock(PRESS);
+    wait("the button", cx, |_| shim.input().len() == 2);
+    let home = |phase| InputEvent::Button {
+        button: Button::Home,
+        phase,
+    };
+    let events = shim.input().into_iter().map(|(_, event)| event);
+    assert!(events.eq([Press::Down, Press::Up].map(home)));
+}
+
+#[gpui::test]
 fn composed_text_waits_until_it_is_done(cx: &mut TestAppContext) {
     let shim = Shim::start();
     let (pane, cx) = mount(&shim.paths, cx);

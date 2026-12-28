@@ -225,6 +225,8 @@ pub(crate) trait Simulators: Send + Sync {
     ) -> Result<(), SimError>;
     /// Whether the app at `app` has any of `keys` in its `Info.plist`.
     fn declares(&self, app: &Path, keys: &[&str]) -> bool;
+    /// Whether the app at `app` opens links of `scheme`.
+    fn opens(&self, app: &Path, scheme: &str) -> bool;
     fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError>;
     /// How many photos and videos in the library came from files of each of
     /// these names, if it can be read. iOS adds some of its own after a first

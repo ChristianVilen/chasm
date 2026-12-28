@@ -763,6 +763,14 @@ impl DevicePane {
         if !self.phase().is_live() {
             return;
         }
+        if key.modifiers == gpui::Modifiers::command_shift() && key.key == "h" {
+            cx.stop_propagation();
+            // As in Apple's Simulator. Held, it is still one press.
+            if !event.is_held {
+                self.press_button(Button::Home, cx);
+            }
+            return;
+        }
         if let Some(events) = self.keys.down(key, event.is_held) {
             cx.stop_propagation();
             if !event.is_held {

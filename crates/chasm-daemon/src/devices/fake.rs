@@ -632,6 +632,11 @@ impl Simulators for Fake {
         !keys.contains(&"NSMotionUsageDescription")
     }
 
+    fn opens(&self, app: &Path, scheme: &str) -> bool {
+        let name = app.file_stem().unwrap_or_default();
+        name.eq_ignore_ascii_case(scheme)
+    }
+
     fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError> {
         let then = self.call("add-photos", udid)?;
         // One whose name says so isn't taken, as one that can't be decoded.

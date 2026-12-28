@@ -67,6 +67,11 @@ pub enum When {
     /// A key went down, by its HID usage.
     Key(u16),
     Button(Button),
+    /// The app was launched. Without a rule for it, every screen that isn't of
+    /// another app is its.
+    Launched(String),
+    /// The link was opened, as it is recorded.
+    Opened(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -939,6 +939,22 @@ impl Simulators for Simctl {
         })
     }
 
+    fn opens(&self, app: &Path, scheme: &str) -> bool {
+        #[derive(Deserialize)]
+        struct Links {
+            #[serde(rename = "CFBundleURLSchemes", default)]
+            schemes: Vec<String>,
+        }
+        let mut cmd = Command::new("/usr/bin/plutil");
+        cmd.args(["-extract", "CFBundleURLTypes", "json", "-o", "-"])
+            .arg(app.join("Info.plist"));
+        let told = finish(cmd, "read the app's Info.plist", LIMIT, None).ok();
+        let links: Vec<Links> = told
+            .and_then(|told| serde_json::from_slice(&told).ok())
+            .unwrap_or_default();
+        (links.iter().flat_map(|l| &l.schemes)).any(|s| s.eq_ignore_ascii_case(scheme))
+    }
+
     fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError> {
         let mut cmd = self.command();
         cmd.args(["addmedia", udid]).args(files);

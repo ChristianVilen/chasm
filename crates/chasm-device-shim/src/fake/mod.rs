@@ -17,7 +17,7 @@ use std::time::Duration;
 use chasm_device_protocol::journal::DeviceEntry;
 use chasm_device_protocol::{
     Action, Aim, Availability, Capabilities, Change, Edge, Expectation, InputEvent, Mods, Node,
-    Point, Power, Press, Stop, Target, TouchPhase, Traits, TreeDiff, Typed, UiTree,
+    Outside, Point, Power, Press, Stop, Target, TouchPhase, Traits, TreeDiff, Typed, UiTree,
 };
 
 pub use script::{Effect, Rule, Script, What, When};
@@ -60,6 +60,8 @@ struct State {
     now_ns: u64,
     power: Power,
     screen: String,
+    /// The app of the screens that aren't of another.
+    launched: Option<String>,
     screens: BTreeMap<String, Vec<Node>>,
     /// What is on the clipboard, and how many times something was put there.
     copied: String,
@@ -112,6 +114,7 @@ impl FakeDevice {
             now_ns: script.start_ns,
             power: Power::On,
             screen: script.start.clone(),
+            launched: None,
             screens: script.screens.clone(),
             copied: String::new(),
             copies: 0,
@@ -360,7 +363,22 @@ impl FakeDevice {
                 Ok(())
             }
             Action::Rotate { to } => Ok(steps.input(InputEvent::Rotate { to: *to })?),
-            Action::Wait { .. } => Ok(()),
+            Action::Wait { after } => {
+                match after {
+                    Some(Outside::Launched { bundle }) => {
+                        let when = When::Launched(bundle.clone());
+                        if !self.world.script.rules.iter().any(|r| r.when == when) {
+                            lock(&self.world.state).launched = Some(bundle.clone());
+                        }
+                        self.world.follow(&[when]);
+                    }
+                    Some(Outside::OpenedUrl { url }) => {
+                        self.world.follow(&[When::Opened(url.clone())]);
+                    }
+                    None => {}
+                }
+                Ok(())
+            }
         }
     }
 
@@ -579,10 +597,13 @@ impl Backend for FakeDevice {
         {
             return Ok(UiTree::default());
         }
-        let screen = lock(&self.world.state).screen.clone();
-        let app = self.world.script.apps.get(&screen);
+        let (screen, launched) = {
+            let state = lock(&self.world.state);
+            (state.screen.clone(), state.launched.clone())
+        };
+        let app = self.world.script.apps.get(&screen).cloned().or(launched);
         let tree = UiTree {
-            app: Some(app.map_or("fake.app", String::as_str).to_owned()),
+            app: Some(app.unwrap_or_else(|| "fake.app".to_owned())),
             nodes: self.nodes(),
             closing: self.world.script.closing.contains(&screen),
             ..UiTree::default()

@@ -116,7 +116,12 @@ chasm device add-photos cat.png clip.mov
 `chasm device data com.example.App` prints the app's folders, to read what it
 saved, and a command that sets a preference, as the app doesn't see an edited
 file. `quit` the app before you change any of it. For one run, preferences can
-be arguments: `chasm device launch com.example.App -- -showTips NO`.
+be arguments: `chasm device launch com.example.App -- -showTips NO`, and so can
+the language: `-- -AppleLanguages "(de)"`.
+
+To put a document into Files, copy it into `File Provider Storage` in the
+folder that `chasm device data com.apple.DocumentsApp` prints for
+`group.com.apple.FileProvider.LocalStorage`. It is under Browse, On My iPhone.
 
 ## Secrets
 

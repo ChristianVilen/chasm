@@ -546,6 +546,78 @@ fn what_the_system_asks_of_a_link_ends_the_wait_for_what_it_shows() {
     assert_eq!(told.expected.unwrap().held, Some(false));
 }
 
+/// `test.Old` is in front, and what `when` leads to is only there after a
+/// while, with a bare window first.
+fn slow_to_front(when: Value, comes: bool) -> World {
+    let mut script = app_script();
+    script["start"] = json!("old");
+    script["apps"] = json!({"old": "test.Old", "bare": "test.App", "login": "test.App"});
+    script["screens"]["old"] = json!([node(50, "Text", "old", "Welcome to the old one", 60, 0)]);
+    script["screens"]["bare"] = json!([node(60, "Window", "window", "", 0, 0)]);
+    let show = |s: &str, ms: u32| json!({"after_ms": ms, "what": {"Show": s}});
+    let then = match comes {
+        true => vec![show("bare", 1000), show("login", 1700)],
+        false => vec![],
+    };
+    script["rules"] = json!([rule(when, &then)]);
+    let mut w = World::showing(&script, &["### respond"]);
+    for app in ["/build/App.app", "/build/Old.app"] {
+        let app = app.into();
+        w.command(Some(w.agent), DeviceCommand::Install { app });
+    }
+    w
+}
+
+fn launch_app() -> DeviceInput {
+    DeviceInput::Launch {
+        bundle: "test.App".into(),
+        args: Vec::new(),
+        env: Default::default(),
+    }
+}
+
+#[test]
+fn a_launch_tells_the_first_screen_of_the_new_app_and_never_the_one_before() {
+    let launched = json!({"Launched": "test.App"});
+    let w = slow_to_front(launched.clone(), true);
+    let told = w.act(launch_app(), None);
+    assert_eq!(told.outcome, DeviceOutcome::Done, "{told:?}");
+    let screen = format!("{:?}", told.screen.unwrap());
+    assert!(screen.contains("Sign in") && !screen.contains("old one"));
+
+    let w = slow_to_front(launched, false);
+    for expect in [None, Some("Welcome")] {
+        let told = w.act(launch_app(), expect);
+        let as_told = match expect {
+            None => DeviceOutcome::Unsure,
+            Some(_) => DeviceOutcome::Unmet,
+        };
+        assert_eq!(told.outcome, as_told, "{told:?}");
+        assert!(told.message.contains("isn't there yet"), "{told:?}");
+        assert!(told.message.contains("test.Old is still in front"));
+        assert!(told.screen.is_none() && told.changes.is_none(), "{told:?}");
+    }
+    assert!(w.act(DeviceInput::Wait {}, None).screen.is_some());
+}
+
+#[test]
+fn a_link_into_another_app_tells_the_screen_of_that_one() {
+    let link = |url: &str| DeviceInput::OpenUrl { url: url.into() };
+    let w = slow_to_front(json!({"Opened": "app://1"}), true);
+    // The app in front opens this one itself.
+    let own = w.act(link("old://1"), None);
+    assert_eq!(own.outcome, DeviceOutcome::Done, "{own:?}");
+    assert!(format!("{own:?}").contains("old one"), "{own:?}");
+    // Nothing tells whether the one in front takes a link of the web, so
+    // what it says already proves nothing.
+    let web = w.act(link("https://example.com"), Some("Welcome"));
+    assert_ne!(web.outcome, DeviceOutcome::Done, "{web:?}");
+    let told = w.act(link("app://1"), Some("Welcome"));
+    assert_eq!(told.outcome, DeviceOutcome::Done, "{told:?}");
+    let screen = format!("{:?}", told.screen.unwrap());
+    assert!(screen.contains("Sign in") && !screen.contains("old one"));
+}
+
 #[test]
 fn an_app_that_is_not_there_is_answered_with_what_is() {
     let w = World::with(&["### respond"]);
@@ -1404,13 +1476,16 @@ fn last_end(w: &World, steps: usize) -> StepPart {
 }
 
 /// A device that stands still in the next wait after a tap on Help, while
-/// the file is there.
+/// the file is there. Later the home screen comes.
 fn holding() -> (World, tempfile::NamedTempFile) {
     let file = tempfile::NamedTempFile::new().unwrap();
     let hold = json!({"after_ms": 2000, "what": {"Hold": file.path()}});
+    let home = json!({"after_ms": 8000, "what": {"Show": "home"}});
     let mut script = app_script();
+    script["apps"] = json!({"home": "com.apple.springboard"});
+    script["screens"]["home"] = json!([node(70, "Button", "maps", "Maps", 60, 1)]);
     let rules = script["rules"].as_array_mut().unwrap();
-    rules.push(rule(json!({"Tap": "help"}), &[hold]));
+    rules.push(rule(json!({"Tap": "help"}), &[hold, home]));
     (World::showing(&script, &["### respond"]), file)
 }
 

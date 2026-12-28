@@ -128,6 +128,19 @@ pub(super) fn system_asks(tree: &UiTree) -> Option<usize> {
         .then(|| tree.nodes.iter().position(|n| n.kind == "Alert"))?
 }
 
+/// Whether an app has anything on the screen yet. One that starts has a bare
+/// window at first.
+pub(super) fn shows_something(tree: &UiTree) -> bool {
+    let names = |n: &Node| {
+        !matches!(n.kind.as_str(), "" | "Application" | "Window")
+            || n.kind.is_empty()
+                && (!label(n).is_empty()
+                    || n.traits.has(Traits::BUTTON)
+                    || n.traits.has(Traits::TEXT_FIELD))
+    };
+    tree.nodes.iter().any(names)
+}
+
 fn is_keyboard(n: &Node) -> bool {
     matches!(n.kind.as_str(), "Keyboard" | "Key")
         || (n.kind.is_empty() && n.element.class == "Keyboard")

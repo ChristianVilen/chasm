@@ -60,6 +60,18 @@ const REPLACED: Duration = Duration::from_secs(5);
 const CLOSING: Duration = Duration::from_secs(2);
 /// Between looks for something new.
 const NEWS: Duration = Duration::from_millis(250);
+/// How long another app has to be in front to be taken for what a launched
+/// one led to.
+const LED_ON: Duration = Duration::from_secs(1);
+/// How long a link may take to bring another app to the front, where it may as
+/// well be for the one that is there.
+const LINKED: Duration = Duration::from_secs(3);
+/// From when on a launched app that isn't in front may have quit.
+const MAY_QUIT: Duration = Duration::from_secs(1);
+/// The least time a screen that came has to be still.
+const SETTLES: Duration = Duration::from_secs(2);
+const HOME: &str = "com.apple.springboard";
+const SAFARI: &str = "com.apple.mobilesafari";
 const SCROLLING: Duration = Duration::from_secs(90);
 /// How long after an app's end the system may take to report its crash.
 const CRASH_REPORT: Duration = Duration::from_secs(12);
@@ -429,6 +441,15 @@ struct Driver<'a> {
     /// Why it wasn't done, or isn't sure to be, in the words for people who
     /// follow it, where the answer's own don't do.
     why: Mutex<Option<String>>,
+}
+
+/// Which app is to come to the front after something was done to the device.
+enum Front<'a> {
+    /// This one, which was launched.
+    App(&'a str),
+    /// Another than this one, which was there as a link was opened. `sure`
+    /// unless the link may be for this one.
+    Other { than: &'a str, sure: bool },
 }
 
 /// An answer that ends the request early.
@@ -1212,6 +1233,7 @@ impl Driver<'_> {
         &self,
         ready: &(dyn Fn(&UiTree) -> bool + Sync),
         limit_ms: u32,
+        after: Option<Outside>,
     ) -> Early<(ActionResult, bool)> {
         // The shim doesn't know what the lines of a screen show together, so
         // it is given what never comes, and called off.
@@ -1231,7 +1253,7 @@ impl Driver<'_> {
                     thread::sleep(LOOKS);
                 }
             });
-            let wait = Action::Wait { after: None };
+            let wait = Action::Wait { after };
             let result = self.perform_while(wait, Some(never), limit_ms, &stop);
             done.store(true, Ordering::SeqCst);
             result
@@ -1239,6 +1261,177 @@ impl Driver<'_> {
         // It may have ended by itself in the same moment.
         let called_off = matches!(result.stop, Stop::Cancelled);
         Ok((result, called_off && came.load(Ordering::SeqCst)))
+    }
+
+    /// Which app a link to `url` is to bring to the front, where `before` was.
+    /// `None` if that is the one that opens it.
+    fn front_after_link<'a>(&self, url: &str, before: &'a str) -> Option<Front<'a>> {
+        if before == HOME {
+            return Some(Front::Other {
+                than: before,
+                sure: true,
+            });
+        }
+        let sure = if is_web(url) {
+            // With universal links any app may take it.
+            let sure = self.is_off("universal-links");
+            if sure && before == SAFARI {
+                return None;
+            }
+            sure
+        } else {
+            let scheme = url.split(':').next().unwrap_or_default();
+            let sims = &self.core.sims;
+            let app = sims.app(self.udid, before);
+            let app = app.or_else(|| sims.system_app(self.udid, before).ok()?);
+            if (app.as_ref()).is_some_and(|app| sims.opens(app, scheme)) {
+                return None;
+            }
+            app.is_some()
+        };
+        Some(Front::Other { than: before, sure })
+    }
+
+    /// Waits after something was done to the device until the app it leads to
+    /// is in front and shows something: the screen of the one before is still
+    /// there, and still, for a while. It is over as well once iOS asks
+    /// something, or a launched app quit or led on to another. Says whether
+    /// it came to that.
+    fn await_front(
+        &self,
+        front: &Front<'_>,
+        after: Outside,
+        limit_ms: u32,
+    ) -> Early<(ActionResult, bool)> {
+        #[derive(Default)]
+        struct Known {
+            first: Option<String>,
+            was_there: bool,
+            another: Option<(String, Instant)>,
+            /// When its process was last looked for, and in how many looks
+            /// in a row there was none.
+            looked: Option<Instant>,
+            missing: u32,
+        }
+        let begun = Instant::now();
+        let known = Mutex::new(Known::default());
+        // Of what came with the system no process is known.
+        let installed = match front {
+            Front::App(launched) => self.core.sims.app(self.udid, launched),
+            Front::Other { .. } => None,
+        };
+        let is_there = |tree: &UiTree| {
+            let Some(app) = tree.app.as_deref() else {
+                return false;
+            };
+            if screen::system_asks(tree).is_some() {
+                return true;
+            }
+            let launched = match front {
+                Front::App(launched) => *launched,
+                Front::Other { than, .. } => {
+                    return app != *than && app != HOME && screen::shows_something(tree);
+                }
+            };
+            let mut known = lock(&known);
+            if app == launched {
+                known.was_there = true;
+                known.another = None;
+                known.missing = 0;
+                return screen::shows_something(tree);
+            }
+            let is_first = known.first.get_or_insert_with(|| app.to_owned()) == app;
+            if app != HOME && (known.was_there || !is_first) {
+                if known.another.as_ref().is_none_or(|(other, _)| other != app) {
+                    known.another = Some((app.to_owned(), Instant::now()));
+                }
+                let stays = |(_, since): &(String, Instant)| since.elapsed() >= LED_ON;
+                if known.another.as_ref().is_some_and(stays) && screen::shows_something(tree) {
+                    return true;
+                }
+            } else {
+                known.another = None;
+            }
+            let Some(installed) = &installed else {
+                return false;
+            };
+            let is_due = known.looked.is_none_or(|at| at.elapsed() >= NEWS);
+            if begun.elapsed() >= MAY_QUIT && is_due {
+                let pid = self.core.sims.pid_at(self.udid, launched, installed);
+                known.missing = pid.map_or(known.missing + 1, |_| 0);
+                known.looked = Some(Instant::now());
+            }
+            // One look may have failed.
+            known.missing > 1
+        };
+        let limit_ms = match front {
+            Front::Other { sure: false, .. } => limit_ms.min(LINKED.as_millis() as u32),
+            _ => limit_ms,
+        };
+        let (result, came) = self.wait_until(&is_there, limit_ms, Some(after))?;
+        // It may have come in the last moment.
+        let came = came
+            || result.stop.ran_its_course()
+                && self.run.tree(false).is_ok_and(|tree| is_there(&tree));
+        Ok((result, came))
+    }
+
+    /// The answer where the app that something led to isn't in front in time.
+    /// Nothing of the screen is told, as what is on it is about to go.
+    fn not_in_front(
+        &self,
+        said: &str,
+        front: &Front<'_>,
+        expect: Option<&DeviceExpect>,
+        result: &ActionResult,
+        limit_ms: u32,
+    ) -> DeviceReport {
+        let secs = f64::from(limit_ms) / 1000.0;
+        let now = self.run.tree(false).ok().and_then(|tree| tree.app);
+        let what = match front {
+            Front::App(_) => "Its screen isn't there yet",
+            Front::Other { .. } => "The app that opens it isn't there yet",
+        };
+        let mut next = "Don't repeat it. Wait with `chasm device wait --expect <text>`, or see it \
+                        with `chasm device screenshot`";
+        let has_come = |now: &str| match front {
+            Front::App(launched) => now == *launched,
+            Front::Other { than, .. } => now != *than && now != HOME,
+        };
+        // The next look tells all of it.
+        self.seen(|seen| {
+            seen.screen = None;
+            seen.tree = UiTree {
+                app: now.clone(),
+                ..UiTree::default()
+            };
+        });
+        let state = match now {
+            Some(now) if has_come(&now) => {
+                next = "See it with `chasm device screenshot`. A game or a drawing may never have \
+                        anything to read";
+                let now = plain(&now, 120);
+                format!("{now} is in front, but shows nothing that can be read after {secs} s.")
+            }
+            None => format!("{what}: after {secs} s nothing on the device can be read."),
+            Some(now) if now == HOME => {
+                format!("{what}: after {secs} s the home screen is still in front.")
+            }
+            Some(now) => {
+                let now = plain(&now, 120);
+                format!("{what}: after {secs} s {now} is still in front.")
+            }
+        };
+        let mut answer = report(DeviceOutcome::Unsure, format!("{said} {state}"), next);
+        if let Some(what) = expect {
+            answer.outcome = DeviceOutcome::Unmet;
+            answer.expected = Some(DeviceExpected {
+                what: shown_expectation(what),
+                held: Some(false),
+            });
+        }
+        let notes = self.tell_errors(&mut answer, result);
+        noted(answer, notes)
     }
 
     /// Refuses if another holds the device, who took it after the action
@@ -1277,7 +1470,7 @@ impl Driver<'_> {
                 _ => self.run.tree(false).ok().and_then(|tree| tree.app),
             };
             earlier = self.crash();
-            self.act_now(input, expect, Self::limit(limit_ms))
+            self.act_now(input, expect, Self::limit(limit_ms), app.as_deref())
         });
         let mut done = match done {
             Ok(done) => done,
@@ -1409,11 +1602,13 @@ impl Driver<'_> {
         }
     }
 
+    /// Does `input` while `app` is in front, or launches that.
     fn act_now(
         &self,
         input: &DeviceInput,
         expect: Option<&DeviceExpect>,
         limit_ms: u32,
+        app: Option<&str>,
     ) -> Early<DeviceReport> {
         // What the agent goes by may be gone, and a place has nothing that
         // tells.
@@ -1450,6 +1645,8 @@ impl Driver<'_> {
         };
         let mut said = String::new();
         let mut hidden = Vec::new();
+        let mut front = None;
+        let mut may_come = false;
         let mut action = match input {
             DeviceInput::Tap { .. }
             | DeviceInput::Drag { .. }
@@ -1509,11 +1706,11 @@ impl Driver<'_> {
                     self.failed(&p)
                 })?;
                 said = format!("Opened {}.", plain(&shown, 120));
-                let web = url.starts_with("http:") || url.starts_with("https:");
-                if web && self.is_off("universal-links") {
+                if is_web(url) && self.is_off("universal-links") {
                     said += " Universal links are off on this device, so it opens in Safari \
                              whatever the app declares.";
                 }
+                front = app.and_then(|app| self.front_after_link(url, app));
                 Action::Wait {
                     after: Some(Outside::OpenedUrl { url: shown }),
                 }
@@ -1533,6 +1730,7 @@ impl Driver<'_> {
                 if let Some(note) = running.note {
                     said = format!("{said} {note}");
                 }
+                front = Some(Front::App(bundle));
                 Action::Wait {
                     after: Some(Outside::Launched {
                         bundle: bundle.clone(),
@@ -1557,7 +1755,26 @@ impl Driver<'_> {
         };
         let waits_for = Duration::from_millis(u64::from(limit_ms) + u64::from(rests));
         let mut until = Instant::now() + waits_for;
-        let mut result = self.perform(action.clone(), limit_ms)?;
+        let mut result = match (&front, &action) {
+            (Some(front), Action::Wait { after: Some(after) }) => {
+                let (waited, came) = self.await_front(front, after.clone(), limit_ms)?;
+                let called_off = came && waited.stop == Stop::Cancelled;
+                if !called_off && !waited.stop.ran_its_course() {
+                    waited
+                } else if !came && !matches!(front, Front::Other { sure: false, .. }) {
+                    return Ok(self.not_in_front(&said, front, expect, &waited, limit_ms));
+                } else {
+                    may_come = !came;
+                    // One that came late has to come to rest all the same.
+                    let left = until.saturating_duration_since(Instant::now());
+                    let left = left.max(SETTLES).as_millis() as u32;
+                    let mut result = self.perform(Action::Wait { after: None }, left)?;
+                    result.add_errors(&waited);
+                    result
+                }
+            }
+            _ => self.perform(action.clone(), limit_ms)?,
+        };
         // What had the name may be there anew, as while an app starts.
         let names = match input {
             DeviceInput::Tap { on, .. } | DeviceInput::Pinch { on, .. } => vec![on],
@@ -1651,6 +1868,17 @@ impl Driver<'_> {
             && matches!(expect, Some(DeviceExpect::Appears(_)))
         {
             answer.message += " It was on the screen before, and nothing new says it.";
+        }
+        if may_come
+            && answer.outcome == DeviceOutcome::Done
+            && let Some(app) = app
+        {
+            answer.outcome = DeviceOutcome::Unsure;
+            answer.message += &format!(
+                " {} is still in front: it opened the link itself, or another app is still to come.",
+                plain(app, 120)
+            );
+            answer.next = "Look again before you go on".into();
         }
         let moves = match scrolls {
             true => Moves::Untold,
@@ -1949,7 +2177,8 @@ impl Driver<'_> {
                 result.met = Some(met);
                 break;
             }
-            let (waited, came) = self.wait_until(&|tree| holds(tree) || asks(tree), left())?;
+            let (waited, came) =
+                self.wait_until(&|tree| holds(tree) || asks(tree), left(), None)?;
             result.add_errors(&waited);
             result.stop = waited.stop;
             if came && arrived.is_some_and(|tree| self.stays(&tree, expect, before)) {
@@ -2110,6 +2339,32 @@ impl Driver<'_> {
         anew: bool,
         moves: Moves<'_>,
     ) -> (DeviceReport, Option<UiTree>) {
+        let mut notes = self.tell_errors(&mut answer, result);
+        if matches!(result.stop, Stop::DeviceLost) {
+            return (answer, None);
+        }
+        let Ok(tree) = self.tree(false) else {
+            notes.push("The screen can't be read now: `chasm device screenshot`".into());
+            return (noted(answer, notes), None);
+        };
+        let puzzling = result.unanswered || answer.outcome != DeviceOutcome::Done;
+        let unseen = tree.unseen.iter().map(|u| plain(&u.why, 80)).next();
+        let busy = self.brief(&tree).is_busy();
+        self.tell_screen(&mut answer, tree.clone(), anew, moves);
+        if let Some(why) = unseen.filter(|_| puzzling && answer.screen.is_none()) {
+            notes.push(format!(
+                "Part of the screen can't be read ({why}); `chasm device screenshot` shows it"
+            ));
+        }
+        if answer.outcome == DeviceOutcome::Unmet && busy {
+            notes.push("The app is still loading: `chasm device wait --expect <text>`".into());
+        }
+        (noted(answer, notes), Some(tree))
+    }
+
+    /// Adds what went wrong during an action, and returns what there is to
+    /// note about it.
+    fn tell_errors(&self, answer: &mut DeviceReport, result: &ActionResult) -> Vec<String> {
         answer.errors = (result.counted().iter())
             .take(ERRORS)
             .map(|e| match e.times {
@@ -2134,26 +2389,7 @@ impl Driver<'_> {
                 ));
             }
         }
-        if matches!(result.stop, Stop::DeviceLost) {
-            return (answer, None);
-        }
-        let Ok(tree) = self.tree(false) else {
-            notes.push("The screen can't be read now: `chasm device screenshot`".into());
-            return (noted(answer, notes), None);
-        };
-        let puzzling = result.unanswered || answer.outcome != DeviceOutcome::Done;
-        let unseen = tree.unseen.iter().map(|u| plain(&u.why, 80)).next();
-        let busy = self.brief(&tree).is_busy();
-        self.tell_screen(&mut answer, tree.clone(), anew, moves);
-        if let Some(why) = unseen.filter(|_| puzzling && answer.screen.is_none()) {
-            notes.push(format!(
-                "Part of the screen can't be read ({why}); `chasm device screenshot` shows it"
-            ));
-        }
-        if answer.outcome == DeviceOutcome::Unmet && busy {
-            notes.push("The app is still loading: `chasm device wait --expect <text>`".into());
-        }
-        (noted(answer, notes), Some(tree))
+        notes
     }
 }
 
@@ -2587,6 +2823,11 @@ fn verdict(scrub: &Scrub, result: &ActionResult, waits: bool, limit_ms: u32) -> 
             "`chasm device list` says why. What is installed on it stays",
         ),
     }
+}
+
+fn is_web(url: &str) -> bool {
+    let scheme = url.split(':').next().unwrap_or_default();
+    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
 }
 
 /// The key, chord or button of a name.
