@@ -484,15 +484,11 @@ impl ServerRunner for SshServerRunner {
         match &pf.linger {
             CheckResult::Ok => {}
             CheckResult::Failed { .. } => {
-                return Err(SetupError::new(format!(
-                    "Agents would stop when you disconnect. Enable lingering on {} (loginctl enable-linger {}).",
-                    receipt.target.host_label(),
-                    pf.account
-                )));
+                return Err(SetupError::new(pf.linger_issue()));
             }
             CheckResult::Unknown { detail } => {
                 return Err(SetupError::new(format!(
-                    "Couldn't verify that agents survive logout on {} ({detail}). Enable lingering with `loginctl enable-linger {}`, then retry.",
+                    "Couldn't verify that agents survive logout on {} ({detail}). Turn on lingering with `sudo loginctl enable-linger {}`, then retry.",
                     receipt.target.host_label(),
                     pf.account
                 )));

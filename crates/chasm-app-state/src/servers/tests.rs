@@ -88,11 +88,22 @@ fn an_ssh_failure_is_explained_with_a_command_and_ssh_s_own_output() {
 }
 
 #[test]
-fn preflight_blocks_when_linger_disabled_or_git_missing() {
-    let mut linger_pf = base_preflight("dev@build", InstallationStatus::Missing);
-    linger_pf.linger = CheckResult::Failed {
-        detail: "disabled".into(),
+fn preflight_blocks_what_an_install_does_not_put_right() {
+    // The installer turns lingering on. A Chasm already there is used as it
+    // is, so the user has to.
+    let without_linger = |installation| {
+        let mut pf = base_preflight("dev@build", installation);
+        pf.linger = CheckResult::Failed {
+            detail: "disabled".into(),
+        };
+        pf
     };
+    assert!(matches!(
+        phase_after(without_linger(InstallationStatus::Missing)),
+        SetupPhase::ConfirmInstall { .. }
+    ));
+    let running = status(chasm_protocol::PROTOCOL, "store-1");
+    let linger_pf = without_linger(InstallationStatus::Compatible(Box::new(running)));
     let mut machine = SetupMachine::new("stable");
     machine.transition(SetupEvent::Connect {
         destination: "dev@build".into(),
@@ -105,7 +116,7 @@ fn preflight_blocks_when_linger_disabled_or_git_missing() {
                     .message
                     .contains("Agents would stop when you disconnect")
             );
-            assert!(error.message.contains("loginctl enable-linger dev"));
+            assert!(error.message.contains("sudo loginctl enable-linger dev"));
         }
         other => panic!("expected PreflightBlocked, got {other:?}"),
     }
@@ -133,20 +144,15 @@ fn preflight_blocks_when_linger_disabled_or_git_missing() {
     pf.git = CheckResult::Failed {
         detail: "missing".into(),
     };
-    pf.linger = CheckResult::Failed {
-        detail: "disabled".into(),
-    };
     let issue = pf.blocking_issue().unwrap();
     let lines: Vec<_> = issue.message.lines().collect();
-    assert_eq!(lines.len(), 3, "{lines:?}");
     assert_eq!(
-        lines[..2],
+        lines,
         [
             "Chasm needs glibc 2.35 or later; build has 2.31.",
             "Chasm needs Git 2.36 or later; build has none."
         ]
     );
-    assert!(lines[2].contains("loginctl enable-linger dev"));
 }
 
 /// The phase setup reaches with what preflight found, and that it asked

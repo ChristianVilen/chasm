@@ -759,6 +759,14 @@ impl ServerSetupModal {
             .child(row("Programs", details.install_dir.clone(), true))
             .child(row("Command", details.bin_link.clone(), true))
             .child(row("Service", details.unit_path.clone(), true))
+            .child(row(
+                "Lingering",
+                format!(
+                    "Turned on for {}, so agents keep running after you log out",
+                    details.account
+                ),
+                false,
+            ))
             .child(
                 div()
                     .mt(style::r(2.))

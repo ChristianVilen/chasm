@@ -253,11 +253,11 @@ impl Preflight {
                 "Agents would stop when you disconnect because systemd user services aren't available on {host} ({detail})."
             ));
         }
-        if let CheckResult::Failed { .. } = &self.linger {
-            lacks.push(format!(
-                "Agents would stop when you disconnect. Set up background execution on {host} (loginctl enable-linger {}).",
-                self.account
-            ));
+        // The installer turns it on.
+        if let CheckResult::Failed { .. } = &self.linger
+            && installs.is_none()
+        {
+            lacks.push(self.linger_issue());
         }
         if let CheckResult::Failed { .. } = &self.git
             && !git_told
@@ -271,6 +271,16 @@ impl Preflight {
             retryable: installs.is_none() || !self.versions.is_musl(),
             ..SetupError::new(lacks.join("\n")).with_output(&printed.join("\n"))
         })
+    }
+
+    /// What to do about lingering that is off and that Chasm couldn't or
+    /// doesn't turn on.
+    pub(super) fn linger_issue(&self) -> String {
+        let host = host_label(&self.destination);
+        let account = &self.account;
+        format!(
+            "Agents would stop when you disconnect, because lingering is off for {account} on {host}. Run `sudo loginctl enable-linger {account}` on {host}, then retry."
+        )
     }
 
     /// Whether setup goes on to install Chasm on the server
@@ -425,7 +435,7 @@ impl InstallationDetails {
             format!("CHASM_HEADLESS=1 CHASM_CHANNEL={channel}")
         };
         format!(
-            "curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | {env} bash && sudo loginctl enable-linger \"$USER\""
+            "curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | {env} bash"
         )
     }
 }

@@ -268,7 +268,7 @@ with tempfile.TemporaryDirectory() as tmp:
             else:
                 raise AssertionError("unexpected exchange error ignored")
 
-    # Headless install, upgrade, failed-setup rollback, lingering warning, and uninstall.
+    # Headless install, upgrade, failed-setup rollback, lingering, and uninstall.
     htree = home / "headless-dist"
     htree.mkdir()
     hdest = home / "hlib"
@@ -325,7 +325,16 @@ exit 0
 """)
     fake_systemctl.chmod(0o755)
     fake_loginctl = hsys / "loginctl"
-    fake_loginctl.write_text('#!/bin/sh\necho "${MOCK_LINGER:-yes}"\n')
+    linger = home / "linger"
+    fake_loginctl.write_text(f"""#!/bin/sh
+case "$*" in
+  *enable-linger*)
+    [ "$1" = --no-ask-password ] || exit 9
+    [ -z "${{REFUSE_LINGER:-}}" ] || {{ echo "Access denied" >&2; exit 1; }}
+    touch "{linger}" ;;
+  *) [ -e "{linger}" ] && echo yes || echo no ;;
+esac
+""")
     fake_loginctl.chmod(0o755)
 
     happ = hdest / "chasm-srv"
@@ -361,9 +370,15 @@ exit 0
     (htree / "chasm-shim").write_text("#!/bin/sh\necho chasm-shim build1\n")
     (htree / "chasm-shim").chmod(0o755)
 
-    # Successful fresh headless install (with lingering disabled warning).
+    # A failed install left lingering alone. One that works turns it on, and
+    # still works where that is refused.
+    assert not linger.exists()
     hlog.write_text("")
-    hrun(why="loginctl enable-linger", extra_env={"MOCK_LINGER": "no"})
+    hrun(why="sudo loginctl enable-linger", extra_env={"REFUSE_LINGER": "1"})
+    assert not linger.exists()
+    assert "Turned on lingering" in hrun()
+    assert linger.exists()
+    assert "Turned on lingering" not in hrun()
     assert hcmd.resolve() == happ / "chasm"
     assert (happ / ".chasm-headless").is_file()
     unit_text = hunit.read_text()

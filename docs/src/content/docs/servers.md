@@ -27,13 +27,7 @@ Check and accept the host key on your first connection. Chasm needs to log in wi
 - Git 2.36 or later. Ubuntu 22.04 ships Git 2.34, so upgrade Git first.
 - Python 3.8 or later for the installer.
 - A home directory and `~/.local` that only you can write to. If your group can write to `~/.local`, run `chmod go-w ~/.local` on the server.
-- systemd user services with lingering enabled for your account.
-
-Lingering keeps your agents and terminals running after you log out. To enable it, run this on the server:
-
-```sh
-sudo loginctl enable-linger "$USER"
-```
+- systemd user services.
 
 ### Connect and install Chasm
 
@@ -41,7 +35,7 @@ sudo loginctl enable-linger "$USER"
 2. Pick a host from your SSH config or enter a hostname or `user@host`.
 3. Click **Connect**. If Chasm isn't installed on the server, click **Install**, then **Done** once the checks pass.
 
-Chasm installs a background service for your account in `~/.local/lib/chasm`.
+Chasm installs a background service for your account in `~/.local/lib/chasm`. It also turns on systemd's lingering for your account, which keeps agents and terminals running after you log out. Some servers, such as those without polkit, only let an administrator do that. The dialog then shows a `sudo` command to run on the server before you click **Retry**.
 
 **Installation details** shows which files Chasm will install and where. To install it yourself, expand **Install it yourself**, run the command on the server and connect again.
 
