@@ -556,21 +556,32 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let paths = paths(tmp.path());
         let _listener = bind(&paths, || {});
+        let read_answer = |stream: IpcStream| {
+            let mut answer = String::new();
+            BufReader::new(stream).read_line(&mut answer).unwrap();
+            answer
+        };
         let send = |text: &[u8]| {
             let mut stream = connect(&paths).unwrap();
             stream.write_all(text).unwrap();
-            stream.shutdown(std::net::Shutdown::Write).unwrap();
-            let mut answer = String::new();
-            let _ = BufReader::new(stream).read_line(&mut answer);
-            answer
+            read_answer(stream)
         };
-        assert!(send(b"open 2\nonly one\n").starts_with("refused"));
+        // Only a request the app still waits on is ended here: it closes once
+        // it has answered, and macOS fails to shut down a closed connection.
+        let mut cut_short = connect(&paths).unwrap();
+        cut_short.write_all(b"open 2\nonly one\n").unwrap();
+        cut_short.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(read_answer(cut_short).starts_with("refused"));
         assert!(send(b"open 01\nx\n").starts_with("refused"));
         assert!(send(b"open 65\n").starts_with("refused"));
         assert!(send(b"open 1\nbad \\q escape\n").starts_with("refused"));
         assert!(send(b"launch the missiles\n").starts_with("refused"));
-        let long = [b"open 1\n".as_slice(), &vec![b'a'; MAX_LINE + 10], b"\n"].concat();
-        assert!(send(&long).starts_with("refused"));
+        // Not over the socket, where the app may refuse and close before the
+        // whole line is written.
+        let long = [vec![b'a'; MAX_LINE + 10], b"\n".to_vec()].concat();
+        let mut unread = long.as_slice();
+        assert!(read_links("open 1", &mut unread).is_err());
+        assert_eq!(unread.len(), long.len() - MAX_LINE);
         assert_eq!(send(b"show\n"), "shown\n");
     }
 
