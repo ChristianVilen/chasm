@@ -22,7 +22,8 @@
 //! Two actions end the list: Open folder…, the system's folder dialog,
 //! and, while nothing but Home is listed, Add project root…, the root
 //! sheet. Then the list says why: no project roots, or roots that find
-//! nothing, and offers what the harnesses' history suggests.
+//! nothing, and offers what the harnesses' history suggests. The other
+//! repositories in that history, wherever they are, are found by typing.
 //!
 //! The rows and their filtering don't need GPUI; the shell acts on what
 //! is chosen.
@@ -200,6 +201,8 @@ pub struct Row {
     /// A folder found where the query looks: a match, however the path to
     /// it was written.
     pub found: bool,
+    /// A repository known only from past agent sessions.
+    past: bool,
     /// Said before its title, which is then a name: what picking it
     /// makes.
     pub verb: Option<&'static str>,
@@ -631,7 +634,9 @@ pub fn project_rows_for_host(
         .map(|e| e.path.clone())
         .collect();
     let names: Vec<String> = (recent.iter().chain(&rest))
-        .map(|e| e.name.to_lowercase())
+        .map(|e| &e.name)
+        .chain(offers.iter().filter(|r| r.past).map(|r| &r.title))
+        .map(|name| name.to_lowercase())
         .collect();
     let show_path = |p: &str| {
         if remote {
@@ -721,21 +726,23 @@ pub fn project_rows_for_host(
     // A project's own name opens it rather than offering another.
     let query = query.trim();
     let named = !path_query(query) && names.contains(&query.to_lowercase());
-    if !named {
-        add_found(&mut rows, offers.to_vec(), remote || path_query(query));
-    }
+    let offers = (offers.iter())
+        .filter(|r| !named || !(r.found || r.target.makes()))
+        .cloned()
+        .collect();
+    add_found(&mut rows, offers, remote || path_query(query));
     rows
 }
 
-/// Adds `more` to `rows`. A folder found that a row opens already isn't
-/// listed twice: with `by_path`, that row is a match in its place.
+/// Adds `more` to `rows`. A folder that a row opens already isn't listed
+/// twice: one found with `by_path` makes that row a match in its place.
 fn add_found(rows: &mut Vec<Row>, more: Vec<Row>, by_path: bool) {
     for row in more {
-        let known = (row.found)
+        let known = (row.found || row.past)
             .then(|| rows.iter_mut().find(|r| r.folder() == row.folder()))
             .flatten();
         match known {
-            Some(known) => known.found |= by_path,
+            Some(known) => known.found |= row.found && by_path,
             None => rows.push(row),
         }
     }
@@ -984,14 +991,26 @@ fn root_trouble(roots: &[RepoRoot], profile: Option<&str>) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" · "))
 }
 
-/// The rows before the picker's list while it lists nothing but Home:
-/// what the history and the common folders suggest.
-fn suggested_rows(suggestions: &Suggestions, profile: Option<&str>, now_ms: i64) -> Vec<Row> {
+/// How many repositories from past sessions the picker lists before
+/// anything is typed, while it lists nothing but Home.
+const SUGGESTED_REPOS: usize = 3;
+
+/// What the history and the common folders suggest. With `home_only`, the
+/// picker listing nothing but Home, the first few are listed at once; the
+/// rest are found by typing. With `remote`, they are a server's.
+fn suggested_rows(
+    suggestions: &Suggestions,
+    profile: Option<&str>,
+    now_ms: i64,
+    home_only: bool,
+    remote: bool,
+) -> Vec<Row> {
     let elsewhere =
         |r: &Repo| profile.is_some_and(|shown| r.profile.as_deref().is_some_and(|p| p != shown));
     let repos = (suggestions.repos.iter())
         .filter(|r| !elsewhere(r))
-        .map(|repo| {
+        .enumerate()
+        .map(|(at, repo)| {
             let entry = Entry {
                 name: repo.name.clone(),
                 path: repo.path.clone(),
@@ -1008,12 +1027,17 @@ fn suggested_rows(suggestions: &Suggestions, profile: Option<&str>, now_ms: i64)
                 glyph: Some((Icon::Repo, style::GlyphTone::Faint)),
                 title: repo.name.clone(),
                 detail: repo.name.clone(),
-                path: crate::paths::tilde(&repo.path),
+                path: match remote {
+                    true => repo.path.clone(),
+                    false => crate::paths::tilde(&repo.path),
+                },
                 tag: entry.tag(now_ms),
+                typed_only: !home_only || at >= SUGGESTED_REPOS,
+                past: true,
                 ..Row::default()
             }
         });
-    let roots = suggestions.roots.iter().map(|root| {
+    let roots = suggestions.roots.iter().filter(|_| home_only).map(|root| {
         let n = root.repos.len();
         Row {
             target: Target::AddSuggestedRoot(root.path.clone()),
@@ -1661,7 +1685,9 @@ pub fn group(rows: &[Row], query: &str) -> (Vec<Hit>, usize) {
 /// shorter first, then other matches by name, before a worktree found by
 /// its project's name, before a match in the path alone. Matches about as
 /// good keep the rows' order: the most recently used first. A folder
-/// found for a name comes after the projects with such a name.
+/// found for a name comes after the projects with such a name, and a
+/// repository known from past sessions after the projects whose names match
+/// as well, unless the query is its name.
 pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
     use chasm_core::fuzzy::{EXACT, STEP, score};
     /// A worktree found by its project's name, a tier below one found by
@@ -1669,6 +1695,8 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
     const PROJECT: i32 = EXACT;
     /// A match in the path alone, below any by name.
     const PATH: i32 = -4 * EXACT;
+    /// From a name that the query starts to below any other such name.
+    const PAST: i32 = EXACT / 4;
     let words: Vec<&str> = query.split_whitespace().collect();
     if words.is_empty() {
         return filter(rows, query);
@@ -1701,10 +1729,11 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
                     .as_ref()
                     .and_then(|(name, both)| score(w, name).max(score(w, both)))
                     .map(|s| s - PROJECT);
-                let best = [score(w, &row.title), by_project, in_path]
-                    .into_iter()
-                    .flatten()
-                    .max()?;
+                let by_name = score(w, &row.title).map(|s| match row.past && s < EXACT {
+                    true => s - PAST,
+                    false => s,
+                });
+                let best = [by_name, by_project, in_path].into_iter().flatten().max()?;
                 Some(total.saturating_add(best))
             })?;
             Some((total, ix))
@@ -2560,17 +2589,27 @@ impl Chooser {
                 let remote_rows =
                     (picker.remote.as_ref()).map_or_else(Vec::new, |r| r.rows(&query));
                 let settled = picker.settled(&query);
-                let offers: Vec<Row> = if is_remote {
-                    remote_rows
+                let home_only = !is_remote && picker.repos.is_some() && self.lists_only_home();
+                // Before the folders found, which may be the same.
+                let mut offers = suggested_rows(
+                    &picker.suggestions,
+                    picker.profile.as_deref(),
+                    picker.now_ms,
+                    home_only,
+                    is_remote,
+                );
+                if is_remote {
+                    offers.extend(remote_rows);
                 } else {
-                    (picker.offers.iter())
-                        .filter(|(checked, _)| *checked == query)
-                        .flat_map(|(_, rows)| rows)
-                        .filter(|row| settled || !row.target.makes())
-                        .cloned()
-                        .collect()
-                };
-                let listed = project_rows_for_host(
+                    offers.extend(
+                        (picker.offers.iter())
+                            .filter(|(checked, _)| *checked == query)
+                            .flat_map(|(_, rows)| rows)
+                            .filter(|row| settled || !row.target.makes())
+                            .cloned(),
+                    );
+                }
+                let mut rows = project_rows_for_host(
                     &picker.model,
                     picker.repos.as_deref(),
                     picker.profile.as_deref(),
@@ -2579,16 +2618,10 @@ impl Chooser {
                     picker.now_ms,
                     is_remote,
                 );
-                let home_only = !is_remote && picker.repos.is_some() && self.lists_only_home();
-                let mut rows = match home_only {
-                    true => suggested_rows(
-                        &picker.suggestions,
-                        picker.profile.as_deref(),
-                        picker.now_ms,
-                    ),
-                    false => Vec::new(),
-                };
-                add_found(&mut rows, listed, path_query(query.trim()));
+                // Suggestions come before Home.
+                if home_only {
+                    rows.sort_by_key(|row| row.path == "~");
+                }
                 let (top_actions, mut more_actions) =
                     action_rows_split(is_remote, home_only, &picker.remote_servers);
                 if let Some(remote) = &picker.remote
@@ -4546,9 +4579,27 @@ mod tests {
             assert!(!c.making());
         });
         answer(vec![repo("/far/acme-web", None, None)], cx);
+        let first = |c: &Chooser| c.rows[c.shown[c.selected]].target.clone();
         chooser.read_with(cx, |c, _| {
-            let first = &c.rows[c.shown[c.selected]].target;
-            assert_eq!(*first, Target::OpenRepo("/far/acme-web".into()));
+            assert_eq!(first(c), Target::OpenRepo("/far/acme-web".into()));
+        });
+        // With projects listed, a repository from past sessions is listed
+        // only once typed, and comes before making one of such a name.
+        chooser.update_in(cx, |c, _, cx| {
+            let trail = repo("/else/trail-tiles", None, Some(1));
+            c.picker.as_mut().unwrap().suggestions.repos = vec![trail];
+            let trail = Target::OpenRepo("/else/trail-tiles".into());
+            c.query.update(cx, |q, cx| q.set_text("", cx));
+            c.refilter(cx);
+            assert!(!c.shown_targets().contains(&trail));
+            c.query.update(cx, |q, cx| q.set_text("trail", cx));
+            c.refilter(cx);
+            assert_eq!(first(c), trail);
+        });
+        cx.run_until_parked_with_frame();
+        chooser.read_with(cx, |c, _| {
+            assert_eq!(first(c), Target::OpenRepo("/else/trail-tiles".into()));
+            assert!(c.rows[c.shown[1]].target.makes());
         });
     }
 

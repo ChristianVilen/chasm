@@ -10,13 +10,14 @@
 //! repositories of their own: a session in one counts for the repository
 //! it is named after.
 //!
-//! While nothing but Home is listed, the listing suggests what the user
-//! may mean: the repositories the harnesses' history ran sessions in, and
-//! directories holding repositories, as roots to add.
+//! The listing also suggests what the user may mean: every other
+//! repository the harnesses' history ran sessions in, wherever it is, and,
+//! while nothing but Home is listed and there are no roots, directories
+//! holding repositories, as roots to add.
 //!
 //! [`FetchReq::Repos`]: chasm_protocol::FetchReq::Repos
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -302,15 +303,17 @@ pub(crate) fn list(paths: &ChannelPaths, config: &Config) -> Result<FetchBody, F
     // What the profile shown lists, besides Home, which every one does.
     let here = |r: &Repo| r.profile.as_deref().is_none_or(|p| p == active);
     let only_home = !(repos.iter()).any(|r| r.kind != ProjectKind::Home && here(r));
-    let suggestions = match only_home {
-        true => {
-            let mut suggestions = suggest(&repos, &paths_of, sessions, home.as_deref());
-            place(&db, config, &mut suggestions.repos);
-            suggestions.repos.retain(here);
-            suggestions.repos.truncate(SUGGESTED_REPOS);
-            suggestions
-        }
-        false => Suggestions::default(),
+    let home = home.as_deref();
+    let mut past = past(&repos, sessions, home, &temporary(home));
+    let suggested_roots = match only_home && roots.is_empty() {
+        true => suggested_roots(&past, home),
+        false => Vec::new(),
+    };
+    place(&db, config, &mut past);
+    past.retain(here);
+    let suggestions = Suggestions {
+        repos: past,
+        roots: suggested_roots,
     };
     let roots = (roots.into_iter().zip(statuses))
         .map(|(root, status)| RepoRoot {
@@ -327,54 +330,61 @@ pub(crate) fn list(paths: &ChannelPaths, config: &Config) -> Result<FetchBody, F
     })
 }
 
-/// How many repositories from the history are suggested.
-const SUGGESTED_REPOS: usize = 3;
 /// How many roots are suggested.
 const SUGGESTED_ROOTS: usize = 2;
-/// How many repositories from the history are looked at to suggest the
-/// directories holding them.
-const HISTORY_REPOS: usize = 50;
 /// Where people keep repositories, under the home directory, suggested as
 /// roots when they hold some.
 const COMMON_ROOTS: &[&str] = &[
     "code", "src", "projects", "Projects", "dev", "work", "repos",
 ];
-/// Directories under the home directory that are never scanned unasked:
-/// macOS asks the user before a program reads them.
+/// Directories under the home directory that are never read unasked, as
+/// macOS asks the user before a program does. Whether a path in them is
+/// there can be told without.
 const PRIVATE: &[&str] = &["Desktop", "Documents", "Downloads"];
 
-/// What to suggest while nothing but Home is listed: the repositories the
-/// history's sessions ran in, outside `listed` and every root, the most
-/// recent first; and, with no roots, the directories holding at least two
-/// of them, then the common ones, holding any.
-fn suggest(
+fn private(dir: &Path, home: Option<&Path>) -> bool {
+    home.is_some_and(|h| PRIVATE.iter().any(|p| dir.starts_with(h.join(p))))
+}
+
+/// Where temporary folders are made, but for one the home directory is in.
+fn temporary(home: Option<&Path>) -> Vec<PathBuf> {
+    const SHARED: &[&str] = &["/tmp", "/var/tmp", "/var/folders"];
+    let named = (SHARED.iter().map(PathBuf::from)).chain([std::env::temp_dir()]);
+    named
+        .flat_map(|dir| [crate::profile::canonical(&dir), dir])
+        .filter(|dir| home.is_none_or(|h| !h.starts_with(dir)))
+        .collect()
+}
+
+/// The repositories that the history's sessions ran in and that aren't
+/// `listed`, the most recent first. A session in a linked worktree, also
+/// one that is gone, counts for its repository.
+fn past(
     listed: &[Repo],
-    roots: &[PathBuf],
     mut sessions: Vec<(String, Harness, i64)>,
     home: Option<&Path>,
-) -> Suggestions {
+    temporary: &[PathBuf],
+) -> Vec<Repo> {
     sessions.sort_by_key(|(_, _, at)| std::cmp::Reverse(*at));
-    let roots: Vec<PathBuf> = roots.iter().map(|r| crate::profile::canonical(r)).collect();
-    let private = |dir: &Path| {
-        home.is_some_and(|h| dir == h || PRIVATE.iter().any(|p| dir.starts_with(h.join(p))))
-    };
-    let mut repos: Vec<Repo> = Vec::new();
+    let passing = |dir: &Path| temporary.iter().any(|t| dir.starts_with(t));
+    let mut taken: HashSet<String> = listed.iter().map(|r| r.path.clone()).collect();
+    let mut repos = Vec::new();
     for (cwd, harness, at_ms) in sessions {
-        if repos.len() == HISTORY_REPOS {
-            break;
-        }
         let cwd = Path::new(&cwd);
-        if private(cwd) || !cwd.is_dir() {
+        if passing(cwd) {
             continue;
         }
-        let Some(path) = main_worktree(cwd) else {
+        let path = match private(cwd, home) {
+            true => (cwd.ancestors())
+                .find(|dir| Some(*dir) != home && dir.join(".git").is_dir())
+                .map(crate::profile::canonical),
+            false => main_worktree(cwd).or_else(|| beside_worktrees(cwd)),
+        };
+        let Some(path) = path.filter(|p| !passing(p) && p.join(".git").is_dir()) else {
             continue;
         };
         let key = path.to_string_lossy().into_owned();
-        let taken = repos.iter().any(|r| r.path == key)
-            || listed.iter().any(|r| r.path == key)
-            || path.parent().is_some_and(|p| roots.iter().any(|r| r == p));
-        if taken || private(&path) {
+        if !taken.insert(key.clone()) {
             continue;
         }
         repos.push(Repo {
@@ -389,47 +399,57 @@ fn suggest(
             profile: None,
         });
     }
-    let mut suggested_roots: Vec<SuggestedRoot> = Vec::new();
-    if roots.is_empty() {
-        let mut parents: Vec<PathBuf> = Vec::new();
-        for repo in &repos {
-            let Some(parent) = Path::new(&repo.path).parent() else {
-                continue;
-            };
-            let holding = (repos.iter())
-                .filter(|r| Path::new(&r.path).parent() == Some(parent))
-                .count();
-            if holding >= 2 && !parents.iter().any(|p| p == parent) {
-                parents.push(parent.to_owned());
-            }
-        }
-        let common = home
-            .into_iter()
-            .flat_map(|h| COMMON_ROOTS.iter().map(move |c| h.join(c)));
-        for dir in parents.into_iter().chain(common) {
-            if suggested_roots.len() == SUGGESTED_ROOTS {
-                break;
-            }
-            let dir = crate::profile::canonical(&dir);
-            let key = dir.to_string_lossy().into_owned();
-            if private(&dir) || suggested_roots.iter().any(|r| r.path == key) {
-                continue;
-            }
-            let Ok(found) = scan_one(&dir) else {
-                continue;
-            };
-            if !found.is_empty() {
-                suggested_roots.push(SuggestedRoot {
-                    path: key,
-                    repos: names(&found),
-                });
-            }
+    repos
+}
+
+/// The repository whose worktrees directory `dir`, which may be gone, is
+/// in.
+fn beside_worktrees(dir: &Path) -> Option<PathBuf> {
+    let repo = (dir.ancestors())
+        .find_map(|d| d.to_str()?.strip_suffix(WORKTREES_SUFFIX))
+        .filter(|repo| !repo.ends_with('/'))?;
+    Some(crate::profile::canonical(Path::new(repo)))
+}
+
+/// The directories to suggest as roots: those holding at least two of
+/// `repos`, then the common ones, holding any.
+fn suggested_roots(repos: &[Repo], home: Option<&Path>) -> Vec<SuggestedRoot> {
+    let mut parents: Vec<PathBuf> = Vec::new();
+    for repo in repos {
+        let Some(parent) = Path::new(&repo.path).parent() else {
+            continue;
+        };
+        let holding = (repos.iter())
+            .filter(|r| Path::new(&r.path).parent() == Some(parent))
+            .count();
+        if holding >= 2 && !parents.iter().any(|p| p == parent) {
+            parents.push(parent.to_owned());
         }
     }
-    Suggestions {
-        repos,
-        roots: suggested_roots,
+    let common = home
+        .into_iter()
+        .flat_map(|h| COMMON_ROOTS.iter().map(move |c| h.join(c)));
+    let mut roots: Vec<SuggestedRoot> = Vec::new();
+    for dir in parents.into_iter().chain(common) {
+        if roots.len() == SUGGESTED_ROOTS {
+            break;
+        }
+        let dir = crate::profile::canonical(&dir);
+        let key = dir.to_string_lossy().into_owned();
+        if home == Some(&*dir) || private(&dir, home) || roots.iter().any(|r| r.path == key) {
+            continue;
+        }
+        let Ok(found) = scan_one(&dir) else {
+            continue;
+        };
+        if !found.is_empty() {
+            roots.push(SuggestedRoot {
+                path: key,
+                repos: names(&found),
+            });
+        }
     }
+    roots
 }
 
 /// The main worktree of the git repository holding `dir`, not the home
@@ -512,6 +532,62 @@ mod tests {
 
     fn id(id: &str) -> Option<ProjectId> {
         Some(ProjectId(id.into()))
+    }
+
+    /// A repository worked in is found wherever it is, once, and not when
+    /// it is gone, listed or temporary.
+    #[test]
+    fn past_repositories_are_those_worked_in_that_are_not_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = chasm_core::os::canonicalize(tmp.path()).unwrap();
+        let at = |p: &str| home.join(p);
+        let s = |p: &str| at(p).to_string_lossy().into_owned();
+        for dir in [
+            "far/trail",
+            "code/open",
+            "Documents/thesis",
+            "scratch/try",
+            "gone-wt",
+        ] {
+            repo(&at(dir));
+        }
+        // A linked worktree elsewhere.
+        let linked = at("far/trail/.git/worktrees/feat");
+        fs::create_dir_all(&linked).unwrap();
+        fs::write(linked.join("commondir"), "../..").unwrap();
+        fs::create_dir_all(at("elsewhere/feat")).unwrap();
+        let points = format!("gitdir: {}", linked.display());
+        fs::write(at("elsewhere/feat/.git"), points).unwrap();
+        let listed = join(
+            vec![(id("p1"), "open".into(), s("code/open"), ProjectKind::Git)],
+            Vec::new(),
+            Vec::new(),
+        );
+        let sessions = [
+            "far/trail/src",
+            "elsewhere/feat",
+            "code/open",
+            "far/removed",
+            "scratch/try",
+            "Documents/thesis/ch1",
+            // The worktree is gone, its repository isn't.
+            "gone-wt__worktrees/fix",
+        ];
+        let sessions = (sessions.iter().zip(1..))
+            .map(|(p, at_ms)| (s(p), Harness::Claude, at_ms))
+            .collect();
+        let found: Vec<_> = past(&listed, sessions, Some(&home), &[at("scratch")])
+            .into_iter()
+            .map(|r| (r.path, r.last.unwrap().at_ms))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (s("gone-wt"), 7),
+                (s("Documents/thesis"), 6),
+                (s("far/trail"), 2),
+            ]
+        );
     }
 
     #[test]

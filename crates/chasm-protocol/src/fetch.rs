@@ -700,8 +700,8 @@ pub enum FetchBody {
         /// what each scan found.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         roots: Vec<RepoRoot>,
-        /// While nothing but Home is listed: what the user may mean to
-        /// open or scan, offered rather than listed.
+        /// What the user may mean to open or scan besides, offered rather
+        /// than listed.
         #[serde(default, skip_serializing_if = "Suggestions::is_empty")]
         suggestions: Suggestions,
     },
@@ -2074,12 +2074,13 @@ pub enum RootStatus {
 /// What the user may mean to open or scan, found outside every root.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Suggestions {
-    /// Repositories the harnesses' history ran sessions in, the most
-    /// recent first.
+    /// Every other repository the harnesses' history ran sessions in, the
+    /// most recent first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<Repo>,
     /// Directories with repositories directly inside them, offered as
-    /// project roots while none is configured.
+    /// project roots while none is configured and nothing but Home is
+    /// listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roots: Vec<SuggestedRoot>,
 }
