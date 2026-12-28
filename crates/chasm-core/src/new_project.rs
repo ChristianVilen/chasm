@@ -199,15 +199,13 @@ pub fn tilde(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
-    #[cfg(unix)]
     use std::fs;
 
     use super::*;
 
     #[test]
-    #[cfg(unix)]
     fn a_path_says_what_can_be_made_there() {
         let tmp = tempfile::tempdir().unwrap();
         let home = fs::canonicalize(tmp.path()).unwrap();
