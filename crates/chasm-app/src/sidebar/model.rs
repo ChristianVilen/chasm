@@ -506,6 +506,10 @@ pub struct AgentRow {
     /// every listed worktree.
     pub worktree: Option<WorktreeRef>,
     pub created_ms: i64,
+    /// When it last changed state, as its chasmd tells; see
+    /// [`Self::changed_at_ms`].
+    pub changed_ms: Option<i64>,
+    /// When it was last active, background work included.
     pub last_activity_ms: i64,
     /// The session it is a side chat of, if it is one.
     pub side_chat_of: Option<SessionId>,
@@ -586,12 +590,27 @@ impl AgentRow {
             project: None,
             worktree: None,
             created_ms: s.created_ms,
+            changed_ms: s.changed_ms,
             last_activity_ms: s.last_activity_ms,
             side_chat_of: s.side_chat_of,
             parent: s.parent,
             model: s.model.clone(),
             subagents: s.subagents.clone(),
         }
+    }
+
+    /// When it last changed state, which its background work doesn't as it
+    /// goes on: what its age counts from. Its latest activity where its
+    /// chasmd doesn't say.
+    pub fn changed_at_ms(&self) -> i64 {
+        self.changed_ms.unwrap_or(self.last_activity_ms)
+    }
+
+    /// Whether its turn is over while subagents or commands it started
+    /// work on.
+    pub fn in_background(&self) -> bool {
+        self.status == (SessionStatus::Idle {})
+            && (self.background.is_some() || !self.subagents.is_empty())
     }
 
     /// Whether a prompt on its way has it at work, past what it says of an
@@ -1453,6 +1472,7 @@ pub(crate) mod tests {
             open_request: None,
             open_request_ids: Vec::new(),
             created_ms: i64::from(n),
+            changed_ms: None,
             last_activity_ms: 0,
         })
     }

@@ -60,6 +60,11 @@ struct Saved {
     ended: bool,
     /// Time of the newest evidence of session activity.
     last_activity_ms: i64,
+    /// Time of the newest evidence that changed its [`Standing`]; `None`
+    /// before any, and in a checkpoint from before it was kept, until the
+    /// next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changed_ms: Option<i64>,
     /// Every `user:` item, by the run that first showed it.
     users: BTreeMap<ItemId, u32>,
     /// The rewinds whose cuts the evidence was decoded with, oldest first,
@@ -73,6 +78,42 @@ struct Saved {
     /// which it needs no mapper ([`RunMapper::ends_plainly`]).
     #[serde(default)]
     cut: bool,
+}
+
+/// What of a session its state changes with, as the sidebar sorts by
+/// activity. The progress of background work is no part of it.
+#[derive(PartialEq)]
+struct Standing {
+    turn: Option<chasm_model::TurnId>,
+    /// The request the user is asked first.
+    waits: Option<chasm_model::RequestId>,
+    /// Subagents or commands of the agent's own run.
+    background: bool,
+}
+
+impl Standing {
+    fn of(live: &LiveState) -> Self {
+        let up = matches!(live.run, chasm_model::RunState::Running { .. });
+        Self {
+            turn: match live.turn {
+                TurnState::Running { turn, .. } => Some(turn),
+                TurnState::Idle {} => None,
+            },
+            waits: live.open_requests.first().map(|r| r.id.clone()),
+            background: up
+                && (live.live_subagents().next().is_some()
+                    || live.own_background_tasks().next().is_some()),
+        }
+    }
+
+    /// Whether `self`, which follows `before`, is a change of state: a
+    /// turn's start or end, the start or end of a wait on the user, or the
+    /// end of the last background work.
+    fn changed(&self, before: &Self) -> bool {
+        self.turn != before.turn
+            || self.waits != before.waits
+            || (before.background && !self.background)
+    }
 }
 
 /// A projection taken back to a [`crate::cache::Mark`].
@@ -220,6 +261,14 @@ impl Projector {
 
     pub(crate) fn last_activity_ms(&self) -> i64 {
         self.saved.last_activity_ms
+    }
+
+    /// When the session last changed state: its turn started or ended, a
+    /// wait on the user did, its background work was all done, or its run
+    /// ended other than by an idle stop.
+    pub(crate) fn changed_ms(&self) -> Option<i64> {
+        let ended = || Some(self.live().last_turn_end.as_ref()?.at_ms);
+        self.saved.changed_ms.or_else(ended)
     }
 
     pub(crate) fn shell_activity(&self) -> Option<crate::idle_stop::ShellActivity> {
@@ -423,6 +472,7 @@ impl Projector {
         let run = self.saved.run.expect("a run");
         if !matches!(outcome, RunOutcome::IdleStopped {}) {
             self.saved.last_activity_ms = self.saved.last_activity_ms.max(at_ms);
+            self.saved.changed_ms = self.saved.changed_ms.max(Some(at_ms));
         }
         let driver = self.driver;
         let mut events = self
@@ -487,7 +537,11 @@ impl Projector {
             let left_work = matches!(event, CanonicalEvent::TurnStarted { .. })
                 && self.driver.wakes_for_tasks()
                 && crate::report::left_work(self.live());
+            let before = Standing::of(self.live());
             let updates = self.saved.reducer.apply(ev, event);
+            if Standing::of(self.live()).changed(&before) {
+                self.saved.changed_ms = self.saved.changed_ms.max(Some(ev.at_ms));
+            }
             let live = self.saved.reducer.live();
             if live.last_turn != previous
                 && let TurnState::Running { turn, cause, .. } = &live.turn
@@ -633,6 +687,71 @@ mod tests {
         projector.input(1, init, 100, 1, &mut |_, _| {});
         projector.end(RunOutcome::IdleStopped {}, 200);
         assert_eq!(projector.last_activity_ms(), 0);
+    }
+
+    #[test]
+    fn background_work_changes_no_state_until_it_is_all_done() {
+        let mut p = Projector::new(&Claude);
+        p.begin_run(RunSeq(1));
+        let task = |id: &str| {
+            format!(
+                r#"{{"type":"system","subtype":"task_started","task_id":"{id}","tool_use_id":"toolu_{id}","task_type":"local_agent","description":"look","is_backgrounded":true}}"#
+            )
+        };
+        let done = |id: &str| {
+            format!(
+                r#"{{"type":"system","subtype":"task_notification","task_id":"{id}","status":"completed"}}"#
+            )
+        };
+        let child = |id: &str| {
+            format!(
+                r#"{{"type":"assistant","parent_tool_use_id":"toolu_a","message":{{"id":"m{id}","content":[{{"type":"tool_use","id":"toolu_{id}","name":"Bash","input":{{"command":"ls"}}}}]}}}}"#
+            )
+        };
+        let call = |id: &str| {
+            format!(
+                r#"{{"type":"assistant","parent_tool_use_id":null,"message":{{"id":"m{id}","content":[{{"type":"tool_use","id":"toolu_{id}","name":"Agent","input":{{"description":"look","prompt":"look"}}}}]}}}}"#
+            )
+        };
+        let steps = [
+            (
+                r#"{"type":"system","subtype":"init","model":"m"}"#.to_owned(),
+                None,
+            ),
+            (call("a"), Some(200)),
+            (call("b"), Some(200)),
+            (task("a"), Some(200)),
+            (task("b"), Some(200)),
+            (
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#
+                    .to_owned(),
+                Some(600),
+            ),
+            (child("c"), Some(600)),
+            (child("d"), Some(600)),
+            (done("a"), Some(600)),
+            (done("b"), Some(1000)),
+        ];
+        for (i, (line, changed)) in steps.into_iter().enumerate() {
+            let at_ms = (i as i64 + 1) * 100;
+            let line = format!("{line}\n");
+            p.line(
+                p.cursor().offset,
+                line.as_bytes(),
+                at_ms,
+                None,
+                &mut |_, _| {},
+            );
+            assert_eq!(p.changed_ms(), changed, "{line}");
+            let kept = Projector::restore(&Claude, &p.checkpoint(), |_| Ok(Vec::new()));
+            assert_eq!(kept.unwrap().changed_ms(), changed, "{line}");
+            // An older checkpoint has only the turn's end.
+            if i == 7 {
+                assert_eq!(p.last_activity_ms(), 800);
+                p.saved.changed_ms = None;
+                assert_eq!(p.changed_ms(), Some(600));
+            }
+        }
     }
 
     #[test]

@@ -48,8 +48,8 @@ enum Phase {
         since_ms: i64,
         worked_ms: Option<i64>,
     },
-    /// No turn works: the slot is how long ago `ms` was, and the last
-    /// turn worked `worked_ms`, if known.
+    /// No turn works: the slot is how long ago `ms` was, when the agent
+    /// last changed state, and the last turn worked `worked_ms`, if known.
     Quiet { ms: i64, worked_ms: Option<i64> },
 }
 
@@ -78,11 +78,11 @@ fn phase(row: &AgentRow, now_ms: i64) -> Option<Phase> {
             worked_ms,
         },
         (SessionStatus::Blocked {}, _) => Phase::Waiting {
-            since_ms: cause_ms.unwrap_or(row.last_activity_ms),
+            since_ms: cause_ms.unwrap_or(row.changed_at_ms()),
             worked_ms: None,
         },
         (_, clock) => Phase::Quiet {
-            ms: cause_ms.unwrap_or(row.last_activity_ms),
+            ms: cause_ms.unwrap_or(row.changed_at_ms()),
             worked_ms: match clock {
                 Some(TurnClock::Ended { worked_ms }) => Some(worked_ms),
                 _ => None,
@@ -105,8 +105,9 @@ pub(crate) struct Slot {
 
 /// The time slot of `row`'s line at `now_ms`. Working, it is the turn's
 /// clock in the run colour. Waiting on the user, it is how long it has
-/// waited, in the glyph's colour. Otherwise, how long ago it last did
-/// anything, faint, with how long its last turn worked on hover.
+/// waited, in the glyph's colour. Otherwise, how long ago it last changed
+/// state, faint, with how long its last turn worked on hover: for one whose
+/// background work goes on, how long ago its turn ended.
 pub(crate) fn slot(row: &AgentRow, now_ms: i64) -> Option<Slot> {
     Some(match phase(row, now_ms)? {
         Phase::Working { worked_ms } => Slot {
@@ -138,7 +139,18 @@ pub(crate) fn slot(row: &AgentRow, now_ms: i64) -> Option<Slot> {
         Phase::Quiet { ms, worked_ms } => Slot {
             text: ago(ms, now_ms),
             color: style::faint(),
-            tip: worked_ms.map(|ms| format!("Its last turn worked for {}", duration(ms / SECOND))),
+            tip: {
+                let worked = worked_ms.map(|ms| duration(ms / SECOND));
+                match (row.in_background(), worked) {
+                    (true, Some(worked)) => Some(format!(
+                        "Working in the background since its turn ended · that turn worked for {worked}"
+                    )),
+                    (true, None) => {
+                        Some("Working in the background since its turn ended".to_owned())
+                    }
+                    (false, worked) => worked.map(|w| format!("Its last turn worked for {w}")),
+                }
+            },
         },
     })
 }
@@ -177,6 +189,10 @@ pub(super) fn activity(row: &AgentRow, now_ms: i64) -> Option<String> {
         Phase::Waiting { since_ms, .. } => since(since_ms).map_or_else(
             || "waiting for you since just now".to_owned(),
             |ago| format!("waiting for you for {ago}"),
+        ),
+        Phase::Quiet { ms, .. } if row.in_background() => since(ms).map_or_else(
+            || "working in the background since just now".to_owned(),
+            |ago| format!("working in the background for {ago}"),
         ),
         Phase::Quiet { ms, .. } => since(ms).map_or_else(
             || "last active just now".to_owned(),
@@ -244,6 +260,24 @@ mod tests {
 
     fn slot_text(row: &AgentRow, now: i64) -> String {
         slot(row, now).unwrap().text
+    }
+
+    #[test]
+    fn background_work_counts_from_the_turn_s_end() {
+        let now = DAY;
+        let lead = AgentRow {
+            clock: Some(TurnClock::Ended { worked_ms: MINUTE }),
+            changed_ms: Some(now - 5 * MINUTE),
+            last_activity_ms: now,
+            background: Some("cargo build".into()),
+            ..row(SessionStatus::Idle {})
+        };
+        assert_eq!(slot_text(&lead, now), "5m");
+        assert_eq!(next_change(&lead, now), Some(now + MINUTE));
+        assert_eq!(
+            activity(&lead, now).unwrap(),
+            "working in the background for 5m"
+        );
     }
 
     #[test]

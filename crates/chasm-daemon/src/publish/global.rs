@@ -900,23 +900,26 @@ impl Actor {
             // Facts of a run that is over, read to its end, are whole.
             let mut whole = true;
             let mut finish_due = None;
-            let (mut live, last_activity_ms) = match run {
+            let (mut live, last_activity_ms, state_ms) = match run {
                 Some(run) => {
-                    let (live, stale, last_activity_ms, due) =
+                    let (live, stale, (last_activity_ms, state_ms), due) =
                         cold_live(&db, &cache, session, harness, &run);
                     finish_due = due;
                     if stale {
                         self.stale.push(session);
                     }
                     whole = !stale && matches!(live.run, chasm_model::RunState::Ended { .. });
-                    (live, last_activity_ms)
+                    (live, last_activity_ms, state_ms)
                 }
-                None => (LiveState::default(), 0),
+                None => (LiveState::default(), 0, None),
             };
             if let Some(provider) = &live.provider_session {
                 live.title = agent_titles.get(harness, &profile, provider);
             }
-            let facts = SessionFacts::from_live(&session, &live, created_ms.max(last_activity_ms));
+            let facts = SessionFacts {
+                state_ms,
+                ..SessionFacts::from_live(&session, &live, created_ms.max(last_activity_ms))
+            };
             let control = match controls.as_mut().and_then(|c| c.remove(&id)) {
                 Some(control) => Ok(control),
                 None => crate::command::control(&db, &id),
@@ -1094,6 +1097,7 @@ impl Actor {
                         // Keep activity monotonic across actor loads and replays.
                         facts.last_activity_ms =
                             facts.last_activity_ms.max(entry.facts.last_activity_ms);
+                        facts.state_ms = facts.state_ms.max(entry.facts.state_ms);
                         // Nor does a title the actor couldn't read yet go.
                         if facts.title.is_none() {
                             facts.title.clone_from(&entry.facts.title);
@@ -1780,6 +1784,7 @@ impl Actor {
             open_request_ids: entry.facts.open_request_ids.clone(),
             unprompted: entry.facts.unprompted,
             created_ms: entry.created_ms,
+            changed_ms: entry.facts.changed_ms(),
             last_activity_ms: entry.facts.last_activity_ms.max(entry.created_ms),
         };
         let old = self.index.sessions.get(&id);
@@ -2035,7 +2040,7 @@ fn recovered(shared: &Weak<Shared>) -> impl FnOnce() -> Option<i64> + '_ {
 /// so that only an actor decoding the run's evidence knows its facts for
 /// sure. Short of the end, a turn the checkpoint shows running may have
 /// finished in the evidence after it, so it isn't taken as cut off.
-/// Last, the completed turn whose report its actor is yet to offer, while
+/// Then when it was last active and when it last changed state. Last, the completed turn whose report its actor is yet to offer, while
 /// one is to come: for a run still up or a checkpoint short of its end.
 fn cold_live(
     db: &Connection,
@@ -2043,7 +2048,12 @@ fn cold_live(
     id: SessionId,
     harness: Harness,
     run: &str,
-) -> (LiveState, bool, i64, Option<chasm_model::TurnId>) {
+) -> (
+    LiveState,
+    bool,
+    (i64, Option<i64>),
+    Option<chasm_model::TurnId>,
+) {
     let session = &id.to_string();
     let driver = crate::harness::driver(harness);
     let restored = match cache::checkpoint(cache, session) {
@@ -2054,6 +2064,7 @@ fn cold_live(
     };
     let readable = restored.is_some();
     let mut projector = restored.unwrap_or_else(|| Projector::new(driver));
+    let times = |projector: &Projector| (projector.last_activity_ms(), projector.changed_ms());
     let due = |projector: &Projector| {
         let (report, live) = (projector.report(), projector.live());
         let end = live.last_turn_end.as_ref()?;
@@ -2066,18 +2077,13 @@ fn cold_live(
         return (
             projector.live().clone(),
             !readable,
-            projector.last_activity_ms(),
+            times(&projector),
             due(&projector),
         );
     };
     let cursor = projector.cursor();
     if cursor.run > Some(seq) || (cursor.run == Some(seq) && cursor.ended) {
-        return (
-            projector.live().clone(),
-            false,
-            projector.last_activity_ms(),
-            None,
-        );
+        return (projector.live().clone(), false, times(&projector), None);
     }
     let ended_ms = seal::ended_ms(db, session, run).ok().flatten().unwrap_or(0);
     if cursor.run < Some(seq) {
@@ -2099,5 +2105,5 @@ fn cold_live(
         *cut_turn = None;
         *cut_tasks = false;
     }
-    (live, true, projector.last_activity_ms(), due(&projector))
+    (live, true, times(&projector), due(&projector))
 }

@@ -549,6 +549,7 @@ impl Publisher {
             open_request: None,
             open_request_ids: Vec::new(),
             created_ms: 0,
+            changed_ms: None,
             last_activity_ms: i64::from(n),
         });
         let key = row.key();

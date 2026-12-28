@@ -189,7 +189,14 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unprompted: bool,
     pub created_ms: i64,
-    /// When it was last active: never before it was created, nor before a
+    /// When it last changed state: its turn started or ended, or went on
+    /// after a wait on the user, such a wait began or ended, its background
+    /// work was all done, or its run ended. The progress of background work
+    /// and of a turn leaves it. `None` before any, and from a chasmd that
+    /// doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_ms: Option<i64>,
+    /// When it was last active, background work included: never before it was created, nor before a
     /// prompt that waits for its first run.
     pub last_activity_ms: i64,
 }

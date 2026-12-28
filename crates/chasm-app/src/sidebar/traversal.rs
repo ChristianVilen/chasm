@@ -165,6 +165,7 @@ mod tests {
             project: None,
             worktree: None,
             created_ms: 0,
+            changed_ms: None,
             last_activity_ms: 0,
             side_chat_of: None,
             parent: None,

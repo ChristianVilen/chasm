@@ -1107,7 +1107,7 @@ pub fn side_chats_menu(rows: &[&AgentRow], can_act: bool, now_ms: i64) -> Vec<Me
         };
         MenuItem::action(label, Pick::ReopenSideChat(row.id))
             .enabled(can_act)
-            .detail(super::ago(row.last_activity_ms, now_ms))
+            .detail(super::ago(row.changed_at_ms(), now_ms))
             .icon(glyph.path(), 14.)
             .icon_color(color)
     }));
@@ -2599,6 +2599,7 @@ pub(crate) mod tests {
             project: None,
             worktree: None,
             created_ms: 0,
+            changed_ms: None,
             last_activity_ms: 0,
             side_chat_of: None,
             parent: None,

@@ -465,6 +465,9 @@ pub struct SessionPub {
     pub(crate) held: bool,
     /// The turn whose report the actor offered ([`Control::finish_due`]).
     pub(crate) finish_due: Option<chasm_model::TurnId>,
+    /// When the session last changed state
+    /// ([`Projector::changed_ms`](crate::projector::Projector::changed_ms)).
+    pub(crate) state_ms: Option<i64>,
     facts: Option<SessionFacts>,
     last_facts_at: Option<Instant>,
     facts_due: Option<Instant>,
@@ -547,6 +550,7 @@ impl SessionPub {
             control_unpublished: false,
             held: false,
             finish_due: None,
+            state_ms: None,
             facts: None,
             last_facts_at: None,
             facts_due: None,
@@ -1276,6 +1280,7 @@ impl SessionPub {
             control,
             stopped,
         );
+        facts.state_ms = self.state_ms;
         if let Some(pending) = &self.secret {
             let reason = chasm_protocol::AttentionReason::Secret {};
             facts.status = chasm_protocol::SessionStatus::Blocked {};
@@ -1296,6 +1301,7 @@ impl SessionPub {
         }
         if let Some(previous) = &self.facts {
             facts.last_activity_ms = facts.last_activity_ms.max(previous.last_activity_ms);
+            facts.state_ms = facts.state_ms.max(previous.state_ms);
             if previous.same_state(&facts) {
                 if facts.last_activity_ms == previous.last_activity_ms {
                     return None;

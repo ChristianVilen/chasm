@@ -4171,6 +4171,7 @@ mod tests {
             open_request: None,
             open_request_ids: Vec::new(),
             created_ms: DAY,
+            changed_ms: None,
             last_activity_ms: DAY,
         }));
         let busy = SidebarModel::build_placed(&rows);

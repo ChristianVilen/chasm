@@ -68,6 +68,7 @@
             "completed": false,
             "queued": 0,
             "created_ms": 1764840000000,
+            "changed_ms": 1764850000000,
             "last_activity_ms": 1764850100000,
             "clock": {
               "Ended": {

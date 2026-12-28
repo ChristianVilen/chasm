@@ -99,6 +99,9 @@ pub struct SessionFacts {
     pub open_request_ids: Vec<chasm_model::RequestId>,
     /// When the latest evidence of activity was observed.
     pub last_activity_ms: i64,
+    /// When it last changed state, but for what [`Self::clock`] tells
+    /// ([`Self::changed_ms`]).
+    pub state_ms: Option<i64>,
     /// A turn ended after the latest one the user has seen.
     pub unseen: bool,
     /// The user marked its latest finish unread, which is no news.
@@ -233,6 +236,7 @@ impl SessionFacts {
             open_request: request.map(|r| request_line(&r.req)),
             open_request_ids: live.open_requests.iter().map(|r| r.id.clone()).collect(),
             last_activity_ms: at_ms,
+            state_ms: None,
             unseen: false,
             marked_unread: false,
             completed: completed(live),
@@ -521,6 +525,18 @@ impl SessionFacts {
             .min()
     }
 
+    /// When it last changed state ([`SessionSummary::changed_ms`]).
+    ///
+    /// [`SessionSummary::changed_ms`]: chasm_protocol::SessionSummary::changed_ms
+    pub fn changed_ms(&self) -> Option<i64> {
+        match self.clock {
+            Some(TurnClock::Working { since_ms, .. } | TurnClock::Waiting { since_ms, .. }) => {
+                Some(since_ms)
+            }
+            _ => self.state_ms,
+        }
+    }
+
     /// Whether `other` shows the same state, whenever observed.
     pub fn same_state(&self, other: &Self) -> bool {
         self.status == other.status
@@ -544,6 +560,7 @@ impl SessionFacts {
             && self.generated_title == other.generated_title
             && self.plan_usage == other.plan_usage
             && self.clock == other.clock
+            && self.state_ms == other.state_ms
     }
 
     /// The session's title ([`crate::command::title_over`]).

@@ -25,7 +25,8 @@
 //! project's cards with lines, the main worktree among them, by their
 //! latest line. Projects keep their order. A line is as active as its
 //! agent last changed state ([`agent_activity_ms`]) or as its tab or shell
-//! is new, so output streaming in moves nothing.
+//! is new, so output streaming in moves nothing, nor does the progress of
+//! background work.
 //!
 //! An agent never sent a prompt ([`AgentRow::unprompted`]) goes among its
 //! card's lines as new as it is, but gives its card no activity: opening
@@ -211,12 +212,12 @@ pub enum LineId {
 
 /// When `agent` last changed state, as the sidebar sorts by activity: the
 /// start of its turn's work, or of its wait on the user, while it has
-/// one; else its latest activity, the end of its last turn. Never before
-/// it was created.
+/// one; else the end of its last turn, or of the background work that
+/// outlived it ([`AgentRow::changed_at_ms`]). Never before it was created.
 pub fn agent_activity_ms(agent: &AgentRow) -> i64 {
     let at = match agent.clock {
         Some(TurnClock::Working { since_ms, .. } | TurnClock::Waiting { since_ms, .. }) => since_ms,
-        _ => agent.last_activity_ms,
+        _ => agent.changed_at_ms(),
     };
     at.max(agent.created_ms)
 }
@@ -1537,6 +1538,7 @@ mod tests {
             open_request_ids: Vec::new(),
             stop: None,
             created_ms: 100 - i64::from(n),
+            changed_ms: None,
             last_activity_ms: 1000 + i64::from(n),
         }
     }
@@ -3657,6 +3659,43 @@ mod tests {
         let m = model(&rows);
         let f = FocusModel::build(&m, Some(&v), by_activity(None));
         assert_eq!(names(&f), ["acme", "zeta"]);
+    }
+
+    #[test]
+    fn background_work_moves_no_card_but_a_turn_s_end_does() {
+        // A lead whose turn ended at `ended`, its subagent active at `at`.
+        let lead = |n, cwd, ended, at| {
+            Row::Session(SessionSummary {
+                clock: Some(TurnClock::Ended { worked_ms: 1 }),
+                background: Some("cargo build".into()),
+                changed_ms: Some(ended),
+                last_activity_ms: at,
+                ..summary(n, cwd, SessionStatus::Idle {})
+            })
+        };
+        let v = view(vec![
+            ("/a", vec![window(1, &[agent(1)])]),
+            ("/b", vec![window(2, &[agent(2)])]),
+        ]);
+        let order = |one: Row, two: Row| {
+            let rows: Vec<Row> = project().into_iter().chain([one, two]).collect();
+            let m = model(&rows);
+            let f = FocusModel::build(&m, Some(&v), by_activity(None));
+            paths(&f.projects[0]).join(" ")
+        };
+        for (one, two) in [(5_000, 4_000), (5_000, 6_000), (7_000, 6_000)] {
+            let got = order(lead(1, "/a", 1_000, one), lead(2, "/b", 2_000, two));
+            assert_eq!(got, "/b /a", "{one} {two}");
+        }
+        // 1 works again, then its turn ends.
+        assert_eq!(
+            order(active(1, "/a", 2_500, true), lead(2, "/b", 2_000, 9_000)),
+            "/a /b"
+        );
+        assert_eq!(
+            order(lead(1, "/a", 3_000, 3_000), lead(2, "/b", 2_000, 9_000)),
+            "/a /b"
+        );
     }
 
     #[test]

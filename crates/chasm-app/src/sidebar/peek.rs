@@ -709,7 +709,7 @@ pub fn worker_side(
 /// processes calls it.
 pub fn doing(row: &AgentRow, now_ms: i64) -> String {
     let doing = super::clock::words(row, now_ms).or_else(|| {
-        let ago = (row.last_activity_ms > 0).then(|| super::ago(row.last_activity_ms, now_ms));
+        let ago = (row.changed_at_ms() > 0).then(|| super::ago(row.changed_at_ms(), now_ms));
         let quiet = match (super::has_process(row), ago) {
             (true, Some(ago)) if ago != "now" => format!("idle {ago}"),
             (true, _) => "idle".to_owned(),
@@ -747,9 +747,9 @@ fn surface() -> Div {
 fn card(shown: &Shown, row: &AgentRow, now_ms: i64, idle_stop: super::IdleStop) -> Div {
     let activity = match super::clock::words(row, now_ms) {
         Some(words) => Some(words),
-        None if row.last_activity_ms <= 0 => None,
+        None if row.changed_at_ms() <= 0 => None,
         _ => {
-            let ago = match super::ago(row.last_activity_ms, now_ms) {
+            let ago = match super::ago(row.changed_at_ms(), now_ms) {
                 now if now == "now" => "just now".to_owned(),
                 ago => format!("{ago} ago"),
             };

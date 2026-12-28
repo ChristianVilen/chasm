@@ -1285,6 +1285,7 @@ mod host_tests {
             open_request: None,
             open_request_ids: Vec::new(),
             created_ms: 0,
+            changed_ms: None,
             last_activity_ms: 0,
             usage_limit: None,
         };

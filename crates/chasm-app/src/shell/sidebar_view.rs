@@ -2089,6 +2089,7 @@ pub(crate) mod tests {
                     open_request_ids: Vec::new(),
                     stop: None,
                     created_ms: i64::from(n),
+                    changed_ms: None,
                     last_activity_ms: 1000 + i64::from(n),
                 }));
                 n += 1;
@@ -2799,6 +2800,7 @@ pub(crate) mod tests {
                 open_request: None,
                 open_request_ids: Vec::new(),
                 created_ms: i as i64,
+                changed_ms: None,
                 last_activity_ms: i as i64,
             }));
         }

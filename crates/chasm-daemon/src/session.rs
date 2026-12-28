@@ -1520,6 +1520,7 @@ impl Actor {
             self.reported = Some(reported);
         }
         let at_ms = self.projector().last_activity_ms();
+        self.publish.state_ms = self.projector().changed_ms();
         self.publish.held = self.engine.prompts_held(&self.session);
         if let Some(facts) = self.publish.facts(live, at_ms, db, Instant::now())
             && let Ok(session) = self.session.parse()

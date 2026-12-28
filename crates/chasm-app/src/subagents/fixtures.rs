@@ -565,6 +565,7 @@ impl Scene {
             open_request_ids: Vec::new(),
             stop: None,
             created_ms: 0,
+            changed_ms: None,
             last_activity_ms: STARTED_MS,
         }
     }

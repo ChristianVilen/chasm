@@ -527,6 +527,7 @@ mod tests {
             open_request: None,
             open_request_ids: Vec::new(),
             created_ms,
+            changed_ms: None,
             last_activity_ms: created_ms,
         }
     }

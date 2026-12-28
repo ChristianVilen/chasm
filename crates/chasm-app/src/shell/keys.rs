@@ -1774,7 +1774,7 @@ impl Shell {
             detail: match row.status {
                 SessionStatus::Working {} => "working".to_owned(),
                 SessionStatus::Blocked {} => "waiting".to_owned(),
-                _ => sidebar::ago(row.last_activity_ms, now),
+                _ => sidebar::ago(row.changed_at_ms(), now),
             },
             worker: row.parent.is_some(),
         });
