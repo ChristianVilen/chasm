@@ -17,14 +17,31 @@ pub(crate) fn behind(group: &WorktreeGroup) -> Option<(&UpstreamRow, u64)> {
     Some((upstream, behind))
 }
 
-/// What the count's tooltip says: what a click does, or why it won't.
+/// What the count's tooltip says: what a click does.
 fn tooltip(label: &str, upstream: &UpstreamRow, behind: u64) -> String {
-    let commits = plural(behind as usize, "commit", "commits");
     let name = &upstream.name;
     match upstream.ahead {
-        0 => format!("Update {label}: {commits} behind {name}"),
-        ahead => format!("{label} and {name} have diverged: {ahead} ahead, {behind} behind"),
+        0 => {
+            let commits = plural(behind as usize, "commit", "commits");
+            format!("Update {label}: {commits} behind {name}")
+        }
+        own => format!("Update {label} from {name}: {}", on_top(behind, own)),
     }
+}
+
+/// How an update brings `behind` commits to a branch with `own` of its own.
+pub(crate) fn on_top(behind: u64, own: u64) -> String {
+    format!("{behind} behind, {own} of your own: puts yours on top")
+}
+
+/// What an update from `upstream` would do now, as short as a menu has room
+/// for beside its name; none if nothing is known to come.
+pub(crate) fn update_detail(upstream: &UpstreamRow) -> Option<String> {
+    let behind = upstream.behind.filter(|n| *n > 0)?;
+    Some(match upstream.ahead {
+        0 => format!("{behind} behind"),
+        own => format!("{behind} behind, your {own} on top"),
+    })
 }
 
 /// The line `group`'s card has about its remote branch.
@@ -138,6 +155,21 @@ mod tests {
             failed: false,
             checked_ms: None,
         }
+    }
+
+    #[test]
+    fn the_tip_and_the_menu_say_what_an_update_does() {
+        let tip = |ahead| tooltip("main", &upstream(Some(2), ahead), 2);
+        assert_eq!(tip(0), "Update main: 2 commits behind origin/main");
+        assert_eq!(
+            tip(4),
+            "Update main from origin/main: 2 behind, 4 of your own: puts yours on top"
+        );
+        let detail = |behind, ahead| update_detail(&upstream(behind, ahead));
+        assert_eq!(detail(Some(2), 0).as_deref(), Some("2 behind"));
+        let own = detail(Some(2), 4);
+        assert_eq!(own.as_deref(), Some("2 behind, your 4 on top"));
+        assert_eq!((detail(Some(0), 4), detail(None, 4)), (None, None));
     }
 
     #[test]

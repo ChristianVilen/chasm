@@ -318,6 +318,10 @@ enum Notice {
     /// A rebase stopped at a conflict, left in its worktree, where the
     /// banner offers a terminal.
     RebaseStopped { text: String, worktree: WorktreeRef },
+    /// The own commits of a main checkout's branch conflict with those an
+    /// update would put below them. Nothing changed; the banner offers an
+    /// agent or a terminal there to do it.
+    UpdateConflict(update_main::Conflict),
     /// A merge waits for the user to agree to a rebase under an agent at
     /// work; the banner offers the sheet that asks.
     RebaseBusy(merge::BusyMerge),
@@ -334,6 +338,7 @@ impl Notice {
             }
             Notice::RebaseBusy(asked) => asked.waiting(),
             Notice::UpdateBusy(asked) => asked.waiting(),
+            Notice::UpdateConflict(conflict) => conflict.text(),
         }
     }
 }
@@ -5615,18 +5620,7 @@ impl Shell {
             let tone = if asks { style::wait() } else { style::fail() };
             let action = match &notice {
                 Notice::Failed(_) | Notice::Refused(_) => None,
-                Notice::RebaseStopped { worktree, .. } => {
-                    let worktree = worktree.clone();
-                    Some(
-                        button("rebase-terminal", "Open terminal").on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.notice = None;
-                                this.new_shell(worktree.clone(), cx);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                }
+                Notice::RebaseStopped { .. } => None,
                 Notice::RebaseBusy(asked) => {
                     let asked = asked.clone();
                     Some(
@@ -5634,6 +5628,19 @@ impl Shell {
                             move |this, _: &ClickEvent, _, cx| {
                                 this.notice = None;
                                 this.pending_sheet = Some(PendingSheet::RebaseBusy(asked.clone()));
+                                cx.notify();
+                            },
+                        )),
+                    )
+                }
+                Notice::UpdateConflict(conflict) => {
+                    let conflict = conflict.clone();
+                    Some(
+                        button("ask-to-update", "Ask an agent…").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.notice = None;
+                                let project = conflict.worktree.project.clone();
+                                this.ask_in_main(project, &conflict.prompt(), cx);
                                 cx.notify();
                             },
                         )),
@@ -5650,9 +5657,26 @@ impl Shell {
                     )
                 }
             };
+            let terminal = match &notice {
+                Notice::RebaseStopped { worktree, .. }
+                | Notice::UpdateConflict(update_main::Conflict { worktree, .. }) => {
+                    let worktree = worktree.clone();
+                    Some(
+                        button("rebase-terminal", "Open terminal").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.notice = None;
+                                this.new_shell(worktree.clone(), cx);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                }
+                _ => None,
+            };
             return Some(
                 strip(tone, notice.into_text(), None, cx)
                     .children(action)
+                    .children(terminal)
                     .children(
                         (!asks)
                             .then(|| self.diagnose_button("diagnose", cx))

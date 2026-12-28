@@ -28,11 +28,18 @@ A worktree with no tabs open shows where its branch stands, its latest past sess
 
 When the main checkout's branch is behind the remote branch it tracks, its line in the sidebar says by how much, such as **3 behind**. Click the count to update, or use **Update from origin/main** in the main checkout's menu or **Update main checkout** in the command palette.
 
-Updating fetches the remote branch and moves yours forward to it. It never merges or rebases, and changes nothing when:
+Updating fetches the remote branch and moves yours forward to it. If your branch has commits the remote lacks, they are rebased on top of the new ones, as `git pull --rebase` would. The count's tooltip says so first, such as **2 behind, 4 of your own: puts yours on top**, and so do the menu and the command palette. Merge commits stay merges, your Git hooks and commit signing work as in any rebase, and nothing is pushed.
 
-- **Your branch has commits the remote lacks, and the remote has new ones too.** Rebase or merge it yourself.
-- **It would touch your uncommitted changes.** Changes in other files stay as they are.
+Uncommitted changes in files the new commits don't touch stay as they are. While your commits are rebased, those changes are set aside and then put back.
+
+Updating changes nothing when:
+
+- **Your commits conflict with the remote's.** Chasm names the files and offers to ask an agent to do the rebase, or to open a terminal for you to do it.
+- **The new commits touch files with uncommitted changes.** Commit or discard those changes first.
+- **A merge into the branch is under way.** Try again after it.
 - **The remote can't be reached or needs a sign-in.** Chasm never asks for a password or a key.
+
+Worktrees you started from a commit that was rebased this way still rebase and merge with only their own commits.
 
 If an agent in the main checkout is running a turn or waiting for your answer, Chasm tells you first, as the agent's files would change under it. Choose **Update anyway** to go ahead.
 

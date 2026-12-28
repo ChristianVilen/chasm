@@ -240,24 +240,24 @@ pub fn forks(
 }
 
 /// The commit after which `head`'s own commits start, where rebasing `head`
-/// onto commit `onto` has to name it: `head` has commits of `theirs`, the
-/// remote's copy of the base, that `onto` lacks. Git would take them for
-/// `head`'s and make copies of them.
+/// onto commit `onto` has to name it: `head` has commits of one of `theirs`
+/// ([`chasm_catalog::upstream::not_own`]) that `onto` lacks. Git would take
+/// them for `head`'s and make copies of them.
 pub fn replay_from(
     tools: &Tools,
     dir: &Path,
     head: &str,
     onto: &str,
-    theirs: Option<&str>,
+    theirs: &[String],
     deadline: Option<Instant>,
 ) -> Result<Option<String>, git::Error> {
-    let Some(theirs) = theirs else {
-        return Ok(None);
-    };
-    if has(tools, dir, head, onto, deadline)? {
+    if theirs.is_empty() || has(tools, dir, head, onto, deadline)? {
         return Ok(None);
     }
-    let Some(from) = fork(tools, dir, head, &[onto, theirs], deadline)? else {
+    let bases: Vec<&str> = ([onto].into_iter())
+        .chain(theirs.iter().map(String::as_str))
+        .collect();
+    let Some(from) = fork(tools, dir, head, &bases, deadline)? else {
         return Ok(None);
     };
     Ok((!has(tools, dir, onto, &from, deadline)?).then_some(from))

@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::time::Instant;
 
-use chasm_catalog::Tools;
+use chasm_catalog::{Tools, upstream};
 
 use crate::changeset::{self, Change, Dirty, Entry, File, Kept, Kind, Scan, State};
 use crate::{git, history};
@@ -308,15 +308,15 @@ pub fn go_on(tools: &Tools, top: &Path, scan: &Scan) -> Result<(), git::Error> {
         let args = ["update-index", "--add", "--remove", "-z", "--stdin"];
         git::unlocked(|| git::run_fed(git::leased(tools, top), args, &changed))?;
     }
-    through(tools, top, go_on_once(tools, top))
+    through(tools, top, None, go_on_once(tools, top, None))
 }
 
-fn go_on_once(tools: &Tools, top: &Path) -> Result<(), git::Error> {
+fn go_on_once(tools: &Tools, top: &Path, by: Option<Instant>) -> Result<(), git::Error> {
     finish_pick(tools, top)?;
     let mut cmd = git::leased(tools, top);
     // Each commit keeps its message: git opens no editor for `:`.
     cmd.env("GIT_EDITOR", ":").env("GIT_SEQUENCE_EDITOR", ":");
-    git::run_with(cmd, ["rebase", "--continue"]).map(drop)
+    git::run_with_by(cmd, ["rebase", "--continue"], by).map(drop)
 }
 
 /// Makes the commit git was about to when it died. It applies a commit's
@@ -364,7 +364,13 @@ fn finish_pick(tools: &Tools, top: &Path) -> Result<(), git::Error> {
 /// Takes a rebase that `ended` further where all that stopped it is another
 /// process that had the index locked, as each of its commits locks it. git
 /// then stops with nothing in conflict, and that commit still to be made.
-fn through(tools: &Tools, top: &Path, mut ended: Result<(), git::Error>) -> Result<(), git::Error> {
+/// Git is stopped at `deadline` if given.
+fn through(
+    tools: &Tools,
+    top: &Path,
+    deadline: Option<Instant>,
+    mut ended: Result<(), git::Error>,
+) -> Result<(), git::Error> {
     let mut at = None;
     let mut by = Instant::now() + git::index_wait();
     while let Err(e) = &ended {
@@ -384,7 +390,7 @@ fn through(tools: &Tools, top: &Path, mut ended: Result<(), git::Error>) -> Resu
             break;
         }
         git::index_poll();
-        ended = go_on_once(tools, top);
+        ended = go_on_once(tools, top, deadline);
     }
     ended
 }
@@ -409,7 +415,76 @@ pub fn start(tools: &Tools, top: &Path, onto: &str, from: Option<&str>) -> Resul
         || git::run_leased(tools, top, &args).map(drop),
         || matches!(under_way(tools, top), Ok(None)),
     );
-    through(tools, top, ended)
+    through(tools, top, None, ended)
+}
+
+/// Puts the commits that the branch checked out at `top` has and commit
+/// `onto`, the remote's copy of it, lacks on top of that. Merges among them
+/// stay merges. Hooks and signing run as in any rebase, but git is stopped
+/// at `deadline`, as one of them may wait for an answer.
+pub fn put_on_top(
+    tools: &Tools,
+    top: &Path,
+    onto: &str,
+    deadline: Instant,
+) -> Result<(), git::Error> {
+    let args = [
+        "rebase",
+        "--quiet",
+        "--no-autostash",
+        "--no-update-refs",
+        "--no-autosquash",
+        "--rebase-merges=no-rebase-cousins",
+        "--end-of-options",
+        onto,
+    ];
+    let ended = git::unlocked_while(
+        || {
+            let mut cmd = git::leased(tools, top);
+            cmd.env("GIT_EDITOR", ":")
+                .env("GIT_SEQUENCE_EDITOR", ":")
+                .env("GIT_TERMINAL_PROMPT", "0");
+            git::run_with_by(cmd, args, Some(deadline)).map(drop)
+        },
+        || matches!(under_way(tools, top), Ok(None)),
+    );
+    through(tools, top, Some(deadline), ended)
+}
+
+/// Records that `branch`, which was at commit `before`, had its own commits
+/// put on top of others, up to `after`, so that those of a branch made from
+/// the old ones aren't taken for its own ([`upstream::not_own`]). Forgets
+/// the earlier records once no branch needs any of them: one may lead to
+/// another.
+pub fn record_rewritten(
+    tools: &Tools,
+    top: &Path,
+    branch: &str,
+    before: &str,
+    after: &str,
+    deadline: Instant,
+) -> Result<(), git::Error> {
+    let reference = format!("{}{branch}/{after}", upstream::REWRITTEN);
+    git::run(tools, top, ["update-ref", &reference, before])?;
+    let mut old = upstream::rewritten(tools, top, branch, deadline)?;
+    old.retain(|old| old.reference != reference);
+    let needed = |old: &upstream::Rewritten| {
+        let count = |others: &[&str]| {
+            let args = ["rev-list", "--count", &old.before, "--not", &old.after];
+            git::text_by(tools, top, [&args, others].concat(), Some(deadline))
+        };
+        match (count(&[]), count(&["--branches"])) {
+            (Ok(all), Ok(in_none)) => all != in_none,
+            // Its commits are gone, or git ran out of time.
+            _ => Instant::now() >= deadline,
+        }
+    };
+    if !old.iter().any(needed) {
+        for old in &old {
+            git::run(tools, top, ["update-ref", "-d", &old.reference])?;
+        }
+    }
+    Ok(())
 }
 
 /// Refuses checking out `commit` at `top` if that would write over files

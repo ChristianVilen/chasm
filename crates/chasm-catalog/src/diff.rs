@@ -76,9 +76,9 @@ pub enum Target {
         name: String,
         /// The main branch.
         main: String,
-        /// The commit of the remote's copy of that, if it has more
-        /// ([`upstream::unmerged`]).
-        theirs: Option<String>,
+        /// What else has commits that aren't the branch's own
+        /// ([`upstream::not_own`]).
+        theirs: Vec<String>,
     },
 }
 
@@ -90,16 +90,16 @@ impl Target {
         }
     }
 
-    /// The branch whose remote's copy has commits that aren't the
-    /// worktree's own either.
+    /// The branch [`upstream::not_own`] tells more commits of that aren't
+    /// the worktree's own.
     pub fn branch(&self) -> &str {
         match self {
             Self::Branch(name) | Self::Commit { main: name, .. } => name,
         }
     }
 
-    /// The revisions whose commits aren't the worktree's own, but for those
-    /// of the remote's copy of a [`Self::Branch`].
+    /// The revisions whose commits aren't the worktree's own, but for
+    /// what [`upstream::not_own`] tells of a [`Self::Branch`].
     pub fn revisions(&self) -> Vec<String> {
         let branch = format!("refs/heads/{}", self.branch());
         match self {
@@ -434,11 +434,11 @@ fn committed_ms(tools: &Tools, dir: &Path, commit: &str, deadline: Instant) -> O
     secs.checked_mul(1000)
 }
 
-/// The commits of branches' remote copies that the branches lack
-/// ([`upstream::unmerged`]), read once for all worktrees with the same
+/// What has commits that branches lack and that aren't a worktree's own
+/// ([`upstream::not_own`]), read once for all worktrees with the same
 /// target.
 #[derive(Default)]
-pub(crate) struct Theirs(Mutex<HashMap<String, Option<String>>>);
+pub(crate) struct Theirs(Mutex<HashMap<String, Vec<String>>>);
 
 impl Theirs {
     fn of(
@@ -447,12 +447,12 @@ impl Theirs {
         dir: &Path,
         branch: &str,
         deadline: Instant,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Vec<String>, String> {
         let mut known = self.0.lock().unwrap();
         if let Some(found) = known.get(branch) {
             return Ok(found.clone());
         }
-        let found = upstream::unmerged(tools, dir, branch, deadline)?;
+        let found = upstream::not_own(tools, dir, branch, deadline)?;
         known.insert(branch.to_owned(), found.clone());
         Ok(found)
     }
@@ -518,12 +518,12 @@ impl Catalog {
         }
         let theirs = match target.map(Target::branch).or(main.branch_name()) {
             // Among the target's revisions already.
-            _ if from_commit => None,
+            _ if from_commit => Vec::new(),
             Some(name) => theirs.of(tools, &self.project.root, name, deadline)?,
-            None => None,
+            None => Vec::new(),
         };
         // The base alone tells the branch's commits from one other's.
-        let several = from_commit || theirs.is_some();
+        let several = from_commit || !theirs.is_empty();
         others.extend(theirs);
         // The latest commit HEAD shares with any of them.
         let mut args = vec!["merge-base", "--all", head];

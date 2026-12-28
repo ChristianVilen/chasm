@@ -136,8 +136,9 @@ pub enum GitAct {
     /// Done with [`GitDone::BranchCreated`].
     CreateBranch { name: String, head: String },
     /// Fetches the remote branch that `branch`, checked out, tracks, and
-    /// moves the branch and its files forward to it. Never asks for a
-    /// password. Refused with [`GitRefused::Update`]. Done with
+    /// moves the branch and its files forward to it, with the commits only
+    /// `branch` has put on top. It is done or changes nothing: a conflict
+    /// leaves no rebase behind. Never asks for a password and never pushes. Refused with [`GitRefused::Update`]. Done with
     /// [`GitDone::Updated`].
     Update {
         branch: String,
@@ -219,6 +220,13 @@ pub enum GitDone {
         from: String,
         /// The commits it gained; 0 if it had them all.
         commits: u64,
+        /// The commits of its own that were put on top of those.
+        #[serde(default, skip_serializing_if = "is_default")]
+        own: u64,
+        /// Set if uncommitted changes it set aside meanwhile didn't all go
+        /// back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set_aside: Option<Box<Returned>>,
     },
 }
 
@@ -258,12 +266,12 @@ pub enum GitRefused {
 pub enum UpdateRefused {
     /// The branch tracks no remote branch.
     Untracked { branch: String },
-    /// The branch has `ahead` commits `from` lacks, and lacks `behind`.
-    Diverged {
+    /// The branch's own commits conflict with those of `from` in `files`.
+    /// The branch and its files are as they were.
+    Conflicts {
         branch: String,
         from: String,
-        ahead: u64,
-        behind: u64,
+        files: Vec<String>,
     },
     /// These files have uncommitted changes, and `from` has other ones.
     Uncommitted { from: String, files: Vec<String> },
@@ -287,15 +295,14 @@ impl std::fmt::Display for UpdateRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Untracked { branch } => write!(f, "{branch} tracks no remote branch"),
-            Self::Diverged {
+            Self::Conflicts {
                 branch,
                 from,
-                ahead,
-                behind,
+                files,
             } => write!(
                 f,
-                "{branch} and {from} have diverged, {ahead} ahead and {behind} behind. Rebase or \
-                 merge it yourself"
+                "the commits of {branch} conflict with {from} in {}, so nothing changed",
+                few(files)
             ),
             Self::Uncommitted { from, files } => write!(
                 f,

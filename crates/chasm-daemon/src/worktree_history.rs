@@ -64,7 +64,7 @@ impl Cache {
         catalog: &Catalog,
         base: &str,
         head: &str,
-        theirs: Option<&str>,
+        theirs: &[String],
         deadline: Instant,
     ) -> Option<Vec<String>> {
         let git_dir = catalog.project.git_dir.clone();
@@ -137,9 +137,9 @@ pub(crate) fn fetch(
     let theirs = match (&base, &target) {
         (_, Some(Target::Commit { theirs, .. })) => theirs.clone(),
         (Some(base), _) => {
-            upstream::unmerged(&tools, dir, &base.branch, deadline).map_err(internal)?
+            upstream::not_own(&tools, dir, &base.branch, deadline).map_err(internal)?
         }
-        (None, _) => None,
+        (None, _) => Vec::new(),
     };
 
     let sides = || -> Result<Sides, GitError> {
@@ -163,7 +163,7 @@ pub(crate) fn fetch(
         // Neither's commits are the branch's own.
         let bases: Vec<&str> = ([tip].into_iter())
             .chain(main.as_deref())
-            .chain(theirs.as_deref())
+            .chain(theirs.iter().map(String::as_str))
             .collect();
         let fork_of = |head: &str| {
             let shared = history::forks(&tools, dir, head, &bases, by)?;
@@ -231,8 +231,7 @@ pub(crate) fn fetch(
         let conflicts = scope.spawn(|| match (&tip, &head) {
             (Some(tip), Some(head)) if from_commit || tip == head => Some(Vec::new()),
             (Some(tip), Some(head)) => {
-                let theirs = theirs.as_deref();
-                (shared.histories).conflicts(&tools, &catalog, tip, head, theirs, deadline)
+                (shared.histories).conflicts(&tools, &catalog, tip, head, &theirs, deadline)
             }
             _ => None,
         });

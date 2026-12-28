@@ -1321,14 +1321,11 @@ pub fn worktree_menu(worktree: &WorktreeRef, menu: WorktreeMenu) -> Vec<MenuItem
         // An agent at work is asked about, not a reason not to.
         items.push(match merge_busy {
             Some(why) => disabled(label, Some(why.into()), Pick::UpdateMain),
-            None => {
-                let behind = upstream.behind.filter(|n| *n > 0);
-                item(
-                    label,
-                    behind.map(|n| format!("{n} behind")),
-                    Pick::UpdateMain,
-                )
-            }
+            None => item(
+                label,
+                super::upstream::update_detail(upstream),
+                Pick::UpdateMain,
+            ),
         });
     }
     items.extend([

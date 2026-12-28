@@ -64,13 +64,15 @@ pub fn log(tools: &Tools, project: &Project, worktree: &Worktree, limit: usize) 
         (Some(base), true, Some(_)) => {
             let by = Instant::now() + Duration::from_secs(60);
             let theirs = match base {
-                Target::Branch(name) => upstream::unmerged(tools, path, name, by).ok().flatten(),
-                Target::Commit { .. } => None,
+                Target::Branch(name) => {
+                    upstream::not_own(tools, path, name, by).unwrap_or_default()
+                }
+                Target::Commit { .. } => Vec::new(),
             };
             let bases = base.revisions();
             let mut revs = vec!["HEAD", "--not"];
             revs.extend(bases.iter().map(String::as_str));
-            revs.extend(theirs.as_deref());
+            revs.extend(theirs.iter().map(String::as_str));
             commits(tools, path, &revs, limit).unwrap_or_default()
         }
         _ => Vec::new(),

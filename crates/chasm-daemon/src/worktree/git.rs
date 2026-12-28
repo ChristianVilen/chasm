@@ -1,5 +1,7 @@
 //! What the git tool writes to a worktree ([`GitAct`]), and rebases that
-//! set uncommitted changes aside.
+//! set uncommitted changes aside. An update that puts a branch's own commits
+//! on top of its remote's is one of those, but is never left stopped: what
+//! can't go on is taken back.
 //!
 //! What takes changes out of the files keeps them first, under refs of
 //! [`changeset::PREFIX`] named by the action, and has a `git_ops` row that
@@ -38,6 +40,12 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long git may take to count a branch's commits.
 const COUNT: Duration = Duration::from_secs(60);
 
+/// How long an update may take to put a branch's commits on top of others,
+/// which runs the user's hooks and signs as they set it up.
+fn on_top_limit() -> Duration {
+    chasm_core::test_time::or_env("CHASM_TEST_UPDATE_REBASE_MS", Duration::from_secs(300))
+}
+
 type Done = Result<Created, Rejection>;
 
 /// A `git_ops` row.
@@ -67,6 +75,9 @@ struct Rebase {
     /// HEAD once it was done; none if it wasn't, or not by chasmd.
     after: Option<String>,
     aside: Aside,
+    /// Of an update, how many commits it brings. It is never left stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    update: Option<u64>,
 }
 
 /// The uncommitted changes a rebase found.
@@ -486,23 +497,38 @@ impl Work<'_> {
         if scan.version != seen.version || scan.head.as_ref() != Some(&plan.before) {
             return Err(changed(vec!["the uncommitted changes".into()]));
         }
-        let mut rebase = Rebase {
+        let rebase = Rebase {
             branch: Some(branch),
             before: plan.before.clone(),
             onto: plan.onto,
             target: plan.target,
             after: None,
             aside: Aside::None {},
+            update: None,
         };
         if plan.up_to_date {
             return Ok(self.rebased_as(&rebase, &plan.before, None));
         }
+        let from = plan.from.as_deref();
+        self.rebase_beside(rebase, &scan, |target| {
+            rebasing::start(&self.tools, &self.top, target, from).map_err(|e| e.message)
+        })
+    }
+
+    /// Has `git` rebase what is checked out onto the target of `rebase`
+    /// with the uncommitted changes of `scan` set aside meanwhile.
+    fn rebase_beside(
+        &self,
+        mut rebase: Rebase,
+        scan: &Scan,
+        git: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Done {
         rebasing::keeps_ignored(&self.tools, &self.top, &rebase.target)
             .map_err(|e| failed(e.message))?;
-        let files = rebasing::to_set_aside(&scan);
-        let changes = changeset::to_head(&self.tools, &self.top, Some(&plan.before), &files)
+        let files = rebasing::to_set_aside(scan);
+        let changes = changeset::to_head(&self.tools, &self.top, Some(&rebase.before), &files)
             .map_err(failed)?;
-        if self.scan()?.version != seen.version {
+        if self.scan()?.version != scan.version {
             return Err(changed(vec!["the uncommitted changes".into()]));
         }
         if !files.is_empty() {
@@ -543,10 +569,75 @@ impl Work<'_> {
             return self.set_aside_undone(row).and(Err(e));
         }
         let target = row.rebase().expect("a rebase's").target.clone();
-        let from = plan.from.as_deref();
-        let failure = rebasing::start(&self.tools, &self.top, &target, from).err();
+        let failure = git(&target).err();
         crate::kill_point("git-rebased");
-        self.rebased(row, failure.map(|e| e.message))
+        self.rebased(row, failure)
+    }
+
+    /// Puts the own commits of `branch`, checked out as `scan` says, on top
+    /// of commit `to` of its remote branch `from`, which has `commits` more.
+    fn put_on_top(
+        &self,
+        branch: &str,
+        scan: &Scan,
+        from: String,
+        to: String,
+        commits: u64,
+    ) -> Done {
+        let rebase = Rebase {
+            branch: Some(branch.to_owned()),
+            before: scan.head.clone().unwrap_or_default(),
+            onto: from,
+            target: to,
+            after: None,
+            aside: Aside::None {},
+            update: Some(commits),
+        };
+        self.rebase_beside(rebase, scan, |target| {
+            let by = Instant::now() + on_top_limit();
+            rebasing::put_on_top(&self.tools, &self.top, target, by).map_err(
+                |e| match Instant::now() >= by {
+                    true => "git took too long: a hook or the signing of commits may be \
+                             waiting for an answer"
+                        .into(),
+                    false => e.message,
+                },
+            )
+        })
+    }
+
+    /// Takes back the update of `row`, which stopped at `conflicts` or for
+    /// `failure`.
+    fn take_back(&self, mut row: Row, conflicts: Vec<String>, failure: String) -> Done {
+        // An agent told to go on beside it may have written to the files,
+        // which are kept until the row is pruned.
+        self.forget(&row, "abort");
+        let kept = changeset::keep_files(&self.tools, &self.top, &row.reference("abort"), now_ms());
+        let aborted = kept.and_then(|()| rebasing::abort(&self.tools, &self.top));
+        if let Err(e) = aborted {
+            let top = self.top.display();
+            let message = format!(
+                "{failure}\nIts rebase is still in progress, as taking it back failed: {e}. Run \
+                 `git rebase --abort` in {top}"
+            );
+            return self.settle(row, true, Err(failed(message)));
+        }
+        crate::kill_point("git-aborted");
+        let set_aside = self.returned_exactly(&mut row);
+        if matches!(set_aside, Some(Returned::Kept { .. })) {
+            let message = format!("{failure}\nthe uncommitted changes are still set aside");
+            return self.settle(row, true, Err(failed(message)));
+        }
+        let rebase = row.rebase().expect("a rebase's");
+        let why = match conflicts.is_empty() {
+            true => failed(failure),
+            false => not_updated(UpdateRefused::Conflicts {
+                branch: rebase.branch.clone().unwrap_or_default(),
+                from: rebase.onto.clone(),
+                files: conflicts,
+            }),
+        };
+        self.settle(row, true, Err(why))
     }
 
     /// Puts back changes set aside for a rebase that never began. No
@@ -570,11 +661,21 @@ impl Work<'_> {
     fn own_commits(&self, rebase: &Rebase, head: &str) -> Option<u64> {
         let by = Instant::now() + Duration::from_secs(60);
         let (tools, top) = (&self.tools, &self.top);
-        let theirs = chasm_catalog::upstream::unmerged(tools, top, &rebase.onto, by).ok()?;
-        landing::commits_beyond(tools, top, &rebase.target, head, theirs.as_deref())
+        let theirs = chasm_catalog::upstream::not_own(tools, top, &rebase.onto, by).ok()?;
+        landing::commits_beyond(tools, top, &rebase.target, head, &theirs)
     }
 
     fn rebased_as(&self, rebase: &Rebase, head: &str, set_aside: Option<Returned>) -> Created {
+        if let Some(commits) = rebase.update {
+            let kept = set_aside.filter(|r| matches!(r, Returned::Kept { .. }));
+            return Created::Git(GitDone::Updated {
+                branch: rebase.branch.clone().unwrap_or_default(),
+                from: rebase.onto.clone(),
+                commits,
+                own: self.own_commits(rebase, head).unwrap_or(0),
+                set_aside: kept.map(Box::new),
+            });
+        }
         Created::Rebased {
             branch: rebase.branch.clone().unwrap_or_default(),
             onto: rebase.onto.clone(),
@@ -602,6 +703,9 @@ impl Work<'_> {
         let rebase = row.rebase_mut();
         if under_way {
             let conflicts = unmerged(&scan);
+            if rebase.update.is_some() {
+                return self.take_back(row, conflicts, failure);
+            }
             let result = match conflicts.is_empty() {
                 true => failed(format!("{failure}\nthe rebase is still in progress")),
                 false => Rejection::RebaseStopped {
@@ -618,6 +722,18 @@ impl Work<'_> {
         let onto = merge::is_ancestor(&self.tools, &self.top, &rebase.target, &head, by);
         if here && onto == Some(true) {
             rebase.after = Some(head.clone());
+            if let (Some(_), Some(branch)) = (rebase.update, &rebase.branch)
+                && let Err(e) = rebasing::record_rewritten(
+                    &self.tools,
+                    &self.top,
+                    branch,
+                    &rebase.before,
+                    &head,
+                    by,
+                )
+            {
+                eprintln!("chasmd: cannot record which commits of {branch} were rewritten: {e}");
+            }
             let set_aside = match rebase.aside {
                 Aside::Kept {} => {
                     if let Err(e) = self.at(&mut row, Step::PutBackLast) {
@@ -828,6 +944,7 @@ impl Work<'_> {
         let known = rows.into_iter().find(|row| {
             row.rebase().is_some_and(|r| {
                 r.after.is_none()
+                    && r.update.is_none()
                     && (&r.branch, &r.before, &r.target) == (&branch, &before, &target)
             })
         });
@@ -839,6 +956,7 @@ impl Work<'_> {
                 target,
                 after: None,
                 aside: Aside::None {},
+                update: None,
             }))
         });
         Ok((row, scan))
@@ -1202,11 +1320,12 @@ pub(crate) fn rebase(
 enum Ahead {
     /// It has every commit of the remote's `from`.
     None { from: String },
-    /// It moves `commits` forward to `to`.
+    /// It gets `commits` more, up to `to`, below the `own` ones it has.
     By {
         from: String,
         to: String,
         commits: u64,
+        own: u64,
     },
 }
 
@@ -1227,16 +1346,15 @@ fn ahead(tools: &Tools, dir: &Path, branch: &str) -> Result<Ahead, Rejection> {
     let from = up.of.name();
     match (up.behind, up.ahead) {
         (0, _) => Ok(Ahead::None { from }),
-        (commits, 0) => {
+        (commits, own) => {
             let to = chasm_catalog::upstream::tip(tools, dir, &up.of, by).map_err(failed)?;
-            Ok(Ahead::By { from, to, commits })
+            Ok(Ahead::By {
+                from,
+                to,
+                commits,
+                own,
+            })
         }
-        (behind, ahead) => Err(not_updated(UpdateRefused::Diverged {
-            branch: branch.to_owned(),
-            from,
-            ahead,
-            behind,
-        })),
     }
 }
 
@@ -1290,6 +1408,8 @@ fn update(
             branch: branch.to_owned(),
             from,
             commits,
+            own: 0,
+            set_aside: None,
         })
     };
     // An agent at work is no matter if nothing moves.
@@ -1305,17 +1425,29 @@ fn update(
         if on != branch {
             return Err(changed(vec!["HEAD".into()]));
         }
-        let (from, to, commits) = match ahead(&w.tools, &w.top, branch)? {
+        let (from, to, commits, own) = match ahead(&w.tools, &w.top, branch)? {
             Ahead::None { from } => return Ok(updated(from, 0)),
-            Ahead::By { from, to, commits } => (from, to, commits),
+            Ahead::By {
+                from,
+                to,
+                commits,
+                own,
+            } => (from, to, commits, own),
         };
-        let moves = landing::changed_paths(&w.tools, &w.top, head, &to).map_err(failed)?;
+        let by = Some(Instant::now() + COUNT);
+        let since = history::fork(&w.tools, &w.top, head, &[&to], by)
+            .map_err(|e| failed(e.message))?
+            .ok_or_else(|| failed(format!("{branch} and {from} have no commit in common")))?;
+        let moves = landing::changed_paths(&w.tools, &w.top, &since, &to).map_err(failed)?;
         let files: Vec<String> = (scan.files.iter())
             .filter(|f| moves.contains(&f.path))
             .map(|f| f.path.clone())
             .collect();
         if !files.is_empty() {
             return Err(not_updated(UpdateRefused::Uncommitted { from, files }));
+        }
+        if own > 0 {
+            return w.put_on_top(branch, &scan, from, to, commits);
         }
         landing::fast_forward(&w.tools, &w.top, &to).map_err(failed)?;
         crate::kill_point("git-updated");

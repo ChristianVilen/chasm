@@ -6,11 +6,12 @@
         "reason": {
           "Git": {
             "Update": {
-              "Diverged": {
+              "Conflicts": {
                 "branch": "main",
                 "from": "origin/main",
-                "ahead": 2,
-                "behind": 3
+                "files": [
+                  "src/main.rs"
+                ]
               }
             }
           }

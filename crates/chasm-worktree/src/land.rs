@@ -230,8 +230,8 @@ impl PreparedLand {
                 if attempt == 0 {
                     (ctx.on_line)(&format!("rebasing {branch} onto {target}"));
                 }
-                let theirs = theirs(tools, dir, &target).map_err(fail)?;
-                let from = replay_from(tools, dir, &source, &before, theirs.as_deref())?;
+                let not_own = not_own(tools, dir, &target).map_err(fail)?;
+                let from = replay_from(tools, dir, &source, &before, &not_own)?;
                 let then = Some("then merge again");
                 rebase_onto(tools, dir, &before, from.as_deref(), then)?;
                 if target_moved {
@@ -283,7 +283,7 @@ impl PreparedLand {
         }
         let theirs = theirs(tools, dir, &target).map_err(fail)?;
         if let Some(theirs) = &theirs
-            && let Some(more) = commits_beyond(tools, dir, &before, theirs, None)
+            && let Some(more) = commits_beyond(tools, dir, &before, theirs, &[])
             && ancestor(theirs, &after)?
         {
             let s = if more == 1 { "" } else { "s" };
@@ -503,11 +503,11 @@ pub fn merge(
             return Err(MergeRefused::Conflict { into, conflicts });
         }
     };
-    let theirs = landed.theirs.as_deref();
+    let theirs = landed.theirs.as_slice();
     let commits = commits_beyond(tools, &project.root, &landed.before, &landed.after, theirs);
     let mut log = vec!["log", "--reverse", "--format=%s", &landed.after];
     log.extend(["--not", &landed.before]);
-    log.extend(theirs);
+    log.extend(theirs.iter().map(String::as_str));
     let subjects = git::maybe(tools, &project.root, log)
         .ok()
         .flatten()
@@ -570,8 +570,8 @@ pub struct Targets<'a> {
     parents: Option<HashMap<String, String>>,
     bases: HashMap<String, StandsFor>,
     mains: HashMap<Option<String>, String>,
-    /// By main branch, the commit of its remote's copy if that has more.
-    theirs: HashMap<String, Option<String>>,
+    /// By main branch, [`upstream::not_own`].
+    theirs: HashMap<String, Vec<String>>,
     /// By recorded base and main branch.
     commits: HashMap<(String, String), Option<Target>>,
 }
@@ -706,8 +706,8 @@ impl<'a> Targets<'a> {
         Ok(main)
     }
 
-    /// The commit that recorded base `base` names, unless branch `main` or
-    /// the remote's copy of it has that.
+    /// The commit that recorded base `base` names, unless branch `main`
+    /// has that, or something else whose commits aren't a branch's own.
     fn commit(
         &mut self,
         base: String,
@@ -723,7 +723,7 @@ impl<'a> Targets<'a> {
             Some(known) => known.clone(),
             None => {
                 let by = deadline.unwrap_or_else(|| Instant::now() + COMPARE);
-                let found = upstream::unmerged(tools, root, main, by)?;
+                let found = upstream::not_own(tools, root, main, by)?;
                 self.theirs.insert(main.to_owned(), found.clone());
                 found
             }
@@ -736,7 +736,7 @@ impl<'a> Targets<'a> {
         let mut args = vec!["rev-list", "--max-count=1"];
         args.extend((!hash).then_some("--ignore-missing"));
         args.extend(["--not", &branch]);
-        args.extend(theirs.as_deref());
+        args.extend(theirs.iter().map(String::as_str));
         // The second `--not` ends the first.
         args.extend(["--not", "--end-of-options", &rev, "--"]);
         let short = |oid: &str| oid.get(..SHORT).unwrap_or(oid).to_owned();
@@ -908,13 +908,18 @@ fn theirs(tools: &Tools, dir: &Path, target: &str) -> Result<Option<String>, Str
     upstream::unmerged(tools, dir, target, Instant::now() + COMPARE)
 }
 
+/// [`upstream::not_own`], of the branch `target` names.
+fn not_own(tools: &Tools, dir: &Path, target: &str) -> Result<Vec<String>, String> {
+    upstream::not_own(tools, dir, target, Instant::now() + COMPARE)
+}
+
 /// [`history::replay_from`], for a rebase about to run.
 fn replay_from(
     tools: &Tools,
     dir: &Path,
     head: &str,
     onto: &str,
-    theirs: Option<&str>,
+    theirs: &[String],
 ) -> Result<Option<String>, StepError> {
     let by = Some(Instant::now() + COMPARE);
     history::replay_from(tools, dir, head, onto, theirs, by).map_err(|e| fail(e.message))
@@ -1054,9 +1059,9 @@ pub struct RebasePlan {
     pub before: String,
     /// HEAD has `target` already.
     pub up_to_date: bool,
-    /// The commit of the remote's copy of `onto`, if that has commits
-    /// `onto` lacks.
-    pub theirs: Option<String>,
+    /// What else has commits that aren't the branch's own
+    /// ([`upstream::not_own`]).
+    pub theirs: Vec<String>,
     /// Only the commits after this one are HEAD's own to rebase
     /// ([`history::replay_from`]).
     pub from: Option<String>,
@@ -1103,8 +1108,8 @@ pub fn rebase_plan(
     let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let up_to_date = merge::is_ancestor(tools, dir, &target, &before, by)
         .ok_or_else(|| fail("git couldn't tell how the two relate"))?;
-    let theirs = theirs(tools, dir, &onto).map_err(fail)?;
-    let from = replay_from(tools, dir, &before, &target, theirs.as_deref())?;
+    let theirs = not_own(tools, dir, &onto).map_err(fail)?;
+    let from = replay_from(tools, dir, &before, &target, &theirs)?;
     Ok(RebasePlan {
         branch,
         onto,
@@ -1116,17 +1121,17 @@ pub fn rebase_plan(
     })
 }
 
-/// The commits `head` has beyond `base` and `theirs`, the remote's copy of
-/// it, if git can count them.
+/// The commits `head` has beyond `base` and `theirs`, if git can count
+/// them.
 pub fn commits_beyond(
     tools: &Tools,
     dir: &Path,
     base: &str,
     head: &str,
-    theirs: Option<&str>,
+    theirs: &[String],
 ) -> Option<u64> {
-    let others = [base].into_iter().chain(theirs);
-    commits_not_in(tools, dir, head, others.map(str::to_owned))
+    let others = [base.to_owned()].into_iter().chain(theirs.iter().cloned());
+    commits_not_in(tools, dir, head, others)
 }
 
 /// The commits `head` has that none of `others` has, if git can count them.
@@ -1163,7 +1168,7 @@ pub fn rebase(
         from,
     } = rebase_plan(tools, project, worktree, onto)?;
     ensure_clean(tools, dir, branch.as_deref(), "it").map_err(fail)?;
-    let count = |head: &str| commits_beyond(tools, dir, &target, head, theirs.as_deref());
+    let count = |head: &str| commits_beyond(tools, dir, &target, head, &theirs);
     if up_to_date {
         return Ok(Rebased {
             branch,

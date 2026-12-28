@@ -1,11 +1,12 @@
 //! Bringing a project's main checkout up to date with the remote branch it
 //! tracks: chasmd fetches it and moves the branch and its files forward,
-//! and a toast says so, or the banner why it didn't. While an agent works
+//! with the commits only the branch has on top, and a toast says so, or the
+//! banner why it didn't. While an agent works
 //! there the banner asks first, as its files would change under it.
 
 use super::*;
 use crate::fmt::plural;
-use chasm_protocol::{BusyAgent, GitAct, GitDone};
+use chasm_protocol::{BusyAgent, GitAct, GitDone, GitRefused, Returned, UpdateRefused};
 
 /// An update chasmd is running.
 pub(super) struct Updating {
@@ -32,6 +33,59 @@ impl BusyUpdate {
     }
 }
 
+/// An update chasmd took back, as the commits of `branch` conflict with
+/// those of its remote branch `from` in `files`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Conflict {
+    pub(super) worktree: WorktreeRef,
+    branch: String,
+    from: String,
+    files: Vec<String>,
+}
+
+impl Conflict {
+    /// It, as the banner says it.
+    pub(super) fn text(&self) -> String {
+        format!(
+            "Couldn't update {}: its commits conflict with {}{}. Nothing changed.",
+            self.branch,
+            self.from,
+            super::merge::in_files(&self.files)
+        )
+    }
+
+    /// What asks an agent to do the update.
+    pub(super) fn prompt(&self) -> String {
+        let Self { branch, from, .. } = self;
+        let files: Vec<String> = self.files.iter().map(|f| format!("- {f}")).collect();
+        format!(
+            "Rebase {branch} onto {from} here, in the main checkout, with `git rebase \
+             --rebase-merges {from}`. It stops at a conflict in these files:\n\n{}\n\n\
+             Resolve the conflicts so that what both sides meant is kept, and finish the rebase. \
+             Keep my uncommitted changes, if there are any, and don't push.",
+            files.join("\n")
+        )
+    }
+}
+
+/// What a finished update says.
+fn updated(branch: &str, from: &str, commits: u64, own: u64, kept: bool) -> String {
+    if commits == 0 {
+        return format!("{branch} has every commit of {from}.");
+    }
+    let mut said = format!(
+        "Updated {branch}, {} from {from}",
+        plural(commits as usize, "commit", "commits")
+    );
+    if own > 0 {
+        said += &format!(", {own} of your own on top");
+    }
+    if kept {
+        said += ", changes still set aside";
+    }
+    said + "."
+}
+
 impl Shell {
     /// The main checkout of the selected worktree's project.
     fn main_checkout(&self) -> Option<(WorktreeRef, &crate::sidebar::model::WorktreeGroup)> {
@@ -45,10 +99,19 @@ impl Shell {
         Some((worktree, main))
     }
 
-    /// The remote branch `update-main` updates from.
+    /// The remote branch `update-main` updates from, and what that does if
+    /// the checkout has commits of its own.
     pub(super) fn update_source(&self) -> Option<String> {
         let (_, main) = self.main_checkout()?;
-        Some(main.upstream.as_ref()?.name.clone())
+        let upstream = main.upstream.as_ref()?;
+        let name = &upstream.name;
+        Some(match (upstream.behind, upstream.ahead) {
+            (Some(behind @ 1..), own @ 1..) => {
+                let does = crate::sidebar::upstream::on_top(behind, own);
+                format!("{name} ({does})")
+            }
+            _ => name.clone(),
+        })
     }
 
     /// Why the project's main checkout can't be updated now; `None` if it
@@ -116,17 +179,13 @@ impl Shell {
                         branch,
                         from,
                         commits,
+                        own,
+                        set_aside,
                     })),
                 ..
             } => {
-                let said = match *commits {
-                    0 => format!("{branch} has every commit of {from}."),
-                    n => format!(
-                        "Updated {branch}, {} from {from}.",
-                        plural(n as usize, "commit", "commits")
-                    ),
-                };
-                self.toast(said, None, cx);
+                let kept = matches!(set_aside.as_deref(), Some(Returned::Kept { .. }));
+                self.toast(updated(branch, from, *commits, *own, kept), None, cx);
             }
             ActResult::Done { .. } => {}
             ActResult::Rejected {
@@ -143,13 +202,33 @@ impl Shell {
                     busy,
                 }));
             }
+            ActResult::Rejected {
+                reason:
+                    Rejection::Git(GitRefused::Update(UpdateRefused::Conflicts {
+                        branch,
+                        from,
+                        files,
+                    })),
+            } => {
+                self.notice = Some(Notice::UpdateConflict(Conflict {
+                    worktree,
+                    branch: branch.clone(),
+                    from: from.clone(),
+                    files: files.clone(),
+                }));
+            }
             ActResult::Rejected { reason } => {
                 let host = self.host.id();
                 let on = match HostRegistry::try_global(cx).filter(|_| !host.is_local()) {
                     Some(hosts) => format!(" on {}", hosts.read(cx).host_display_name(host)),
                     None => String::new(),
                 };
-                let why = describe(reason);
+                let why = match reason {
+                    Rejection::WorktreeBusy {} => {
+                        "a merge or another change to it is under way, try again after it".into()
+                    }
+                    _ => describe(reason),
+                };
                 let why = why.trim_end_matches('.');
                 self.notice = Some(Notice::Failed(format!(
                     "Couldn't update {label}{on}: {why}."
@@ -271,11 +350,17 @@ mod tests {
     }
 
     fn updated(commits: u64) -> ActResult {
+        updated_with(commits, 0)
+    }
+
+    fn updated_with(commits: u64, own: u64) -> ActResult {
         ActResult::Done {
             created: Some(Created::Git(GitDone::Updated {
                 branch: "main".into(),
                 from: "origin/main".into(),
                 commits,
+                own,
+                set_aside: None,
             })),
             draft_rev: None,
         }
@@ -332,6 +417,53 @@ mod tests {
             let why = "The main checkout's branch tracks no remote branch.";
             assert_eq!(s.update_blocked(), Some(why));
         });
+    }
+
+    /// How the shell's update-main and the row do it with commits of its own.
+    #[gpui::test]
+    fn commits_of_its_own_go_on_top_without_a_question(cx: &mut TestAppContext) {
+        let upstream = behind(2).map(|up| UpstreamRow { ahead: 4, ..up });
+        let (shell, hub, cx) = shown(cx, upstream);
+        shell.read_with(cx, |s, _| {
+            let does = "origin/main (2 behind, 4 of your own: puts yours on top)";
+            assert_eq!(s.update_source().as_deref(), Some(does));
+        });
+        click(COUNT, cx);
+        let id = updates(&hub, cx)[0].0;
+        assert_eq!(banner(&shell, cx), None);
+        ack(&hub, id, updated_with(2, 4), cx);
+        shell.read_with(cx, |s, _| {
+            let said: Vec<_> = s.toasts.toasts.iter().map(|t| t.text.clone()).collect();
+            let want = "Updated main, 2 commits from origin/main, 4 of your own on top.";
+            assert_eq!(said, [want]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_conflict_names_the_files_and_offers_an_agent_and_a_terminal(cx: &mut TestAppContext) {
+        let (shell, hub, cx) = shown(cx, behind(2));
+        click(COUNT, cx);
+        let id = updates(&hub, cx)[0].0;
+        let refused = UpdateRefused::Conflicts {
+            branch: "main".into(),
+            from: "origin/main".into(),
+            files: vec!["Cargo.toml".into()],
+        };
+        let reason = Rejection::Git(GitRefused::Update(refused));
+        ack(&hub, id, ActResult::Rejected { reason }, cx);
+        assert_eq!(
+            banner(&shell, cx).unwrap(),
+            "Couldn't update main: its commits conflict with origin/main in Cargo.toml. \
+             Nothing changed."
+        );
+        assert!(cx.debug_bounds("rebase-terminal").is_some());
+        let prompt = shell.read_with(cx, |s, _| match &s.notice {
+            Some(Notice::UpdateConflict(conflict)) => conflict.prompt(),
+            other => panic!("{other:?}"),
+        });
+        assert!(prompt.contains("- Cargo.toml"), "{prompt}");
+        click("ask-to-update", cx);
+        assert_eq!(banner(&shell, cx), None);
     }
 
     #[gpui::test]

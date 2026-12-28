@@ -107,7 +107,8 @@ pub struct State {
     /// The selected worktree's base, which `rebase-worktree` rebases onto
     /// and `merge-worktree` merges into.
     pub base: Option<String>,
-    /// The remote branch `update-main` updates the main checkout from.
+    /// The remote branch `update-main` updates the main checkout from, and
+    /// what that does if the checkout has commits of its own.
     pub update_source: Option<String>,
     /// The finished turn of the session `toggle-read` acts on is unread,
     /// so it marks it read.

@@ -270,7 +270,7 @@ pub fn list(tools: &Tools, project: &Project, worktrees: &[Worktree]) -> Vec<Ent
         .collect()
 }
 
-/// Commits `branch` has beyond `base` and the remote's copy of it, and
+/// Commits `branch` has beyond `base` and what else isn't its own, and
 /// `base` beyond `branch`: none for a commit it started from, which gets no
 /// more.
 pub(crate) fn counts(
@@ -299,11 +299,11 @@ pub(crate) fn counts(
     let behind = n.next().flatten();
     let ahead = n.next().flatten();
     let by = Instant::now() + Duration::from_secs(60);
-    match upstream::unmerged(tools, root, base, by) {
-        Ok(None) => (ahead, behind),
-        Ok(Some(theirs)) if ahead != Some(0) => {
+    match upstream::not_own(tools, root, base, by) {
+        Ok(theirs) if !theirs.is_empty() && ahead != Some(0) => {
             let (base, branch) = (format!("refs/heads/{base}"), format!("refs/heads/{branch}"));
-            let args = ["rev-list", "--count", &branch, "--not", &base, &theirs];
+            let mut args = vec!["rev-list", "--count", &branch, "--not", &base];
+            args.extend(theirs.iter().map(String::as_str));
             let own = git::text(tools, root, args).ok();
             (own.and_then(|n| n.parse().ok()), behind)
         }

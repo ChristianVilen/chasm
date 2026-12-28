@@ -54,8 +54,8 @@ pub(crate) struct SidesKey {
     pub tip: Option<String>,
     /// The main branch's commit, for a base that is a commit.
     pub main: Option<String>,
-    /// The remote's copy of the base, where it has more.
-    pub theirs: Option<String>,
+    /// What else has commits that aren't the branch's own.
+    pub theirs: Vec<String>,
     pub head: Option<String>,
     /// HEAD before the rebase under way.
     pub before: Option<String>,
