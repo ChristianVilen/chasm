@@ -365,6 +365,23 @@ fn scroll_within(top: f32, max: f32, dy: f32) -> (f32, f32) {
     (next, used)
 }
 
+/// Has a list that scrolled up by `event` leave its end for good, however
+/// little it moved: a list following its end would go back to one within
+/// `END_SNAP` on its next layout, so a slow swipe would never get away. Call
+/// it once the list has handled the event, as a handler around it does.
+/// [`ListBounce`] does this itself.
+pub fn leave_end(list: &ListState, event: &ScrollEvent, window: &Window) {
+    let viewport = list.viewport_bounds().size;
+    let delta = event.delta.pixel_delta(window.line_height(), viewport);
+    if delta.y <= px(0.) || list.is_following_tail() {
+        return;
+    }
+    let past_snap = list.max_offset_for_scrollbar().y - px(END_SNAP + 0.5);
+    if past_snap > px(0.) && -list.scroll_px_offset_for_scrollbar().y > past_snap {
+        list.set_offset_from_scrollbar(point(px(0.), -past_snap));
+    }
+}
+
 /// Wraps a list, takes over its trackpad input and stretches it at both ends.
 /// Wheel notches, and every scroll under Reduce Motion, reach the list (or a
 /// scroller inside it) as usual and never stretch it.
@@ -378,7 +395,6 @@ pub struct ListBounce {
     id: ElementId,
     state: Rc<RefCell<Bounce>>,
     list: ListState,
-    padding: Pixels,
     on_scroll: Option<ScrollHandler>,
     child: AnyElement,
 }
@@ -396,17 +412,9 @@ impl ListBounce {
             id: id.into(),
             state,
             list,
-            padding: px(0.),
             on_scroll: None,
             child: child.into_any_element(),
         }
-    }
-
-    /// The list's vertical padding, top and bottom together. The list scrolls
-    /// through it, but its scrollbar offsets leave it out.
-    pub fn padding(mut self, padding: Pixels) -> Self {
-        self.padding = padding;
-        self
     }
 
     /// Calls `handler` when trackpad input moves the list or stretches it.
@@ -477,13 +485,20 @@ impl Element for ListBounce {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let hitbox = hitbox.id;
+        // Registered before the list's own handler, so it runs after it, for
+        // what is left to the list below.
+        let list = self.list.clone();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, _| {
+            if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                leave_end(&list, event, window);
+            }
+        });
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             self.child.paint(window, cx);
         });
-        let hitbox = hitbox.id;
         let state = self.state.clone();
         let list = self.list.clone();
-        let padding = f32::from(self.padding);
         let height = f32::from(bounds.size.height);
         let view = window.current_view();
         let on_scroll = self.on_scroll.clone();
@@ -515,7 +530,7 @@ impl Element for ListBounce {
             }
             let moved = Cell::new(false);
             let scroll = |dy: f32| {
-                let max = f32::from(list.max_offset_for_scrollbar().y) + padding;
+                let max = f32::from(list.max_offset_for_scrollbar().y);
                 // At its end the list may report an offset past its range.
                 let top = if list.is_following_tail() || list.is_scrolled_to_end() == Some(true) {
                     max
@@ -641,5 +656,102 @@ mod tests {
         settle(&mut bounce, now);
         assert_eq!(bounce.offset(), 0.);
         assert!(!bounce.release());
+    }
+
+    /// How a list following its end gets its scrolling.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Way {
+        Bounced,
+        Reduced,
+        Plain,
+    }
+
+    struct Tail {
+        way: Way,
+        list: ListState,
+        bounce: Rc<RefCell<Bounce>>,
+        /// The last row's height, which grows as an agent streams.
+        last: f32,
+    }
+
+    impl gpui::Render for Tail {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _, div};
+            let last = self.last;
+            let rows = gpui::list(self.list.clone(), move |ix, _, _| {
+                let height = if ix == 13 { last } else { 50. };
+                div().h(px(height)).w_full().into_any_element()
+            })
+            .size_full()
+            .pb(px(24.));
+            let list = self.list.clone();
+            match self.way {
+                Way::Plain => div()
+                    .size_full()
+                    .on_scroll(move |event, window, _| leave_end(&list, event, window))
+                    .child(rows),
+                _ => div().size_full().child(ListBounce::new(
+                    "bounce",
+                    self.bounce.clone(),
+                    list,
+                    rows,
+                )),
+            }
+        }
+    }
+
+    /// A frame is drawn after each small packet, as on a trackpad.
+    #[gpui::test]
+    fn a_slow_swipe_leaves_the_end_and_adds_up(cx: &mut gpui::TestAppContext) {
+        use gpui::{FollowMode, ListAlignment};
+        for way in [Way::Bounced, Way::Reduced, Way::Plain] {
+            cx.update(|cx| cx.set_reduce_motion(way == Way::Reduced));
+            let (view, mut cx) = cx.add_window_view(|_, _| {
+                let list = ListState::new(14, ListAlignment::Bottom, px(600.));
+                list.set_follow_mode(FollowMode::Tail);
+                Tail {
+                    way,
+                    list,
+                    bounce: Rc::default(),
+                    last: 50.,
+                }
+            });
+            let cx = &mut cx;
+            cx.simulate_resize(gpui::size(px(400.), px(300.)));
+            cx.run_until_parked_with_frame();
+            let list = view.read_with(cx, |view, _| view.list.clone());
+            let swipe = |cx: &mut gpui::VisualTestContext, dy: f32| {
+                cx.simulate_event(ScrollEvent {
+                    position: point(px(200.), px(150.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                });
+                cx.run_until_parked_with_frame();
+            };
+            let top = || -f32::from(list.scroll_px_offset_for_scrollbar().y);
+            assert!(list.is_following_tail(), "{way:?}");
+            // 14 rows, the first growth and the padding, in a window of 300.
+            let end = 14. * 50. + 10. + 24. - 300.;
+            for n in 0..30 {
+                // The last row grows meanwhile.
+                view.update(cx, |view, cx| {
+                    view.last += 10.;
+                    view.list.remeasure_items(13..14);
+                    cx.notify();
+                });
+                let before = if n == 0 { end } else { top() };
+                swipe(cx, 0.2 + 0.2 * (n % 5) as f32);
+                assert!(!list.is_following_tail(), "{way:?}: packet {n}");
+                assert!(top() < before + 10., "{way:?}: packet {n}");
+            }
+            // The first packet counts for 1.5 px, the others for what they are.
+            let moved = end - top();
+            assert!((17. ..=20.).contains(&moved), "{way:?}: moved {moved}");
+            for _ in 0..40 {
+                swipe(cx, -10.);
+            }
+            assert!(list.is_following_tail(), "{way:?}: back at the end");
+        }
     }
 }

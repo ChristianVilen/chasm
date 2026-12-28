@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use chasm_editor::{Editor, EditorEvent};
 use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId, SpoolPos, ToolKind};
+use chasm_ui::bounce::leave_end;
 use chasm_ui::fade::Hover;
 use chasm_ui::selectable::{
     self, FoundRanges, Key, Pos, Scroller, Select, SelectableText, TextSelection,
@@ -793,8 +794,10 @@ impl ChatView {
             .py(style::space::S8)
             .into_any_element()
         };
+        let list = view.list.clone();
         let body = selectable::area(&view.selection, cx)
             .size_full()
+            .on_scroll(move |event, window, _| leave_end(&list, event, window))
             .child(body);
         let find_bar = view.find.as_ref().map(|find| {
             let focused = find.editor.focus_handle(cx).contains_focused(window, cx);

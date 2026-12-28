@@ -3041,8 +3041,7 @@ impl Render for ChatView {
             )
             .pinned(RowKey::Status)
             .bottom_padding(end.to_pixels(window.rem_size())),
-        )
-        .padding(end.to_pixels(window.rem_size()));
+        );
         // The transcript fades out above the composer instead of being cut
         // by it (`.composer::before`).
         let fade_background = gpui::linear_gradient(

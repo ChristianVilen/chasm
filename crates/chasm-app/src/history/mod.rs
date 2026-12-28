@@ -2756,20 +2756,17 @@ impl Render for HistoryBrowser {
         let rows = div()
             .flex_1()
             .min_h_0()
-            .child(
-                ListBounce::new(
-                    "history-bounce",
-                    self.bounce.clone(),
+            .child(ListBounce::new(
+                "history-bounce",
+                self.bounce.clone(),
+                self.list.clone(),
+                list(
                     self.list.clone(),
-                    list(
-                        self.list.clone(),
-                        cx.processor(|this, ix: usize, _, cx| this.line(ix, cx)),
-                    )
-                    .size_full()
-                    .pb(end),
+                    cx.processor(|this, ix: usize, _, cx| this.line(ix, cx)),
                 )
-                .padding(end.to_pixels(window.rem_size())),
-            )
+                .size_full()
+                .pb(end),
+            ))
             .child(
                 chasm_ui::scroll_edges::scroll_edges("history-preview-edges", &self.list)
                     .bounced(&self.bounce),

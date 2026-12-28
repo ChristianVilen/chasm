@@ -30,6 +30,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use chasm_model::{ItemBody, ItemId, ScopeId, SpoolPos, SubagentPhase, TaskId};
+use chasm_ui::bounce::leave_end;
 use chasm_ui::fade::Hover;
 use chasm_ui::menu::{MenuItem, anchored_menu, menu_panel};
 use chasm_ui::reveal::Reveal;
@@ -455,6 +456,7 @@ impl ChatView {
         )
         .size_full()
         .pb(style::space::S16);
+        let scrolled = self.agent_pane.list.clone();
         Some(
             div()
                 .id("agent-pane")
@@ -479,6 +481,9 @@ impl ChatView {
                         .child(
                             chasm_ui::selectable::area(&self.agent_pane.selection, cx)
                                 .size_full()
+                                .on_scroll(move |event, window, _| {
+                                    leave_end(&scrolled, event, window)
+                                })
                                 .child(body),
                         )
                         .child(chasm_ui::scroll_edges::scroll_edges(

@@ -64,14 +64,12 @@ gesture over. `ListBounce` differs:
 
 - Wheel notches and every scroll under Reduce Motion are left to the list,
   so a scroller inside a row still takes notches. aven scrolls them itself.
-- `ListBounce::padding` takes the list's vertical padding, which gpui's
-  scrollbar offsets leave out, so the list scrolls to its real end and a
-  tail-following list resumes following there.
 - At its end a list may report an offset past its range; the end is read
   from `is_following_tail` and `is_scrolled_to_end` instead.
 - Leaving the end goes at least a pixel and a half at once: gpui puts an
   offset within a pixel of the end back at the end, which held a slow pull
-  up from a tail-following list there.
+  up from a tail-following list there. `leave_end` does the same for a list
+  that handles its scrolling itself.
 - An end reached while rows past it are unmeasured doesn't stretch.
 - `ListBounce::on_scroll` tells of the scrolling it took over, which the
   list's own scroll handler doesn't hear of.
