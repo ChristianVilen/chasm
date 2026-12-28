@@ -555,7 +555,8 @@ fn a_clip_is_marked_with_handles_that_show_their_picture(cx: &mut TestAppContext
     let track = clip(&pane, cx);
     // The turn of the touch at the third second, with some room.
     assert_eq!(ends(&pane, cx), Some((2.5, 4.6)));
-    assert_eq!(at(&pane, cx), Some(5.));
+    // The playhead was past it.
+    assert_eq!(at(&pane, cx), Some(2.5));
 
     let from = cx.debug_bounds("device-clip-from").expect("a handle");
     let until = cx.debug_bounds("device-clip-until").expect("a handle");
@@ -691,4 +692,24 @@ fn a_save_goes_on_whatever_the_user_looks_at_until_it_is_stopped(cx: &mut TestAp
     assert_eq!(end(cx), None);
     pane.update(cx, |p, cx| p.look_at(5 * SECOND, cx));
     assert_eq!(end(cx), marked);
+}
+
+#[gpui::test]
+fn the_saved_video_is_shown_from_its_line(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let file = std::path::PathBuf::from("/tmp/a clip.mp4");
+    pane.update(cx, |p, cx| {
+        let told = super::super::by_hand::Told {
+            says: "Saved a clip.mp4 in Downloads".into(),
+            shorter: Vec::new(),
+            failed: false,
+        };
+        p.tell_saved(told, Some(file.clone()), cx);
+    });
+    cx.run_until_parked();
+    crate::shell::REVEALED.take();
+    press("device-saved-reveal", cx);
+    assert_eq!(crate::shell::REVEALED.take(), [file]);
 }

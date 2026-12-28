@@ -353,16 +353,21 @@ impl DevicePane {
                     this.mark_again(saving);
                 }
                 match done {
-                    Ok(Some(name)) => {
+                    Ok(Some(file)) => {
+                        let name = file.file_name().unwrap_or_default().to_string_lossy();
                         let says = format!("Saved {name} in Downloads").into();
                         let failed = false;
-                        let shorter = vec!["Saved the clip in Downloads".into()];
+                        let shorter = vec![
+                            format!("Saved the {of} in Downloads").into(),
+                            "Saved".into(),
+                        ];
                         this.tell_saved(
                             Told {
                                 says,
                                 shorter,
                                 failed,
                             },
+                            Some(file),
                             cx,
                         );
                     }
@@ -377,6 +382,7 @@ impl DevicePane {
                                 shorter,
                                 failed,
                             },
+                            None,
                             cx,
                         );
                     }
@@ -402,6 +408,6 @@ fn save(
     _: &Plan,
     _: &str,
     _: &dyn Fn(f32) -> bool,
-) -> Result<Option<SharedString>, String> {
+) -> Result<Option<PathBuf>, String> {
     Err("only macOS can".to_owned())
 }

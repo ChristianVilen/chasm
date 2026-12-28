@@ -34,6 +34,8 @@ const ADDS: Duration = Duration::from_secs(480);
 /// How long it is told what was done, and what couldn't be.
 const GOOD: Duration = Duration::from_secs(5);
 const BAD: Duration = Duration::from_secs(10);
+/// How long a saved video is told of: there is a button to reach.
+const SAVED: Duration = Duration::from_secs(10);
 
 /// What the names of folders with copies of dropped files begin with.
 const COPIES: &str = "dropped-";
@@ -78,6 +80,8 @@ pub(super) struct Notice {
     pub told: Option<Told>,
     /// It comes with a button that closes the device and opens it again.
     pub reopens: bool,
+    /// It comes with a button that shows this file.
+    pub file: Option<PathBuf>,
     _clears: Option<Task<()>>,
 }
 
@@ -569,14 +573,16 @@ impl DevicePane {
         *self.by_hand.notice(row) = Notice {
             told,
             reopens: false,
+            file: None,
             _clears: clears,
         };
         cx.notify();
     }
 
-    /// Says what came of saving a video where its progress stood. A failure
-    /// stays until it is closed or another is saved.
-    pub(super) fn tell_saved(&mut self, told: Told, cx: &mut Context<Self>) {
+    /// Says what came of saving a video where its progress stood, with the way
+    /// to the `file` if there is one. A failure stays until it is closed or
+    /// another is saved.
+    pub(super) fn tell_saved(&mut self, told: Told, file: Option<PathBuf>, cx: &mut Context<Self>) {
         if !self.shown {
             cx.emit(match told.failed {
                 true => DeviceEvent::GaveUp(told.says.clone()),
@@ -586,8 +592,9 @@ impl DevicePane {
                 return;
             }
         }
-        let lasts = (!told.failed).then_some(GOOD);
+        let lasts = (!told.failed).then_some(SAVED);
         self.post(Row::Saved, told, lasts, cx);
+        self.by_hand.saved.file = file;
     }
 
     /// Goes back to the device as it is now, for what is done to be seen.

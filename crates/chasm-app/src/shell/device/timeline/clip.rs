@@ -10,7 +10,7 @@ use super::super::DevicePane;
 use super::super::view::strip_row;
 use super::band::Room;
 use super::pane::{Timeline, local};
-use super::plan::{Plan, Wishes, stretch_at};
+use super::plan::{Plan, Wishes, deeds, stretch_at};
 use super::runs::Saving;
 use super::story::SECOND;
 use crate::chat::ui;
@@ -211,18 +211,21 @@ impl DevicePane {
             return;
         };
         let (from, until) = stretch_at(&timeline.story, at);
+        // With nothing done all of it is waiting, and there'd be no video left.
+        let skip = deeds(&timeline.story).next().is_some();
         timeline.mark(Clip {
             from,
             until,
             last: End::From,
             held: None,
-            wishes: Wishes {
-                taps: true,
-                skip: true,
-            },
+            wishes: Wishes { taps: true, skip },
             plan: None,
             window: timeline.window,
         });
+        // The picture and the time are of the stretch.
+        if !(from..=until).contains(&at) {
+            self.look_at(from, cx);
+        }
         cx.notify();
     }
 

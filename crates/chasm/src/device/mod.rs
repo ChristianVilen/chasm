@@ -561,8 +561,8 @@ fn off(row: &DeviceRow) -> Option<String> {
     if !row.off.is_empty() {
         let names: Vec<_> = row.off.iter().map(|f| f.name.as_str()).collect();
         lines.push(format!(
-            "Off on this device, so not the app's fault if it fails: {}. To turn some on, \
-             list them under `devices.keep` in .chasm.yaml, then close and open the device",
+            "iOS features left out on this device, so not the app's fault if it fails: {}. \
+             To turn some on, list them under `devices.keep` in .chasm.yaml, then close and open the device",
             names.join(", ")
         ));
     }

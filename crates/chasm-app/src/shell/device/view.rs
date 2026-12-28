@@ -97,15 +97,21 @@ enum Pick {
 /// The features `off` on the device, by what they are and the name that
 /// keeps them.
 fn off_items(off: &[DeviceFeature]) -> Vec<MenuItem<Pick>> {
-    let back = back("Turned off to save memory");
-    let keep = MenuItem::heading("To turn one on, list its name under devices.keep in .chasm.yaml");
+    let back = back("iOS features left out");
+    // A heading is cut short where it is long.
+    let why = [
+        "Left out to save memory. Turn on",
+        "what your app needs in .chasm.yaml",
+    ]
+    .map(MenuItem::heading);
     let feature = |f: &DeviceFeature| {
         MenuItem::action(crate::fmt::capitalised(&f.what), Pick::Menu(Menu::Off))
             .detail(f.name.clone())
             .enabled(false)
     };
-    [back, MenuItem::separator(), keep]
+    [back, MenuItem::separator()]
         .into_iter()
+        .chain(why)
         .chain(off.iter().map(feature))
         .collect()
 }
@@ -232,9 +238,7 @@ fn menu_items(
     if !off.is_empty() {
         items.push(MenuItem::separator());
         items.push(
-            MenuItem::action("Features turned off", Pick::Menu(Menu::Off))
-                .detail(off.len().to_string())
-                .leads(Leads::In),
+            MenuItem::action("iOS features left out", Pick::Menu(Menu::Off)).leads(Leads::In),
         );
     }
     items
@@ -678,6 +682,11 @@ impl DevicePane {
             true => style::fail(),
             false => style::text2(),
         };
+        let file = match row {
+            Row::Saved => self.by_hand.saved.file.clone(),
+            Row::Refused => None,
+        };
+        let narrow = self.timeline.room.get() <= Room::Narrow;
         let full = told.says.clone();
         Some(
             strip_row()
@@ -699,6 +708,18 @@ impl DevicePane {
                             *this.by_hand.notice(row) = Default::default();
                             cx.emit(DeviceEvent::Take(Offer::Reopen))
                         }))
+                }))
+                .children(file.map(|file| {
+                    const ID: &str = "device-saved-reveal";
+                    let button = match narrow {
+                        true => ui::icon_button(ID, Icon::Folder, true).tooltip_beside(|_, cx| {
+                            crate::tooltip::text(crate::open_in::REVEAL, cx)
+                        }),
+                        false => {
+                            ui::small_button(ID, crate::open_in::REVEAL, ui::Tone::Secondary, true)
+                        }
+                    };
+                    button.on_click(move |_, _, cx| crate::shell::reveal(&file, cx))
                 }))
                 .child(
                     ui::icon_button(close, Icon::X, true)

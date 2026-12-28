@@ -287,21 +287,35 @@ fn captions(story: &Story, from: u64, until: u64) -> Vec<Caption> {
 }
 
 /// The stretch that a clip begins as for one who looks at `t`: the agent's
-/// turn then, or else the time around it.
+/// turn then, or else the time around it. If nothing was done in that, it is
+/// what was done last before, or first after.
 pub(super) fn stretch_at(story: &Story, t: u64) -> (u64, u64) {
     let within = |from: u64, until: u64| (from.max(story.start), until.min(story.end));
-    if let Some((from, until)) = turn_at(story, t) {
-        return within(from.saturating_sub(BEFORE), until + AFTER);
+    let around = |(from, until): (u64, u64)| within(from.saturating_sub(BEFORE), until + AFTER);
+    if let Some(turn) = turn_at(story, t) {
+        return around(turn);
     }
     let long = AROUND.min(story.end - story.start);
     let from = (t.saturating_sub(long / 2)).clamp(story.start, story.end - long);
-    within(from, from + long)
+    let (from, until) = within(from, from + long);
+    if deeds(story).any(|m| m.t < until && m.until > from) {
+        return (from, until);
+    }
+    let nearest = (deeds(story).rfind(|m| m.t <= t)).or_else(|| deeds(story).next());
+    nearest.map_or((from, until), |m| {
+        around(turn_at(story, m.t).unwrap_or((m.t, m.until)))
+    })
+}
+
+/// What somebody did that a clip can be of, in order: all but setting the
+/// device up.
+pub(super) fn deeds(story: &Story) -> impl DoubleEndedIterator<Item = &Moment> {
+    let is_aside = |m: &Moment| matches!(m.what, What::Action { aside: true, .. });
+    (story.moments.iter()).filter(move |m| m.actor().is_some() && !is_aside(m))
 }
 
 fn turn_at(story: &Story, t: u64) -> Option<(u64, u64)> {
-    let is_aside = |m: &Moment| matches!(m.what, What::Action { aside: true, .. });
-    let upto = story.moments.partition_point(|m| m.t <= t);
-    let last = (story.moments[..upto].iter()).rfind(|m| m.actor().is_some() && !is_aside(m))?;
+    let last = deeds(story).rfind(|m| m.t <= t)?;
     let actor = last.actor()?;
     if !matches!(actor, Actor::Agent { turn: Some(_), .. }) {
         return None;
@@ -730,11 +744,16 @@ mod tests {
         // Waiting after it doesn't make it another's.
         assert_eq!(at(39.), (9.5, 22.5));
         assert_eq!(at(40.5), (39.5, 42.5));
-        // Before anybody did anything, after the user did, and at the ends.
+        // Before anybody did anything, with something done close by.
         assert_eq!(at(9.), (4., 14.));
-        assert_eq!(at(70.), (65., 75.));
-        assert_eq!(at(0.), (0., 10.));
-        assert_eq!(at(100.), (90., 100.));
+        // Nothing done close by: the last before, or else the first after.
+        assert_eq!(at(70.), (59.5, 61.6));
+        assert_eq!(at(100.), (59.5, 61.6));
+        assert_eq!(at(0.), (9.5, 22.5));
+        // Nothing was ever done.
+        let story = story_of(&[0.], Vec::new(), 100.);
+        assert_eq!(stretch_at(&story, ns(100.)), (ns(90.), ns(100.)));
+        assert_eq!(deeds(&story).count(), 0);
     }
 
     #[test]

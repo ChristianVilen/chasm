@@ -67,6 +67,6 @@ Each simulator uses several gigabytes of memory. By default, Chasm runs as many 
 
 Hiding the pane leaves the device running; unused devices close after 10 minutes while keeping apps and data. Click the power button or run **Close device** to free memory right away. Switching models with **Open device…** asks before replacing the simulator and deleting its apps and data. Removing a worktree deletes its simulator and recordings; closed simulators are also removed after 14 days unused, when disk space is low or when there are more than 12.
 
-On iOS 18.5 and later, simulators skip background services most apps don't need (such as push, StoreKit, iCloud, and widgets). Check **⋯ → Features turned off**, list needed ones under `devices.keep` in [.chasm.yaml](/configuration/#project-configuration-chasmyaml) (or set `devices.slim: false`), then close and reopen the device.
+On iOS 18.5 and later, simulators skip background services most apps don't need (such as push, StoreKit, iCloud, and widgets). Check **⋯ → iOS features left out**, list needed ones under `devices.keep` in [.chasm.yaml](/configuration/#project-configuration-chasmyaml) (or set `devices.slim: false`), then close and reopen the device.
 
 Simulators live in a separate device set from Xcode's, so `xcodebuild test` can't target them. Moving a chat to another worktree leaves its device behind.

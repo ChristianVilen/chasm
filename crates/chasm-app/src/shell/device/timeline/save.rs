@@ -20,15 +20,15 @@ const LINE: f32 = 1.35;
 /// How wide a letter is on average, in the text's size.
 const LETTER: f32 = 0.52;
 
-/// Writes the video of `plan` to the user's downloads and returns the file's
-/// name: `None` if it was called off.
+/// Writes the video of `plan` to the user's downloads and returns the file:
+/// `None` if it was called off.
 #[cfg(target_os = "macos")]
 pub(super) fn save(
     story: &Story,
     plan: &Plan,
     name: &str,
     progress: &dyn Fn(f32) -> bool,
-) -> Result<Option<SharedString>, String> {
+) -> Result<Option<std::path::PathBuf>, String> {
     use chasm_device_capture::{Drawn, ExportError, Part, export};
     use std::io::ErrorKind;
 
@@ -75,8 +75,9 @@ pub(super) fn save(
         None => Vec::new(),
     };
     let drawn = draws.then_some(Drawn { room, at: &mut at });
-    match export(&dir.join(&file), whole, &parts, drawn, progress) {
-        Ok(()) => Ok(Some(file.into())),
+    let file = dir.join(file);
+    match export(&file, whole, &parts, drawn, progress) {
+        Ok(()) => Ok(Some(file)),
         Err(ExportError::CalledOff) => Ok(None),
         Err(ExportError::Io(why)) => Err(match why.kind() {
             ErrorKind::PermissionDenied => "no permission".to_owned(),

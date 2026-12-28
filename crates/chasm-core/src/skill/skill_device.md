@@ -164,8 +164,8 @@ when the device is free.
 - `xcodebuild test` and `-destination id=` don't reach this device.
 
 To save memory it runs without services few apps need, such as push, StoreKit
-and universal links. `chasm device list` names what is off. Failures there
-aren't the app's fault. If the app needs one, turn it on in `.chasm.yaml`, then
+and universal links. `chasm device list` names the iOS features left out.
+Failures there aren't the app's fault. If the app needs one, turn it on in `.chasm.yaml`, then
 close and open the device:
 
 ```yaml
