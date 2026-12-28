@@ -287,6 +287,14 @@ pub(crate) trait HarnessDriver: Sync {
         false
     }
 
+    /// Whether the agent, as chasm runs it, starts every session on a model
+    /// and effort of its own instead of those its settings name, which
+    /// chasm then gives it as choices. A session that a `/clear` opens
+    /// starts so too, and is given the choices again.
+    fn ignores_settings(&self) -> bool {
+        false
+    }
+
     /// The write giving the agent `choice` for its next turn, in the
     /// agent's session `session` as for [`HarnessDriver::prompt`]; `None`
     /// if chasm can't give it one, or not yet.

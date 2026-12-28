@@ -398,7 +398,9 @@ impl ModelOption {
     /// `[1m]` window or without; else the
     /// only one whose ID ends in `/` and `id`, a model named without its
     /// provider, as Pi's settings may; else the only one named `id`, as
-    /// agy's settings name a model.
+    /// agy's settings name a model; else the one whose ID that name spells,
+    /// as those settings keep a name agy has since changed: "Gemini 4 Neon"
+    /// is `gemini-4-neon`, now listed as "Gemini Neon".
     pub fn find<'a>(models: &'a [Self], id: &str) -> Option<&'a Self> {
         if id.is_empty() {
             return None;
@@ -425,6 +427,10 @@ impl ModelOption {
                 )
             })
             .or_else(|| only(models.iter().filter(|m| m.name == id)))
+            .or_else(|| {
+                let spelled = id.to_lowercase().replace([' ', '.'], "-");
+                models.iter().find(|m| m.id == spelled)
+            })
     }
 }
 

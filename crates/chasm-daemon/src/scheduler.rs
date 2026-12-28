@@ -1308,8 +1308,9 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             .speed
             .as_ref()
             .is_some_and(|s| s.tier != chasm_model::STANDARD);
+    let own = settings_choices(shared, session, run, &live)?;
     let mut db = shared.db();
-    if pending_choices(&db, session, &run_id)?.is_empty()
+    if pending_choices(&db, session, &run_id, &own)?.is_empty()
         && (!paid
             || db
                 .query_row(
@@ -1364,7 +1365,7 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         tx.execute("UPDATE sessions SET speed = ?1, speed_action = 'restore' WHERE session_id = ?2 AND speed IS NULL",
             params![chasm_model::STANDARD, session]).map_err(|e| e.to_string())?;
     }
-    if !enqueue_choices(&tx, session, &run_id, ready, mid_turn, &live)? {
+    if !enqueue_choices(&tx, session, &run_id, ready, mid_turn, &live, &own)? {
         return Ok(());
     }
     tx.commit().map_err(|e| e.to_string())?;
@@ -1376,13 +1377,100 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A model or effort of a harness's settings: its name in [`CHOICES`], its
+/// value, and what names its intent in place of the action that chose it.
+type SettingsChoice = (&'static str, String, String);
+
+/// The model and effort the harness's settings name, for a run whose agent
+/// doesn't follow them itself ([`HarnessDriver::ignores_settings`]): they
+/// are given to it where the user chose none. Empty until the run lists its
+/// models, and during a turn. The effort is named for its model, as a switch
+/// to another can change it, and only where that model takes it.
+///
+/// [`HarnessDriver::ignores_settings`]: crate::harness::HarnessDriver::ignores_settings
+fn settings_choices(
+    shared: &Shared,
+    session: &str,
+    run: chasm_model::RunSeq,
+    live: &LiveState,
+) -> Result<Vec<SettingsChoice>, String> {
+    if live.ready_session(run).is_none() || !matches!(live.turn, TurnState::Idle {}) {
+        return Ok(Vec::new());
+    }
+    let (harness, cwd, chosen) = shared
+        .db()
+        .query_row(
+            "SELECT harness, cwd, model FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| {
+                Ok((
+                    crate::harness::column(r, 0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    if !crate::harness::driver(harness).ignores_settings() {
+        return Ok(Vec::new());
+    }
+    let engine = shared.engine();
+    let profile = engine.profile_of(session)?;
+    let set = engine.start_settings(harness, Path::new(&cwd), &profile, chosen.as_deref());
+    let model = (set.model.as_ref()).and_then(|m| live.model_option(m.value()));
+    let on = match chosen.as_deref() {
+        Some(chosen) => live.model_option(chosen),
+        None => model.or_else(|| live.model_option(live.model.as_deref()?)),
+    };
+    let mut own = Vec::new();
+    if let Some(model) = model {
+        own.push(("model", model.id.clone(), "settings".to_owned()));
+    }
+    if let (Some(effort), Some(on)) = (&set.effort, on)
+        && on.efforts.iter().any(|e| e == effort.value())
+    {
+        let named = format!("settings:{}", on.id);
+        own.push(("effort", effort.value().to_owned(), named));
+    }
+    Ok(own)
+}
+
+/// The last `/clear` given to `run` of an agent that opens a new session
+/// for it with none of the choices the run was given before, and when.
+fn choices_cleared(
+    db: &Connection,
+    harness: chasm_model::Harness,
+    session: &str,
+    run: &str,
+) -> rusqlite::Result<Option<(String, i64)>> {
+    if !crate::harness::driver(harness).ignores_settings() {
+        return Ok(None);
+    }
+    let mut stmt = db.prepare_cached(
+        "SELECT p.text, p.action_id, o.created_at FROM prompts p \
+         JOIN outbox o ON o.intent_id = p.intent_id \
+         WHERE p.session_id = ?1 AND p.run = ?2 AND length(p.text) < 100 \
+         ORDER BY p.seq DESC",
+    )?;
+    let mut rows = stmt.query([session, run])?;
+    while let Some(r) = rows.next()? {
+        let text: String = r.get(0)?;
+        if harness.context_command(&text) == Some(chasm_model::ContextCommand::Clear) {
+            return Ok(Some((r.get(1)?, r.get(2)?)));
+        }
+    }
+    Ok(None)
+}
+
 /// The session's choices `run` wasn't given yet, as `(setting, value,
-/// intent)`, in [`CHOICES`] order. A harness that takes its mode with
-/// each turn (Codex) has no mode to be given.
+/// intent)`, in [`CHOICES`] order: the user's, else those of `own`
+/// ([`settings_choices`]). A harness that takes its mode with each turn
+/// (Codex) has no mode to be given.
 fn pending_choices(
     db: &Connection,
     session: &str,
     run: &str,
+    own: &[SettingsChoice],
 ) -> Result<Vec<(&'static str, String, String)>, String> {
     let row: Option<(chasm_model::Harness, [Option<String>; 8])> = db
         .query_row(
@@ -1410,19 +1498,32 @@ fn pending_choices(
     let Some((harness, row)) = row else {
         return Ok(Vec::new());
     };
+    let cleared = choices_cleared(db, harness, session, run).map_err(|e| e.to_string())?;
+    let given = |intent: &str| {
+        outbox::get(db, intent)
+            .map(|row| row.map(|row| row.created_at))
+            .map_err(|e| e.to_string())
+    };
     let mut pending = Vec::new();
     for (ix, setting) in CHOICES.into_iter().enumerate() {
         if setting == "mode" && !harness.agent_modes() {
             continue;
         }
-        let (Some(value), Some(action)) = (&row[2 * ix], &row[2 * ix + 1]) else {
-            continue;
+        let (value, action) = match (&row[2 * ix], &row[2 * ix + 1]) {
+            (Some(value), Some(action)) => (value, action),
+            (Some(_), None) => continue,
+            (None, _) => match own.iter().find(|(s, ..)| *s == setting) {
+                Some((_, value, named)) => (value, named),
+                None => continue,
+            },
         };
-        let intent = IntentId::setting(setting, session, run, action);
-        if outbox::get(db, &intent)
-            .map_err(|e| e.to_string())?
-            .is_none()
+        let mut intent = IntentId::setting(setting, session, run, action);
+        if let (Some(at), Some((clear, cleared_at))) = (given(&intent)?, &cleared)
+            && at <= *cleared_at
         {
+            intent = format!("{intent}@{clear}");
+        }
+        if given(&intent)?.is_none() {
             pending.push((setting, value.clone(), intent));
         }
     }
@@ -1439,8 +1540,9 @@ fn enqueue_choices(
     ready: Option<&str>,
     mid_turn: bool,
     live: &LiveState,
+    own: &[SettingsChoice],
 ) -> Result<bool, String> {
-    let mut pending = pending_choices(tx, session, run)?;
+    let mut pending = pending_choices(tx, session, run, own)?;
     if mid_turn {
         pending.retain(|(setting, ..)| *setting == "mode");
     }
@@ -2292,6 +2394,7 @@ fn commit(
         carries_findings,
         compact,
     } = prepared;
+    let own = settings_choices(shared, session, seq, &shared.engine().live(session)?)?;
     let mut db = shared.db();
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -2358,7 +2461,7 @@ fn commit(
         if now != mode {
             return Ok(Committed::Again);
         }
-        if !pending_choices(&tx, session, run)?.is_empty() {
+        if !pending_choices(&tx, session, run, &own)?.is_empty() {
             return Ok(Committed::Again);
         }
         // An answer can be a refusal. Hold until the user retries or

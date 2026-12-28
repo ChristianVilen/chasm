@@ -62,6 +62,14 @@ pub(crate) fn of_new(
     let (listed, asked) = shared.map_or_else(Default::default, |shared| {
         (shared.engine().slash()).start_model(harness, cwd, profile, model)
     });
+    // agy's settings name a level for their own model, which another may
+    // not offer.
+    if harness == Harness::Agy
+        && let Some(listed) = &listed
+    {
+        defaults.effort =
+            (defaults.effort).filter(|e| listed.efforts.iter().any(|l| l == e.value()));
+    }
     defaults.listed_model = listed;
     defaults.effort = start_effort(harness, defaults.effort, asked);
     defaults

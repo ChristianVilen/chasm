@@ -1071,6 +1071,101 @@ fn a_model_and_effort_chosen_before_the_first_prompt_are_given_in_order() {
     );
 }
 
+/// agy's own settings: its terminal UI's last pick.
+fn agy_settings(live: &Live, model: &str) {
+    let dir = live.env.home.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(&dir).unwrap();
+    let settings = serde_json::json!({ "model": model });
+    fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
+}
+
+/// The config options written to `run`, in order.
+fn options_set(live: &Live, session: &str, run: &str) -> Vec<(String, String)> {
+    (written(live, session, run).iter())
+        .filter(|w| w["method"] == "session/set_config_option")
+        .map(|w| {
+            let param = |key: &str| w["params"][key].as_str().unwrap().to_owned();
+            (param("configId"), param("value"))
+        })
+        .collect()
+}
+
+/// `agy acp` ignores the model and level its settings name, so a run is
+/// given them before its prompt where the user picked none.
+#[test]
+fn a_run_is_given_the_model_and_effort_of_agys_settings() {
+    let live = Live::agy(&scripts("choose-model"));
+    agy_settings(&live, "Gemini 4 Carbon (Low)");
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Hi.");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    assert_eq!(
+        options_set(&live, &id, "1"),
+        [
+            ("model".into(), "gemini-4-carbon".into()),
+            ("thought_level".into(), "low".into())
+        ]
+    );
+    assert_eq!(live.live_state(&id).effort.as_deref(), Some("low"));
+}
+
+/// A picked level wins over the one agy's settings name, in the run's first
+/// session and in the one a `/clear` opens, each given it once.
+#[test]
+fn a_picked_effort_wins_over_agys_settings_and_outlives_a_clear() {
+    let mut script = String::new();
+    for line in scripts("clear")[0].lines() {
+        script.push_str(line);
+        script.push('\n');
+        let step: Value = serde_json::from_str(line).unwrap();
+        let result = &step["msg"]["result"];
+        let Some(native) = result["sessionId"].as_str() else {
+            continue;
+        };
+        for (option, value) in [("model", "gemini-4-neon"), ("thought_level", "low")] {
+            let id = format!("{option}-{native}");
+            let params = serde_json::json!(
+                {"sessionId": native, "configId": option, "value": value});
+            let set = serde_json::json!({"dir": "in", "match": {"params": params}, "msg":
+                {"jsonrpc": "2.0", "id": id, "method": "session/set_config_option",
+                 "params": params}});
+            let mut options = result["configOptions"].clone();
+            for o in options.as_array_mut().unwrap() {
+                if o["id"] == "thought_level" && option == "thought_level" {
+                    o["currentValue"] = value.into();
+                }
+            }
+            let answer = serde_json::json!({"dir": "out", "msg":
+                {"jsonrpc": "2.0", "id": id, "result": {"configOptions": options}}});
+            script.push_str(&format!("{set}\n{answer}\n"));
+        }
+    }
+    let live = Live::agy(&[script]);
+    // The name agy gave the model before it listed it as "Gemini Neon".
+    agy_settings(&live, "Gemini 4 Neon (Medium)");
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    let set = app.act(Action::SetEffort {
+        session,
+        effort: "low".into(),
+        picked: false,
+    });
+    assert!(matches!(set, ActResult::Done { .. }), "{set:?}");
+    for (n, text) in [(1, "Remember it."), (2, "/clear"), (3, "What was it?")] {
+        send(&mut app, session, text);
+        wait_turn(&live, &id, RunSeq(1), n);
+    }
+    let once = [
+        ("model".to_owned(), "gemini-4-neon".to_owned()),
+        ("thought_level".to_owned(), "low".to_owned()),
+    ];
+    assert_eq!(options_set(&live, &id, "1"), [once.clone(), once].concat());
+    assert_eq!(live.live_state(&id).effort.as_deref(), Some("low"));
+}
+
 /// `/clear` has agy open a new session as the run's own opened, in the
 /// same process, which the session goes on in: the next prompt goes to
 /// it, the context starts empty, and the transcript shows the clear as a

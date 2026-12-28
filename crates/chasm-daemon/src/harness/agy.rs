@@ -218,6 +218,13 @@ impl HarnessDriver for Agy {
         true
     }
 
+    /// `agy acp` opens and resumes every session on its built-in model at
+    /// `high`, whatever `settings.json` says; only its terminal UI and
+    /// print mode read that.
+    fn ignores_settings(&self) -> bool {
+        true
+    }
+
     /// agy takes a model, a thinking level and a mode as its session's
     /// `model`, `thought_level` and `mode` config options, once it has a
     /// session.
