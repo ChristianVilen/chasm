@@ -77,7 +77,7 @@ struct Answers {
 }
 
 /// A worktree and the machine it is on.
-type Place = (HostId, WorktreeRef);
+pub(crate) type Place = (HostId, WorktreeRef);
 type Ask = (Place, String);
 
 struct Answer {
@@ -179,7 +179,7 @@ impl CommitProbe {
 
 /// What git answers about hashes in the worktree; none where it couldn't be
 /// asked.
-type Read = (Place, Vec<String>, Option<Vec<Option<HistoryCommit>>>);
+pub(crate) type Read = (Place, Vec<String>, Option<Vec<Option<HistoryCommit>>>);
 
 /// Looks up hashes in worktrees of this machine, in one go for each.
 fn read(places: Vec<(Place, Vec<String>)>) -> Vec<Read> {
@@ -251,7 +251,7 @@ fn commit(c: Commit) -> HistoryCommit {
 impl Commits {
     /// The commit `hash` names in the repository of the worktree at
     /// `place`, if known; asks for it when it isn't, or the answer is stale.
-    fn find(&self, place: &Place, hash: &str) -> Option<Rc<HistoryCommit>> {
+    pub(crate) fn find(&self, place: &Place, hash: &str) -> Option<Rc<HistoryCommit>> {
         let mut answers = self.0.borrow_mut();
         let known = answers.known.get(place);
         let answer = known.and_then(|known| known.get(hash));
@@ -283,7 +283,7 @@ impl Commits {
     }
 
     /// Takes the answers `read`; whether one changed what links.
-    fn learn(&self, read: Vec<Read>) -> bool {
+    pub(crate) fn learn(&self, read: Vec<Read>) -> bool {
         let mut answers = self.0.borrow_mut();
         let mut changed = false;
         for (place, hashes, found) in read {

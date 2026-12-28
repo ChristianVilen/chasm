@@ -1,20 +1,10 @@
-//! A pull request badge's card: resting the pointer on the badge shows,
-//! after [`DWELL`], what decides whether the pull request can merge: its
-//! checks, with the failing and running ones by name, its review, and its
-//! conflicts. The card stays while the pointer is on the badge or the card,
-//! and for [`GRACE`] after it leaves both, so the pointer can cross the gap
-//! between them. Pressing the badge ends the card, and starts none until
-//! the pointer leaves it. A check in the card opens its details, and the
-//! line of its review comments opens them in the changes panel. They are
-//! read while the card shows.
-//!
-//! One card shows at a time across the app: the hover's state is kept per
-//! thread, as GPUI keeps windows on the main thread, keyed by window and
-//! badge.
+//! A pull request badge's [card](super::hover_card): what decides whether
+//! the pull request can merge: its checks, with the failing and running
+//! ones by name, its review, and its conflicts. A check in the card opens
+//! its details, and the line of its review comments opens them in the
+//! changes panel. They are read while the card shows.
 
-use chasm_ui::float::Floats as _;
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::any::Any;
 use std::time::Duration;
 
 use chasm_client::View;
@@ -22,10 +12,11 @@ use chasm_protocol::{
     Action, Checks, PrCheck, PrState, PullRequest, PullReview, Review, Topic, WorktreeRef,
 };
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Div, Entity, FontWeight, Pixels, Rgba, SharedString, Stateful,
-    Subscription, Task, Window, WindowId, anchored, canvas, deferred, div, point, prelude::*, px,
+    AnyElement, App, Div, Entity, FontWeight, Rgba, SharedString, Subscription, Window, div,
+    prelude::*,
 };
 
+use super::hover_card::{self, Card, close};
 use crate::hosts::{HostRegistry, Hosted};
 use crate::icons::{Icon, icon};
 use crate::review_failure;
@@ -33,37 +24,10 @@ use crate::style::{self, Typed as _};
 use crate::sync::{Lease, SyncHub};
 use chasm_ui::fade::Hover as Reveal;
 
-/// How long the pointer rests on a badge before its card shows.
-pub const DWELL: Duration = Duration::from_millis(400);
-/// How long a card stays after the pointer leaves it and its badge.
-pub const GRACE: Duration = Duration::from_millis(350);
 /// How old review comments are read again as the card opens.
 const OLD: Duration = Duration::from_secs(60);
-/// The gap between a badge and its card, in design pixels.
-const GAP: f32 = 6.;
-const WIDTH: f32 = 312.;
 /// Checks listed by name; the rest are counted.
 const LISTED: usize = 4;
-
-type Key = (WindowId, SharedString);
-
-#[derive(Default)]
-enum Phase {
-    #[default]
-    Idle,
-    Dwelling(Key),
-    /// The card shows, staying while the pointer is on the `badge` or the
-    /// `card`, and going [`GRACE`] after it is on neither. Each is
-    /// reported apart, in no set order, as the pointer crosses from one
-    /// to the other.
-    Open {
-        key: Key,
-        badge: bool,
-        card: bool,
-        /// Its review comments; `None` when it can have none open.
-        comments: Option<Box<Comments>>,
-    },
-}
 
 /// The hold on the review of the pull request a card shows.
 struct Comments {
@@ -116,344 +80,25 @@ impl Comments {
     }
 }
 
-#[derive(Default)]
-struct Hover {
-    phase: Phase,
-    /// A badge pressed under the pointer: no card until it leaves.
-    suppressed: Option<Key>,
-    /// Where the badge the pointer rests on was last drawn before its card
-    /// opened. The card stays there while it shows, though the badge may
-    /// move as its row's hover ends.
-    anchor: Option<Bounds<Pixels>>,
-    /// Where that badge was last drawn.
-    badge_at: Option<Bounds<Pixels>>,
-    /// Opens or closes the card; dropping it cancels that.
-    timer: Option<Task<()>>,
+/// The card of `pr`, of `of`'s branch.
+#[derive(Clone)]
+pub struct PrCard {
+    pub pr: PullRequest,
+    pub of: Hosted<WorktreeRef>,
 }
 
-impl Hover {
-    fn target(&self) -> Option<&Key> {
-        match &self.phase {
-            Phase::Idle => None,
-            Phase::Dwelling(key) | Phase::Open { key, .. } => Some(key),
-        }
+impl Card for PrCard {
+    const NAME: &'static str = "pr-card";
+
+    /// Reads the review comments; it holds none when there can be none open.
+    fn opened(&self, window: &mut Window, cx: &mut App) -> Option<Box<dyn Any>> {
+        Some(read(&self.pr, &self.of, window, cx)?)
     }
 
-    fn shown(&self) -> Option<&Key> {
-        match &self.phase {
-            Phase::Open { key, .. } => Some(key),
-            _ => None,
-        }
-    }
-}
-
-thread_local! {
-    static HOVER: RefCell<Hover> = RefCell::new(Hover::default());
-}
-
-/// Whether a badge's card shows in `window`.
-pub fn shows(window: &Window) -> bool {
-    let id = window.window_handle().window_id();
-    HOVER.with_borrow(|h| h.shown().is_some_and(|(window, _)| *window == id))
-}
-
-/// Whether the pointer rests on a badge in `window`, whose card is about to
-/// show or does.
-pub fn rests(window: &Window) -> bool {
-    let id = window.window_handle().window_id();
-    HOVER.with_borrow(|h| h.target().is_some_and(|(window, _)| *window == id))
-}
-
-fn key(id: &SharedString, window: &Window) -> Key {
-    (window.window_handle().window_id(), id.clone())
-}
-
-/// The pointer came onto `id`'s badge. The card reads the review comments
-/// of the pull request of `of`.
-fn entered(id: &SharedString, of: Option<Hosted<WorktreeRef>>, window: &mut Window, cx: &mut App) {
-    let key = key(id, window);
-    let wait = HOVER.with_borrow_mut(|h| {
-        if h.suppressed.as_ref() == Some(&key) {
-            return false;
-        }
-        match &mut h.phase {
-            Phase::Open { key: k, badge, .. } if *k == key => {
-                *badge = true;
-                h.timer = None;
-                false
-            }
-            Phase::Dwelling(k) if *k == key => false,
-            _ => {
-                h.phase = Phase::Dwelling(key.clone());
-                h.timer = None;
-                h.anchor = None;
-                h.badge_at = None;
-                // The badge says where it is as it is drawn.
-                window.refresh();
-                true
-            }
-        }
-    });
-    if !wait {
-        return;
-    }
-    let timer = window.spawn(cx, async move |cx| {
-        cx.background_executor().timer(DWELL).await;
-        let _ = cx.update(|window, cx| {
-            let rests = HOVER.with_borrow(|h| matches!(&h.phase, Phase::Dwelling(k) if *k == key));
-            let comments = of
-                .filter(|_| rests)
-                .and_then(|of| Comments::read(&of, window, cx));
-            if let Some(comments) = &comments {
-                comments.renew(super::now_ms(), cx);
-            }
-            let opened = HOVER.with_borrow_mut(|h| match &h.phase {
-                Phase::Dwelling(k) if *k == key => {
-                    h.phase = Phase::Open {
-                        key: key.clone(),
-                        badge: true,
-                        card: false,
-                        comments,
-                    };
-                    h.timer = None;
-                    true
-                }
-                _ => false,
-            });
-            if opened {
-                window.refresh();
-            }
-        });
-    });
-    HOVER.with_borrow_mut(|h| h.timer = Some(timer));
-}
-
-/// Where the pointer is for `key`'s card: on its badge, on the card, or,
-/// with neither, off both.
-#[derive(Clone, Copy, PartialEq)]
-enum Spot {
-    Badge(bool),
-    Card(bool),
-    Neither,
-}
-
-/// The pointer came onto or left `key`'s badge or card. Off the badge, a
-/// rest ends at once; off both, the card goes after [`GRACE`].
-fn moved(key: Key, spot: Spot, window: &mut Window, cx: &mut App) {
-    let close = HOVER.with_borrow_mut(|h| {
-        if spot == Spot::Badge(false) && h.suppressed.as_ref() == Some(&key) {
-            h.suppressed = None;
-        }
-        match &mut h.phase {
-            Phase::Dwelling(k) if *k == key && spot != Spot::Card(true) => {
-                h.phase = Phase::Idle;
-                h.timer = None;
-                // The card of the row around the badge may show now.
-                window.refresh();
-                false
-            }
-            Phase::Open {
-                key: k,
-                badge,
-                card,
-                ..
-            } if *k == key => {
-                match spot {
-                    Spot::Badge(on) => *badge = on,
-                    Spot::Card(on) => *card = on,
-                    Spot::Neither => (*badge, *card) = (false, false),
-                }
-                if *badge || *card {
-                    h.timer = None;
-                    false
-                } else {
-                    // A close already on its way keeps its time.
-                    h.timer.is_none()
-                }
-            }
-            _ => false,
-        }
-    });
-    if !close {
-        return;
-    }
-    let timer = window.spawn(cx, async move |cx| {
-        cx.background_executor().timer(GRACE).await;
-        let _ = cx.update(|window, _| {
-            let closed = HOVER.with_borrow_mut(|h| match &h.phase {
-                Phase::Open {
-                    key: k,
-                    badge,
-                    card,
-                    ..
-                } if *k == key && !*badge && !*card => {
-                    h.phase = Phase::Idle;
-                    h.timer = None;
-                    true
-                }
-                _ => false,
-            });
-            if closed {
-                window.refresh();
-            }
-        });
-    });
-    HOVER.with_borrow_mut(|h| h.timer = Some(timer));
-}
-
-/// `id`'s badge was pressed: its card or rest ends, and it starts none
-/// until the pointer leaves it.
-pub fn pressed(id: &SharedString, window: &mut Window) {
-    let key = key(id, window);
-    HOVER.with_borrow_mut(|h| h.suppressed = Some(key));
-    close(window);
-}
-
-/// Ends the card or rest.
-fn close(window: &mut Window) {
-    HOVER.with_borrow_mut(|h| {
-        h.phase = Phase::Idle;
-        h.timer = None;
-    });
-    window.refresh();
-}
-
-/// Wires `badge`, whose element ID is `id`, to the hover, and shows its
-/// card for `pr`, of `of`'s branch, under it, or over it where there's no
-/// room below. The badge reports its presses with [`pressed`].
-pub fn hook(
-    badge: Stateful<Div>,
-    id: SharedString,
-    pr: &PullRequest,
-    of: Hosted<WorktreeRef>,
-) -> Stateful<Div> {
-    let read = is_live(pr).then(|| of.clone());
-    let on_hover = id.clone();
-    let drawn = id.clone();
-    let held = SharedString::from(format!("{id}-card-held"));
-    badge
-        .on_hover(move |hovered, window, cx| {
-            if *hovered {
-                entered(&on_hover, read.clone(), window, cx);
-            } else {
-                moved(key(&on_hover, window), Spot::Badge(false), window, cx);
-            }
-        })
-        .child(
-            canvas(
-                move |bounds, window, cx| {
-                    let key = key(&drawn, window);
-                    let rests = HOVER.with_borrow_mut(|h| {
-                        let rests = h.target() == Some(&key);
-                        if rests {
-                            h.badge_at = Some(bounds);
-                            if matches!(h.phase, Phase::Dwelling(_)) {
-                                h.anchor = Some(bounds);
-                            }
-                        }
-                        rests
-                    });
-                    // Here, as one laid out only to be measured isn't drawn.
-                    if rests {
-                        window.use_keyed_state(held, cx, |_, _| Drawn(key));
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-        .child(Gate {
-            id,
-            pr: pr.clone(),
-            of,
-        })
-}
-
-/// Kept while the badge the pointer rests on is drawn. One that stops being
-/// drawn takes its card along, which must hold no review then, nor be back
-/// with the badge.
-struct Drawn(Key);
-
-impl Drop for Drawn {
-    fn drop(&mut self) {
-        // What the card held is dropped after the hover is let go of.
-        let _ = HOVER.try_with(|h| {
-            let mut h = h.try_borrow_mut().ok()?;
-            let its = h.target() == Some(&self.0);
-            its.then(|| (std::mem::take(&mut h.phase), h.timer.take()))
-        });
-    }
-}
-
-/// The card, drawn only in the window and for the badge it shows for.
-#[derive(IntoElement)]
-struct Gate {
-    id: SharedString,
-    pr: PullRequest,
-    of: Hosted<WorktreeRef>,
-}
-
-impl RenderOnce for Gate {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let key = key(&self.id, window);
-        let anchor = HOVER.with_borrow(|h| h.shown().filter(|k| **k == key).and(h.anchor));
-        let Some(anchor) = anchor else {
-            return div().into_any_element();
-        };
-        let gap = style::r(GAP).to_pixels(window.rem_size());
-        let now = super::now_ms();
-        let hovered = key.clone();
+    fn draw(&self, window: &mut Window, cx: &mut App) -> Div {
         follow(&self.pr, &self.of, window, cx);
         let comments = comments_part(&self.pr, &self.of, cx);
-        let mut panel = card(&self.pr, comments, now, cx)
-            .id(SharedString::from(format!("{}-card", self.id)))
-            .debug_selector(|| "pr-card".into())
-            .occlude()
-            .floats()
-            .on_hover(move |on, window, cx| {
-                moved(hovered.clone(), Spot::Card(*on), window, cx);
-            });
-        // Over the card, the pointer isn't on the badge's list or row.
-        panel = panel.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let stale = Rc::new(Cell::new(None::<Bounds<Pixels>>));
-        let seen = stale.clone();
-        let panel = panel.child(
-            // A badge that stopped being drawn can't report the pointer
-            // leaving it: a card the pointer is on neither it nor its
-            // badge goes as if the pointer left.
-            canvas(
-                move |bounds, _, _| seen.set(Some(bounds)),
-                move |_, _, window, cx| {
-                    let at = window.mouse_position();
-                    let badge = HOVER.with_borrow(|h| h.badge_at);
-                    let on = [stale.get(), badge]
-                        .iter()
-                        .flatten()
-                        .any(|b| b.contains(&at));
-                    if !on {
-                        moved(key.clone(), Spot::Neither, window, cx);
-                    }
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        );
-        // Over everything, chooser and menus included.
-        deferred(
-            anchored()
-                .attach(anchor, Anchor::BottomLeft)
-                .anchor(Anchor::TopLeft)
-                .offset(point(px(0.), gap))
-                .snap_to_window_with_margin(px(8.))
-                .child(panel),
-        )
-        .with_priority(4)
-        .into_any_element()
+        card(&self.pr, comments, super::now_ms(), cx)
     }
 }
 
@@ -798,31 +443,30 @@ fn said(
     }
 }
 
+/// Has the comments on `pr` read, if it can have any open.
+fn read(
+    pr: &PullRequest,
+    of: &Hosted<WorktreeRef>,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Box<Comments>> {
+    let comments = is_live(pr).then(|| Comments::read(of, window, cx))??;
+    comments.renew(super::now_ms(), cx);
+    Some(comments)
+}
+
 /// A badge may come to be of another worktree under a resting pointer, or its
 /// pull request be merged or opened again: the card that shows is then of
 /// `of`'s comments, or of none.
 fn follow(pr: &PullRequest, of: &Hosted<WorktreeRef>, window: &Window, cx: &mut App) {
-    let stays = HOVER.with_borrow(|h| match &h.phase {
-        Phase::Open { comments, .. } => match comments {
-            Some(c) => is_live(pr) && c.of == *of,
-            None => !is_live(pr),
-        },
-        _ => true,
+    let stays = hover_card::held(|comments: Option<&Comments>| match comments {
+        Some(c) => is_live(pr) && c.of == *of,
+        None => !is_live(pr),
     });
-    if stays {
-        return;
+    if stays == Some(false) {
+        let read = read(pr, of, window, cx);
+        hover_card::hold(read.map(|c| c as Box<dyn Any>));
     }
-    let read = is_live(pr)
-        .then(|| Comments::read(of, window, cx))
-        .flatten();
-    if let Some(read) = &read {
-        read.renew(super::now_ms(), cx);
-    }
-    HOVER.with_borrow_mut(|h| {
-        if let Phase::Open { comments, .. } = &mut h.phase {
-            *comments = read;
-        }
-    });
 }
 
 /// Whether `pr` can still have comments to answer to.
@@ -833,12 +477,9 @@ fn is_live(pr: &PullRequest) -> bool {
 /// The line of the review comments open on GitHub, which opens them in the
 /// changes panel, or why they couldn't be read.
 fn comments_part(pr: &PullRequest, of: &Hosted<WorktreeRef>, cx: &App) -> Option<AnyElement> {
-    let (told, cut_off) = HOVER.with_borrow(|h| match &h.phase {
-        Phase::Open { comments, .. } => comments
-            .as_ref()
-            .map(|c| (c.told(cx), review_failure::cut_off(c.hub.read(cx), cx))),
-        _ => None,
-    })?;
+    let (told, cut_off) = hover_card::held(|comments: Option<&Comments>| {
+        comments.map(|c| (c.told(cx), review_failure::cut_off(c.hub.read(cx), cx)))
+    })??;
     let said = said(told, pr.number, cut_off, |failure| {
         let machine = review_failure::machine(&of.host, cx);
         review_failure::in_short(failure, machine.as_deref())
@@ -1053,20 +694,8 @@ fn card(pr: &PullRequest, comments: Option<AnyElement>, now_ms: i64, cx: &App) -
         )
     });
     div()
-        .w(style::r(WIDTH))
-        // A badge stands in a line that doesn't wrap, and its card in it.
-        .whitespace_normal()
         .flex()
         .flex_col()
-        .rounded(style::radius::R8)
-        .border_1()
-        .border_color(style::edge())
-        .bg(style::panel2())
-        .shadow(vec![
-            chasm_ui::shadow(style::shadow().into(), 0., 0., 1.),
-            chasm_ui::shadow(style::alpha(style::shadow(), 0.55).into(), 16., 40., 0.),
-        ])
-        .cursor_default()
         .child(
             div()
                 .flex()
@@ -1144,6 +773,8 @@ fn card(pr: &PullRequest, comments: Option<AnyElement>, now_ms: i64, cx: &App) -
 
 #[cfg(test)]
 mod tests {
+    use gpui::{point, px};
+
     use super::*;
 
     #[gpui::test]
@@ -1212,19 +843,21 @@ mod tests {
                 };
                 let badge = div().id("badge").size(px(20.));
                 let pr = PullRequest::default();
-                div()
-                    .size_full()
-                    .children(self.0.then(|| hook(badge, "badge".into(), &pr, of)))
+                div().size_full().children(
+                    self.0
+                        .then(|| hover_card::hook(badge, "badge".into(), PrCard { pr, of })),
+                )
             }
         }
         cx.update(crate::sync::SyncHub::init_offline);
         let (view, cx) = cx.add_window_view(|_, _| Badge(true));
-        let shows = || HOVER.with_borrow(|h| h.shown().is_some());
+        let shows =
+            |cx: &mut gpui::VisualTestContext| cx.update(|window, _| hover_card::shows(window));
         cx.simulate_mouse_move(point(px(10.), px(10.)), None, gpui::Modifiers::none());
         view.update(cx, |_, cx| cx.notify());
-        cx.executor().advance_clock(DWELL);
+        cx.executor().advance_clock(hover_card::DWELL);
         cx.run_until_parked();
-        assert!(shows());
+        assert!(shows(cx));
         for drawn in [false, true] {
             view.update(cx, |view, cx| {
                 view.0 = drawn;
@@ -1233,7 +866,7 @@ mod tests {
             cx.run_until_parked();
             // State no longer drawn is let go of as the next update ends.
             cx.update(|_, _| {});
-            assert!(!shows(), "{drawn}");
+            assert!(!shows(cx), "{drawn}");
         }
     }
 

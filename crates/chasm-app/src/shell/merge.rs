@@ -924,11 +924,11 @@ mod tests {
             shell.update(cx, |s, cx| {
                 s.worktree = Some(w1());
                 let op = s.worktree_ops(cx).remove(&w1());
-                let landed = crate::sidebar::merge::landed(&s.model);
+                let landed = crate::sidebar::merge::landed(&s.model, s.host.id());
                 assert_eq!(s.merge_blocked(), None);
                 (
                     op.and_then(|op| op.merge).is_some(),
-                    landed.values().map(|c| c.branches.len()).sum::<usize>(),
+                    landed.values().map(|c| c.merges.len()).sum::<usize>(),
                 )
             })
         };

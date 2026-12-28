@@ -1,18 +1,25 @@
 //! A merge on its worktree's line, on its target's and in the hover
 //! cards. The line's end says the stage and its glyph moves only while
-//! the merge does; the branch it lands on counts what landed; the card
-//! tells the rest: what it waits for, the hook running and its latest
-//! line, why the try before failed. Nothing here estimates how far along
-//! a merge is, as chasmd can't know.
+//! the merge does; the branch it lands on counts what landed, which
+//! [`merge_card`] lists; the worktree's card tells the rest: what it waits
+//! for, the hook running and its latest line, why the try before failed.
+//! Nothing here estimates how far along a merge is, as chasmd can't know.
 
+use std::path::Path;
+
+use chasm_model::ActionId;
 use chasm_protocol::{MergeFailed, MergeFailure, MergeState, WorktreeMergeRow};
 
 use super::*;
+use crate::hosts::HostId;
 
 /// How long the count of landed merges takes to fade before its time is up.
 const FADE_MS: i64 = 600;
 /// How often it is drawn meanwhile.
 const FADE_STEP_MS: i64 = 40;
+/// How often one the pointer keeps is looked at again, as only the window
+/// the pointer is in hears of it leaving.
+const KEPT_MS: i64 = 1000;
 /// How many branches or files a card names.
 const NAMED: usize = 4;
 
@@ -50,19 +57,35 @@ pub struct Merge {
     pub follow: Follow,
 }
 
+/// A merge a branch's line counts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandedMerge {
+    pub id: ActionId,
+    pub branch: String,
+    /// The last of the commits it brought.
+    pub head: Option<String>,
+    pub commits: Option<u64>,
+    /// The title of the agent whose work it is, if that tells it from the
+    /// others.
+    pub title: Option<String>,
+}
+
 /// The merges a branch's line counts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LandedCount {
-    /// The branches that landed, in the order they were asked to.
-    pub branches: Vec<String>,
+    pub into: String,
+    /// In the order they landed.
+    pub merges: Vec<LandedMerge>,
     /// When the count goes, once nothing else merges there.
     pub until_ms: Option<i64>,
+    /// The pointer keeps it, whatever chasmd still tells of.
+    pub kept: bool,
 }
 
 impl LandedCount {
     /// How visible it is at `now_ms`, from 0 to 1; it goes at once with
     /// reduced motion.
-    fn opacity(&self, now_ms: i64, still: bool) -> f32 {
+    pub(super) fn opacity(&self, now_ms: i64, still: bool) -> f32 {
         let Some(until) = self.until_ms else {
             return 1.;
         };
@@ -76,6 +99,9 @@ impl LandedCount {
 
     /// When it next looks different after `now_ms`.
     pub fn next_change(&self, now_ms: i64, still: bool) -> Option<i64> {
+        if self.kept {
+            return Some(now_ms + KEPT_MS);
+        }
         let until = self.until_ms.filter(|u| *u > now_ms)?;
         Some(match until - FADE_MS {
             _ if still => until,
@@ -86,12 +112,31 @@ impl LandedCount {
 }
 
 /// The landed merges to count on each branch's line, by its worktree.
-pub fn landed(model: &SidebarModel) -> std::collections::HashMap<WorktreeRef, LandedCount> {
-    let mut merges: Vec<_> = model.merges.values().collect();
+pub fn landed(
+    model: &SidebarModel,
+    host: &HostId,
+) -> std::collections::HashMap<WorktreeRef, LandedCount> {
+    let mut merges: Vec<_> = (model.merges.values())
+        .filter(|m| matches!(m.state, MergeState::Landed { .. }))
+        .collect();
+    // They land in the order they were asked for.
     merges.sort_by_key(|m| (m.asked_ms, m.id));
+    // An agent's title says what it did in its own worktree, once.
+    let title = |m: &WorktreeMergeRow| {
+        let once = merges.iter().filter(|o| o.from == m.from).count() == 1;
+        let agent = model.agent(m.from.filter(|_| once)?)?;
+        (agent.titled && Path::new(&agent.cwd).starts_with(&m.worktree.path))
+            .then(|| agent.title.clone())
+    };
     let mut counts: std::collections::HashMap<WorktreeRef, LandedCount> = Default::default();
-    for m in merges {
-        let MergeState::Landed { until_ms, .. } = m.state else {
+    for m in &merges {
+        let MergeState::Landed {
+            until_ms,
+            head,
+            commits,
+            ..
+        } = &m.state
+        else {
             continue;
         };
         let target = (model.projects.iter().find(|p| p.id == m.worktree.project)).and_then(|p| {
@@ -106,9 +151,17 @@ pub fn landed(model: &SidebarModel) -> std::collections::HashMap<WorktreeRef, La
                 path: target.path.clone(),
             })
             .or_default();
-        count.branches.push(m.branch.clone());
-        count.until_ms = until_ms;
+        count.into.clone_from(&m.into);
+        count.merges.push(LandedMerge {
+            id: m.id,
+            branch: m.branch.clone(),
+            head: head.clone(),
+            commits: *commits,
+            title: title(m),
+        });
+        count.until_ms = *until_ms;
     }
+    merge_card::keep(host, &mut counts);
     counts
 }
 
@@ -152,7 +205,7 @@ fn named(names: &[String], sep: &str) -> String {
 }
 
 /// `n commits`.
-fn commits(n: u64) -> String {
+pub(super) fn commits(n: u64) -> String {
     crate::fmt::plural(n as usize, "commit", "commits")
 }
 
@@ -200,7 +253,7 @@ impl Merge {
                 };
                 (text, style::muted())
             }
-            MergeState::Landed { .. } => ("landed".to_owned(), style::merged()),
+            MergeState::Landed { .. } => ("merged".to_owned(), style::merged()),
             MergeState::Failed(_) if self.follow == Follow::Stopped => {
                 ("not merged".to_owned(), style::fail())
             }
@@ -375,8 +428,8 @@ impl Merge {
             MergeState::Landed { commits: n, .. } => c.child(step(
                 lead(Icon::StatusDone, style::merged()),
                 match n {
-                    Some(n) => format!("Landed on {}, {}", row.into, commits(*n)),
-                    None => format!("Landed on {}", row.into),
+                    Some(n) => format!("Merged into {}, {}", row.into, commits(*n)),
+                    None => format!("Merged into {}", row.into),
                 },
                 None,
             )),
@@ -468,45 +521,6 @@ fn output(lines: impl IntoIterator<Item = String>) -> Div {
         .children(
             (lines.into_iter()).map(|l| div().min_w_0().line_clamp(4).child(SharedString::from(l))),
         )
-}
-
-/// How many merges landed on a branch, after its name, clear of the buttons
-/// the pointer reveals at the end of its line.
-pub(super) fn landed_tag(count: &LandedCount, path: &str, cx: &Ctx) -> Option<Div> {
-    let opacity = count.opacity(cx.now_ms, cx.props.still);
-    if opacity <= 0. {
-        return None;
-    }
-    let tip = SharedString::from(format!("Landed: {}", named(&count.branches, ", ")));
-    let id = format!("landed-{path}");
-    let tag = div()
-        .id(SharedString::from(id.clone()))
-        .debug_selector(move || id.clone())
-        .relative()
-        .flex()
-        .items_center()
-        .gap(style::r(4.))
-        .opacity(opacity)
-        .whitespace_nowrap()
-        .text_color(style::muted())
-        .child(icon(Icon::StatusDone, style::icon::I12).text_color(style::merged()))
-        .child(
-            div()
-                .child(SharedString::from(format!(
-                    "{} landed",
-                    count.branches.len()
-                )))
-                .beside(style::ty::CAPTION, style::ty::CAPTION.mono()),
-        )
-        .children(crate::dev_control::maybe_target(|| {
-            format!(
-                "landed-{}-{}",
-                count.branches.len(),
-                crate::paths::basename(path)
-            )
-        }))
-        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
-    Some(div().flex_none().child(tag))
 }
 
 #[cfg(test)]

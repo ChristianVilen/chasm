@@ -16,10 +16,12 @@ pub mod focus;
 pub mod folds;
 mod headings;
 pub mod hosts;
+pub mod hover_card;
 pub(crate) mod limit;
 mod lines;
 pub mod menu;
 pub mod merge;
+mod merge_card;
 pub mod model;
 pub mod peek;
 pub mod pr_card;
@@ -40,8 +42,8 @@ use std::rc::Rc;
 use chasm_model::config::SidebarSort;
 use chasm_model::{Harness, InterruptReason, RunOutcome, SessionId, TerminalId, WindowId};
 use chasm_protocol::{
-    AttentionRank, AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest,
-    SessionStatus, SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
+    AttentionRank, AttentionReason, Checks, Disposition, HistoryCommit, PrState, ProjectId,
+    PullRequest, SessionStatus, SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
 };
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
@@ -199,6 +201,9 @@ pub enum SidebarEvent {
     /// Opens the changes panel on the worktree at the first review comment
     /// of its pull request.
     OpenReview(WorktreeRef),
+    /// Opens the changes panel on the worktree at a merge into its branch:
+    /// the last of the commits it brought, and how many they were.
+    OpenMerge(WorktreeRef, Box<HistoryCommit>, u64),
     NewAgentIn(WorktreeRef),
     NewShell(WorktreeRef),
     /// The + of a project's heading.
@@ -2200,14 +2205,15 @@ fn pr_badge_toned(
         // Before a row that acts on the press, such as the chooser's.
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
-            pr_card::pressed(&pressed, window);
+            hover_card::pressed(&pressed, window);
         })
         .on_click(move |_: &ClickEvent, _, cx| {
             cx.stop_propagation();
             crate::dev_control::open_url(&url, cx);
         })
         .children(crate::dev_control::maybe_target(|| id.clone()));
-    pr_card::hook(badge, id, pr, of)
+    let card = pr_card::PrCard { pr: pr.clone(), of };
+    hover_card::hook(badge, id, card)
 }
 
 /// The badge of a worktree made for an issue, in the look of a sidebar
@@ -2369,7 +2375,7 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
     };
     let landed = (cx.props.landed.get(worktree))
         .filter(|_| op.is_none())
-        .and_then(|count| merge::landed_tag(count, &group.path, cx));
+        .and_then(|count| merge_card::landed_tag(count, worktree, cx));
     let carded: stats::Carded = {
         let (carded, worktree) = (cx.props.peek.carded.clone(), worktree.clone());
         Rc::new(move |cx| carded(&worktree, cx))
@@ -2491,13 +2497,14 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
             let badge = div().flex_none().flex().child(badge);
             match group.pr {
                 // Its own card shows instead of the heading's.
-                Some(_) => worktree_hover::badge(badge, &cx.props.peek.worktree),
+                Some(_) => worktree_hover::badge(badge, &cx.props.peek.worktree)
+                    .debug_selector(|| "worktree-pr".into()),
                 None => worktree_hover::controls(badge, &cx.props.peek.worktree),
             }
         }))
         .children(diff)
+        .children(landed.map(|tag| worktree_hover::badge(tag, &cx.props.peek.worktree)))
         // Their tooltips, not the heading's card.
-        .children(landed.map(|tag| worktree_hover::controls(tag, &cx.props.peek.worktree)))
         .children(behind.map(|(tag, _)| worktree_hover::controls(tag, &cx.props.peek.worktree)))
         .children(
             device_mark(group, worktree, cx)

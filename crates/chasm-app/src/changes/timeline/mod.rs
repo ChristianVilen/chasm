@@ -781,8 +781,21 @@ impl ChangesView {
     /// Shows `commit`, which the worktree's repository has, whether or not
     /// the history lists it.
     pub fn show_commit(&mut self, commit: HistoryCommit, cx: &mut Context<Self>) {
-        let scope = rows::alone(&commit.oid);
-        self.timeline.named.insert(commit.oid.clone(), commit);
+        self.show_run(vec![commit], cx);
+    }
+
+    /// Shows the commits of `run`, each the first parent of the one before
+    /// it, as [`Self::show_commit`] shows one.
+    pub fn show_run(&mut self, run: Vec<HistoryCommit>, cx: &mut Context<Self>) {
+        let (Some(last), Some(first)) = (run.first(), run.last()) else {
+            return;
+        };
+        let scope = ChangeScope::Commits {
+            first: first.oid.clone(),
+            last: last.oid.clone(),
+        };
+        let named = run.into_iter().map(|c| (c.oid.clone(), c));
+        self.timeline.named.extend(named);
         self.timeline.wanted = None;
         self.show_scope(scope, cx);
         self.timeline.reveal = true;

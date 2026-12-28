@@ -91,7 +91,7 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
     let op = cx.props.ops.get(worktree);
     let landed = (cx.props.landed.get(worktree))
         .filter(|_| op.is_none())
-        .and_then(|count| merge::landed_tag(count, &group.path, cx));
+        .and_then(|count| merge_card::landed_tag(count, worktree, cx));
     let workers = card.workers_at(0);
     let stats = |room: f32| {
         let carded: stats::Carded = {

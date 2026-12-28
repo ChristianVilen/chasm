@@ -1647,6 +1647,47 @@ impl Shell {
         }
     }
 
+    /// Opens the changes panel on `worktree` at the `count` commits a merge
+    /// brought, `last` being the last of them.
+    pub(super) fn open_merge(
+        &mut self,
+        worktree: WorktreeRef,
+        last: chasm_protocol::HistoryCommit,
+        count: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.host.id().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut run = vec![last];
+            while (run.len() as u64) < count {
+                // The commits of a branch merged into this one count too,
+                // so where the run starts can't be told.
+                let [parent] = &run[run.len() - 1].parents[..] else {
+                    run.truncate(1);
+                    break;
+                };
+                let (at, named) = (worktree.clone(), vec![parent.clone()]);
+                let read =
+                    cx.update(|_, cx| crate::chat::commit_links::lookup_on(&host, at, named, cx));
+                let Ok(read) = read else { return };
+                match read.await.and_then(|mut found| found.pop()?) {
+                    Some(commit) => run.push(commit),
+                    None => {
+                        run.truncate(1);
+                        break;
+                    }
+                }
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(view) = this.open_changes(worktree, window, cx) {
+                    view.update(cx, |view, cx| view.show_run(run, cx));
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Opens the changes panel on `worktree` at the first review comment of
     /// its pull request, in place of what floats over the panes.
     pub(super) fn open_review(

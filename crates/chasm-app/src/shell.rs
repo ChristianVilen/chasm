@@ -3102,6 +3102,7 @@ impl Shell {
             | SidebarEvent::Settings
             | SidebarEvent::OpenChanges(..)
             | SidebarEvent::OpenReview(_)
+            | SidebarEvent::OpenMerge(..)
             | SidebarEvent::HideSidebar
             | SidebarEvent::Mention(_)
             | SidebarEvent::MentionWorktree(_)
@@ -7295,6 +7296,7 @@ impl Root {
                     // Its banner may ask something.
                     | SidebarEvent::UpdateMain(_)
                     | SidebarEvent::OpenReview(_)
+                    | SidebarEvent::OpenMerge(..)
                     | SidebarEvent::OpenGithub(_, _)
                     | SidebarEvent::OpenSubagent(_)
                     | SidebarEvent::OpenMenu(_, _)
@@ -7352,6 +7354,9 @@ impl Root {
                 this.open_changes_at(worktree, scope, window, cx)
             }
             SidebarEvent::OpenReview(worktree) => this.open_review(worktree, window, cx),
+            SidebarEvent::OpenMerge(worktree, commit, count) => {
+                this.open_merge(worktree, *commit, count, window, cx)
+            }
             SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
             SidebarEvent::HideSidebar => this.set_sidebar_hidden(true, window, cx),
             SidebarEvent::Mention(session) => {

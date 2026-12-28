@@ -1048,7 +1048,7 @@ impl Shell {
             worktree_drop: self.worktree_drop.clone(),
             tab_drop: self.tab_drop.clone(),
             ops: self.worktree_ops(cx),
-            landed: sidebar::merge::landed(&self.model),
+            landed: sidebar::merge::landed(&self.model, self.host.id()),
             devices: self.device_marks(cx),
             still: cx.reduce_motion(),
             order: self.sidebar_order(),
@@ -1267,6 +1267,9 @@ impl Render for SidebarView {
                 }
                 sidebar::SidebarEvent::OpenReview(worktree) => {
                     this.open_review(worktree, window, cx)
+                }
+                sidebar::SidebarEvent::OpenMerge(worktree, commit, count) => {
+                    this.open_merge(worktree, *commit, count, window, cx)
                 }
                 sidebar::SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
                 sidebar::SidebarEvent::OpenGithub(project, at) => {
