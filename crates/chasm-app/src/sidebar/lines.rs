@@ -356,7 +356,7 @@ pub(super) fn agent_line(
         |d| d.text_color(style::text2()),
     );
     let gap = style::r(if worktree.is_some() { 7. } else { 8. });
-    let (beside, under) = worktree.map_or((Vec::new(), None), |w| (w.beside, w.under));
+    let (fold, under) = worktree.map(|w| (w.fold, w.under)).unzip();
     frame
         .children(crate::dev_control::maybe_target(|| {
             format!("agent-line-{}", a.id)
@@ -379,7 +379,7 @@ pub(super) fn agent_line(
                     selected,
                 ))
                 .child(title)
-                .children(beside)
+                .children(fold.flatten())
                 .children(markers)
                 .children(chip)
                 .children(ports)

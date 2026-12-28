@@ -36,8 +36,8 @@ fn place(path: &str) -> WorktreeRef {
     }
 }
 
-/// `/told`'s one agent has a title that says its branch, `/other`'s one
-/// that doesn't, and `/two` has two agents.
+/// `/told` and `/other` have one agent each, the first with a title that
+/// says its branch, and `/two` has two.
 fn rows() -> Vec<Row> {
     vec![
         project("p", "Repo", "/repo"),
@@ -98,10 +98,12 @@ fn a_worktree_with_one_agent_is_one_row_while_the_setting_is_on(cx: &mut TestApp
     for path in ["/told", "/other"] {
         assert_eq!(heading(cx, path), None, "{path}");
     }
-    assert_eq!(under(cx, "/told"), None, "its title says the branch");
-    let branch = under(cx, "/other").expect("its title doesn't");
-    assert!(line(cx, 2).contains(&branch.center()));
-    assert_eq!(line(cx, 1).size.height, before.size.height);
+    // Each names its branch, whatever its title says.
+    for (n, path) in [(1, "/told"), (2, "/other")] {
+        let branch = under(cx, path).expect("a second line");
+        assert!(line(cx, n).contains(&branch.center()), "{path}");
+    }
+    assert_eq!(line(cx, 1).size, line(cx, 2).size);
 
     // The heading of two agents starts where a compact row does, and its
     // agents further in.

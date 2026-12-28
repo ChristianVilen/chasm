@@ -377,8 +377,8 @@ pub struct Sidebar {
     /// Default `false`.
     pub hide_project_chevrons: bool,
     /// `sidebar.compact_worktrees`: a worktree with one agent and nothing
-    /// else is one row, the agent's, with a second line for its branch only
-    /// where that says more than the title. Default `false`.
+    /// else is one row, the agent's, with its branch on a second line.
+    /// Default `false`.
     pub compact_worktrees: bool,
 }
 

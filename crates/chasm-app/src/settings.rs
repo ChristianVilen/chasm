@@ -410,7 +410,7 @@ const SIDEBAR: &[Group] = &[Group {
         row(
             "sidebar.compact_worktrees",
             "Compact worktrees",
-            "Shows a worktree with one agent as one row, with a second line for its branch only where that says more than the agent's title.",
+            "Shows a worktree with one agent as one row, with its branch on a second line.",
             SWITCH,
         ),
         row(
