@@ -1003,9 +1003,10 @@ fn output_lost_by_a_failed_sync_is_written_again() {
 #[test]
 fn a_shim_waits_for_room_after_its_child_ended() {
     let disk = FullDisk::new();
-    // The second half fits in a pipe, so the child ends.
-    let mut s = disk.session(1000);
-    wait_until("the first half", || s.out().len() == numbered(1000).len());
+    // The second half fits in a pipe of a single page, so the child ends.
+    const LINES: usize = 300;
+    let mut s = disk.session(LINES);
+    wait_until("the first half", || s.out().len() == numbered(LINES).len());
     disk.fill("write");
     disk.go_on();
     wait_until("output to be held", || session_dir::output_held(&s.dir()));
@@ -1021,7 +1022,7 @@ fn a_shim_waits_for_room_after_its_child_ended() {
     c.send(&Request::Attach { from_offset: 0 });
     disk.free();
     let mut events = Vec::new();
-    let whole = numbered(2000);
+    let whole = numbered(2 * LINES);
     let got = c.data_until(0, &mut events, |got| got.len() >= whole.len());
     assert!(got == whole);
     let exited = c.next();
@@ -1036,7 +1037,7 @@ fn a_shim_waits_for_room_after_its_child_ended() {
         "{exited:?}"
     );
     drop(c);
-    ended_whole(&mut s, 2000);
+    ended_whole(&mut s, 2 * LINES);
 }
 
 /// A shim killed while it waits leaves word that output is missing.
@@ -1900,23 +1901,32 @@ fn output_of_an_agent_that_ends_on_a_full_disk_is_saved() {
 #[test]
 fn output_partly_saved_as_the_wait_for_room_ends_is_recorded() {
     let _disk = SmallDisk::new("4m");
-    // The shim holds the first part, and the rest fits in the pipe.
-    const LEN: usize = 1000 + 50_000;
-    // The shim looks for room every 500 ms, so tries differ.
+    // The shim holds the first part, and the rest stays in the pipe. It fits
+    // in a single page, which is all that Linux may give a pipe of a user who
+    // has many, so the agent ends.
+    const LEN: usize = 1000 + 3000;
+    // The shim looks for room every 500 ms from when it holds output. The agent
+    // ends at another point between two looks in each attempt, so that in one
+    // of them no look falls between the room and the end of the wait.
     for attempt in 0..2 {
         let tmp = tempfile::tempdir().unwrap();
-        let (go, filler) = (tmp.path().join("go"), tmp.path().join("filler"));
+        let [go, rest, filler] = ["go", "rest", "filler"].map(|name| tmp.path().join(name));
         let script = format!(
             "until [ -e {} ]; do sleep 0.05; done; \
-             head -c 1000 /dev/zero | tr '\\0' x; sleep 0.3; \
-             head -c 50000 /dev/zero | tr '\\0' y",
-            go.display()
+             head -c 1000 /dev/zero | tr '\\0' x; \
+             until [ -e {} ]; do sleep 0.05; done; \
+             head -c 3000 /dev/zero | tr '\\0' y",
+            go.display(),
+            rest.display()
         );
         let argv = vec!["/bin/sh".into(), "-c".into(), script];
         let mut s = Session::start(argv, BTreeMap::new());
         let pid = s.child().pid;
         fill(&filler);
         File::create(&go).unwrap();
+        wait_until("output to be held", || session_dir::output_held(&s.dir()));
+        std::thread::sleep(Duration::from_millis(250) * attempt);
+        File::create(&rest).unwrap();
         // SAFETY: signal zero only checks for the process.
         wait_until("the agent to end", || unsafe { libc::kill(pid, 0) } != 0);
         std::thread::sleep(Duration::from_millis(1350));
