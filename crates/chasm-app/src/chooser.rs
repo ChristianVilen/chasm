@@ -1953,12 +1953,6 @@ impl Chooser {
         self.scopes.as_ref().is_some_and(|s| s.everywhere)
     }
 
-    /// What is typed in the field.
-    #[cfg(test)]
-    pub fn typed(&self, cx: &App) -> String {
-        self.query.read(cx).text().to_owned()
-    }
-
     /// What the rows shown lead to, in order.
     #[cfg(test)]
     pub fn shown_targets(&self) -> Vec<Target> {

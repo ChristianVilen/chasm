@@ -40,11 +40,6 @@ impl Typed {
         };
     }
 
-    #[cfg(test)]
-    pub(super) fn typed_ago(&mut self, ago: chrono::Duration) {
-        self.at = self.at.map(|at| at - ago);
-    }
-
     fn line(&self) -> TimeLine {
         let Some(now) = self.at.filter(|_| !self.text.trim().is_empty()) else {
             return TimeLine::Empty;

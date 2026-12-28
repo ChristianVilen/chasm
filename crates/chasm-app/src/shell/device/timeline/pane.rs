@@ -399,19 +399,6 @@ pub(super) fn time_of_day(ms: u64, exact: bool) -> String {
 }
 
 impl DevicePane {
-    /// Looks back on a recording there is nothing of.
-    #[cfg(test)]
-    pub(in crate::shell::device) fn pretend_past(&mut self, cx: &mut Context<Self>) {
-        let run = Watched {
-            device_id: "d1".into(),
-            run_id: "r0".into(),
-            dir: PathBuf::from("/nowhere"),
-            live: false,
-            past: true,
-        };
-        self.watch(Some(run), cx);
-    }
-
     /// Whether what is shown is the past, or a run of the past.
     pub(in crate::shell::device) fn looking_back(&self) -> bool {
         self.timeline.looks_back()

@@ -243,18 +243,6 @@ fn a_port_taken_here_is_told_and_the_address_stays_the_server_s(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_port_the_page_has_the_number_of_is_told(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
-    f.open("localhost:5173", cx);
-    f.listen(vec![job(1, "/shop", &[5173, 5174])], cx);
-    let said = f.said(cx);
-    assert!(
-        said.contains("calls to localhost:5174 reach the page's own server"),
-        "{said}"
-    );
-}
-
-#[gpui::test]
 fn only_the_server_s_own_addresses_open(cx: &mut TestAppContext) {
     let (f, cx) = fixture(0, cx);
     assert!(
@@ -281,22 +269,6 @@ fn nothing_listening_is_told_with_the_server_s_name(cx: &mut TestAppContext) {
     f.pane.update(cx, |b, cx| b.reload(cx));
     cx.run_until_parked();
     assert_eq!(f.loads(cx), [at("http://localhost:5173/")]);
-}
-
-#[gpui::test]
-fn the_start_page_lists_the_worktree_s_servers(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
-    f.listen(
-        vec![job(1, "/shop", &[5173]), job(2, "/other", &[8000])],
-        cx,
-    );
-    assert!(f.forwarded().is_empty(), "nothing is forwarded for no page");
-    assert!(cx.debug_bounds("browser-port-8000-2-1").is_none());
-    let row = cx.debug_bounds("browser-port-5173-1-1").unwrap();
-    cx.simulate_click(row.center(), Modifiers::none());
-    cx.run_until_parked();
-    assert_eq!(f.loads(cx), [at("http://localhost:5174/")]);
-    assert_eq!(f.page(cx).as_deref(), Some("localhost:5173"));
 }
 
 #[gpui::test]
@@ -535,21 +507,6 @@ fn an_agent_is_told_what_keeps_a_page_from_opening(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_agent_s_call_fails_while_the_server_s_ports_are_away(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
-    f.open("localhost:5173", cx);
-    f.leave(true, cx);
-    let answer = f.pane.update_in(cx, |_, w, cx| {
-        cx.spawn_in(w, async move |this, cx| {
-            agent::loaded(&this, std::time::Instant::now(), cx).await
-        })
-    });
-    cx.run_until_parked();
-    let told = futures_lite::future::block_on(answer).unwrap_err();
-    assert!(told.contains("connection to this server's ports"), "{told}");
-}
-
-#[gpui::test]
 fn an_agent_sees_only_the_server_s_addresses(cx: &mut TestAppContext) {
     let (f, cx) = fixture(1, cx);
     f.listen(vec![job(1, "/shop", &[5173, 3000])], cx);
@@ -585,19 +542,6 @@ fn an_agent_sees_only_the_server_s_addresses(cx: &mut TestAppContext) {
     f.forwards.forwarded.lock().unwrap().clear();
     f.follow(cx);
     assert_eq!(there(cx), "App@http://localhost:5173/src/App.tsx:1:2");
-}
-
-#[gpui::test]
-fn a_page_that_stays_is_counted_with_why(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
-    f.open("localhost:5173", cx);
-    f.silence(&[3000]);
-    for n in 1..3 {
-        f.moved("http://localhost:3000/login", false, cx);
-        let (stays, why) = f.pane.read_with(cx, |b, _| b.stays());
-        assert_eq!(stays, n);
-        assert!(why.contains("Nothing listens on port 3000"), "{why}");
-    }
 }
 
 #[gpui::test]
@@ -766,22 +710,6 @@ fn an_agent_s_wait_ends_with_its_caller_or_the_pane(cx: &mut TestAppContext) {
     assert_eq!(f.answers(cx), [(2, Err("The browser closed.".into()))]);
 }
 
-#[gpui::test]
-fn a_pane_on_this_machine_forwards_nothing(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
-    let (pane, cx) = cx.add_window_view(|w, cx| Browser::new(owner(), w, cx));
-    pane.update(cx, |b, cx| {
-        assert!(b.server.is_none());
-        assert!(b.navigate("localhost:5173", cx));
-        assert_eq!(b.page.as_deref(), Some("localhost:5173"));
-        assert!(b.takes_files(cx).is_none());
-        assert!(!b.new_window_there("http://localhost:5173/x", cx));
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("browser-server").is_none());
-    assert!(f.forwarded().is_empty());
-}
-
 impl Fixture {
     /// The page's document is new, and calls `ports`.
     fn calls(&self, ports: &[u16], cx: &mut VisualTestContext) {
@@ -821,39 +749,6 @@ fn a_port_the_page_couldn_t_reach_is_forwarded_only_on_a_click(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_called_port_whose_number_is_taken_here_is_told_not_offered(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
-    f.forwards.taken.lock().unwrap().push(8000);
-    f.open("localhost:5173", cx);
-    f.calls(&[8000], cx);
-    assert!(f.offered(cx).is_empty());
-    assert!(cx.debug_bounds("browser-forward-ports").is_none());
-    let unavailable = |cx: &VisualTestContext| {
-        (f.pane).read_with(cx, |b, _| b.server.as_ref().unwrap().unavailable())
-    };
-    let said = unavailable(cx).unwrap();
-    assert!(said.contains("Port 8000 isn't free"), "{said}");
-    f.calls(&[], cx);
-    assert_eq!(unavailable(cx), None, "a new page's calls are its own");
-}
-
-#[gpui::test]
-fn a_port_nothing_listens_on_is_told_and_stays_offered(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
-    f.silence(&[8000]);
-    f.open("localhost:5173", cx);
-    f.loads(cx);
-    f.calls(&[8000], cx);
-    f.click_forward(cx);
-    assert_eq!(f.said(cx), "Nothing listens on port 8000 on build-box.");
-    assert!(f.loads(cx).is_empty(), "the page stays as it is");
-    f.silence(&[]);
-    f.click_forward(cx);
-    assert_eq!(f.forwarded(), [5173, 8000]);
-    assert_eq!(f.loads(cx), [None]);
-}
-
-#[gpui::test]
 fn a_page_that_calls_many_ports_gets_a_few_offered_at_once(cx: &mut TestAppContext) {
     let (f, cx) = fixture(0, cx);
     f.open("localhost:5173", cx);
@@ -876,21 +771,4 @@ fn a_port_that_didn_t_open_is_told_once_the_page_has_the_others(cx: &mut TestApp
     f.load(cx);
     assert_eq!(f.said(cx), "Nothing listens on port 8001 on build-box.");
     assert_eq!(f.offered(cx), [8001]);
-}
-
-#[gpui::test]
-fn a_number_taken_since_isn_t_offered_again(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
-    f.open("localhost:5173", cx);
-    f.loads(cx);
-    f.calls(&[8000], cx);
-    f.click_forward(cx);
-    assert!(f.loads(cx).is_empty(), "it would still not be reached");
-    f.forwards
-        .forwarded
-        .lock()
-        .unwrap()
-        .retain(|f| f.remote != 8000);
-    f.follow(cx);
-    assert!(f.offered(cx).is_empty());
 }

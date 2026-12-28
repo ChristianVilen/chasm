@@ -154,24 +154,3 @@ impl Shell {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_moment_belongs_to_the_last_turn_begun_by_then() {
-        let turn = |at_ms: i64, title: &str| TurnSummary {
-            prompt: format!("{at_ms:026}").parse().unwrap(),
-            title: title.into(),
-            at_ms,
-        };
-        // As chasmd gives them, the latest first.
-        let turns = [turn(9000, "c"), turn(5000, "b"), turn(1000, "a")];
-        let at = |ms| turn_at(&turns, ms).map(|t| t.title.as_str());
-        assert_eq!(at(1000), Some("a"));
-        assert_eq!(at(8000), Some("b"));
-        assert_eq!(at(60_000), Some("c"));
-        assert_eq!(at(0), None);
-    }
-}

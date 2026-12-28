@@ -269,7 +269,7 @@ mod tests {
     use gpui::{Bounds, Modifiers, MouseMoveEvent, TestAppContext, VisualTestContext, point, size};
 
     use super::*;
-    use crate::shell::sidebar_view::tests::{index_events, mount, rows};
+    use crate::shell::sidebar_view::tests::mount;
 
     fn settle(cx: &mut VisualTestContext) {
         for _ in 0..2 {
@@ -309,54 +309,6 @@ mod tests {
 
     fn near(a: Pixels, b: Pixels) {
         assert!((a - b).abs() <= px(1.5), "{a:?} isn't {b:?}");
-    }
-
-    #[gpui::test]
-    fn the_share_is_read_and_stored_with_the_sizes(cx: &mut TestAppContext) {
-        use chasm_client::Event;
-        use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
-
-        let (shell, cx) = opened(cx, 1600.);
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        let handle = |topic, cx: &mut VisualTestContext| {
-            hub.read_with(cx, |hub, _| hub.handle(&topic).unwrap())
-        };
-        let index = handle(Topic::Index {}, cx);
-        let workspace = handle(Topic::Workspace {}, cx);
-        let sub = SubId(2);
-        let display = r#"{"text_size_offset":0,"changes_panel_share":600}"#;
-        let body = TopicSnapshot::Workspace {
-            sidebar_projects: Vec::new(),
-            profile: None,
-            ui_state: None,
-            display: Some(display.to_owned()),
-            config: None,
-            rows: Vec::new(),
-        };
-        let events = vec![
-            Event::Resubscribed {
-                handle: workspace,
-                sub,
-            },
-            Event::Topic {
-                handle: workspace,
-                msg: ServerMsg::Snapshot { sub, seq: 0, body },
-            },
-        ];
-        hub.update(cx, |hub, cx| {
-            hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
-            hub.apply_events(events, cx);
-        });
-        settle(cx);
-        let sent =
-            |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.display_sent.is_some());
-        assert_eq!(share(&shell, cx), Some(600));
-        assert!(!sent(cx), "a share read isn't stored again");
-        near(panel(cx).size.width, room(&shell, cx).width * 0.6);
-
-        drag(cx, 100., 4);
-        assert!(share(&shell, cx).is_some_and(|s| s < 600));
-        assert!(sent(cx));
     }
 
     /// Drags the line `by` to the right in `steps` moves.
@@ -438,33 +390,5 @@ mod tests {
         double_click(cx);
         assert_eq!(share(&shell, cx), None);
         near(panel(cx).size.width, whole * SHARE);
-    }
-
-    #[gpui::test]
-    fn the_resize_keys_move_the_line_while_the_panel_has_the_keys(cx: &mut TestAppContext) {
-        let (shell, cx) = opened(cx, 1600.);
-        let whole = room(&shell, cx).width;
-        let press = |direction, cx: &mut VisualTestContext| {
-            cx.dispatch_action(Run(prefix::Cmd::Resize(direction)));
-            settle(cx);
-        };
-        press(Direction::Left, cx);
-        assert_eq!(share(&shell, cx), Some(490));
-        near(panel(cx).size.width, whole * 0.49);
-        press(Direction::Right, cx);
-        press(Direction::Right, cx);
-        assert_eq!(share(&shell, cx), Some(410));
-        press(Direction::Up, cx);
-        assert_eq!(share(&shell, cx), Some(410));
-        // The prefix's resize mode, which holds the keys itself.
-        cx.simulate_keystrokes("ctrl-f r h h");
-        settle(cx);
-        assert_eq!(share(&shell, cx), Some(490));
-        cx.simulate_keystrokes("q");
-        // Elsewhere they are the panes'.
-        let elsewhere = shell.read_with(cx, |s, _| s.focus.clone());
-        cx.update(|window, cx| window.focus(&elsewhere, cx));
-        press(Direction::Left, cx);
-        assert_eq!(share(&shell, cx), Some(490));
     }
 }

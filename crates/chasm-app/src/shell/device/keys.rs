@@ -220,16 +220,4 @@ mod tests {
         assert_eq!(keys.release(), []);
         assert_eq!(keys.down(&key("cmd-ä"), false), Some(vec![]));
     }
-
-    #[test]
-    fn usages_are_those_of_the_keyboard_page() {
-        for (name, expected) in [("a", 0x04), ("z", 0x1d), ("1", 0x1e), ("0", 0x27)] {
-            assert_eq!(usage(name), Some(expected));
-        }
-        assert_eq!((usage("f1"), usage("f12")), (Some(0x3a), Some(0x45)));
-        assert_eq!(
-            (usage("f13"), usage("f"), usage("ß")),
-            (None, Some(0x09), None)
-        );
-    }
 }

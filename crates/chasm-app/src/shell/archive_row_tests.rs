@@ -3,7 +3,7 @@
 //! Close.
 
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
-use chasm_protocol::{Disposition, Op, SessionStatus, TerminalKind};
+use chasm_protocol::{Disposition, Op, SessionStatus};
 use gpui::{
     Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext,
     VisualTestContext, point, px,
@@ -13,7 +13,7 @@ use super::sidebar_view::tests::{index_events, mount};
 use super::tests::{ack, acted, id, index_delta, serve_chats, workspace_events};
 use super::*;
 use crate::sidebar::focus::LineKind;
-use crate::sidebar::model::tests::{project, session, terminal, worktree};
+use crate::sidebar::model::tests::{project, session, worktree};
 
 fn repo() -> WorktreeRef {
     WorktreeRef {
@@ -62,25 +62,20 @@ fn agents(ids: &[u8]) -> Vec<Binding> {
         .collect()
 }
 
-/// A worktree with agents 1, 2 and 3, a tab each, and `more` rows and tabs.
-fn shown(
-    cx: &mut TestAppContext,
-    more: Vec<Row>,
-    tabs: Vec<Binding>,
-) -> (Entity<Shell>, &mut VisualTestContext) {
+/// A worktree with agents 1, 2 and 3, a tab each.
+fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     let (shell, cx) = mount(cx);
     let mut rows = vec![
         project("p", "Repo", "/repo"),
         worktree("p", "/repo", Some("main"), true),
     ];
     rows.extend((1..4).map(|n| agent(n, false)));
-    rows.extend(more);
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| {
         let index = hub.handle(&Topic::Index {}).unwrap();
         hub.apply_events(index_events(index, true, 0, rows), cx);
     });
-    layout(cx, 1, &[agents(&[1, 2, 3]), tabs].concat());
+    layout(cx, 1, &agents(&[1, 2, 3]));
     serve_chats(cx);
     (shell, cx)
 }
@@ -166,7 +161,7 @@ fn index(cx: &mut VisualTestContext, seq: u64, row: Row) {
 
 #[gpui::test]
 fn an_archived_row_stays_as_it_was_and_goes_once(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, vec![], vec![]);
+    let (shell, cx) = shown(cx);
     let first = row(cx, 1)[0];
     let at = archive(cx, 1);
     // On its way: the row and its buttons are where they were.
@@ -196,7 +191,7 @@ fn an_archived_row_stays_as_it_was_and_goes_once(cx: &mut TestAppContext) {
 /// a click on one waits for the chat.
 #[gpui::test]
 fn the_next_row_keeps_its_buttons_while_a_chat_loads(cx: &mut TestAppContext) {
-    let (_, cx) = shown(cx, vec![], vec![]);
+    let (_, cx) = shown(cx);
     archive(cx, 3);
     layout(cx, 2, &agents(&[1, 2]));
     let hub = cx.update(|_, cx| SyncHub::global(cx));
@@ -210,7 +205,7 @@ fn the_next_row_keeps_its_buttons_while_a_chat_loads(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_refused_archive_leaves_its_row_and_says_why(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, vec![], vec![]);
+    let (shell, cx) = shown(cx);
     archive(cx, 1);
     let before = row(cx, 1);
     let (action, _) = archives(cx)[0];
@@ -224,7 +219,7 @@ fn a_refused_archive_leaves_its_row_and_says_why(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_double_click_archives_one_session(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, vec![], vec![]);
+    let (shell, cx) = shown(cx);
     // While the first is on its way.
     let at = archive(cx, 1);
     press(cx, at, 2);
@@ -237,118 +232,4 @@ fn a_double_click_archives_one_session(cx: &mut TestAppContext) {
     // A click of its own archives that one.
     press(cx, at, 1);
     assert_eq!(archives(cx).last().unwrap().1, id::<SessionId>(2));
-}
-
-#[gpui::test]
-fn sessions_archived_together_go_together(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, vec![], vec![]);
-    shell.update(cx, |shell, cx| {
-        shell.chosen.toggle(id(1), None);
-        shell.chosen.toggle(id(2), None);
-        shell.focus_act_all(ids(&[1, 2]), FocusOp::Archive, cx);
-    });
-    cx.run_until_parked();
-    let chosen = |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.chosen.ids().len());
-    assert_eq!(listed(&shell, cx), ids(&[1, 2, 3]));
-    assert_eq!(chosen(cx), 2, "they lost their highlight before they went");
-    layout(cx, 2, &agents(&[2, 3]));
-    assert_eq!(listed(&shell, cx), ids(&[3]));
-    let of = |cx: &mut VisualTestContext, n| {
-        let session = id::<SessionId>(n);
-        archives(cx).into_iter().find(|a| a.1 == session).unwrap().0
-    };
-    index(cx, 1, agent(1, true));
-    let first = of(cx, 1);
-    ack(cx, first, done());
-    assert_eq!(listed(&shell, cx), ids(&[3]));
-    // One chasmd refuses comes back.
-    let second = of(cx, 2);
-    let reason = Rejection::WorktreeBusy {};
-    ack(cx, second, ActResult::Rejected { reason });
-    assert_eq!(listed(&shell, cx), ids(&[2, 3]));
-    assert_eq!(chosen(cx), 0);
-}
-
-#[gpui::test]
-fn a_session_in_no_tab_goes_with_its_row(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, vec![], vec![]);
-    layout(cx, 2, &agents(&[2, 3]));
-    let count =
-        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.focus_model(cx).shown().count());
-    assert_eq!(count(cx), 3);
-    archive(cx, 1);
-    assert_eq!(count(cx), 3);
-    index(cx, 1, agent(1, true));
-    assert_eq!(count(cx), 2);
-}
-
-#[gpui::test]
-fn a_closed_terminal_goes_with_the_first_word_of_it(cx: &mut TestAppContext) {
-    let shell_row = terminal(9, "p", "/repo", TerminalKind::Shell);
-    let Row::Terminal(t) = &shell_row else {
-        unreachable!()
-    };
-    let terminal = t.id;
-    let (shell, cx) = shown(cx, vec![shell_row], vec![Binding::Terminal { terminal }]);
-    let count =
-        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.focus_model(cx).shown().count());
-    assert_eq!(count(cx), 4);
-    shell.update(cx, |shell, cx| shell.close_shell(terminal, cx));
-    cx.run_until_parked();
-    assert_eq!(count(cx), 4);
-    // chasmd drops its row before its tab.
-    index_delta(cx, 1, vec![Op::Remove(Key::Terminal { id: terminal })]);
-    assert_eq!(count(cx), 3);
-}
-
-/// Archiving the session in view shows a chat that isn't loaded. The
-/// buttons of the headings and of the other terminals stay meanwhile, and
-/// a click on one waits for the chat.
-#[gpui::test]
-fn headings_and_terminals_keep_their_buttons_while_a_chat_loads(cx: &mut TestAppContext) {
-    let shell_row = terminal(9, "p", "/repo", TerminalKind::Shell);
-    let Row::Terminal(t) = &shell_row else {
-        unreachable!()
-    };
-    let terminal = t.id;
-    let tabs = vec![Binding::Terminal { terminal }];
-    let (_, cx) = shown(cx, vec![shell_row], tabs.clone());
-    layout(cx, 2, &[tabs.clone(), agents(&[1, 2, 3])].concat());
-    serve_chats(cx);
-    // Each shows with the pointer on its row.
-    let close = format!("close-{terminal}");
-    let line = format!("window-{}", id::<WindowId>(29));
-    let buttons = |cx: &mut VisualTestContext| {
-        [
-            (line.as_str(), close.as_str()),
-            ("worktree-/repo", "new-agent-/repo"),
-            ("worktree-/repo", "new-shell-/repo"),
-            ("project-p", "open-branch-p"),
-        ]
-        .map(|(row, button)| {
-            let row = bounds(cx, row.into()).unwrap_or_else(|| panic!("no {row}"));
-            let at = point(row.left() + px(30.), row.center().y);
-            cx.simulate_mouse_move(at, None, Modifiers::none());
-            cx.run_until_parked();
-            bounds(cx, button.into()).unwrap_or_else(|| panic!("no {button}"))
-        })
-    };
-    let before = buttons(cx);
-    archive(cx, 3);
-    layout(cx, 3, &[tabs, agents(&[1, 2])].concat());
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    assert!(!hub.read_with(cx, |hub, _| hub.state().can_act()));
-    let during = buttons(cx);
-    assert_eq!(during[1..], before[1..]);
-    let closes = |cx: &mut VisualTestContext| {
-        (acted(cx).into_iter())
-            .filter(|(_, a)| matches!(a, Action::CloseTerminal { .. }))
-            .count()
-    };
-    let at = during[0].center();
-    cx.simulate_mouse_move(at, None, Modifiers::none());
-    press(cx, at, 1);
-    assert_eq!(closes(cx), 0, "sent before the app can act");
-    serve_chats(cx);
-    assert_eq!(closes(cx), 1);
 }

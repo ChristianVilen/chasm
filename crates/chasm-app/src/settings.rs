@@ -934,11 +934,6 @@ impl SettingsPage {
         whole_file(&config.diagnostics).then_some(Away::File)
     }
 
-    #[cfg(test)]
-    pub fn section(&self) -> Section {
-        self.section
-    }
-
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section != section {
             self.section = section;

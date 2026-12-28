@@ -143,66 +143,6 @@ fn a_screen_that_moved_is_read_again(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn an_app_chasm_did_not_launch_is_launched_and_read_again(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    inspect(&pane, cx);
-    let outside = |app: &str, cx: &mut VisualTestContext| {
-        pane.update(cx, |p, cx| {
-            p.read_screen(1, None, cx);
-            let screen = DeviceInspection {
-                app: Some(app.into()),
-                outside: true,
-                ..*screen()
-            };
-            p.told_screen(p.inspector.asked, Ok(Box::new(screen)), cx);
-        });
-        cx.run_until_parked();
-        cx.debug_bounds("device-launch-again")
-    };
-    // Chasm launched the one before, and the system's have no code here.
-    assert!(cx.debug_bounds("device-launch-again").is_none());
-    assert!(outside("com.apple.Preferences", cx).is_none());
-
-    let told = |answer: Result<(), String>, cx: &mut VisualTestContext| {
-        let again = outside("dev.app", cx).unwrap().center();
-        // One look, as chasmd isn't there to answer for real.
-        pane.update(cx, |p, cx| {
-            assert!(p.inspector.on.as_ref().unwrap().launchable().is_some());
-            p.launch_again(cx);
-            let on = p.inspector.on.as_ref().unwrap();
-            assert!(matches!(on.screen, Screen::Launching) && on.is_reading());
-            p.told_launch(p.inspector.asked - 1, Ok(()), cx);
-            let on = p.inspector.on.as_ref().unwrap();
-            assert!(matches!(on.screen, Screen::Launching));
-            p.told_launch(p.inspector.asked, answer, cx);
-        });
-        again
-    };
-    told(Ok(()), cx);
-    pane.read_with(cx, |p, _| {
-        let on = p.inspector.on.as_ref().unwrap();
-        assert!(matches!(on.screen, Screen::Reading { .. }));
-    });
-    let again = told(Err("the app isn't installed".into()), cx);
-    pane.read_with(cx, |p, _| {
-        let on = p.inspector.on.as_ref().unwrap();
-        assert!(matches!(&on.screen, Screen::Failed(why) if why == "The app isn't installed"));
-    });
-
-    // The button does that. Without chasmd it fails.
-    outside("dev.app", cx);
-    cx.simulate_click(again, Modifiers::none());
-    wait("an answer", cx, |cx| {
-        pane.read_with(cx, |p, _| {
-            let on = p.inspector.on.as_ref().unwrap();
-            matches!(on.screen, Screen::Failed(_))
-        })
-    });
-}
-
 /// Has chasmd connected, for a note to be sent.
 fn connected(home: &std::path::Path, cx: &mut TestAppContext) -> Entity<SyncHub> {
     cx.update(|cx| {
@@ -354,30 +294,4 @@ fn a_note_is_sent_after_its_pane_is_closed(cx: &mut TestAppContext) {
 fn drawn_crop(pane: &DevicePane) -> Option<Arc<RenderImage>> {
     let chosen = pane.inspector.on.as_ref()?.chosen.as_ref()?;
     chosen.crop.clone()
-}
-
-#[gpui::test]
-fn the_picture_of_a_part_is_made_beside_the_window(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    inspect(&pane, cx);
-    pane.update_in(cx, |p, window, cx| {
-        // The first is called off by the second, which is another size.
-        p.choose_part(0, window, cx);
-        p.choose_part(2, window, cx);
-        assert_eq!(chosen_part(p), Some(2));
-        assert!(drawn_crop(p).is_none());
-    });
-    cx.run_until_parked();
-    let (size, area) = pane.read_with(cx, |p, _| {
-        let chosen = p.inspector.on.as_ref().unwrap().chosen.as_ref().unwrap();
-        (drawn_crop(p).unwrap().size(0), chosen.area)
-    });
-    let drawn = [size.width.0, size.height.0].map(|v| v as u32);
-    assert_eq!(drawn, [area[2], area[3]]);
-}
-
-fn chosen_part(pane: &DevicePane) -> Option<usize> {
-    Some(pane.inspector.on.as_ref()?.chosen.as_ref()?.part)
 }

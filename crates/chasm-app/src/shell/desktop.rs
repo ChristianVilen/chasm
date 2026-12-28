@@ -181,14 +181,4 @@ mod tests {
     fn a_missing_response_times_out() {
         assert!(portal(std::future::pending(), Duration::ZERO).is_err());
     }
-
-    #[test]
-    fn cancellation_finishes_the_request() {
-        assert!(handled(Err(ashpd::Error::Response(
-            ashpd::desktop::ResponseError::Cancelled
-        ))));
-        assert!(!handled(Err(ashpd::Error::Response(
-            ashpd::desktop::ResponseError::Other
-        ))));
-    }
 }

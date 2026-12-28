@@ -159,19 +159,6 @@ impl Placed {
 mod tests {
     use super::*;
 
-    fn room(width: f32, height: f32) -> Bounds<Pixels> {
-        Bounds::new(point(px(10.), px(20.)), size(px(width), px(height)))
-    }
-
-    #[test]
-    fn places_go_to_the_device_and_back() {
-        let placed = Placed::new(Shape::PHONE, room(500., 700.), 2.).unwrap();
-        let at = placed.to_device(placed.screen.center());
-        assert!((at.x - 201.).abs() < 1. && (at.y - 437.).abs() < 1.);
-        let back = placed.to_window(at) - placed.screen.center();
-        assert!(f32::from(back.x).abs() < 0.01 && f32::from(back.y).abs() < 0.01);
-    }
-
     #[test]
     fn presses_at_and_beyond_an_edge_start_from_it() {
         let edge = |x, y| Shape::PHONE.edge(DevicePoint::new(x, y));

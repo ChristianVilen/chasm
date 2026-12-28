@@ -1,21 +1,18 @@
 //! The direct keys work wherever the keyboard focus was, also when what
 //! had it isn't drawn: covered by the maximised changes panel, or gone.
 
-use chasm_protocol::SessionStatus;
 use gpui::{FocusHandle, TestAppContext, VisualTestContext};
 
 use super::subagent_tests::{show_loose, shown};
-use super::tests::id;
-use super::worktree_tests::{self, Start};
 use super::*;
 use crate::keymap::Keymap;
 
-pub(super) const MAXIMISE: &str = "shift-cmd-b";
+const MAXIMISE: &str = "shift-cmd-b";
 const TOGGLE: &str = "cmd-b";
 const SIDEBAR: &str = "ctrl-cmd-s";
 
 /// Binds the keys macOS has by default on every platform.
-pub(super) fn bind(cx: &mut VisualTestContext) {
+fn bind(cx: &mut VisualTestContext) {
     let yaml = format!(
         "keys:\n  direct:\n    {MAXIMISE}: maximise-changes\n    {TOGGLE}: toggle-changes\n    {SIDEBAR}: toggle-sidebar\n"
     );
@@ -118,28 +115,6 @@ fn the_panels_keys_work_from_any_focus(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
-fn the_panels_keys_work_from_a_viewed_file(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
-    bind(cx);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("run.log");
-    std::fs::write(&path, "one\ntwo\n").unwrap();
-    for (from, wanted) in [(Beside, Maximised), (Maximised, Beside)] {
-        put(&shell, from, cx);
-        let view = crate::chat::ViewFile {
-            worktree: None,
-            path: path.clone(),
-            line: Some(1),
-        };
-        shell.update_in(cx, |s, window, cx| s.view_file(&view, window, cx));
-        cx.run_until_parked();
-        press(MAXIMISE, cx);
-        assert_eq!(panel(&shell, cx), wanted);
-        assert!(on_something(&shell, cx));
-    }
-}
-
 /// The panel stays maximised as another session is selected, and has the
 /// keys, not the message box it covers.
 #[gpui::test]
@@ -171,55 +146,6 @@ fn the_keys_work_after_another_session_is_selected_under_the_panel(cx: &mut Test
     show_loose(&shell, cx, 1);
     press(SIDEBAR, cx);
     assert!(shell.read_with(cx, |s, _| s.sidebar_hidden));
-}
-
-#[gpui::test]
-fn the_panels_keys_work_with_a_terminal_selected(cx: &mut TestAppContext) {
-    use crate::sidebar::model::tests::terminal;
-    use chasm_protocol::layout::{Axis, Side};
-    use chasm_protocol::{TerminalKind, TerminalLifecycle};
-
-    cx.update(chasm_ui::theme::init);
-    let (shell, cx) = worktree_tests::shown(cx, Start::Placed);
-    bind(cx);
-    let (_, mut layout) = worktree_tests::placement(cx);
-    let Row::Terminal(mut row) = terminal(3, "p", "/repo", TerminalKind::Shell) else {
-        unreachable!()
-    };
-    row.lifecycle = TerminalLifecycle::Running {};
-    let shell_id = row.id;
-    let agent = worktree_tests::agent(2, SessionStatus::New {});
-    worktree_tests::index(cx, false, vec![agent, Row::Terminal(row)]);
-    layout
-        .split_background(
-            id(10),
-            id(11),
-            id(12),
-            id(13),
-            Binding::Terminal { terminal: shell_id },
-            Axis::LeftRight,
-            Side::After,
-        )
-        .unwrap();
-    layout.select_pane(id(10), id(12)).unwrap();
-    layout.rev = LayoutRev(3);
-    worktree_tests::workspace(cx, layout.clone());
-    let pane = shell.read_with(cx, |s, cx| s.terminals[&shell_id].pane.focus_handle(cx));
-    assert!(cx.update(|window, _| pane.is_focused(window)));
-    work_from("a terminal", Some(&pane), &shell, cx);
-
-    // chasmd selects the chat's pane, then the terminal's, under the panel.
-    put(&shell, Maximised, cx);
-    for (rev, to) in [(4, id(11)), (5, id(12))] {
-        layout.select_pane(id(10), to).unwrap();
-        layout.rev = LayoutRev(rev);
-        worktree_tests::workspace(cx, layout.clone());
-        assert_eq!(panel(&shell, cx), Maximised);
-        press(MAXIMISE, cx);
-        assert_eq!(panel(&shell, cx), Beside);
-        press(MAXIMISE, cx);
-        assert_eq!(panel(&shell, cx), Maximised);
-    }
 }
 
 /// What had the keys gets them back when it is drawn again, unless

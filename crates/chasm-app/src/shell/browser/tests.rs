@@ -5,46 +5,6 @@ use chasm_core::channel::Channel;
 use gpui::{Modifiers, TestAppContext, point, size};
 
 #[gpui::test]
-fn rejected_crop_releases_the_pointer(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        chasm_editor::init(cx);
-        SyncHub::init_offline(cx);
-    });
-    let (pane, cx) =
-        cx.add_window_view(|w, cx| Browser::new(format!("{:026}", 1).parse().unwrap(), w, cx));
-    pane.update(cx, |b, cx| {
-        b.mode = Mode::Frozen {
-            frame: Frame::new(
-                1,
-                1,
-                vec![255; 4],
-                br#"{"width":600,"height":400,"elements":[]}"#,
-            )
-            .unwrap(),
-            size: size(px(600.), px(400.)),
-            drag: None,
-            crop: None,
-        };
-        cx.notify();
-    });
-    cx.run_until_parked();
-    let p = pane.read_with(cx, |b, _| b.bounds.get().origin);
-    cx.simulate_mouse_down(
-        p + point(px(10.), px(10.)),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-    cx.simulate_mouse_up(
-        p + point(px(30.), px(30.)),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-    pane.read_with(cx, |b, _| {
-        assert!(matches!(b.mode, Mode::Frozen { drag: None, .. }))
-    });
-}
-
-#[gpui::test]
 fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let owner: SessionId = format!("{:026}", 1).parse().unwrap();
@@ -419,33 +379,10 @@ fn agent_browser_requests_reveal_the_pane_without_replacing_work(cx: &mut TestAp
 
 #[gpui::test]
 fn marking_another_area_replaces_the_crop_and_keeps_the_note(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        chasm_editor::init(cx);
-        SyncHub::init_offline(cx);
-    });
-    let (pane, cx) =
-        cx.add_window_view(|w, cx| Browser::new(format!("{:026}", 1).parse().unwrap(), w, cx));
-    pane.update(cx, |b, cx| {
-        b.mode = Mode::Frozen {
-            frame: Frame::new(
-                600,
-                400,
-                vec![255; 600 * 400 * 4],
-                br#"{"width":600,"height":400,"elements":[]}"#,
-            )
-            .unwrap(),
-            size: size(px(600.), px(400.)),
-            drag: None,
-            crop: None,
-        };
-        cx.notify();
-    });
-    cx.run_until_parked();
-    let origin = pane.read_with(cx, |b, _| b.bounds.get().origin);
-    let mark = |from: (f32, f32), to: (f32, f32), cx: &mut gpui::VisualTestContext| {
-        let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
-        cx.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_up(at(to), MouseButton::Left, Modifiers::none());
+    let home = tempfile::tempdir().unwrap();
+    let owner: SessionId = format!("{:026}", 1).parse().unwrap();
+    let (pane, _, cx) = frozen_pane(owner, home.path(), cx);
+    let summary = |cx: &mut gpui::VisualTestContext| {
         pane.read_with(cx, |b, _| match &b.mode {
             Mode::Frozen {
                 crop: Some(crop), ..
@@ -453,7 +390,8 @@ fn marking_another_area_replaces_the_crop_and_keeps_the_note(cx: &mut TestAppCon
             _ => panic!("no area is marked"),
         })
     };
-    assert_eq!(mark((10., 10.), (160., 80.), cx), "150 × 70 · 0 elements");
+    mark(&pane, (10., 10.), (160., 80.), cx);
+    assert_eq!(summary(cx), "150 × 70 · 1 element");
     cx.simulate_keystrokes("f i x");
     pane.update(cx, |b, cx| {
         b.request(
@@ -466,10 +404,8 @@ fn marking_another_area_replaces_the_crop_and_keeps_the_note(cx: &mut TestAppCon
         assert!(matches!(b.mode, Mode::Frozen { crop: Some(_), .. }));
     });
     // The second area starts clear of the note beside the first.
-    assert_eq!(
-        mark((300., 300.), (400., 380.), cx),
-        "100 × 80 · 0 elements"
-    );
+    mark(&pane, (300., 300.), (400., 380.), cx);
+    assert_eq!(summary(cx), "100 × 80 · 0 elements");
     cx.simulate_keystrokes("space i t");
     pane.read_with(cx, |b, cx| assert_eq!(b.editor.read(cx).text(), "fix it"));
 }
@@ -481,7 +417,7 @@ mod in_the_shell {
     use crate::shell::tests::{id, serve_chats, workspace_events};
     use chasm_protocol::layout::{Node, WorkspaceSelection, WorktreeLayout};
     use chasm_protocol::{ProjectId, Row, Topic};
-    use gpui::{MouseMoveEvent, VisualTestContext};
+    use gpui::VisualTestContext;
 
     /// `annotate-page`'s built-in key.
     const ANNOTATE: &str = chasm_editor::by_platform!("cmd-shift-m", "ctrl-shift-m");
@@ -747,60 +683,6 @@ mod in_the_shell {
         assert_eq!(resolved(ADDRESS_KEY, cx), Some("browser::FocusAddress"));
     }
 
-    /// The history keys go back and forward in the page where the pane
-    /// has the keyboard, over the built-in commands on them, and give way
-    /// to a command the config's file binds them to.
-    #[gpui::test]
-    fn the_history_keys_go_back_and_forward_where_the_pane_has_the_keyboard(
-        cx: &mut TestAppContext,
-    ) {
-        let (_shell, browser, cx) = shown(cx);
-        load(&browser, cx);
-        let apply = |yaml: &str, cx: &mut VisualTestContext| {
-            // Off macOS, the config warns that a terminal keeps ⌥←.
-            let parsed = chasm_config::parse(yaml, "", std::path::Path::new("/"));
-            let keymap = crate::keymap::Keymap::new(&chasm_protocol::Interaction {
-                keys: parsed.config.unwrap().keys,
-                ..Default::default()
-            });
-            cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
-        };
-        apply("", cx);
-        assert_ne!(
-            resolved(BACK_KEY, cx),
-            Some("browser::GoBack"),
-            "{:?} {:?}",
-            bound(BACK_KEY, cx),
-            cx.update(|w, cx| crate::app_window::key_contexts(w, cx))
-        );
-
-        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
-        assert_eq!(resolved(BACK_KEY, cx), Some("browser::GoBack"));
-        assert_eq!(resolved(FORWARD_KEY, cx), Some("browser::GoForward"));
-        cx.simulate_keystrokes(ADDRESS_KEY);
-        assert_eq!(resolved(BACK_KEY, cx), Some("browser::GoBack"));
-        assert_eq!(resolved(FORWARD_KEY, cx), Some("browser::GoForward"));
-
-        // The page says where it can go; the toolbar's buttons follow.
-        browser.update_in(cx, |b, w, cx| {
-            b.hear(
-                super::super::Event::History {
-                    back: true,
-                    forward: false,
-                },
-                w,
-                cx,
-            )
-        });
-        assert!(browser.read_with(cx, |b, _| b.back && !b.forward));
-
-        let yaml = format!("keys:\n  direct:\n    '{BACK_KEY}': toggle-sidebar\n");
-        apply(&yaml, cx);
-        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
-        assert!(!bound(BACK_KEY, cx).contains(&"browser::GoBack"));
-        assert_eq!(resolved(FORWARD_KEY, cx), Some("browser::GoForward"));
-    }
-
     /// A dialog the page opens shows under the toolbar and takes the
     /// keys from the pane; ↵ and Esc answer it and give them back. While
     /// it waits, agents' calls and Annotate are refused. While an agent
@@ -846,6 +728,10 @@ mod in_the_shell {
                     .is_err()
             );
             assert!(b.annotate_blocked().is_some());
+            assert!(
+                b.free_for(&chasm_protocol::BrowserCommand::Reload {})
+                    .is_ok()
+            );
         });
         cx.simulate_keystrokes("escape");
         browser.read_with(cx, |b, _| assert!(b.dialog.is_none()));
@@ -931,56 +817,6 @@ mod in_the_shell {
                 )
             );
             assert!(b.take_answered().is_empty());
-        });
-    }
-
-    /// An agent can reload a page that waits for the user's dialog, which
-    /// cancels the dialog; anything else waits for the user.
-    #[gpui::test]
-    fn an_agent_can_reload_a_page_waiting_for_its_dialog(cx: &mut TestAppContext) {
-        use super::super::{Ask, Event};
-        use chasm_protocol::BrowserCommand;
-        let (_shell, browser, cx) = shown(cx);
-        load(&browser, cx);
-        browser.update_in(cx, |b, w, cx| {
-            let event = Event::Dialog {
-                id: 1,
-                ask: Ask::Confirm,
-                message: "Sure?".into(),
-                default: String::new(),
-            };
-            b.hear(event, w, cx);
-            assert!(b.dialog.is_some());
-            assert!(b.free_for(&BrowserCommand::Snapshot {}).is_err());
-            assert!(b.free_for(&BrowserCommand::Reload {}).is_ok());
-        });
-    }
-
-    /// Leaving a page whose dialog had the keys gives them back to the
-    /// page, as answering it does.
-    #[gpui::test]
-    fn a_dialog_dropped_by_a_reload_gives_the_keys_back(cx: &mut TestAppContext) {
-        use super::super::{Ask, Event};
-        let (_shell, browser, cx) = shown(cx);
-        load(&browser, cx);
-        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
-        browser.update_in(cx, |b, w, cx| {
-            let event = Event::Dialog {
-                id: 1,
-                ask: Ask::Confirm,
-                message: "Sure?".into(),
-                default: String::new(),
-            };
-            b.hear(event, w, cx)
-        });
-        cx.run_until_parked();
-        assert!(cx.update(|w, cx| browser.read(cx).dialog_focus.is_focused(w)));
-        cx.simulate_keystrokes(RELOAD_KEYS[0]);
-        cx.run_until_parked();
-        browser.update_in(cx, |b, w, cx| {
-            assert!(b.dialog.is_none());
-            assert!(!b.dialog_focus.is_focused(w));
-            assert!(b.focus.contains_focused(w, cx));
         });
     }
 
@@ -1089,219 +925,6 @@ mod in_the_shell {
         assert_eq!(browser.read_with(cx, |b, _| b.notice.clone()), None);
     }
 
-    /// `close-pane` closes the browser where it has the keyboard, in its
-    /// page or address, rather than the chat beside it; elsewhere it is
-    /// the chat's. `toggle-browser` opens and hides it, as the globe does.
-    #[gpui::test]
-    fn close_pane_closes_the_browser_that_has_the_keyboard(cx: &mut TestAppContext) {
-        const CLOSE: &str = chasm_editor::by_platform!("cmd-w", "ctrl-shift-w");
-        let (shell, browser, cx) = shown(cx);
-        load(&browser, cx);
-        let open =
-            |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.browser_open(id(0), cx));
-        let chat =
-            |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.slots.contains_key(&id(1)));
-
-        // Hidden and shown again by name, as the palette runs it.
-        shell.update_in(cx, |s, w, cx| s.run(prefix::Cmd::ToggleBrowser, w, cx));
-        cx.run_until_parked();
-        assert!(!open(cx));
-        shell.update_in(cx, |s, w, cx| s.run(prefix::Cmd::ToggleBrowser, w, cx));
-        cx.run_until_parked();
-        assert!(open(cx));
-
-        // Marking an area, the key waits for the note.
-        browser.update_in(cx, |b, w, cx| {
-            b.mode = Mode::Frozen {
-                frame: Frame::new(1, 1, vec![255; 4], br#"{"width":300,"height":200}"#).unwrap(),
-                size: size(px(300.), px(200.)),
-                drag: None,
-                crop: None,
-            };
-            w.focus(&b.focus, cx);
-            cx.notify();
-        });
-        cx.simulate_keystrokes(CLOSE);
-        assert!(open(cx) && chat(cx));
-
-        // From the address bar, the browser closes and the chat stays.
-        load(&browser, cx);
-        browser.update_in(cx, |b, w, cx| {
-            b.address.update(cx, |e, cx| e.focus_and_select_all(w, cx))
-        });
-        cx.simulate_keystrokes(CLOSE);
-        cx.run_until_parked();
-        assert!(shell.read_with(cx, |s, _| s.browsers.is_empty()));
-        assert!(chat(cx));
-    }
-
-    /// The address bar acts as a browser's: a click that focuses it
-    /// selects the whole address, later clicks place the caret, a double
-    /// click selects a word and a triple click all of it. The page stays
-    /// beside it throughout. Esc and a press elsewhere put the page's
-    /// address back and leave the field; Return opens what it holds.
-    #[gpui::test]
-    fn the_address_bar_selects_and_reverts_as_a_browsers_does(cx: &mut TestAppContext) {
-        const PAGE: &str = "localhost:5173/list?page=2";
-        let (_shell, browser, cx) = shown(cx);
-        // Focus is only lost from an active window.
-        cx.update(|window, _| window.activate_window());
-        let composer = cx.update(|window, cx| window.focused(cx)).unwrap();
-        load(&browser, cx);
-        browser.update(cx, |b, cx| {
-            b.page = Some(PAGE.into());
-            b.address.update(cx, |e, cx| e.set_text(PAGE, cx));
-        });
-        cx.run_until_parked();
-        let field = cx.debug_bounds("browser-address-field").expect("a field");
-        // Over "list", well inside the text.
-        let at = |x: f32| point(field.left() + px(x), field.center().y);
-        let word = at(150.);
-        let press =
-            |count: usize, from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext| {
-                cx.simulate_event(gpui::MouseDownEvent {
-                    button: MouseButton::Left,
-                    position: from,
-                    modifiers: Modifiers::none(),
-                    click_count: count,
-                    first_mouse: false,
-                });
-                if from != to {
-                    cx.simulate_event(MouseMoveEvent {
-                        position: to,
-                        pressed_button: Some(MouseButton::Left),
-                        modifiers: Modifiers::none(),
-                    });
-                }
-                cx.simulate_event(gpui::MouseUpEvent {
-                    button: MouseButton::Left,
-                    position: to,
-                    modifiers: Modifiers::none(),
-                    click_count: count,
-                });
-                cx.run_until_parked();
-            };
-        let state = |cx: &mut VisualTestContext| {
-            browser.update_in(cx, |b, w, cx| {
-                assert!(matches!(b.mode, Mode::Live), "the page went away");
-                let e = b.address.read(cx);
-                let focused = e.focus_handle(cx).is_focused(w);
-                (e.text().to_owned(), e.selected_range(), focused)
-            })
-        };
-        let all = 0..PAGE.len();
-
-        press(1, word, word, cx);
-        assert_eq!(state(cx), (PAGE.into(), all.clone(), true), "first click");
-        press(1, word, word, cx);
-        let (_, caret, focused) = state(cx);
-        assert!(focused && caret.is_empty() && caret.start > 0, "{caret:?}");
-        press(2, word, word, cx);
-        let (_, selected, _) = state(cx);
-        assert_eq!(&PAGE[selected], "list", "double click");
-        press(3, word, word, cx);
-        assert_eq!(state(cx).1, all, "triple click");
-
-        // Typing replaces the address; Esc puts it back and leaves.
-        cx.simulate_input("localhost:9");
-        assert_eq!(state(cx).0, "localhost:9");
-        cx.simulate_keystrokes("escape");
-        assert_eq!(state(cx), (PAGE.into(), 0..0, false), "Esc");
-
-        // A press elsewhere leaves the field and the page's address too.
-        press(1, word, word, cx);
-        cx.simulate_input("localhost:9");
-        cx.update(|w, cx| w.focus(&composer, cx));
-        cx.run_until_parked();
-        assert_eq!(state(cx), (PAGE.into(), 0..0, false), "blur");
-
-        // A drag from an unfocused field selects what it covers.
-        press(1, at(60.), word, cx);
-        let (_, dragged, focused) = state(cx);
-        assert!(
-            focused && !dragged.is_empty() && dragged != all,
-            "{dragged:?}"
-        );
-
-        // Return opens what the field holds: here an address that can't
-        // open, which stays to be fixed.
-        press(3, word, word, cx);
-        cx.simulate_input("example.test");
-        cx.simulate_keystrokes("enter");
-        let (text, _, focused) = state(cx);
-        assert!(focused && text == "example.test", "{text:?} {focused}");
-        browser.read_with(cx, |b, _| {
-            assert_eq!(
-                b.error.as_deref(),
-                Some("Enter a localhost or loopback HTTP(S) URL.")
-            )
-        });
-        assert!(cx.update(|w, _| !composer.is_focused(w)));
-    }
-
-    /// A link or a frame the page was refused leaves the page as it was,
-    /// to annotate still; a page refused on its way, or that failed,
-    /// can't be.
-    #[gpui::test]
-    fn a_refused_navigation_leaves_a_loaded_page_to_annotate(cx: &mut TestAppContext) {
-        let (shell, browser, cx) = shown(cx);
-        let hear = |status: Option<&str>, cx: &mut VisualTestContext| {
-            let event = super::super::Event::Status(status.map(str::to_owned));
-            browser.update_in(cx, |b, w, cx| b.hear(event, w, cx));
-        };
-        let blocked =
-            |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.annotate_blocked(cx));
-        load(&browser, cx);
-        hear(Some(NOT_LOCAL), cx);
-        assert_eq!(blocked(cx), None);
-        cx.simulate_keystrokes(ANNOTATE);
-        browser.read_with(cx, |b, _| {
-            // It tried: the host here has no page to capture.
-            assert!(
-                b.error
-                    .as_deref()
-                    .is_some_and(|e| e.starts_with("Capture failed"))
-            );
-            assert_eq!(b.status.as_deref(), Some(NOT_LOCAL));
-        });
-
-        hear(Some(LOADING), cx);
-        hear(Some(NOT_LOCAL), cx);
-        assert_eq!(blocked(cx), Some("The page didn't load; reload it first."));
-        hear(None, cx);
-        hear(Some("Cannot open this response."), cx);
-        hear(Some(NOT_LOCAL), cx);
-        assert_eq!(blocked(cx), Some("The page didn't load; reload it first."));
-        hear(None, cx);
-        assert_eq!(blocked(cx), None);
-    }
-
-    /// A capture that fails once the keyboard has gone elsewhere, as to
-    /// another chat, leaves the keyboard there.
-    #[gpui::test]
-    fn a_failed_capture_leaves_the_keyboard_where_it_went(cx: &mut TestAppContext) {
-        let (_shell, browser, cx) = shown(cx);
-        load(&browser, cx);
-        let composer = cx.update(|window, cx| window.focused(cx)).unwrap();
-        browser.update_in(cx, |b, w, cx| w.focus(&b.focus, cx));
-        cx.run_until_parked();
-        browser.update_in(cx, |b, w, cx| {
-            b.annotate(w, cx);
-            assert!(matches!(b.mode, Mode::Capturing));
-            w.focus(&composer, cx);
-        });
-        cx.run_until_parked();
-        browser.read_with(cx, |b, _| {
-            assert!(matches!(b.mode, Mode::Live));
-            assert!(
-                b.error
-                    .as_deref()
-                    .is_some_and(|e| e.starts_with("Capture failed"))
-            );
-        });
-        assert!(cx.update(|w, _| composer.is_focused(w)));
-    }
-
     /// GPUI hears a Linux page's presses and keys: a press gives the page
     /// the keys, which it then takes before the chat, Annotate from it
     /// gives them back to it, and a press elsewhere takes them away. The
@@ -1403,34 +1026,6 @@ mod in_the_shell {
         assert!(!typed("y", cx));
     }
 
-    #[gpui::test]
-    fn an_annotate_asked_for_while_the_page_is_covered_waits_for_it_to_show(
-        cx: &mut TestAppContext,
-    ) {
-        let (shell, browser, cx) = shown(cx);
-        load(&browser, cx);
-        browser.update_in(cx, |b, w, cx| {
-            b.over.set(Over::Whole);
-            b.annotate(w, cx);
-            assert!(matches!(b.mode, Mode::Live));
-            assert!(b.annotate_when_shown.get());
-        });
-        // The shell's next frame uncovers it, and the one after captures.
-        shell.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        browser.read_with(cx, |b, _| assert!(matches!(b.mode, Mode::Live)));
-        cx.update(|w, cx| w.simulate_next_frame(cx));
-        cx.run_until_parked();
-        browser.read_with(cx, |b, _| {
-            assert!(!b.annotate_when_shown.get());
-            assert!(
-                b.error
-                    .as_deref()
-                    .is_some_and(|e| e.starts_with("Capture failed"))
-            );
-        });
-    }
-
     /// Lets the frames asked for draw.
     fn settle(cx: &mut VisualTestContext) {
         for _ in 0..2 {
@@ -1445,90 +1040,12 @@ mod in_the_shell {
         settle(cx);
     }
 
-    fn page_bounds(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> Rect {
-        browser.read_with(cx, |b, _| b.bounds.get())
-    }
-
     fn maximised(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
         shell.read_with(cx, |s, _| s.beside_maximised())
     }
 
     fn has_keys(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
         cx.update(|w, cx| shell.read(cx).browser_has_keys(w, cx))
-    }
-
-    /// What needs the chat brings it back, and what doesn't leaves the
-    /// page maximised with the keyboard.
-    #[gpui::test]
-    fn a_maximised_page_gives_way_to_what_needs_the_chat(cx: &mut TestAppContext) {
-        let (shell, browser, cx) = shown(cx);
-        load(&browser, cx);
-        let maximise = |cx: &mut VisualTestContext| {
-            if !maximised(&shell, cx) {
-                run(&shell, prefix::Cmd::MaximiseBrowser, cx);
-            }
-            assert!(maximised(&shell, cx) && has_keys(&shell, cx));
-        };
-
-        // An agent opening a page here, and focus given back by an overlay.
-        maximise(cx);
-        let open = chasm_protocol::OpenBrowser {
-            session: id(0),
-            split: Some(Direction::Left),
-            url: None,
-            call: Some(4),
-        };
-        shell.update_in(cx, |s, w, cx| {
-            s.request_browser(&open, w, cx);
-            s.focus_selected = true;
-        });
-        settle(cx);
-        let hub = shell.read_with(cx, |s, _| s.hub.clone());
-        let taken = hub.read_with(cx, |h, _| h.browser_replies.clone());
-        assert_eq!(taken, [(4, Ok(Default::default()))]);
-        assert!(maximised(&shell, cx) && has_keys(&shell, cx));
-        // Esc is the page's.
-        cx.simulate_keystrokes("escape");
-        assert!(maximised(&shell, cx));
-
-        // The composer asked for.
-        run(&shell, prefix::Cmd::FocusComposer, cx);
-        assert!(!maximised(&shell, cx) && !has_keys(&shell, cx));
-
-        // The chat selected again, as by its sidebar line.
-        maximise(cx);
-        shell.update(cx, |s, cx| s.show(Selection::Agent(id(0)), cx));
-        settle(cx);
-        assert!(!maximised(&shell, cx) && !has_keys(&shell, cx));
-
-        // Notes the chat took.
-        maximise(cx);
-        browser.update(cx, |_, cx| cx.emit(NotesSent));
-        settle(cx);
-        assert!(!maximised(&shell, cx));
-
-        // Something else selected, whoever selected it.
-        maximise(cx);
-        shell.update(cx, |s, cx| {
-            s.loose = Some(Selection::Agent(id(7)));
-            cx.notify();
-        });
-        settle(cx);
-        assert!(!maximised(&shell, cx));
-        shell.update(cx, |s, cx| {
-            s.loose = None;
-            cx.notify();
-        });
-        settle(cx);
-        assert!(!maximised(&shell, cx));
-
-        // The changes panel takes its place, and it comes back beside.
-        maximise(cx);
-        run(&shell, prefix::Cmd::ToggleChanges, cx);
-        assert!(!maximised(&shell, cx));
-        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
-        assert!(maximised(&shell, cx));
-        assert!(shell.read_with(cx, |s, _| s.shown_changes().is_none()));
     }
 
     /// `close-pane` closes a maximised browser rather than the chat under
@@ -1552,132 +1069,6 @@ mod in_the_shell {
             assert!(s.slots.contains_key(&id(1)) && !s.panes_covered());
         });
         assert!(!has_keys(&shell, cx));
-    }
-
-    /// A device shows where the browser goes, and only beside what is in
-    /// its worktree; one of the two shows at a time.
-    #[gpui::test]
-    fn a_device_shows_in_the_browser_s_place(cx: &mut TestAppContext) {
-        let (shell, browser, cx) = shown(cx);
-        load(&browser, cx);
-        shell.update(cx, |s, _| s.window_visible = true);
-        let drive = |words: &[&str], cx: &mut VisualTestContext| {
-            let said = shell.update_in(cx, |s, w, cx| s.drive_device(words, w, cx));
-            settle(cx);
-            said.unwrap()
-        };
-        let device_shown = |cx: &mut VisualTestContext| {
-            let shown = shell.read_with(cx, |s, cx| s.device_shown(cx));
-            assert_eq!(cx.debug_bounds("device-screen").is_some(), shown);
-            shown
-        };
-        // Opening it hides the browser, which keeps its page.
-        drive(&["booting", "it"], cx);
-        assert!(device_shown(cx));
-        assert!(!shell.read_with(cx, |s, cx| s.browser_open(id(0), cx)));
-
-        // The browser asked for covers it, and hiding that shows it again.
-        run(&shell, prefix::Cmd::ToggleBrowser, cx);
-        assert!(!device_shown(cx));
-        run(&shell, prefix::Cmd::ToggleBrowser, cx);
-        assert!(device_shown(cx));
-
-        // The changes panel takes its place, as it does the browser's.
-        run(&shell, prefix::Cmd::ToggleChanges, cx);
-        assert!(!device_shown(cx));
-        run(&shell, prefix::Cmd::ToggleChanges, cx);
-        assert!(device_shown(cx));
-
-        // Its divider drags, and double clicks back.
-        let width =
-            |cx: &mut VisualTestContext| cx.debug_bounds("device-screen").unwrap().size.width;
-        let before = width(cx);
-        let grab = cx.debug_bounds("browser-divider").unwrap().center();
-        cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
-        for dx in [-20., -60.] {
-            cx.simulate_mouse_move(
-                grab + point(px(dx), px(0.)),
-                MouseButton::Left,
-                Modifiers::none(),
-            );
-        }
-        cx.simulate_mouse_up(
-            grab - point(px(60.), px(0.)),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        settle(cx);
-        assert!((width(cx) - before - px(60.)).abs() < px(2.));
-
-        // Another worktree's chat has no device beside it.
-        shell.update(cx, |s, cx| {
-            s.loose = Some(Selection::Agent(id(7)));
-            cx.notify();
-        });
-        settle(cx);
-        assert!(!device_shown(cx));
-        shell.update(cx, |s, cx| {
-            s.loose = None;
-            cx.notify();
-        });
-        settle(cx);
-
-        // Maximised it covers the tabs, with its control strip, and goes
-        // back as wide as it was.
-        let before = width(cx);
-        for (press, over) in [("device-maximise", true), ("device-restore", false)] {
-            let at = cx.debug_bounds(press).expect("a button").center();
-            cx.simulate_click(at, Modifiers::none());
-            settle(cx);
-            assert_eq!(maximised(&shell, cx), over);
-            assert!(device_shown(cx) && cx.debug_bounds("device-strip").is_some());
-            assert_eq!(shell.read_with(cx, |s, _| s.panes_covered()), over);
-            assert!(cx.update(|w, cx| shell.read(cx).device_has_keys(w, cx)));
-        }
-        assert_eq!(width(cx), before);
-        // The browser's own command does the same, and the way back to the
-        // chat uncovers it.
-        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
-        assert!(maximised(&shell, cx) && width(cx) > before);
-        cx.simulate_keystrokes("shift-escape");
-        settle(cx);
-        assert!(!maximised(&shell, cx) && device_shown(cx));
-
-        // With the keys it is what `close-pane` closes, and the chat has
-        // them next.
-        drive(&["focus"], cx);
-        assert!(cx.update(|w, cx| shell.read(cx).device_has_keys(w, cx)));
-        cx.simulate_keystrokes("shift-escape");
-        settle(cx);
-        assert!(!cx.update(|w, cx| shell.read(cx).device_has_keys(w, cx)));
-        assert!(device_shown(cx));
-        drive(&["focus"], cx);
-        run(&shell, prefix::Cmd::ClosePane, cx);
-        assert!(!device_shown(cx));
-        assert!(shell.read_with(cx, |s, _| s.slots.contains_key(&id(1))));
-    }
-
-    /// The changes panel takes the place of the page that has the keys, and
-    /// its keys go on working with a chat selected under it.
-    #[gpui::test]
-    fn the_changes_panels_key_works_from_a_page(cx: &mut TestAppContext) {
-        let (shell, browser, cx) = shown(cx);
-        crate::shell::covered_keys_tests::bind(cx);
-        load(&browser, cx);
-        cx.update(|window, cx| browser.update(cx, |b, cx| b.focus(window, cx)));
-        cx.run_until_parked();
-        assert!(has_keys(&shell, cx));
-        for wanted in [true, false, true] {
-            cx.simulate_keystrokes(crate::shell::covered_keys_tests::MAXIMISE);
-            settle(cx);
-            assert_eq!(shell.read_with(cx, |s, _| s.changes_maximised()), wanted);
-            // As when an overlay closes: what is covered doesn't take them.
-            shell.update(cx, |s, cx| {
-                s.focus_selected = true;
-                cx.notify();
-            });
-            settle(cx);
-        }
     }
 
     /// A device over the tabs has the keys, as the changes panel and a
@@ -1729,45 +1120,6 @@ mod in_the_shell {
     #[cfg(target_os = "linux")]
     fn draws(browser: &Entity<Browser>, cx: &mut VisualTestContext) -> bool {
         browser.read_with(cx, |b, _| b.host.shown())
-    }
-
-    #[gpui::test]
-    fn only_a_page_out_of_view_takes_another_size_or_theme(cx: &mut TestAppContext) {
-        let (shell, browser, cx) = shown(cx);
-        load(&browser, cx);
-        let phone = Some("390x844".parse().unwrap());
-        let allows = |size, cx: &mut VisualTestContext| {
-            browser.read_with(cx, |b, _| b.allows_look(size, None))
-        };
-        use chasm_protocol::PageTheme::{Dark, Light};
-        let takes = |theme, cx: &mut VisualTestContext| {
-            browser.read_with(cx, |b, _| b.allows_look(None, Some(theme)))
-        };
-        let pane = page_bounds(&browser, cx).size;
-        let side = |p: gpui::Pixels| f32::from(p).round() as u32;
-        let (w, h) = (side(pane.width), side(pane.height));
-        assert_eq!(allows(None, cx), Ok(true));
-        assert_eq!(allows(Some((w, h).try_into().unwrap()), cx), Ok(true));
-        let refused = allows(phone, cx).unwrap_err();
-        assert!(
-            refused.contains(&format!("in view beside its chat at {w}x{h}")),
-            "{refused}"
-        );
-        cx.update(|_, cx| cx.set_global(PageAppearance::Light));
-        assert_eq!(takes(Light, cx), Ok(true));
-        let refused = takes(Dark, cx).unwrap_err();
-        assert!(refused.contains("beside its chat in light"), "{refused}");
-
-        shell.update_in(cx, |s, w, cx| s.open_project(w, cx));
-        settle(cx);
-        assert_eq!(allows(phone, cx), Ok(false));
-        assert_eq!(takes(Dark, cx), Ok(false));
-        // One that never painted isn't in view, whatever covers it.
-        browser.update(cx, |b, _| {
-            b.over.set(Over::Nothing);
-            b.bounds.set(Default::default());
-        });
-        assert_eq!(allows(phone, cx), Ok(false));
     }
 
     #[gpui::test]

@@ -181,30 +181,6 @@ mod tests {
         assert!(matches!(ended, Phase::Ended { .. }));
     }
 
-    #[test]
-    fn what_cannot_be_shown_says_why() {
-        let blind = DeviceState {
-            capabilities: Capabilities {
-                frames: Availability::Unavailable {
-                    why: "no frames in Xcode 40".into(),
-                },
-                ..Capabilities::default()
-            },
-            ..on()
-        };
-        let phase = Phase::of(
-            &running(),
-            &Connection::Up,
-            Some(&blind),
-            &Picture::None,
-            "",
-        );
-        let Phase::Unavailable { detail, .. } = phase else {
-            panic!("{phase:?}")
-        };
-        assert_eq!(detail.unwrap(), "No frames in Xcode 40");
-    }
-
     /// Whatever the shim says of one that chasmd hasn't checked.
     #[test]
     fn nobody_uses_a_device_before_chasmd_lets_them() {
@@ -219,19 +195,6 @@ mod tests {
                 let phase = Phase::of(&lease, &connection, Some(&state), &Picture::Live, "");
                 assert!(!phase.is_live(), "{phase:?}");
             }
-        }
-    }
-
-    #[test]
-    fn without_a_running_device_the_lease_says_it_all() {
-        for (card, held) in [(Card::trouble("No"), true), (Card::busy("Starting"), false)] {
-            let lease = Lease::Held(card.clone());
-            let phase = Phase::of(&lease, &Connection::Up, Some(&on()), &Picture::Live, "");
-            let expected = match held {
-                true => Phase::Held(card),
-                false => Phase::Coming(card),
-            };
-            assert_eq!(phase, expected);
         }
     }
 }

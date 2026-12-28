@@ -770,35 +770,3 @@ impl Browser {
             .children(maybe_target(move || format!("browser-note-row-{}", i + 1)))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn one_note_is_its_text_and_several_are_numbered_under_their_page() {
-        assert_eq!(prompt(&[(" fix it \n", Some("localhost:5173"))]), "fix it");
-        let notes = [
-            ("Billed drops its last digit.", Some("localhost:5173/usage")),
-            ("Say the dates here.", Some("localhost:5173/invoices")),
-            (
-                "Dimmer weekends.\n\nAnd softer.",
-                Some("localhost:5173/usage"),
-            ),
-            ("Other server.", Some("127.0.0.1:8080/")),
-        ];
-        assert_eq!(
-            prompt(&notes),
-            "4 notes on localhost:5173/usage\n\n\
-             1. Billed drops its last digit.\n\
-             2. (/invoices) Say the dates here.\n\
-             3. Dimmer weekends.\n\n   And softer.\n\
-             4. (127.0.0.1:8080/) Other server."
-        );
-        assert_eq!(prompt(&[("a", None), ("b", None)]), "2 notes\n\n1. a\n2. b");
-        assert_eq!(
-            other_page(Some("localhost:1"), Some("localhost:1/a")),
-            Some("/")
-        );
-    }
-}

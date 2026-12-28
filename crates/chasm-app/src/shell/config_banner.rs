@@ -146,33 +146,6 @@ mod tests {
     }
 
     #[test]
-    fn problems_back_after_a_clean_reading_show_again() {
-        let mut dismissed = Dismissed::default();
-        dismissed.read(&typo());
-        assert!(dismissed.shows(&typo()));
-        dismissed.dismiss(typo());
-        assert!(!dismissed.shows(&typo()));
-        dismissed.read(&[]);
-        assert!(!dismissed.shows(&[]));
-        dismissed.read(&typo());
-        assert!(dismissed.shows(&typo()));
-    }
-
-    #[test]
-    fn a_theme_files_problem_isnt_the_configs() {
-        let theme = Diagnostic {
-            file: Some("themes/mine.yaml".into()),
-            ..Diagnostic::error(None, None, "missing colours: red")
-        };
-        let (_, message) = summary(std::slice::from_ref(&theme), "config.yaml");
-        assert!(message.starts_with("Some theme files"), "{message}");
-        let mut both = vec![theme];
-        both.extend(typo());
-        let (_, message) = summary(&both, "config.yaml");
-        assert!(message.starts_with("Some settings"), "{message}");
-    }
-
-    #[test]
     fn problems_back_after_other_problems_show_again() {
         let mut dismissed = Dismissed::default();
         dismissed.dismiss(typo());

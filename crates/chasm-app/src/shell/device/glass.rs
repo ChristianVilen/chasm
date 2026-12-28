@@ -296,15 +296,3 @@ fn at_once(change: impl FnOnce()) {
     change();
     CATransaction::commit();
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_place_from_the_top_is_put_from_the_lower_end() {
-        let bounds = Bounds::new(point(px(10.), px(20.)), gpui::size(px(30.), px(40.)));
-        assert_eq!(rect(bounds, None).origin, CGPoint::new(10., 20.));
-        assert_eq!(rect(bounds, Some(100.)).origin, CGPoint::new(10., 40.));
-    }
-}

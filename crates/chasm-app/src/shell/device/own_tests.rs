@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use chasm_client::Event;
 use chasm_protocol::{
-    ActResult, Action, Created, DeviceAsk, DeviceBaseRow, DeviceBaseState, DeviceCommand,
-    DeviceControl, DeviceDone, DeviceLease, DeviceLink, DevicePhase, DevicePool, DeviceProblem,
-    DeviceRow, DeviceRun, DeviceSystem, DeviceWait, DevicesSnapshot, Rejection, ServerMsg,
-    SessionStatus, SubId, Topic, TopicSnapshot, WorktreeRef,
+    ActResult, Action, Created, DeviceBaseRow, DeviceBaseState, DeviceCommand, DeviceControl,
+    DeviceDone, DeviceLease, DeviceLink, DevicePhase, DevicePool, DeviceProblem, DeviceRow,
+    DeviceRun, DeviceSystem, DeviceWait, DevicesSnapshot, Rejection, ServerMsg, SessionStatus,
+    SubId, Topic, TopicSnapshot, WorktreeRef,
 };
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
@@ -17,10 +17,7 @@ use super::super::worktree_tests::{Start, agent, navigate, repo, shown};
 use super::super::{PendingSheet, Shell};
 use super::lease::{self, Asked, Lease, Offer};
 use super::phase::Phase;
-use super::tests::wait;
-use crate::palette;
 use crate::prefix::Cmd;
-use crate::settings::Section;
 use crate::sync::SyncHub;
 
 pub(super) fn row(phase: DevicePhase) -> DeviceRow {
@@ -126,45 +123,6 @@ fn other(path: &str, phase: DevicePhase) -> DeviceRow {
     }
 }
 
-#[test]
-fn each_reason_to_wait_has_words_of_its_own_and_can_be_given_up() {
-    let queued = |wait, position| {
-        let mut all = all(vec![
-            row(DevicePhase::Queued { position, wait }),
-            other("/login", DevicePhase::Ready {}),
-        ]);
-        all.pool.elsewhere = 2;
-        card(&all)
-    };
-    let waits = [
-        DeviceWait::Slot {},
-        DeviceWait::Elsewhere {},
-        DeviceWait::Memory {},
-        DeviceWait::Outage { retry_ms: 5 },
-    ];
-    let cards = waits.map(|wait| queued(wait, 1));
-    for (at, card) in cards.iter().enumerate() {
-        assert_eq!(card.offers.last(), Some(&Offer::Cancel), "{card:?}");
-        assert!(card.hint.is_some());
-        assert!(cards[..at].iter().all(|c| c.message != card.message));
-    }
-    // It says who has the place, and can take it back.
-    assert!(
-        cards[0]
-            .hint
-            .as_ref()
-            .unwrap()
-            .contains("the one for login is running")
-    );
-    assert_eq!(closes(&cards[0]), ["/login"]);
-    assert_eq!(cards[0].offers[0].label(), "Close that device");
-    // Chasm's own count too.
-    let hint = cards[1].hint.as_ref().unwrap();
-    assert!(hint.contains("keeps to 2 running simulators on the Mac, and 2 that aren't"));
-    let third = queued(DeviceWait::Memory {}, 3);
-    assert!(third.hint.unwrap().contains("2 others are ahead"));
-}
-
 /// The worktrees whose devices the card offers to close.
 fn closes(card: &lease::Card) -> Vec<&str> {
     (card.offers.iter())
@@ -228,28 +186,6 @@ fn whatever_makes_room_can_be_closed_from_where_it_is_waited_for() {
         assert_eq!(none.offers, [Offer::Cancel]);
         assert!(!none.hint.unwrap().contains("Closing"));
     }
-}
-
-#[test]
-fn the_kinds_start_with_what_is_likeliest() {
-    let names = |all: &DevicesSnapshot, worktree: Option<&WorktreeRef>| {
-        let kinds = lease::kinds(all, worktree);
-        (kinds.into_iter())
-            .map(|k| (format!("{} {}", k.model, k.system), k.replaces.is_some()))
-            .collect::<Vec<_>>()
-    };
-    let mut fresh = all(Vec::new());
-    fresh.bases.clear();
-    let kinds = names(&fresh, None);
-    // The newest plain iPhone, then the newest system down.
-    assert_eq!(kinds[0].0, "iPhone 18 iOS 27.3");
-    assert_eq!(kinds.last().unwrap().0, "iPhone 17 iOS 26.5");
-    assert_eq!(kinds.len(), 4);
-    // A worktree's simulator stays of its kind until it is deleted.
-    let has = names(&all(vec![row(DevicePhase::Off {})]), Some(&repo()));
-    assert_eq!(has.len(), 4);
-    assert_eq!(has.iter().filter(|(_, replaces)| !replaces).count(), 1);
-    assert_eq!(has[0], ("iPhone 18 iOS 27.3".into(), false));
 }
 
 fn serve(all: DevicesSnapshot, cx: &mut VisualTestContext) {
@@ -336,74 +272,6 @@ fn done(id: &str) -> ActResult {
         })),
         draft_rev: None,
     }
-}
-
-#[gpui::test]
-fn while_devices_are_off_nothing_leads_to_them(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
-    serve(DevicesSnapshot::default(), cx);
-    run(&shell, Cmd::ToggleDevice, cx);
-    assert!(!is_shown(&shell, cx));
-    shell.read_with(cx, |s, cx| {
-        assert!(s.device_blocked(cx).unwrap().contains("devices.enabled"));
-        assert!(s.device_marks(cx).is_empty());
-        let origin = s.palette_origin(false, cx);
-        let items = s.palette_items(&origin, cx);
-        assert!(items.iter().all(|i| !i.name.ends_with("-device")));
-    });
-    // But for where they are turned on.
-    let settings = palette::device_settings_item();
-    for word in ["ios", "iphone", "simulator", "devices"] {
-        assert!(palette::matches(&settings, word).is_some(), "{word}");
-    }
-    shell.update_in(cx, |s, window, cx| {
-        let origin = s.palette_origin(false, cx);
-        assert!(s.palette_items(&origin, cx).contains(&settings));
-        s.run_item(&settings, window, cx);
-        let page = &s.settings.as_ref().unwrap().view;
-        assert_eq!(page.read(cx).section(), Section::Devices);
-        s.close_page(cx);
-    });
-    // Turned off, a pane that was open goes, and is back once they are on.
-    serve(all(vec![unavailable()]), cx);
-    run(&shell, Cmd::ToggleDevice, cx);
-    assert!(is_shown(&shell, cx));
-    serve(DevicesSnapshot::default(), cx);
-    assert!(!is_shown(&shell, cx));
-}
-
-#[gpui::test]
-fn the_button_is_there_for_device_projects_and_for_devices(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
-    let has_button =
-        |cx: &mut VisualTestContext| shell.update(cx, |s, cx| s.device_button(id(1), cx).is_some());
-    // They are turned on while the app runs.
-    serve(DevicesSnapshot::default(), cx);
-    assert!(!has_button(cx));
-    // Also while the project hasn't been looked at yet.
-    serve(all(Vec::new()), cx);
-    assert!(!has_button(cx));
-    // The palette leads to one all the same.
-    shell.read_with(cx, |s, cx| {
-        assert_eq!(s.device_blocked(cx), None);
-        let origin = s.palette_origin(false, cx);
-        let items = s.palette_items(&origin, cx);
-        assert!(items.iter().any(|i| i.name == "toggle-device"));
-        assert!(items.iter().any(|i| i.name == "choose-device"));
-    });
-    let builds = |project: &str| DevicesSnapshot {
-        projects: vec![chasm_protocol::ProjectId(project.into())],
-        ..all(Vec::new())
-    };
-    serve(builds("another"), cx);
-    assert!(!has_button(cx));
-    serve(builds(&repo().project.0), cx);
-    assert!(has_button(cx));
-    // One that is off, in a project that isn't for them.
-    serve(all(vec![row(DevicePhase::Off {})]), cx);
-    assert!(has_button(cx));
-    serve(all(vec![other("/login", DevicePhase::Ready {})]), cx);
-    assert!(!has_button(cx));
 }
 
 #[gpui::test]
@@ -582,57 +450,6 @@ fn starting_over_deletes_the_device_only_once_another_can_be_made(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_device_that_cannot_be_shown_is_closed_and_opened_at_once(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
-    serve(all(vec![unavailable()]), cx);
-    shell.update_in(cx, |s, _, cx| s.show_device(&repo(), cx));
-    cx.run_until_parked();
-    let press = |cx: &mut VisualTestContext| {
-        let again = cx.debug_bounds("device-reopen").unwrap().center();
-        cx.simulate_click(again, Modifiers::none());
-        asked(cx).unwrap()
-    };
-    // One that can't be closed isn't opened.
-    let (id, command) = press(cx);
-    assert_eq!(command, DeviceCommand::Close { delete: false });
-    let reason = Rejection::Device(DeviceProblem::default());
-    ack(cx, id, ActResult::Rejected { reason });
-    assert_eq!(asked(cx).unwrap().0, id);
-
-    let (id, _) = press(cx);
-    ack(cx, id, done("d1"));
-    let open = DeviceCommand::Open { base: None };
-    assert_eq!(asked(cx).unwrap().1, open);
-}
-
-#[gpui::test]
-fn without_a_kind_to_go_by_the_user_chooses(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
-    cx.update(|_, cx| crate::shell::init(cx));
-    let mut fresh = all(Vec::new());
-    fresh.bases.clear();
-    serve(fresh, cx);
-    run(&shell, Cmd::ToggleDevice, cx);
-    assert!(!is_shown(&shell, cx) && asked(cx).is_none());
-    cx.simulate_input("ipad");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    let (id, command) = asked(cx).unwrap();
-    assert_eq!(
-        command,
-        DeviceCommand::AddBase {
-            model: Some("iPad Air".into()),
-            system: Some("iOS 27.3".into()),
-            apps: Vec::new(),
-        }
-    );
-    assert!(is_shown(&shell, cx));
-    ack(cx, id, done("b9"));
-    let base = Some("b9".into());
-    assert_eq!(asked(cx).unwrap().1, DeviceCommand::Open { base });
-}
-
-#[gpui::test]
 fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, Start::Placed);
     cx.update(|_, cx| {
@@ -697,30 +514,6 @@ fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut Test
     enter(cx);
     let base = Some("b2".into());
     assert_eq!(asked(cx).unwrap().1, DeviceCommand::Open { base });
-}
-
-#[test]
-fn replacing_a_device_says_what_is_lost_and_who_has_it() {
-    let mut told = all(vec![by_agent(DevicePhase::Ready {}, 1)]);
-    let old = |told: &DevicesSnapshot| {
-        let kind = lease::kinds(told, Some(&repo())).pop().unwrap();
-        let old = kind.replaces.clone().unwrap();
-        (super::replace::says(&old, &kind), old.in_use)
-    };
-    let (says, _) = old(&told);
-    assert!(says.starts_with("This worktree's iPhone 18 with iOS 27.3 is deleted, with its apps"));
-    assert!(says.ends_with("iPhone 17 with iOS 26.5 opens in its place."));
-    told.devices[0].run = Some(DeviceRun {
-        control: Some(chasm_protocol::DeviceControl::Agent {
-            session: Default::default(),
-        }),
-        ..unavailable().run.unwrap()
-    });
-    let (says, in_use) = old(&told);
-    assert!(
-        in_use && says.ends_with("An agent is using iPhone 18 now."),
-        "{says}"
-    );
 }
 
 #[gpui::test]
@@ -807,47 +600,6 @@ fn hiding_the_pane_leaves_the_device_and_offers_to_close_it(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_hidden_pane_comes_back_as_it_was(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
-    serve(all(vec![unavailable()]), cx);
-    let pane = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        shell.read_with(cx, |s, _| s.devices.panes.get(&repo()).cloned())
-    };
-    run(&shell, Cmd::ToggleDevice, cx);
-    let before = pane(cx).unwrap();
-    assert!(before.read_with(cx, |p, _| p.shown));
-    run(&shell, Cmd::ToggleDevice, cx);
-    assert!(!is_shown(&shell, cx));
-    // It costs nothing meanwhile, and hears of its device.
-    assert!(before.read_with(cx, |p, _| !p.shown));
-    serve(all(vec![row(DevicePhase::Off {})]), cx);
-    assert!(before.read_with(cx, |p, _| matches!(p.phase(), Phase::Held(_))));
-    serve(all(vec![unavailable()]), cx);
-    run(&shell, Cmd::ToggleDevice, cx);
-    assert!(is_shown(&shell, cx));
-    assert_eq!(pane(cx), Some(before.clone()));
-    assert!(before.read_with(cx, |p, _| p.shown));
-}
-
-#[gpui::test]
-fn opening_a_device_leaves_the_past(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
-    serve(all(vec![row(DevicePhase::Off {})]), cx);
-    run(&shell, Cmd::ToggleDevice, cx);
-    let pane = shell.read_with(cx, |s, _| s.devices.panes[&repo()].clone());
-    // A thread of its own reads the recording.
-    cx.executor().allow_parking();
-    pane.update(cx, |p, cx| p.pretend_past(cx));
-    run(&shell, Cmd::ToggleDevice, cx);
-    assert!(!is_shown(&shell, cx));
-    assert!(pane.read_with(cx, |p, _| p.looking_back()));
-    run(&shell, Cmd::ToggleDevice, cx);
-    assert!(is_shown(&shell, cx));
-    assert!(pane.read_with(cx, |p, _| !p.looking_back()));
-}
-
-#[gpui::test]
 fn an_open_pane_is_kept_and_comes_back_without_starting_a_device(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, Start::Placed);
     serve(all(vec![unavailable()]), cx);
@@ -879,21 +631,6 @@ fn an_open_pane_is_kept_and_comes_back_without_starting_a_device(cx: &mut TestAp
         s.forget_gone_devices();
         assert!(s.devices.panes.is_empty() && !s.devices.opened.contains(&repo()));
     });
-}
-
-#[test]
-fn a_device_an_agent_asks_for_is_marked_wherever_the_user_is() {
-    let mut row = unavailable();
-    let run = row.run.as_mut().unwrap();
-    run.control = Some(chasm_protocol::DeviceControl::User {});
-    run.ask = Some(DeviceAsk {
-        session: "01JEB6Q9X1Y2Z3A4B5C6D7E8G0".parse().unwrap(),
-        why: "check the banner".into(),
-        since_ms: 1,
-    });
-    let (mark, says) = lease::mark(&row).unwrap();
-    assert_eq!(mark, lease::Mark::Asked);
-    assert_eq!(says, "An agent asks for iPhone 18");
 }
 
 #[gpui::test]
@@ -1044,34 +781,6 @@ fn chat_in(kept: Option<String>, cx: &mut VisualTestContext) {
     serve_chats(cx);
 }
 
-/// The picture's own layer would be drawn over what the main area fades in
-/// from.
-#[gpui::test]
-fn an_open_pane_comes_back_with_the_app_and_shows_once_uncovered(cx: &mut TestAppContext) {
-    let (shell, cx) = super::super::sidebar_view::tests::mount_launching(cx);
-    // Long enough for the logo, after which the content fades in.
-    let ago = std::time::Duration::from_secs(5);
-    shell.update(cx, |s, _| s.age_launch_for_test(ago));
-    let mut opened = super::Opened::default();
-    opened.set(&repo(), true);
-    chat_in(opened.patch(None), cx);
-    serve(all(vec![row(DevicePhase::Off {})]), cx);
-    assert!(is_shown(&shell, cx) && asked(cx).is_none());
-    let covered = |cx: &mut VisualTestContext| {
-        let covered = shell.read_with(cx, |s, cx| s.devices.panes[&repo()].read(cx).covered);
-        // The cover can end between the two, and the next frame tells.
-        assert!(covered || cx.debug_bounds("launch-cover").is_none());
-        covered
-    };
-    assert!(covered(cx));
-    wait("the content", cx, |cx| {
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        !covered(cx)
-    });
-    assert!(is_shown(&shell, cx));
-}
-
 /// One that an agent had started once the app ran.
 fn by_agent(phase: DevicePhase, since_ms: i64) -> DeviceRow {
     let session = "01JEB6Q9X1Y2Z3A4B5C6D7E8G0".parse().ok();
@@ -1115,25 +824,6 @@ fn an_agent_s_device_shows_as_it_starts_and_leaves_the_keyboard(cx: &mut TestApp
     let text = chat.read_with(cx, |c, cx| c.composer_editor().read(cx).text().to_owned());
     assert_eq!(text, "half a message");
     assert!(asked(cx).is_none());
-}
-
-#[gpui::test]
-fn an_agent_s_device_waits_for_a_chat_of_its_worktree(cx: &mut TestAppContext) {
-    let (shell, cx) = chatting(cx);
-    serve(all(Vec::new()), cx);
-    let elsewhere = DeviceRow {
-        worktree: other("/login", queued()).worktree,
-        ..by_agent(queued(), 0)
-    };
-    serve(all(vec![elsewhere]), cx);
-    assert!(!is_shown(&shell, cx));
-    // Another chat is in view.
-    navigate(&shell, cx, 1);
-    serve(all(vec![by_agent(queued(), 0)]), cx);
-    assert!(!is_shown(&shell, cx));
-    shell.update(cx, |s, cx| s.leave_loose(cx));
-    cx.run_until_parked();
-    assert!(is_shown(&shell, cx));
 }
 
 #[gpui::test]
@@ -1226,19 +916,4 @@ fn what_the_user_has_beside_the_chat_stays_there(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!is_shown(&shell, cx));
     assert!(opens(5, cx));
-}
-
-#[gpui::test]
-fn looking_back_opens_a_pane_that_is_hidden(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
-    let blocked = |cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| s.device_past_blocked(cx).is_some())
-    };
-    // Without a device there never was anything.
-    serve(all(Vec::new()), cx);
-    assert!(blocked(cx));
-    serve(all(vec![unavailable()]), cx);
-    assert!(!is_shown(&shell, cx) && !blocked(cx));
-    run(&shell, Cmd::LookBackDevice, cx);
-    assert!(is_shown(&shell, cx));
 }

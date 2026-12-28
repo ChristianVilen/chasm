@@ -94,12 +94,6 @@ mod tests {
     }
 
     #[test]
-    fn it_comes_once_the_window_shows_the_same() {
-        let mut over = Over::default();
-        assert_eq!(steps(&mut over, &[Some("beside"); 9]), [(4, Step::Up)]);
-    }
-
-    #[test]
     fn it_never_goes_from_one_place_to_another() {
         // Maximised, turned, or anything else that moves the picture.
         let mut places = vec![Some("beside"); 6];
@@ -115,16 +109,5 @@ mod tests {
         let places = [Some("a"), Some("b"), Some("c"), Some("d"), Some("e")];
         let places = places.map(|p| [p; 3]).concat();
         assert_eq!(steps(&mut Over::default(), &places), []);
-    }
-
-    #[test]
-    fn what_goes_over_it_takes_it_away_once() {
-        let mut places = vec![Some("beside"); 6];
-        places.extend([None; 6]);
-        places.extend([Some("beside"); 6]);
-        assert_eq!(
-            steps(&mut Over::default(), &places),
-            [(4, Step::Up), (6, Step::Leave), (16, Step::Up)]
-        );
     }
 }

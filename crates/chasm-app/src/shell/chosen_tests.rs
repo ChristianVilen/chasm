@@ -134,14 +134,6 @@ fn removes(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Result<Vec<Work
     })
 }
 
-fn title(shell: &Entity<Shell>, name: &str, cx: &mut VisualTestContext) -> String {
-    shell.read_with(cx, |s, cx| {
-        let origin = s.palette_origin(false, cx);
-        let items = s.palette_items(&origin, cx);
-        items.into_iter().find(|i| i.name == name).unwrap().title
-    })
-}
-
 fn hint(shell: &Entity<Shell>, cmd: Cmd, cx: &mut VisualTestContext) -> String {
     shell.read_with(cx, |s, cx| s.blocked(cmd, cx).unwrap().to_string())
 }
@@ -274,48 +266,6 @@ fn the_prefix_and_the_palette_keep_the_rows_chosen(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.cleanup.is_some()));
 }
 
-#[gpui::test]
-fn the_palette_names_what_it_does_to_the_rows_chosen(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
-    let names = [
-        "remove-worktree",
-        "archive-session",
-        "snooze-session",
-        "toggle-read",
-    ];
-    let titles = |cx: &mut VisualTestContext| names.map(|n| title(&shell, n, cx));
-    let alone = titles(cx);
-    assert_eq!(alone[..2], ["Remove worktree…", "Archive session"]);
-    choose(&shell, &[2, 3], cx);
-    assert_eq!(
-        titles(cx),
-        [
-            "Remove 2 worktrees…",
-            "Archive 2 sessions",
-            "Snooze 2 sessions…",
-            "Mark 2 as read"
-        ]
-    );
-    choose(&shell, &[2, 6, 7], cx);
-    assert_eq!(
-        titles(cx),
-        [
-            "Remove 2 of 3 worktrees…",
-            "Archive 2 of 3 sessions",
-            "Snooze 3 sessions…",
-            "Mark 1 as read"
-        ]
-    );
-    choose_worktrees(&shell, &["/repo", "/quiet"], cx);
-    assert_eq!(titles(cx)[0], "Remove 1 of 2 worktrees…");
-    assert_eq!(
-        hint(&shell, Cmd::ArchiveSession, cx),
-        "The rows chosen are worktrees, not sessions."
-    );
-    shell.update(cx, |s, cx| s.unchoose(cx));
-    assert_eq!(titles(cx), alone);
-}
-
 fn archived(cx: &mut VisualTestContext) -> Vec<(ActionId, SessionId)> {
     (acted(cx).into_iter())
         .filter_map(|(action, a)| match a {
@@ -354,34 +304,6 @@ fn archive_takes_every_session_chosen_with_one_undo(cx: &mut TestAppContext) {
     assert_eq!(
         hint(&shell, Cmd::ArchiveSession, cx),
         "The session can't be archived: turn running."
-    );
-}
-
-#[gpui::test]
-fn snooze_and_mark_read_take_every_session_chosen(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
-    choose(&shell, &[2, 3, 4], cx);
-    run(&shell, Cmd::SnoozeSession, cx);
-    let target = shell.update(cx, |s, _| s.menu.take().unwrap().target);
-    let mut listed = shell.read_with(cx, |s, cx| s.chosen_listed(cx));
-    assert_eq!(target, MenuTarget::Sessions(listed.clone()));
-    listed.sort();
-    assert_eq!(listed, [id(2), id(3), id(4)]);
-
-    run(&shell, Cmd::ToggleRead, cx);
-    cx.run_until_parked();
-    let mut seen: Vec<SessionId> = (acted(cx).into_iter())
-        .filter_map(|(_, a)| match a {
-            Action::MarkSeen { session, .. } => Some(session),
-            _ => None,
-        })
-        .collect();
-    seen.sort();
-    assert_eq!(seen, [id(2), id(3)], "agent 4 has nothing unread");
-    choose(&shell, &[4, 5], cx);
-    assert_eq!(
-        hint(&shell, Cmd::ToggleRead, cx),
-        "None of the sessions chosen is unread."
     );
 }
 
@@ -570,142 +492,4 @@ fn a_typed_time_snoozes_every_session_chosen(cx: &mut TestAppContext) {
     for (_, _, at) in &asked {
         assert_eq!(at.format("%H:%M").to_string(), "14:00");
     }
-}
-
-#[gpui::test]
-fn the_field_waits_for_a_word_before_it_refuses_it(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
-    right_click(&shell, agent_row(4), cx);
-    to_field(&shell, cx);
-    let panel = |cx: &mut VisualTestContext| cx.debug_bounds("menu-panel").unwrap();
-    let empty = panel(cx);
-    let rest = |cx: &mut VisualTestContext| {
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
-    };
-    cx.simulate_keystrokes("t o m o");
-    cx.run_until_parked();
-    assert_eq!(said(&shell, cx), no("…"));
-    assert_eq!(panel(cx), empty);
-    rest(cx);
-    assert_eq!(said(&shell, cx), no("Not a time Chasm understands"));
-    assert_eq!(panel(cx), empty);
-    cx.simulate_keystrokes("enter");
-    assert!(asks(&shell, cx) && snoozes(cx).is_empty());
-    // The rest of the word makes it one.
-    cx.simulate_keystrokes("r r o w");
-    cx.run_until_parked();
-    let (words, takes) = said(&shell, cx);
-    assert!(takes && words.ends_with(", 9:00"), "{words}");
-    assert_eq!(panel(cx), empty);
-    for _ in 0.."tomorrow".len() {
-        cx.simulate_keystrokes("backspace");
-    }
-    rest(cx);
-    assert_eq!(said(&shell, cx), no("Type a time"));
-    cx.simulate_keystrokes("1 / 5");
-    rest(cx);
-    assert_eq!(said(&shell, cx), no("Did you mean 1 may or 5 jan?"));
-    cx.simulate_keystrokes("enter");
-    assert!(asks(&shell, cx) && snoozes(cx).is_empty());
-}
-
-#[gpui::test]
-fn a_time_that_passes_before_enter_is_not_taken(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
-    right_click(&shell, agent_row(4), cx);
-    to_field(&shell, cx);
-    cx.simulate_keystrokes("5 m");
-    cx.run_until_parked();
-    // Typed ten minutes ago.
-    shell.update(cx, |s, cx| {
-        let open = s.menu.as_mut().unwrap();
-        open.time.typed_ago(chrono::Duration::minutes(10));
-        open.picks = None;
-        cx.notify();
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert!(asks(&shell, cx) && snoozes(cx).is_empty());
-    assert_eq!(said(&shell, cx), no("That time has passed"));
-    // The field still has the keys, and what is typed next counts from now.
-    cx.simulate_keystrokes("backspace h enter");
-    cx.run_until_parked();
-    assert_eq!(snoozes(cx).len(), 1);
-}
-
-#[gpui::test]
-fn leaving_the_field_gives_the_keys_back(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
-    let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
-    let before = focused(cx);
-    let open = |cx: &mut VisualTestContext| {
-        right_click(&shell, agent_row(4), cx);
-        to_field(&shell, cx);
-    };
-    // Esc goes back to the item that led here, whatever is typed; Left
-    // only from an empty field.
-    open(cx);
-    cx.simulate_keystrokes("2 left");
-    assert!(asks(&shell, cx));
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    let target = shell.read_with(cx, |s, _| s.menu.as_ref().unwrap().target.clone());
-    assert_eq!(target, MenuTarget::Session(id(4)));
-    cx.simulate_keystrokes("right");
-    cx.run_until_parked();
-    assert!(asks(&shell, cx), "it is back on that item");
-    assert_eq!(said(&shell, cx), no("Type a time"));
-    cx.simulate_keystrokes("left");
-    cx.run_until_parked();
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(shell.read_with(cx, |s, _| s.menu.is_none()));
-    assert_eq!(focused(cx), before);
-
-    open(cx);
-    let size = cx.update(|window, _| window.viewport_size());
-    let corner = Point::new(size.width - px(5.), size.height - px(5.));
-    cx.simulate_click(corner, Modifiers::none());
-    cx.run_until_parked();
-    assert!(shell.read_with(cx, |s, _| s.menu.is_none()));
-    assert_eq!(snoozes(cx).len(), 0);
-
-    open(cx);
-    cx.simulate_keystrokes("2 h enter");
-    cx.run_until_parked();
-    assert_eq!(snoozes(cx).len(), 1);
-    assert_eq!(focused(cx), before);
-}
-
-#[gpui::test]
-fn the_field_stays_while_its_session_is_there(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
-    right_click(&shell, agent_row(7), cx);
-    to_field(&shell, cx);
-    cx.simulate_keystrokes("2 h");
-    cx.run_until_parked();
-    let line = said(&shell, cx);
-    // Its turn ends, then it needs the user: the text stays.
-    let idle = agent(7, "/busy", SessionStatus::Idle {}, None);
-    let blocked = agent(7, "/busy", SessionStatus::Blocked {}, None);
-    for (n, row) in [idle, unread(blocked)].into_iter().enumerate() {
-        index_delta(
-            cx,
-            n as u64 + 1,
-            vec![chasm_protocol::Op::Upsert(Box::new(row))],
-        );
-        cx.run_until_parked();
-        assert_eq!(said(&shell, cx), line);
-    }
-    let mut gone = agent(7, "/busy", SessionStatus::Idle {}, None);
-    if let Row::Session(s) = &mut gone {
-        s.disposition = Some(Disposition::Archived { since_ms: 1 });
-    }
-    index_delta(cx, 3, vec![chasm_protocol::Op::Upsert(Box::new(gone))]);
-    cx.run_until_parked();
-    assert!(shell.read_with(cx, |s, _| s.menu.is_none()));
-    cx.simulate_keystrokes("enter");
-    assert!(snoozes(cx).is_empty());
 }

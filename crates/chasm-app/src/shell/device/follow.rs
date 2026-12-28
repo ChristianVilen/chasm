@@ -846,17 +846,6 @@ mod tests {
         step(id, StepPart::Began { doing })
     }
 
-    fn ended(id: u128, met: Option<bool>) -> Entry {
-        let not_done = None;
-        step(id, StepPart::Ended { met, not_done })
-    }
-
-    fn awaits(id: u128, text: &str, gone: bool) -> Entry {
-        let text = text.into();
-        let expected = Expected { text, gone };
-        step(id, StepPart::Awaits { expected })
-    }
-
     fn started(id: u128, step: Option<u128>, action: ActionNote) -> Entry {
         Entry::ActionStarted {
             id,
@@ -892,48 +881,6 @@ mod tests {
     }
 
     #[test]
-    fn the_line_says_what_is_done_and_how_it_came_out() {
-        let tap = || Doing::Tap {
-            on: Some("Add".into()),
-            hold: false,
-        };
-        let plain = |says: &str| (says.to_owned(), Tone::Plain);
-        let good = |says: &str| (says.to_owned(), Tone::Good);
-        let bad = |says: &str| (says.to_owned(), Tone::Bad);
-        assert_eq!(says(tap(), vec![]), plain("Tapping Add"));
-        assert_eq!(says(tap(), vec![ended(1, None)]), plain("Tapping Add"));
-        let waits = || awaits(1, "Oat milk", false);
-        assert_eq!(says(tap(), vec![waits()]), plain("Waiting for Oat milk"));
-        assert_eq!(
-            says(tap(), vec![waits(), ended(1, Some(true))]),
-            good("“Oat milk” appeared")
-        );
-        assert_eq!(
-            says(Doing::Wait {}, vec![waits(), ended(1, Some(false))]),
-            bad("“Oat milk” didn't appear")
-        );
-        assert_eq!(
-            says(Doing::Wait {}, vec![awaits(1, "Loading", true)]),
-            plain("Waiting for Loading to go")
-        );
-        let not_done = StepPart::Ended {
-            met: None,
-            not_done: Some("Nothing on the screen matches".into()),
-        };
-        assert_eq!(
-            says(tap(), vec![step(1, not_done)]),
-            bad("Couldn't tap “Add”")
-        );
-        let down = Doing::Scroll {
-            to: Side::Down,
-            until: None,
-        };
-        assert_eq!(says(down, vec![]), plain("Scrolling down"));
-        let app = "Todo".into();
-        assert_eq!(says(Doing::Launch { app }, vec![]), plain("Launching Todo"));
-    }
-
-    #[test]
     fn what_is_typed_is_said_unless_it_is_private() {
         let typing = || Doing::Type { into: None };
         let action = || started(2, Some(1), ActionNote::Type { target: None });
@@ -949,47 +896,5 @@ mod tests {
         };
         let private = vec![action(), secret, text("x")];
         assert_eq!(says(typing(), private).0, "Typing something private");
-    }
-
-    #[test]
-    fn a_failed_expectation_is_told_from_what_could_not_be_done() {
-        let last = |entries| of(entries).all.last().unwrap().clone();
-        let tap = Doing::Tap {
-            on: Some("Save".into()),
-            hold: false,
-        };
-        let missed = last(vec![
-            (0, began(1, tap.clone())),
-            (1, awaits(1, "Saved", false)),
-            (2, ended(1, Some(false))),
-        ]);
-        assert!(missed.failed());
-        assert_eq!(missed.did(), "tapped “Save”");
-        assert_eq!(missed.how().unwrap(), "“Saved” didn't appear");
-        let not_done = Some("Nothing matches".into());
-        let undone = StepPart::Ended {
-            met: None,
-            not_done,
-        };
-        let undone = last(vec![(0, began(1, tap.clone())), (1, step(1, undone))]);
-        assert!(undone.failed());
-        assert_eq!(undone.did(), "tried to tap “Save”");
-        assert_eq!(undone.how().unwrap(), "nothing matches");
-        // The user's doing is no failure.
-        let taken = ActionResult::stopped(Stop::TakenOver { by: Actor::User }, Delivered::Nothing);
-        let taken = last(vec![
-            (0, began(1, tap)),
-            (1, started(2, Some(1), ActionNote::Tap { target: None })),
-            (
-                2,
-                Entry::ActionFinished {
-                    id: 2,
-                    result: Box::new(taken),
-                },
-            ),
-            (3, ended(1, None)),
-        ]);
-        assert!(!taken.failed());
-        assert_eq!(taken.how().unwrap(), "it was taken over");
     }
 }

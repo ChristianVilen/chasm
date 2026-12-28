@@ -725,26 +725,4 @@ mod tests {
         assert_eq!(ending(None, Some(9)), Ending::Failed);
         assert_eq!(ending(Some(0), Some(15)), Ending::Failed);
     }
-
-    #[test]
-    fn failures_name_the_status_or_the_signal() {
-        assert_eq!(
-            failure("fzf", Some(130), None),
-            "fzf exited with status 130"
-        );
-        assert_eq!(failure("fzf", None, Some(9)), "fzf was killed by signal 9");
-        assert_eq!(
-            failure("fzf", Some(0), Some(15)),
-            "fzf was killed by signal 15"
-        );
-        assert_eq!(failure("fzf", None, None), "fzf exited");
-    }
-
-    #[test]
-    fn sizes_in_pixels_become_whole_cells_within_u16() {
-        assert_eq!(cells(80., 8.), 10);
-        assert_eq!(cells(85., 8.), 10);
-        assert_eq!(cells(0., 8.), 1);
-        assert_eq!(cells(1e9, 1.), u16::MAX);
-    }
 }

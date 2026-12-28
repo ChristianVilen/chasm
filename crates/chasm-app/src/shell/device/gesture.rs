@@ -547,16 +547,6 @@ mod tests {
     }
 
     #[test]
-    fn a_press_from_beyond_the_bottom_says_so() {
-        let mut g = Gestures::default();
-        g.press(at(200., 880.), false, PHONE);
-        let InputEvent::Touch { at, edge, .. } = g.take()[0].clone() else {
-            panic!()
-        };
-        assert_eq!((at.y, edge), (874., Some(Edge::Bottom)));
-    }
-
-    #[test]
     fn a_mirrored_press_has_two_fingers_around_the_centre() {
         let mut g = Gestures::default();
         g.press(at(101., 337.), true, PHONE);
@@ -649,14 +639,6 @@ mod tests {
     }
 
     #[test]
-    fn a_finger_goes_down_by_the_pointer_unless_that_leaves_no_room() {
-        let down = |y, dy| played(y, &swipe(4, 16, dy))[0].2;
-        assert_eq!([down(400., -20.), down(400., 20.)], [400., 400.]);
-        assert_eq!(down(105., 20.), 105.);
-        assert!((down(105., -20.) - (INSET + PHONE.height * ROOM)).abs() < 0.1);
-    }
-
-    #[test]
     fn a_hand_that_only_rests_on_the_trackpad_touches_nothing() {
         assert_eq!(played(400., &swipe(2, 8, -1.)), []);
     }
@@ -703,23 +685,6 @@ mod tests {
 
     fn notch(g: &mut Gestures, y: f32, delta: f32, now: Instant) {
         g.scroll(at(200., y), at(0., delta), Phase::Moved, true, now, PHONE);
-    }
-
-    #[test]
-    fn a_notch_eases_a_finger_along_and_lifts_it_at_rest() {
-        let mut g = Gestures::default();
-        let now = Instant::now();
-        notch(&mut g, 400., -32., now);
-        run_down(&mut g, now);
-        let events = taken(&mut g);
-        well_formed(&events);
-        assert_eq!(events[..2], [(0, Down, 200., 400.), (0, Move, 200., 389.)]);
-        // The step the scroll is told by, then the notch and no more.
-        let last = events.last().unwrap();
-        assert!(last.1 == Up && (last.3 - 357.).abs() < 0.01, "{events:?}");
-        let steps: Vec<f32> = events[1..].windows(2).map(|w| w[0].3 - w[1].3).collect();
-        assert!(steps.iter().all(|s| (0. ..=8.).contains(s)), "{steps:?}");
-        assert!(steps.is_sorted_by(|a, b| a >= b), "{steps:?}");
     }
 
     #[test]

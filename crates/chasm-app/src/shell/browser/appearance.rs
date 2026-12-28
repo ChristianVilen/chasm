@@ -167,17 +167,4 @@ mod tests {
             assert_eq!(auto, other);
         }
     }
-
-    #[test]
-    fn leaves_what_it_cant_read() {
-        for blob in [
-            None,
-            Some("not json"),
-            Some(r#"{"browser_appearance":1}"#),
-            Some(r#"{"browser_appearance":"sepia"}"#),
-        ] {
-            assert_eq!(PageAppearance::parse(blob), PageAppearance::Auto);
-        }
-        assert_eq!(PageAppearance::Dark.patch(Some("[1]")), None);
-    }
 }

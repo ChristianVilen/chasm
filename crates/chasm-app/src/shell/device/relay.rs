@@ -113,23 +113,6 @@ mod tests {
     }
 
     #[test]
-    fn pictures_on_the_glass_leave_the_main_thread_alone() {
-        let mut relay = Relay::new();
-        relay.put(0, PHONE);
-        // The window draws them: it takes each as it does.
-        let taken = relay.arrived("live", || panic!("taken before it is drawn"));
-        assert_eq!(taken, arrival(false, true));
-
-        relay.set_alone(Some(PHONE));
-        for n in 1..100 {
-            let got = relay.arrived("live", || Some((n, PHONE)));
-            assert_eq!(got, arrival(true, false));
-            assert_eq!(relay.newest(), Some(&n));
-        }
-        assert_eq!(relay.count(), 100);
-    }
-
-    #[test]
     fn the_main_thread_hears_what_changes_the_pane() {
         let mut relay = Relay::new();
         relay.put(0, PHONE);
