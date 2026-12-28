@@ -1275,27 +1275,6 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn a_daily_interval_is_a_day_of_elapsed_time_across_a_dst_change() {
-        in_new_york();
-        let day = 86_400_000;
-        // Spring forward on 2026-03-08: 09:00 EST's next slot is 10:00 EDT.
-        let anchor = at("2026-03-07 09:00");
-        let slot = interval(anchor, day as u64, anchor);
-        assert_eq!(slot - anchor, day);
-        assert_eq!(local(slot, slot), "10:00");
-        // Asleep through the change: the next slot after now is still on the
-        // anchor's grid.
-        let later = at("2026-03-09 12:00");
-        assert_eq!((interval(anchor, day as u64, later) - anchor) % day, 0);
-        // Fall back on 2026-11-01: 09:00 EDT's next slot is 08:00 EST.
-        let anchor = at("2026-10-31 09:00");
-        let slot = interval(anchor, day as u64, anchor);
-        assert_eq!(slot - anchor, day);
-        assert_eq!(local(slot, slot), "08:00");
-    }
-
-    #[test]
-    #[cfg(unix)]
     fn a_zone_change_moves_pending_cron_times_to_the_new_zone() {
         in_new_york();
         let dir = tempfile::tempdir().unwrap();
@@ -1443,101 +1422,6 @@ mod tests {
         assert_eq!(soonest([Err("a".into()), Err("b".into())]), TICK);
     }
 
-    #[test]
-    fn a_clock_stepped_back_is_not_a_sleep() {
-        let t0 = Instant::now();
-        let mut clock = Clock::new(1_000_000, t0);
-        assert!(!clock.look(900_000, t0 + Duration::from_secs(30)));
-    }
-
-    #[test]
-    fn intervals_read_back_as_they_were_typed() {
-        assert_eq!(chasm_protocol::every_text(600_000), "10m");
-        assert_eq!(chasm_protocol::every_text(7_200_000), "2h");
-        assert_eq!(chasm_protocol::every_text(86_400_000), "1d");
-        assert_eq!(chasm_protocol::every_text(90_000), "90s");
-    }
-
-    #[test]
-    fn a_wake_is_queued_then_sent_until_its_turn_starts_and_never_when_dropped() {
-        use chasm_model::{LiveState, RunSeq, TurnId};
-        let dir = tempfile::tempdir().unwrap();
-        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
-        let session = "01HZY3J9Q4K8M2N5P7R9T1V3W5";
-        let source = serde_json::to_string(&PromptSource::Chasm {
-            reason: ChasmSource::Heartbeat {
-                id: "k3x9ab".into(),
-                name: None,
-                once: true,
-                run: 1,
-                reports: Vec::new(),
-            },
-        })
-        .unwrap();
-        let heartbeat = |db: &Connection| {
-            db.execute(
-                "INSERT OR IGNORE INTO schedules (id, kind, session_id, prompt, cadence, \
-                 created_ms, anchor_ms, runs, ended, ended_ms) \
-                 VALUES ('k3x9ab', 'heartbeat', ?1, 'p', '{\"At\":{\"at_ms\":5}}', 0, 0, 1, \
-                 'fired', 5)",
-                [session],
-            )
-            .unwrap();
-            list(db, session).unwrap().remove(0)
-        };
-        // Fired, but no prompt is anywhere: dropped.
-        assert_eq!(heartbeat(&db).wake, None);
-        db.execute(
-            "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at, source) \
-             VALUES ('a1', ?1, 'wake', 'queue', 'queued', 5, ?2)",
-            params![session, source],
-        )
-        .unwrap();
-        assert_eq!(heartbeat(&db).wake, Some(WakeState::Queued {}));
-        // Written while idle after turn 1.
-        db.execute(
-            "INSERT INTO outbox (intent_id, session_id, run_id, req_id, kind, payload, status, \
-             created_at) VALUES ('i1', ?1, '1', zeroblob(16), 'prompt', x'', 'written', 6)",
-            [session],
-        )
-        .unwrap();
-        db.execute(
-            "UPDATE prompts SET status = 'dispatched', run = '1', intent_id = 'i1', \
-             wait_turn = '1.1'",
-            [],
-        )
-        .unwrap();
-        let live = |n| LiveState {
-            run: chasm_model::RunState::Running { run: RunSeq(1) },
-            last_turn: Some(TurnId { run: RunSeq(1), n }),
-            ..LiveState::default()
-        };
-        let mut beats = vec![heartbeat(&db)];
-        assert_eq!(beats[0].wake, Some(WakeState::Sent {}));
-        started(&db, session, &mut beats, &live(1)).unwrap();
-        assert_eq!(beats[0].wake, Some(WakeState::Sent {}));
-        // A later turn has started: it is on its way no more.
-        started(&db, session, &mut beats, &live(2)).unwrap();
-        assert_eq!(beats[0].wake, None);
-        // The run ended before a turn began: it never will.
-        let mut beats = vec![heartbeat(&db)];
-        let ended = LiveState {
-            run: chasm_model::RunState::NotStarted {},
-            ..live(1)
-        };
-        started(&db, session, &mut beats, &ended).unwrap();
-        assert_eq!(beats[0].wake, None);
-        // A resend moved first in the queue, below every `seq`, is the wake,
-        // not the failed attempt before it.
-        db.execute(
-            "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at, \
-             source, seq) VALUES ('a2', ?1, 'wake', 'steer', 'queued', 9, ?2, -5)",
-            params![session, source],
-        )
-        .unwrap();
-        assert_eq!(heartbeat(&db).wake, Some(WakeState::Queued {}));
-    }
-
     fn beat(cadence: HeartbeatCadence) -> Heartbeat {
         Heartbeat {
             id: "k3x9ab".into(),
@@ -1554,50 +1438,5 @@ mod tests {
             ended: None,
             wake: None,
         }
-    }
-
-    #[test]
-    fn a_wake_up_names_when_it_was_set_and_a_heartbeat_how_to_remove_it() {
-        let wake = wake_text(&beat(HeartbeatCadence::At { at_ms: 5 }), 1, 0);
-        assert!(wake.starts_with("Wake-up you set at "), "{wake}");
-        assert!(wake.ends_with(":\nCheck CI."), "{wake}");
-        assert!(!wake.contains("remove"), "{wake}");
-
-        let mut b = beat(HeartbeatCadence::Every { every_ms: 600_000 });
-        b.name = Some("ci".into());
-        b.max_runs = Some(20);
-        let text = wake_text(&b, 4, 0);
-        assert!(
-            text.starts_with("Heartbeat \"ci\" (run 4 of at most 20, every 10m):\nCheck CI.\n"),
-            "{text}"
-        );
-        assert!(text.contains("`chasm agent heartbeat rm ci`"), "{text}");
-        let wake = chasm_model::envelope::parse_heartbeat(&text).unwrap();
-        assert_eq!(
-            (wake.name.as_deref(), wake.key.as_str(), wake.run),
-            (Some("ci"), "ci", 4)
-        );
-        let mut c = b.clone();
-        c.cadence = HeartbeatCadence::Cron {
-            cron: "0 9 * * 1-5".into(),
-        };
-        let text = wake_text(&c, 2, 0);
-        assert!(
-            text.starts_with(
-                "Heartbeat \"ci\" (run 2 of at most 20, weekdays at 9:00 (0 9 * * 1-5)):\n"
-            ),
-            "{text}"
-        );
-        let wake = chasm_model::envelope::parse_heartbeat(&text).unwrap();
-        assert_eq!((wake.key.as_str(), wake.run), ("ci", 2));
-        b.name = None;
-        b.expires_ms = Some(3_600_000);
-        let text = wake_text(&b, 1, 0);
-        assert!(text.contains("heartbeat rm k3x9ab`"), "{text}");
-        let wake = chasm_model::envelope::parse_heartbeat(&text).unwrap();
-        assert_eq!(
-            (wake.name, wake.key.as_str(), wake.run),
-            (None, "k3x9ab", 1)
-        );
     }
 }

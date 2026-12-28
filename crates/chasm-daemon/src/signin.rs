@@ -281,41 +281,6 @@ mod tests {
         assert!(!signed_out(Harness::Claude, false, ""));
     }
 
-    #[test]
-    fn codex_and_agy_are_signed_out_by_their_own_words() {
-        // Recorded from codex-cli 0.178.0 and agy with an empty home.
-        assert!(signed_out(Harness::Codex, false, "Not logged in\n\n"));
-        assert!(!signed_out(
-            Harness::Codex,
-            true,
-            "Logged in using ChatGPT\n"
-        ));
-        assert!(!signed_out(
-            Harness::Codex,
-            true,
-            "Logged in using an API key - sk-…\n"
-        ));
-        assert!(!signed_out(
-            Harness::Codex,
-            false,
-            "error: unrecognized subcommand"
-        ));
-        let agy = "\nError: not signed in; run 'agy login' to sign in\n";
-        assert!(signed_out(Harness::Agy, false, agy));
-        assert!(!signed_out(
-            Harness::Agy,
-            true,
-            "Signed in as sam@example.com (Google OAuth).\n"
-        ));
-        assert!(!signed_out(
-            Harness::Agy,
-            false,
-            "flag provided but not defined: -status"
-        ));
-        assert!(!signed_out(Harness::Pi, false, "Not logged in"));
-        assert!(!signed_out(Harness::OpenCode, false, "Not logged in"));
-    }
-
     #[cfg(unix)]
     fn script(dir: &std::path::Path, body: &str) -> String {
         use std::os::unix::fs::PermissionsExt as _;

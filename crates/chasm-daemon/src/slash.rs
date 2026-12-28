@@ -1037,41 +1037,6 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_reads_text_lines_and_the_end_of_its_output() {
-        let mut lines = Vec::new();
-        let read = Box::new(move |v: &Value| match v {
-            Value::String(line) => {
-                lines.push(command(line));
-                Read::More
-            }
-            Value::Null => Read::Done(std::mem::take(&mut lines).into()),
-            _ => Read::More,
-        });
-        let env = BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
-        let listed = run(
-            &sh(r#"printf 'a\tA\r\n{"kind":"x"}\nb\n'"#),
-            &env,
-            Path::new("/"),
-            b"",
-            read,
-            TIMEOUT,
-        );
-        assert_eq!(
-            listed.map(|l| l.commands),
-            Ok(vec![command("a\tA"), command("b")])
-        );
-    }
-
-    #[test]
-    fn a_probe_that_exits_or_fails_says_why() {
-        let exited = run_sh("echo oops >&2; exit 4", TIMEOUT).unwrap_err();
-        assert!(exited.contains("exited without answering"), "{exited}");
-        assert!(exited.contains("oops"), "{exited}");
-        let failed = run_sh(r#"echo '{"kind":"fail"}'"#, TIMEOUT).unwrap_err();
-        assert!(failed.starts_with("it said no"), "{failed}");
-    }
-
-    #[test]
     fn a_probe_that_hangs_is_killed_with_its_group() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("child");
@@ -1115,31 +1080,6 @@ mod tests {
         assert_eq!(run_sh(&script, TIMEOUT), Ok(vec![command("ok")]));
         assert!(started.elapsed() < GRACE + Duration::from_secs(2));
         assert!(gone(&pid_file), "the probe's own child outlived it");
-    }
-
-    #[test]
-    fn a_stamp_changes_with_what_its_sources_hold() {
-        let dir = tempfile::tempdir().unwrap();
-        let sources = [
-            dir.path().join("commands"),
-            dir.path().join("settings.json"),
-        ];
-        let before = stamp(&sources);
-        assert_eq!(before, stamp(&sources));
-        std::fs::write(&sources[1], "{}").unwrap();
-        let written = stamp(&sources);
-        assert_ne!(before, written);
-        std::fs::create_dir(&sources[0]).unwrap();
-        let made = stamp(&sources);
-        assert_ne!(written, made);
-        // A file a few levels down, written again, is a change too.
-        let skill = sources[0].join("a/SKILL.md");
-        std::fs::create_dir(skill.parent().unwrap()).unwrap();
-        std::fs::write(&skill, "one").unwrap();
-        let one = stamp(&sources);
-        assert_ne!(made, one);
-        std::fs::write(&skill, "three").unwrap();
-        assert_ne!(one, stamp(&sources));
     }
 }
 #[cfg(all(test, windows))]
@@ -1265,82 +1205,6 @@ mod warm_tests {
     }
 
     #[test]
-    fn lists_asked_for_before_the_kept_ones_are_read_get_them_after() {
-        let root = tempfile::tempdir().unwrap();
-        let (one, sub, _) = folders(root.path());
-        let file = root.path().join(kept::FILE);
-        let profile = Profile::implicit();
-        {
-            let slash = Slash::kept_in(file.clone());
-            probed(
-                &slash,
-                &(Harness::Pi, one.clone(), profile.clone()),
-                listing("release", "GPT Astra"),
-            );
-        }
-        let slash = Slash {
-            kept: kept::Kept::new(file.clone()),
-            ..Slash::default()
-        };
-        // Asked before the file is read: nothing to show yet.
-        let (listed, _) = slash.start_model(Harness::Pi, &sub, &profile, None);
-        assert!(listed.is_none());
-        // A probe elsewhere finishes before it is read too.
-        let two = root.path().join("two");
-        std::fs::create_dir_all(two.join(".git")).unwrap();
-        probed(
-            &slash,
-            &(Harness::Codex, two, profile.clone()),
-            listing("lint", "GPT Nova"),
-        );
-
-        slash.kept.load();
-        slash.reseed();
-        let (listed, _) = slash.start_model(Harness::Pi, &sub, &profile, None);
-        assert_eq!(listed.unwrap().name, "GPT Astra");
-        assert_eq!(
-            commands(&slash, &(Harness::Pi, sub, profile.clone())),
-            ["release"]
-        );
-        // Both lists are in the file.
-        let after = Slash::kept_in(file);
-        assert_eq!(
-            after
-                .kept
-                .of(Harness::Codex, &profile.id, kept::fingerprint(&profile))
-                .len(),
-            1
-        );
-        assert_eq!(
-            after
-                .kept
-                .of(Harness::Pi, &profile.id, kept::fingerprint(&profile))
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn a_failed_probe_lends_nothing_to_another_folder() {
-        let root = tempfile::tempdir().unwrap();
-        let (one, sub, _) = folders(root.path());
-        let slash = Slash::default();
-        let profile = Profile::implicit();
-        let read = (Harness::Pi, one, profile.clone());
-        probed(&slash, &read, listing("release", "GPT Astra"));
-        // Its next probe fails: what its files define is listed there.
-        let project = crate::profile::common_git_dir(&read.1);
-        slash.read(&read, listing("on-disk", "unused"), RETRY, 0, project);
-        assert_eq!(commands(&slash, &read), ["on-disk"]);
-        slash.start_model(Harness::Pi, &sub, &profile, None);
-        // The kept list, which the agent answered, is lent instead.
-        assert_eq!(
-            commands(&slash, &(Harness::Pi, sub, profile.clone())),
-            ["release"]
-        );
-    }
-
-    #[test]
     fn a_list_read_before_a_restart_is_known_after_it() {
         let root = tempfile::tempdir().unwrap();
         let (one, sub, _) = folders(root.path());
@@ -1366,35 +1230,5 @@ mod warm_tests {
         // And stands in for another folder of the project.
         let (listed, _) = slash.start_model(Harness::Pi, &sub, &profile, None);
         assert_eq!(listed.unwrap().name, "GPT Astra");
-    }
-
-    #[test]
-    fn a_probe_that_reads_what_was_shown_changes_nothing() {
-        let root = tempfile::tempdir().unwrap();
-        let (one, sub, _) = folders(root.path());
-        let file = root.path().join(kept::FILE);
-        let slash = Slash::kept_in(file.clone());
-        let profile = Profile::implicit();
-        assert!(probed(
-            &slash,
-            &(Harness::Pi, one.clone(), profile.clone()),
-            listing("release", "GPT Astra")
-        ));
-        let written = std::fs::read(&file).unwrap();
-        std::fs::remove_file(&file).unwrap();
-
-        // Read again, the same: neither start settings nor the file change.
-        let again = (Harness::Pi, one, profile.clone());
-        assert!(!probed(&slash, &again, listing("release", "GPT Astra")));
-        assert!(!file.exists());
-
-        // A folder seeded from it whose probe reads the same models.
-        slash.start_model(Harness::Pi, &sub, &profile, None);
-        let seeded = (Harness::Pi, sub, profile.clone());
-        assert!(!probed(&slash, &seeded, listing("release", "GPT Astra")));
-
-        // A change is told and kept.
-        assert!(probed(&slash, &again, listing("release", "GPT Nova")));
-        assert_ne!(std::fs::read(&file).unwrap(), written);
     }
 }

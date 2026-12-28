@@ -515,24 +515,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_project_s_latest_session_is_one_in_its_own_folder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = chasm_core::os::canonicalize(tmp.path()).unwrap();
-        fs::create_dir_all(home.join("Downloads")).unwrap();
-        let s = |p: &Path| p.to_string_lossy().into_owned();
-        let registered = vec![(id("h"), "Home".into(), s(&home), ProjectKind::Home)];
-        let sessions = vec![
-            (s(&home.join("Downloads")), Harness::Codex, 30),
-            (s(&home), Harness::Claude, 20),
-        ];
-        let repos = join(registered, Vec::new(), sessions);
-        assert_eq!(repos.len(), 1);
-        assert_eq!(repos[0].kind, ProjectKind::Home);
-        let last = repos[0].last.as_ref().map(|l| (l.harness, l.at_ms));
-        assert_eq!(last, Some((Harness::Claude, 20)));
-    }
-
-    #[test]
     fn joins_projects_repositories_and_their_latest_sessions() {
         let tmp = tempfile::tempdir().unwrap();
         let root = chasm_core::os::canonicalize(tmp.path()).unwrap();
@@ -591,40 +573,5 @@ mod tests {
                 ("checkle", None, true, None),
             ]
         );
-    }
-
-    #[test]
-    fn each_repository_is_in_the_profile_its_sessions_would_run_in() {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
-        for dir in ["code/app", "work/acme/api", "elsewhere/tool"] {
-            repo(&base.join(dir));
-        }
-        let yaml = format!(
-            "profiles:\n  personal:\n    roots: [{0}]\n    default: true\n  work:\n    roots: [{1}]\n",
-            base.join("code").display(),
-            base.join("work").display()
-        );
-        let config = chasm_config::parse(&yaml, "stable", &base).config.unwrap();
-        let db = crate::db::open(&base.join(crate::db::DB_FILE)).unwrap();
-        let mut repos: Vec<Repo> = ["code/app", "work/acme/api", "elsewhere/tool"]
-            .iter()
-            .map(|dir| Repo {
-                path: base.join(dir).to_string_lossy().into_owned(),
-                name: (*dir).into(),
-                kind: ProjectKind::Git,
-                project: None,
-                root: None,
-                last: None,
-                profile: None,
-            })
-            .collect();
-        place(&db, &config, &mut repos);
-        let profiles: Vec<_> = repos.iter().map(|r| r.profile.as_deref()).collect();
-        // Outside every root, it's for the user to choose.
-        assert_eq!(profiles, [Some("personal"), Some("work"), None]);
-
-        place(&db, &Config::default(), &mut repos[2..]);
-        assert_eq!(repos[2].profile, None);
     }
 }

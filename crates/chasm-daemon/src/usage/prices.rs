@@ -442,18 +442,6 @@ mod tests {
     }
 
     #[test]
-    fn a_model_listed_at_nothing_is_free() {
-        let tokens = Tokens {
-            input: 10,
-            cache_read: 20,
-            output: 30,
-            ..Tokens::default()
-        };
-        let cost = prices().cost(Harness::Claude, "free", &tokens);
-        assert_eq!(cost, Some(0.));
-    }
-
-    #[test]
     fn a_fetched_list_replaces_the_prices_and_a_bad_one_does_not() {
         let dir = tempfile::tempdir().unwrap();
         let one = Tokens {

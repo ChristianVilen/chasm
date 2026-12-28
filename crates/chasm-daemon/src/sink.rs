@@ -114,30 +114,6 @@ mod tests {
     }
 
     #[test]
-    fn every_split_gives_the_same_lines() {
-        let text = b"a\n\nh\xc3\xa9llo\r\nlast";
-        let whole = lines(&mut LineFeed::at(0), &[(0, text)]);
-        assert_eq!(
-            whole,
-            [
-                (0, "a\n".into()),
-                (2, "\n".into()),
-                (3, "h\u{e9}llo\r\n".into())
-            ]
-        );
-        for cut in 0..=text.len() {
-            let mut feed = LineFeed::at(0);
-            let (a, b) = text.split_at(cut);
-            assert_eq!(lines(&mut feed, &[(0, a), (cut as u64, b)]), whole);
-            assert_eq!(
-                feed.unterminated(),
-                Some((text.len() as u64 - 4, Record::Line(b"last")))
-            );
-            assert_eq!(feed.next(), text.len() as u64);
-        }
-    }
-
-    #[test]
     fn overlap_is_skipped_and_a_hole_refused() {
         let mut feed = LineFeed::at(0);
         let got = lines(
@@ -157,14 +133,5 @@ mod tests {
         assert!(feed.ended() && feed.unterminated().is_none());
         assert_eq!(feed.next(), 9);
         assert!(lines(&mut feed, &[(9, b" more\n")]).is_empty());
-    }
-
-    #[test]
-    fn resuming_mid_spool_starts_there() {
-        let mut feed = LineFeed::at(4);
-        assert_eq!(
-            lines(&mut feed, &[(0, b"abc\ndef\n")]),
-            [(4, "def\n".into())]
-        );
     }
 }

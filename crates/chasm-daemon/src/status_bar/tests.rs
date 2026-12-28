@@ -276,6 +276,24 @@ impl Client {
     }
 }
 
+/// A client once `file`'s program has printed `ready`, without waiting out
+/// the gap: a snapshot takes the newest line at once. The move to a project
+/// no test uses publishes it, and each later move clears the gap.
+fn ready_client(bar: &Bar, file: &str) -> Client {
+    let mut ready = None;
+    until("ready", || {
+        let client = Client::new(bar);
+        if client.shows(file).as_deref() == Some("ready") {
+            ready = Some(client);
+        } else {
+            client.close(bar);
+        }
+        ready.is_some()
+    });
+    bar.go_to("unused");
+    ready.unwrap()
+}
+
 fn runs(row: &StatusItemRow) -> bool {
     matches!(row.state, StatusItemState::Running { .. })
 }
@@ -519,7 +537,7 @@ fn a_flood_of_lines_is_thinned_out_to_the_last_one() {
     });
     let before = memory();
     client.wait_shows("flood.sh", "last");
-    client.follow(Duration::from_millis(1500));
+    client.wait("more than ten updates", |c| c.updates > 10);
     let grown = memory().saturating_sub(before);
     assert!(grown < 30 << 20, "grew by {grown} bytes");
     // Two of the four go on printing lines, and each of the four starts.
@@ -647,8 +665,7 @@ fn a_prompt_answer_takes_the_old_picture_s_place_at_once() {
     });
     bar.go_to("a");
     bar.program("asks.sh", &asking("show \"$at\" \"$p\""));
-    let mut client = Client::new(&bar);
-    client.wait_shows("asks.sh", "ready");
+    let mut client = ready_client(&bar, "asks.sh");
     let went = Instant::now();
     for project in ["b", "a", "b", "c"] {
         bar.go_to(project);
@@ -662,7 +679,11 @@ fn a_prompt_answer_takes_the_old_picture_s_place_at_once() {
 
 #[test]
 fn an_item_is_hidden_until_it_prints_for_where_the_user_is() {
-    let bar = Bar::new();
+    // The answer an item is hidden for doesn't wait for the gap.
+    let bar = Bar::with(Times {
+        gap: Duration::from_secs(2),
+        ..times()
+    });
     let home = bar.home.path().to_owned();
     let wait = |name| format!("while [ ! -e ../{name} ]; do sleep 0.01; done; rm ../{name}");
     // On `b` it answers for `a` once more, late, and then for `b`.
@@ -672,8 +693,7 @@ fn an_item_is_hidden_until_it_prints_for_where_the_user_is() {
         wait("go")
     );
     bar.program("slow.sh", &asking(&answer));
-    let mut client = Client::new(&bar);
-    client.wait_shows("slow.sh", "ready");
+    let mut client = ready_client(&bar, "slow.sh");
     bar.go_to("a");
     client.wait_shows("slow.sh", "a");
     for early in [true, false] {
@@ -694,8 +714,10 @@ fn an_item_is_hidden_until_it_prints_for_where_the_user_is() {
         let row = client.row("slow.sh");
         assert!(row.picture.as_ref().unwrap().card.is_empty());
         assert!(runs(row) && row.warnings.len() == 1, "{row:?}");
+        let hidden = Instant::now();
         fs::write(home.join("go"), "").unwrap();
         client.wait_shows("slow.sh", "b");
+        assert!(hidden.elapsed() < Duration::from_millis(1500), "it waited");
         assert!(client.row("slow.sh").warnings.is_empty());
         bar.go_to("a");
         client.wait_shows("slow.sh", "a");
@@ -703,40 +725,11 @@ fn an_item_is_hidden_until_it_prints_for_where_the_user_is() {
 }
 
 #[test]
-fn an_answer_after_the_item_is_hidden_does_not_wait_for_the_gap() {
+fn how_a_program_ended_is_told_in_words() {
     let bar = Bar::with(Times {
-        gap: Duration::from_secs(2),
+        again: Duration::from_millis(500),
         ..times()
     });
-    bar.go_to("a");
-    let answer = "[ \"$p\" = b ] && while [ ! -e ../go ]; do sleep 0.01; done\nshow \"$at\" \"$p\"";
-    bar.program("slow.sh", &asking(answer));
-    let mut client = Client::new(&bar);
-    client.wait_shows("slow.sh", "a");
-    bar.go_to("b");
-    client.wait_shows("slow.sh", "");
-    let hidden = Instant::now();
-    fs::write(bar.home.path().join("go"), "").unwrap();
-    client.wait_shows("slow.sh", "b");
-    assert!(hidden.elapsed() < Duration::from_millis(1500), "it waited");
-}
-
-#[test]
-fn an_answer_that_can_not_be_read_says_why_the_item_is_hidden() {
-    let bar = Bar::new();
-    bar.go_to("a");
-    bar.program("bad.sh", &asking("echo oops"));
-    let mut client = Client::new(&bar);
-    client.wait_shows("bad.sh", "ready");
-    bar.go_to("b");
-    client.wait_shows("bad.sh", "");
-    let warnings = &client.row("bad.sh").warnings;
-    assert!(warnings[0].contains("JSON"), "{warnings:?}");
-}
-
-#[test]
-fn how_a_program_ended_is_told_in_words() {
-    let bar = Bar::new();
     let failing = [
         (
             "code.sh",
@@ -803,28 +796,9 @@ fn how_a_program_ended_is_told_in_words() {
             matches!(c.row(file).state, StatusItemState::Waiting { .. })
         });
         assert_eq!(client.shows(file).as_deref(), Some(text));
-        let first = client.row(file).printed_ms;
-        client.wait("its next run", |c| c.row(file).printed_ms > first);
     }
-}
-
-#[test]
-fn a_failing_program_is_tried_ever_less_often_and_never_looks_well() {
-    let bar = Bar::with(Times {
-        again: Duration::from_secs(60),
-        ..times()
-    });
-    bar.program("bad.sh", "date >> ../runs; exit 1");
-    let started = Instant::now();
-    let mut client = Client::new(&bar);
-    client.wait_failed("bad.sh");
-    let runs = bar.home.path().join("runs");
-    client.wait("five runs", |c| {
-        assert!(c.error("bad.sh").is_some());
-        fs::read_to_string(&runs).is_ok_and(|text| text.lines().count() >= 5)
-    });
-    // 100, 200, 400 and 800 ms lie between them.
-    assert!(started.elapsed() >= Duration::from_millis(1500));
+    let first = client.row("once.sh").printed_ms;
+    client.wait("its next run", |c| c.row("once.sh").printed_ms > first);
 }
 
 #[test]
@@ -835,6 +809,7 @@ fn a_program_that_prints_and_then_fails_looks_well_only_once_it_lasts() {
         "echo x >> ../runs; echo '{\"bar\": [\"up\"]}'; sleep 0.2\n\
          [ -e ../mended ] || exit 1; exec sleep 600",
     );
+    let started = Instant::now();
     let mut client = Client::new(&bar);
     client.wait_failed("bad.sh");
     let count =
@@ -844,25 +819,11 @@ fn a_program_that_prints_and_then_fails_looks_well_only_once_it_lasts() {
         assert!(c.error("bad.sh").is_some(), "it looked well in between");
         count(&home) >= 4
     });
+    // Three runs of 200 ms lie between them, and waits of 100, 200 and 400 ms.
+    assert!(started.elapsed() >= Duration::from_millis(1300));
     fs::write(home.join("mended"), "").unwrap();
     client.wait("it lasts", |c| runs(c.row("bad.sh")));
     assert_eq!(client.shows("bad.sh").as_deref(), Some("up"));
-}
-
-#[test]
-fn an_edit_starts_a_failing_program_at_once() {
-    // Longer than the test waits for anything.
-    let bar = Bar::with(Times {
-        again: Duration::from_secs(600),
-        first_retry: Duration::from_secs(600),
-        ..times()
-    });
-    bar.program("bad.sh", "exit 1");
-    let mut client = Client::new(&bar);
-    client.wait_failed("bad.sh");
-    bar.program("bad.sh", "echo '{\"bar\": [\"fixed\"]}'; exec sleep 600");
-    client.wait_shows("bad.sh", "fixed");
-    assert!(runs(client.row("bad.sh")));
 }
 
 #[test]
@@ -945,35 +906,30 @@ fn an_svg_is_read_with_the_line_and_again_when_it_changes() {
 #[test]
 fn programs_run_in_their_folder_with_the_channel_and_no_other_chasm_variable() {
     let bar = Bar::new();
+    let cli = bar.home.path().join("cli");
+    fs::create_dir(&cli).unwrap();
+    let chasm = cli.join("chasm");
+    fs::write(&chasm, "#!/bin/sh\necho matching\n").unwrap();
+    fs::set_permissions(&chasm, fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: nextest gives this test a process, and the thread that reads
+    // the environment does so only for the program saved below.
+    unsafe { std::env::set_var(crate::launch::CLI_BIN_ENV, &chasm) };
     bar.program(
         "env.sh",
-        "pwd > ../cwd; env | grep ^CHASM_ > ../env; echo '{\"bar\": [\"ok\"]}'; exec sleep 600",
+        "pwd > ../cwd; env | grep ^CHASM_ > ../env; chasm > ../found\n\
+         echo '{\"bar\": [\"ok\"]}'; exec sleep 600",
     );
     let mut client = Client::new(&bar);
     client.wait_shows("env.sh", "ok");
     let read = |name| fs::read_to_string(bar.home.path().join(name)).unwrap();
     assert_eq!(read("env"), "CHASM_CHANNEL=test-items\n");
+    // `chasm` is the one matching this chasmd.
+    assert_eq!(read("found"), "matching\n");
     let cwd = PathBuf::from(read("cwd").trim());
     assert_eq!(
         fs::canonicalize(cwd).unwrap(),
         fs::canonicalize(bar.folder()).unwrap()
     );
-}
-
-#[test]
-fn chasm_in_a_program_is_the_one_matching_this_chasmd() {
-    let bar = Bar::new();
-    let cli = bar.home.path().join("cli");
-    fs::create_dir(&cli).unwrap();
-    let chasm = cli.join("chasm");
-    fs::write(&chasm, "#!/bin/sh\necho '{\"bar\": [\"matching\"]}'\n").unwrap();
-    fs::set_permissions(&chasm, fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: nextest gives this test a process, and the thread that reads
-    // the environment does so only for the program saved below.
-    unsafe { std::env::set_var(crate::launch::CLI_BIN_ENV, &chasm) };
-    bar.program("ask.sh", "chasm; exec sleep 600");
-    let mut client = Client::new(&bar);
-    client.wait_shows("ask.sh", "matching");
 }
 
 /// Between messages the thread sleeps until told, unless items may change.

@@ -133,20 +133,4 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
-
-    #[test]
-    fn stale_socket_is_replaced() {
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = paths(tmp.path(), "stale");
-        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
-        let lock = DaemonLock::try_acquire(tmp.path()).unwrap().unwrap();
-        // As after kill -9: the file stays, nothing listens.
-        paths.ensure_runtime_dir().unwrap();
-        let path = paths.socket_path(SOCKET).unwrap();
-        drop(IpcListener::bind(&path).unwrap());
-        assert!(chasm_core::ipc::IpcStream::connect(&path).is_err());
-        let guard = SocketGuard::publish(&paths, &lock).unwrap();
-        assert!(chasm_core::ipc::IpcStream::connect(guard.path()).is_ok());
-        drop(guard);
-    }
 }

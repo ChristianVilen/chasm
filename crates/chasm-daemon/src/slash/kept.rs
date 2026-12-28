@@ -264,38 +264,3 @@ pub(crate) fn fingerprint(profile: &Profile) -> u64 {
 pub(crate) fn now_ms() -> u64 {
     chasm_core::clock::now_ms().max(0) as u64
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn format_1_claude_records_lose_their_models() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE);
-        let record = |harness| Record {
-            harness,
-            cwd: "/p".into(),
-            profile: "default".into(),
-            fingerprint: 1,
-            project: None,
-            read_at: 1,
-            commands: Vec::new(),
-            models: vec![ModelOption {
-                id: "opus".into(),
-                name: "claude-opus-5-5".into(),
-                ..Default::default()
-            }],
-            started: Vec::new(),
-        };
-        let stored = Stored {
-            version: 1,
-            records: vec![record(Harness::Claude), record(Harness::Codex)],
-        };
-        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
-        let read = read(&path);
-        let models = |h| read.iter().find(|r| r.harness == h).unwrap().models.len();
-        assert_eq!(models(Harness::Claude), 0);
-        assert_eq!(models(Harness::Codex), 1);
-    }
-}

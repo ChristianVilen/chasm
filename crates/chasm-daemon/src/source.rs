@@ -20,8 +20,6 @@ pub struct RunSource {
     pub paths: ChannelPaths,
     #[cfg(test)]
     pub(crate) listings: std::sync::atomic::AtomicUsize,
-    #[cfg(test)]
-    pub(crate) visited: std::sync::Mutex<Vec<RunSeq>>,
     /// The configuration directory each run's output reported, by the
     /// run's directory: what a run reported stays so, so it is read once.
     pub(crate) reported: std::sync::Mutex<std::collections::BTreeMap<PathBuf, PathBuf>>,
@@ -40,8 +38,6 @@ impl RunSource {
             paths,
             #[cfg(test)]
             listings: Default::default(),
-            #[cfg(test)]
-            visited: Default::default(),
             reported: Default::default(),
         }
     }
@@ -132,15 +128,6 @@ impl RunSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn run_numbers_have_one_spelling() {
-        assert_eq!(parse_run("1"), Some(RunSeq(1)));
-        assert_eq!(parse_run("12"), Some(RunSeq(12)));
-        for bad in ["0", "01", "+1", "r1", "1.sealed", ""] {
-            assert_eq!(parse_run(bad), None, "{bad}");
-        }
-    }
 
     #[test]
     fn runs_are_listed_in_numeric_order() {

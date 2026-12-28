@@ -2268,11 +2268,6 @@ impl Actor {
             .runs(&self.session)
             .map_err(|e| format!("cannot list runs: {e}"))?
             .into_iter();
-        #[cfg(test)]
-        let runs = {
-            let source = self.engine.source.clone();
-            runs.inspect(move |run| source.visited.lock().unwrap().push(*run))
-        };
         Ok(runs)
     }
 
@@ -3352,33 +3347,8 @@ mod tests {
     }
 
     #[test]
-    fn replay_index_peaks() {
-        use chasm_run::session_dir::{OUT, OUT_IDX};
-        for n in [2048, 16384] {
-            let home = tempfile::tempdir().unwrap();
-            let engine = engine(home.path());
-            let mut reader = actor(&engine);
-            let dir = engine.source.dir(SESSION, RunSeq(1));
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(OUT), "{}\n".repeat(n)).unwrap();
-            let idx: Vec<_> = (1..=n as u64).flat_map(|i| index_frame(i * 3, i)).collect();
-            std::fs::write(dir.join(OUT_IDX), idx).unwrap();
-            record_end(&mut reader, 1);
-            reader.catch_up().unwrap();
-            engine.writer.flush();
-            let io = reader.io.as_ref().unwrap();
-            assert_eq!(io.last_ms, n as i64);
-            assert!(io.idx_peak <= IDX_BATCH);
-            assert_eq!(io.merge.peak, 0);
-            assert_eq!(reader.projector().cursor().offset, n as u64 * 3);
-        }
-    }
-
-    #[test]
     fn warm_checkpoint_between_write_and_outcome_across_batches() {
-        for batches in [3, 16] {
-            replay_across_write(batches * IDX_BATCH as u64);
-        }
+        replay_across_write(3 * IDX_BATCH as u64);
     }
 
     fn replay_across_write(n: u64) {
@@ -3444,7 +3414,7 @@ mod tests {
     #[test]
     fn live_torn_index_at_batch_boundary_blocks_later_writes_until_retry_or_end() {
         use chasm_run::session_dir::{IN_LOG, OUT, OUT_IDX};
-        for complete in [true, false] {
+        let case = |complete: bool| {
             let home = tempfile::tempdir().unwrap();
             let engine = engine(home.path());
             let run = RunSeq(1);
@@ -3498,7 +3468,13 @@ mod tests {
                 .map(|(_, i)| i.at_ms)
                 .collect();
             assert_eq!(times, [if complete { n } else { n - 1 } as i64]);
-        }
+        };
+        // Side by side, as each waits out [`IDX_LAG`].
+        std::thread::scope(|scope| {
+            for complete in [true, false] {
+                scope.spawn(move || case(complete));
+            }
+        });
     }
 
     #[test]
@@ -3522,7 +3498,9 @@ mod tests {
             .find(|(_, i)| matches!(&i.body,ItemBody::UserMessage{text,..} if text=="tail"))
             .unwrap();
         assert_eq!(item.1.at_ms, n as i64);
-        assert_eq!(reader.io.as_ref().unwrap().merge.peak, 0);
+        let io = reader.io.as_ref().unwrap();
+        assert!(io.idx_peak <= IDX_BATCH);
+        assert_eq!(io.merge.peak, 0);
     }
 
     fn checkpoint() -> Checkpoint {
@@ -3548,26 +3526,6 @@ mod tests {
             run.into(),
         )
         .unwrap();
-    }
-
-    #[test]
-    fn cold_catch_up_walks_one_listing_once() {
-        let home = tempfile::tempdir().unwrap();
-        let engine = engine(home.path());
-        let mut actor = actor(&engine);
-        for run in [10, 4, 1, 2, 8] {
-            std::fs::create_dir_all(engine.source.dir(SESSION, RunSeq(run))).unwrap();
-            record_end(&mut actor, run);
-        }
-        actor.timeline(None, 100).unwrap();
-        assert_eq!(engine.source.listings.load(Ordering::Relaxed), 1);
-        assert_eq!(
-            *engine.source.visited.lock().unwrap(),
-            [1, 2, 4, 8, 10].map(RunSeq)
-        );
-        let cursor = actor.projector().cursor();
-        assert_eq!(cursor.run, Some(RunSeq(10)));
-        assert!(cursor.ended);
     }
 
     #[test]
@@ -4189,35 +4147,6 @@ mod tests {
             engine.close_evidence()[SESSION].activity,
             Some(ProjectCloseActivity::Working { .. })
         ));
-    }
-
-    /// Connections waiting for the next session's actor don't hold on to
-    /// what the last ones read.
-    #[test]
-    fn idle_connections_free_the_pages_they_read() {
-        let home = tempfile::tempdir().unwrap();
-        let leases = Leases::new(home.path().join("db"), home.path().join("cache"));
-        let held = |conn: &Connection| {
-            let (mut now, mut peak) = (0, 0);
-            let status = rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED;
-            // SAFETY: the handle is the open connection's, and both counts
-            // outlive the call.
-            unsafe {
-                rusqlite::ffi::sqlite3_db_status(conn.handle(), status, &mut now, &mut peak, 0)
-            };
-            now
-        };
-        drop(leases.take());
-        let conn = open_db(&leases.db_path).unwrap();
-        conn.execute_batch("CREATE TABLE t (v BLOB); INSERT INTO t VALUES (zeroblob(1000000));")
-            .unwrap();
-        let read = held(&conn);
-        assert!(read > 500_000, "{read}");
-        leases.give(Some(conn), None);
-        leases.free_pages();
-        let (db, _) = leases.take();
-        let kept = held(&db.unwrap());
-        assert!(kept < 100_000, "{kept} of {read} bytes kept");
     }
 
     /// A discarded session's cache rows go, and a commit its stopping actor

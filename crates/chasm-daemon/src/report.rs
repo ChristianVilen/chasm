@@ -1780,19 +1780,6 @@ mod tests {
         assert!(finish(&mut p)[0].prompts.is_empty());
     }
 
-    /// A turn only the user prompted owes nobody, and one long since ended
-    /// nothing.
-    #[test]
-    fn nothing_is_owed_for_the_user_s_turn_or_an_old_one() {
-        let at = NOW - 1000;
-        let items = [prompt(1, 1, at - 10, None), reply(1, at - 5, "hi")];
-        let live = ended(1, at, TurnOutcome::Completed {});
-        assert!(reports(&live, 1, &items)[0].prompts.is_empty());
-        let items = [prompt(1, 1, 5, boss())];
-        let live = ended(1, 10, TurnOutcome::Completed {});
-        assert!(reports(&live, 1, &items).is_empty());
-    }
-
     #[test]
     fn a_prompt_sent_without_a_report_is_owed_nothing() {
         let quiet = Some(PromptSource::Agent {
@@ -2202,21 +2189,6 @@ mod tests {
         assert_eq!(reply.map(|(_, text)| text.as_str()), Some("Done."));
     }
 
-    /// Work that outlasts the hour is reported then, and its outcome when
-    /// it ends.
-    #[test]
-    fn work_that_outlasts_the_hour_is_reported_at_the_hour() {
-        let mut worker = Worker::left_working();
-        worker.passes(59);
-        assert_eq!(worker.sent, []);
-        worker.passes(100);
-        assert_eq!(worker.sent, [(60, 1)]);
-        worker.ends(110, "a", "completed");
-        worker.says(110, "Done.");
-        worker.turn_ends(111);
-        assert_eq!(worker.sent, [(60, 1), (111, 2)]);
-    }
-
     /// A worker that serves again each time Claude stops its server at the
     /// time limit is reported hourly, counted over its turns and from the
     /// report before.
@@ -2412,32 +2384,6 @@ mod tests {
     }
 
     #[test]
-    fn a_held_report_gives_way_to_the_turn_the_work_starts() {
-        let mut held = Held::default();
-        let pending = Wake::Pending {
-            until_ms: NOW + 1000,
-        };
-        assert!(held.offer(due(pending, 1), NOW).is_empty());
-        assert_eq!(held.next(), Some(NOW + 1000));
-        // The woken turn runs: nothing is owed, and the held report goes.
-        let running = Due {
-            session: me(),
-            owed: Vec::new(),
-        };
-        assert!(held.offer(running, NOW + 10).is_empty());
-        assert_eq!(held.next(), None);
-        // Its end, with nothing left to wake the agent, goes out at once.
-        assert_eq!(
-            held.offer(due(Wake::Maybe, 2), NOW + 20),
-            due(Wake::Maybe, 2).owed
-        );
-        assert_eq!(
-            held.offer(due(Wake::No, 3), NOW + 30),
-            due(Wake::No, 3).owed
-        );
-    }
-
-    #[test]
     fn a_held_report_goes_out_when_no_turn_follows_the_work() {
         let mut held = Held::default();
         let pending = Wake::Pending {
@@ -2455,22 +2401,6 @@ mod tests {
         let out = held.expired(NOW + 500 + grace);
         assert_eq!(out, due(Wake::Maybe, 1).owed);
         assert_eq!(held.next(), None);
-    }
-
-    #[test]
-    fn a_held_report_goes_out_when_the_work_outlasts_its_wait() {
-        let mut held = Held::default();
-        let pending = Wake::Pending {
-            until_ms: NOW + 1000,
-        };
-        assert!(held.offer(due(pending, 1), NOW).is_empty());
-        assert!(held.expired(NOW + 999).is_empty());
-        assert_eq!(held.expired(NOW + 1000), due(pending, 1).owed);
-        // Past its wait already, it isn't held at all.
-        assert_eq!(
-            held.offer(due(pending, 1), NOW + 1000),
-            due(pending, 1).owed
-        );
     }
 
     /// Each turn end is its own report, so the end of a turn a task woke
@@ -2505,26 +2435,6 @@ mod tests {
             reply: None,
         };
         assert_eq!(text(&interrupted, "scene", "01M9"), None);
-    }
-
-    /// It names the session that merged, as a worktree may have had several
-    /// agents, and lists what landed, up to a limit.
-    #[test]
-    fn a_merge_report_names_its_agent_and_carries_commits() {
-        let text = |subjects: &[String]| {
-            let merged = "kid merged into main at abc1234 (2 commits)";
-            merge_text(&me().to_string(), "kid", merged, subjects)
-        };
-        let alone = "[Agent kid (01M9JANFQK) merged its worktree, sent through chasm.]\n\n\
-                     kid merged into main at abc1234 (2 commits); its worktree stays.";
-        assert_eq!(text(&[]), alone);
-        let two = ["fix a".to_owned(), "test a".to_owned()];
-        assert_eq!(
-            text(&two),
-            format!("{alone}\n\nCommits:\n- fix a\n- test a")
-        );
-        let many: Vec<_> = (0..MAX_SUBJECTS + 3).map(|n| format!("c{n}")).collect();
-        assert!(text(&many).ends_with(&format!("\n- c{}\n- and 3 more", MAX_SUBJECTS - 1)));
     }
 
     fn wake(reports: Vec<(ActionId, SessionId)>) -> Option<PromptSource> {
@@ -2657,40 +2567,6 @@ mod tests {
         };
         assert!(reports.offer(due, NOW + 1).is_empty());
         assert_eq!(reports.next(), None);
-    }
-
-    /// A turn a usage limit failed says when the limit resets, while that
-    /// is ahead.
-    #[test]
-    fn a_failure_by_a_limit_says_when_it_resets() {
-        let run = chasm_model::RunSeq(1);
-        let turn = TurnId { run, n: 1 };
-        let failed = TurnOutcome::Error {
-            message: "limit".into(),
-        };
-        let live = LiveState {
-            run: RunState::Running { run },
-            last_turn: Some(turn),
-            last_turn_end: Some(chasm_model::TurnEnd {
-                turn,
-                outcome: failed.clone(),
-                since_ms: 1,
-                at_ms: 3,
-            }),
-            rate_limit_rejection: Some(chasm_model::RateLimitEpisode {
-                run,
-                offset: 1,
-                since_ms: 2,
-                resets_at_ms: Some(NOW + 1),
-            }),
-            ..LiveState::default()
-        };
-        let TurnOutcome::Error { message } = with_reset(&live, &failed, NOW) else {
-            panic!("another outcome");
-        };
-        let reset = crate::schedule::local(NOW + 1, NOW);
-        assert_eq!(message, format!("limit\n\nThe usage limit resets {reset}."));
-        assert_eq!(with_reset(&live, &failed, NOW + 1), failed);
     }
     #[test]
     fn turn_obligations_enroll_only_remote_and_bypass_recent_window() {

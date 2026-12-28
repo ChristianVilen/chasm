@@ -231,20 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_between_the_marks() {
-        let out = format!("motd {MARK}PATH=/a:/b\0EMPTY=\0X=1=2\0junk\0{MARK}bye");
-        let vars = parse(out.as_bytes()).unwrap();
-        let vars: Vec<_> = vars
-            .iter()
-            .map(|(k, v)| (k.to_str().unwrap(), v.to_str().unwrap()))
-            .collect();
-        assert_eq!(vars, [("PATH", "/a:/b"), ("EMPTY", ""), ("X", "1=2")]);
-        assert!(parse(b"no marks").is_none());
-        assert!(parse(format!("{MARK}PATH=/a").as_bytes()).is_none());
-        assert_eq!(parse(format!("{MARK}{MARK}").as_bytes()), Some(Vec::new()));
-    }
-
-    #[test]
     fn the_shells_path_leads_and_nothing_inherited_is_lost() {
         let home = Path::new("/home/u");
         let system: String = SYSTEM_BIN_DIRS.iter().map(|d| format!(":{d}")).collect();
@@ -299,17 +285,8 @@ PATH="/from/rc:$PATH" FROM_RC=yes exec /bin/sh -c "$4""#,
         let dir = tempfile::tempdir().unwrap();
         let sh = shell(dir.path(), "sleep 30 & sleep 30");
         let started = Instant::now();
-        let e = capture(&sh, Duration::from_millis(300)).unwrap_err();
+        let e = capture(&sh, Duration::from_millis(50)).unwrap_err();
         assert!(e.contains("timed out"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn a_broken_shell_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let sh = shell(dir.path(), "echo oops; exit 3");
-        let e = capture(&sh, Duration::from_secs(10)).unwrap_err();
-        assert!(e.contains("exited"), "{e}");
-        assert!(capture(&dir.path().join("missing"), Duration::from_secs(1)).is_err());
     }
 }

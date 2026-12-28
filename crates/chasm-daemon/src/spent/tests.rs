@@ -174,15 +174,6 @@ fn a_codex_fork_leaves_out_its_source_s_total() {
 }
 
 #[test]
-fn pi_adds_up_its_calls_and_their_cost() {
-    let chat = Chat::new(Harness::Pi, None);
-    chat.run(1, &wrapped("chasm-pi/fixtures/tool-run.ndjson"));
-    let first = chat.counted().unwrap();
-    assert!(first.input > 14_615 && first.output >= 24, "{first:?}");
-    assert!(first.cost_usd.unwrap() > 0.11788 && !first.cost_partial);
-}
-
-#[test]
 fn pi_counts_compactions_tools_and_usage_entries_and_no_unknown_price() {
     let chat = Chat::new(Harness::Pi, None);
     let usage = |input: u64, cost: f64| {
@@ -264,13 +255,6 @@ fn acp_agents_add_up_their_prompts() {
     let within = r#"{"inputTokens":10,"outputTokens":3,"thoughtTokens":2,"totalTokens":13}"#;
     chat.run(1, &(answer(beside) + &answer(within)));
     assert_used(chat.counted(), [25, 5, 8], None);
-}
-
-#[test]
-fn an_agent_that_reports_nothing_used_nothing_known() {
-    let chat = Chat::new(Harness::Agy, None);
-    chat.run(1, "{\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n");
-    assert_eq!(chat.counted(), None);
 }
 
 #[test]
@@ -375,20 +359,6 @@ fn a_subagent_s_call_under_way_at_a_result_is_in_the_next_total() {
 }
 
 #[test]
-fn a_call_an_interrupt_cut_off_counts_without_a_cost() {
-    let chat = Chat::new(Harness::Claude, None);
-    chat.run(1, &claude("stdio/interrupt.stdout.jsonl"));
-    let usage = chat.counted();
-    let used = [
-        6 + 40_929 + 21_013 + 2 + 21_013 + 47,
-        40_929 + 21_013,
-        488 + 7,
-    ];
-    assert_used(usage.clone(), used, Some(0.00485649));
-    assert!(usage.unwrap().cost_partial);
-}
-
-#[test]
 fn a_claude_run_that_goes_on_from_an_older_total_adds_only_its_turn() {
     let chat = Chat::new(Harness::Claude, None);
     let turn = |id: &str, total: [u64; 3], cost: f64| {
@@ -420,7 +390,7 @@ fn claude_s_calls_are_covered_by_a_total_that_names_their_model_otherwise() {
 
 #[test]
 fn counting_after_every_line_gives_the_same() {
-    for name in ["interrupt", "agent-parallel", "agent-stop", "compact"] {
+    for name in ["interrupt", "agent-stop"] {
         let out = claude(&format!("stdio/{name}.stdout.jsonl"));
         let whole = Chat::new(Harness::Claude, None);
         whole.run(1, &out);

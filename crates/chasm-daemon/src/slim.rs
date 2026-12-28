@@ -627,7 +627,16 @@ mod tests {
         /// in the temporary directory.
         fn new() -> Self {
             let exe = std::env::current_exe().unwrap();
-            let tmp = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+            Self::over(tempfile::tempdir_in(exe.parent().unwrap()).unwrap())
+        }
+
+        /// In the temporary directory, whose disk is quicker: for a test
+        /// that makes no clone.
+        fn plain() -> Self {
+            Self::over(tempfile::tempdir().unwrap())
+        }
+
+        fn over(tmp: tempfile::TempDir) -> Self {
             let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
             Self {
                 tmp,
@@ -847,7 +856,7 @@ mod tests {
 
     #[test]
     fn a_session_with_a_running_run_is_left_for_later() {
-        let s = Setup::new();
+        let s = Setup::plain();
         s.copy("s", TEXT, Some(TEXT));
         let set = |run: &str| {
             s.db.lock()
@@ -941,7 +950,7 @@ mod tests {
 
     #[test]
     fn output_is_compressed_and_reads_the_same_by_offset() {
-        let s = Setup::new();
+        let s = Setup::plain();
         let out = output(LEN);
         let dir = s.ran("s", &out);
         let then = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
@@ -983,7 +992,7 @@ mod tests {
     /// Bytes that don't compress stay as they are, and aren't tried again.
     #[test]
     fn output_that_wouldnt_get_smaller_stays() {
-        let s = Setup::new();
+        let s = Setup::plain();
         let mut x = 1u64;
         let out: Vec<u8> = std::iter::repeat_with(|| {
             x ^= x << 13;
@@ -1001,28 +1010,9 @@ mod tests {
         assert!(!s.files().staged.exists());
     }
 
-    /// The database is free while a file is made: only the last rename
-    /// needs it.
-    #[test]
-    fn nothing_is_added_to_a_session_while_its_file_is_made() {
-        let s = Setup::new();
-        let dir = s.ran("s", &output(100_000));
-        let new = s.staged(&dir);
-        assert_eq!(names(&dir), [OUT, "shim.lock"]);
-        // Deleted meanwhile, rows first.
-        let run = s.run().unwrap();
-        s.db.lock()
-            .unwrap()
-            .execute("DELETE FROM sessions", [])
-            .unwrap();
-        fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(s.files().swap_pack(&dir, &run, new).unwrap(), Packing::Gone);
-        assert!(!dir.exists() && !s.files().staged.exists());
-    }
-
     #[test]
     fn short_and_missing_output_is_settled_as_it_is() {
-        let s = Setup::new();
+        let s = Setup::plain();
         let short = s.ran("short", b"{}\n");
         assert_eq!(s.pack().unwrap(), Packing::Settled);
         assert_eq!(read(&short, 0, None).unwrap(), b"{}\n");
@@ -1046,14 +1036,14 @@ mod tests {
             assert!(s.run().is_none());
         };
         // While the new file was written.
-        let s = Setup::new();
+        let s = Setup::plain();
         let dir = s.ran("s", &out);
         fs::write(s.files().staged, b"half").unwrap();
         whole(&dir);
         finishes(&s, &dir);
         // Between the rename and the deletion, the renamed file good or not.
         for damaged in [false, true] {
-            let s = Setup::new();
+            let s = Setup::plain();
             let dir = s.ran("s", &out);
             let new = s.staged(&dir);
             fs::rename(&new.path.0, dir.join(OUT_PACKED)).unwrap();
@@ -1064,7 +1054,7 @@ mod tests {
             finishes(&s, &dir);
         }
         // Between the deletion and the note of it.
-        let s = Setup::new();
+        let s = Setup::plain();
         let dir = s.ran("s", &out);
         s.pack().unwrap();
         let db = s.db.lock().unwrap();
@@ -1113,7 +1103,7 @@ mod tests {
     /// A shim of any build holds its run's lock until it exits.
     #[test]
     fn output_a_shim_still_has_waits() {
-        let s = Setup::new();
+        let s = Setup::plain();
         let out = output(100_000);
         let dir = s.ran("s", &out);
         let shim = SessionLock::try_acquire(&dir).unwrap().unwrap();
@@ -1126,7 +1116,7 @@ mod tests {
 
     #[test]
     fn output_written_to_or_deleted_meanwhile_is_left() {
-        let s = Setup::new();
+        let s = Setup::plain();
         let mut out = output(100_000);
         let dir = s.ran("s", &out);
         let run = s.run().unwrap();
@@ -1155,7 +1145,7 @@ mod tests {
 
     #[test]
     fn a_disk_without_room_is_left_alone() {
-        let s = Setup::new();
+        let s = Setup::plain();
         let dir = s.ran("s", &output(100_000));
         let run = s.run().unwrap();
         let little = |_: &Path| Some(100_000 + SPARE - 1);
@@ -1171,7 +1161,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_disk_that_fills_up_meanwhile_leaves_the_output() {
-        let s = Setup::new();
+        let s = Setup::plain();
         let out = output(400_000);
         let dir = s.ran("s", &out);
         let limit = |bytes: libc::rlim_t| {

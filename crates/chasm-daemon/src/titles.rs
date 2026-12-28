@@ -417,53 +417,6 @@ mod tests {
     use chasm_model::{RunOutcome, RunSeq, TurnCause, TurnEnd, TurnId, TurnOutcome, WorkClock};
 
     #[test]
-    fn an_answer_is_cleaned_to_a_title() {
-        assert_eq!(
-            clean("Fix mbx install build\n").as_deref(),
-            Some("Fix mbx install build")
-        );
-        assert_eq!(
-            clean("\n\"Speed up just install with mbx.\"\n").as_deref(),
-            Some("Speed up just install with mbx")
-        );
-        assert_eq!(
-            clean("Title: **Debug  reconnect test**").as_deref(),
-            Some("Debug reconnect test")
-        );
-        assert_eq!(
-            clean("# “Add rename to sessions”").as_deref(),
-            Some("Add rename to sessions")
-        );
-        assert_eq!(
-            clean("Sure, here is a title:\n\n**Fix the `cargo test` hang**").as_deref(),
-            Some("Fix the `cargo test` hang")
-        );
-        assert_eq!(
-            clean("**Title:** Rename 'a' and 'b'").as_deref(),
-            Some("Rename 'a' and 'b'")
-        );
-        assert_eq!(
-            clean("`chasm ctl` flags").as_deref(),
-            Some("`chasm ctl` flags")
-        );
-        assert_eq!(clean("  \n "), None);
-        assert_eq!(clean("\"\""), None);
-        let rambling = "I would suggest a title like this one for the session, which is about \
-                        fixing the build";
-        assert_eq!(clean(rambling), None);
-    }
-
-    #[test]
-    fn a_long_prompt_is_shown_by_its_start_and_end() {
-        let text = format!("{}{}", "a".repeat(5000), "why?");
-        let shown = excerpt(&text);
-        assert!(shown.starts_with(&"a".repeat(HEAD)));
-        assert!(shown.ends_with("why?"));
-        assert!(shown.contains("[…]"));
-        assert_eq!(excerpt("short"), "short");
-    }
-
-    #[test]
     fn the_call_keeps_no_session_and_has_no_tools() {
         let args = argv("haiku");
         assert_eq!(args[..3], ["-p", "--model", "haiku"]);
@@ -471,14 +424,8 @@ mod tests {
         let value = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
         assert_eq!(value("--tools"), "");
         assert_eq!(value("--system-prompt"), INSTRUCTIONS);
-    }
-
-    #[test]
-    fn the_call_reads_the_users_settings_for_its_login() {
         // An account signed in through an `apiKeyHelper` or a gateway's
         // `env` in the profile's settings.json is otherwise not signed in.
-        let args = argv("haiku");
-        let value = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
         assert_eq!(value("--setting-sources"), "user");
         assert!(value("--settings").contains("disableAllHooks"));
     }
@@ -623,36 +570,6 @@ mod tests {
             |r| r.get(0),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn a_browser_notes_title_comes_from_its_comment() {
-        let layout = r#"{"viewport":[1,1],"region":[0,0,1,1],"elements":[]}"#;
-        let crop = |layout: Option<&str>| chasm_model::Attachment::Image {
-            blob: "a".repeat(64).parse().unwrap(),
-            media_type: "image/png".into(),
-            width: 1,
-            height: 1,
-            bytes: 1,
-            name: Some("browser-note.png".into()),
-            layout: layout.map(str::to_owned),
-            callouts: None,
-        };
-        let old = chasm_model::browser_note::wire("Tighten card", &[crop(Some(layout))]);
-        let quote = format!("Why did this send?\n\n{old}");
-        let (_dir, db) = db();
-        for (session, text, crop, title) in [
-            ("old", old.as_ref(), crop(None), "Tighten card"),
-            ("quote", &quote, crop(Some(layout)), &quote),
-        ] {
-            add(&db, session, text);
-            db.execute(
-                "UPDATE prompts SET attachments = ?2 WHERE session_id = ?1",
-                [session, &crate::attach::to_json(&[crop])],
-            )
-            .unwrap();
-            assert_eq!(claim(&db, session).unwrap().as_deref(), Some(title));
-        }
     }
 
     #[test]

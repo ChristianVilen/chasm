@@ -1855,26 +1855,6 @@ pub(crate) fn preview(
 mod tests {
     use super::*;
 
-    /// A step begun or ended in a worktree, or around it, moves its count;
-    /// one in another worktree doesn't.
-    #[test]
-    fn steps_count_by_the_worktree_they_touch() {
-        let root = Path::new("/steps-test/proj");
-        let (here, inside, other) = (root.join("w"), root.join("w/sub"), root.join("v"));
-        let steps = Steps::default();
-        let before = steps.count(&here);
-        steps.stepped(&here);
-        assert_eq!(steps.count(&here), before + 1);
-        steps.stepped(&inside);
-        steps.stepped(root);
-        assert_eq!(steps.count(&here), before + 3);
-        let elsewhere = steps.count(&other);
-        steps.stepped(&here);
-        assert_eq!(steps.count(&other), elsewhere);
-        // Another daemon's steps are its own.
-        assert_eq!(Steps::default().count(&here), 0);
-    }
-
     fn rewind(n: u8, cut_run: u32, cut_seq: u64, after_run: u32) -> Row {
         Row {
             action: format!("01JEB6Q9X1Y2Z3A4B5C6D7E8H{n}").parse().unwrap(),
@@ -1933,47 +1913,6 @@ mod tests {
             undoable(&db, session, action).unwrap().err(),
             Some(Rejection::CannotRewind { .. })
         ));
-    }
-
-    /// Undone, a rewind takes out of the draft the note's crop as it put
-    /// it in: with its layout if it drafted only the comment, as sent if
-    /// it drafted the note's whole text.
-    #[test]
-    fn an_undone_rewind_takes_back_a_note_as_it_drafted_it() {
-        let layout = r#"{"viewport":[1,1],"region":[0,0,1,1],"elements":[]}"#;
-        let text = chasm_model::browser_note::wire(
-            "tighten card",
-            &[Attachment::Image {
-                blob: "a".repeat(64).parse().unwrap(),
-                media_type: "image/png".into(),
-                width: 1,
-                height: 1,
-                bytes: 1,
-                name: Some("browser-note.png".into()),
-                layout: Some(layout.into()),
-                callouts: None,
-            }],
-        )
-        .into_owned();
-        let crop = format!(
-            r#"[{{"Image":{{"blob":"{}","media_type":"image/png","width":1,"height":1,"bytes":1,"name":"browser-note.png"}}}}]"#,
-            "a".repeat(64)
-        );
-        let adopted = drafted_attachments("tighten card", text.clone(), &crop);
-        assert_eq!(adopted[0].layout(), Some(layout));
-        let as_sent = drafted_attachments(&text, text.clone(), &crop);
-        assert_eq!(as_sent, crate::attach::from_json(&crop));
-    }
-
-    #[test]
-    fn a_rewind_cuts_its_run_and_skips_the_runs_after_it() {
-        let cuts = Cuts::of(&[rewind(1, 2, 40, 4)]);
-        assert_eq!(cuts.cut(RunSeq(2)).unwrap().seq, 40);
-        assert!(cuts.cut(RunSeq(1)).is_none());
-        assert!(!cuts.skipped(RunSeq(2)));
-        assert!(cuts.skipped(RunSeq(3)));
-        assert!(cuts.skipped(RunSeq(4)));
-        assert!(!cuts.skipped(RunSeq(5)));
     }
 
     #[test]

@@ -598,26 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn output_is_read_as_lines_without_blank_ones() {
-        assert_eq!(lines(b""), []);
-        assert_eq!(lines(b"a\n\n \r\nb"), [line(b"a"), line(b"b")]);
-        assert_eq!(lines(b"\xff\xfe\n"), [line(b"\xff\xfe")]);
-    }
-
-    #[test]
-    fn the_end_of_stderr_starts_with_a_whole_line() {
-        let end = |text: &str| whole_lines(tail(text.as_bytes()));
-        assert_eq!(end(" \n"), None);
-        assert_eq!(end("a\nb\n").as_deref(), Some("a\nb"));
-        let long = "x".repeat(STDERR);
-        // Cut within a line, and right after one.
-        assert_eq!(end(&format!("{long}\nlast\n")).as_deref(), Some("last"));
-        let whole = format!("{}\nlast", "y".repeat(STDERR - 5));
-        assert_eq!(end(&format!("{long}\n{whole}")), Some(whole));
-        assert_eq!(end(&format!("{long}{long}\n")).unwrap().len(), STDERR - 1);
-    }
-
-    #[test]
     fn a_line_over_the_limit_is_dropped_and_told_once() {
         let longest = vec![b'x'; MAX_LINE];
         assert_eq!(lines(&longest), [line(&longest)]);

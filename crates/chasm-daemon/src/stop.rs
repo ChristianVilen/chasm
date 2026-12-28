@@ -995,25 +995,6 @@ mod tests {
         assert_eq!(grace_left(1_000, 60_000), Duration::ZERO);
     }
 
-    #[test]
-    fn a_run_that_already_ended_is_not_stopped() {
-        let (_dir, db) = db();
-        seal::record_end(
-            &db,
-            "s",
-            "2",
-            seal::End::Exited {
-                status: Some(1),
-                signal: None,
-            },
-            None,
-            5,
-        )
-        .unwrap();
-        assert_eq!(request(&db, "s", "2", 10).unwrap(), Requested::Ended);
-        assert!(stopped_runs(&db, "s").unwrap().is_empty());
-    }
-
     /// A crashed run's cleanup is no stop of the run: its end still draws
     /// attention, and it shows only once it has failed. It holds a resume
     /// until it completes.

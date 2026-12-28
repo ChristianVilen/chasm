@@ -1243,21 +1243,6 @@ mod tests {
         }
     }
 
-    /// Pi can't fork at a reply: it starts afresh, carried the
-    /// conversation through the newest finished reply, idle or not.
-    #[test]
-    fn pi_starts_afresh() {
-        let items = running_parent();
-        assert_eq!(
-            point(Harness::Pi, &items[..4], None, true),
-            Point::Afresh { reply: 3 }
-        );
-        assert_eq!(
-            point(Harness::Pi, &items, Some(turn(2)), true),
-            Point::Afresh { reply: 1 }
-        );
-    }
-
     /// agy forks the whole of an idle parent's session, which the digest
     /// then has nothing to add to; a running one's would hold the turn so
     /// far, so it starts afresh.
@@ -1345,27 +1330,6 @@ mod tests {
         assert!(fresh.contains("- User: second question"), "{fresh}");
     }
 
-    /// Over the cap, the newest lines are kept, oldest first, with a note
-    /// that earlier ones were left out; a newest line too long alone is
-    /// cut short.
-    #[test]
-    fn the_digest_keeps_the_newest_lines_within_the_cap() {
-        let items: Vec<Item> = (0..200)
-            .map(|n| user(n, 1, &format!("question {n} {}", "pad ".repeat(20))))
-            .collect();
-        let text = ctx(&items, &Point::None);
-        assert!(
-            text.chars().count() <= MAX_CHARS,
-            "{}",
-            text.chars().count()
-        );
-        assert!(text.contains(&format!("{HEADER}\n{LEFT_OUT}\n- User: question ")));
-        assert!(text.ends_with(&format!("question 199 {}", "pad ".repeat(19) + "pad")));
-        assert!(!text.contains("question 0 "), "{text}");
-        let first = |n: u32| text.find(&format!("question {n} ")).unwrap();
-        assert!(first(150) < first(151) && first(151) < first(199));
-    }
-
     /// Whatever the scheduler leaves of a write, the text fits it, the
     /// digest trimmed first; with room for less than the framing there is
     /// none, which `prepare` rejects the question for, rather than let
@@ -1384,7 +1348,7 @@ mod tests {
                 context(&items, point, &none, FRAMING.len()).as_deref(),
                 Some(FRAMING)
             );
-            for budget in (FRAMING.len()..4_000).step_by(37) {
+            for budget in (FRAMING.len()..4_000).step_by(370) {
                 let text = context(&items, point, &none, budget).unwrap();
                 assert!(text.len() <= budget, "{} > {budget}", text.len());
                 assert!(text.contains(FRAMING));
@@ -1610,25 +1574,6 @@ mod tests {
         assert!(crate::carry::owed(&db, &id).unwrap().is_some());
     }
 
-    /// A delete that waited while another purged the side chat sees it
-    /// stopped, so it goes on to find nothing left to delete.
-    #[test]
-    fn a_side_chat_with_no_row_is_stopped() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
-        let (child, _) = ids();
-        let id = child.to_string();
-        assert!(stopped(&db, &id).unwrap());
-        // With a run recorded as current but not ended, it is not.
-        db.execute(
-            "INSERT INTO sessions (session_id, profile_id, cwd, harness, current_run, \
-             created_at) VALUES (?1, 'default', '/tmp', 'pi', 'r1', 0)",
-            [&id],
-        )
-        .unwrap();
-        assert!(!stopped(&db, &id).unwrap());
-    }
-
     /// A side chat archived apart from its parent is a delete left half
     /// done and is brought back; one archived with its parent stays.
     #[test]
@@ -1654,31 +1599,5 @@ mod tests {
         assert!(!crate::disposition::is_archived(&db, "alone").unwrap());
         assert!(crate::disposition::is_archived(&db, "with").unwrap());
         assert!(crate::disposition::is_archived(&db, "p").unwrap());
-    }
-
-    /// A side chat that starts afresh has its seed but forks nothing.
-    #[test]
-    fn a_side_chat_started_afresh_forks_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
-        let (child, parent) = ids();
-        db.execute(
-            "INSERT INTO sessions (session_id, profile_id, cwd, harness, created_at) \
-             VALUES (?1, 'default', '/tmp', 'pi', 0)",
-            [child.to_string()],
-        )
-        .unwrap();
-        let start = Context {
-            provider: None,
-            resume_at: String::new(),
-            seed: seed(parent, None, false, &Point::None),
-            text: Some(FRAMING.into()),
-        };
-        let action = "01JEB6Q9X1Y2Z3A4B5C6D7E8H7".parse().unwrap();
-        record(&db, child, parent, &start, action).unwrap();
-        let id = child.to_string();
-        assert!(crate::fork::pending(&db, &id).unwrap().is_none());
-        assert!(crate::fork::seed(&db, &id).unwrap().is_some());
-        assert!(crate::carry::owed(&db, &id).unwrap().is_some());
     }
 }

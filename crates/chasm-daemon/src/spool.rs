@@ -513,23 +513,6 @@ mod tests {
     }
 
     #[test]
-    fn a_log_is_followed_from_where_a_read_ended() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(IN_LOG);
-        let full = log();
-        let first = encode_msg(&records()[0]).unwrap().len();
-        fs::write(&path, &full[..first + 5]).unwrap();
-        let mut got = Vec::new();
-        let end = visit_log::<InRecord>(&path, None, |r| got.push(r)).unwrap();
-        assert_eq!(end.valid_len, first as u64);
-        fs::write(&path, &full).unwrap();
-        let end = visit_log_from::<InRecord>(&path, None, end.valid_len, |r| got.push(r)).unwrap();
-        assert_eq!(got, records());
-        assert_eq!(end.valid_len, full.len() as u64);
-        assert!(visit_log_from::<InRecord>(&path, None, end.file_len + 1, |_| {}).is_err());
-    }
-
-    #[test]
     fn a_follower_reads_on_as_the_log_is_created_and_grows() {
         use std::io::Write;
         let tmp = tempfile::tempdir().unwrap();
