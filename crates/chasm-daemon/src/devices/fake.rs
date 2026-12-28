@@ -6,13 +6,16 @@
 //! With a file to keep them in they outlive the process, as the real ones
 //! do.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use chasm_device_protocol::AppOutput;
+use chasm_protocol::{
+    DEVICE_TEXT_SIZE, DeviceAppearance, DeviceData, DeviceLocation, DevicePermission,
+};
 use chasm_run::sample::Pressure;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +39,21 @@ pub(crate) struct FakeSim {
     /// The one it is a copy of, until all of it is copied.
     #[serde(default)]
     pub copied_from: Option<String>,
+    #[serde(default)]
+    pub dark: bool,
+    #[serde(default)]
+    pub text_size: Option<String>,
+    /// Forgotten as it shuts down.
+    #[serde(default)]
+    pub location: Option<DeviceLocation>,
+    /// What each app may do, by the service and the app.
+    #[serde(default)]
+    pub permissions: BTreeMap<String, DevicePermission>,
+    /// The apps that were ended since they were launched.
+    #[serde(default)]
+    pub ended: BTreeSet<String>,
+    #[serde(default)]
+    pub photos: Vec<String>,
 }
 
 type Then = Arc<dyn Fn(&Fake) -> Result<(), SimError> + Send + Sync>;
@@ -430,7 +448,7 @@ impl Simulators for Fake {
 
     fn shutdown(&self, udid: &str) -> Result<(), SimError> {
         let then = self.call("shutdown", udid)?;
-        self.with(udid, |s| s.boot = None)?;
+        self.with(udid, |s| (s.boot, s.location) = (None, None))?;
         self.told(then)
     }
 
@@ -507,6 +525,7 @@ impl Simulators for Fake {
         if !self.with(udid, |s| s.apps.contains_key(bundle))? {
             return Err(SimError::Failed(format!("no app {bundle} is installed")));
         }
+        self.with(udid, |s| s.ended.remove(bundle))?;
         self.told(then).map(|()| 4242)
     }
 
@@ -521,9 +540,13 @@ impl Simulators for Fake {
         has.then(|| PathBuf::from(format!("/build/{name}.app")))
     }
 
-    fn pid(&self, udid: &str, bundle: &str) -> Option<u32> {
-        // Its apps never end.
-        self.app(udid, bundle).map(|_| 1)
+    fn pid_at(&self, udid: &str, bundle: &str, _app: &Path) -> Option<u32> {
+        let ended = self.with(udid, |s| s.ended.contains(bundle));
+        (ended == Ok(false)).then_some(1)
+    }
+
+    fn system_app(&self, _udid: &str, _bundle: &str) -> Result<Option<PathBuf>, SimError> {
+        Ok(None)
     }
 
     fn name(&self, _udid: &str) -> Option<String> {
@@ -533,6 +556,95 @@ impl Simulators for Fake {
     fn open_url(&self, udid: &str, _url: &str) -> Result<(), SimError> {
         let then = self.call("openurl", udid)?;
         self.told(then)
+    }
+
+    fn appearance(&self, udid: &str) -> Result<DeviceAppearance, SimError> {
+        self.call("appearance", udid)?;
+        self.with(udid, |s| match s.dark {
+            true => DeviceAppearance::Dark,
+            false => DeviceAppearance::Light,
+        })
+    }
+
+    fn set_appearance(&self, udid: &str, to: DeviceAppearance) -> Result<(), SimError> {
+        let then = self.call("set-appearance", udid)?;
+        self.with(udid, |s| s.dark = to == DeviceAppearance::Dark)?;
+        self.told(then)
+    }
+
+    fn text_size(&self, udid: &str) -> Result<String, SimError> {
+        self.call("text-size", udid)?;
+        let size = self.with(udid, |s| s.text_size.clone())?;
+        Ok(size.unwrap_or_else(|| DEVICE_TEXT_SIZE.to_owned()))
+    }
+
+    fn set_text_size(&self, udid: &str, to: &str) -> Result<(), SimError> {
+        let then = self.call("set-text-size", udid)?;
+        self.with(udid, |s| s.text_size = Some(to.to_owned()))?;
+        self.told(then)
+    }
+
+    fn set_location(&self, udid: &str, to: Option<DeviceLocation>) -> Result<(), SimError> {
+        let then = self.call("set-location", udid)?;
+        self.with(udid, |s| s.location = to)?;
+        self.told(then)
+    }
+
+    /// An app that is denied something is ended.
+    fn set_permission(
+        &self,
+        udid: &str,
+        service: &str,
+        bundle: &str,
+        to: DevicePermission,
+    ) -> Result<(), SimError> {
+        let then = self.call("set-permission", udid)?;
+        self.with(udid, |s| {
+            s.permissions.insert(format!("{service} {bundle}"), to);
+            if to == DevicePermission::Deny {
+                s.ended.insert(bundle.to_owned());
+            }
+        })?;
+        self.told(then)
+    }
+
+    fn declares(&self, _app: &Path, keys: &[&str]) -> bool {
+        !keys.contains(&"NSMotionUsageDescription")
+    }
+
+    fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError> {
+        let then = self.call("add-photos", udid)?;
+        // One whose name says so isn't taken, as one that can't be decoded.
+        let names = files.iter().filter_map(|f| f.file_name());
+        let names = names.map(|name| name.to_string_lossy().into_owned());
+        let taken: Vec<_> = names.filter(|name| !name.contains("broken")).collect();
+        self.with(udid, |s| s.photos.extend(taken))?;
+        self.told(then)
+    }
+
+    fn photos(&self, udid: &str, names: &[String]) -> Option<u64> {
+        let named = |s: &mut FakeSim| s.photos.iter().filter(|p| names.contains(p)).count();
+        self.with(udid, named).ok().map(|n| n as u64)
+    }
+
+    fn quit(&self, udid: &str, bundle: &str) -> Result<(), SimError> {
+        let then = self.call("quit", udid)?;
+        self.with(udid, |s| s.ended.insert(bundle.to_owned()))?;
+        self.told(then)
+    }
+
+    fn data(&self, udid: &str, bundle: &str) -> Result<Option<DeviceData>, SimError> {
+        self.call("data", udid)?;
+        let has = self.with(udid, |s| s.apps.contains_key(bundle))?;
+        Ok(has.then(|| DeviceData {
+            folder: format!("/fake/{udid}/data/{bundle}"),
+            defaults: format!("defaults write {bundle}"),
+            groups: BTreeMap::from([(
+                "group.test".to_owned(),
+                format!("/fake/{udid}/groups/test"),
+            )]),
+            running: false,
+        }))
     }
 
     fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError> {

@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 use chasm_client::{TopicHandle, View};
 use chasm_device_protocol::journal::{Cursor, Entry, Item, JournalReader};
 use chasm_device_protocol::{
-    Actor, Doing, Event, Features, Hello, InputEvent, Point, Refusal, Request, Role, Side,
-    StepPart, TouchPhase, read_msg, run, write_gated,
+    Actor, Appearance, Doing, Event, Features, Hello, InputEvent, Point, Refusal, Request, Role,
+    Side, StepPart, TouchPhase, read_msg, run, write_gated,
 };
 use chasm_model::{SessionId, TurnState};
 use chasm_protocol::{
-    Action, DeviceCall, DeviceCommand, DeviceExpect, DeviceInput, DeviceLink, DeviceOutcome,
-    DevicePhase, DeviceReport, DeviceRow, DeviceSide, DeviceStep, DeviceText, DeviceUse,
-    DeviceVerb, Topic, ctl,
+    Action, DeviceAppearance, DeviceCall, DeviceCommand, DeviceExpect, DeviceInput, DeviceLink,
+    DeviceOutcome, DevicePermission, DevicePhase, DeviceReport, DeviceRow, DeviceSetting,
+    DeviceSide, DeviceStep, DeviceText, DeviceUse, DeviceVerb, Topic, ctl,
 };
 use serde_json::{Value, json};
 
@@ -744,6 +744,246 @@ fn what_an_agent_does_is_recorded_with_its_turn() {
     assert!(!acted.is_empty());
     let turn = r#"turn: Some("1.1")"#;
     assert!(acted.iter().all(|a| a.contains(turn)), "{acted:?}");
+}
+
+/// A photo or a video, for as far as its name tells.
+fn media(w: &World, name: &str) -> String {
+    let file = w.fx.live.env.paths.data_dir.join(name);
+    fs::write(&file, "x").unwrap();
+    file.display().to_string()
+}
+
+impl World {
+    fn set(&self, setting: DeviceSetting) -> DeviceReport {
+        self.ask(DeviceVerb::Set {
+            setting,
+            expect: None,
+            limit_ms: Some(2000),
+        })
+    }
+
+    /// The user does it, as in the pane.
+    fn user_sets(&self, setting: DeviceSetting) -> DeviceReport {
+        let request = ctl::Request::Device(Box::new(DeviceUse {
+            worktree: self.row().map(|r| r.worktree),
+            from: None,
+            verb: DeviceVerb::Set {
+                setting,
+                expect: None,
+                limit_ms: None,
+            },
+        }));
+        match self.fx.live.ctl(request) {
+            ctl::Response::Device(report) => *report,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn unusual(&self) -> String {
+        self.look().settings.expect("the settings").unusual()
+    }
+}
+
+fn appearance(to: DeviceAppearance) -> DeviceSetting {
+    DeviceSetting::Appearance { to }
+}
+
+#[test]
+fn what_is_set_is_told_to_whoever_comes_next_and_stays_over_a_close() {
+    let mut w = World::new();
+    assert_eq!(w.unusual(), "");
+    let done = w.set(appearance(DeviceAppearance::Dark));
+    assert_eq!(done.outcome, DeviceOutcome::Done, "{done:?}");
+    assert!(done.changes.is_none() && done.screen.is_none());
+    let to = "accessibility-large".to_owned();
+    assert_eq!(
+        w.set(DeviceSetting::TextSize { to }).outcome,
+        DeviceOutcome::Done
+    );
+    let to = "-33.8688,151.2093".parse().ok();
+    assert_eq!(
+        w.set(DeviceSetting::Location { to }).outcome,
+        DeviceOutcome::Done
+    );
+    let all = "dark, text accessibility-large, location -33.8688,151.2093";
+    let look = w.look();
+    assert_eq!(look.settings.unwrap().unusual(), all);
+    assert_eq!(look.message, "", "the agent knows what it did");
+    w.wait("its row to say it", |r| r.settings.unusual() == all);
+
+    w.command(Some(w.agent), DeviceCommand::Close { delete: false });
+    w.wait("it to be off", |r| r.phase == DevicePhase::Off {});
+    w.open();
+    assert_eq!(w.unusual(), all);
+}
+
+#[test]
+fn what_the_user_sets_is_told_to_the_agent_and_takes_nothing_from_it() {
+    let w = World::new();
+    w.look();
+    assert_eq!(w.tap("Sign in", None).outcome, DeviceOutcome::Done);
+    let done = w.user_sets(appearance(DeviceAppearance::Dark));
+    assert_eq!(done.outcome, DeviceOutcome::Done, "{done:?}");
+    assert!(!in_control(&w.row().unwrap()));
+    // Its next action is done, and says so once.
+    let next = w.tap("Ada", None);
+    assert!(
+        next.message
+            .contains("The user set the appearance to dark since your last command."),
+        "{next:?}"
+    );
+    assert_ne!(next.outcome, DeviceOutcome::NotDone);
+    assert!(!w.tap("Ada", None).message.contains("The user"));
+}
+
+#[test]
+fn while_the_user_has_control_an_agent_reads_the_settings_and_changes_none() {
+    let mut w = World::new();
+    w.command(
+        Some(w.agent),
+        DeviceCommand::Install {
+            app: "/build/App.app".into(),
+        },
+    );
+    let (mut user, _reader) = w.user();
+    touch(&mut user);
+    w.wait("the user to have control", in_control);
+    let bundle = || "test.App".to_owned();
+    for setting in [
+        appearance(DeviceAppearance::Dark),
+        DeviceSetting::Location { to: None },
+        DeviceSetting::Quit { bundle: bundle() },
+    ] {
+        let refused = w.set(setting);
+        assert_eq!(refused.outcome, DeviceOutcome::NotInControl, "{refused:?}");
+    }
+    let read = w.ask(DeviceVerb::Settings {});
+    assert_eq!(read.settings.unwrap().unusual(), "");
+    let data = w.ask(DeviceVerb::Data { bundle: bundle() });
+    let folders = data.data.unwrap();
+    assert!(folders.running && folders.folder.ends_with("/data/test.App"));
+    assert!(data.next.contains("chasm device quit test.App"));
+    assert_eq!(folders.groups.len(), 1);
+}
+
+#[test]
+fn an_app_that_ios_ended_for_a_permission_did_not_crash() {
+    let mut w = World::new();
+    let app = "/build/App.app".into();
+    w.command(Some(w.agent), DeviceCommand::Install { app });
+    let permit = |service: &str, bundle: &str, to| {
+        w.set(DeviceSetting::Permission {
+            service: service.into(),
+            bundle: bundle.into(),
+            to,
+        })
+    };
+    let allowed = permit("photos", "test.App", DevicePermission::Allow);
+    assert_eq!(allowed.outcome, DeviceOutcome::Done, "{allowed:?}");
+    assert_eq!(allowed.message, "test.App is allowed photos.");
+    let denied = permit("photos", "test.App", DevicePermission::Deny);
+    assert_eq!(denied.outcome, DeviceOutcome::Done, "{denied:?}");
+    assert!(denied.message.contains("iOS ended the app for it"));
+    assert!(denied.next.contains("chasm device launch test.App"));
+    let silent = permit("motion", "test.App", DevicePermission::Allow);
+    assert!(silent.message.contains("no NSMotionUsageDescription"));
+    for (service, bundle) in [
+        ("photos", "test.Other"),
+        ("photo", "test.App"),
+        ("notifications", "test.App"),
+        ("photos", "-x"),
+    ] {
+        let wrong = permit(service, bundle, DevicePermission::Allow);
+        assert_eq!(wrong.outcome, DeviceOutcome::NotDone, "{wrong:?}");
+    }
+    let quit = |bundle: &str| {
+        let bundle = bundle.into();
+        w.set(DeviceSetting::Quit { bundle })
+    };
+    assert!(quit("test.App").message.contains("isn't running"));
+    assert_eq!(quit("test.Other").outcome, DeviceOutcome::NotDone);
+    let journal = w.run_dir().join(run::JOURNAL_DIR);
+    let mut reader = JournalReader::open(&journal, Cursor::Start).unwrap();
+    while let Some(item) = reader.read_next().unwrap() {
+        if let Item::Record(record) = item {
+            assert!(!matches!(record.entry, Entry::Crash(_)));
+        }
+    }
+}
+
+#[test]
+fn photos_are_done_once_they_are_in_the_library() {
+    let w = World::new();
+    let add = |names: &[&str]| {
+        let files = names.iter().map(|n| media(&w, n)).collect();
+        w.set(DeviceSetting::AddPhotos { files })
+    };
+    let done = add(&["a.png", "b.jpg", "c.mov"]);
+    assert_eq!(done.outcome, DeviceOutcome::Done, "{done:?}");
+    assert!(done.message.starts_with("Added 2 photos and 1 video"));
+    let wrong = add(&["a.png", "me.vcf"]);
+    assert_eq!(wrong.outcome, DeviceOutcome::NotDone, "{wrong:?}");
+    assert!(wrong.message.contains("me.vcf isn't a photo or a video"));
+    let files = vec!["/nowhere/a.png".to_owned()];
+    let missing = w.set(DeviceSetting::AddPhotos { files });
+    assert!(missing.message.contains("isn't a file"), "{missing:?}");
+}
+
+#[test]
+fn what_the_user_waits_for_after_a_setting_leaves_the_device_to_the_agent() {
+    let mut w = World::new();
+    let request = ctl::Request::Device(Box::new(DeviceUse {
+        worktree: Some(w.wait("a row", |_| true).worktree),
+        from: None,
+        verb: DeviceVerb::Set {
+            setting: appearance(DeviceAppearance::Dark),
+            expect: Some(DeviceExpect::Appears("Nowhere".into())),
+            limit_ms: Some(300),
+        },
+    }));
+    match w.fx.live.ctl(request) {
+        ctl::Response::Device(report) => assert_eq!(report.outcome, DeviceOutcome::Unmet),
+        other => panic!("{other:?}"),
+    }
+    let next = w.set(appearance(DeviceAppearance::Light));
+    assert_eq!(next.outcome, DeviceOutcome::Done, "{next:?}");
+}
+
+#[test]
+fn a_setting_is_a_step_and_waits_only_for_what_is_expected() {
+    let w = World::new();
+    w.set(appearance(DeviceAppearance::Dark));
+    let expect = |text: &str| {
+        w.ask(DeviceVerb::Set {
+            setting: appearance(DeviceAppearance::Light),
+            expect: Some(DeviceExpect::Appears(text.into())),
+            limit_ms: Some(300),
+        })
+    };
+    let unmet = expect("Welcome");
+    assert_eq!(unmet.outcome, DeviceOutcome::Unmet, "{unmet:?}");
+    assert!(unmet.message.starts_with("The appearance is light."));
+    assert!(unmet.message.contains("It was on the screen before"));
+    // The answer comes before the end of the step is written.
+    let mut steps = steps_of(&w);
+    wait_until("the last step's end", || {
+        steps = steps_of(&w);
+        (steps.last()).is_some_and(|(p, _)| matches!(p.last(), Some(StepPart::Ended { .. })))
+    });
+    let ended = |met| StepPart::Ended {
+        met,
+        not_done: None,
+    };
+    let began = |to| StepPart::Began {
+        doing: Doing::Appearance { to },
+    };
+    assert_eq!(
+        steps[0],
+        (vec![began(Appearance::Dark), ended(None)], 0),
+        "no action"
+    );
+    assert_eq!(steps[1].0[0], began(Appearance::Light));
+    assert_eq!(steps[1].0.last(), Some(&ended(Some(false))));
 }
 
 /// What the run's journal has of steps, each with how many actions it took.

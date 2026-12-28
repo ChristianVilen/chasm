@@ -493,6 +493,15 @@ fn fixtures_cover_every_variant() {
         ),
         ("DeviceCommand", variants::<chasm_protocol::DeviceCommand>()),
         ("DeviceVerb", variants::<chasm_protocol::DeviceVerb>()),
+        ("DeviceSetting", variants::<chasm_protocol::DeviceSetting>()),
+        (
+            "DevicePermission",
+            variants::<chasm_protocol::DevicePermission>(),
+        ),
+        (
+            "DeviceAppearance",
+            variants::<chasm_protocol::DeviceAppearance>(),
+        ),
         ("DeviceInput", variants::<chasm_protocol::DeviceInput>()),
         ("DeviceSide", variants::<chasm_protocol::DeviceSide>()),
         ("DeviceTurn", variants::<chasm_protocol::DeviceTurn>()),

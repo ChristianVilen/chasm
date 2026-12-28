@@ -1,0 +1,19 @@
+{
+  "CtlResult": {
+    "req": 82,
+    "response": {
+      "Device": {
+        "outcome": "Done",
+        "message": "",
+        "data": {
+          "folder": "/d/data/Containers/Data/Application/1",
+          "groups": {
+            "group.com.example": "/d/data/Containers/Shared/AppGroup/2"
+          },
+          "defaults": "defaults write /d/App.plist",
+          "running": true
+        }
+      }
+    }
+  }
+}

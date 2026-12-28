@@ -34,6 +34,10 @@
                 }
               ],
               "memory_bytes": 2791728742,
+              "settings": {
+                "appearance": "Dark",
+                "text_size": "large"
+              },
               "lease": {
                 "since_ms": 1796731320000,
                 "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0",

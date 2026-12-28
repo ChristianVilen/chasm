@@ -390,6 +390,48 @@ fn only_a_step_that_acts_by_itself_takes_control() {
     assert_eq!(daemon.refusal().0, Refusal::NotInControl);
 }
 
+/// An agent's change of a setting is its use of the device. The user's
+/// leaves an agent at its work.
+#[test]
+fn a_setting_takes_control_for_an_agent_and_not_for_the_user() {
+    let run = Run::start(script());
+    let mut hello = run.hello(Role::Daemon, 1);
+    hello.features = Features::ALL;
+    let mut daemon = run.dial(&Request::Hello(hello));
+    assert!(matches!(daemon.event(), Event::Welcome(_)));
+    let (mut viewer, _) = run.connect(Role::Viewer, 0);
+    let dark = |actor| {
+        Request::Step(Box::new(Step {
+            id: 9,
+            actor,
+            part: StepPart::Began {
+                doing: Doing::Appearance {
+                    to: Appearance::Dark,
+                },
+            },
+        }))
+    };
+    let steps = |n| {
+        run.wait_entries(|entries| {
+            let steps = entries.iter().filter(|e| matches!(e, Entry::Step(_)));
+            steps.count() == n
+        });
+    };
+    let controls = || run.entries(Kinds::CONTROL).len();
+    daemon.send(&dark(Actor::User));
+    steps(1);
+    assert_eq!(controls(), 0);
+    daemon.send(&dark(agent()));
+    viewer.state(|s| s.control == Some(agent()));
+    daemon.send(&dark(Actor::User));
+    steps(3);
+    assert_eq!(controls(), 1);
+    viewer.touch();
+    viewer.state(|s| s.control == Some(Actor::User));
+    daemon.send(&dark(agent()));
+    assert_eq!(daemon.refusal().0, Refusal::NotInControl);
+}
+
 /// A user's touch, in the middle of an action whose driver may or may not
 /// listen, ends it at once and is the next thing the device gets.
 #[test]

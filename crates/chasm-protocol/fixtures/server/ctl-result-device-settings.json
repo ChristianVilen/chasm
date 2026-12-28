@@ -1,0 +1,19 @@
+{
+  "CtlResult": {
+    "req": 81,
+    "response": {
+      "Device": {
+        "outcome": "Done",
+        "message": "",
+        "settings": {
+          "appearance": "Dark",
+          "text_size": "accessibility-large",
+          "location": {
+            "latitude": 60170000,
+            "longitude": -24940000
+          }
+        }
+      }
+    }
+  }
+}

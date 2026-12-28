@@ -2,6 +2,7 @@
 
 mod build;
 mod report;
+mod settings;
 mod verbs;
 
 use std::collections::BTreeMap;
@@ -91,6 +92,8 @@ pub enum Command {
     },
     #[command(flatten)]
     Use(verbs::Verb),
+    #[command(flatten)]
+    Set(settings::Verb),
     /// List, add, refresh or delete the bases devices are made from
     Bases {
         #[command(subcommand)]
@@ -210,6 +213,7 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<ExitCode> {
         }
         Command::Build(_) => unreachable!("done above"),
         Command::Use(verb) => return verbs::run(&mut cli, verb),
+        Command::Set(verb) => return settings::run(&mut cli, verb),
         Command::Reset { bundle, at } => {
             let worktree = cli.worktree(&at)?;
             let done = cli.on_device(&worktree, DeviceCommand::ResetApp { bundle })?;

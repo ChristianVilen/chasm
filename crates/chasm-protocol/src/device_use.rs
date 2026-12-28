@@ -16,7 +16,10 @@ use chasm_model::SessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::index::is_default;
-use crate::{DeviceInspection, DevicePart, DeviceSource, WorktreeRef};
+use crate::{
+    DeviceAppearance, DeviceInspection, DeviceLocation, DevicePart, DeviceSettings, DeviceSource,
+    WorktreeRef,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceUse {
@@ -76,6 +79,22 @@ pub enum DeviceVerb {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit_ms: Option<u32>,
     },
+    /// Set the device up. It is done once the device says so, whatever that
+    /// changes on the screen.
+    Set {
+        setting: DeviceSetting,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<DeviceExpect>,
+        /// How long to wait for what is expected.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit_ms: Option<u32>,
+    },
+    /// How the device is set up.
+    Settings {},
+    /// Where an app keeps its data.
+    Data {
+        bundle: String,
+    },
     /// Ask the user for control they have. The answer is a prompt to the
     /// agent.
     Ask {
@@ -94,6 +113,50 @@ impl DeviceVerb {
             }
         )
     }
+
+    /// Whether it changes anything on the device.
+    pub fn acts(&self) -> bool {
+        matches!(self, Self::Act { .. } | Self::Set { .. })
+    }
+}
+
+/// Something of a device that stays as it is set, or is there from then on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceSetting {
+    Appearance {
+        to: DeviceAppearance,
+    },
+    TextSize {
+        /// One of [`DEVICE_TEXT_SIZES`](crate::DEVICE_TEXT_SIZES).
+        to: String,
+    },
+    Permission {
+        /// The name of one of [`DEVICE_SERVICES`](crate::DEVICE_SERVICES).
+        service: String,
+        bundle: String,
+        to: DevicePermission,
+    },
+    /// Where the device says it is; `None` for nowhere.
+    Location {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<DeviceLocation>,
+    },
+    AddPhotos {
+        /// The absolute paths of photos and videos.
+        files: Vec<String>,
+    },
+    /// End an app.
+    Quit {
+        bundle: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DevicePermission {
+    Allow,
+    Deny,
+    /// The app has to ask, as if it never had.
+    Ask,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +281,28 @@ pub struct DeviceReport {
     pub sources: Vec<DevicePart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspection: Option<Box<DeviceInspection>>,
+    /// How the device is set up, after a look, a launch and
+    /// [`DeviceVerb::Settings`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<DeviceSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<DeviceData>,
+}
+
+/// Where an app keeps its data on the Mac's disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceData {
+    pub folder: String,
+    /// The folders it shares with other apps, by their app group.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, String>,
+    /// The shell command that, with a key and a value after it, sets one of
+    /// its preferences. The system keeps those in memory, so that an app
+    /// doesn't see a changed file.
+    pub defaults: String,
+    /// The app runs, and may change them any time.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub running: bool,
 }
 
 /// How it went, for programs.

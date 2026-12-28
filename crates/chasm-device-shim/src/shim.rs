@@ -656,7 +656,7 @@ impl Shim {
         gate.check_unlocked()?;
         check_control(gate.control.as_ref(), &step.actor)?;
         if let StepPart::Began { doing } = &step.part
-            && matches!(doing, Doing::Launch { .. } | Doing::OpenUrl { .. })
+            && takes_control(doing, &step.actor)
         {
             self.take(&mut gate, &step.actor)?;
         }
@@ -947,6 +947,30 @@ impl Shim {
         if let Err(e) = self.journal.sync() {
             log!("cannot sync the journal: {e}");
         }
+    }
+}
+
+/// Whether a step takes control by itself, having no action that would. What
+/// the user sets gets in no finger's way.
+fn takes_control(doing: &Doing, actor: &Actor) -> bool {
+    match doing {
+        Doing::Launch { .. } | Doing::OpenUrl { .. } => true,
+        Doing::Appearance { .. }
+        | Doing::TextSize { .. }
+        | Doing::Permission { .. }
+        | Doing::Location { .. }
+        | Doing::AddPhotos { .. }
+        | Doing::Quit { .. } => *actor != Actor::User,
+        Doing::Tap { .. }
+        | Doing::Drag { .. }
+        | Doing::Pinch { .. }
+        | Doing::Type { .. }
+        | Doing::Press { .. }
+        | Doing::Scroll { .. }
+        | Doing::Swipe { .. }
+        | Doing::Back {}
+        | Doing::Rotate {}
+        | Doing::Wait {} => false,
     }
 }
 

@@ -365,7 +365,7 @@ impl Deeds {
 
     /// The last thing that `actor` did.
     pub fn last_of(&self, actor: &Actor) -> Option<&Deed> {
-        let last = self.all.last()?;
+        let last = self.all.iter().rfind(|d| !d.is_aside())?;
         last.actor.same_holder(actor).then_some(last)
     }
 
@@ -497,9 +497,10 @@ impl Deeds {
     /// and whether it is on its way there.
     fn rest(&self, deeds: &[Arc<Deed>], look: Look) -> Option<(Point, bool)> {
         let Look { t, back, .. } = look;
-        let last = deeds.last().filter(|d| d.actor != Actor::User)?;
+        let last = (deeds.iter().rfind(|d| !d.is_aside())).filter(|d| d.actor != Actor::User)?;
         let going = last.ended.is_none_or(|ended| ended > t);
-        let next = self.all.get(deeds.len()).filter(|_| back);
+        let mut later = self.all[deeds.len()..].iter().filter(|_| back);
+        let next = later.find(|d| !d.is_aside());
         // An agent's turn is part of who it is.
         let goes_on = next.is_some_and(|next| next.actor == last.actor);
         let changed = self.changes.partition_point(|at| *at <= t);
@@ -511,6 +512,7 @@ impl Deeds {
         // Another app has nothing to do with where it was.
         let leaves = |d: &&Arc<Deed>| matches!(d.act, Act::Launch(_) | Act::Open(_));
         let mut spots = (deeds.iter().rev().take(LOOKED))
+            .filter(|d| !d.is_aside())
             .take_while(|d| ours(d) && !leaves(d))
             .filter(|d| d.ended.is_none_or(|ended| ended >= changed))
             .flat_map(|d| d.places(t, back));
@@ -582,6 +584,12 @@ impl Deed {
         spots.truncate(known);
         spots.reverse();
         spots
+    }
+
+    /// Whether the user only set the device up, which leaves an agent at
+    /// what it does.
+    fn is_aside(&self) -> bool {
+        self.actor == Actor::User && matches!(self.act, Act::Set(..))
     }
 
     /// Whether it wasn't done, or didn't lead to what was expected.
@@ -1186,5 +1194,35 @@ mod tests {
         ]);
         assert!(!taken.failed());
         assert_eq!(taken.how().unwrap(), "it was taken over");
+    }
+
+    #[test]
+    fn what_the_user_sets_leaves_an_agent_at_what_it_does() {
+        let tap = Doing::Tap {
+            on: Some("Add".into()),
+            hold: false,
+            twice: false,
+        };
+        let note = ActionNote::Tap {
+            target: None,
+            twice: false,
+        };
+        let by_user = |part| {
+            let actor = Actor::User;
+            Entry::Step(Step { id: 7, actor, part })
+        };
+        let dark = Doing::Appearance {
+            to: Appearance::Dark,
+        };
+        let (met, not_done) = (None, None);
+        let deeds = of(vec![
+            (0, began(1, tap)),
+            (10, started(2, Some(1), note)),
+            (200, by_user(StepPart::Began { doing: dark })),
+            (300, by_user(StepPart::Ended { met, not_done })),
+        ]);
+        let last = deeds.last_of(&agent("1")).unwrap();
+        assert_eq!(last.says().whole(), "Tapping Add");
+        assert!(last.ended.is_none());
     }
 }

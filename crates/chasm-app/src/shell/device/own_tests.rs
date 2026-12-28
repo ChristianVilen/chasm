@@ -42,6 +42,7 @@ pub(super) fn row(phase: DevicePhase) -> DeviceRow {
         lost: false,
         unused: false,
         run: None,
+        settings: Default::default(),
         problem: None,
     }
 }

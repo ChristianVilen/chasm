@@ -83,6 +83,26 @@ with its exit code, as in `[device 4]`.
 Commands that neither look nor act, such as `install` and `close`, exit with 1
 and say why.
 
+## Set the device up
+
+```sh
+chasm device appearance dark                   # or light
+chasm device text-size accessibility-large     # without a size, lists them
+chasm device location 60.17,24.94              # or off
+chasm device permission allow camera com.example.App  # or deny, or ask again
+chasm device add-photos cat.png clip.mov
+```
+
+- They take `--expect` as a tap does, and stay set: put back what you changed
+  when you finish. What isn't as usual is in the line `Device:` with which
+  `look` and `launch` begin.
+- iOS ends an app when most permissions change. The answer says so: launch it
+  again.
+- `chasm device data com.example.App` prints the app's folders, to read what it
+  saved, and a command that sets a preference. `chasm device quit` the app
+  before you change any of it, then launch it. For one run, preferences can be
+  arguments: `chasm device launch com.example.App -- -showTips NO`.
+
 ## Secrets
 
 Never put a password or token on the command line. Type it from a file or
@@ -96,10 +116,10 @@ chasm device type e8 --from /path/it/printed
 ## When the user takes over
 
 The user's touch ends your action and gives them control. Don't fight for it.
-Until they let go, `look`, `screenshot`, `source` and `logs` work. All else is
-refused, also `wait`, `launch`, `install`, `reset` and `close`. If you still
-need the device, ask once, in a few words, and end your turn. The answer comes
-as a prompt, so don't poll:
+Until they let go, `look`, `screenshot`, `source`, `logs` and `data` work. All
+else is refused, also `wait`, `launch`, `install`, `reset` and `close`. If you
+still need the device, ask once, in a few words, and end your turn. The answer
+comes as a prompt, so don't poll:
 
 ```sh
 chasm device ask "I still have to check the logout"

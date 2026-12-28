@@ -1,0 +1,22 @@
+{
+  "Ctl": {
+    "req": 77,
+    "request": {
+      "Device": {
+        "from": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0",
+        "verb": {
+          "Set": {
+            "setting": {
+              "Location": {
+                "to": {
+                  "latitude": 60170000,
+                  "longitude": 24940000
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

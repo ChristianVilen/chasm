@@ -27,9 +27,11 @@ use chasm_device_protocol::{
 };
 use chasm_protocol::{
     DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine, DeviceLogs,
-    DeviceOutcome, DevicePart, DevicePicture, DeviceProblem, DeviceReport, DeviceSide, DeviceTurn,
-    DeviceVerb, SourceCertainty, WorktreeRef,
+    DeviceOutcome, DevicePart, DevicePicture, DeviceProblem, DeviceReport, DeviceSettings,
+    DeviceSide, DeviceTurn, DeviceVerb, SourceCertainty, WorktreeRef,
 };
+
+mod settings;
 
 use super::core::{Core, lock};
 use super::hold::{Barred, Holder, Permit, THEIRS, session_of};
@@ -81,6 +83,7 @@ pub(super) struct Shown {
     acting: Mutex<()>,
     /// What was typed as a secret on the device.
     secrets: Mutex<VecDeque<String>>,
+    settings: settings::Changing,
 }
 
 impl Shown {
@@ -102,6 +105,8 @@ struct Seen {
     user_came: u64,
     /// Crashes from this record on weren't told.
     crashes: Option<u64>,
+    /// How the device was set up by its last command.
+    settings: Option<DeviceSettings>,
 }
 
 impl Seen {
@@ -144,6 +149,8 @@ pub(super) fn report(
         picture: None,
         sources: Vec::new(),
         inspection: None,
+        settings: None,
+        data: None,
     }
 }
 
@@ -211,11 +218,11 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
                 step: ulid::Ulid::generate().0,
             };
             let mut report = match asked.verb {
-                DeviceVerb::Look { of, all, source } => {
+                DeviceVerb::Look { of, all, source } => driver.with_settings(|| {
                     let mut report = driver.look(of.as_deref(), *all, *source);
                     driver.tell_crash(&mut report, driver.crash());
                     report
-                }
+                }),
                 DeviceVerb::Source { of } => driver.source(of),
                 DeviceVerb::Inspect {} => driver.inspect(),
                 DeviceVerb::Screenshot {} => driver.screenshot(),
@@ -226,9 +233,25 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
                     input,
                     expect,
                     limit_ms,
-                } => driver.act(input, expect.as_ref(), *limit_ms),
+                } => {
+                    let act = || driver.act(input, expect.as_ref(), *limit_ms);
+                    match asked.verb.launches() {
+                        true => driver.with_settings(act),
+                        false => act(),
+                    }
+                }
+                DeviceVerb::Set {
+                    setting,
+                    expect,
+                    limit_ms,
+                } => driver.set(setting, expect.as_ref(), Driver::limit(*limit_ms)),
+                DeviceVerb::Settings {} => {
+                    driver.with_settings(|| report(DeviceOutcome::Done, "", ""))
+                }
+                DeviceVerb::Data { bundle } => driver.data(bundle),
                 DeviceVerb::Ask { .. } => unreachable!("answered above"),
             };
+            driver.tell_change(&mut report);
             hide(&run.shown.scrub(), &mut report);
             report
         },
@@ -820,19 +843,21 @@ impl Driver<'_> {
             DeviceInput::OpenUrl { url } => Doing::OpenUrl {
                 url: self.plain(url, STEP_TEXT),
             },
-            DeviceInput::Launch { bundle, .. } => {
-                let app = self.core.sims.app(self.udid, bundle);
-                let name = app.and_then(|app| Some(app.file_stem()?.to_string_lossy().into()));
-                let name: String = name.unwrap_or_else(|| {
-                    // The end of it is what the app is called by its makers.
-                    bundle.rsplit('.').next().unwrap_or(bundle).to_owned()
-                });
-                Doing::Launch {
-                    app: plain(&name, STEP_TEXT),
-                }
-            }
+            DeviceInput::Launch { bundle, .. } => Doing::Launch {
+                app: self.app_name(bundle),
+            },
             DeviceInput::Wait {} => Doing::Wait {},
         }
+    }
+
+    fn app_name(&self, bundle: &str) -> String {
+        let app = self.core.sims.app(self.udid, bundle);
+        let name = app.and_then(|app| Some(app.file_stem()?.to_string_lossy().into()));
+        let name: String = name.unwrap_or_else(|| {
+            // The end of it is what the app is called by its makers.
+            bundle.rsplit('.').next().unwrap_or(bundle).to_owned()
+        });
+        plain(&name, STEP_TEXT)
     }
 
     /// As [`Self::perform`], but calls the action off once `gone` is set.
@@ -2452,6 +2477,14 @@ mod old_shim {
             assert_eq!(told.outcome, DeviceOutcome::NotDone);
             assert!(told.next.starts_with("Close the device and open it again"));
         }
+        let dark = chasm_protocol::DeviceSetting::Appearance {
+            to: chasm_protocol::DeviceAppearance::Dark,
+        };
+        let told = driver.set(&dark, None, 60_000);
+        assert_eq!(told.outcome, DeviceOutcome::NotDone);
+        assert!(told.next.starts_with("Close the device and open it again"));
+        let did = |op| w.fake_calls().iter().any(|c| c.starts_with(op));
+        assert!(!did("set-appearance"));
         assert!(begun.elapsed() < Duration::from_secs(10));
 
         // What it knows it does as ever, and it was sent nothing else.

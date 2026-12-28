@@ -278,6 +278,14 @@ impl Core {
         })?;
 
         self.sims.put_back(&udid);
+        // One that runs may have been left before it was set.
+        if let Some(place) = device.location
+            && let Err(e) = self.sims.set_location(&udid, Some(place))
+        {
+            // Nobody is to be told of a place that the device isn't at.
+            eprintln!("chasmd: cannot set the location of {udid} again: {e:?}");
+            store::set_location(&self.db(), id, None)?;
+        }
 
         progress.step(DeviceStep::Connect {})?;
         if !runs {
@@ -298,6 +306,8 @@ impl Core {
             l.used_ms = now_ms();
             l.stage = Stage::Ready;
         });
+        let core = self.clone();
+        thread::spawn(move || core.read_settings(&run, &udid));
         Ok(())
     }
 

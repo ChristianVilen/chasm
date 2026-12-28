@@ -11,9 +11,10 @@ use chasm_device_protocol::Actor;
 use chasm_model::SessionId;
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
-    DeviceBaseState, DeviceCall, DeviceCommand, DeviceInput, DeviceLink, DeviceOutcome,
-    DevicePhase, DeviceProblem, DeviceRow, DeviceVerb, DeviceWait, DevicesSnapshot, ProjectId,
-    ServerMsg, SubId, TopicSnapshot, WorktreeRef, wire,
+    DeviceAppearance, DeviceBaseState, DeviceCall, DeviceCommand, DeviceInput, DeviceLink,
+    DeviceLocation, DeviceOutcome, DevicePermission, DevicePhase, DeviceProblem, DeviceReport,
+    DeviceRow, DeviceSetting, DeviceVerb, DeviceWait, DevicesSnapshot, ProjectId, ServerMsg, SubId,
+    TopicSnapshot, WorktreeRef, wire,
 };
 use chasm_run::sample::Pressure;
 
@@ -46,6 +47,7 @@ fn quick() -> Timings {
         measure: ms(20),
         known: ms(100),
         projects: ms(20),
+        ends: ms(50),
     }
 }
 
@@ -108,6 +110,35 @@ impl World {
             project: ProjectId("p".into()),
             path: path.to_str().unwrap().into(),
         }
+    }
+
+    pub(super) fn fake_calls(&self) -> Vec<String> {
+        self.fake.calls()
+    }
+
+    /// The user, or an agent, uses the device of `a`.
+    fn uses(&self, from: Option<SessionId>, verb: &DeviceVerb) -> DeviceReport {
+        let actor = from.map_or(Actor::User, |session| Actor::Agent {
+            session: session.to_string(),
+            turn: None,
+        });
+        let asked = drive::Asked {
+            worktree: &self.worktree("a"),
+            actor,
+            verb,
+            probe: false,
+            gone: &Default::default(),
+        };
+        drive::run(&self.core, &asked)
+    }
+
+    fn sets(&self, from: Option<SessionId>, setting: DeviceSetting) -> DeviceReport {
+        let verb = DeviceVerb::Set {
+            setting,
+            expect: None,
+            limit_ms: None,
+        };
+        self.uses(from, &verb)
     }
 
     fn ask(&self, name: &str, command: DeviceCommand) -> Result<String, DeviceProblem> {
@@ -1332,10 +1363,175 @@ enum Doing {
     /// These two while looking at what comes of it.
     ActLaunch,
     ActOpenUrl,
+    Set,
 }
 
 fn agent() -> SessionId {
     SessionId(ulid::Ulid::generate())
+}
+
+fn dark() -> DeviceSetting {
+    DeviceSetting::Appearance {
+        to: DeviceAppearance::Dark,
+    }
+}
+
+#[test]
+fn a_location_outlives_the_devices_shutdown_and_not_the_device() {
+    let w = World::new();
+    w.opened("a");
+    let place: DeviceLocation = "60.17,24.94".parse().unwrap();
+    let set = |to| w.sets(None, DeviceSetting::Location { to });
+    assert_eq!(set(Some(place)).outcome, DeviceOutcome::Done);
+    let at = || w.fake.sims().iter().find_map(|s| s.location);
+    let told = || w.row("a").unwrap().settings.location;
+    assert_eq!((at(), told()), (Some(place), Some(place)));
+
+    // One it couldn't be set to is nowhere told.
+    let why = SimError::Failed("the simulator couldn't".into());
+    w.fake.fault("set-location", Fault::Fail(why));
+    let refused = set("1,2".parse().ok());
+    assert_eq!(refused.outcome, DeviceOutcome::NotDone, "{refused:?}");
+    assert_eq!((at(), told()), (Some(place), Some(place)));
+
+    w.close("a");
+    w.off("a");
+    assert_eq!(at(), None, "the simulator forgets it");
+    w.opened("a");
+    assert_eq!((at(), told()), (Some(place), Some(place)));
+
+    assert_eq!(set(None).outcome, DeviceOutcome::Done);
+    assert_eq!((at(), told()), (None, None));
+    set(Some(place));
+    w.ask("a", DeviceCommand::Close { delete: true }).unwrap();
+    w.wait("deleted", |s| s.devices.is_empty());
+    w.opened("a");
+    assert_eq!((at(), told()), (None, None));
+}
+
+#[test]
+fn a_setting_the_device_didnt_take_is_not_told_as_done() {
+    let w = World::new();
+    w.opened("a");
+    let why = || SimError::Failed("the simulator couldn't".into());
+    w.fake.fault("set-appearance", Fault::Fail(why()));
+    assert_eq!(w.sets(None, dark()).outcome, DeviceOutcome::NotDone);
+    let looks = |a| w.row("a").unwrap().settings.appearance == Some(a);
+    w.wait_row("a", "known", |_| looks(DeviceAppearance::Light));
+    assert_eq!(w.sets(None, dark()).outcome, DeviceOutcome::Done);
+    assert!(looks(DeviceAppearance::Dark));
+    // Whether it was done isn't known.
+    w.fake.fault("set-appearance", Fault::Hang);
+    assert_eq!(w.sets(None, dark()).outcome, DeviceOutcome::Unsure);
+    let size = |to: &str| w.sets(None, DeviceSetting::TextSize { to: to.into() });
+    let wrong = size("huge");
+    assert_eq!(wrong.outcome, DeviceOutcome::NotDone);
+    assert!(wrong.next.contains("accessibility-large"));
+    assert!(
+        !w.fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("set-text-size"))
+    );
+    assert_eq!(size("small").outcome, DeviceOutcome::Done);
+}
+
+#[test]
+fn a_setting_that_may_be_done_is_told_so() {
+    let w = World::new();
+    w.opened("a");
+    let me = Some(agent());
+    let why = || SimError::Failed("the simulator couldn't".into());
+    assert_eq!(w.uses(me, &DeviceVerb::Settings {}).message, "");
+    // Its place can't be read back.
+    let place = "60.17,24.94".parse().ok();
+    w.fake.fault("set-location", Fault::Hang);
+    let told = w.sets(me, DeviceSetting::Location { to: place });
+    assert_eq!(told.outcome, DeviceOutcome::Unsure, "{told:?}");
+    assert!(!told.message.contains("your last command"), "{told:?}");
+    // It was set, and can't be read back.
+    w.fake.fault("appearance", Fault::Fail(why()));
+    let told = w.sets(me, dark());
+    assert_eq!(told.outcome, DeviceOutcome::Unsure, "{told:?}");
+}
+
+#[test]
+fn what_was_known_of_the_settings_outlasts_a_reading_that_fails() {
+    let w = World::new();
+    w.opened("a");
+    assert_eq!(w.sets(None, dark()).outcome, DeviceOutcome::Done);
+    let why = SimError::Failed("the simulator couldn't".into());
+    w.fake.fault("appearance", Fault::Fail(why));
+    let told = w.uses(None, &DeviceVerb::Settings {}).settings.unwrap();
+    assert_eq!(told.appearance, Some(DeviceAppearance::Dark));
+}
+
+#[test]
+fn what_changed_is_told_with_who_changed_it() {
+    let w = World::new();
+    w.opened("a");
+    let (me, other) = (Some(agent()), Some(agent()));
+    let look = |who| w.uses(who, &DeviceVerb::Settings {}).message;
+    let size = |to: &str| DeviceSetting::TextSize { to: to.into() };
+    assert_eq!((look(me), look(other)), (String::new(), String::new()));
+    w.sets(None, dark());
+    let told = w.sets(me, size("small")).message;
+    assert!(
+        told.contains("The user set the appearance to dark"),
+        "{told}"
+    );
+    let told = look(other);
+    assert!(
+        told.contains("The user set the appearance to dark"),
+        "{told}"
+    );
+    assert!(!told.contains("The user set the appearance to dark and"));
+    assert!(told.contains("the text size to small"), "{told}");
+    // As it was when the user last set it, but not by the user.
+    w.sets(me, size("large"));
+    w.sets(
+        me,
+        DeviceSetting::Appearance {
+            to: DeviceAppearance::Light,
+        },
+    );
+    look(other);
+    w.sets(me, dark());
+    assert!(!look(other).contains("The user"));
+}
+
+#[test]
+fn a_permission_that_is_half_done_is_told_so() {
+    let w = World::new();
+    w.opened("a");
+    w.install("a").unwrap();
+    let permit = |service: &str, bundle: &str, to| {
+        let (service, bundle) = (service.into(), bundle.into());
+        w.sets(
+            None,
+            DeviceSetting::Permission {
+                service,
+                bundle,
+                to,
+            },
+        )
+    };
+    let silent = permit("all", APP, DevicePermission::Allow);
+    assert_eq!(silent.outcome, DeviceOutcome::Done, "{silent:?}");
+    assert!(silent.message.contains("NSMotionUsage"), "{silent:?}");
+    let fine = || Fault::After(Arc::new(|_: &Fake| Ok(())));
+    let why = SimError::Failed("the simulator couldn't".into());
+    for fault in [fine(), fine(), Fault::Fail(why)] {
+        w.fake.fault("set-permission", fault);
+    }
+    let half = permit("all", APP, DevicePermission::Deny);
+    assert_eq!(half.outcome, DeviceOutcome::Unsure, "{half:?}");
+    assert!(half.message.contains("iOS ended the app"), "{half:?}");
+    let nowhere = permit("photos", "com.apple.Nope", DevicePermission::Allow);
+    assert_eq!(nowhere.outcome, DeviceOutcome::NotDone, "{nowhere:?}");
+    let bundle = "com.apple.Nope".to_owned();
+    let nowhere = w.sets(None, DeviceSetting::Quit { bundle });
+    assert_eq!(nowhere.outcome, DeviceOutcome::NotDone, "{nowhere:?}");
 }
 
 /// Whether `who`, or the user, gets to do it.
@@ -1387,30 +1583,15 @@ fn gets_to(doing: Doing, held: Held, by_user: bool) -> bool {
         }
         done.is_ok()
     };
+    let refused = |told| matches!(told, DeviceOutcome::NotInControl | DeviceOutcome::NotDone);
     let act = |input: DeviceInput, op: &str| {
         let verb = DeviceVerb::Act {
             input,
             expect: None,
             limit_ms: Some(10),
         };
-        let asked = drive::Asked {
-            worktree: &w.worktree("a"),
-            actor: match from {
-                None => Actor::User,
-                Some(me) => Actor::Agent {
-                    session: me.to_string(),
-                    turn: None,
-                },
-            },
-            verb: &verb,
-            probe: false,
-            gone: &Default::default(),
-        };
-        let told = drive::run(&w.core, &asked);
-        let refused = matches!(
-            told.outcome,
-            DeviceOutcome::NotInControl | DeviceOutcome::NotDone
-        );
+        let told = w.uses(from, &verb);
+        let refused = refused(told.outcome);
         assert_ne!(refused, did(op), "{told:?}");
         !refused
     };
@@ -1430,6 +1611,14 @@ fn gets_to(doing: Doing, held: Held, by_user: bool) -> bool {
             let url = "app://x".into();
             act(DeviceInput::OpenUrl { url }, "openurl")
         }
+        Doing::Set => {
+            let told = w.sets(from, dark());
+            // With the leave to do it, it can't be a step of a pretended run.
+            let may = told.outcome == DeviceOutcome::NoDevice;
+            assert!(may || refused(told.outcome), "{told:?}");
+            assert!(!did("set-appearance"), "{told:?}");
+            may
+        }
     }
 }
 
@@ -1442,6 +1631,7 @@ fn what_an_agent_may_do_to_a_device_depends_only_on_who_holds_it() {
         Doing::Reset,
         Doing::ActLaunch,
         Doing::ActOpenUrl,
+        Doing::Set,
     ];
     let holders = [
         (Held::ByNobody, true),

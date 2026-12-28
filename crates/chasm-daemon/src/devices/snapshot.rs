@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use chasm_protocol::{
     DeviceAsk, DeviceBaseRow, DeviceBaseState, DeviceFeature, DeviceLease, DeviceOutage,
-    DevicePhase, DevicePool, DeviceProblem, DeviceRow, DeviceRun, DeviceWait, DevicesSnapshot,
-    SubId, TopicSnapshot,
+    DevicePhase, DevicePool, DeviceProblem, DeviceRow, DeviceRun, DeviceSettings, DeviceWait,
+    DevicesSnapshot, SubId, TopicSnapshot,
 };
 
 use super::core::{Core, Outage, Stage, Waiting, elsewhere, limit, lock, ours, problem, waiting};
@@ -191,6 +191,10 @@ impl Core {
                         .or_else(|| asked.map(|p| Profile::named(p).on(&d.system)))
                         .unwrap_or(Profile::Stock);
                     DeviceRow {
+                        settings: DeviceSettings {
+                            location: d.location,
+                            ..live.map(|l| l.settings.clone()).unwrap_or_default()
+                        },
                         lost: live.is_some_and(|l| matches!(l.stage, Stage::Lost { .. })),
                         unused: phase == DevicePhase::Off {} && st.unused.contains(&d.id),
                         phase,

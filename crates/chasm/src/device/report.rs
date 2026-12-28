@@ -5,8 +5,8 @@
 use std::fmt::Write as _;
 
 use chasm_protocol::{
-    DeviceChanges, DeviceElement, DeviceExpect, DeviceExpected, DeviceLogs, DeviceOutcome,
-    DevicePart, DevicePlace, DeviceReport, DeviceScreen, device_mark,
+    DeviceChanges, DeviceData, DeviceElement, DeviceExpect, DeviceExpected, DeviceLogs,
+    DeviceOutcome, DevicePart, DevicePlace, DeviceReport, DeviceScreen, device_mark,
 };
 
 /// The most elements that are told on the line of the row they are in.
@@ -33,6 +33,15 @@ pub fn mark(exit: u8) -> String {
     }
 }
 
+/// The line that says how the device is set up, if not as usual.
+pub fn set_up(report: &DeviceReport) -> String {
+    let unusual = report.settings.as_ref().map(|s| s.unusual());
+    match unusual.unwrap_or_default() {
+        what if what.is_empty() => what,
+        what => format!("Device: {what}\n"),
+    }
+}
+
 pub fn text(report: &DeviceReport) -> String {
     let mut out = String::new();
     if !report.message.is_empty() {
@@ -41,8 +50,10 @@ pub fn text(report: &DeviceReport) -> String {
         if !message.ends_with(['.', '…']) {
             message.push('.');
         }
-        // Not of a name that begins small, such as iOS.
-        let named = message.chars().nth(1).is_some_and(char::is_uppercase);
+        // Not of a name that begins small, such as iOS or a bundle ID.
+        let first = message.split_whitespace().next().unwrap_or_default();
+        let named = first.chars().nth(1).is_some_and(char::is_uppercase)
+            || first.trim_end_matches(['.', '…']).contains('.');
         if let Some(first) = message.get(..1).filter(|_| !named) {
             message.replace_range(..1, &first.to_uppercase());
         }
@@ -72,7 +83,22 @@ pub fn text(report: &DeviceReport) -> String {
     if !report.sources.is_empty() {
         sources(&mut out, &report.sources);
     }
+    if let Some(d) = &report.data {
+        data(&mut out, d);
+    }
     out
+}
+
+fn data(out: &mut String, d: &DeviceData) {
+    let _ = writeln!(out, "{}", d.folder);
+    for (group, folder) in &d.groups {
+        let _ = writeln!(out, "{group}: {folder}");
+    }
+    let _ = writeln!(
+        out,
+        "To set a preference, as the app doesn't see a changed file:\n{} KEY VALUE",
+        d.defaults
+    );
 }
 
 /// What made an element, then what made each that it is in.
@@ -304,6 +330,7 @@ fn logs(out: &mut String, l: &DeviceLogs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chasm_protocol::{DeviceAppearance, DeviceSettings};
 
     fn button(id: &str, text: &str) -> DeviceElement {
         DeviceElement {
@@ -328,6 +355,8 @@ mod tests {
             picture: None,
             sources: Vec::new(),
             inspection: None,
+            settings: None,
+            data: None,
         }
     }
 
@@ -376,6 +405,60 @@ mod tests {
         };
         assert_eq!(first("the device is off"), "The device is off.");
         assert_eq!(first("iOS asks \"Open?\"."), "iOS asks \"Open?\".");
+        assert_eq!(first("com.example.App quit."), "com.example.App quit.");
+        assert_eq!(first("waited."), "Waited.");
+    }
+
+    #[test]
+    fn how_the_device_is_set_up_is_told_only_if_unusual() {
+        let told = |settings| {
+            set_up(&DeviceReport {
+                settings: Some(settings),
+                ..report()
+            })
+        };
+        let usual = DeviceSettings {
+            appearance: Some(DeviceAppearance::Light),
+            text_size: Some("large".into()),
+            location: None,
+        };
+        assert_eq!(told(usual.clone()), "");
+        assert_eq!(told(DeviceSettings::default()), "");
+        let set = DeviceSettings {
+            appearance: Some(DeviceAppearance::Dark),
+            text_size: Some("accessibility-large".into()),
+            location: Some("60.17,24.94".parse().unwrap()),
+        };
+        assert_eq!(
+            told(set),
+            "Device: dark, text accessibility-large, location 60.17,24.94\n"
+        );
+    }
+
+    #[test]
+    fn the_folders_of_an_apps_data_are_each_a_line() {
+        let told = text(&DeviceReport {
+            message: "com.example.App isn't running.".into(),
+            data: Some(DeviceData {
+                folder: "/d/App".into(),
+                groups: [("group.example".into(), "/d/Shared".into())].into(),
+                defaults: "defaults write /d/App.plist".into(),
+                running: false,
+            }),
+            ..report()
+        });
+        assert!(
+            told.starts_with("com.example.App isn't running.\n"),
+            "{told}"
+        );
+        assert!(
+            told.contains("/d/App\ngroup.example: /d/Shared\n"),
+            "{told}"
+        );
+        assert!(
+            told.contains("\ndefaults write /d/App.plist KEY VALUE\n"),
+            "{told}"
+        );
     }
 
     #[test]

@@ -66,6 +66,7 @@ mod action;
 mod automation;
 pub mod ctl;
 mod device;
+mod device_settings;
 mod device_source;
 mod device_use;
 mod fetch;
@@ -98,6 +99,7 @@ pub use chasm_model::{
     WindowId,
 };
 pub use device::*;
+pub use device_settings::*;
 pub use device_source::*;
 pub use device_use::*;
 pub use fetch::*;

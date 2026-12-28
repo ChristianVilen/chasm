@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use chasm_device_protocol::AppOutput;
-use chasm_protocol::DeviceProblem;
+use chasm_protocol::{
+    DeviceAppearance, DeviceData, DeviceLocation, DevicePermission, DeviceProblem,
+};
 
 use super::memory::Room;
 use super::slim::Profile;
@@ -56,6 +58,8 @@ pub(crate) enum SimError {
     /// [`Watch::stopped`] said to stop.
     Stopped,
     Failed(String),
+    /// A part of it was done.
+    Half(String),
 }
 
 impl SimError {
@@ -86,7 +90,7 @@ impl SimError {
                 "The Mac may be too busy; try again when it is quieter",
             ),
             SimError::Stopped => ("stopped".to_owned(), ""),
-            SimError::Failed(e) => (e.clone(), ""),
+            SimError::Failed(e) | SimError::Half(e) => (e.clone(), ""),
         };
         DeviceProblem {
             message,
@@ -186,11 +190,46 @@ pub(crate) trait Simulators: Send + Sync {
     /// Where the bundle of an app that was installed on it is.
     fn app(&self, udid: &str, bundle: &str) -> Option<PathBuf>;
     /// The process of an app that was installed on it.
-    fn pid(&self, udid: &str, bundle: &str) -> Option<u32>;
+    fn pid(&self, udid: &str, bundle: &str) -> Option<u32> {
+        self.pid_at(udid, bundle, &self.app(udid, bundle)?)
+    }
+    /// The process of an app whose bundle is at `app`.
+    fn pid_at(&self, udid: &str, bundle: &str, app: &Path) -> Option<u32>;
+    /// Where the bundle of an app is that came with the system.
+    fn system_app(&self, udid: &str, bundle: &str) -> Result<Option<PathBuf>, SimError>;
     /// What the simulator is called.
     fn name(&self, udid: &str) -> Option<String>;
     /// Has the system open a URL, in the app it belongs to.
     fn open_url(&self, udid: &str, url: &str) -> Result<(), SimError>;
+    /// Whether a booted one is light or dark.
+    fn appearance(&self, udid: &str) -> Result<DeviceAppearance, SimError>;
+    fn set_appearance(&self, udid: &str, to: DeviceAppearance) -> Result<(), SimError>;
+    /// The size of a booted one's text, by the system's name of it.
+    fn text_size(&self, udid: &str) -> Result<String, SimError>;
+    /// Sets the size of text to one that is known to be a size.
+    fn set_text_size(&self, udid: &str, to: &str) -> Result<(), SimError>;
+    /// Sets where a booted one says it is, which it forgets as it shuts down.
+    fn set_location(&self, udid: &str, to: Option<DeviceLocation>) -> Result<(), SimError>;
+    /// Allows or denies an app a service that is known to be one. The app may
+    /// be ended for it.
+    fn set_permission(
+        &self,
+        udid: &str,
+        service: &str,
+        bundle: &str,
+        to: DevicePermission,
+    ) -> Result<(), SimError>;
+    /// Whether the app at `app` has any of `keys` in its `Info.plist`.
+    fn declares(&self, app: &Path, keys: &[&str]) -> bool;
+    fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError>;
+    /// How many photos and videos in the library came from files of these
+    /// names, if it can be read. iOS adds some of its own after a first boot.
+    fn photos(&self, udid: &str, names: &[String]) -> Option<u64>;
+    /// Ends an app. An error if it doesn't run.
+    fn quit(&self, udid: &str, bundle: &str) -> Result<(), SimError>;
+    /// Where an app keeps its data, if it is installed and has any. Not
+    /// whether it runs.
+    fn data(&self, udid: &str, bundle: &str) -> Result<Option<DeviceData>, SimError>;
     /// Installs an app the simulator has anew, without its data.
     fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError>;
     /// Installs the apps that a reset which was cut off left out.

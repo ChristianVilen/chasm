@@ -6,7 +6,7 @@
 //! found again, and what no record names was never chasmd's.
 
 use super::asks::Ask;
-use chasm_protocol::{DeviceProblem, ProjectId, WorktreeRef};
+use chasm_protocol::{DeviceLocation, DeviceProblem, ProjectId, WorktreeRef};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub(super) struct Device {
     /// The [`super::slim::Profile`] it was last booted with; `None` if with
     /// all services.
     pub profile: Option<String>,
+    /// Where it was set to say it is.
+    pub location: Option<DeviceLocation>,
 }
 
 /// The simulator made for a device or a base.
@@ -136,6 +138,7 @@ pub(super) fn devices(db: &Connection) -> Result<Vec<Device>> {
             used_ms: r.get("used_ms")?,
             problem: problem(r, "problem")?,
             profile: r.get("profile")?,
+            location: (r.get::<_, Option<String>>("location")?).and_then(|l| l.parse().ok()),
         })
     })
 }
@@ -256,6 +259,18 @@ pub(super) fn prepared(db: &Connection, id: &str, at: Option<i64>) -> Result<()>
     db.execute(
         "UPDATE device_bases SET prepared_ms = ?2 WHERE base_id = ?1",
         params![id, at],
+    )
+    .map(drop)
+}
+
+pub(super) fn set_location(
+    db: &Connection,
+    id: &str,
+    location: Option<DeviceLocation>,
+) -> Result<()> {
+    db.execute(
+        "UPDATE devices SET location = ?2 WHERE device_id = ?1",
+        params![id, location.map(|l| l.to_string())],
     )
     .map(drop)
 }
@@ -477,8 +492,9 @@ pub(super) fn drop_sim(db: &mut Connection, of: Of<'_>, now: i64) -> Result<()> 
         discard(&tx, &sim, None, now)?;
         let (sql, id) = of.update("sim_name = NULL, udid = NULL, booted_in = NULL");
         tx.execute(&sql, [id])?;
-        if let Of::Base(id) = of {
-            prepared(&tx, id, None)?;
+        match of {
+            Of::Device(id) => set_location(&tx, id, None)?,
+            Of::Base(id) => prepared(&tx, id, None)?,
         }
     }
     tx.commit()

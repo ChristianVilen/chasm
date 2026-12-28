@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use chasm_protocol::{
-    DeviceExpect, DeviceInput, DeviceOutcome, DevicePicture, DeviceReport, DeviceSide, DeviceText,
-    DeviceTurn, DeviceUse, DeviceVerb, WorktreeRef, ctl,
+    DeviceExpect, DeviceInput, DeviceOutcome, DevicePicture, DeviceReport, DeviceSetting,
+    DeviceSide, DeviceText, DeviceTurn, DeviceUse, DeviceVerb, WorktreeRef, ctl,
 };
 
 use super::{At, Cli, report};
@@ -248,12 +248,32 @@ pub struct Until {
 
 impl Until {
     pub fn act(self, input: DeviceInput) -> DeviceVerb {
-        let gone = self.expect_gone.map(DeviceExpect::Disappears);
         DeviceVerb::Act {
             input,
-            expect: self.expect.map(DeviceExpect::Appears).or(gone),
             limit_ms: Some(self.limit * 1000),
+            expect: self.what(),
         }
+    }
+
+    pub fn set(self, setting: DeviceSetting) -> DeviceVerb {
+        DeviceVerb::Set {
+            setting,
+            limit_ms: Some(self.limit * 1000),
+            expect: self.what(),
+        }
+    }
+
+    /// Refuses to wait where nothing is done that it could be for.
+    pub fn is_none(&self) -> Result<()> {
+        if self.expect.is_some() || self.expect_gone.is_some() {
+            bail!("only a change can be waited for: say what to set");
+        }
+        Ok(())
+    }
+
+    fn what(self) -> Option<DeviceExpect> {
+        let gone = self.expect_gone.map(DeviceExpect::Disappears);
+        self.expect.map(DeviceExpect::Appears).or(gone)
     }
 }
 
@@ -373,23 +393,9 @@ impl Cli<'_> {
         json: bool,
         picture: Option<Picture>,
     ) -> Result<ExitCode> {
-        let acts = matches!(verb, DeviceVerb::Act { .. });
-        let seen = acts || matches!(verb, DeviceVerb::Look { .. } | DeviceVerb::Screenshot {});
-        let request = ctl::Request::Device(Box::new(DeviceUse {
-            worktree: Some(worktree.clone()),
-            from: crate::agent::me(),
-            verb,
-        }));
-        let mut session = chasm_client::ctl::Session::connect(self.paths)?;
-        let mut told = match session.request(&request) {
-            Ok(ctl::Response::Device(report)) => *report,
-            Ok(ctl::Response::Error(e)) => bail!("{e}"),
-            Ok(other) => bail!(crate::unexpected("device", other)),
-            Err(e) if acts => lost(&e),
-            Err(e) => return Err(e).context("cannot reach chasmd"),
-        };
-        told.message = self.named(told.message);
-        told.next = self.named(told.next);
+        let looks = matches!(verb, DeviceVerb::Look { .. } | DeviceVerb::Screenshot {});
+        let seen = looks || verb.acts();
+        let mut told = self.ask(worktree, verb)?;
         let code = report::code(told.outcome);
         let mut mark = if seen && !json {
             report::mark(code)
@@ -410,9 +416,31 @@ impl Cli<'_> {
         if json {
             println!("{}", serde_json::to_string(&told)?);
         } else {
-            print!("{mark}{}", report::text(&told));
+            // Before the line that says how the command went.
+            print!("{}{mark}{}", report::set_up(&told), report::text(&told));
         }
         Ok(code.into())
+    }
+
+    /// Asks chasmd and gives its answer.
+    pub(super) fn ask(&mut self, worktree: &WorktreeRef, verb: DeviceVerb) -> Result<DeviceReport> {
+        let acts = verb.acts();
+        let request = ctl::Request::Device(Box::new(DeviceUse {
+            worktree: Some(worktree.clone()),
+            from: crate::agent::me(),
+            verb,
+        }));
+        let mut session = chasm_client::ctl::Session::connect(self.paths)?;
+        let mut told = match session.request(&request) {
+            Ok(ctl::Response::Device(report)) => *report,
+            Ok(ctl::Response::Error(e)) => bail!("{e}"),
+            Ok(other) => bail!(crate::unexpected("device", other)),
+            Err(e) if acts => lost(&e),
+            Err(e) => return Err(e).context("cannot reach chasmd"),
+        };
+        told.message = self.named(told.message);
+        told.next = self.named(told.next);
+        Ok(told)
     }
 }
 
@@ -430,6 +458,8 @@ fn lost(e: &io::Error) -> DeviceReport {
         picture: None,
         sources: Vec::new(),
         inspection: None,
+        settings: None,
+        data: None,
     }
 }
 

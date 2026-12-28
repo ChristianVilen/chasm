@@ -131,6 +131,8 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
             | "expect_gone" | "limit" | "since" | "find" | "lines",
         ) => Free,
         (["device", "bases", _], "id" | "device_model" | "ios") => Free,
+        (["device", "add-photos"], "files") => File,
+        (["device", _], "to" | "service") => Free,
         (["device", _], "worktree") => WorktreePath,
 
         (["add"] | ["worktree", "add"], "branch") => Checkout,
