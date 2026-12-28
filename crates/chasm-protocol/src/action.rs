@@ -670,7 +670,8 @@ pub enum Action {
     /// is the branch itself, or when git fails.
     SetWorktreeBase { worktree: WorktreeRef, base: String },
     /// Rebases the worktree's branch onto `onto`, else its base: the
-    /// branch recorded as its base, else the main branch. Rejected as
+    /// branch recorded as its base, else the main branch. A branch started
+    /// from a commit that isn't part of main has to name one. Rejected as
     /// `Busy` while an agent in it but `from` runs a turn or waits on a
     /// request, `WorktreeBusy` under a worktree operation, and
     /// `WorktreeFailed` for the main worktree, a detached HEAD,

@@ -1338,7 +1338,7 @@ fn push(
         return Err(changed(vec!["HEAD".into()]));
     }
     let base = landing::base(&tools, &catalog.project, &found);
-    let known = publish::pushed_to(&tools, dir, branch, base.as_deref(), head)
+    let known = publish::pushed_to(&tools, dir, branch, base.as_ref().map(|b| b.branch()), head)
         .map_err(|e| failed(e.message))?;
     let agrees = match &known {
         Some(known) => (&known.remote, &known.branch) == (&to.remote, &to.branch),
@@ -1501,8 +1501,14 @@ pub(crate) fn state(shared: &Shared, worktree: &WorktreeRef) -> Result<FetchBody
     let first_remote = match (&scan.branch, &scan.head) {
         (Some(branch), Some(head)) => {
             let base = landing::base(&tools, &catalog.project, &found);
-            let known = publish::pushed_to(&tools, &top, branch, base.as_deref(), head)
-                .map_err(|e| internal(e.message))?;
+            let known = publish::pushed_to(
+                &tools,
+                &top,
+                branch,
+                base.as_ref().map(|b| b.branch()),
+                head,
+            )
+            .map_err(|e| internal(e.message))?;
             match known {
                 Some(_) => None,
                 None => {

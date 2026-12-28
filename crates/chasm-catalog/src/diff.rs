@@ -4,6 +4,7 @@
 //! is its merge base with its target branch, falling back to the main
 //! checkout's HEAD when no target is known. Commits that only the remote's
 //! copy of the target has aren't the worktree's either ([`crate::upstream`]).
+//! A branch started from a commit is counted from that ([`Target::Commit`]).
 //! Untracked files that
 //! aren't ignored are added as intent-to-add to a private copy of the
 //! worktree's index, and one `git diff <base>` compares that commit with the
@@ -60,13 +61,76 @@ pub struct WorktreeStat {
     pub commits: u64,
 }
 
+/// What the changes of a worktree's branch are counted from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The local branch it merges into.
+    Branch(String),
+    /// The commit it started from, which is no branch and not part of the
+    /// main branch. Once a rebase took the branch off that commit, its
+    /// changes start where it left either of the two last.
+    Commit {
+        /// None once the repository no longer has it.
+        oid: Option<String>,
+        /// Its short hash.
+        name: String,
+        /// The main branch.
+        main: String,
+        /// The commit of the remote's copy of that, if it has more
+        /// ([`upstream::unmerged`]).
+        theirs: Option<String>,
+    },
+}
+
+impl Target {
+    /// What it is called: the branch, or the commit's short hash.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Branch(name) | Self::Commit { name, .. } => name,
+        }
+    }
+
+    /// The branch whose remote's copy has commits that aren't the
+    /// worktree's own either.
+    pub fn branch(&self) -> &str {
+        match self {
+            Self::Branch(name) | Self::Commit { main: name, .. } => name,
+        }
+    }
+
+    /// The revisions whose commits aren't the worktree's own, but for those
+    /// of the remote's copy of a [`Self::Branch`].
+    pub fn revisions(&self) -> Vec<String> {
+        let branch = format!("refs/heads/{}", self.branch());
+        match self {
+            Self::Commit { oid, theirs, .. } => (oid.iter().cloned())
+                .chain([branch])
+                .chain(theirs.clone())
+                .collect(),
+            Self::Branch(_) => vec![branch],
+        }
+    }
+
+    /// The one of `shared` that changes start from: the latest commits HEAD
+    /// shares with [`Self::revisions`], as `git merge-base --all` prints
+    /// them. The commit the branch started from comes first, as merging
+    /// the main branch makes that one's latest commit shared too.
+    pub fn start<'a>(&self, shared: &'a str) -> Option<&'a str> {
+        let started = match self {
+            Self::Commit { oid, .. } => oid.as_deref(),
+            Self::Branch(_) => None,
+        };
+        (shared.lines().find(|oid| Some(*oid) == started)).or_else(|| shared.lines().next())
+    }
+}
+
 /// The part of a stat fixed by the checkout HEAD and target. Reuse only
 /// within one catalog load and while the repository's refs and config
 /// remain unchanged.
 #[derive(Clone, Debug)]
 pub struct DiffBasis {
     head: String,
-    target: Option<String>,
+    target: Option<Target>,
     base: String,
     commits: u64,
     /// When HEAD was committed, in Unix milliseconds; `None` when git
@@ -82,10 +146,10 @@ impl DiffBasis {
     }
 }
 
-/// One checkout's catalog index, resolved local target and reusable stat inputs.
+/// One checkout's catalog index, resolved target and reusable stat inputs.
 pub struct DiffRequest {
     pub index: usize,
-    pub target: Option<String>,
+    pub target: Option<Target>,
     pub previous: Option<DiffBasis>,
 }
 
@@ -107,12 +171,12 @@ impl Catalog {
     ///
     /// Four worktrees at most are read at once; each one's
     /// `timeout` starts when its reading does.
-    /// `targets` gives each worktree's local merge target by catalog index.
+    /// `targets` gives each worktree's target by catalog index.
     pub fn diff_stats(
         &self,
         tools: &Tools,
         timeout: Duration,
-        targets: &[Option<String>],
+        targets: &[Option<Target>],
     ) -> Vec<Option<WorktreeStat>> {
         let all: Vec<_> = (0..self.worktrees.len())
             .map(|index| DiffRequest {
@@ -274,7 +338,7 @@ fn diff_stat(
     let (base, without) = match previous {
         Some(basis) => (basis.base.clone(), Vec::new()),
         None => {
-            let target = request.target.as_deref();
+            let target = request.target.as_ref();
             let start = catalog.diff_start(tools, request.index, target, theirs, deadline)?;
             (start.base, start.without)
         }
@@ -411,7 +475,7 @@ impl Catalog {
         &self,
         tools: &Tools,
         at: usize,
-        target: Option<&str>,
+        target: Option<&Target>,
         deadline: Instant,
     ) -> Result<String, String> {
         self.diff_start(tools, at, target, &Theirs::default(), deadline)
@@ -422,7 +486,7 @@ impl Catalog {
         &self,
         tools: &Tools,
         at: usize,
-        target: Option<&str>,
+        target: Option<&Target>,
         theirs: &Theirs,
         deadline: Instant,
     ) -> Result<Start, String> {
@@ -437,29 +501,41 @@ impl Catalog {
         // A target branch need not be checked out anywhere. Keep the
         // fast path for branches at the main checkout's HEAD.
         let main = &self.worktrees[0];
-        let target_head = match target {
-            Some(name) if main.branch_name() != Some(name) => format!("refs/heads/{name}"),
-            _ => commit(main).ok_or("unborn main HEAD")?.to_owned(),
+        let from_commit = matches!(target, Some(Target::Commit { .. }));
+        let mut others = match target {
+            Some(target) if from_commit || main.branch_name() != Some(target.name()) => {
+                target.revisions()
+            }
+            _ => vec![commit(main).ok_or("unborn main HEAD")?.to_owned()],
         };
-        if target_head == head {
+        if others[0] == head {
             return Ok(head.to_owned().into());
         }
-        let theirs = match target.or(main.branch_name()) {
+        let theirs = match target.map(Target::branch).or(main.branch_name()) {
+            // Among the target's revisions already.
+            _ if from_commit => None,
             Some(name) => theirs.of(tools, &self.project.root, name, deadline)?,
             None => None,
         };
-        // The latest commit HEAD shares with either copy.
-        let mut args = vec!["merge-base", head, &target_head];
-        args.extend(theirs.as_deref());
+        // The base alone tells the branch's commits from one other's.
+        let several = from_commit || theirs.is_some();
+        others.extend(theirs);
+        // The latest commit HEAD shares with any of them.
+        let mut args = vec!["merge-base", "--all", head];
+        args.extend(others.iter().map(String::as_str));
         let out = git(tools, &worktree.path, &args, &[], deadline)?;
-        let base = String::from_utf8_lossy(trim_newline(&out)).into_owned();
+        let shared = String::from_utf8_lossy(trim_newline(&out));
+        let base = match target {
+            Some(target) => target.start(&shared),
+            None => shared.lines().next(),
+        };
+        let base = base.unwrap_or_default().to_owned();
         if !is_hex_oid(&base) {
-            return Err(format!("merge-base printed {base:?}"));
+            return Err(format!("merge-base printed {shared:?}"));
         }
-        let without = theirs.map(|theirs| vec![target_head, theirs]);
         Ok(Start {
             base,
-            without: without.unwrap_or_default(),
+            without: if several { others } else { Vec::new() },
         })
     }
 }

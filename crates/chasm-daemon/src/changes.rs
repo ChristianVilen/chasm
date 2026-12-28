@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use chasm_catalog::changes::{self, Blobs, End, Patch};
-use chasm_catalog::{Catalog, Tools};
+use chasm_catalog::{Catalog, Target, Tools};
 use chasm_core::text::is_hex_oid;
 use chasm_model::{Hunk, ItemBody, ScopeId, SessionId};
 use chasm_protocol::{
@@ -655,7 +655,7 @@ fn ends_in(
             let target = target.ok().flatten();
             let from = match uncommitted {
                 true => changes::base_in(tools, catalog, at, true, None, deadline),
-                false => branch_base(shared, tools, catalog, at, target.as_deref(), deadline),
+                false => branch_base(shared, tools, catalog, at, target.as_ref(), deadline),
             }
             .map_err(internal)?;
             Ok(Ok(Ends {
@@ -820,7 +820,7 @@ fn before(
         .map_err(internal)
 }
 
-/// The branch the worktree at `at` of `catalog` merges into, as
+/// What the worktree at `at` of `catalog` is compared with, as
 /// [`chasm_worktree::land::target_by`] finds it. A rebase leaves HEAD
 /// detached; `rebasing`, or else what git says is being rebased, is its
 /// branch then.
@@ -831,7 +831,7 @@ pub(crate) fn target(
     at: usize,
     rebasing: Option<&str>,
     deadline: Instant,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Target>, String> {
     let mut worktree = catalog.worktrees[at].clone();
     if worktree.branch.is_none() {
         let rebasing = match rebasing {
@@ -857,14 +857,14 @@ pub(crate) fn target(
     shared.refs.targets.get(stamp, key, read)
 }
 
-/// The commit the changes of the branch at `at` of `catalog`, which merges
-/// into `target`, start from.
+/// The commit the changes of the branch at `at` of `catalog`, compared with
+/// `target`, start from.
 pub(crate) fn branch_base(
     shared: &Shared,
     tools: &Tools,
     catalog: &Catalog,
     at: usize,
-    target: Option<&str>,
+    target: Option<&Target>,
     deadline: Instant,
 ) -> Result<String, String> {
     let (worktree, main) = (&catalog.worktrees[at], &catalog.worktrees[0]);
@@ -873,7 +873,7 @@ pub(crate) fn branch_base(
         head: worktree.head.clone(),
         main_head: main.head.clone(),
         main_branch: main.branch.clone(),
-        target: target.map(str::to_owned),
+        target: target.cloned(),
     };
     let stamp = refs_memo::stamp(shared, tools, &worktree.path);
     (shared.refs.bases).get(stamp, key, || {

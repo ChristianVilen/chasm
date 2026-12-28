@@ -361,6 +361,6 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
     create::set_base(&repo.tools, &repo.root, "worker-c", "main").unwrap();
     assert_eq!(
         land::target_by(&repo.tools, &catalog.project, wt_c, None, None).unwrap(),
-        Some("main".to_owned())
+        Some(chasm_catalog::Target::Branch("main".to_owned()))
     );
 }

@@ -682,7 +682,9 @@ pub struct WorktreeRow {
     #[serde(default)]
     pub main: bool,
     /// The branch it rebases or merges onto: its recorded base, else the
-    /// main branch. Absent for the main worktree or a detached HEAD, and
+    /// main branch. If it started from a commit that is neither a branch
+    /// nor part of main, that one's short hash, and rebasing or merging it
+    /// needs a target. Absent for the main worktree or a detached HEAD, and
     /// until read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,

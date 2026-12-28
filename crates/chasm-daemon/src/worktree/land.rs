@@ -502,6 +502,7 @@ pub(super) fn rebase(
                     onto: match onto {
                         Some(onto) => onto.to_owned(),
                         None => chasm_worktree::land::base(&tools, &catalog.project, &found)
+                            .map(|base| base.name().to_owned())
                             .unwrap_or_default(),
                     },
                     conflicts,
@@ -540,7 +541,7 @@ pub(super) fn merge(
         }
         let (catalog, found, tools) = located(shared, worktree)?;
         let base =
-            chasm_worktree::land::target_by(&tools, &catalog.project, &found, options.into, None)
+            chasm_worktree::land::merge_target(&tools, &catalog.project, &found, options.into)
                 .map_err(|e| check_failed(e, None))?;
         Ok((catalog, found, tools, base))
     };

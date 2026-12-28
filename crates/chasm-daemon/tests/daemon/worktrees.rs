@@ -477,6 +477,85 @@ fn nested_worktree_stats_and_branch_changes_exclude_the_base_branch() {
     assert_eq!(patch(&mut app), chasm_protocol::FilePatch::Unchanged {});
 }
 
+/// Started from a commit of another branch rather than from the branch.
+#[test]
+fn a_worktree_from_another_branchs_commit_counts_and_merges_only_its_own() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    created(&app.act(fx.create("lead", false)));
+    let lead = fx.path("lead");
+    fs::write(lead.join("parent"), "inherited\n").unwrap();
+    git(&lead, &["add", "parent"]);
+    git(&lead, &["commit", "-qm", "parent change"]);
+    let commit = git(&lead, &["rev-parse", "HEAD"]);
+    let mut create = fx.create("worker", false);
+    let Action::CreateWorktree { base, .. } = &mut create else {
+        unreachable!()
+    };
+    *base = Some(commit[..9].into());
+    created(&app.act(create));
+    let worker = fx.worktree("worker");
+    let row = |app: &App| {
+        index_rows(app, index).into_iter().find_map(|r| match r {
+            Row::Worktree(w) if w.path == worker.path && w.diff.is_some() => Some(w),
+            _ => None,
+        })
+    };
+    let changed = |app: &mut App| -> Vec<String> {
+        let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+            worktree: worker.clone(),
+            scope: chasm_protocol::ChangeScope::Branch {},
+            turns_of: None,
+            ignore_whitespace: false,
+        }) else {
+            panic!("no branch changes")
+        };
+        changes.files.into_iter().map(|f| f.path).collect()
+    };
+    let history = |app: &mut App| match app.fetch(FetchReq::WorktreeHistory {
+        worktree: worker.clone(),
+        session: None,
+    }) {
+        Ok(FetchBody::WorktreeHistory { history }) => history,
+        other => panic!("no history: {other:?}"),
+    };
+    app.wait("worker stats", |app| row(app).is_some());
+    let initial = row(&app).unwrap();
+    assert_eq!(initial.base.as_deref(), Some(&commit[..7]));
+    assert_eq!((initial.commits, initial.diff.unwrap().files), (0, 0));
+    assert!(changed(&mut app).is_empty());
+    assert_eq!(history(&mut app).total, 0);
+
+    let dir = fx.path("worker");
+    fs::write(dir.join("worker"), "committed\n").unwrap();
+    git(&dir, &["add", "worker"]);
+    git(&dir, &["commit", "-qm", "worker change"]);
+    app.wait("the worker's commit", |app| {
+        row(app).is_some_and(|w| w.commits == 1 && w.diff.is_some_and(|d| d.files == 1))
+    });
+    assert_eq!(changed(&mut app), ["worker"]);
+    let now = history(&mut app);
+    assert_eq!(now.total, 1);
+    let base = now.base.unwrap();
+    assert_eq!((base.name.as_str(), base.new_total), (&commit[..7], 0));
+    assert_eq!(base.fork.as_deref(), Some(commit.as_str()));
+
+    let main = git(&fx.root, &["rev-parse", "main"]);
+    let refused = failure(app.act(Action::MergeWorktree {
+        worktree: worker.clone(),
+        wait: true,
+        into: None,
+        rebase: None,
+        no_verify: true,
+        from: None,
+        remove: false,
+        rebase_busy: false,
+    }));
+    assert!(refused.message.contains(&commit[..7]), "{refused:?}");
+    assert_eq!(git(&fx.root, &["rev-parse", "main"]), main);
+}
+
 #[test]
 fn a_new_worktree_runs_its_hooks_and_is_indexed_with_its_session() {
     let fx = Fixture::new(30_000);

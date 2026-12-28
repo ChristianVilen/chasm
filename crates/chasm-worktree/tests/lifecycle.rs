@@ -279,7 +279,7 @@ impl Sandbox {
         let project = self.project();
         let worktrees = chasm_catalog::list_worktrees(&self.tools, &project).unwrap();
         let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
-        land::base(&self.tools, &project, worktree)
+        land::base(&self.tools, &project, worktree).map(|base| base.name().to_owned())
     }
 
     /// Merges the worktree at `path`.
@@ -640,7 +640,7 @@ fn a_workmux_base_counts_until_chasm_records_one() {
         let refreshed = land::Targets::read(&sb.tools, &catalog.project, deadline)
             .target_by(topic, None, Some(deadline))
             .unwrap();
-        assert_eq!(single.as_deref(), Some(expected));
+        assert_eq!(single.as_ref().map(|t| t.name()), Some(expected));
         assert_eq!(refreshed, single);
     };
     let old = "branch.topic.workmux-base";
@@ -3594,5 +3594,180 @@ fn only_a_branchs_own_commits_move_onto_a_base_that_diverged() {
         assert_eq!(sb.merge_into_base(&path).unwrap().commits, Some(1));
         let subjects = sb.git(&sb.root, &["log", "--format=%s", "-3", "main"]);
         assert_eq!(subjects, "own\nmine\ninit");
+    }
+}
+
+/// A worktree started from the tip of an unfinished feature by its commit.
+fn from_a_features_commit(sb: &Sandbox) -> (PathBuf, String) {
+    sb.git(&sb.root, &["switch", "-qc", "feature"]);
+    sb.git(
+        &sb.root,
+        &["commit", "-q", "--allow-empty", "-m", "unfinished"],
+    );
+    let commit = sb.git(&sb.root, &["rev-parse", "HEAD"]);
+    sb.git(&sb.root, &["switch", "-q", "main"]);
+    let plan = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: Some("worker"),
+            generated: None,
+            base: Some(&commit[..9]),
+            start: None,
+        },
+    )
+    .unwrap();
+    sb.create(&plan, 0).1.unwrap();
+    (plan.path, commit)
+}
+
+/// A merge or rebase without a target would bring the feature into main.
+#[test]
+fn a_worktree_from_a_features_commit_needs_a_target() {
+    let sb = Sandbox::new("");
+    let (path, commit) = from_a_features_commit(&sb);
+    sb.git(&path, &["commit", "-q", "--allow-empty", "-m", "own"]);
+    let main = sb.git(&sb.root, &["rev-parse", "main"]);
+    let error = refused(sb.merge_into_base(&path));
+    assert!(error.contains(&commit[..7]), "{error}");
+    assert!(error.contains("--into"), "{error}");
+    let error = sb.rebase(&path).unwrap_err().message;
+    assert!(error.contains(&commit[..7]), "{error}");
+    assert!(error.contains("--onto"), "{error}");
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), main);
+
+    // Named, a target is taken.
+    assert_eq!(sb.merge(&path, Some("feature")).unwrap().commits, Some(1));
+
+    // Once main has the commit, main is the base again.
+    sb.git(&sb.root, &["merge", "-q", "--ff-only", "feature"]);
+    assert_eq!(sb.branch_base(&path).as_deref(), Some("main"));
+    assert_eq!(sb.merge_into_base(&path).unwrap().into, "main");
+}
+
+/// A worktree's base, the commits counted as its own in the list and the
+/// log, and those of its diff stat.
+fn counted(sb: &Sandbox, path: &Path) -> (String, u64, Vec<String>, u64, u64) {
+    let catalog = Catalog::load(&sb.tools, &sb.root).unwrap();
+    let at = (catalog.worktrees.iter())
+        .position(|w| w.path == path)
+        .unwrap();
+    let worktree = &catalog.worktrees[at];
+    let entry = list::list(&sb.tools, &catalog.project, &catalog.worktrees).swap_remove(at);
+    let log = chasm_worktree::log::log(&sb.tools, &catalog.project, worktree, 10);
+    assert_eq!((&log.base, log.ahead), (&entry.base, entry.ahead));
+    let mut targets = vec![None; catalog.worktrees.len()];
+    targets[at] = land::base(&sb.tools, &catalog.project, worktree);
+    let stat = catalog
+        .diff_stats(&sb.tools, Duration::from_secs(30), &targets)
+        .swap_remove(at)
+        .unwrap();
+    (
+        entry.base.unwrap(),
+        entry.ahead.unwrap(),
+        log.commits.into_iter().map(|c| c.subject).collect(),
+        stat.commits,
+        stat.branch.files,
+    )
+}
+
+#[test]
+fn a_worktree_from_a_features_commit_counts_only_its_own_changes() {
+    let sb = Sandbox::new("");
+    let add = |dir: &Path, name: &str| {
+        fs::write(dir.join(name), name).unwrap();
+        sb.git(dir, &["add", name]);
+        sb.git(dir, &["commit", "-q", "-m", name]);
+    };
+    let (path, commit) = from_a_features_commit(&sb);
+    let base = commit[..7].to_owned();
+    assert_eq!(counted(&sb, &path), (base.clone(), 0, vec![], 0, 0));
+    add(&path, "own");
+    let own = (base, 1, vec!["own".to_owned()], 1, 1);
+    assert_eq!(counted(&sb, &path), own);
+    // The feature going on changes nothing.
+    sb.git(&sb.root, &["switch", "-q", "feature"]);
+    add(&sb.root, "more");
+    sb.git(&sb.root, &["switch", "-q", "main"]);
+    add(&sb.root, "on-main");
+    assert_eq!(counted(&sb, &path), own);
+
+    // Rebased off the commit, what main has isn't its own.
+    let onto = ["rebase", "-q", "--onto", "main", &commit];
+    sb.git(&path, &onto);
+    assert_eq!(counted(&sb, &path), own);
+    // Nor is it once git dropped the commit.
+    sb.git(&sb.root, &["branch", "-D", "feature"]);
+    for expire in [
+        &["reflog", "expire", "--expire=now", "--all"][..],
+        &["update-ref", "-d", "ORIG_HEAD"],
+    ] {
+        sb.git(&path, expire);
+        sb.git(&sb.root, expire);
+    }
+    sb.git(&sb.root, &["gc", "-q", "--prune=now"]);
+    assert_eq!(counted(&sb, &path), own);
+    let error = refused(sb.merge_into_base(&path));
+    assert!(error.contains("no longer in the repository"), "{error}");
+}
+
+/// Main merged into a branch doesn't make the feature it started from its
+/// own.
+#[test]
+fn merging_main_into_a_worktree_from_a_commit_keeps_the_commit_as_its_start() {
+    let sb = Sandbox::new("");
+    let (path, commit) = from_a_features_commit(&sb);
+    sb.git(
+        &sb.root,
+        &["commit", "-q", "--allow-empty", "-m", "on main"],
+    );
+    sb.git(&path, &["merge", "-q", "--no-ff", "-m", "merge", "main"]);
+    let (base, ahead, subjects, commits, _) = counted(&sb, &path);
+    assert_eq!((base.as_str(), ahead, commits), (&commit[..7], 1, 1));
+    assert_eq!(subjects, ["merge"]);
+}
+
+#[test]
+fn bases_that_are_part_of_main_or_name_nothing_mean_main() {
+    let sb = Sandbox::new("");
+    let first = sb.git(&sb.root, &["rev-parse", "HEAD"]);
+    sb.git(&sb.root, &["tag", "-a", "v1", "-m", "v1"]);
+    sb.git(&sb.root, &["tag", "release/1"]);
+    sb.git(&sb.root, &["commit", "-q", "--allow-empty", "-m", "second"]);
+    // The remote's main is ahead of the local one.
+    let theirs = sb.git(&sb.root, &["rev-parse", "HEAD"]);
+    sb.git(
+        &sb.root,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    sb.git(&sb.root, &["reset", "-q", "--hard", &first]);
+    for (key, value) in [
+        ("remote.origin.url", "nowhere"),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ("branch.main.remote", "origin"),
+        ("branch.main.merge", "refs/heads/main"),
+    ] {
+        sb.git(&sb.root, &["config", key, value]);
+    }
+    // A remote's branch without a local one of its name.
+    sb.git(&sb.root, &["switch", "-qc", "elsewhere"]);
+    sb.git(&sb.root, &["commit", "-q", "--allow-empty", "-m", "third"]);
+    sb.git(&sb.root, &["update-ref", "refs/remotes/origin/x", "HEAD"]);
+    sb.git(&sb.root, &["switch", "-q", "main"]);
+    sb.git(&sb.root, &["branch", "-qD", "elsewhere"]);
+    let path = sb.created("topic");
+    let short = &first[..9];
+    for base in [
+        &first,
+        short,
+        "v1",
+        "release/1",
+        &theirs,
+        "origin/x",
+        "gone",
+        "gone/too",
+    ] {
+        create::set_base(&sb.tools, &sb.root, "topic", base).unwrap();
+        assert_eq!(sb.branch_base(&path).as_deref(), Some("main"), "{base}");
     }
 }

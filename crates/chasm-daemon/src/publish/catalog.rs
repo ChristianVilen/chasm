@@ -40,7 +40,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_catalog::{Catalog, DiffRead, DiffRequest, Tools, Worktree};
+use chasm_catalog::{Catalog, DiffRead, DiffRequest, Target, Tools, Worktree};
 use chasm_core::clock::system_ms;
 use chasm_protocol::{DiffStat, ProjectId, ProjectKind, ProjectRow, WorktreeRow};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -931,7 +931,7 @@ struct Checkout {
     scope_link: Option<(ConfigStamp, PathBuf)>,
     reload: Option<Reload>,
     basis: Option<chasm_catalog::DiffBasis>,
-    target: Option<String>,
+    target: Option<Target>,
     retry_stat: bool,
     retry_target: bool,
 }
@@ -1221,7 +1221,7 @@ impl Followed {
                 uncommitted: stat.map(|s| stat3(s.uncommitted)),
                 commits: stat.map_or(0, |s| s.commits),
                 committed_ms,
-                base: cached.target.clone(),
+                base: cached.target.as_ref().map(|t| t.name().to_owned()),
             });
         }
         self.read_at = Instant::now();
@@ -2059,6 +2059,42 @@ exec git "$@"
                 .count(),
             1
         );
+        let by_branch = calls.lines().count();
+
+        // A commit as the base is looked up once too.
+        let commit = catalog.worktrees[2].head.clone().unwrap();
+        let record = |base: &str| {
+            for i in 1..8 {
+                let key = format!("branch.topic{i}.workmux-base");
+                git(&root, &["config", &key, base]);
+            }
+        };
+        record(&commit[..9]);
+        entry.fresh = true;
+        fs::write(&log, "").unwrap();
+        let from_commit = read(entry, snapshot(), 1);
+        assert!(
+            from_commit[1..]
+                .iter()
+                .all(|w| w.base.as_deref() == Some(&commit[..7]))
+        );
+        assert_eq!(from_commit[2].commits, 0);
+        assert_eq!(from_commit[3].commits, 1);
+        let calls = fs::read_to_string(&log).unwrap();
+        // Once for each main branch it may be part of: topic4's config
+        // names another.
+        assert_eq!(calls.matches("rev-list --max-count=1").count(), 2);
+        eprintln!(
+            "refresh from a branch: {by_branch} Git calls, from a commit: {}",
+            calls.lines().count()
+        );
+        assert_eq!(calls.matches("for-each-ref").count(), 2, "{calls}");
+        assert!(
+            !calls.contains("rev-parse --verify --quiet refs/remotes/"),
+            "{calls}"
+        );
+        record("topic2");
+
         // A failed batch still reads each key and respects the recorded base.
         fs::write(dir.join("fail-batch"), "").unwrap();
         entry.fresh = true;

@@ -11,7 +11,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chasm_catalog::{Project, Tools, Worktree, upstream};
+use chasm_catalog::{Project, Target, Tools, Worktree, upstream};
+use chasm_core::text::is_hex_oid;
 
 use crate::hooks::{self, StepCtx, StepError};
 use crate::{create, git, history, inspect, merge};
@@ -22,7 +23,8 @@ const COMPARE: Duration = Duration::from_secs(60);
 pub struct LandRequest<'a> {
     /// The worktree whose branch is merged.
     pub worktree: &'a Worktree,
-    /// The branch it goes into; its recorded base, else the main branch.
+    /// The branch it goes into; its recorded base, else the main branch. A
+    /// branch started from a commit that isn't part of main has to name one.
     pub into: Option<&'a str>,
     /// Rebase it onto that branch when it lacks some of its commits, again
     /// if that branch moves while checking it; false refuses such a branch.
@@ -123,7 +125,8 @@ impl PreparedLand {
             .to_owned();
         let config = crate::config::landing(tools, dir).map_err(fail)?;
         let rebase = request.rebase.unwrap_or(config.rebase);
-        let target = target_branch(tools, project, &config, &branch, request.into).map_err(fail)?;
+        let target = target_branch(tools, project, &config, &branch, request.into, "--into")
+            .map_err(fail)?;
         if target == branch {
             return Err(fail(format!("{branch} is its own base; give --into")));
         }
@@ -525,14 +528,37 @@ pub fn merge(
 /// `chasm-parent-branch` (strict local ref, failing instead of falling back
 /// to `main` if vanished), else the recorded base (`chasm-base`, or
 /// `workmux-base`) when it resolves to a local branch, else the main branch.
+/// Fails for a branch started from a commit that isn't part of main, whose
+/// commits before its own nobody asked to land; `flag` names a target.
 pub(crate) fn target_branch(
     tools: &Tools,
     project: &Project,
     config: &crate::config::Config,
     branch: &str,
     into: Option<&str>,
+    flag: &str,
 ) -> Result<String, String> {
-    Targets::single(tools, project).branch(config, branch, into, None)
+    let target = Targets::single(tools, project).branch(config, branch, into, None)?;
+    destination(target, branch, flag)
+}
+
+/// The branch that merging or rebasing `branch` goes to.
+fn destination(target: Target, branch: &str, flag: &str) -> Result<String, String> {
+    match target {
+        Target::Branch(name) => Ok(name),
+        Target::Commit {
+            name, main, oid, ..
+        } => {
+            let why = match oid {
+                Some(_) => format!("which isn't part of {main}"),
+                None => "which is no longer in the repository".to_owned(),
+            };
+            Err(format!(
+                "{branch} started from commit {name}, {why}; name a branch with {flag}, or \
+                 change the worktree's base to one"
+            ))
+        }
+    }
 }
 
 /// Target lookups for one refresh of one project's worktrees. Only the
@@ -542,8 +568,22 @@ pub struct Targets<'a> {
     project: &'a Project,
     recorded: Option<HashMap<String, String>>,
     parents: Option<HashMap<String, String>>,
-    bases: HashMap<String, Option<String>>,
+    bases: HashMap<String, StandsFor>,
     mains: HashMap<Option<String>, String>,
+    /// By main branch, the commit of its remote's copy if that has more.
+    theirs: HashMap<String, Option<String>>,
+    /// By recorded base and main branch.
+    commits: HashMap<(String, String), Option<Target>>,
+}
+
+/// What a recorded base stands for.
+#[derive(Clone)]
+enum StandsFor {
+    Branch(String),
+    /// A remote's branch without a local one of its name.
+    Remote,
+    /// A commit, a tag or nothing there is.
+    Other,
 }
 
 impl<'a> Targets<'a> {
@@ -555,6 +595,8 @@ impl<'a> Targets<'a> {
             parents: None,
             bases: HashMap::new(),
             mains: HashMap::new(),
+            theirs: HashMap::new(),
+            commits: HashMap::new(),
         }
     }
 
@@ -576,12 +618,12 @@ impl<'a> Targets<'a> {
         branch: &str,
         into: Option<&str>,
         deadline: Option<Instant>,
-    ) -> Result<String, String> {
+    ) -> Result<Target, String> {
         let root = &self.project.root;
         let tools = self.tools;
         if let Some(into) = into {
             return match git::branch_exists_by(tools, root, into, deadline)? {
-                true => Ok(into.to_owned()),
+                true => Ok(Target::Branch(into.to_owned())),
                 false => Err(format!("no local branch {into}")),
             };
         }
@@ -601,7 +643,7 @@ impl<'a> Targets<'a> {
         };
         if let Some(parent) = parent {
             return match git::branch_exists_by(tools, root, &parent, deadline)? {
-                true => Ok(parent),
+                true => Ok(Target::Branch(parent)),
                 false => Err(format!(
                     "recorded parent branch {parent} for {branch} no longer exists; \
                      restore it or give --into explicitly"
@@ -621,24 +663,41 @@ impl<'a> Targets<'a> {
                 }
             }
         };
+        let mut other = None;
         if let Some(base) = base {
-            let name = match self.bases.get(&base) {
-                Some(name) => name.clone(),
+            let stands_for = match self.bases.get(&base) {
+                Some(known) => known.clone(),
                 None => {
-                    let name = base_branch_by(tools, root, &base, deadline)?;
-                    self.bases.insert(base.clone(), name.clone());
-                    name
+                    let found = stands_for(tools, root, &base, deadline)?;
+                    self.bases.insert(base.clone(), found.clone());
+                    found
                 }
             };
-            if let Some(name) = name {
-                return Ok(name);
+            match stands_for {
+                StandsFor::Branch(name) => return Ok(Target::Branch(name)),
+                StandsFor::Remote => {}
+                StandsFor::Other => other = Some(base),
             }
         }
+        let main = self.main(config, deadline)?;
+        let commit = match other {
+            Some(base) => self.commit(base, &main, deadline)?,
+            None => None,
+        };
+        Ok(commit.unwrap_or(Target::Branch(main)))
+    }
+
+    fn main(
+        &mut self,
+        config: &crate::config::Config,
+        deadline: Option<Instant>,
+    ) -> Result<String, String> {
         if let Some(main) = self.mains.get(&config.main_branch) {
             return Ok(main.clone());
         }
-        let main = create::main_branch_by(tools, root, config, deadline)?;
-        if !git::branch_exists_by(tools, root, &main, deadline)? {
+        let root = &self.project.root;
+        let main = create::main_branch_by(self.tools, root, config, deadline)?;
+        if !git::branch_exists_by(self.tools, root, &main, deadline)? {
             return Err(format!(
                 "the main branch {main} isn't a local branch; give --into"
             ));
@@ -646,7 +705,62 @@ impl<'a> Targets<'a> {
         self.mains.insert(config.main_branch.clone(), main.clone());
         Ok(main)
     }
+
+    /// The commit that recorded base `base` names, unless branch `main` or
+    /// the remote's copy of it has that.
+    fn commit(
+        &mut self,
+        base: String,
+        main: &str,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Target>, String> {
+        let key = (base, main.to_owned());
+        if let Some(known) = self.commits.get(&key) {
+            return Ok(known.clone());
+        }
+        let (tools, root) = (self.tools, &self.project.root);
+        let theirs = match self.theirs.get(main) {
+            Some(known) => known.clone(),
+            None => {
+                let by = deadline.unwrap_or_else(|| Instant::now() + COMPARE);
+                let found = upstream::unmerged(tools, root, main, by)?;
+                self.theirs.insert(main.to_owned(), found.clone());
+                found
+            }
+        };
+        let base = &key.0;
+        // A name there no longer is may have been a branch's, but a hash
+        // was always a commit's.
+        let hash = base.len() >= SHORT && base.bytes().all(|b| b.is_ascii_hexdigit());
+        let (branch, rev) = (format!("refs/heads/{main}"), format!("{base}^{{commit}}"));
+        let mut args = vec!["rev-list", "--max-count=1"];
+        args.extend((!hash).then_some("--ignore-missing"));
+        args.extend(["--not", &branch]);
+        args.extend(theirs.as_deref());
+        // The second `--not` ends the first.
+        args.extend(["--not", "--end-of-options", &rev, "--"]);
+        let short = |oid: &str| oid.get(..SHORT).unwrap_or(oid).to_owned();
+        let of = |oid: Option<String>, name: String| Target::Commit {
+            oid,
+            name,
+            main: main.to_owned(),
+            theirs: theirs.clone(),
+        };
+        let found = match git::text_by(tools, root, args, deadline) {
+            Ok(oid) if is_hex_oid(&oid) => Some(of(Some(oid.clone()), short(&oid))),
+            Ok(_) => None,
+            Err(_) if hash && git::commit_by(tools, root, base, deadline)?.is_none() => {
+                Some(of(None, short(base)))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        self.commits.insert(key, found.clone());
+        Ok(found)
+    }
 }
+
+/// How much of a commit's hash names it to the user.
+const SHORT: usize = 7;
 
 fn recorded_bases(
     tools: &Tools,
@@ -698,26 +812,31 @@ fn recorded_bases(
 /// The local branch a recorded base `base` stands for: itself if it is one,
 /// or `x` for a remote-tracking `origin/x` when `x` is local.
 pub fn base_branch(tools: &Tools, root: &Path, base: &str) -> Result<Option<String>, String> {
-    base_branch_by(tools, root, base, None)
+    Ok(match stands_for(tools, root, base, None)? {
+        StandsFor::Branch(name) => Some(name),
+        StandsFor::Remote | StandsFor::Other => None,
+    })
 }
 
-fn base_branch_by(
+fn stands_for(
     tools: &Tools,
     root: &Path,
     base: &str,
     deadline: Option<Instant>,
-) -> Result<Option<String>, String> {
+) -> Result<StandsFor, String> {
     if git::branch_exists_by(tools, root, base, deadline)? {
-        return Ok(Some(base.to_owned()));
+        return Ok(StandsFor::Branch(base.to_owned()));
     }
-    let remote_branch = git::commit_by(tools, root, &format!("refs/remotes/{base}"), deadline)?
-        .and(base.split_once('/').map(|(_, b)| b));
-    match remote_branch {
-        Some(name) if git::branch_exists_by(tools, root, name, deadline)? => {
-            Ok(Some(name.to_owned()))
-        }
-        _ => Ok(None),
+    let Some((_, name)) = base.split_once('/') else {
+        return Ok(StandsFor::Other);
+    };
+    if git::commit_by(tools, root, &format!("refs/remotes/{base}"), deadline)?.is_none() {
+        return Ok(StandsFor::Other);
     }
+    Ok(match git::branch_exists_by(tools, root, name, deadline)? {
+        true => StandsFor::Branch(name.to_owned()),
+        false => StandsFor::Remote,
+    })
 }
 
 /// Fails unless `dir` has no uncommitted changes to tracked files, no
@@ -850,34 +969,40 @@ pub struct Rebased {
     pub commits: Option<u64>,
 }
 
-/// The branch a rebase or merge of `worktree` targets when none is given:
-/// its recorded base, else the main branch. None for the main worktree, a
-/// detached HEAD, or one whose base can't be read.
-pub fn base(tools: &Tools, project: &Project, worktree: &Worktree) -> Option<String> {
-    target(tools, project, worktree, None)
-}
-
-/// The branch a merge of `worktree` into `into` targets, [`base`] without
-/// one.
-pub fn target(
-    tools: &Tools,
-    project: &Project,
-    worktree: &Worktree,
-    into: Option<&str>,
-) -> Option<String> {
-    target_by(tools, project, worktree, into, None)
+/// What `worktree` is compared with, and the branch a rebase or merge of it
+/// targets when none is given: its recorded base, else the main branch.
+/// None for the main worktree, a detached HEAD, or one whose base can't be
+/// read.
+pub fn base(tools: &Tools, project: &Project, worktree: &Worktree) -> Option<Target> {
+    target_by(tools, project, worktree, None, None)
         .ok()
         .flatten()
 }
 
-/// Like [`target`], bounding Git lookups by the caller's deadline.
+/// The branch a merge of `worktree` into `into` goes to, else its base's.
+/// Fails without `into` if it started from a commit that isn't part of
+/// main.
+pub fn merge_target(
+    tools: &Tools,
+    project: &Project,
+    worktree: &Worktree,
+    into: Option<&str>,
+) -> Result<Option<String>, String> {
+    let target = target_by(tools, project, worktree, into, None)?;
+    (target.zip(worktree.branch_name()))
+        .map(|(target, branch)| destination(target, branch, "--into"))
+        .transpose()
+}
+
+/// Like [`base`], or `into` if given, bounding Git lookups by the caller's
+/// deadline.
 pub fn target_by(
     tools: &Tools,
     project: &Project,
     worktree: &Worktree,
     into: Option<&str>,
     deadline: Option<Instant>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Target>, String> {
     Targets::single(tools, project).target_by(worktree, into, deadline)
 }
 
@@ -888,7 +1013,7 @@ impl Targets<'_> {
         worktree: &Worktree,
         into: Option<&str>,
         deadline: Option<Instant>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<Target>, String> {
         let Some(branch) = worktree.branch_name() else {
             return Ok(None);
         };
@@ -961,7 +1086,7 @@ pub fn rebase_plan(
         (Some(onto), _) => onto.to_owned(),
         (None, Some(branch)) => {
             let config = crate::config::landing(tools, dir).map_err(fail)?;
-            target_branch(tools, project, &config, branch, None).map_err(fail)?
+            target_branch(tools, project, &config, branch, None, "--onto").map_err(fail)?
         }
         (None, None) => return Err(fail("HEAD is detached; give --onto")),
     };
@@ -1000,9 +1125,19 @@ pub fn commits_beyond(
     head: &str,
     theirs: Option<&str>,
 ) -> Option<u64> {
-    let mut args = vec!["rev-list", "--count", head, "--not", base];
-    args.extend(theirs);
-    git::maybe(tools, dir, args)
+    let others = [base].into_iter().chain(theirs);
+    commits_not_in(tools, dir, head, others.map(str::to_owned))
+}
+
+/// The commits `head` has that none of `others` has, if git can count them.
+pub(crate) fn commits_not_in(
+    tools: &Tools,
+    dir: &Path,
+    head: &str,
+    others: impl IntoIterator<Item = String>,
+) -> Option<u64> {
+    let args = ["rev-list", "--count", head, "--not"].map(str::to_owned);
+    git::maybe(tools, dir, args.into_iter().chain(others))
         .ok()
         .flatten()
         .and_then(|n| n.trim().parse().ok())

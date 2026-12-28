@@ -226,6 +226,19 @@ pub fn fork(
     maybe(reader(tools, dir), &args, deadline)
 }
 
+/// Every latest commit `head` shares with any of `others`, one a line;
+/// `None` if it shares none.
+pub fn forks(
+    tools: &Tools,
+    dir: &Path,
+    head: &str,
+    others: &[&str],
+    deadline: Option<Instant>,
+) -> Result<Option<String>, git::Error> {
+    let args = [&["merge-base", "--all", head], others].concat();
+    maybe(reader(tools, dir), &args, deadline)
+}
+
 /// The commit after which `head`'s own commits start, where rebasing `head`
 /// onto commit `onto` has to name it: `head` has commits of `theirs`, the
 /// remote's copy of the base, that `onto` lacks. Git would take them for

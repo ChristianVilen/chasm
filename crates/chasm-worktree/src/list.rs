@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::github::FORK_REMOTE;
-use chasm_catalog::{Project, Tools, Worktree, upstream};
+use chasm_catalog::{Project, Target, Tools, Worktree, upstream};
 use serde::Serialize;
 
 use crate::{git, inspect, land};
@@ -212,7 +212,8 @@ pub struct Entry {
     pub branch: Option<String>,
     pub main: bool,
     /// The branch it merges into: its recorded base, else the main branch;
-    /// the main worktree has none.
+    /// or the short hash of the commit it started from, if that is neither
+    /// a branch nor part of main. The main worktree has none.
     pub base: Option<String>,
     /// Tracked files changed or in conflict, and untracked files; none if
     /// the directory couldn't be read.
@@ -259,7 +260,7 @@ pub fn list(tools: &Tools, project: &Project, worktrees: &[Worktree]) -> Vec<Ent
                     .unwrap_or_default(),
                 branch,
                 main,
-                base,
+                base: base.map(|b| b.name().to_owned()),
                 changed: state.as_ref().map(|s| s.changed.len() + s.conflicted.len()),
                 untracked: state.as_ref().map(|s| s.untracked.len()),
                 ahead,
@@ -270,13 +271,22 @@ pub fn list(tools: &Tools, project: &Project, worktrees: &[Worktree]) -> Vec<Ent
 }
 
 /// Commits `branch` has beyond `base` and the remote's copy of it, and
-/// `base` beyond `branch`.
+/// `base` beyond `branch`: none for a commit it started from, which gets no
+/// more.
 pub(crate) fn counts(
     tools: &Tools,
     root: &std::path::Path,
-    base: &str,
+    base: &Target,
     branch: &str,
 ) -> (Option<u64>, Option<u64>) {
+    let base = match base {
+        Target::Branch(name) => name,
+        Target::Commit { .. } => {
+            let branch = format!("refs/heads/{branch}");
+            let own = land::commits_not_in(tools, root, &branch, base.revisions());
+            return (own, Some(0));
+        }
+    };
     let range = format!("refs/heads/{base}...refs/heads/{branch}");
     let Ok(Some(out)) = git::maybe(
         tools,

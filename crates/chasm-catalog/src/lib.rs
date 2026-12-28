@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-pub use diff::{DiffBasis, DiffRead, DiffRequest, DiffStat, WorktreeStat};
+pub use diff::{DiffBasis, DiffRead, DiffRequest, DiffStat, Target, WorktreeStat};
 pub use git::{
     Catalog, CatalogError, Project, Worktree, list_worktrees, list_worktrees_by,
     parse_worktree_list,

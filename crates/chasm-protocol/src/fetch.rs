@@ -1394,7 +1394,8 @@ pub struct WorktreeSize {
 /// couldn't read is absent.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeLog {
-    /// The branch it merges into; none for the main worktree or a
+    /// The branch it merges into, or the short hash of the commit it
+    /// started from, as in its index row; none for the main worktree or a
     /// detached HEAD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
@@ -1487,11 +1488,13 @@ pub struct WorktreeHistory {
     pub rebase: Option<StoppedRebase>,
 }
 
-/// The branch a worktree's commits are counted from.
+/// What a worktree's commits are counted from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryBase {
     /// The branch it merges into; for a detached HEAD the main checkout's,
-    /// or that one's short hash if it is detached too.
+    /// or that one's short hash if it is detached too. The short hash of the
+    /// commit it started from, if that is neither a branch nor part of main:
+    /// `tip` is that commit then, and nothing is ever new on it.
     pub name: String,
     /// The base's commit now; none while it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

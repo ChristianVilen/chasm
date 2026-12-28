@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chasm_catalog::{Project, Tools, Worktree, upstream};
+use chasm_catalog::{Project, Target, Tools, Worktree, upstream};
 use serde::Serialize;
 
 use crate::{git, history, inspect, land, list};
@@ -63,9 +63,13 @@ pub fn log(tools: &Tools, project: &Project, worktree: &Worktree, limit: usize) 
     let own = match (&base, readable, &head) {
         (Some(base), true, Some(_)) => {
             let by = Instant::now() + Duration::from_secs(60);
-            let theirs = upstream::unmerged(tools, path, base, by).ok().flatten();
-            let base = format!("refs/heads/{base}");
-            let mut revs = vec!["HEAD", "--not", &base];
+            let theirs = match base {
+                Target::Branch(name) => upstream::unmerged(tools, path, name, by).ok().flatten(),
+                Target::Commit { .. } => None,
+            };
+            let bases = base.revisions();
+            let mut revs = vec!["HEAD", "--not"];
+            revs.extend(bases.iter().map(String::as_str));
             revs.extend(theirs.as_deref());
             commits(tools, path, &revs, limit).unwrap_or_default()
         }
@@ -73,7 +77,7 @@ pub fn log(tools: &Tools, project: &Project, worktree: &Worktree, limit: usize) 
     };
     Log {
         moved: branch.is_some_and(|b| moved(tools, &project.root, b)),
-        base,
+        base: base.map(|b| b.name().to_owned()),
         ahead,
         behind,
         changed: state.as_ref().map(|s| s.changed.len() + s.conflicted.len()),

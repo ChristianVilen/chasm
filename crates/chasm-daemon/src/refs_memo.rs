@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use chasm_catalog::Tools;
+use chasm_catalog::{Target, Tools};
 
 use crate::Shared;
 use crate::worktree_history::Sides;
@@ -22,8 +22,8 @@ const KEPT: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct Refs {
-    /// The branch each merges into.
-    pub targets: Memo<TargetKey, Option<String>>,
+    /// What each is compared with.
+    pub targets: Memo<TargetKey, Option<Target>>,
     /// The commit each branch's changes start from.
     pub bases: Memo<BaseKey, String>,
     /// The commits of each and its base.
@@ -45,13 +45,15 @@ pub(crate) struct BaseKey {
     /// What the main checkout is on.
     pub main_head: Option<String>,
     pub main_branch: Option<String>,
-    pub target: Option<String>,
+    pub target: Option<Target>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SidesKey {
     pub dir: PathBuf,
     pub tip: Option<String>,
+    /// The main branch's commit, for a base that is a commit.
+    pub main: Option<String>,
     /// The remote's copy of the base, where it has more.
     pub theirs: Option<String>,
     pub head: Option<String>,

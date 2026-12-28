@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::changes::{self, End};
-use chasm_catalog::{Catalog, Tools, upstream};
+use chasm_catalog::{Catalog, Target, Tools, upstream};
 use chasm_model::reducer::ItemSeq;
 use chasm_model::{ActionId, Harness, SessionId, TurnState};
 use chasm_protocol::{
@@ -125,15 +125,21 @@ pub(crate) fn fetch(
         &catalog,
         at,
         branch.as_deref(),
-        target.as_deref(),
+        target.as_ref(),
         deadline,
     )
     .map_err(internal)?;
     let tip = base.as_ref().and_then(|b| b.tip.clone());
+    let main = base.as_ref().and_then(|b| b.main.clone());
+    // A commit the branch started from gets no new ones to rebase onto.
+    let from_commit = matches!(target, Some(Target::Commit { .. }));
     let stamp = refs_memo::stamp(shared, &tools, dir);
-    let theirs = match &base {
-        Some(base) => upstream::unmerged(&tools, dir, &base.name, deadline).map_err(internal)?,
-        None => None,
+    let theirs = match (&base, &target) {
+        (_, Some(Target::Commit { theirs, .. })) => theirs.clone(),
+        (Some(base), _) => {
+            upstream::unmerged(&tools, dir, &base.branch, deadline).map_err(internal)?
+        }
+        (None, _) => None,
     };
 
     let sides = || -> Result<Sides, GitError> {
@@ -155,14 +161,27 @@ pub(crate) fn fetch(
             });
         };
         // Neither's commits are the branch's own.
-        let bases: Vec<&str> = [tip].into_iter().chain(theirs.as_deref()).collect();
-        let fork = history::fork(&tools, dir, head, &bases, by)?;
+        let bases: Vec<&str> = ([tip].into_iter())
+            .chain(main.as_deref())
+            .chain(theirs.as_deref())
+            .collect();
+        let fork_of = |head: &str| {
+            let shared = history::forks(&tools, dir, head, &bases, by)?;
+            Ok::<_, GitError>(shared.and_then(|shared| {
+                let start = match &target {
+                    Some(target) => target.start(&shared),
+                    None => shared.lines().next(),
+                };
+                start.map(str::to_owned)
+            }))
+        };
+        let fork = fork_of(head)?;
         let begun = before.as_deref().unwrap_or(head);
         let begun_at = match &before {
-            Some(before) => history::fork(&tools, dir, before, &bases, by)?,
+            Some(before) => fork_of(before)?,
             None => fork.clone(),
         };
-        let up_to_date = begun_at.as_deref() == Some(tip);
+        let up_to_date = from_commit || begun_at.as_deref() == Some(tip);
         std::thread::scope(|scope| {
             let own = scope.spawn(|| match fork.as_deref() == Some(head) {
                 true => Ok(history::Range::default()),
@@ -195,6 +214,7 @@ pub(crate) fn fetch(
             let key = SidesKey {
                 dir: dir.to_owned(),
                 tip: tip.clone(),
+                main: main.clone(),
                 theirs: theirs.clone(),
                 head: head.clone(),
                 before: before.clone(),
@@ -203,13 +223,13 @@ pub(crate) fn fetch(
         });
         let remote = scope.spawn(|| match (&branch, &head) {
             (Some(branch), Some(head)) => {
-                let base = base.as_ref().map(|b| b.name.as_str());
+                let base = base.as_ref().map(|b| b.branch.as_str());
                 history::remote(&tools, dir, branch, base, head, by)
             }
             _ => Ok(None),
         });
         let conflicts = scope.spawn(|| match (&tip, &head) {
-            (Some(tip), Some(head)) if tip == head => Some(Vec::new()),
+            (Some(tip), Some(head)) if from_commit || tip == head => Some(Vec::new()),
             (Some(tip), Some(head)) => {
                 let theirs = theirs.as_deref();
                 (shared.histories).conflicts(&tools, &catalog, tip, head, theirs, deadline)
@@ -217,7 +237,7 @@ pub(crate) fn fetch(
             _ => None,
         });
         let stopped = scope.spawn(|| rebase.map(|r| stopped(&tools, dir, r, by)).transpose());
-        let target = target.as_deref();
+        let target = target.as_ref();
         let totals = totals(
             shared,
             &tools,
@@ -320,10 +340,13 @@ fn born(head: Option<&str>) -> Option<String> {
 struct Base {
     name: String,
     tip: Option<String>,
+    /// The branch whose remote's copy counts as the base's too.
+    branch: String,
+    /// That branch's commit, if the base is a commit.
+    main: Option<String>,
 }
 
-/// The branch `branch` of the worktree at `at` merges into, if that is
-/// known.
+/// What `branch` of the worktree at `at` is compared with, if that is known.
 fn target(
     shared: &Shared,
     tools: &Tools,
@@ -331,36 +354,45 @@ fn target(
     at: usize,
     branch: Option<&str>,
     deadline: Instant,
-) -> Option<String> {
+) -> Option<Target> {
     crate::changes::target(shared, tools, catalog, at, Some(branch?), deadline)
         .ok()
         .flatten()
 }
 
 /// What the worktree at `at` is compared with, the same as
-/// [`ChangeScope::Branch`] is: `target`, which `branch` merges into, else
-/// what the main checkout is on.
+/// [`ChangeScope::Branch`] is: `target`, `branch`'s, else what the main
+/// checkout is on.
 fn base(
     tools: &Tools,
     catalog: &Catalog,
     at: usize,
     branch: Option<&str>,
-    target: Option<&str>,
+    target: Option<&Target>,
     deadline: Instant,
 ) -> Result<Option<Base>, String> {
     if at == 0 {
         return Ok(None);
     }
     let main = &catalog.worktrees[0];
+    let tip_of = |name: &str| {
+        let root = &catalog.project.root;
+        history::commit(tools, root, &format!("refs/heads/{name}"), Some(deadline))
+    };
     let (name, tip) = match target {
-        Some(name) if main.branch_name() != Some(name) => {
-            let tip = history::commit(
-                tools,
-                &catalog.project.root,
-                &format!("refs/heads/{name}"),
-                Some(deadline),
-            )?;
-            (name.to_owned(), tip)
+        Some(Target::Commit {
+            oid, name, main, ..
+        }) => {
+            let main_tip = tip_of(main)?;
+            return Ok(Some(Base {
+                name: name.clone(),
+                tip: oid.clone().or_else(|| main_tip.clone()),
+                branch: main.clone(),
+                main: main_tip,
+            }));
+        }
+        Some(Target::Branch(name)) if main.branch_name() != Some(name) => {
+            (name.clone(), tip_of(name)?)
         }
         _ => {
             let tip = born(main.head.as_deref());
@@ -369,7 +401,12 @@ fn base(
             (name, tip)
         }
     };
-    Ok((branch != Some(name.as_str())).then_some(Base { name, tip }))
+    Ok((branch != Some(name.as_str())).then(|| Base {
+        branch: name.clone(),
+        name,
+        tip,
+        main: None,
+    }))
 }
 
 /// The commits `hashes` name in the repository of `worktree`, by
@@ -483,7 +520,7 @@ fn totals(
     shared: &Shared,
     tools: &Tools,
     (catalog, at): (&Catalog, usize),
-    target: Option<&str>,
+    target: Option<&Target>,
     session: Option<SessionId>,
     last: Option<LastTurn>,
     deadline: Instant,

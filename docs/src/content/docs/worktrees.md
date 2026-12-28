@@ -236,6 +236,7 @@ When a worktree's branch is ready to update or land, you can **Rebase** or **Mer
 
 - **Rebase** replays your branch onto its base branch. If a conflict occurs, the rebase pauses in that worktree, names the conflicted files, and offers to open a terminal right there so you can resolve them.
 - **Merge** rebases the branch onto its target branch (when needed), runs your repository's `pre_merge` hooks (such as tests or a merge gate), and fast-forwards the target branch. If a conflict would happen or a hook fails, nothing on the target branch changes.
+- **A worktree started from a commit** counts its changes from that commit. If the commit isn't part of your main branch, a rebase or merge has no branch to go to. Choose one with **Change base…** in the worktree's menu, or name it with `chasm worktree merge --into <branch>` or `chasm worktree rebase --onto <branch>`.
 - **Merge and remove** (`<prefix> ⌃M`) runs the merge and immediately removes the worktree and its branch once the merge succeeds.
 
 If the branch [started from newer remote commits](#where-a-new-branch-starts) than your local target has, merging moves the target forward to them too. If the target has since gained commits of its own, only the branch's own commits are rebased onto it.

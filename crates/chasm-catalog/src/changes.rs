@@ -19,7 +19,7 @@ use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::diff::{Live, commit, git, git_capped, parse_numstat, trim_newline};
-use crate::{Catalog, DiffStat, Tools};
+use crate::{Catalog, DiffStat, Target, Tools};
 
 /// Files a list holds; the rest are counted.
 pub const FILES_CAP: usize = 5000;
@@ -150,7 +150,7 @@ pub fn base_in(
     catalog: &Catalog,
     at: usize,
     uncommitted: bool,
-    target: Option<&str>,
+    target: Option<&Target>,
     deadline: Instant,
 ) -> Result<String, String> {
     let worktree = &catalog.worktrees[at];

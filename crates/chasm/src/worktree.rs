@@ -571,7 +571,10 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
             .find(|w| w.path.to_str() == Some(worktree.path.as_str()))?;
         let mut tools = chasm_catalog::Tools::inherit();
         tools.worktree = crate::config::defaults(paths).unwrap_or_default();
-        chasm_worktree::land::target(&tools, &catalog.project, located, None)
+        // chasmd refuses what this can't tell, and says why.
+        chasm_worktree::land::merge_target(&tools, &catalog.project, located, None)
+            .ok()
+            .flatten()
     });
     let mut chasmd = Chasmd::connect(paths)?;
     let from = caller();
