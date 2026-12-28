@@ -1007,16 +1007,17 @@ impl DevicePane {
                     .flex()
                     .gap(style::space::S6)
                     .child(
-                        ui::small_button(
-                            "device-send-moment",
-                            // Its tooltip says where, too.
-                            match timeline.room.get() {
-                                Room::Tight => "Add",
-                                _ => "Add to message",
-                            },
-                            ui::Tone::Secondary,
-                            true,
-                        )
+                        // Words that fit the narrowest pane don't say what is
+                        // added, so there it is its tooltip that does.
+                        match timeline.room.get() {
+                            Room::Tight => ui::icon_button("device-send-moment", Icon::Quote, true),
+                            _ => ui::small_button(
+                                "device-send-moment",
+                                "Add to message",
+                                ui::Tone::Secondary,
+                                true,
+                            ),
+                        }
                         .tooltip_beside(|_, cx| {
                             crate::tooltip::text(
                                 "Add this moment to your message: the picture, \

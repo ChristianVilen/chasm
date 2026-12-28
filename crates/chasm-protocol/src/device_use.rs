@@ -392,6 +392,10 @@ pub struct DeviceExpected {
     pub held: Option<bool>,
 }
 
+/// What the answer says where the open device is of a Chasm too old for what
+/// was asked. The pane offers to reopen it.
+pub const DEVICE_OLDER: &str = "The device was opened by an older version of Chasm";
+
 /// Begins the line in which a device command tells an agent how it went,
 /// with its exit code. A chat tells by it which commands of a script ran and
 /// which lines are theirs.

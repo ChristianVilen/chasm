@@ -174,12 +174,41 @@ fn setup_items(set: &DeviceSettings, relaunches: bool) -> Vec<MenuItem<Pick>> {
     items
 }
 
+/// The device's own buttons, and its keyboard.
+fn button_items() -> Vec<MenuItem<Pick>> {
+    let press = |label: &'static str, button| MenuItem::action(label, Pick::Press(button));
+    vec![
+        back("Buttons"),
+        MenuItem::separator(),
+        press("Home", Button::Home),
+        press("Side button", Button::Lock),
+        press("Volume up", Button::VolumeUp),
+        press("Volume down", Button::VolumeDown),
+        MenuItem::separator(),
+        // One key, which the device takes as either.
+        press("Show or hide keyboard", Button::Keyboard),
+    ]
+}
+
+/// The ways to hold the device, with the one it is `turned` to checked.
+fn rotate_items(turned: Orientation) -> Vec<MenuItem<Pick>> {
+    let turn =
+        |label: &'static str, to| MenuItem::action(label, Pick::Turn(to)).checked(to == turned);
+    vec![
+        back("Rotate"),
+        MenuItem::separator(),
+        turn("Portrait", Orientation::Portrait),
+        turn("Landscape left", Orientation::LandscapeLeft),
+        turn("Landscape right", Orientation::LandscapeRight),
+        turn("Upside down", Orientation::PortraitUpsideDown),
+    ]
+}
+
 /// The menu of `able` with all the toolbar has, which hides what a narrow
 /// pane has no room for, and more, and the way to what is `off`.
 fn menu_items(
     able: Option<&Capabilities>,
     past: bool,
-    turned: Orientation,
     off: &[DeviceFeature],
 ) -> Vec<MenuItem<Pick>> {
     use chasm_device_protocol::Availability::Available;
@@ -197,38 +226,9 @@ fn menu_items(
         item("Add screenshot to chat", Pick::AddScreenshot, shots),
         item("Copy screenshot", Pick::CopyScreenshot, shots),
         MenuItem::separator(),
-        MenuItem::heading("Press"),
+        item("Buttons", Pick::Menu(Menu::Buttons), buttons).leads(Leads::In),
+        item("Rotate", Pick::Menu(Menu::Rotate), rotation).leads(Leads::In),
     ];
-    items.extend(
-        [
-            ("Home", Button::Home),
-            ("Side button", Button::Lock),
-            ("Volume up", Button::VolumeUp),
-            ("Volume down", Button::VolumeDown),
-        ]
-        .map(|(label, button)| item(label, Pick::Press(button), buttons)),
-    );
-    // One key, which the device takes as either.
-    items.push(MenuItem::separator());
-    items.push(item(
-        "Show or hide keyboard",
-        Pick::Press(Button::Keyboard),
-        buttons,
-    ));
-    items.push(MenuItem::separator());
-    items.push(MenuItem::heading("Rotate"));
-    items.extend(
-        [
-            ("Portrait", Orientation::Portrait),
-            ("Landscape left", Orientation::LandscapeLeft),
-            ("Landscape right", Orientation::LandscapeRight),
-            ("Upside down", Orientation::PortraitUpsideDown),
-        ]
-        .map(|(label, to)| MenuItem {
-            checked: able.is_some() && to == turned,
-            ..item(label, Pick::Turn(to), rotation)
-        }),
-    );
     if !off.is_empty() {
         items.push(MenuItem::separator());
         items.push(
@@ -618,11 +618,13 @@ impl DevicePane {
                 Menu::More => {
                     let set = &self.told.settings;
                     let mut items = setup_items(set, self.relaunch_blocked().is_none());
-                    items.extend(menu_items(able, self.has_past(), self.orientation(), off));
+                    items.extend(menu_items(able, self.has_past(), off));
                     items
                 }
                 Menu::Appearance => appearance_items(&self.told.settings),
                 Menu::Off => off_items(off),
+                Menu::Buttons => button_items(),
+                Menu::Rotate => rotate_items(self.orientation()),
             };
             anchored_menu(Self::menu(OWNER, &items, |p| p.menu = None, Self::pick, cx))
                 .anchor(Anchor::TopRight)
@@ -671,6 +673,7 @@ impl DevicePane {
             ),
         };
         let told = told.clone()?;
+        let reopens = matches!(row, Row::Refused) && self.by_hand.refused.reopens;
         let color = match told.failed {
             true => style::fail(),
             false => style::text2(),
@@ -687,6 +690,16 @@ impl DevicePane {
                         .tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
                         .child(on_two_lines(told, color)),
                 )
+                .children(reopens.then(|| {
+                    ui::small_button("device-old-reopen", "Reopen", ui::Tone::Secondary, true)
+                        .tooltip_beside(|_, cx| {
+                            crate::tooltip::text("Close the device and open it again", cx)
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            *this.by_hand.notice(row) = Default::default();
+                            cx.emit(DeviceEvent::Take(Offer::Reopen))
+                        }))
+                }))
                 .child(
                     ui::icon_button(close, Icon::X, true)
                         .tooltip_beside(|_, cx| crate::tooltip::text("Close", cx))
@@ -828,6 +841,9 @@ impl DevicePane {
                         // that nothing moves from one action to the next.
                         let named = said.is_none() || room >= Room::Whole;
                         let aside = (said.is_none() || room >= Room::Ample).then_some(aside);
+                        // Cut by its letters, so that what follows stays with
+                        // it: a box that cuts it off leaves a gap.
+                        let name = follow::cut(&name, if tight { 14 } else { 24 });
                         control
                             // With nothing to say of the agent, how to take
                             // over wraps out of sight where it doesn't fit.
@@ -1357,6 +1373,11 @@ impl DevicePane {
     fn link_card(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         /// The widest it is, in design pixels.
         const WIDE: f32 = 320.;
+        // Inside the device's frame, as far as its buttons fit there.
+        let wide = style::r(WIDE).to_pixels(window.rem_size());
+        let wide = self.placed.get().map_or(wide, |placed| {
+            (placed.screen.size.width - px(16.)).clamp(CARD.0, wide.max(CARD.0))
+        });
         let link = &self.by_hand.link;
         if !link.open || self.by_hand.over.is_some() {
             return None;
@@ -1400,7 +1421,7 @@ impl DevicePane {
         let card = div()
             .debug_selector(|| "device-link".into())
             .w_full()
-            .max_w(style::r(WIDE))
+            .max_w(wide)
             .p(style::space::S14)
             .flex()
             .flex_col()
@@ -1689,19 +1710,19 @@ fn said_by_hand(told: by_hand::Told) -> Stateful<Div> {
         .child(on_two_lines(told, color))
 }
 
-/// The first of what `told` says that fits on two lines, for which there is
-/// room in the strip, or the last, cut at its end.
+/// What `told` says, on one line if either of its first two ways of saying it
+/// fits one. Else the first that fits on two, in smaller letters, for the
+/// strip to have room around them.
 fn on_two_lines(told: by_hand::Told, color: Rgba) -> impl IntoElement {
-    let line = style::ty::CAPTION.line;
+    let room_for_two = style::ty::CAPTION.line * 2.;
     canvas(
         move |room, window, cx| {
             let rem = window.rem_size();
-            let size = style::ty::LABEL.size.to_pixels(rem);
             let mut font = window.text_style().font();
             font.weight = FontWeight::NORMAL;
             font.family = style::ty::LABEL.family();
             font.features = style::ty::LABEL.features();
-            let fits = |says: &&SharedString| {
+            let fits = |says: &&SharedString, role: style::ty::Type, most: usize| {
                 let run = gpui::TextRun {
                     len: says.len(),
                     font: font.clone(),
@@ -1712,23 +1733,32 @@ fn on_two_lines(told: by_hand::Told, color: Rgba) -> impl IntoElement {
                 };
                 let text = window.text_system();
                 let across = Some(room.size.width);
+                let size = role.size.to_pixels(rem);
                 let shaped = text.shape_text((*says).clone(), size, &[run], across, None);
                 shaped.is_ok_and(|lines| {
                     lines
                         .iter()
                         .map(|l| l.wrap_boundaries().len() + 1)
                         .sum::<usize>()
-                        <= 2
+                        <= most
                 })
             };
             let all: Vec<_> = (std::iter::once(told.says).chain(told.shorter)).collect();
-            let says = all.iter().find(fits).or(all.last()).cloned();
+            let one = (all.iter().take(2)).find(|says| fits(says, style::ty::LABEL, 1));
+            let (says, role, line) = match one {
+                Some(says) => (Some(says), style::ty::LABEL, style::ty::LABEL.line),
+                None => {
+                    let two = all.iter().find(|says| fits(says, style::ty::CAPTION, 2));
+                    let role = style::ty::CAPTION;
+                    (two.or(all.last()), role, style::ty::MICRO.line)
+                }
+            };
             let mut words = div()
                 .w(room.size.width)
                 .h(room.size.height)
                 .flex()
                 .items_center()
-                .ty(style::ty::LABEL)
+                .ty(role)
                 .line_height(line)
                 .text_color(color)
                 .child(
@@ -1737,7 +1767,7 @@ fn on_two_lines(told: by_hand::Told, color: Rgba) -> impl IntoElement {
                         .min_w_0()
                         .line_clamp(2)
                         .text_ellipsis()
-                        .children(says),
+                        .children(says.cloned()),
                 )
                 .into_any_element();
             words.prepaint_as_root(room.origin, room.size.into(), window, cx);
@@ -1746,7 +1776,7 @@ fn on_two_lines(told: by_hand::Told, color: Rgba) -> impl IntoElement {
         |_, mut words, window, cx| words.paint(window, cx),
     )
     .w_full()
-    .h(line * 2.)
+    .h(room_for_two)
 }
 
 /// What the agent does, in one line of which the name is cut short first.

@@ -170,6 +170,10 @@ enum Menu {
     Off,
     /// How apps look, a level into it.
     Appearance,
+    /// The device's buttons, a level into it.
+    Buttons,
+    /// How it is held, a level into it.
+    Rotate,
 }
 
 /// A device that the side button put to sleep.
@@ -537,6 +541,10 @@ impl DevicePane {
         // They are drawn only while the device runs, and would come back.
         self.menu = None;
         self.by_hand.link.open = false;
+        // The device that is opened next may well do what this one couldn't.
+        if self.by_hand.refused.reopens {
+            self.by_hand.refused = Default::default();
+        }
         self.forget_input();
         self.frames.set_service(None);
         self.copies.clear();

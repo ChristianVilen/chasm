@@ -168,7 +168,7 @@ fn came(line: &str, within: Option<&str>) -> String {
         (Some(what), true) => format!("{what}\" left the screen"),
         (Some(what), false) => format!("{what}\" is still on the screen{}", limit("after")),
         (None, true) => format!("{what} appeared on the screen"),
-        (None, false) => format!("{what} didn't appear on the screen{}", limit("within")),
+        (None, false) => format!("Waited{} for {what}, which didn't come", limit("up to")),
     }
 }
 
@@ -453,7 +453,7 @@ mod tests {
             (report.says, came(&line, report.waited.as_deref()))
         };
         let rice = "Expected \"Rice\": no.";
-        let missed = "\"Rice\" didn't appear on the screen within 3 s";
+        let missed = "Waited up to 3 s for \"Rice\", which didn't come";
         for (says, left) in [
             ("It didn't come within 3 s.", ""),
             ("Done, but what you expected didn't come within 3 s.", ""),

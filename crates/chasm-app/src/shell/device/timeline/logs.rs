@@ -52,21 +52,7 @@ impl DevicePane {
                 .border_color(style::border())
                 .bg(style::panel())
                 .ty(style::ty::LABEL)
-                .child(list)
-                .child(
-                    div()
-                        .flex_none()
-                        .px(style::space::S10)
-                        .py(style::space::S4)
-                        .border_t_1()
-                        .border_color(style::border())
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::muted())
-                        .child(
-                            "Passwords typed on the device are left out, but an app that logs \
-                             one itself puts it here.",
-                        ),
-                ),
+                .child(list),
         )
     }
 

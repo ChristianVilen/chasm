@@ -341,7 +341,12 @@ impl Timeline {
         let bare = match (actor, done.and_then(|d| d.says.as_ref())) {
             (Actor::User, _) => whole,
             // Of a wait nothing else is to be told.
-            (_, Some(how)) if says.as_ref() == WAITED => how.to_string(),
+            (_, Some(how)) if says.as_ref() == WAITED => {
+                match how.strip_suffix(" didn't appear on the screen") {
+                    Some(what) => format!("Waited for {what}, which didn't come"),
+                    None => how.to_string(),
+                }
+            }
             (_, Some(how)) => format!("{}, but {how}", crate::fmt::capitalised(says)),
             (_, None) => crate::fmt::capitalised(says),
         };

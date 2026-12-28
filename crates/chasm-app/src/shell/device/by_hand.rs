@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use chasm_editor::Editor;
 use chasm_protocol::{
-    DEVICE_LINK_MAX, DEVICE_TEXT_SIZE, DeviceAppearance, DeviceInput, DeviceMedia, DeviceOutcome,
-    DeviceReport, DeviceSetting, DeviceSettings, DeviceVerb,
+    DEVICE_LINK_MAX, DEVICE_OLDER, DEVICE_TEXT_SIZE, DeviceAppearance, DeviceInput, DeviceMedia,
+    DeviceOutcome, DeviceReport, DeviceSetting, DeviceSettings, DeviceVerb,
 };
 use gpui::{
     AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable as _, SharedString,
@@ -76,6 +76,8 @@ pub(super) struct Told {
 #[derive(Default)]
 pub(super) struct Notice {
     pub told: Option<Told>,
+    /// It comes with a button that closes the device and opens it again.
+    pub reopens: bool,
     _clears: Option<Task<()>>,
 }
 
@@ -127,7 +129,7 @@ impl ByHand {
         };
         let editor = cx.new(|cx| chasm_ui::theme::editor("", looks, cx));
         editor.update(cx, |editor, cx| {
-            editor.set_placeholder("https://example.com or myapp://page", cx)
+            editor.set_placeholder("https:// or myapp://", cx)
         });
         Self {
             link: Link {
@@ -507,6 +509,9 @@ impl DevicePane {
     /// Tells how something went.
     fn say_by_hand(&mut self, told: Told, cx: &mut Context<Self>) {
         cx.notify();
+        if told.says.contains(DEVICE_OLDER) && self.shown && self.phase().is_live() {
+            return self.offer_reopen(cx);
+        }
         if !self.tells_by_hand() {
             return cx.emit(match told.failed {
                 true => DeviceEvent::Failed(told.says),
@@ -522,6 +527,18 @@ impl DevicePane {
                 cx.notify();
             });
         }));
+    }
+
+    /// Says that the open device is too old for what was asked, until the
+    /// user reopens it or closes the row.
+    fn offer_reopen(&mut self, cx: &mut Context<Self>) {
+        let told = Told {
+            says: DEVICE_OLDER.into(),
+            shorter: vec!["Opened by an older Chasm".into()],
+            failed: true,
+        };
+        self.post(Row::Refused, told, None, cx);
+        self.by_hand.refused.reopens = true;
     }
 
     fn say_failed(&mut self, says: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -551,6 +568,7 @@ impl DevicePane {
         let told = Some(told);
         *self.by_hand.notice(row) = Notice {
             told,
+            reopens: false,
             _clears: clears,
         };
         cx.notify();
@@ -730,13 +748,18 @@ impl DevicePane {
         if link.opening == Some(id) {
             link.opening = None;
         }
+        // The card has no way to reopen the device, which a row has.
+        let older = |why: &SharedString| why.contains(DEVICE_OLDER);
         match why {
             None => {
                 link.last = Some(url);
                 link.open &= !asks;
             }
-            Some(why) if asks => link.error = Some(why),
-            Some(why) => self.say_failed(why, cx),
+            Some(why) if asks && !older(&why) => link.error = Some(why),
+            Some(why) => {
+                link.open &= !asks;
+                self.say_failed(why, cx)
+            }
         }
     }
 

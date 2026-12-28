@@ -783,6 +783,7 @@ impl Deed {
             let (before, after, tone) = match (self.met, gone) {
                 (None, false) => ("Waiting to see ", " on the screen", Tone::Plain),
                 (None, true) => ("Waiting for ", " to leave the screen", Tone::Plain),
+                (Some(false), false) => ("Waited for ", ", which didn't come", Tone::Bad),
                 (Some(met), gone) => ("", came(met, *gone), met_tone(met)),
             };
             // It is a text, and no thing of the app's.
@@ -1171,7 +1172,7 @@ fn short(text: &str) -> String {
 }
 
 /// `text` in one line of at most `most` characters.
-fn cut(text: &str, most: usize) -> String {
+pub(super) fn cut(text: &str, most: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.chars().count() > most {
         true => {
@@ -1384,7 +1385,7 @@ mod tests {
         );
         assert_eq!(
             says(Doing::Wait {}, vec![waits(), ended(1, Some(false))]),
-            bad("“Oat milk” didn't appear on the screen")
+            bad("Waited for “Oat milk”, which didn't come")
         );
         assert_eq!(
             says(Doing::Wait {}, vec![awaits(1, "Loading", true)]),

@@ -356,7 +356,7 @@ impl DevicePane {
                     Ok(Some(name)) => {
                         let says = format!("Saved {name} in Downloads").into();
                         let failed = false;
-                        let shorter = Vec::new();
+                        let shorter = vec!["Saved the clip in Downloads".into()];
                         this.tell_saved(
                             Told {
                                 says,

@@ -26,9 +26,9 @@ use chasm_device_protocol::{
     Stop, Target, Typed, UiTree, count_errors, key_without_text, shown_link,
 };
 use chasm_protocol::{
-    DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine, DeviceLogs,
-    DeviceOutcome, DevicePart, DevicePicture, DeviceProblem, DeviceReport, DeviceSettings,
-    DeviceSide, DeviceTurn, DeviceVerb, SourceCertainty, WorktreeRef,
+    DEVICE_OLDER, DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine,
+    DeviceLogs, DeviceOutcome, DevicePart, DevicePicture, DeviceProblem, DeviceReport,
+    DeviceSettings, DeviceSide, DeviceTurn, DeviceVerb, SourceCertainty, WorktreeRef,
 };
 
 mod by_hand;
@@ -257,8 +257,7 @@ fn not_done(message: impl Into<String>, next: impl Into<String>) -> DeviceReport
 /// the device was opened, doesn't know what is asked.
 fn too_old() -> DeviceReport {
     not_done(
-        "The device was opened by an older version of Chasm, which can't do this. \
-         Nothing was done.",
+        format!("{DEVICE_OLDER}, which can't do this. Nothing was done."),
         "Close the device and open it again: `chasm device close`, then `chasm device open`",
     )
 }
@@ -1069,8 +1068,7 @@ impl Driver<'_> {
             .map_err(|why| {
                 Box::new(match why {
                     NotBegun::TooOld if self.by_hand => not_done(
-                        "The device was opened by an older version of Chasm. Close it and open it \
-                     again to do this.",
+                        format!("{DEVICE_OLDER}. Close it and open it again to do this."),
                         "",
                     ),
                     NotBegun::TooOld => too_old(),
