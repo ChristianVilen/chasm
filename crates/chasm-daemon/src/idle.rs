@@ -103,7 +103,13 @@ fn app_connected(shared: &Shared) -> bool {
         // Unknown: not idle.
         return true;
     };
-    file.try_lock().is_err()
+    if file.try_lock().is_err() {
+        return true;
+    }
+    // Closing the file alone would leave it locked while a child that is
+    // just starting has a copy of its descriptor.
+    let _ = file.unlock();
+    false
 }
 
 /// Whether an agent runs that isn't a fake one, or one starts or can't be
@@ -198,6 +204,28 @@ mod tests {
     use super::*;
     use crate::ctl::RunStatus;
     use crate::recovery::status;
+
+    /// A child that starts during a look has a copy of the lock's descriptor
+    /// until its program runs, which the next look must not take for an app.
+    #[test]
+    fn a_look_at_the_lock_leaves_it_free_while_children_start() {
+        let (_home, _end, daemon) = crate::test_daemon::start("idle-fork");
+        let over = std::sync::atomic::AtomicBool::new(false);
+        let busy = thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                        let mut cmd = std::process::Command::new("true");
+                        chasm_core::spawn::spawn(&mut cmd).unwrap().wait().unwrap();
+                    }
+                });
+            }
+            let busy = (0..5000).filter(|_| app_connected(daemon.shared())).count();
+            over.store(true, std::sync::atomic::Ordering::Relaxed);
+            busy
+        });
+        assert_eq!(busy, 0, "no app connected");
+    }
 
     #[test]
     fn a_run_being_started_or_unresolved_keeps_chasmd_busy() {
