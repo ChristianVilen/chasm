@@ -935,6 +935,19 @@ pub fn idle_agents<'a>(
 pub(crate) mod tests {
     use super::*;
 
+    /// The renderer is `vendor/gpui_apple`, whose texture for paths is as
+    /// large as what is drawn. gpui's own takes 109 MB in a window filling a
+    /// 6K display, from the first graph in the status bar on.
+    #[test]
+    fn the_vendored_renderer_draws_the_app() {
+        let lock = include_str!("../../../../Cargo.lock");
+        let mut packages = lock.split("[[package]]");
+        let renderer = packages
+            .find(|p| p.contains("name = \"gpui_apple\"\n"))
+            .expect("gpui's renderer for macOS");
+        assert!(!renderer.contains("source = "), "{renderer}");
+    }
+
     #[test]
     fn app_parts_add_up_to_the_footprint() {
         use chasm_run::sample::OwnMemory;

@@ -89,6 +89,11 @@ vte = { path = "vendor/vte" }
 # gpui draws every SVG with its defaults.
 usvg = { path = "vendor/usvg" }
 
+# gpui's Metal renderer at the pinned rev, but what paths are drawn into is
+# as large as the paths rather than as the window. A gpui bump copies it anew.
+[patch."https://github.com/zed-industries/zed"]
+gpui_apple = { path = "vendor/gpui_apple" }
+
 [profile.dev]
 opt-level = 0
 debug = 1
