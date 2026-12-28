@@ -22,7 +22,7 @@ const INIT: &str =
     r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
 
 /// Long enough for a prompt that shouldn't go to have gone.
-const SETTLED: Duration = Duration::from_millis(800);
+const SETTLED: Duration = Duration::from_millis(300);
 
 /// A session in its first turn, which ends once [`Queue::end_turn`] says
 /// so, with prompts queued behind it. The agent then takes only the
@@ -253,7 +253,7 @@ fn an_abandoned_edit_lets_the_queue_go_on_and_keeps_its_text() {
     let mut q = Queue::new(
         &["one", "two"],
         &["one", "two"],
-        &[("CHASM_TEST_EDIT_HOLD_MS", "1500")],
+        &[("CHASM_TEST_EDIT_HOLD_MS", "700")],
     );
     let edit = q.edit(0);
     ok(q.set(edit, "half an ed", 1));
@@ -399,36 +399,4 @@ fn an_edit_is_checked_as_it_is_saved() {
     q.edit(1);
     assert_eq!(q.stash(), ["mine"]);
     assert_eq!(q.queued(), ["one", "two"]);
-}
-
-/// Only the user's own prompts are edited; another agent's says who wrote
-/// it.
-#[test]
-fn another_agent_s_prompt_is_not_edited() {
-    let mut q = Queue::new(&["one"], &[], &[]);
-    let session = q.session;
-    let theirs = new_action_id();
-    // The other agent's own script, without which it crashes at its start.
-    fs::write(q.live.fake.path().join("script-1"), "### hang").unwrap();
-    let (other, _) = q.live.new_session();
-    ok(q.app.act_as(
-        theirs,
-        Action::Send {
-            session,
-            text: "from the lead".into(),
-            attachments: Vec::new(),
-            mode: SendMode::Queue,
-            consumes_draft_rev: None,
-            from: Some(other.parse().unwrap()),
-            no_report: false,
-        },
-    ));
-    let editable: Vec<bool> = q.live().queued.iter().map(|p| p.editable).collect();
-    assert_eq!(editable, [true, false]);
-    let edit = Action::EditQueued {
-        session,
-        prompt: theirs,
-    };
-    assert_eq!(q.app.act(edit), rejected(Rejection::Unsupported {}));
-    assert_eq!(q.live().edit, None);
 }

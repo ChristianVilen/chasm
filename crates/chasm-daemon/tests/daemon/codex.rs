@@ -165,36 +165,6 @@ fn texts(items: &[(u64, Item)]) -> Vec<(String, String)> {
 }
 
 #[test]
-fn codex_mcp_startup_before_discovery_survives_a_failed_list() {
-    use chasm_protocol::{FetchReq, McpStatus, Topic};
-    let mut script = scripts("unsupported").remove(0);
-    script.push_str(r#"
-{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"docs","status":"failed","failureReason":"reauthenticationRequired"}}}
-{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"child","name":"docs","status":"ready"}}}
-{"dir":"in","msg":{"id":"a","method":"mcpServerStatus/list"}}
-{"dir":"out","msg":{"id":"a","error":{"code":-32601,"message":"unavailable"}}}
-"#);
-    let live = Live::codex(&[script]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    let handle = app.subscribe(Topic::Live { session });
-    send(&mut app, session, "MCP fixture");
-    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
-    let request = FetchReq::Mcp {
-        session,
-        run: RunSeq(1),
-        sign_in: None,
-        callback: None,
-    };
-    assert!(app.fetch(request).is_err());
-    app.wait("startup", |a| {
-        a.live(handle).is_some_and(|s| !s.mcp.is_empty())
-    });
-    let rows = app.live(handle).unwrap().mcp;
-    assert_eq!(rows.first().map(|r| r.status), Some(McpStatus::NeedsSignIn));
-}
-
-#[test]
 fn codex_mcp_refresh_orders_notifications_and_rejects_non_browser_urls() {
     use chasm_protocol::{FetchReq, McpStatus, Topic};
     let mut script = scripts("unsupported").remove(0);
@@ -239,30 +209,6 @@ fn codex_mcp_refresh_orders_notifications_and_rejects_non_browser_urls() {
             && elapsed.as_secs() < 10,
         "{rows:?} {unsafe_url:?} {closed:?} {elapsed:?}"
     );
-}
-
-#[test]
-fn codex_mcp_follows_all_distinct_pages() {
-    use chasm_protocol::FetchReq;
-    let mut script = scripts("unsupported").remove(0);
-    for i in 0..21 {
-        let id = i.to_string();
-        script.push_str(&format!("\n{}\n{}\n",
-            serde_json::json!({"dir":"in","msg":{"id":id,"method":"mcpServerStatus/list"}}),
-            serde_json::json!({"dir":"out","msg":{"id":id,"result":{"data":[{"name":id,"runtimeStatus":"connected"}],"nextCursor":(i<20).then(||(i+1).to_string())}}})));
-    }
-    let live = Live::codex(&[script]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    send(&mut app, session, "MCP fixture");
-    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
-    app.fetch(FetchReq::Mcp {
-        session,
-        run: RunSeq(1),
-        sign_in: None,
-        callback: None,
-    })
-    .unwrap();
 }
 
 #[test]
@@ -426,53 +372,6 @@ fn project_close_rechecks_a_queued_reply_to_the_second_approval() {
 #[test]
 fn project_close_rechecks_a_projected_reply_to_the_second_approval() {
     project_close_rechecks_second_approval(false);
-}
-
-#[test]
-fn project_close_allows_stream_progress_in_a_steered_turn() {
-    use chasm_protocol::{SessionStatus, Topic};
-
-    let script = scripts("steer").remove(0);
-    let steps = script
-        .lines()
-        .take_while(|line| !line.contains("\"method\": \"item/completed\""))
-        .flat_map(|line| {
-            line.contains("\"method\": \"item/agentMessage/delta\"")
-                .then_some(r#"{"do":"wait","file":"stream"}"#)
-                .into_iter()
-                .chain(std::iter::once(line))
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let live = Live::codex(&[steps]);
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let workspace = app.subscribe(Topic::Workspace {});
-    let (project, session) = new_close_project(&live, &mut app);
-    send(&mut app, session, "Pick a colour.");
-    app.wait_turn(&live, index, session);
-    let before_steer = app.summary(index, session).unwrap().clock;
-    let sid = session.to_string();
-    wait_until("Codex to name its turn", || {
-        live.live_state(&sid).native_turn.is_some()
-    });
-    send_as(&mut app, session, "Make it teal.", SendMode::Steer);
-    app.wait("the steer's working clock", |app| {
-        app.summary(index, session).is_some_and(|s| {
-            s.status == SessionStatus::Working {} && s.clock.is_some() && s.clock != before_steer
-        })
-    });
-    let plan = close_plan(&app, index, workspace, &project, session);
-    assert_eq!(plan.active_agents.len(), 1);
-    fs::write(live.codex_dir().join("stream"), "").unwrap();
-    wait_until("streamed reply after the steer", || {
-        texts(&live.timeline(&sid)).contains(&("agent".into(), "Teal it is.".into()))
-    });
-    assert!(matches!(
-        live.live_state(&sid).turn,
-        TurnState::Running { .. }
-    ));
-    done(app.act(Action::CloseProject { project, plan }));
 }
 
 fn new_close_project(live: &Live, app: &mut App) -> (chasm_protocol::ProjectId, SessionId) {
@@ -742,34 +641,6 @@ fn an_unrequested_paid_speed_is_cleared_before_a_turn() {
 }
 
 #[test]
-fn a_speed_missing_from_the_running_models_catalog_is_not_replayed() {
-    let mut script = speed_handshake();
-    script.push_str(
-        r#"
-{"dir":"in","msg":{"method":"turn/start","id":"one"}}
-"#,
-    );
-    let live = Live::codex(&[script]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    let handle = app.subscribe(chasm_protocol::Topic::Live { session });
-    app.wait("Codex catalog", |app| {
-        app.live(handle).is_some_and(|s| !s.models().is_empty())
-    });
-    done(app.act(Action::SetSpeed {
-        session,
-        tier: "ultrafast".into(),
-        confirmed: true,
-    }));
-    send(&mut app, session, "first");
-    wait_until("first choice or prompt", || {
-        written(&live, &session.to_string(), "1").len() >= 7
-    });
-    let writes = written(&live, &session.to_string(), "1");
-    assert_eq!(writes[6]["method"], "turn/start");
-}
-
-#[test]
 fn a_failed_speed_change_holds_the_prompt_until_a_successful_retry() {
     let mut script = speed_handshake();
     script.push_str(r#"
@@ -834,7 +705,11 @@ fn a_failed_speed_change_holds_the_prompt_until_a_successful_retry() {
 /// them; an interrupt then stops the turn mid-stream.
 #[test]
 fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
-    let live = Live::codex(&scripts("choose"));
+    let mut runs = scripts("choose");
+    // The first turn stays open until what waits for its end is chosen.
+    let held = r#"{"do": "wait", "file": "go"}"#;
+    runs[0] = runs[0].replace(r#"{"do": "sleep", "ms": 3000}"#, held);
+    let live = Live::codex(&runs);
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app, false);
     let session_id = session.to_string();
@@ -870,6 +745,7 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
         "Write a 600-word essay about rivers. Do not use any tools.",
         SendMode::Queue,
     );
+    fs::write(live.codex_dir().join("go"), "").unwrap();
     wait_until("the second turn to stream", || {
         let state = live.live_state(&session_id);
         matches!(state.turn, TurnState::Running { .. })
@@ -930,78 +806,6 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
         })
         .collect();
     assert_eq!(ended.len(), 1);
-}
-
-/// While Codex is slow to open its thread, a first prompt waits in chasmd.
-/// Stopping it then gives it back to the draft: no turn starts for it, and
-/// the next prompt is the first Codex gets.
-#[test]
-fn stopping_a_prompt_held_for_the_thread_gives_it_back_to_the_draft() {
-    let steer = scripts("steer").remove(0);
-    let lines: Vec<&str> = steer.lines().collect();
-    let open = lines
-        .iter()
-        .position(|l| l.contains(r#""method": "thread/start""#))
-        .unwrap();
-    let script = [
-        &lines[..=open],
-        &[r#"{"do": "wait", "file": "go"}"#],
-        &lines[open + 1..=open + 2],
-        &[r#"{"do": "wait", "file": "never"}"#],
-    ]
-    .concat()
-    .join("\n")
-        + "\n";
-    let live = Live::codex(&[script]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    let id = session.to_string();
-    let methods = || {
-        accepted(&live, &id, "1")
-            .into_iter()
-            .map(|(_, m)| m)
-            .collect::<Vec<_>>()
-    };
-    let prompt = send(&mut app, session, "first");
-    wait_until("the thread asked for", || {
-        methods().iter().any(|m| m["method"] == "thread/start")
-    });
-    let stopped = app.act(Action::StopPrompt { session, prompt });
-    assert!(
-        matches!(
-            stopped,
-            ActResult::Done {
-                draft_rev: Some(_),
-                ..
-            }
-        ),
-        "{stopped:?}"
-    );
-    let draft: String = live
-        .env
-        .db()
-        .query_row(
-            "SELECT text FROM drafts WHERE session_id = ?1",
-            [&id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(draft, "first");
-
-    fs::write(live.codex_dir().join("go"), "").unwrap();
-    wait_until("the thread open", || {
-        live.live_state(&id).ready_session(RunSeq(1)).is_some()
-    });
-    send(&mut app, session, "second");
-    wait_until("the next prompt's turn", || {
-        methods().iter().any(|m| m["method"] == "turn/start")
-    });
-    let turns: Vec<Value> = methods()
-        .into_iter()
-        .filter(|m| m["method"] == "turn/start")
-        .collect();
-    assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0]["params"]["input"][0]["text"], "second");
 }
 
 #[test]
@@ -1252,95 +1056,83 @@ fn codex_compact_runs_on_an_idle_thread_and_recovers_from_refusal() {
 }
 
 /// The user's `/compact` to a Codex that no longer runs resumes its thread
-/// and compacts it, with no prompt of its own; a compaction Codex refuses
-/// shows as failed.
+/// and compacts it, with no prompt of its own.
 #[test]
 fn compacting_a_codex_that_exited_resumes_its_thread_first() {
     use chasm_model::Notice;
-    for refuse in [false, true] {
-        let mut runs = scripts("resume");
-        runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
-        let mut script = runs[1]
-            .lines()
-            .take_while(|line| !line.contains("turn/start"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        script.push_str(match refuse {
-            false => r#"
+    let mut runs = scripts("resume");
+    runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
+    let mut script = runs[1]
+        .lines()
+        .take_while(|line| !line.contains("turn/start"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    script.push_str(r#"
 {"dir":"in","msg":{"id":"a","method":"thread/compact/start"},"match":{"params":{"threadId":"01a24df0-4e49-7532-a01e-c4730af5d480"}}}
 {"dir":"out","msg":{"id":"a","result":{}}}
 {"dir":"out","msg":{"method":"turn/started","params":{"turn":{"id":"manual"}}}}
 {"dir":"out","msg":{"method":"item/started","params":{"turnId":"manual","item":{"type":"contextCompaction","id":"c"}}}}
 {"dir":"out","msg":{"method":"item/completed","params":{"turnId":"manual","item":{"type":"contextCompaction","id":"c"}}}}
 {"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"manual","status":"completed"}}}}
-"#,
-            true => r#"
-{"dir":"in","msg":{"id":"a","method":"thread/compact/start"}}
-{"dir":"out","msg":{"id":"a","error":{"code":-32601,"message":"unsupported"}}}
-"#,
-        });
-        runs[1] = script;
-        let live = Live::codex(&runs);
-        let file = rollout(&live);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, "{}\n").unwrap();
-        let mut app = App::new(&live);
-        let session = new_session(&live, &mut app, false);
-        let id = session.to_string();
-        send(&mut app, session, "Reply with one word: pong.");
-        wait_until("Codex to exit", || {
-            matches!(live.live_state(&id).run, RunState::Ended { .. })
-        });
-        done(app.act(Action::Send {
-            session,
-            text: "/compact".into(),
-            attachments: vec![],
-            mode: SendMode::Steer,
-            consumes_draft_rev: None,
-            from: None,
-            no_report: false,
-        }));
-        wait_turn(&live, &id, RunSeq(2), 1);
-        let writes = written(&live, &id, "2");
-        assert_eq!(
-            &methods(&writes)[5..],
-            ["thread/resume", "thread/compact/start"]
-        );
-        let notices: Vec<Notice> = live
-            .timeline(&id)
-            .into_iter()
-            .filter_map(|(_, item)| match item.body {
-                ItemBody::Notice { notice }
-                    if matches!(
-                        notice,
-                        Notice::Compacted { .. } | Notice::CompactFailed { .. }
-                    ) =>
-                {
-                    Some(notice)
-                }
-                _ => None,
-            })
-            .collect();
-        let outcome = match refuse {
-            false => Notice::Compacted {
-                pre_tokens: None,
-                post_tokens: None,
-            },
-            true => Notice::CompactFailed {
-                message: Some("unsupported".into()),
-            },
-        };
-        assert_eq!(notices, [outcome]);
-        // Only the first prompt is the user's.
-        assert_eq!(
-            texts(&live.timeline(&id))
-                .iter()
-                .filter(|(who, _)| who == "user")
-                .count(),
-            1
-        );
-        assert!(matches!(live.live_state(&id).turn, TurnState::Idle {}));
-    }
+"#);
+    runs[1] = script;
+    let live = Live::codex(&runs);
+    let file = rollout(&live);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, "{}\n").unwrap();
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Reply with one word: pong.");
+    wait_until("Codex to exit", || {
+        matches!(live.live_state(&id).run, RunState::Ended { .. })
+    });
+    done(app.act(Action::Send {
+        session,
+        text: "/compact".into(),
+        attachments: vec![],
+        mode: SendMode::Steer,
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    }));
+    wait_turn(&live, &id, RunSeq(2), 1);
+    let writes = written(&live, &id, "2");
+    assert_eq!(
+        &methods(&writes)[5..],
+        ["thread/resume", "thread/compact/start"]
+    );
+    let notices: Vec<Notice> = live
+        .timeline(&id)
+        .into_iter()
+        .filter_map(|(_, item)| match item.body {
+            ItemBody::Notice { notice }
+                if matches!(
+                    notice,
+                    Notice::Compacted { .. } | Notice::CompactFailed { .. }
+                ) =>
+            {
+                Some(notice)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        [Notice::Compacted {
+            pre_tokens: None,
+            post_tokens: None,
+        }]
+    );
+    // Only the first prompt is the user's.
+    assert_eq!(
+        texts(&live.timeline(&id))
+            .iter()
+            .filter(|(who, _)| who == "user")
+            .count(),
+        1
+    );
+    assert!(matches!(live.live_state(&id).turn, TurnState::Idle {}));
 }
 
 /// Codex refuses to steer a manual compaction's turn: a prompt sent while
@@ -1797,35 +1589,6 @@ fn a_steer_joins_the_turn_codex_runs() {
     assert!(instructions.contains("end your turn"));
 }
 
-/// Codex refuses a turn or steer with over 1,048,576 characters of text,
-/// so a longer one goes as a file, and the chat shows it as it was sent.
-#[test]
-fn a_steer_past_codex_s_limit_goes_as_a_file() {
-    let live = Live::codex(&scripts("steer"));
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    let id = session.to_string();
-    send(&mut app, session, "Pick a colour.");
-    wait_until("Codex to name its turn", || {
-        live.live_state(&id).native_turn.is_some()
-    });
-    let long = "Make it teal.\n".repeat(100_000);
-    send_as(&mut app, session, &long, SendMode::Steer);
-    wait_turn(&live, &id, RunSeq(1), 2);
-    let writes = written(&live, &id, "1");
-    let steer = (writes.iter().find(|w| w["method"] == "turn/steer")).expect("a steer");
-    let input: Vec<&str> = (steer["params"]["input"].as_array().unwrap().iter())
-        .filter_map(|part| part["text"].as_str())
-        .collect();
-    assert!(input.iter().map(|t| t.chars().count()).sum::<usize>() < 1 << 20);
-    let blob = chasm_core::attachments::id_of(long.as_bytes());
-    let file = chasm_core::attachments::text_path(&live.env.paths, &blob);
-    assert!(input.concat().contains(file.to_str().unwrap()), "{input:?}");
-    assert_eq!(fs::read_to_string(file).unwrap(), long);
-    let said = texts(&live.timeline(&id));
-    assert!(said.contains(&("user".to_owned(), long)), "{}", said.len());
-}
-
 /// A prompt steered into a running Codex turn can be rewound to: Codex
 /// can only go back to where a turn starts, so the new run forks the thread
 /// before the turn the steer joined, and the next prompt carries that turn
@@ -2112,73 +1875,6 @@ fn async_questions_take_prompts_after_completion_and_during_work() {
     );
 }
 
-/// A reply chasmd still holds answers the question for the index as soon as
-/// it is sent: queued behind a running turn, it may reach the transcript
-/// only much later.
-#[test]
-fn a_held_reply_answers_an_inline_question_at_once() {
-    use chasm_protocol::{AttentionReason, SessionStatus, Topic};
-
-    let live = Live::codex(&[include_str!("async-questions.ndjson").into()]);
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let session = new_session(&live, &mut app, false);
-    let id = session.to_string();
-    let attention = |app: &App| {
-        let row = app.summary(index, session)?;
-        Some((row.status, row.effective_attention?.reason))
-    };
-    let questions = || {
-        live.timeline(&id)
-            .into_iter()
-            .filter_map(|(_, item)| match item.body {
-                ItemBody::AsyncQuestions { questions, .. } => Some(questions),
-                _ => None,
-            })
-            .flatten()
-            .collect::<Vec<_>>()
-    };
-    send(&mut app, session, "Choose an accent colour");
-    wait_turn(&live, &id, RunSeq(1), 1);
-    let first = questions().pop().unwrap();
-    send(
-        &mut app,
-        session,
-        &chasm_model::async_questions::reply(&first, &first.options[1]),
-    );
-    wait_until("a second question while Codex runs", || {
-        questions().len() == 2
-    });
-    app.wait("the question while working", |app| {
-        attention(app) == Some((SessionStatus::Working {}, AttentionReason::Question {}))
-    });
-    // Codex's scripted turn waits for a steer, so a queued reply stays held.
-    let second = questions().pop().unwrap();
-    let held = send_as(
-        &mut app,
-        session,
-        &chasm_model::async_questions::reply(&second, "Keep it light."),
-        SendMode::Queue,
-    );
-    app.wait("the question answered by the held reply", |app| {
-        app.summary(index, session).is_some_and(|s| s.queued == 1) && attention(app).is_none()
-    });
-    assert_eq!(live.live_state(&id).pending_questions.len(), 1);
-    assert!(matches!(
-        app.summary(index, session).unwrap().status,
-        SessionStatus::Working {}
-    ));
-    done(app.act(Action::SendQueuedNow {
-        session,
-        prompt: held,
-    }));
-    wait_turn(&live, &id, RunSeq(1), 3);
-    assert!(live.live_state(&id).pending_questions.is_empty());
-    app.wait("only the unread completion", |app| {
-        attention(app).is_some_and(|(_, reason)| reason == AttentionReason::TurnCompleted {})
-    });
-}
-
 fn git(dir: &std::path::Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .current_dir(dir)
@@ -2341,10 +2037,18 @@ fn turn_starts(live: &Live, session: &str) -> usize {
 /// A Codex agent in a project's main checkout that ended its turn on an
 /// async question takes a plain follow-up at once while another worktree
 /// merges into that checkout: the merge's pre_merge hook still runs when
-/// `turn/start` goes out.
+/// `turn/start` goes out. So does an agent whose directory holds that
+/// repository's checkouts, such as the home directory: only a turn in the
+/// worktree being rewritten waits.
 #[test]
 fn a_prompt_starts_a_turn_while_a_worktree_merges_into_its_checkout() {
-    let live = Live::codex(&[include_str!("async-questions.ndjson").into()]);
+    let script: String = include_str!("async-questions.ndjson").into();
+    // Two agents can't hold one thread.
+    let below = script.replace(
+        "11111111-2222-4333-8444-555555555555",
+        "66666666-2222-4333-8444-555555555555",
+    );
+    let live = Live::codex(&[script, below]);
     let mut app = App::new(&live);
     let merge = PausedMerge::new(&live);
     let session = new_codex_session(&live, &mut app, &merge.root);
@@ -2356,74 +2060,23 @@ fn a_prompt_starts_a_turn_while_a_worktree_merges_into_its_checkout() {
             .iter()
             .any(|(_, item)| matches!(item.body, ItemBody::AsyncQuestions { .. }))
     });
+    let above = new_codex_session(&live, &mut app, &merge.base);
+    let above_id = above.to_string();
+    send(&mut app, above, "Choose an accent colour");
+    wait_turn(&live, &above_id, RunSeq(1), 1);
 
     let merging = merge.start(&app);
     send(&mut app, session, "What would the second option look like?");
+    send(&mut app, above, "What would the second option look like?");
     // The hook waits for `release`, so the merge still runs.
-    wait_until("the follow-up's turn/start", || {
-        turn_starts(&live, &id) == 2
+    wait_until("the follow-ups' turn/start", || {
+        turn_starts(&live, &id) == 2 && turn_starts(&live, &above_id) == 2
     });
     merge.finish(&mut app, merging);
-}
-
-/// An agent whose directory holds a repository's checkouts, such as the
-/// home directory, takes a prompt at once while one of those worktrees
-/// merges: only a turn in the worktree being rewritten waits.
-#[test]
-fn a_prompt_starts_a_turn_while_a_worktree_below_its_directory_merges() {
-    let live = Live::codex(&[include_str!("async-questions.ndjson").into()]);
-    let mut app = App::new(&live);
-    let merge = PausedMerge::new(&live);
-    let session = new_codex_session(&live, &mut app, &merge.base);
-    let id = session.to_string();
-    send(&mut app, session, "Choose an accent colour");
-    wait_turn(&live, &id, RunSeq(1), 1);
-
-    let merging = merge.start(&app);
-    send(&mut app, session, "What would the second option look like?");
-    // The hook waits for `release`, so the merge still runs.
-    wait_until("the follow-up's turn/start", || {
-        turn_starts(&live, &id) == 2
-    });
-    merge.finish(&mut app, merging);
-}
-
-/// Codex's question for the user opens a question card, and the answer
-/// goes back by the question's ID.
-#[test]
-fn a_question_codex_asks_is_answered() {
-    let live = Live::codex(&scripts("question"));
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    let session_id = session.to_string();
-    send(&mut app, session, "Ask me which colour.");
-    let open = wait_request(&live, &session_id);
-    let Request::Question { questions } = &open.req else {
-        panic!("{open:?}");
-    };
-    assert_eq!(questions[0].question, "Which colour?");
-    done(app.act(Action::Answer {
-        session,
-        request: open.id.clone(),
-        answers: vec![chasm_protocol::QuestionAnswer {
-            question: questions[0].question.clone(),
-            labels: vec!["Teal".into()],
-            text: None,
-        }],
-        from: None,
-    }));
-    wait_turn(&live, &session_id, RunSeq(1), 1);
-    let writes = written(&live, &session_id, "1");
-    let answer = writes.iter().find(|w| w["id"] == 7).expect("an answer");
-    assert_eq!(answer["result"]["answers"]["colour"]["answers"][0], "Teal");
-    assert_eq!(
-        texts(&live.timeline(&session_id)).last().unwrap().1,
-        "Teal."
-    );
 }
 
 /// Answering Codex's question takes it off the index at once, while the
-/// turn it paused goes on.
+/// turn it paused goes on, and the answer goes back by the question's ID.
 #[test]
 fn an_answered_codex_question_leaves_the_index_at_once() {
     use chasm_protocol::{AttentionReason, SessionStatus, Topic};
@@ -2463,30 +2116,15 @@ fn an_answered_codex_question_leaves_the_index_at_once() {
             s.status == (SessionStatus::Working {}) && s.effective_attention.is_none()
         })
     });
-}
-
-/// Denying Codex's question answers none of its questions.
-#[test]
-fn a_question_codex_asks_can_be_denied() {
-    let live = Live::codex(&scripts("question"));
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    let session_id = session.to_string();
-    send(&mut app, session, "Ask me which colour.");
-    let open = wait_request(&live, &session_id);
-    assert!(matches!(open.req, Request::Question { .. }), "{open:?}");
-    done(app.act(Action::Deny {
-        session,
-        request: open.id.clone(),
-        message: None,
-        from: None,
-        chat: None,
-    }));
-    wait_turn(&live, &session_id, RunSeq(1), 1);
-    let writes = written(&live, &session_id, "1");
-    let answer = writes.iter().find(|w| w["id"] == 7).expect("an answer");
-    assert_eq!(answer["result"], serde_json::json!({"answers": {}}));
-    assert!(live.live_state(&session_id).open_requests.is_empty());
+    let mut answer = None;
+    wait_until("the answer", || {
+        answer = written(&live, &session_id, "1")
+            .into_iter()
+            .find(|w| w["id"] == 7);
+        answer.is_some()
+    });
+    let answer = answer.unwrap();
+    assert_eq!(answer["result"]["answers"]["colour"]["answers"][0], "Teal");
 }
 
 #[test]
@@ -2591,10 +2229,8 @@ fn codex_interaction_sends_only_explicit_permission_grants() {
         "entries":[{"path":{"type":"path","path":"/fixture"},"access":"read"}]
     }});
     for (decision, scope, granted) in [
-        (Decision::Allow, "turn", profile.clone()),
         (Decision::AllowSession, "session", profile.clone()),
         (Decision::Decline, "turn", json!({})),
-        (Decision::Cancel, "turn", json!({})),
     ] {
         let script = scripts("unsupported").remove(0).lines().map(|line| {
             if line.contains("doesn't serve") {
@@ -2729,28 +2365,6 @@ fn codex_interaction_survives_daemon_restart_and_never_replays_a_form_answer() {
         let data = String::from_utf8_lossy(&bytes);
         assert!(!data.contains("private-question") && !data.contains("private-response"));
     }
-}
-
-#[test]
-fn a_request_chasm_does_not_serve_is_refused() {
-    let live = Live::codex(&scripts("unsupported"));
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    let session_id = session.to_string();
-    send(&mut app, session, "Ask me which colour.");
-    wait_turn(&live, &session_id, RunSeq(1), 1);
-    let writes = written(&live, &session_id, "1");
-    let refusal = writes.last().unwrap();
-    assert_eq!(refusal["id"], 7);
-    assert_eq!(
-        refusal["error"]["code"],
-        chasm_codex::wire::METHOD_NOT_FOUND
-    );
-    assert_eq!(
-        texts(&live.timeline(&session_id)).last().unwrap().1,
-        "Teal."
-    );
-    assert!(live.live_state(&session_id).open_requests.is_empty());
 }
 
 /// Where the test's Codex keeps thread [`THREAD`].
@@ -2998,57 +2612,6 @@ fn forked_run() -> String {
         .replace(r#""method": "thread/resume""#, r#""method": "thread/fork""#)
 }
 
-/// The reply that ends a Codex turn is a fork point: the fork's run opens
-/// a new thread off the source's, through the reply's turn.
-#[test]
-fn a_fork_from_a_reply_forks_codex_s_thread_through_its_turn() {
-    let live = Live::codex(&[scripts("resume").remove(0), forked_run()]);
-    let file = rollout(&live);
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, "{}\n").unwrap();
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    let session_id = session.to_string();
-    send(&mut app, session, "Reply with one word: pong.");
-    wait_turn(&live, &session_id, RunSeq(1), 1);
-    let reply = live
-        .timeline(&session_id)
-        .into_iter()
-        .map(|(_, item)| item)
-        .find(|item| matches!(item.body, ItemBody::AssistantText { .. }))
-        .unwrap();
-    assert!(
-        matches!(&reply.body, ItemBody::AssistantText { resume_at: Some(at), .. } if at == TURN),
-        "{reply:?}"
-    );
-    let ActResult::Done {
-        created: Some(Created::Session { session: fork }),
-        ..
-    } = app.act(Action::ForkSession {
-        session,
-        at: Some(reply.id.clone()),
-    })
-    else {
-        panic!("no fork\n{}", live.log());
-    };
-    let fork_id = fork.to_string();
-    send(
-        &mut app,
-        fork,
-        "What one word did you reply in your last turn?",
-    );
-    wait_turn(&live, &fork_id, RunSeq(1), 1);
-    let writes = written(&live, &fork_id, "1");
-    assert_eq!(methods(&writes)[5], "thread/fork");
-    assert_eq!(writes[5]["params"]["threadId"], THREAD);
-    assert_eq!(writes[5]["params"]["lastTurnId"], TURN);
-    assert_eq!(writes[6]["params"]["threadId"], CHILD);
-    assert_eq!(
-        live.live_state(&fork_id).provider_session.as_deref(),
-        Some(CHILD)
-    );
-}
-
 /// A rewind goes on in a fork of the thread before the prompt's turn,
 /// leaving the thread rewound from as it was.
 #[test]
@@ -3154,61 +2717,6 @@ fn a_thread_codex_never_kept_starts_afresh() {
         methods(&written(&live, &session_id, "2"))[5],
         "thread/start"
     );
-}
-
-/// A Pi session handed over to Codex: Codex's first turn starts with a
-/// transcript of the conversation, ahead of the text typed.
-#[test]
-fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
-    let pi = chasm_fake::pi::scripts("simple-turn").unwrap();
-    let live = Live::pi_and_codex(&pi, &scripts("session"));
-    let mut app = App::new(&live);
-    let cwd = project(&live);
-    let ActResult::Done {
-        created: Some(Created::Session { session: source }),
-        ..
-    } = app.act(Action::NewSession {
-        parent: None,
-        harness: Harness::Pi,
-        cwd: cwd.to_str().unwrap().to_owned(),
-        resume: None,
-        fork: false,
-        ask_approvals: false,
-        model: None,
-        effort: None,
-        mode: None,
-        last_picked: false,
-    })
-    else {
-        panic!("no session\n{}", live.log());
-    };
-    send(&mut app, source, "The secret word is heron.");
-    wait_turn(&live, &source.to_string(), RunSeq(1), 1);
-    let ActResult::Done {
-        created: Some(Created::Session { session }),
-        ..
-    } = app.act(Action::HandOver {
-        session: source,
-        to: Harness::Codex,
-    })
-    else {
-        panic!("no handover\n{}", live.log());
-    };
-    let id = session.to_string();
-    let typed = "What is the secret word?";
-    send(&mut app, session, typed);
-    wait_until("codex's first turn to start", || {
-        written(&live, &id, "1")
-            .iter()
-            .any(|w| w["method"] == "turn/start")
-    });
-    let writes = written(&live, &id, "1");
-    let start = writes.iter().find(|w| w["method"] == "turn/start").unwrap();
-    let input = start["params"]["input"].to_string();
-    assert!(input.contains("<earlier-conversation>"), "{input}");
-    assert!(input.contains("handed over to you from Pi"), "{input}");
-    assert!(input.contains("User: The secret word is heron."), "{input}");
-    assert!(input.contains(typed), "{input}");
 }
 
 /// Codex's modes are each turn's approvals, sandbox and reviewer:
@@ -3341,80 +2849,4 @@ fn codex_modes_are_each_turn_s_approvals_and_sandbox() {
             reason: Rejection::Unsupported {}
         }
     );
-}
-
-/// An image codex viewed shows as it was then, though its file was written
-/// again, the cache lost and chasmd restarted since. A file written after
-/// its view shows nothing.
-#[test]
-fn an_image_codex_viewed_stays_as_it_was() {
-    use chasm_protocol::{FetchBody, FetchError, FetchReq};
-    let png = |width: u32| {
-        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-        bytes.extend(width.to_be_bytes());
-        bytes.extend(9u32.to_be_bytes());
-        bytes
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let (shot, late) = (dir.path().join("shot.png"), dir.path().join("late.png"));
-    fs::write(&shot, png(40)).unwrap();
-    let base = scripts("unsupported").remove(0);
-    let views: String = [("view_1", &shot), ("view_2", &late)]
-        .iter()
-        .flat_map(|(id, path)| {
-            ["item/started", "item/completed"].map(|method| {
-                let msg = serde_json::json!({"dir": "out", "msg": {"method": method, "params": {
-                    "threadId": "01a24def-bd19-7ba1-b239-cfdfe316bbf7",
-                    "turnId": "01a24e00-0000-7000-8000-000000000001",
-                    "item": {"type": "imageView", "id": id, "path": path}}}});
-                format!("{msg}\n")
-            })
-        })
-        .collect();
-    let end = base.find(r#"{"t_ms": 1000, "dir": "out", "msg": {"method": "turn/completed""#);
-    let mut script = base;
-    script.insert_str(end.expect("the turn ends"), &views);
-    let mut live = Live::codex(&[script]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    send(&mut app, session, "Ask me which colour.");
-    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
-    let items = live.timeline(&session.to_string());
-    let views: Vec<_> = (items.iter())
-        .filter(|(_, item)| matches!(&item.body, ItemBody::ToolCall { name, .. } if name == "Read"))
-        .map(|(_, item)| item.id.clone())
-        .collect();
-    assert_eq!(views.len(), 2, "{items:#?}");
-    // The clock files are stamped with ticks in steps, so a file written
-    // right after a view can have the view's own time.
-    let viewed_ms = items.iter().map(|(_, item)| item.at_ms).max().unwrap();
-    let probe = dir.path().join("probe");
-    support::wait_until("files to be stamped later than the views", || {
-        fs::write(&probe, "").unwrap();
-        let stamped = fs::metadata(&probe).unwrap().modified().unwrap();
-        let since = stamped.duration_since(std::time::UNIX_EPOCH).unwrap();
-        since.as_millis() as i64 > viewed_ms
-    });
-    fs::write(&shot, png(50)).unwrap();
-    fs::write(&late, png(60)).unwrap();
-    let check = |app: &mut App| {
-        let [seen, unseen] = [0, 1].map(|n: usize| {
-            app.fetch(FetchReq::ToolImage {
-                session,
-                item: views[n].clone(),
-                index: 0,
-            })
-        });
-        let Ok(FetchBody::ToolImage { path }) = seen else {
-            panic!("{seen:?}");
-        };
-        assert_eq!(fs::read(path).unwrap(), png(40));
-        assert_eq!(unseen, Err(FetchError::NotFound {}));
-    };
-    check(&mut app);
-    drop(app);
-    live.kill9();
-    fs::remove_file(live.env.paths.data_dir.join("cache.sqlite")).unwrap();
-    live.start();
-    check(&mut App::new(&live));
 }

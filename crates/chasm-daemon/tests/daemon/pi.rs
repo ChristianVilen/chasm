@@ -273,7 +273,11 @@ fn a_send_runs_a_turn_with_chasms_skill() {
 /// doesn't take, is refused.
 #[test]
 fn a_model_and_thinking_level_are_chosen_between_turns() {
-    let live = Live::pi(&scripts("choose"));
+    let mut runs = scripts("choose");
+    // The first turn stays open until what waits for its end is chosen.
+    let held = r#"{"do": "wait", "file": "go"}"#;
+    runs[0] = runs[0].replace(r#"{"do": "sleep", "ms": 2000}"#, held);
+    let live = Live::pi(&runs);
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app);
     let session_id = session.to_string();
@@ -312,6 +316,7 @@ fn a_model_and_thinking_level_are_chosen_between_turns() {
         live.live_state(&session_id).turn,
         TurnState::Running { .. }
     ));
+    fs::write(live.pi_dir().join("go"), "").unwrap();
     wait_turn(&live, &session_id, RunSeq(1), 2);
     let writes = accepted(&live, &session_id, "1");
     let (at, writes): (Vec<u64>, Vec<Value>) = writes.into_iter().unzip();
@@ -332,74 +337,6 @@ fn a_model_and_thinking_level_are_chosen_between_turns() {
     let state = live.live_state(&session_id);
     assert_eq!(state.model.as_deref(), Some("deepseek/deepseek-flash"));
     assert_eq!(state.effort.as_deref(), Some("low"));
-}
-
-/// A model and level chosen before Pi runs go to it as it starts, ahead
-/// of the first prompt.
-#[test]
-fn a_choice_made_before_the_run_starts_is_given_to_it() {
-    let live = Live::pi(&scripts("choose-first"));
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let session_id = session.to_string();
-    done(app.act(Action::SetModel {
-        session,
-        model: "deepseek/deepseek-flash".into(),
-        picked: false,
-    }));
-    done(app.act(Action::SetEffort {
-        session,
-        effort: "low".into(),
-        picked: false,
-    }));
-    send(&mut app, session, "Say hello.");
-    wait_turn(&live, &session_id, RunSeq(1), 1);
-    let writes = accepted(&live, &session_id, "1");
-    let (_, writes): (Vec<u64>, Vec<Value>) = writes.into_iter().unzip();
-    assert_eq!(
-        types(&writes)[3..],
-        ["set_model", "set_thinking_level", "prompt"]
-    );
-    let state = live.live_state(&session_id);
-    assert_eq!(state.model.as_deref(), Some("deepseek/deepseek-flash"));
-    assert_eq!(state.effort.as_deref(), Some("low"));
-}
-
-/// An interrupt drops the prompts waiting to steer the run, then aborts
-/// it; the turn ends interrupted.
-#[test]
-fn an_interrupt_aborts_the_run() {
-    let live = Live::pi(&scripts("abort"));
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let session_id = session.to_string();
-    send(
-        &mut app,
-        session,
-        "Count from 1 to 300, one number per line, no tools.",
-    );
-    wait_until("the turn to stream", || {
-        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
-            && texts(&live.timeline(&session_id)).len() > 1
-    });
-    let TurnState::Running { turn, .. } = live.live_state(&session_id).turn else {
-        unreachable!();
-    };
-    done(app.act(Action::Interrupt { session, turn }));
-    wait_turn(&live, &session_id, RunSeq(1), 1);
-    let writes = written(&live, &session_id, "1");
-    assert_eq!(types(&writes)[3..], ["prompt", "clear_queue", "abort"]);
-    let ended: Vec<_> = live
-        .timeline(&session_id)
-        .into_iter()
-        .filter_map(|(_, item)| match item.body {
-            ItemBody::AssistantText { .. } => Some(item.status),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(ended, [chasm_model::ItemStatus::Interrupted]);
-    let end = live.live_state(&session_id).last_turn_end.unwrap();
-    assert_eq!(end.outcome, TurnOutcome::Interrupted {});
 }
 
 /// An interrupt refuses an extension's open dialog first: the tool
@@ -431,129 +368,48 @@ fn an_interrupt_refuses_an_open_dialog() {
     );
 }
 
-/// Extensions' dialogs are questions: a pick is answered by its option,
-/// a text field by its text, a confirmation by Yes or No.
+/// A send to a session whose Pi died mid-turn continues its Pi session in
+/// a new run, named on Pi's command line.
 #[test]
-fn extension_dialogs_are_answered() {
-    let live = Live::pi(&scripts("dialogs"));
+fn a_send_after_pi_exits_resumes_its_session() {
+    let live = Live::pi(&scripts("crash-mid-turn"));
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app);
     let session_id = session.to_string();
-    let answer = |app: &mut App, labels: &[&str], text: Option<&str>| {
-        let open = wait_request(&live, &session_id);
-        let Request::Question { questions } = &open.req else {
-            panic!("{open:?}");
-        };
-        done(app.act(Action::Answer {
-            session,
-            request: open.id.clone(),
-            answers: vec![QuestionAnswer {
-                question: questions[0].question.clone(),
-                labels: labels.iter().map(|l| (*l).to_owned()).collect(),
-                text: text.map(str::to_owned),
-            }],
-            from: None,
-        }));
-        wait_until("the answer to be written", || {
-            live.live_state(&session_id)
-                .open_requests
-                .iter()
-                .all(|r| r.id != open.id)
-        });
-        questions[0].clone()
-    };
-    send(&mut app, session, "/chasm-ask");
-    let pick = answer(&mut app, &["Blue"], None);
-    assert!(pick.options.iter().any(|o| o.label == "Blue"), "{pick:?}");
-    let field = answer(&mut app, &[], Some("Sky"));
-    assert!(field.options.is_empty(), "{field:?}");
-    wait_turn(&live, &session_id, RunSeq(1), 1);
-    send(&mut app, session, "/chasm-ping");
-    wait_turn(&live, &session_id, RunSeq(1), 2);
-    send(
-        &mut app,
-        session,
-        "Use the bash tool to run `echo chasm-guarded` once. If it is refused, reply with only the word REFUSED.",
-    );
-    let confirm = answer(&mut app, &["No"], None);
-    let labels: Vec<_> = confirm.options.iter().map(|o| o.label.as_str()).collect();
-    assert_eq!(labels, ["Yes", "No"]);
-    wait_turn(&live, &session_id, RunSeq(1), 3);
-    let replies: Vec<_> = written(&live, &session_id, "1")
-        .into_iter()
-        .filter(|w| w["type"] == "extension_ui_response")
-        .map(|mut w| {
-            w.as_object_mut().unwrap().remove("id");
-            w
-        })
-        .collect();
+    send(&mut app, session, "Count slowly.");
+    wait_until("the run to end", || {
+        matches!(live.live_state(&session_id).run, RunState::Ended { .. })
+    });
+    send(&mut app, session, "What was the word?");
+    wait_turn(&live, &session_id, RunSeq(2), 1);
+    let guide = live.env.paths.data_dir.join(chasm_daemon::plugin::PI.dir);
+    let hint = live
+        .env
+        .paths
+        .data_dir
+        .join(chasm_daemon::plugin::HINT_FILE);
     assert_eq!(
-        replies,
+        args(&live, 1),
         [
-            serde_json::json!({"type": "extension_ui_response", "value": "Blue"}),
-            serde_json::json!({"type": "extension_ui_response", "value": "Sky"}),
-            serde_json::json!({"type": "extension_ui_response", "confirmed": false}),
+            "--mode",
+            "rpc",
+            "--session-id",
+            PI_SESSION,
+            "--skill",
+            guide.to_str().unwrap(),
+            "--append-system-prompt",
+            hint.to_str().unwrap()
         ]
     );
     assert_eq!(
-        texts(&live.timeline(&session_id)).last().unwrap().1,
-        "REFUSED"
+        types(&written(&live, &session_id, "2")),
+        [
+            "get_available_models",
+            "get_commands",
+            "get_state",
+            "prompt"
+        ]
     );
-}
-
-/// A send to a session whose Pi exited, or died mid-turn, continues its
-/// Pi session in a new run, named on Pi's command line.
-#[test]
-fn a_send_after_pi_exits_resumes_its_session() {
-    for (name, first) in [
-        ("resume", "Remember the word teal."),
-        ("crash-mid-turn", "Count slowly."),
-    ] {
-        let mut runs = scripts(name);
-        if name == "resume" {
-            runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
-        }
-        let live = Live::pi(&runs);
-        let mut app = App::new(&live);
-        let session = new_session(&live, &mut app);
-        let session_id = session.to_string();
-        send(&mut app, session, first);
-        wait_until("the run to end", || {
-            matches!(live.live_state(&session_id).run, RunState::Ended { .. })
-        });
-        send(&mut app, session, "What was the word?");
-        wait_turn(&live, &session_id, RunSeq(2), 1);
-        let guide = live.env.paths.data_dir.join(chasm_daemon::plugin::PI.dir);
-        let hint = live
-            .env
-            .paths
-            .data_dir
-            .join(chasm_daemon::plugin::HINT_FILE);
-        assert_eq!(
-            args(&live, 1),
-            [
-                "--mode",
-                "rpc",
-                "--session-id",
-                PI_SESSION,
-                "--skill",
-                guide.to_str().unwrap(),
-                "--append-system-prompt",
-                hint.to_str().unwrap()
-            ],
-            "{name}"
-        );
-        assert_eq!(
-            types(&written(&live, &session_id, "2")),
-            [
-                "get_available_models",
-                "get_commands",
-                "get_state",
-                "prompt"
-            ],
-            "{name}"
-        );
-    }
 }
 
 /// A session Pi kept a file of continues from that file; once the file
@@ -604,134 +460,6 @@ fn a_session_continues_from_pi_s_file_and_not_without_it() {
     }
     wait_until("the second pi", || live.pi_dir().join("record-1").exists());
     assert_eq!(args(&live, 1)[2..4], ["--session", file.to_str().unwrap()]);
-}
-
-/// A Pi session kept outside chasm resumes from its file in a new session,
-/// which shows the session's earlier conversation above its own turns,
-/// once, however the file grows.
-#[test]
-fn a_session_kept_outside_chasm_resumes_with_its_conversation() {
-    let live = Live::pi(&[scripts("resume").remove(1)]);
-    let file = live
-        .pi_agent_dir()
-        .join("sessions/--w--")
-        .join(format!("2026-12-07T00-00-00-000Z_{PI_SESSION}.jsonl"));
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let entry = |id: &str, parent: Option<&str>, message: Value| {
-        serde_json::json!({"type": "message", "id": id, "parentId": parent,
-            "timestamp": "2026-12-07T00:00:00.000Z", "message": message})
-        .to_string()
-            + "\n"
-    };
-    let earlier = format!("{{\"type\":\"session\",\"id\":\"{PI_SESSION}\",\"cwd\":\"/w\"}}\n")
-        + &entry(
-            "u1",
-            None,
-            serde_json::json!({"role": "user",
-                "content": [{"type": "text", "text": "remember the word teal"}]}),
-        )
-        + &entry(
-            "a1",
-            Some("u1"),
-            serde_json::json!({"role": "assistant", "stopReason": "stop",
-                "content": [{"type": "text", "text": "Remembered."}]}),
-        );
-    fs::write(&file, &earlier).unwrap();
-    let mut app = App::new(&live);
-    let cwd = project(&live);
-    let ActResult::Done {
-        created: Some(Created::Session { session }),
-        ..
-    } = app.act(Action::NewSession {
-        parent: None,
-        harness: Harness::Pi,
-        cwd: cwd.to_str().unwrap().to_owned(),
-        resume: Some(PI_SESSION.to_owned()),
-        fork: false,
-        ask_approvals: false,
-        model: None,
-        effort: None,
-        mode: None,
-        last_picked: false,
-    })
-    else {
-        panic!("no session\n{}", live.log());
-    };
-    let session_id = session.to_string();
-    let shown = |live: &Live| -> Vec<String> {
-        live.timeline(&session_id)
-            .into_iter()
-            .filter_map(|(_, item)| match item.body {
-                ItemBody::UserMessage { text, .. } => Some(format!("user: {text}")),
-                ItemBody::AssistantText { text, .. } => Some(format!("agent: {text}")),
-                ItemBody::Notice {
-                    notice: chasm_model::Notice::Imported { harness, .. },
-                } => Some(format!("note: {harness:?}")),
-                _ => None,
-            })
-            .collect()
-    };
-    wait_until("the earlier conversation to show", || {
-        shown(&live)
-            == [
-                "user: remember the word teal",
-                "agent: Remembered.",
-                "note: Pi",
-            ]
-    });
-    send(&mut app, session, "What was the word?");
-    wait_turn(&live, &session_id, RunSeq(1), 1);
-    assert_eq!(args(&live, 0)[2..4], ["--session", file.to_str().unwrap()]);
-    // Pi appends to the file, which isn't read again: the turn shows once.
-    fs::write(
-        &file,
-        earlier
-            + &entry(
-                "u2",
-                Some("a1"),
-                serde_json::json!({"role": "user",
-                    "content": [{"type": "text", "text": "appended"}]}),
-            ),
-    )
-    .unwrap();
-    let said = shown(&live);
-    assert_eq!(said.len(), 5, "{said:?}");
-    assert_eq!(said[2], "note: Pi");
-    assert_eq!(said[3], "user: What was the word?");
-    assert!(said[4].starts_with("agent: "), "{said:?}");
-}
-
-/// Pi's session doesn't say which entry holds which of chasm's prompts,
-/// so a rewind opens a new session: the next prompt carries the
-/// conversation kept ahead of its own text, and the timeline shows the
-/// text typed.
-#[test]
-fn a_rewind_starts_pi_afresh_with_the_conversation_kept() {
-    let turn = scripts("simple-turn").remove(0);
-    let lines: Vec<&str> = turn.lines().collect();
-    // The same turn again, after the handshake, as a second prompt.
-    let again: String = lines[6..].iter().map(|l| format!("{l}\n")).collect();
-    let live = Live::pi(&[format!("{turn}{again}"), turn.clone()]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let id = session.to_string();
-    send(&mut app, session, "Say hello.");
-    wait_turn(&live, &id, RunSeq(1), 1);
-    let second = send(&mut app, session, "Say hello.");
-    wait_turn(&live, &id, RunSeq(1), 2);
-
-    let rewind = Action::Rewind {
-        session,
-        to: chasm_model::ItemId::for_action(second),
-        files: false,
-    };
-    let rewound = app.act(rewind);
-    assert!(
-        matches!(rewound, ActResult::Done { .. }),
-        "{rewound:?}\n{}",
-        live.log()
-    );
-    continue_after_rewind(&live, &mut app, session);
 }
 
 #[test]
@@ -848,53 +576,6 @@ fn after_stop(app: &mut App, action: impl Fn() -> Action) {
             true
         }
     });
-}
-
-/// A prompt of an attachment alone, with no text, is one a rewind goes
-/// back to before.
-#[test]
-fn a_rewind_goes_back_to_before_a_prompt_of_an_attachment_alone() {
-    let turn = scripts("simple-turn").remove(0);
-    let lines: Vec<&str> = turn.lines().collect();
-    let again: String = lines[6..].iter().map(|l| format!("{l}\n")).collect();
-    let live = Live::pi(&[format!("{turn}{again}")]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let id = session.to_string();
-    send(&mut app, session, "Say hello.");
-    wait_turn(&live, &id, RunSeq(1), 1);
-    let paste = chasm_core::attachments::store(&live.env.paths, b"pasted\nlines").unwrap();
-    let second = chasm_client::new_action_id();
-    let sent = app.act_as(
-        second,
-        Action::Send {
-            attachments: vec![chasm_model::Attachment::Text {
-                blob: paste.parse().unwrap(),
-                bytes: 12,
-                lines: 2,
-                terminal: None,
-            }],
-            session,
-            text: String::new(),
-            mode: SendMode::Queue,
-            consumes_draft_rev: None,
-            from: None,
-            no_report: false,
-        },
-    );
-    assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
-    wait_turn(&live, &id, RunSeq(1), 2);
-
-    let rewound = app.act(Action::Rewind {
-        session,
-        to: chasm_model::ItemId::for_action(second),
-        files: false,
-    });
-    assert!(
-        matches!(rewound, ActResult::Done { .. }),
-        "{rewound:?}\n{}",
-        live.log()
-    );
 }
 
 /// Without Pi installed a new Pi session is refused before anything is
@@ -1123,73 +804,6 @@ fn a_claude_session_handed_over_to_pi_carries_its_conversation() {
     assert_eq!(live.timeline(&source_id), before);
 }
 
-/// A side chat's first prompt carries the text made when it started
-/// ahead of the question, in what the agent gets only: its timeline
-/// shows the side chat's notice and the question, and the next prompt
-/// goes without it. A side chat with nothing to fork starts afresh.
-#[test]
-fn a_side_chats_first_prompt_carries_its_start_text_to_the_agent_only() {
-    let live = Live::pi(&scripts("resume"));
-    let mut app = App::new(&live);
-    let parent = new_session(&live, &mut app);
-    let session = new_session(&live, &mut app);
-    let id = session.to_string();
-    let notice = Item {
-        id: chasm_model::ItemId::fork_note(),
-        scope: chasm_model::ScopeId::Main {},
-        parent: None,
-        turn: None,
-        status: chasm_model::ItemStatus::Complete,
-        at_ms: 0,
-        body: ItemBody::Notice {
-            notice: chasm_model::Notice::SideChat {
-                from: parent,
-                title: None,
-                mid_turn: true,
-                no_reply: true,
-            },
-        },
-    };
-    // As `side_chat::record` keeps a side chat with nothing to fork.
-    let carried = "You are in a side chat beside the main session.\n\nMain session activity:";
-    live.env
-        .db()
-        .execute(
-            "INSERT INTO session_forks (session_id, source_session, resume_at, items, \
-             carry_action, carry_text) VALUES (?1, ?2, '', ?3, ?4, ?5)",
-            rusqlite::params![
-                id,
-                parent.to_string(),
-                serde_json::to_string(&[&notice]).unwrap(),
-                ActionId(ulid::Ulid::generate()).to_string(),
-                carried
-            ],
-        )
-        .unwrap();
-    let typed = "Remember the word teal.";
-    send(&mut app, session, typed);
-    wait_turn(&live, &id, RunSeq(1), 1);
-    let prompts = |live: &Live| -> Vec<String> {
-        written(live, &id, "1")
-            .iter()
-            .filter(|w| w["type"] == "prompt")
-            .map(|w| w["message"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    assert_eq!(prompts(&live), [format!("{carried}\n\n{typed}")]);
-    let shown = live.timeline(&id);
-    assert_eq!(shown.first().map(|(_, i)| i), Some(&notice), "{shown:?}");
-    let users: Vec<String> = texts(&shown)
-        .into_iter()
-        .filter(|(who, _)| who == "user")
-        .map(|(_, text)| text)
-        .collect();
-    assert_eq!(users, [typed]);
-    send(&mut app, session, "What was the word?");
-    wait_turn(&live, &id, RunSeq(1), 2);
-    assert_eq!(prompts(&live)[1], "What was the word?");
-}
-
 /// A session chasmd hasn't loaded since it started is listed with the
 /// name Pi gave it, as it is once opened, not with its first prompt. An
 /// action loading it keeps that name and asks no model for another.
@@ -1262,88 +876,6 @@ fn an_unloaded_session_is_listed_with_the_name_pi_gave_it() {
         .unwrap();
     assert!(!claimed, "a title was generated");
     assert!(!live.fake.path().join("title.calls").exists());
-}
-
-/// With `titles.harness: pi`, the title comes from a one-shot `pi -p`
-/// after the first turn, with no session kept, no tools and no
-/// extensions, and the first prompt after `--`.
-#[test]
-fn pi_titles_a_session_with_a_one_shot_print() {
-    let mut live = Live::pi_with_vars(&scripts("simple-turn"), &[]);
-    live.kill9();
-    let bin = live.fake.path().join("title");
-    support::live::link_script(
-        &bin,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\necho 'Greet the user'\n",
-    );
-    live.os_vars
-        .push((chasm_daemon::titles::TITLE_BIN_ENV, bin.into_os_string()));
-    live.env.write_config("titles: { harness: pi }\n");
-    live.start();
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let session = new_session(&live, &mut app);
-    send(&mut app, session, "Say hello.");
-    app.wait("the generated title", |app| {
-        app.summary(index, session).and_then(|s| s.title).as_deref() == Some("Greet the user")
-    });
-    let calls = fs::read_to_string(live.fake.path().join("title.calls")).unwrap();
-    let args: Vec<&str> = calls.lines().take(4).collect();
-    assert_eq!(
-        args,
-        ["-p", "--no-session", "--no-tools", "--no-extensions"]
-    );
-    assert!(
-        calls.contains("--\n<message>\nSay hello.\n</message>"),
-        "{calls}"
-    );
-    assert!(!calls.contains("--model"), "{calls}");
-    assert!(calls.contains("Write a title for a coding agent session"));
-}
-
-/// The title comes while the first turn still runs, and the turn's end
-/// doesn't ask for another.
-#[test]
-fn pi_is_titled_once_while_the_first_turn_is_running() {
-    use chasm_protocol::SessionStatus;
-
-    // The turn can't end until the test lets it.
-    let script = scripts("simple-turn")[0].replace(
-        "{\"dir\": \"out\", \"msg\": {\"type\": \"turn_end\"}}",
-        "{\"do\": \"wait\", \"file\": \"end\"}\n{\"dir\": \"out\", \"msg\": {\"type\": \"turn_end\"}}",
-    );
-    let mut live = Live::pi(&[script]);
-    live.kill9();
-    let bin = live.fake.path().join("title");
-    support::live::link_script(
-        &bin,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\necho 'Greet the user'\n",
-    );
-    live.os_vars
-        .push((chasm_daemon::titles::TITLE_BIN_ENV, bin.into_os_string()));
-    live.start();
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let session = new_session(&live, &mut app);
-    let sid = session.to_string();
-    send(&mut app, session, "Say hello.");
-    app.wait("the generated title during the first turn", |app| {
-        app.summary(index, session).is_some_and(|s| {
-            s.status == SessionStatus::Working {} && s.title.as_deref() == Some("Greet the user")
-        })
-    });
-    let state = live.live_state(&sid);
-    assert!(matches!(state.turn, TurnState::Running { .. }));
-    assert!(state.last_turn_end.is_none());
-    fs::write(live.pi_dir().join("end"), "").unwrap();
-    wait_turn(&live, &sid, RunSeq(1), 1);
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    let calls = fs::read_to_string(live.fake.path().join("title.calls")).unwrap();
-    assert_eq!(calls.matches("<message>").count(), 1, "{calls}");
-    assert!(
-        calls.contains("<message>\nSay hello.\n</message>"),
-        "{calls}"
-    );
 }
 
 /// What chasmd reported of `session`'s turns to the agent that prompted

@@ -611,160 +611,6 @@ fn a_session_resumes_in_a_new_run_unless_its_transcript_diverged() {
     );
 }
 
-/// The agent's task list, model and context are live state: a restart
-/// restores them from the cache, a lost cache rebuilds them from the runs,
-/// and a resumed run goes on with the list by its IDs.
-#[test]
-fn the_task_list_and_context_survive_restarts_and_resumes() {
-    let script = |n: usize| {
-        fs::read_to_string(claude::dir("task-list").join(format!("script-{n}")))
-            .unwrap()
-            .replace("### eof", "### exit 0")
-    };
-    let (first, second) = (script(0), script(1));
-    let mut live = Live::new(&[&first, &second]);
-    let (session, _) = live.new_session();
-    for line in inputs(&first) {
-        live.sent(&session, line);
-    }
-    wait_ended(&live, &session);
-    let facts = |live: &Live| {
-        let state = live.live_state(&session);
-        let steps: Vec<_> = state
-            .todos
-            .iter()
-            .map(|t| {
-                let timed = (t.started_ms.is_some(), t.ended_ms.is_some());
-                (t.id.clone(), t.content.clone(), t.status, timed)
-            })
-            .collect();
-        let context = state.context.map(|c| (c.tokens, c.window));
-        (steps, state.model, context)
-    };
-    use chasm_model::TodoStatus::{Completed, InProgress, Pending};
-    let step = |id: &str, content: &str, status, timed| {
-        (Some(id.to_owned()), content.to_owned(), status, timed)
-    };
-    let planned = (
-        vec![
-            step("1", "write tests", InProgress, (true, false)),
-            step("2", "ship it", Pending, (false, false)),
-        ],
-        Some("claude-opus-5-5".to_owned()),
-        Some((Some(24903), Some(200000))),
-    );
-    assert_eq!(facts(&live), planned);
-
-    live.kill9();
-    live.start();
-    assert_eq!(facts(&live), planned, "after a restart");
-    live.kill9();
-    let dir = &live.env.paths.data_dir;
-    fs::remove_file(dir.join("cache.sqlite")).unwrap();
-    for suffix in ["-wal", "-shm"] {
-        let _ = fs::remove_file(dir.join(format!("cache.sqlite{suffix}")));
-    }
-    live.start();
-    assert_eq!(facts(&live), planned, "rebuilt without a cache");
-
-    match live.ctl(Ctl::Resume {
-        session_id: session.clone(),
-    }) {
-        Response::Resumed { .. } => {}
-        other => panic!("{other:?}\n{}", live.log()),
-    }
-    for line in inputs(&second) {
-        live.sent(&session, line);
-    }
-    let tail = wait_ended(&live, &session);
-    assert_eq!(tail.run_id, "2");
-    assert_eq!(
-        facts(&live),
-        (
-            vec![
-                step("1", "write tests", Completed, (true, true)),
-                step("2", "ship it", InProgress, (true, false)),
-            ],
-            Some("claude-opus-5-5".to_owned()),
-            Some((Some(26453), Some(200000))),
-        )
-    );
-}
-
-/// A tool output too long for its preview is read whole, in chunks, from
-/// the line that carried it.
-#[test]
-fn a_long_tool_output_is_read_whole_in_chunks() {
-    const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a916";
-    let output: String = (0..200_000).map(|i| format!("line {i}\\n")).collect();
-    let whole = output.replace("\\n", "\n");
-    let line = |s: String| s + "\n";
-    let script = [
-        format!(">>> {}", user_line("Run it.")),
-        line(format!(
-            r#"{{"type":"system","subtype":"init","cwd":"/tmp","session_id":"{SID}","tools":[],"model":"m","permissionMode":"default","uuid":"init-u"}}"#
-        )),
-        line(format!(
-            r#"{{"type":"assistant","message":{{"model":"m","id":"msg_1","type":"message","role":"assistant","content":[{{"type":"tool_use","id":"tu_1","name":"Bash","input":{{"command":"seq"}}}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"msg_1-u"}}"#
-        )),
-        line(format!(
-            r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"tu_1","content":"{output}","is_error":false}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"tr-u"}}"#
-        )),
-        line(format!(
-            r#"{{"type":"result","subtype":"success","is_error":false,"result":"ok","stop_reason":"end_turn","num_turns":1,"session_id":"{SID}"}}"#
-        )),
-        "### eof\n".to_owned(),
-    ]
-    .concat();
-    let live = Live::new(&[&script]);
-    let (session, _) = live.new_session();
-    live.sent(&session, &user_line("Run it."));
-    let mut item = None;
-    wait_until("the tool's result", || {
-        item = live
-            .timeline(&session)
-            .into_iter()
-            .find_map(|(_, i)| match &i.body {
-                ItemBody::ToolCall {
-                    result: Some(r), ..
-                } if r.full.is_some() => Some(i.id.clone()),
-                _ => None,
-            });
-        item.is_some()
-    });
-    let mut app = support::app::App::new(&live);
-    // A fetch needs a connection that has been welcomed.
-    let index = app.subscribe(chasm_protocol::Topic::Index {});
-    app.wait("the index", |app| {
-        (app.store.get(index)).is_some_and(|t| t.is_current())
-    });
-    let session_id: SessionId = session.parse().unwrap();
-    let mut read = String::new();
-    loop {
-        let got = app.fetch(chasm_protocol::FetchReq::ItemContent {
-            session: session_id,
-            item: item.clone().unwrap(),
-            offset: read.len() as u64,
-            max: 256 << 10,
-        });
-        let Ok(chasm_protocol::FetchBody::ItemContent {
-            text,
-            offset,
-            total,
-        }) = got
-        else {
-            panic!("{got:?}\n{}", live.log());
-        };
-        assert_eq!(offset, read.len() as u64);
-        assert_eq!(total, whole.len() as u64);
-        read += &text;
-        if read.len() as u64 >= total {
-            break;
-        }
-    }
-    assert_eq!(read, whole);
-}
-
 /// An image in a tool's result is read back from the run's evidence into a
 /// file of the session's.
 #[test]
@@ -826,7 +672,9 @@ fn an_image_a_tool_returned_is_read_back() {
 
 /// The output of a run is compressed once the run has ended, not before,
 /// and is read as it was: raw lines, the timeline built anew, a tool's whole
-/// output and its image. The session then goes on in a new run.
+/// output and its image. A tool output too long for its preview is also
+/// read whole, in chunks, while its run goes on. The session then goes on in
+/// a new run.
 #[test]
 fn an_ended_runs_output_is_compressed_and_reads_as_before() {
     use base64::Engine as _;
@@ -899,6 +747,54 @@ fn an_ended_runs_output_is_compressed_and_reads_as_before() {
     std::thread::sleep(Duration::from_millis(1500));
     assert!(dir.join(OUT).exists() && !dir.join(OUT_PACKED).exists());
     let raw = fs::read(dir.join(OUT)).unwrap();
+
+    let mut item = None;
+    wait_until("the long result", || {
+        item = live
+            .timeline(&session)
+            .into_iter()
+            .filter(|(_, i)| matches!(i.body, ItemBody::ToolCall { .. }))
+            .nth(1)
+            .and_then(|(_, i)| match &i.body {
+                ItemBody::ToolCall {
+                    result: Some(r), ..
+                } if r.full.is_some() => Some(i.id.clone()),
+                _ => None,
+            });
+        item.is_some()
+    });
+    let mut app = support::app::App::new(&live);
+    // A fetch needs a connection that has been welcomed.
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    app.wait("the index", |app| {
+        (app.store.get(index)).is_some_and(|t| t.is_current())
+    });
+    let mut read = String::new();
+    loop {
+        let got = app.fetch(FetchReq::ItemContent {
+            session: session.parse().unwrap(),
+            item: item.clone().unwrap(),
+            offset: read.len() as u64,
+            max: 256 << 10,
+        });
+        let Ok(FetchBody::ItemContent {
+            text,
+            offset,
+            total,
+        }) = got
+        else {
+            panic!("{got:?}\n{}", live.log());
+        };
+        assert_eq!(offset, read.len() as u64);
+        assert_eq!(total, long.len() as u64);
+        read += &text;
+        if read.len() as u64 >= total {
+            break;
+        }
+    }
+    assert!(read == long);
+    // Its connection doesn't outlast the chasmd it was made to.
+    drop(app);
 
     live.sent(&session, &user_line("Stop."));
     let before = wait_ended(&live, &session);

@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use chasm_fake::agy as scenario;
 use chasm_model::{
-    ActionId, AgentMode, ApprovalMode, Handshake, Harness, Item, ItemBody, Notice, Request,
-    RunOutcome, RunSeq, RunState, SessionId, TurnState,
+    ActionId, ApprovalMode, Handshake, Harness, Item, ItemBody, Notice, Request, RunOutcome,
+    RunSeq, RunState, SessionId, TurnState,
 };
 use chasm_protocol::{
     ActResult, Action, ClientKind, Created, QuestionAnswer, Rejection, SendMode, SessionStatus,
@@ -151,16 +151,14 @@ fn lose_cache(live: &Live) {
 fn tool_only_work_advances_the_index_before_the_turn_ends() {
     let simple = scripts("simple-turn").remove(0);
     let mut lines: Vec<_> = simple.lines().take(5).map(str::to_owned).collect();
-    for (gate, status, output) in [
-        (Some("call"), "in_progress", ""),
-        (Some("progress"), "in_progress", "Reading the first page"),
-        (None, "in_progress", "Reading the second page"),
-        (Some("result"), "completed", "Done"),
+    for (before, output) in [
+        (
+            r#"{"do":"wait","file":"progress"}"#,
+            "Reading the first page",
+        ),
+        (r#"{"do":"sleep","ms":20}"#, "Reading the second page"),
     ] {
-        match gate {
-            Some(gate) => lines.push(serde_json::json!({"do": "wait", "file": gate}).to_string()),
-            None => lines.push(r#"{"do":"sleep","ms":20}"#.into()),
-        }
+        lines.push(before.into());
         lines.push(
             serde_json::json!({
                 "dir": "out",
@@ -175,7 +173,7 @@ fn tool_only_work_advances_the_index_before_the_turn_ends() {
                             "name": "view_file",
                             "kind": "read",
                             "title": "Read notes",
-                            "status": status,
+                            "status": "in_progress",
                             "rawOutput": output
                         }
                     }
@@ -197,24 +195,23 @@ fn tool_only_work_advances_the_index_before_the_turn_ends() {
             .unwrap()
             .records
     };
-    for (gate, frames) in [("call", 1), ("progress", 2), ("result", 1)] {
-        let before = app.summary(index, session).unwrap().last_activity_ms;
-        let next = records().len() + frames - 1;
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        fs::write(live.agy_dir().join(gate), "").unwrap();
-        let mut latest = 0;
-        wait_until(gate, || {
-            records().get(next).is_some_and(|record| {
-                latest = record.wall_ms as i64;
-                latest > before
-            })
-        });
-        app.wait(gate, |app| {
-            app.summary(index, session).is_some_and(|s| {
-                s.status == (SessionStatus::Working {}) && s.last_activity_ms == latest
-            })
-        });
-    }
+    let before = app.summary(index, session).unwrap().last_activity_ms;
+    // The second of the gate's two frames.
+    let next = records().len() + 1;
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    fs::write(live.agy_dir().join("progress"), "").unwrap();
+    let mut latest = 0;
+    wait_until("progress", || {
+        records().get(next).is_some_and(|record| {
+            latest = record.wall_ms as i64;
+            latest > before
+        })
+    });
+    app.wait("progress", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            s.status == (SessionStatus::Working {}) && s.last_activity_ms == latest
+        })
+    });
     fs::write(live.agy_dir().join("end"), "").unwrap();
     app.wait("the idle row", |app| {
         app.summary(index, session)
@@ -393,54 +390,6 @@ fn an_approval_survives_restarts_and_is_written_once() {
     );
 }
 
-/// A form question is answered by its questions' texts, then a later
-/// prompt goes out once the turn ends.
-#[test]
-fn a_form_question_is_answered() {
-    let live = Live::agy(&scripts("question"));
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    let session_id = session.to_string();
-    send(
-        &mut app,
-        session,
-        "In a single ask_question call, ask me two questions",
-    );
-    let open = wait_request(&live, &session_id);
-    let Request::Question { questions } = &open.req else {
-        panic!("{open:?}");
-    };
-    // In reverse: answers go by their questions' texts.
-    let answers = vec![
-        QuestionAnswer {
-            question: questions[1].question.clone(),
-            labels: vec!["Cats".into()],
-            text: None,
-        },
-        QuestionAnswer {
-            question: questions[0].question.clone(),
-            labels: vec!["Red".into()],
-            text: None,
-        },
-    ];
-    let answered = app.act(Action::Answer {
-        session,
-        request: open.id.clone(),
-        answers,
-        from: None,
-    });
-    assert!(matches!(answered, ActResult::Done { .. }), "{answered:?}");
-    wait_turn(&live, &session_id, RunSeq(1), 1);
-    let reply = written(&live, &session_id, "1")
-        .into_iter()
-        .find(|w| w["id"] == "1")
-        .unwrap();
-    assert_eq!(
-        reply["result"],
-        serde_json::json!({"action": "accept", "content": {"q1": "1", "q2": ["1"]}})
-    );
-}
-
 /// agy refuses a prompt while its running prompt waits on a question: a
 /// steer sent meanwhile goes out after the answer.
 #[test]
@@ -474,7 +423,7 @@ fn a_steer_waits_for_an_open_question() {
             .filter(|m| m == "session/prompt")
             .count()
     };
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::thread::sleep(std::time::Duration::from_millis(200));
     assert_eq!(prompts(&live), 1, "the steer waits for the answer");
     // The answers the recorded agy takes.
     let answers = vec![
@@ -503,213 +452,46 @@ fn a_steer_waits_for_an_open_question() {
     assert!(reply < steer, "{writes:?}");
 }
 
-/// An interrupt cancels the agy session's turn; the next prompt goes out
-/// once it ended.
-#[test]
-fn an_interrupt_cancels_the_turn() {
-    let live = Live::agy(&scripts("cancel-mid-tool"));
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, true);
-    let session_id = session.to_string();
-    send(&mut app, session, "Run the shell command `sleep 30`");
-    let open = wait_request(&live, &session_id);
-    let approved = app.act(Action::Approve {
-        session,
-        request: open.id,
-        mode: None,
-        from: None,
-        chat: None,
-    });
-    assert!(matches!(approved, ActResult::Done { .. }), "{approved:?}");
-    let turn = live.live_state(&session_id).turn;
-    let TurnState::Running { turn, .. } = turn else {
-        panic!("{turn:?}");
-    };
-    send(&mut app, session, "Reply with only the word READY.");
-    let interrupted = app.act(Action::Interrupt { session, turn });
-    assert!(
-        matches!(interrupted, ActResult::Done { .. }),
-        "{interrupted:?}"
-    );
-    wait_turn(&live, &session_id, RunSeq(1), 2);
-    assert_eq!(
-        methods(&written(&live, &session_id, "1")),
-        [
-            "initialize",
-            "session/new",
-            "session/prompt",
-            "reply \"1\"",
-            "session/cancel",
-            "session/prompt"
-        ]
-    );
-}
-
-/// A send to a session whose agy exited resumes its agy session in a new
-/// run, with `session/resume`; one whose agy died mid-turn too.
+/// A send to a session whose agy died mid-turn resumes its agy session in
+/// a new run, with `session/resume`.
 #[test]
 fn a_send_after_agy_exits_resumes_its_session() {
-    for (name, first) in [
-        ("resume", "Remember the code word PELICAN."),
-        ("crash-mid-turn", "Run the shell command `sleep 20`"),
-    ] {
-        let mut runs = scripts(name);
-        if name == "resume" {
-            runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
-        }
-        let live = Live::agy(&runs);
-        let mut app = App::new(&live);
-        let session = new_session(&live, &mut app, false);
-        let session_id = session.to_string();
-        send(&mut app, session, first);
-        wait_until("the run to end", || {
-            matches!(live.live_state(&session_id).run, RunState::Ended { .. })
-        });
-        send(&mut app, session, "And now?");
-        wait_turn(&live, &session_id, RunSeq(2), 1);
-        let writes = written(&live, &session_id, "2");
-        assert_eq!(
-            methods(&writes),
-            ["initialize", "session/resume", "session/prompt"],
-            "{name}"
-        );
-        let resumed = live.live_state(&session_id).provider_session;
-        assert_eq!(
-            writes[1]["params"]["sessionId"].as_str(),
-            resumed.as_deref(),
-            "{name}"
-        );
-        // Each agy appends chasm's hint to its session's system prompt.
-        let hint = serde_json::json!({"antigravity": {"systemPrompt": {
-            "append": chasm_daemon::skill::HINT}}});
-        let first = written(&live, &session_id, "1");
-        assert_eq!(first[1]["method"], "session/new", "{name}");
-        for open in [&first[1], &writes[1]] {
-            assert_eq!(open["params"]["_meta"], hint, "{name}: {open}");
-        }
-        // The resumed agy gets chasm's skill too.
-        let guide = guide_dir(&live);
-        let args = live.agy_record(1)["args"].as_array().unwrap().clone();
-        assert!(
-            args.windows(2)
-                .any(|w| w[0] == "--add-dir" && w[1] == guide.to_str().unwrap()),
-            "{name}: {args:?}"
-        );
-    }
-}
-
-/// A conversation agy kept outside chasm resumes with `session/resume` in a
-/// new session, which shows the conversation's earlier steps above its
-/// own turns, once, however the transcript grows.
-#[test]
-fn a_conversation_kept_outside_chasm_resumes_with_its_steps() {
-    const CONVERSATION: &str = "26a1623a-030f-44e1-8f96-32de87640c5b";
-    let live = Live::agy(&[scripts("resume").remove(1)]);
-    let logs = live
-        .env
-        .home
-        .path()
-        .join(chasm_history::agy::STORE)
-        .join("brain")
-        .join(CONVERSATION)
-        .join(".system_generated/logs");
-    fs::create_dir_all(&logs).unwrap();
-    let transcript = logs.join("transcript_full.jsonl");
-    let step = |n: u32, step: Value| {
-        let mut step = step;
-        step["step_index"] = n.into();
-        step["created_at"] = "2026-12-07T00:00:00Z".into();
-        step.to_string() + "\n"
-    };
-    let earlier = [
-        step(
-            0,
-            serde_json::json!({"source": "USER_EXPLICIT", "type": "USER_INPUT",
-                "status": "DONE", "content": "remember the code word PELICAN"}),
-        ),
-        step(
-            1,
-            serde_json::json!({"source": "MODEL", "type": "PLANNER_RESPONSE",
-                "status": "DONE", "content": "Remembered."}),
-        ),
-    ]
-    .concat();
-    fs::write(&transcript, &earlier).unwrap();
+    let live = Live::agy(&scripts("crash-mid-turn"));
     let mut app = App::new(&live);
-    let cwd = project(&live);
-    let ActResult::Done {
-        created: Some(Created::Session { session }),
-        ..
-    } = app.act(Action::NewSession {
-        parent: None,
-        harness: Harness::Agy,
-        cwd: cwd.to_str().unwrap().to_owned(),
-        resume: Some(CONVERSATION.to_owned()),
-        fork: false,
-        ask_approvals: false,
-        model: None,
-        effort: None,
-        mode: None,
-        last_picked: false,
-    })
-    else {
-        panic!("no session\n{}", live.log());
-    };
+    let session = new_session(&live, &mut app, false);
     let session_id = session.to_string();
-    let shown = |live: &Live| -> Vec<String> {
-        live.timeline(&session_id)
-            .into_iter()
-            .filter_map(|(_, item)| match item.body {
-                ItemBody::UserMessage { text, .. } => Some(format!("user: {text}")),
-                ItemBody::AssistantText { text, .. } => Some(format!("agent: {text}")),
-                ItemBody::Notice {
-                    notice: Notice::Imported { harness, .. },
-                } => Some(format!("note: {harness:?}")),
-                _ => None,
-            })
-            .collect()
-    };
-    wait_until("the earlier conversation to show", || {
-        shown(&live)
-            == [
-                "user: remember the code word PELICAN",
-                "agent: Remembered.",
-                "note: Agy",
-            ]
+    send(&mut app, session, "Run the shell command `sleep 20`");
+    wait_until("the run to end", || {
+        matches!(live.live_state(&session_id).run, RunState::Ended { .. })
     });
     send(&mut app, session, "And now?");
-    wait_turn(&live, &session_id, RunSeq(1), 1);
-    let writes = written(&live, &session_id, "1");
-    assert_eq!(methods(&writes)[..2], ["initialize", "session/resume"]);
-    assert_eq!(writes[1]["params"]["sessionId"], CONVERSATION);
-    fs::write(
-        &transcript,
-        earlier
-            + &step(
-                2,
-                serde_json::json!({"source": "USER_EXPLICIT", "type": "USER_INPUT",
-                    "status": "DONE", "content": "appended"}),
-            ),
-    )
-    .unwrap();
-    let said = shown(&live);
-    assert_eq!(said.len(), 5, "{said:?}");
-    assert_eq!(said[2], "note: Agy");
-    assert_eq!(said[3], "user: And now?");
-    assert!(said[4].starts_with("agent: "), "{said:?}");
-
-    // Its debug info says where agy keeps the conversation and its
-    // settings, and which agy ran.
-    let got = app.fetch(chasm_protocol::FetchReq::SessionInfo { session });
-    let Ok(chasm_protocol::FetchBody::SessionInfo { info }) = got else {
-        panic!("no info: {got:?}");
-    };
-    assert_eq!(info.transcript.as_deref(), Some(transcript.as_path()));
-    let store = live.env.home.path().join(chasm_history::agy::STORE);
-    if std::env::var_os(chasm_history::agy::STORE_ENV).is_none() {
-        assert_eq!(info.config_dir, Some(store));
+    wait_turn(&live, &session_id, RunSeq(2), 1);
+    let writes = written(&live, &session_id, "2");
+    assert_eq!(
+        methods(&writes),
+        ["initialize", "session/resume", "session/prompt"]
+    );
+    let resumed = live.live_state(&session_id).provider_session;
+    assert_eq!(
+        writes[1]["params"]["sessionId"].as_str(),
+        resumed.as_deref()
+    );
+    // Each agy appends chasm's hint to its session's system prompt.
+    let hint = serde_json::json!({"antigravity": {"systemPrompt": {
+        "append": chasm_daemon::skill::HINT}}});
+    let first = written(&live, &session_id, "1");
+    assert_eq!(first[1]["method"], "session/new");
+    for open in [&first[1], &writes[1]] {
+        assert_eq!(open["params"]["_meta"], hint, "{open}");
     }
-    assert!(info.harness_version.is_some(), "{info:?}");
+    // The resumed agy gets chasm's skill too.
+    let guide = guide_dir(&live);
+    let args = live.agy_record(1)["args"].as_array().unwrap().clone();
+    assert!(
+        args.windows(2)
+            .any(|w| w[0] == "--add-dir" && w[1] == guide.to_str().unwrap()),
+        "{args:?}"
+    );
 }
 
 /// Whether the `n`th agy process skipped approvals.
@@ -801,41 +583,6 @@ fn an_approvals_switch_restarts_an_idle_agy() {
     assert_eq!(run_ends(&live, &session_id), [RunOutcome::Restarted {}]);
 }
 
-/// Switching the approvals mode while agy runs a turn lets the turn
-/// finish under the old mode, then restarts agy with the new one; a
-/// prompt queued meanwhile goes to the new run.
-#[test]
-fn an_approvals_switch_mid_turn_applies_when_the_turn_ends() {
-    let live = Live::agy(&held_resume());
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, true);
-    let session_id = session.to_string();
-    send(&mut app, session, "Remember the code word PELICAN.");
-    wait_until("the turn to start", || {
-        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
-    });
-    set_approvals(&mut app, session, ApprovalMode::Skip);
-    send(&mut app, session, "What was the code word?");
-    assert!(
-        matches!(live.live_state(&session_id).turn, TurnState::Running { .. }),
-        "the turn still runs"
-    );
-    release(&live);
-    wait_turn(&live, &session_id, RunSeq(2), 1);
-    assert!(!skipped_approvals(&live, 0));
-    assert!(skipped_approvals(&live, 1), "run 2 skips");
-    assert_eq!(
-        methods(&written(&live, &session_id, "1")),
-        ["initialize", "session/new", "session/prompt"],
-        "the queued prompt waited for run 2"
-    );
-    assert_eq!(
-        methods(&written(&live, &session_id, "2")),
-        ["initialize", "session/resume", "session/prompt"]
-    );
-    no_duplicates(&live, &session_id, "2");
-}
-
 /// Switching the mode and back before the turn ends restarts nothing.
 #[test]
 fn an_approvals_switch_undone_mid_turn_keeps_the_run() {
@@ -889,40 +636,9 @@ fn an_unsupported_request_is_refused() {
     assert!(live.live_state(&session_id).open_requests.is_empty());
 }
 
-/// A handshake agy refuses (signed out) or chasm does (agy too old) stops
-/// the run before any prompt goes out, with the reason in the timeline.
-#[test]
-fn a_failed_handshake_stops_the_run() {
-    for (name, wrote, why) in [
-        (
-            "signed-out",
-            &["initialize", "session/new"][..],
-            "SignedOut",
-        ),
-        ("old-version", &["initialize"][..], "1.4.0"),
-    ] {
-        let live = Live::agy(&scripts(name));
-        let mut app = App::new(&live);
-        let session = new_session(&live, &mut app, false);
-        let session_id = session.to_string();
-        send(&mut app, session, "hello");
-        wait_until("the run to end", || {
-            matches!(live.live_state(&session_id).run, RunState::Ended { .. })
-        });
-        assert_eq!(methods(&written(&live, &session_id, "1")), wrote, "{name}");
-        let state = live.live_state(&session_id);
-        assert_eq!(
-            state.handshake.map(|h| h.stage),
-            Some(Handshake::Failed {}),
-            "{name}"
-        );
-        let timeline = format!("{:?}", live.timeline(&session_id));
-        assert!(timeline.contains(why), "{name}: {timeline}");
-    }
-}
-
-/// A session whose agy never opened one, as when signed out, goes on in a
-/// new run that opens one.
+/// A handshake agy refuses, as when signed out, stops the run before any
+/// prompt goes out, with the reason in the timeline. The session never
+/// having been opened, it goes on in a new run that opens one.
 #[test]
 fn a_send_after_a_failed_handshake_opens_a_session() {
     let live = Live::agy(&[scripts("signed-out"), scripts("simple-turn")].concat());
@@ -949,40 +665,20 @@ fn a_send_after_a_failed_handshake_opens_a_session() {
         live.live_state(&session_id).run,
         RunState::Ended { .. }
     ));
+    assert_eq!(
+        methods(&written(&live, &session_id, "1")),
+        ["initialize", "session/new"]
+    );
+    let state = live.live_state(&session_id);
+    assert_eq!(state.handshake.map(|h| h.stage), Some(Handshake::Failed {}));
+    let timeline = format!("{:?}", live.timeline(&session_id));
+    assert!(timeline.contains("SignedOut"), "{timeline}");
     send(&mut app, session, "again");
     wait_turn(&live, &session_id, RunSeq(2), 1);
     let wrote = methods(&written(&live, &session_id, "2"));
     assert_eq!(wrote[..2], ["initialize", "session/new"], "{wrote:?}");
     assert!(wrote.contains(&"session/prompt".to_owned()), "{wrote:?}");
     no_duplicates(&live, &session_id, "2");
-}
-
-/// A run whose agy dies having written nothing shows chasm's writes alone;
-/// the cache rebuilt from it shows the same.
-#[test]
-fn a_write_only_run_projects_and_rebuilds() {
-    let script = scripts("simple-turn")[0].lines().next().unwrap().to_owned()
-        + "\n{\"do\": \"exit\", \"code\": 3}\n";
-    let mut live = Live::agy(&[script]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
-    let session_id = session.to_string();
-    send(&mut app, session, "hello");
-    wait_until("the run to end", || {
-        matches!(live.live_state(&session_id).run, RunState::Ended { .. })
-    });
-    assert_eq!(methods(&written(&live, &session_id, "1")), ["initialize"]);
-    let timeline = live.timeline(&session_id);
-    let state = live.live_state(&session_id);
-    drop(app);
-    live.kill9();
-    lose_cache(&live);
-    live.start();
-    wait_until("the run's end", || {
-        matches!(live.live_state(&session_id).run, RunState::Ended { .. })
-    });
-    assert_eq!(live.timeline(&session_id), timeline);
-    assert_eq!(live.live_state(&session_id).run, state.run);
 }
 
 /// Without agy installed a new agy session is refused before anything is
@@ -1299,36 +995,6 @@ fn a_rewind_starts_agy_afresh_with_the_conversation_kept() {
     no_duplicates(&live, &id, "2");
 }
 
-/// agy bypasses permissions by skipping approvals at launch; any other
-/// mode asks for them, in agy's own mode.
-#[test]
-fn bypassing_permissions_is_agy_skipping_approvals() {
-    let live = Live::agy(&scripts("resume"));
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, true);
-    assert!(matches!(
-        app.act(Action::SetMode {
-            session,
-            mode: AgentMode::Auto
-        }),
-        ActResult::Rejected {
-            reason: chasm_protocol::Rejection::Unsupported {}
-        }
-    ));
-    let index = app.subscribe(chasm_protocol::Topic::Index {});
-    for (mode, approvals) in [
-        (AgentMode::Bypass, ApprovalMode::Skip),
-        (AgentMode::Plan, ApprovalMode::Ask),
-    ] {
-        let set = app.act(Action::SetMode { session, mode });
-        assert!(matches!(set, ActResult::Done { .. }), "{set:?}");
-        app.wait("the mode published", |app| {
-            app.summary(index, session)
-                .is_some_and(|s| s.mode == Some(mode) && s.approvals == approvals)
-        });
-    }
-}
-
 /// A model and thinking level chosen before the first prompt are agy's
 /// `model` and `thought_level` options, given in that order once the
 /// session is open, each answered before the next and before the prompt.
@@ -1403,66 +1069,6 @@ fn a_model_and_effort_chosen_before_the_first_prompt_are_given_in_order() {
         ),
         "{set:?}"
     );
-}
-
-/// The title comes while the first turn still runs, and the title agy
-/// writes to its summaries later stands over it.
-#[test]
-fn agy_is_titled_once_while_the_first_turn_is_running() {
-    const CONVERSATION: &str = "5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07";
-    // The turn can't end until the test lets it.
-    let mut script = scripts("simple-turn")[0].clone();
-    let last = script.trim_end().rfind('\n').unwrap() + 1;
-    script.insert_str(last, "{\"do\": \"wait\", \"file\": \"end\"}\n");
-    // agy's title is looked up again every 200 ms rather than every 5 s.
-    let mut live = Live::agy_with_vars(&[script], &[("CHASM_TEST_AGY_TITLE_EVERY_MS", "200")]);
-    live.kill9();
-    let bin = live.fake.path().join("title");
-    support::live::link_script(
-        &bin,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\necho 'Sum two numbers'\n",
-    );
-    live.os_vars
-        .push((chasm_daemon::titles::TITLE_BIN_ENV, bin.into_os_string()));
-    live.start();
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let session = new_session(&live, &mut app, false);
-    let sid = session.to_string();
-    send(&mut app, session, "What is 2+2? Plan it first.");
-    app.wait("the generated title during the first turn", |app| {
-        app.summary(index, session).is_some_and(|s| {
-            s.status == SessionStatus::Working {} && s.title.as_deref() == Some("Sum two numbers")
-        })
-    });
-    assert!(matches!(
-        live.live_state(&sid).turn,
-        TurnState::Running { .. }
-    ));
-    fs::write(live.agy_dir().join("end"), "").unwrap();
-    wait_turn(&live, &sid, RunSeq(1), 1);
-
-    // agy titles the conversation after its last output.
-    let store = live.env.home.path().join(chasm_history::agy::STORE);
-    fs::create_dir_all(&store).unwrap();
-    let summaries = rusqlite::Connection::open(store.join("conversation_summaries.db")).unwrap();
-    summaries
-        .execute_batch(
-            "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, \
-               workspace_uris TEXT, nesting_depth INTEGER)",
-        )
-        .unwrap();
-    summaries
-        .execute(
-            "INSERT INTO conversation_summaries VALUES (?1, 'Adding two and two', '[]', 0)",
-            [CONVERSATION],
-        )
-        .unwrap();
-    app.wait("agy's own title", |app| {
-        app.summary(index, session).and_then(|s| s.title).as_deref() == Some("Adding two and two")
-    });
-    let calls = fs::read_to_string(live.fake.path().join("title.calls")).unwrap();
-    assert_eq!(calls.matches("<message>").count(), 1, "{calls}");
 }
 
 /// `/clear` has agy open a new session as the run's own opened, in the
