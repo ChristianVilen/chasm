@@ -79,8 +79,8 @@ enum Command {
         json: bool,
     },
     /// Show a session's prompts and replies, a page of turns at a time:
-    /// the latest by default. Tool calls aren't shown. Runs of heartbeat
-    /// wakes fold into one entry, and the earlier conversation chasm gave
+    /// the latest by default. Tool calls aren't shown. Runs of a
+    /// repeating wake-up fold into one entry, and the earlier conversation chasm gave
     /// an agent that started afresh into one line; turn numbers count
     /// every turn either way
     Show {
@@ -98,13 +98,14 @@ enum Command {
         /// and reply, and the reply's size
         #[arg(long, conflicts_with = "json")]
         index: bool,
-        /// Show each heartbeat wake as its own turn
-        #[arg(long = "heartbeats")]
+        /// Show each run of a repeating wake-up as its own turn
+        #[arg(long)]
         wakeups: bool,
         /// Show the earlier conversation in full
         #[arg(long)]
         full: bool,
-        /// Every turn in full, heartbeat wakes and earlier conversations
+        /// Every turn in full, runs of a repeating wake-up (`wakeup`) and
+        /// earlier conversations
         /// marked
         #[arg(long)]
         json: bool,
@@ -430,7 +431,7 @@ struct Wrapping<'a> {
     earlier: Option<&'a str>,
     /// The prompt after it.
     typed: &'a str,
-    /// The heartbeat whose wake it is.
+    /// The repeating wake-up that started it.
     beat: Option<Beat>,
 }
 
@@ -575,7 +576,7 @@ fn turn_json(n: usize, turn: &Turn<'_>) -> serde_json::Value {
         "reply": turn.reply(),
     });
     if let Some(beat) = &wrap.beat {
-        out["heartbeat"] = json!({ "name": beat.name, "key": beat.key, "run": beat.run });
+        out["wakeup"] = json!({ "name": beat.name, "key": beat.key, "run": beat.run });
     }
     if wrap.earlier.is_some() {
         out["earlier_conversation"] = true.into();
@@ -588,7 +589,7 @@ fn turn_json(n: usize, turn: &Turn<'_>) -> serde_json::Value {
 
 /// The text of `turns`, the first numbered `start + 1`: in full, or one
 /// line each for an index. When they end with the session's `latest`
-/// turn, a page shows that one in full even if a heartbeat woke it.
+/// turn, a page shows that one in full even if a repeating wake-up started it.
 fn page_text(turns: &[Turn<'_>], start: usize, latest: bool, show: &Show, now: i64) -> String {
     let wraps: Vec<Wrapping<'_>> = (turns.iter())
         .map(|t| t.prompt.map(|p| wrapping(&p.text)).unwrap_or_default())
@@ -686,7 +687,7 @@ fn page_text(turns: &[Turn<'_>], start: usize, latest: bool, show: &Show, now: i
         }
     }
     if folded {
-        out.push_str("\n(runs of heartbeat wakes are folded: --heartbeats shows each)\n");
+        out.push_str("\n(runs of a repeating wake-up are folded: --wakeups shows each)\n");
     }
     out
 }
@@ -801,7 +802,7 @@ mod tests {
     }
 
     /// A rewound session's first prompt carries the earlier conversation,
-    /// then three wakes of one heartbeat, a prompt, and a last wake.
+    /// then three wakes of one wake-up, a prompt, and a last wake.
     fn session_messages() -> Vec<HistoryMessage> {
         let wake = |run| {
             envelope::wakeup_text(
@@ -845,7 +846,7 @@ mod tests {
         }
     }
 
-    /// Wakes of one heartbeat fold into one entry and the earlier
+    /// Wakes of one wake-up fold into one entry and the earlier
     /// conversation into one line, numbered as every turn counts.
     #[test]
     fn a_page_folds_wakeup_wakes_and_the_earlier_conversation() {
@@ -860,14 +861,14 @@ mod tests {
             "\n--- turn 1 · 0s ago ---\nprompt:\n  \
              [earlier conversation chasm gave the agent: 67 chars; --full shows it]\n  \
              Go on.\nreply:\n  Going on.\n\
-             \n--- turns 2-4 · heartbeat \"ci\" runs 1-3 · 0s ago ---\n\
+             \n--- turns 2-4 · wake-up \"ci\" runs 1-3 · 0s ago ---\n\
              latest reply: Green now.…\n\
              \n--- turn 5 · 0s ago ---\nprompt:\n  Ship it\nreply:\n  Shipped.\n\
-             \n--- turn 6 · 0s ago ---\nprompt:\n  Heartbeat \"ci\" (run 4, every 10m):\n  \
+             \n--- turn 6 · 0s ago ---\nprompt:\n  Wake-up \"ci\" (run 4, every 10m):\n  \
              Check CI.\n  \
-             (Remove it with `chasm agent heartbeat rm ci` when it has served its purpose.)\n\
+             (Remove it with `chasm agent wakeup rm ci` when it has served its purpose.)\n\
              reply:\n  Red again.\n\
-             \n(runs of heartbeat wakes are folded: --heartbeats shows each)\n"
+             \n(runs of a repeating wake-up are folded: --wakeups shows each)\n"
         );
         let full = Show {
             wakeups: true,
@@ -891,7 +892,7 @@ mod tests {
         assert_eq!((start, end), (2, 4));
         let out = page_text(&turns[start..end], start, end == turns.len(), &show, 0);
         assert!(
-            out.starts_with("\n--- turns 3-4 · heartbeat \"ci\" runs 2-3 · 0s ago ---\n"),
+            out.starts_with("\n--- turns 3-4 · wake-up \"ci\" runs 2-3 · 0s ago ---\n"),
             "{out}"
         );
     }
@@ -905,11 +906,11 @@ mod tests {
         let first = turn_json(1, &turns[0]);
         assert_eq!(first["earlier_conversation"], true);
         assert!(first["prompt"].as_str().unwrap().contains("earlier words"));
-        assert!(first.get("heartbeat").is_none());
+        assert!(first.get("wakeup").is_none());
         let wake = turn_json(3, &turns[2]);
         assert_eq!(wake["n"], 3);
         assert_eq!(
-            wake["heartbeat"],
+            wake["wakeup"],
             json!({ "name": "ci", "key": "ci", "run": 2 })
         );
         assert!(wake["prompt"].as_str().unwrap().contains("Check CI."));

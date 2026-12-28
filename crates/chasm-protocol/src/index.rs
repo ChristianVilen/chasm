@@ -240,9 +240,9 @@ pub struct SessionSummary {
     pub last_activity_ms: i64,
 }
 
-/// What a session has armed that can wake its agent without the user. It
-/// holds nothing that changes as a recurring one runs, so the session's row
-/// stays as it is meanwhile. What is paused isn't armed.
+/// What a session has armed that can wake its agent without the user. As a
+/// repeating one runs only [`Self::next_ms`] changes. What is paused isn't
+/// armed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Armed {
     /// The wake-ups that wake the agent once.
@@ -257,6 +257,10 @@ pub struct Armed {
     /// How often the only repeating wake-up does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<crate::WakeupCadence>,
+    /// When the next of all the wake-ups is due, those that repeat too.
+    /// `None` from a chasmd that doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_ms: Option<i64>,
     /// It watches CI.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ci: bool,

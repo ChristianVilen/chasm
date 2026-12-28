@@ -19,13 +19,16 @@ pub fn name(rows: Option<&HashMap<Key, Row>>, id: SessionId) -> String {
 pub(crate) fn reason(reason: &ChasmSource, name: impl FnOnce(SessionId) -> String) -> String {
     match reason {
         ChasmSource::RateLimit {} => "Continued after the rate limit".to_owned(),
-        ChasmSource::Wakeup { once: true, .. } => "Wake-up".to_owned(),
         ChasmSource::Wakeup {
-            name: Some(name),
-            run,
-            ..
-        } => format!("Heartbeat {name} · run {run}"),
-        ChasmSource::Wakeup { run, .. } => format!("Heartbeat · run {run}"),
+            name, once, run, ..
+        } => {
+            let name = name.as_ref().map_or(String::new(), |n| format!(" {n}"));
+            let run = match once {
+                true => String::new(),
+                false => format!(" · run {run}"),
+            };
+            format!("Wake-up{name}{run}")
+        }
         ChasmSource::Ci {} => "CI watch".to_owned(),
         ChasmSource::Moved { .. } => "Continued in the new worktree".to_owned(),
         ChasmSource::Watch {} => "Watch findings".to_owned(),

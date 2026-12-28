@@ -1,4 +1,4 @@
-// ---------- schedules: heartbeats and automations ----------
+// ---------- schedules: wake-ups and automations ----------
 // chasmd owns both; the prototype mocks what the app is sent. Times are set around the moment the page opened, so a
 // "next" or "until" always lies ahead and a slot always lies behind.
 const NOW0 = Date.now(), MIN = 60e3, HOUR = 60 * MIN;
@@ -14,18 +14,18 @@ function weekday7(n, dir) {
   while (out.length < n) { if (d.getDay() > 0 && d.getDay() < 6) out.push(d.getTime()); d.setDate(d.getDate() + dir); }
   return out;
 }
-// A heartbeat's cadence as its prompt and popover say it. Limits exist only when the agent set them.
+// A repeating wake-up's cadence as its prompt and popover say it. Limits exist only when the agent set them.
 const hbCad = h => h.every ? `every ${h.every}` : h.cron ? `cron "${h.cron}"` : 'once';
 const wakeText = h => `Wake-up you set at ${tHM(h.created)}:\n${h.prompt}`;
-const hbText = (h, run) => `Heartbeat "${h.name}" (${[`run ${run}${h.max ? ` of at most ${h.max}` : ''}`, hbCad(h), h.until ? `until ${tHM(h.until)}` : ''].filter(Boolean).join(', ')}):\n${h.prompt}\n(Remove it with \`chasm agent heartbeat rm ${h.name}\` when it has served its purpose.)`;
+const hbText = (h, run) => `Wake-up "${h.name}" (${[`run ${run}${h.max ? ` of at most ${h.max}` : ''}`, hbCad(h), h.until ? `until ${tHM(h.until)}` : ''].filter(Boolean).join(', ')}):\n${h.prompt}\n(Remove it with \`chasm agent wakeup rm ${h.name}\` when it has served its purpose.)`;
 // every automation run's prompt opens with this, since only Claude's driver can carry a deny message
 const unattHead = n => `This is an unattended run (automation "${n}"); nobody is watching. Don't ask questions. Tool calls that need approval may be denied; if one is, skip that step and report what you could not do.`;
 const autoText = (a, extra) => `${unattHead(a.name)}\n\n${a.prompt}${extra ? '\n\n' + extra : ''}`;
 
-const HB_CI = { name: 'ci', prompt: 'Check CI for PR #479; if green, remove this heartbeat.', every: '10m', created: NOW0 - 55 * MIN, next: NOW0 + 5 * MIN, runs: 4, coalesced: NOW0 - 15 * MIN };
+const HB_CI = { name: 'ci', prompt: 'Check CI for PR #479; if green, remove this wake-up.', every: '10m', created: NOW0 - 55 * MIN, next: NOW0 + 5 * MIN, runs: 4, coalesced: NOW0 - 15 * MIN };
 const HB_DEPLOY = { name: 'deploy', prompt: 'Look at the staging deploy of #479: does /exports/usage stream, and is memory flat during a year-long export?', once: true, created: NOW0 - 55 * MIN, next: NOW0 + 20 * MIN, runs: 0,
   then: 'Staging has the streaming export. A year-long export of the biggest test account ran for 41 s at a flat 38 MB, where it used to reach 1.9 GB. Nothing else to check.' };
-// one heartbeat with the optional limits set, waiting for the turn that is running
+// a repeating wake-up with the optional limits set, waiting for the turn that is running
 const HB_REPLAY = { name: 'replay', prompt: 'Check the webhook replay in the shell window: if it finished, compare delivered counts with fixtures/webhooks-2026-11.jsonl and report; else note progress.', every: '5m', max: 12, until: NOW0 + 160 * MIN, created: NOW0 - 3 * MIN, next: NOW0 + 2 * MIN, runs: 0, pending: true };
 
 const F7 = weekday7(7, -1), I0 = NOW0 - 9 * MIN, IN = k => I0 - k * HOUR;
@@ -79,7 +79,7 @@ const hbMsg = (h, run) => ({ user: hbText(h, run), src: { k: 'hb', name: h.name,
 const wakeMsg = h => ({ user: wakeText(h), src: { k: 'wake', set: h.created } });
 const runMsg = (a, run, extra) => ({ user: autoText(a, extra), src: { k: 'auto', name: a.name, run } });
 SESSIONS.push(
-  // an agent that set itself two heartbeats: CI every 10 minutes, and one look at staging in an hour
+  // an agent that set itself two wake-ups: CI every 10 minutes, and one look at staging in an hour
   { id: 'hb479c2e', wt: 'b-export', harness: 'claude', model: 'opus', title: 'Stream the usage export instead of buffering it', state: 'idle', done: true, ago: 1, hbeats: [HB_CI, HB_DEPLOY], msgs: [
     { user: 'Stream the usage export from the database instead of building the whole CSV in memory, then push it to #479.' },
     { tool: 'Read', arg: 'crates/billing/src/export/usage.rs', res: '142 lines', out: '…' },
@@ -88,7 +88,7 @@ SESSIONS.push(
     { tool: 'Bash', arg: 'git push', exit: 0, ms: 1800, out: 'To github.com:acme/billing-api.git\n   4be21c0..9f3a7d2  feat/usage-export -> feat/usage-export' },
     { md: 'The export streams rows from a cursor now, so memory stays flat however long the range is. Pushed to #479; CI is running.' },
     { user: 'Keep an eye on CI until it passes, and look at staging once it has deployed.' },
-    { tool: 'Bash', arg: `chasm agent heartbeat add "${HB_CI.prompt}" --every 10m --name ci`, exit: 0, ms: 300, out: `Added heartbeat ci: every 10m, first at ${tHM(HB_CI.created + 10 * MIN)}` },
+    { tool: 'Bash', arg: `chasm agent wakeup add "${HB_CI.prompt}" --every 10m --name ci`, exit: 0, ms: 300, out: `wake-up ci: every 10m, first at ${tHM(HB_CI.created + 10 * MIN)}` },
     { wake: HB_DEPLOY },
     { md: `I'll check CI every 10 minutes, and look at staging at ${tHM(HB_DEPLOY.next)}, once it has deployed.` },
     hbMsg(HB_CI, 1),
@@ -105,7 +105,7 @@ SESSIONS.push(
     { md: 'Unit tests pass now. Integration is still running.' },
     hbMsg(HB_CI, 4),
     { tool: 'Bash', arg: 'gh pr checks 479', exit: 0, ms: 1100, out: 'integration  pending (queued)' },
-    { md: 'Everything but integration has passed. Integration is queued behind other jobs, so I left the heartbeat in place.' },
+    { md: 'Everything but integration has passed. Integration is queued behind other jobs, so I left the wake-up in place.' },
   ] },
   // the automation sessions: none gets a window of its own, so their lines say "no window" until opened
   { id: 'ib41e5f1', wt: 'b-main', harness: 'claude', model: 'sonnet', title: 'Inbox triage', state: 'approval', ago: 1, hidden: true, auto: { name: 'inbox', run: 41 }, unatt: {}, msgs: [

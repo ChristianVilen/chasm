@@ -11,7 +11,7 @@ slice), and exercises distinct subtests:
   cut       (A.4a) Abrupt client SSH kill (SIGKILL) while a worker is live.
   restart   (A.4b) systemd --user restart of chasmd with a live worker, proving
                    shim/child survival and reattachment with no duplicate.
-  heartbeat (A.4c) Unattended idle heartbeat firing with zero SSH logins.
+  wakeup    (A.4c) Unattended idle wake-up firing with zero SSH logins.
   suspend   (A.4d) Read-only suspend/power policy inspection (separate report).
 
 This script doubles as its own remote runner when uploaded to the target host.
@@ -36,13 +36,13 @@ import time
 from typing import Any, Callable
 
 BINARIES = ("chasm", "chasmd", "chasm-shim", "fake-claude")
-ALL_CASES = ("logout", "cut", "restart", "heartbeat", "suspend")
-CASE_DIRS = {"logout": "lo", "cut": "cut", "restart": "rst", "heartbeat": "hb"}
+ALL_CASES = ("logout", "cut", "restart", "wakeup", "suspend")
+CASE_DIRS = {"logout": "lo", "cut": "cut", "restart": "rst", "wakeup": "hb"}
 SENTINEL_NAME = ".chasm-remote-logout-sentinel"
 SOCKET_PATH_MAX = 108  # Linux sun_path including NUL
 QUALIFYING_CLASSES = {"user", "user-early", "user-incomplete"}
 WORKER_MERGE_REPLY = "Done. Everything is in place."
-HEARTBEAT_DELAY_SECS = 15
+WAKEUP_DELAY_SECS = 15
 
 
 def now_stamp() -> dict[str, Any]:
@@ -1150,22 +1150,22 @@ def remote_observe_logout(root: Path, case: str, timeout: int) -> None:
     _run_offline_observer(layout, timeout, body)
 
 
-def remote_observe_heartbeat(root: Path, case: str, timeout: int, expected_prompt: str, scheduled_id: str) -> None:
+def remote_observe_wakeup(root: Path, case: str, timeout: int, expected_prompt: str, scheduled_id: str) -> None:
     layout = CaseLayout(root, case)
 
     def body(_boot: str, deadline: int, check_offline: Callable[[], None]) -> dict[str, Any]:
-        # Fail if the heartbeat was already delivered while a login session was active.
+        # Fail if the wakeup was already delivered while a login session was active.
         if received_contains(layout, expected_prompt):
-            raise RuntimeError("heartbeat fired BEFORE last logout was observed")
+            raise RuntimeError("wakeup fired BEFORE last logout was observed")
 
         while True:
             check_offline()
             if received_contains(layout, expected_prompt):
                 break
             if time.monotonic_ns() >= deadline:
-                raise TimeoutError("timed out waiting for unattended heartbeat delivery")
+                raise TimeoutError("timed out waiting for unattended wakeup delivery")
             time.sleep(0.2)
-        append_event(layout.events, case, "heartbeat_received", prompt=expected_prompt)
+        append_event(layout.events, case, "wakeup_received", prompt=expected_prompt)
 
         while True:
             check_offline()
@@ -1179,28 +1179,28 @@ def remote_observe_heartbeat(root: Path, case: str, timeout: int, expected_promp
             ):
                 break
             if time.monotonic_ns() >= deadline:
-                raise TimeoutError(f"timed out waiting for heartbeat turn completion: {parent}")
+                raise TimeoutError(f"timed out waiting for wakeup turn completion: {parent}")
             time.sleep(0.2)
-        hb_res = layout.chasm_cmd("agent", "heartbeat", "list", "--agent", "proj", "--all", "--json")
+        hb_res = layout.chasm_cmd("agent", "wakeup", "list", "--agent", "proj", "--all", "--json")
         beats = json.loads(hb_res.stdout) if hb_res.stdout.strip() else []
         matched = [b for b in beats if b.get("id") == scheduled_id]
         if len(matched) != 1:
-            raise RuntimeError(f"expected 1 heartbeat with id {scheduled_id!r}, got {beats}")
+            raise RuntimeError(f"expected 1 wakeup with id {scheduled_id!r}, got {beats}")
         beat = matched[0]
         ended = beat.get("ended")
         if beat.get("runs") != 1 or not ended or ended[0] != {"Fired": {}}:
-            raise RuntimeError(f"unexpected heartbeat outcome: {beat}")
+            raise RuntimeError(f"unexpected wakeup outcome: {beat}")
         append_event(
             layout.events,
             case,
-            "heartbeat_turn_completed",
+            "wakeup_turn_completed",
             coordinator_session_id=parent.get("agent", {}).get("session"),
-            heartbeat_id=scheduled_id,
-            heartbeat_fired_ms=ended[1],
+            wakeup_id=scheduled_id,
+            wakeup_fired_ms=ended[1],
         )
         return {
             "coordinator_session_id": parent.get("agent", {}).get("session"),
-            "heartbeat": beat,
+            "wakeup": beat,
             "turn_count": len(turns),
         }
 
@@ -1230,8 +1230,8 @@ def remote_arm_observer(
         "-I",
         str(layout.runner),
     ]
-    if case == "heartbeat":
-        cmd.extend(["observe-heartbeat", case, str(timeout), extra[0], extra[1]])
+    if case == "wakeup":
+        cmd.extend(["observe-wakeup", case, str(timeout), extra[0], extra[1]])
     else:
         cmd.extend(["observe-logout", case, str(timeout)])
     subprocess.run(cmd, env=systemd_env(), check=True, timeout=15)
@@ -1284,18 +1284,18 @@ def remote_arm_cut(root: Path, case: str, timeout: int) -> None:
                 break
 
 
-def remote_arm_heartbeat(root: Path, case: str, timeout: int, delay_secs: int) -> None:
+def remote_arm_wakeup(root: Path, case: str, timeout: int, delay_secs: int) -> None:
     layout = CaseLayout(root, case)
     layout.chasm_cmd("agent", "new", "--wait", "--timeout", "60s", "done init")
-    hb_prompt = f"heartbeat-proof-{layout.nonce}"
+    hb_prompt = f"wakeup-proof-{layout.nonce}"
     layout.chasm_cmd(
-        "agent", "heartbeat", "add", "--agent", "proj", "--in", f"{delay_secs}s", "--name", "unattended", hb_prompt
+        "agent", "wakeup", "add", "--agent", "proj", "--in", f"{delay_secs}s", "--name", "unattended", hb_prompt
     )
-    lst = layout.chasm_cmd("agent", "heartbeat", "list", "--agent", "proj", "--json")
+    lst = layout.chasm_cmd("agent", "wakeup", "list", "--agent", "proj", "--json")
     beats = json.loads(lst.stdout) if lst.stdout.strip() else []
     if len(beats) != 1:
-        raise RuntimeError(f"expected 1 scheduled heartbeat, got {beats}")
-    append_event(layout.events, case, "heartbeat_scheduled", prompt=hb_prompt, heartbeat=beats[0])
+        raise RuntimeError(f"expected 1 scheduled wakeup, got {beats}")
+    append_event(layout.events, case, "wakeup_scheduled", prompt=hb_prompt, wakeup=beats[0])
     remote_arm_observer(root, case, timeout, [hb_prompt, beats[0]["id"]])
 
 
@@ -1493,14 +1493,14 @@ def runner_main(argv: list[str]) -> None:
         remote_arm_logout(root, argv[1], int(argv[2]))
     elif cmd == "arm-cut":
         remote_arm_cut(root, argv[1], int(argv[2]))
-    elif cmd == "arm-heartbeat":
-        remote_arm_heartbeat(root, argv[1], int(argv[2]), int(argv[3]))
+    elif cmd == "arm-wakeup":
+        remote_arm_wakeup(root, argv[1], int(argv[2]), int(argv[3]))
     elif cmd == "run-restart":
         remote_run_restart(root, argv[1], int(argv[2]))
     elif cmd == "observe-logout":
         remote_observe_logout(root, argv[1], int(argv[2]))
-    elif cmd == "observe-heartbeat":
-        remote_observe_heartbeat(root, argv[1], int(argv[2]), argv[3], argv[4])
+    elif cmd == "observe-wakeup":
+        remote_observe_wakeup(root, argv[1], int(argv[2]), argv[3], argv[4])
     elif cmd == "record-login":
         remote_record_login(root, argv[1])
     elif cmd == "suspend-info":
@@ -1833,17 +1833,17 @@ def collect_offline_case(
     }
     if "invariants" in result:
         out["invariants"] = result["invariants"]
-    if "heartbeat" in result:
-        beat = result["heartbeat"]
+    if "wakeup" in result:
+        beat = result["wakeup"]
         ended = beat.get("ended")
         fired_ms = ended[1] if ended and len(ended) == 2 else None
         logout_wall = ev["last_logout_observed"]["wall_ms"]
         reconnect_wall = ev["next_login_observed"]["wall_ms"]
         if fired_ms is None or not (logout_wall < fired_ms < reconnect_wall):
             raise AssertionError(
-                f"heartbeat fired outside offline window: logout={logout_wall} fired={fired_ms} reconnect={reconnect_wall}"
+                f"wakeup fired outside offline window: logout={logout_wall} fired={fired_ms} reconnect={reconnect_wall}"
             )
-        out["heartbeat"] = beat
+        out["wakeup"] = beat
     return out
 
 
@@ -1947,20 +1947,20 @@ def run_case_restart(
     return json.loads(out.strip())
 
 
-def run_case_heartbeat(
+def run_case_wakeup(
     host: str, known_hosts: str | None, root: str, timeout: int, offline_wait: int
 ) -> dict[str, Any]:
-    case = "heartbeat"
+    case = "wakeup"
     runner = f"{root}/runner.py"
     daemon = json.loads(ssh_text(host, known_hosts, f"/usr/bin/python3 -I {sh_quote(runner)} setup-case {case}", timeout=60))
     arm_out = ssh_text(
         host,
         known_hosts,
-        f"/usr/bin/python3 -I {sh_quote(runner)} arm-heartbeat {case} {timeout} {HEARTBEAT_DELAY_SECS}",
+        f"/usr/bin/python3 -I {sh_quote(runner)} arm-wakeup {case} {timeout} {WAKEUP_DELAY_SECS}",
         timeout=timeout + 20,
     )
     if "ARMED" not in arm_out:
-        raise RuntimeError(f"heartbeat observer did not arm: {arm_out!r}")
+        raise RuntimeError(f"wakeup observer did not arm: {arm_out!r}")
     time.sleep(offline_wait)
     return collect_offline_case(
         host,
@@ -1969,10 +1969,10 @@ def run_case_heartbeat(
         case,
         daemon,
         [
-            "heartbeat_scheduled",
+            "wakeup_scheduled",
             "last_logout_observed",
-            "heartbeat_received",
-            "heartbeat_turn_completed",
+            "wakeup_received",
+            "wakeup_turn_completed",
             "next_login_observed",
         ],
     )
@@ -2051,9 +2051,9 @@ def print_summary(report: dict[str, Any]) -> None:
             print(f"      shim_pid:   {b['shim_pid']} -> {a['shim_pid']} (survived, start={a['shim_starttime']})")
             print(f"      child_pid:  {b['child_pid']} -> {a['child_pid']} (survived, start={a['child_starttime']})")
             print(f"      worker_launches={a['worker_launch_count']} worker_run={a['worker_run']}")
-        elif name == "heartbeat" and status == "PASS":
-            hb = res["heartbeat"]
-            print(f"      heartbeat_id={hb.get('id')} ended={hb.get('ended')}")
+        elif name == "wakeup" and status == "PASS":
+            hb = res["wakeup"]
+            print(f"      wakeup_id={hb.get('id')} ended={hb.get('ended')}")
             print(f"      max_sessions_during_offline={res['max_sessions_during_offline']} samples={res['offline_samples']}")
             for k in res["ordering"]:
                 ts = res["timestamps"][k]
@@ -2107,10 +2107,10 @@ def main(argv: list[str]) -> int:
         "setup-case",
         "arm-logout",
         "arm-cut",
-        "arm-heartbeat",
+        "arm-wakeup",
         "run-restart",
         "observe-logout",
-        "observe-heartbeat",
+        "observe-wakeup",
         "record-login",
         "suspend-info",
         "cleanup",
@@ -2131,13 +2131,13 @@ def main(argv: list[str]) -> int:
     needs_deploy = any(c != "suspend" for c in cases)
     if needs_deploy and not args.binaries_dir:
         sys.exit("--binaries-dir is required for behavioral cases")
-    if "heartbeat" in cases and args.timeout <= HEARTBEAT_DELAY_SECS + 10:
-        sys.exit(f"--timeout must exceed {HEARTBEAT_DELAY_SECS + 10}s for heartbeat case")
+    if "wakeup" in cases and args.timeout <= WAKEUP_DELAY_SECS + 10:
+        sys.exit(f"--timeout must exceed {WAKEUP_DELAY_SECS + 10}s for wakeup case")
 
     offline_wait = args.offline_wait or (args.timeout + 15)
-    hb_wait = args.offline_wait or max(40, HEARTBEAT_DELAY_SECS + 25)
-    if "heartbeat" in cases and hb_wait < HEARTBEAT_DELAY_SECS + 15:
-        sys.exit(f"--offline-wait must be at least {HEARTBEAT_DELAY_SECS + 15}s for heartbeat case")
+    hb_wait = args.offline_wait or max(40, WAKEUP_DELAY_SECS + 25)
+    if "wakeup" in cases and hb_wait < WAKEUP_DELAY_SECS + 15:
+        sys.exit(f"--offline-wait must be at least {WAKEUP_DELAY_SECS + 15}s for wakeup case")
 
     run_id = secrets.token_hex(4)
     report: dict[str, Any] = {"run_id": run_id, "host": args.host, "cases": {}}
@@ -2184,8 +2184,8 @@ def main(argv: list[str]) -> int:
                         res = run_case_cut(args.host, known_hosts, root, args.timeout, offline_wait)
                     elif case == "restart":
                         res = run_case_restart(args.host, known_hosts, root, args.timeout)
-                    elif case == "heartbeat":
-                        res = run_case_heartbeat(args.host, known_hosts, root, args.timeout, hb_wait)
+                    elif case == "wakeup":
+                        res = run_case_wakeup(args.host, known_hosts, root, args.timeout, hb_wait)
                     else:
                         raise RuntimeError(f"unknown case {case}")
                 except Exception as exc:

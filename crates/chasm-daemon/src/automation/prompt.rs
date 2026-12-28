@@ -32,8 +32,8 @@ chasm automation report unable "<one line>"     # you couldn't do the job, such 
 - Say what you found or did, with the number, name or place that matters.
 - Report once the work is really over. If something still runs in the background, end your turn
   without a report: you are woken when it ends, and report then. The last report counts.
-- To wait for something else, set a single wake-up (`chasm agent heartbeat add --in`) or
-  `chasm agent ci watch`. Repeating heartbeats and watches aren't available in a run.
+- To wait for something else, set a single wake-up (`chasm agent wakeup add --in`) or
+  `chasm agent ci watch`. Repeating wake-ups and watches aren't available in a run.
 - If the user replies with something that should hold for later runs, such as "ignore that from
   now on", put it in the automation's prompt and tell them: later runs can't count on reading
   this chat. `chasm automation show {id} --json` has it as `prompt`, and

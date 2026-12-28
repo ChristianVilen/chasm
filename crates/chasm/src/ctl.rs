@@ -60,8 +60,7 @@ pub(crate) enum Ctl {
         #[arg(long)]
         now_ms: Option<i64>,
     },
-    /// Look at the heartbeats now: wake the agents whose time has come
-    #[command(name = "heartbeats")]
+    /// Look at the wake-ups now: wake the agents whose time has come
     Wakeups {
         /// Act as of this time, in ms since the epoch, rather than now
         #[arg(long)]

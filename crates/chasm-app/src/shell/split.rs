@@ -27,7 +27,7 @@ use gpui::{
 
 use super::command_popup::Then;
 use super::opening::Stage;
-use super::{Notice, Shell, placeholder, read_only};
+use super::{MenuFor, Notice, Shell, placeholder, read_only};
 use crate::chat::automations::FromCard;
 use crate::chat::{self, ChatView};
 use crate::hosts::{HostId, HostRegistry};
@@ -271,21 +271,24 @@ impl Shell {
             self.mount_terminal(id, window, cx);
         }
         self.sync_reply_keys(cx);
-        self.open_wanted_watch_menu(cx);
+        self.open_wanted_menu(cx);
     }
 
-    /// Opens the watch popover of the chat chosen from the palette's
-    /// watches once that chat is the one selected.
-    pub(super) fn open_wanted_watch_menu(&mut self, cx: &mut Context<Self>) {
-        let Some((session, _)) = self.watch_menu_for else {
+    /// Opens the popover of the watch or wake-up chosen from the palette
+    /// once its chat is the one selected.
+    pub(super) fn open_wanted_menu(&mut self, cx: &mut Context<Self>) {
+        let Some((session, _)) = self.menu_for else {
             return;
         };
         if let Some(chat) = (self.selected_chat())
             .filter(|c| c.read(cx).session() == session)
             .cloned()
-            && let Some((_, watch)) = self.watch_menu_for.take()
+            && let Some((_, wanted)) = self.menu_for.take()
         {
-            chat.update(cx, |chat, cx| chat.open_watch_menu(&watch, cx));
+            chat.update(cx, |chat, cx| match wanted {
+                MenuFor::Watch(watch) => chat.open_watch_menu(&watch, cx),
+                MenuFor::Wakeup(id) => chat.open_wakeup_menu(&id, cx),
+            });
         }
     }
 
@@ -1935,15 +1938,11 @@ impl Shell {
             let label = c.read(cx).bypass_label(cx)?;
             Some(div().flex_none().child(label))
         });
-        // The marks of the wake-ups that are set, with the popover
-        // that lists them.
-        let beats = chat.and_then(|c| {
+        // When the next wake-up is, with the popover that lists them all.
+        let wakeups = chat.and_then(|c| {
             let me = c.downgrade();
             let chat = c.read(cx);
-            let marks = chat.wakeup_marks(me.clone(), cx);
-            if marks.is_empty() {
-                return None;
-            }
+            let mark = chat.wakeup_mark(me.clone(), cx)?;
             let popover = chat.wakeup_popover(me, cx);
             Some(
                 div()
@@ -1952,11 +1951,8 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(style::space::S10)
-                    .children(marks.into_iter().flat_map(|mark| {
-                        // A separator before each mark.
-
-                        vec![sep().into_any_element(), mark]
-                    }))
+                    .child(sep())
+                    .child(mark)
                     .children(
                         popover.map(|p| div().absolute().top(style::height::H18).left_0().child(p)),
                     ),
@@ -2177,7 +2173,7 @@ impl Shell {
             .child(status)
             .when_some(harness, |m, h| m.child(with_sep(h, 100.)))
             .when_some(bypass, |m, b| m.child(sep()).child(b))
-            .children(beats)
+            .children(wakeups)
             .children(watches)
             .when_some(host_badge, |m, h| m.child(with_sep(h, 0.)))
             .when_some(place, |m, p| m.child(with_sep(p, 10000.)))

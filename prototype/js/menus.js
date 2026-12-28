@@ -306,7 +306,7 @@ function menuAct(act, v) {
     const h = s.hbeats.find(x => x.name === v);
     if (h && h.once) { wakeCancel(s, v); if (s.hbeats.length) openMenu('hbeats', s.id, document.querySelector('#mhead [data-act=hbMenu]')); return; }
     s.hbeats = s.hbeats.filter(h => h.name !== v); renderMain(true);
-    toast(`Stopped heartbeat ${v}`, 'It won\'t wake this agent again');
+    toast(`Cancelled the wake-up`, 'It won\'t wake this agent again');
     if (s.hbeats.length) openMenu('hbeats', s.id, document.querySelector('#mhead [data-act=hbMenu]'));
     return;
   }

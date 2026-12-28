@@ -93,7 +93,13 @@ impl Control {
             ..Armed::default()
         };
         for beat in self.wakeups.iter().filter(|b| b.ended.is_none()) {
-            if let WakeupCadence::At { at_ms } = beat.cadence {
+            let once = match beat.cadence {
+                WakeupCadence::At { at_ms } => Some(at_ms),
+                _ => None,
+            };
+            let next = beat.next_ms.or(once);
+            armed.next_ms = armed.next_ms.into_iter().chain(next).min();
+            if let Some(at_ms) = once {
                 armed.wake_ups += 1;
                 armed.wake_at_ms = Some(armed.wake_at_ms.map_or(at_ms, |at| at.min(at_ms)));
             } else {

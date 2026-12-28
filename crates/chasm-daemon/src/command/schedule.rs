@@ -33,7 +33,7 @@ pub(super) fn decide(
             }
             if cadence.repeat().is_some() && in_run(tx, &id)? {
                 return Ok(rejected(Rejection::BadWakeup {
-                    reason: "a repeating heartbeat isn't available in an automation's run: the \
+                    reason: "a repeating wake-up isn't available in an automation's run: the \
                              automation's own schedule starts the next one; to wait for \
                              something, set a single wake-up with --in or --at"
                         .into(),

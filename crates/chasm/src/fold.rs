@@ -43,15 +43,15 @@ pub fn entries(beats: &[Option<Beat>], fold: bool) -> Vec<Entry> {
     out
 }
 
-/// A run of one wake-up's wakes, as `wakeup "ci" runs 4-9`.
+/// A run of one wake-up's wakes, as `wake-up "ci" runs 4-9`.
 pub fn label(first: &Beat, last: &Beat) -> String {
     let name = match &first.name {
         Some(name) => format!("\"{name}\""),
         None => first.key.clone(),
     };
     match first.run == last.run {
-        true => format!("heartbeat {name} run {}", first.run),
-        false => format!("heartbeat {name} runs {}-{}", first.run, last.run),
+        true => format!("wake-up {name} run {}", first.run),
+        false => format!("wake-up {name} runs {}-{}", first.run, last.run),
     }
 }
 

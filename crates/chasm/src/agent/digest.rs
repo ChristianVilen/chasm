@@ -202,7 +202,7 @@ pub fn turns(rows: &[TimelineRow]) -> Vec<Turn<'_>> {
     out
 }
 
-/// The heartbeat whose wake started a turn, if a recurring one did.
+/// The repeating wake-up that started a turn, if one did.
 fn beat(turn: &Turn<'_>) -> Option<Beat> {
     match turn.prompt.map(|p| &p.body) {
         Some(ItemBody::UserMessage {
@@ -230,12 +230,12 @@ fn beat(turn: &Turn<'_>) -> Option<Beat> {
 /// What `read` shows of the turns.
 #[derive(Clone, Copy)]
 pub struct Shown {
-    /// How many of the latest entries: turns, or runs of heartbeat wakes.
+    /// How many of the latest entries: turns, or folded runs of a repeating wake-up.
     pub turns: usize,
     /// Tool calls, one line each.
     pub tools: bool,
-    /// Each heartbeat wake as its own turn, rather than folding a run of
-    /// them into one entry.
+    /// Each run of a repeating wake-up as its own turn, rather than folding
+    /// those in a row into one entry.
     pub wakeups: bool,
 }
 
@@ -249,8 +249,8 @@ impl Shown {
 }
 
 /// The digest `read` prints: a status line, open requests, then the
-/// prompts and replies of the latest turns `shown` says. A run of
-/// heartbeat wakes folds into one entry, but the latest turn is shown in
+/// prompts and replies of the latest turns `shown` says. Runs of
+/// a repeating wake-up fold into one entry, but the latest turn is shown in
 /// full.
 pub fn text(
     agents: &Agents,
@@ -330,7 +330,7 @@ fn turns_text(out: &mut String, agents: &Agents, all: &[Turn<'_>], shown: Shown)
         turn_body(out, agents, turn, shown.tools);
     }
     if folded {
-        out.push_str("\n(runs of heartbeat wakes are folded: --heartbeats shows each)\n");
+        out.push_str("\n(runs of a repeating wake-up are folded: --wakeups shows each)\n");
     }
 }
 
@@ -608,7 +608,7 @@ fn turn_value(turn: &Turn<'_>) -> Value {
             "text": text,
             "from": source.as_ref().and_then(PromptSource::session),
             "by_chasm": matches!(source, Some(PromptSource::Chasm { .. })),
-            "heartbeat": beat(turn).map(|b| json!({
+            "wakeup": beat(turn).map(|b| json!({
                 "name": b.name,
                 "key": b.key,
                 "run": b.run,

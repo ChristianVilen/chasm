@@ -137,6 +137,7 @@ use facts::Facts;
 use markdown::MarkdownCache;
 pub use markdown::{PromptDocs, reword};
 use model::{ChatModel, Row, RowKey, Tail, diff};
+pub use wakeups::palette_state as wakeup_palette_state;
 pub use watches::palette_state as watch_palette_state;
 
 pub use activation::Mode;
@@ -258,8 +259,10 @@ pub struct ChatView {
     model_menu: bool,
     /// The menu of the agents a blank session can start is open.
     agent_menu: bool,
-    /// The popover of the header's wake-up marks is open.
+    /// The popover of the header's wake-up mark is open.
     wakeup_menu: bool,
+    /// The wake-up it opens for once the chat lists it.
+    wakeup_menu_wanted: Option<String>,
     /// How removing status bar items from their cards went, by file.
     status_removals: HashMap<String, status_items::Removal>,
     /// The watches' setup cards and the header's watch popover.
@@ -995,6 +998,7 @@ impl ChatView {
             model_menu: false,
             agent_menu: false,
             wakeup_menu: false,
+            wakeup_menu_wanted: None,
             status_removals: HashMap::new(),
             watches: watches::Watches::default(),
             automations: automations::Cards::default(),
@@ -1489,13 +1493,9 @@ impl ChatView {
         if live.as_ref().is_none_or(|l| l.stash.is_empty()) {
             self.stash_open = false;
         }
-        // With no wake-up left the popover has nothing to show, and
-        // mustn't open by itself on the next one.
-        if live
-            .as_ref()
-            .is_none_or(|l| l.wakeups.iter().all(|b| b.ended.is_some()))
-        {
-            self.wakeup_menu = false;
+        match &live {
+            Some(live) => self.wakeups_changed(&live.wakeups),
+            None => self.wakeup_menu = false,
         }
         // The dock and composer follow the rest of `Live`.
         if self.live_shown != live {

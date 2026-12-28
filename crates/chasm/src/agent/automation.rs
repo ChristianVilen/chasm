@@ -34,7 +34,7 @@ pub struct AutomationCmd {
 enum Command {
     /// Save a prompt that chasm runs on a schedule, each time in a new chat,
     /// and print what was saved. It is active at once. To go on in this chat,
-    /// or for something once, see `chasm agent heartbeat add`; to hear of
+    /// or for something once, see `chasm agent wakeup add`; to hear of
     /// matches of a cheap lookup, `chasm agent watch add`
     #[command(group(ArgGroup::new("when").required(true).args(["cron", "every"])))]
     Add {
@@ -169,7 +169,7 @@ struct Chosen {
 fn only_once() -> UnknownArgumentValueParser {
     UnknownArgumentValueParser::suggest(
         "an automation repeats, by --cron or --every; for something once, use `chasm agent \
-         heartbeat add` with --at or --in",
+         wakeup add` with --at or --in",
     )
 }
 

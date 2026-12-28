@@ -6800,7 +6800,7 @@ fn undoing_an_archive_wakes_the_agent_for_a_wake_up_due_meanwhile() {
     else {
         panic!("{archived:?}");
     };
-    assert_eq!(stopped.words(), "1 wake-up and 1 heartbeat");
+    assert_eq!(stopped.words(), "2 wake-ups");
     // The wake-up's time passes.
     live.env
         .db()

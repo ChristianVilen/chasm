@@ -73,18 +73,18 @@ turn and have Chasm wake you rather than sleeping or polling. Use your own
 background task for short jobs; other Chasm agents already report back.
 
 ```sh
-chasm agent heartbeat add "Look at the staging deploy." --at 15:00
-chasm agent heartbeat add "Check the deployment." --every 10m --name deploy
-chasm agent heartbeat list
-chasm agent heartbeat rm deploy
+chasm agent wakeup add "Look at the staging deploy." --at 15:00
+chasm agent wakeup add "Check the deployment." --every 10m --name deploy
+chasm agent wakeup list
+chasm agent wakeup rm deploy
 ```
 
 `--in` and `--at` wake you once; `--every` and `--cron` repeat until removed,
-`--expires-in` or `--max-runs`. Remove a heartbeat as soon as it has served
+`--expires-in` or `--max-runs`. Remove a wake-up as soon as it has served
 its purpose: every wake costs a turn. Write the prompt for a later you with
 none of this turn in mind: what to look at and what to do. A one-time wake-up
 armed while working on another agent's prompt reports to that agent; a
-repeating heartbeat doesn't.
+repeating one doesn't.
 
 When a cheap lookup (`gh`, `curl`) can check whether there is work and wake
 you only on a match (periodic checks to report or act on changes), run
@@ -98,7 +98,7 @@ agent in its own chat each time (every night, daily, weekly, on this or
 another machine), or when the user changes what future runs should do (such
 as "ignore that from now on"), run `chasm skill automation` first. Being
 asked to schedule a job isn't being asked to do it now: add the automation
-and end your turn. In an automation run, only `heartbeat add --in`/`--at` and
+and end your turn. In an automation run, only `wakeup add --in`/`--at` and
 `chasm agent ci watch` are available.
 
 ## History

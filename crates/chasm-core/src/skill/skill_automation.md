@@ -23,9 +23,9 @@ prompt: `change` it and tell them.
 
 - **A new agent each time**: an automation. A standing job that needs an agent
   every time and nothing of this chat, such as a nightly fix or a daily check.
-- **This chat goes on, each time**: a repeating heartbeat, while work here is
+- **This chat goes on, each time**: a repeating wake-up, while work here is
   in progress.
-- **This chat goes on, once**: a wake-up (`heartbeat add --at` or `--in`), also
+- **This chat goes on, once**: a wake-up (`wakeup add --at` or `--in`), also
   for "tomorrow at 9".
 - **Only when a cheap lookup finds something**: a watch (`chasm skill watch`),
   above all for checks every few minutes. For CI, `chasm agent ci watch`.
@@ -61,6 +61,6 @@ The other commands find an automation on whichever machine has it. If the
 answer from another machine is lost, the command says that it may or may not
 have been done: look with `chasm automation list` before you try again.
 
-In a run of an automation, only `heartbeat add --in`, `--at` and
+In a run of an automation, only `wakeup add --in`, `--at` and
 `chasm agent ci watch` are available: the automation's schedule does the
 repeating.

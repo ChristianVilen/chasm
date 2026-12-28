@@ -25,13 +25,13 @@ covers running work across several agents.\n\
 `chasm agent ci watch --success` (add `--head <full-sha>` after pushing), handle the result, \
 then yield if waiting. Unwatch when done with `chasm agent ci unwatch`.
 - To come back to something later (a deploy, a job), don't sleep in your turn: \
-`chasm agent heartbeat add \"<what to check>\" --in 10m` (or --every). \
+`chasm agent wakeup add \"<what to check>\" --in 10m` (or --every). \
 If a cheap lookup can tell whether there is work, add a watch, which wakes you only \
 then: `chasm skill watch`.\n\
 - When asked to do something regularly (every night, each Monday), don't do it now: \
 make an automation, which starts a new agent in its own chat each time: \
 `chasm skill automation`. A chat whose first message has `<chasm-automation-run>` is a run of one: \
-do its job now. Only `heartbeat add --in` or `--at` and `ci watch` work there.\n\
+do its job now. Only `wakeup add --in` or `--at` and `ci watch` work there.\n\
 - When the user asks to continue this conversation or its work in a worktree, or another \
 one, run `chasm agent move --branch <name>` (or `--worktree <name>`) and end your turn: \
 you go on there by yourself. Don't create the worktree or copy files first. Add \

@@ -132,22 +132,22 @@ enum Command {
         json: bool,
     },
     /// Print an agent's status, open requests, latest prompt and reply,
-    /// without tool calls unless --tools. A run of heartbeat wakes before
-    /// the latest turn folds into one entry. `<agent>#<n>`, as a prompt's
+    /// without tool calls unless --tools. Runs of a repeating wake-up
+    /// before the latest turn fold into one entry. `<agent>#<n>`, as a prompt's
     /// `@session:<id>#<n>` names it, prints turn n alone: its prompt and
     /// reply, counting turns from 1 as the app's chat does. Marks nothing
     /// seen
     Read {
         agent: String,
-        /// How many of the latest turns to show; a folded run of heartbeat
-        /// wakes counts as one
+        /// How many of the latest turns to show; folded runs of a
+        /// repeating wake-up count as one
         #[arg(long, default_value_t = 1)]
         turns: usize,
         /// Show tool calls, one line each
         #[arg(long)]
         tools: bool,
-        /// Show each heartbeat wake as its own turn
-        #[arg(long = "heartbeats")]
+        /// Show each run of a repeating wake-up as its own turn
+        #[arg(long)]
         wakeups: bool,
         #[arg(long)]
         json: bool,
@@ -355,9 +355,8 @@ enum Command {
         #[command(subcommand)]
         command: Ci,
     },
-    /// Have chasm wake an agent later: once (a wake-up) or every so often,
-    /// instead of sleeping inside your turn
-    #[command(name = "heartbeat")]
+    /// Have chasm wake an agent later, once or every so often, instead of
+    /// sleeping inside your turn
     Wakeup {
         #[command(subcommand)]
         command: wakeup::WakeupCmd,

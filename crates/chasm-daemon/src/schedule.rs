@@ -313,7 +313,7 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
                 }
                 wait = soonest([
                     pass(&shared, now)
-                        .inspect_err(|e| eprintln!("chasmd: cannot look at heartbeats: {e}")),
+                        .inspect_err(|e| eprintln!("chasmd: cannot look at wake-ups: {e}")),
                     crate::watches::sched::pass(&shared)
                         .inspect_err(|e| eprintln!("chasmd: cannot look at watches: {e}")),
                     crate::automation::clock::pass(&shared, now)
@@ -375,7 +375,7 @@ pub fn pass(shared: &Arc<Shared>, now: i64) -> Result<Duration, String> {
         match admit(shared, &id, &session, now) {
             Ok(true) => {}
             Ok(false) => waiting = true,
-            Err(e) => eprintln!("chasmd: heartbeat {id}: cannot wake {session}: {e}"),
+            Err(e) => eprintln!("chasmd: wake-up {id}: cannot wake {session}: {e}"),
         }
     }
     let next: Option<i64> = shared
@@ -595,7 +595,7 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
         }
         tx.commit().map_err(sql)?;
     }
-    eprintln!("chasmd: session {session}: woken by heartbeat {id}");
+    eprintln!("chasmd: session {session}: woken by wake-up {id}");
     shared.engine().control_changed(session);
     shared.poke(session);
     Ok(true)
@@ -970,7 +970,7 @@ pub(crate) fn add(
             .optional()?
             .is_some();
         if taken {
-            return Ok(Err(format!("the session has a heartbeat named {name}")));
+            return Ok(Err(format!("the session has a wake-up named {name}")));
         }
     }
     let (cadence, next) = match cadence {

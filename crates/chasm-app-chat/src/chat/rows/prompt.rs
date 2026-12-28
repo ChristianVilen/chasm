@@ -274,8 +274,7 @@ impl ChatView {
             Sender::Chasm(reason) => {
                 let glyph = match &reason {
                     chasm_model::ChasmSource::RateLimit {} => Icon::Refresh,
-                    chasm_model::ChasmSource::Wakeup { once: true, .. } => Icon::Clock,
-                    chasm_model::ChasmSource::Wakeup { .. } => Icon::Loop,
+                    chasm_model::ChasmSource::Wakeup { .. } => Icon::Clock,
                     chasm_model::ChasmSource::Ci {} | chasm_model::ChasmSource::Report { .. } => {
                         Icon::Agent
                     }
@@ -287,21 +286,21 @@ impl ChatView {
                 let label = match &reason {
                     chasm_model::ChasmSource::Wakeup {
                         name: Some(name),
-                        once: false,
+                        once,
                         run,
                         ..
                     } => div()
                         .flex()
                         .items_center()
                         .gap(style::space::S4)
-                        .child("Heartbeat")
+                        .child("Wake-up")
                         .child(
                             div()
                                 .text_color(style::text2())
                                 .child(SharedString::from(name.clone()))
                                 .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
                         )
-                        .child(format!("· run {run}")),
+                        .children((!once).then(|| format!("· run {run}"))),
                     reason => div()
                         .min_w_0()
                         .truncate()

@@ -141,12 +141,12 @@ Type to find a session by title or project among everything you've archived in t
 
 #### Watches and wake-ups
 
-Archiving a session stops its [watches](/watches/), CI watches, and [heartbeats and wake-ups](/agents/#heartbeats-and-wake-ups). The message with **Undo** says how many it stopped. **Archive finished sessions**, in a project's menu, leaves out sessions that have any of these running.
+Archiving a session stops its [watches](/watches/), CI watches, and [wake-ups](/agents/#wake-ups). The message with **Undo** says how many it stopped. **Archive finished sessions**, in a project's menu, leaves out sessions that have any of these running.
 
 Undoing the archive, or restoring the session at any time later, brings back what the archive stopped, but nothing that had ended before it:
 
-- Watches and heartbeats go on from their next time. They don't catch up on the ones they missed, and a paused watch stays paused.
-- A wake-up that came due while the session was archived starts the agent once, right away.
+- Watches and repeating wake-ups go on from their next time. They don't catch up on the ones they missed, and a paused watch stays paused.
+- A one-time wake-up that came due while the session was archived starts the agent once, right away.
 - What can't go on ends, and the chat says why: for example, when the pull request has been merged or the session's folder is gone.
 
 An [automation](/automations/) goes on when you archive the chat you made it in.

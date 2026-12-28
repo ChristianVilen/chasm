@@ -14,7 +14,7 @@ use super::chosen::{ActsOn, CHOSEN_HIDDEN};
 use super::keys::{OverHistory, over_history};
 use super::navigation::Destination;
 use super::server_ports::PortUse;
-use super::{Shell, WindowEvent};
+use super::{MenuFor, Rc, SessionId, Shell, WindowEvent};
 use crate::hosts::Hosted;
 use crate::palette::{self, Item, List, Palette, PaletteEvent, Run as Chosen, State};
 use crate::prefix::{Cmd, Held};
@@ -631,12 +631,14 @@ impl Shell {
             Chosen::Popup(_) => self.popup_blocked(cx).map(SharedString::from),
             Chosen::ToggleBanners
             | Chosen::Watches
+            | Chosen::Wakeups
             | Chosen::Automations
             | Chosen::Automation(..)
             | Chosen::DeviceSettings => None,
             Chosen::Script(_) => None,
         });
         items.push(palette::watches_item());
+        items.push(palette::wakeups_item());
         items.push(palette::automations_item());
         if let Some(id) = automation_commands::of(self.loose)
             && let Some(row) = self.model.automation(id)
@@ -726,6 +728,7 @@ impl Shell {
             palette
         });
         self.fetch_palette_watches(&entity, cx);
+        self.fetch_palette_wakeups(&entity, cx);
         let events = cx.subscribe_in(
             &entity,
             window,
@@ -737,6 +740,7 @@ impl Shell {
                 | PaletteEvent::Port(_, key, _)
                 | PaletteEvent::Stop(_, key, _)
                 | PaletteEvent::Watch(_, key, _)
+                | PaletteEvent::Wakeup(_, key, _)
                 | PaletteEvent::Automation(_, palette::AutomationChoice { key, .. })
                 | PaletteEvent::Device(_, key, _)
                 | PaletteEvent::Dismissed(key)) = event;
@@ -757,6 +761,7 @@ impl Shell {
                         | PaletteEvent::Port(..)
                         | PaletteEvent::Stop(..)
                         | PaletteEvent::Watch(..)
+                        | PaletteEvent::Wakeup(..)
                         | PaletteEvent::Automation(..)
                         | PaletteEvent::Device(..),
                     ) => window.focus(&handle, cx),
@@ -773,6 +778,9 @@ impl Shell {
                     }
                     PaletteEvent::Watch(_, _, true) => {
                         palette::remember(&mut this.palette_recent, "watches")
+                    }
+                    PaletteEvent::Wakeup(_, _, true) => {
+                        palette::remember(&mut this.palette_recent, "wake-ups")
                     }
                     PaletteEvent::Automation(_, how) if how.from_commands => {
                         palette::remember(&mut this.palette_recent, "automations")
@@ -815,6 +823,7 @@ impl Shell {
                         this.stop_job(job.pid, job.start_us, job.command.clone(), cx)
                     }
                     PaletteEvent::Watch(watch, ..) => this.open_watch(watch, cx),
+                    PaletteEvent::Wakeup(wakeup, ..) => this.open_wakeup(wakeup, cx),
                     PaletteEvent::Automation(chosen, how) => {
                         let here = chosen.host == *this.host.id();
                         match how.run {
@@ -938,9 +947,99 @@ impl Shell {
             return self.hint("That watch's chat wasn't found.", cx);
         }
         let session = watch.session;
-        self.watch_menu_for = Some((session, watch.watch.clone()));
+        self.menu_for = Some((session, MenuFor::Watch(watch.watch.clone())));
         self.show_chat(session, cx);
-        self.open_wanted_watch_menu(cx);
+        self.open_wanted_menu(cx);
+    }
+
+    /// Asks for the wake-ups of the profile shown, for the palette's
+    /// "Wake-ups…": of each chat whose row says that it has any.
+    fn fetch_palette_wakeups(&mut self, palette: &gpui::Entity<Palette>, cx: &mut Context<Self>) {
+        let profile = (self.profile.as_deref()).unwrap_or(chasm_config::IMPLICIT_PROFILE);
+        let sessions: Vec<SessionId> = (self.all.agents())
+            .filter(|a| a.profile == profile || a.profile.is_empty())
+            .filter(|a| (a.armed.as_ref()).is_some_and(|a| a.wake_ups + a.repeating > 0))
+            .map(|a| a.id)
+            .collect();
+        if sessions.is_empty() {
+            return palette.update(cx, |palette, cx| palette.set_wakeups(Ok(Vec::new()), cx));
+        }
+        // The answers so far, shown once all are in.
+        let left = Rc::new(std::cell::Cell::new(sessions.len()));
+        let found = Rc::new(std::cell::RefCell::new(Ok(Vec::new())));
+        for session in sessions {
+            let me = cx.entity().downgrade();
+            let palette = palette.downgrade();
+            let (left, found) = (left.clone(), found.clone());
+            let what = chasm_protocol::FetchReq::Wakeups { session };
+            self.hub.update(cx, |hub, _| {
+                hub.fetch_then(what, me, move |this, _, body, cx| {
+                    match body {
+                        Ok(chasm_protocol::FetchBody::Wakeups { wakeups }) => {
+                            if let Ok(found) = &mut *found.borrow_mut() {
+                                found.extend(this.wakeup_items(session, wakeups));
+                            }
+                        }
+                        // It went meanwhile, its wake-ups with it.
+                        Err(chasm_protocol::FetchError::NotFound {}) => {}
+                        Ok(_) => {
+                            *found.borrow_mut() =
+                                Err("chasmd answered with something else".to_owned())
+                        }
+                        Err(e) => *found.borrow_mut() = Err(format!("{e:?}")),
+                    }
+                    left.set(left.get() - 1);
+                    if left.get() > 0 {
+                        return;
+                    }
+                    let mut items: Result<Vec<palette::WakeupItem>, String> =
+                        std::mem::replace(&mut *found.borrow_mut(), Ok(Vec::new()));
+                    if let Ok(items) = &mut items {
+                        items.sort_by_key(|w| w.next_ms);
+                    }
+                    palette
+                        .update(cx, |palette, cx| palette.set_wakeups(items, cx))
+                        .ok();
+                })
+            });
+        }
+    }
+
+    /// The palette's rows of the live ones of `session`'s `wakeups`.
+    fn wakeup_items(
+        &self,
+        session: SessionId,
+        wakeups: Vec<chasm_protocol::Wakeup>,
+    ) -> Vec<palette::WakeupItem> {
+        let now = crate::sidebar::now_ms();
+        let parent = (self.all.agent(session))
+            .map_or_else(|| "A chat not shown".to_owned(), |a| a.title.clone());
+        (wakeups.into_iter())
+            .filter(|w| w.ended.is_none())
+            .map(|w| palette::WakeupItem {
+                session,
+                parent: parent.clone(),
+                state: crate::chat::wakeup_palette_state(&w, now),
+                next_ms: w.pending_ms.or(w.next_ms),
+                title: (w.name).unwrap_or_else(|| {
+                    let line = w.prompt.lines().find(|l| !l.trim().is_empty());
+                    line.unwrap_or_default().trim().to_owned()
+                }),
+                id: w.id,
+            })
+            .collect()
+    }
+
+    /// Shows the chat `wakeup` wakes, with the popover of its wake-ups open
+    /// once the chat shows.
+    fn open_wakeup(&mut self, wakeup: &palette::WakeupItem, cx: &mut Context<Self>) {
+        if self.all.agent(wakeup.session).is_none() {
+            return self.hint("That wake-up's chat wasn't found.", cx);
+        }
+        let session = wakeup.session;
+        self.menu_for = Some((session, MenuFor::Wakeup(wakeup.id.clone())));
+        self.show_chat(session, cx);
+        self.open_wanted_menu(cx);
     }
 
     pub(super) fn capture_script(
@@ -1048,7 +1147,7 @@ impl Shell {
                 self.open_settings_at(crate::settings::Section::Devices, window, cx)
             }
             // The palette lists them itself.
-            Chosen::Watches | Chosen::Automations => {}
+            Chosen::Watches | Chosen::Wakeups | Chosen::Automations => {}
             Chosen::Automation(id, act) => self.do_with_automation(*id, *act, cx),
         }
     }

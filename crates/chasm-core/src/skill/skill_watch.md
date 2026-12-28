@@ -3,7 +3,7 @@
 A watch runs a cheap lookup on a schedule and wakes you, starting a turn, when
 it finds a match. Nothing else of it costs a turn. Use one whenever a lookup can
 decide whether there is something to do, also when you then act on it: rebuild,
-retest, reply. Use a heartbeat only when each check needs you: your tools, this
+retest, reply. Use a wake-up only when each check needs you: your tools, this
 conversation, your judgement. Don't write a polling script in a terminal for
 this.
 

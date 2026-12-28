@@ -133,19 +133,19 @@ Chasm notifies you in the sidebar and via system notifications when an agent fin
 Chasm has three ways to have an agent act later without leaving a prompt running. Ask in any chat in plain words and the agent picks the right one for what you want, or name the one you prefer.
 
 - **[Automation](/automations/):** Runs a saved prompt on a repeating schedule, starting a new agent in its own chat each time.
-- **[Background watch](/watches/):** Runs a read-only command on a schedule (and optionally a one-shot call to a small model to judge matches) and wakes this chat's agent only when it finds something.
-- **Heartbeat (or wake-up):** Wakes this chat's agent at a set time or on a repeating schedule, whether or not anything changed. A one-time one appears as a **wake-up**; a repeating one as a **heartbeat**.
+- **[Background watch](/watches/):** Runs a read-only command on a schedule and wakes this chat's agent only when it finds something.
+- **Wake-up:** Wakes this chat's agent at a set time, once or on a repeating schedule, whether or not anything changed.
 
 For GitHub Actions checks on a pull request, branch, tag, or run, an agent can also watch CI directly (`chasm agent ci watch`).
 
-| | Automation | Background watch | Heartbeat / wake-up |
+| | Automation | Background watch | Wake-up |
 | --- | --- | --- | --- |
-| **Started by** | Repeating schedule (interval or cron) | Schedule running a lookup command (and optionally a small checking model); wakes the agent on a match | One time (`--in`, `--at`) or repeating schedule (`--every`, `--cron`) |
+| **Started by** | Repeating schedule (interval or cron) | Schedule running a lookup command; wakes the agent on a match | One time (`--in`, `--at`) or repeating schedule (`--every`, `--cron`) |
 | **What runs** | A new agent in its own chat (or a new worktree) | This chat's agent | This chat's agent |
-| **Created by** | Ask in chat, or `chasm automation add` | Ask in chat, or `chasm agent watch add` | Usually the agent, or ask in chat (`chasm agent heartbeat add`) |
+| **Created by** | Ask in chat, or `chasm automation add` | Ask in chat, or `chasm agent watch add` | Usually the agent, or ask in chat (`chasm agent wakeup add`) |
 | **Cost when nothing happened** | One full agent run each scheduled time | No turn in this chat (lookup command only, plus a one-shot small model call if it judges matches) | One agent turn each scheduled time |
-| **How long it lives** | Repeats until paused or deleted; keeps running after you archive the chat you made it in | Once or repeating (optional check limit or expiry); stops when its chat is archived | Once (wake-up) or repeating (optional run limit or expiry); stops when its chat is archived |
-| **See, pause and remove** | **Automations** in the sidebar, its page, or **Automations…** in the command palette; pause or delete | Card in the chat, magnifying glass in the chat header, or **Watches…** in the command palette; pause or stop | Clock or loop button in the chat header, or hover the sidebar clock; cancel or stop (can't pause) |
+| **How long it lives** | Repeats until paused or deleted; keeps running after you archive the chat you made it in | Once or repeating (optional check limit or expiry); stops when its chat is archived | Once or repeating (optional run limit or expiry); stops when its chat is archived |
+| **See, pause and remove** | **Automations** in the sidebar, its page, or **Automations…** in the command palette; pause or delete | Card in the chat, magnifying glass in the chat header, or **Watches…** in the command palette; pause or stop | Clock in the chat header, hover the sidebar clock, or **Wake-ups…** in the command palette; cancel (can't pause) |
 
 All three run in Chasm's background daemon, so closing the window doesn't stop them. While your computer sleeps, nothing runs; about two minutes after waking, any missed times collapse into one run, check, or wake. After a restart, nothing runs until you open Chasm (or until the daemon starts at login on a server), and missed times again run once. On a connected [server](/servers/), they run on the server's clock even while your computer sleeps or is offline.
 
@@ -153,20 +153,20 @@ All three run in Chasm's background daemon, so closing the window doesn't stop t
 
 - **"Every night at 2, find a flaky test and fix it."** Use an [automation](/automations/). It needs a fresh agent and its own worktree every time, and should keep running regardless of this chat.
 - **"Every 15 minutes, tell me about new issues that mention a startup crash."** Use a [background watch](/watches/). It checks often, avoids waking an agent when nothing matches, and posts findings in this chat so you can follow up there.
-- **"Check the staging deploy in 15 minutes"** (or **"Every 10 minutes until the migration finishes, check its status"**). Use a wake-up or heartbeat. It needs this chat's context and tools to inspect the result, and ends once the task is done.
+- **"Check the staging deploy in 15 minutes"** (or **"Every 10 minutes until the migration finishes, check its status"**). Use a wake-up. It needs this chat's context and tools to inspect the result, and ends once the task is done.
 
-### Heartbeats and wake-ups
+### Wake-ups
 
-Ask your agent to check back later, or run `chasm agent heartbeat add` from a shell:
+Ask your agent to check back later, or run `chasm agent wakeup add` from a shell:
 
-- `--in` and `--at` set a one-time **wake-up**, which ends after it fires.
-- `--every` (at least 1 minute) and `--cron` (5-field local time) set a repeating **heartbeat**, which runs until you stop it or until `--max-runs` or `--expires-in` ends it.
+- `--in` and `--at` wake the agent once.
+- `--every` (at least 1 minute) and `--cron` (5-field local time) wake it repeatedly, until you cancel the wake-up or until `--max-runs` or `--expires-in` ends it.
 
 A wake waits until the agent is idle, has no open approval or question, and has nothing you typed queued ahead of it. If another scheduled time arrives while a wake is already waiting, they fold into one wake.
 
-A small clock icon on the session in the sidebar marks chats with an active wake-up, heartbeat, watch, or CI watch; rest the pointer on it to see when it next runs. Inside the chat, click the clock (wake-ups) or loop (heartbeats) button in the header to read the prompts and click **Cancel** or **Stop**. One-time wake-ups also show an inline row in the chat with **Cancel**. From a shell, run `chasm agent heartbeat list` and `chasm agent heartbeat rm`.
+A small clock icon on the session in the sidebar marks chats with an active wake-up, watch, or CI watch; rest the pointer on it to see when it next runs. Inside the chat, the clock in the header shows the time of the next wake-up. Click it to list them all, read their prompts, and click **Cancel**. One-time wake-ups also show an inline row in the chat with **Cancel**. To find a wake-up in another chat, choose **Wake-ups…** in the command palette. From a shell, run `chasm agent wakeup list` and `chasm agent wakeup rm`.
 
-Heartbeats and wake-ups can't be paused, only cancelled or stopped. Archiving the chat stops them; restoring it brings back repeating heartbeats from their next scheduled time and fires an overdue wake-up once right away (see [Restoring archived sessions](/profiles-and-history/#watches-and-wake-ups)). Inside an automation run, only one-time wake-ups (`--in`, `--at`) and CI watches are available, because the automation's own schedule handles repeating.
+Wake-ups can't be paused, only cancelled. Archiving the chat stops them; restoring it brings back repeating ones from their next scheduled time and fires an overdue one-time wake-up right away (see [Restoring archived sessions](/profiles-and-history/#watches-and-wake-ups)). Inside an automation run, only one-time wake-ups (`--in`, `--at`) and CI watches are available, because the automation's own schedule handles repeating.
 
 ## Rewind, branch off or hand over
 

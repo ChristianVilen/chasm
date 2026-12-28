@@ -74,7 +74,7 @@ const SYNC_MARKER: &str = r#""method":"turn/completed""#;
 
 const QUESTION_HINT: &str = "- After `request_user_input_async`, do any independent work, then \
 end your turn if you need the answer. The question stays open and the user's reply resumes you. \
-Never sleep, poll or schedule a heartbeat to wait for an answer.";
+Never sleep, poll or schedule a wake-up to wait for an answer.";
 
 /// The write starting a new, empty thread in place of run `run`'s, for
 /// the `/clear` that `action` sent, as the run's handshake opened its

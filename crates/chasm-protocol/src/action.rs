@@ -1453,8 +1453,7 @@ impl Stopped {
     /// What stopped, counted: "1 wake-up and 2 watches". Empty for nothing.
     pub fn words(&self) -> String {
         let kinds = [
-            (self.wake_ups, "wake-up", "wake-ups"),
-            (self.repeating, "heartbeat", "heartbeats"),
+            (self.wake_ups + self.repeating, "wake-up", "wake-ups"),
             (self.ci_watches, "CI watch", "CI watches"),
             (self.watches, "watch", "watches"),
         ];

@@ -28,15 +28,15 @@ pub fn split_earlier(text: &str) -> Option<(&str, &str)> {
     })
 }
 
-const REMOVE_OPEN: &str = "(Remove it with `chasm agent heartbeat rm ";
+const REMOVE_OPEN: &str = "(Remove it with `chasm agent wakeup rm ";
 const REMOVE_CLOSE: &str = "` when it has served its purpose.)";
 
 /// The prompt a repeating wake-up wakes its agent with: `name` if it has
-/// one, `remove_key` as `heartbeat rm` takes it, `facts` such as
+/// one, `remove_key` as `wakeup rm` takes it, `facts` such as
 /// `run 4 of at most 20, every 10m`, then its own `prompt`.
 pub fn wakeup_text(name: Option<&str>, remove_key: &str, facts: &str, prompt: &str) -> String {
     let name = name.map_or(String::new(), |name| format!(" \"{name}\""));
-    format!("Heartbeat{name} ({facts}):\n{prompt}\n{REMOVE_OPEN}{remove_key}{REMOVE_CLOSE}")
+    format!("Wake-up{name} ({facts}):\n{prompt}\n{REMOVE_OPEN}{remove_key}{REMOVE_CLOSE}")
 }
 
 /// A repeating wake-up's wake, as read back from its prompt text.
@@ -44,7 +44,7 @@ pub fn wakeup_text(name: Option<&str>, remove_key: &str, facts: &str, prompt: &s
 pub struct WakeupWake {
     /// Its name, if it has one.
     pub name: Option<String>,
-    /// What `heartbeat rm` takes: its name, else its ID. Wakes of one
+    /// What `wakeup rm` takes: its name, else its ID. Wakes of one
     /// wake-up share it.
     pub key: String,
     /// Its admitted wakes, this one included.
@@ -54,7 +54,7 @@ pub struct WakeupWake {
 /// The wake [`wakeup_text`] wrote as `text`, if it did.
 pub fn parse_wakeup(text: &str) -> Option<WakeupWake> {
     let (head, rest) = text.split_once('\n')?;
-    let head = head.strip_prefix("Heartbeat")?.strip_suffix("):")?;
+    let head = head.strip_prefix("Wake-up")?.strip_suffix("):")?;
     let (name, facts) = head.rsplit_once(" (run ")?;
     let run = facts.split([' ', ',']).next()?.parse().ok()?;
     let name = match name {
@@ -103,8 +103,8 @@ mod tests {
 
     #[test]
     fn a_prompt_that_only_looks_like_a_wakeup_is_not_one() {
-        assert_eq!(parse_wakeup("Heartbeat (run 1, every 1m):\nCheck."), None);
-        assert_eq!(parse_wakeup("Heartbeat is fine"), None);
+        assert_eq!(parse_wakeup("Wake-up (run 1, every 1m):\nCheck."), None);
+        assert_eq!(parse_wakeup("Wake-up is fine"), None);
         let cut = wakeup_text(None, "k", "run 1, every 1m", "Check.");
         assert_eq!(parse_wakeup(&format!("{cut}\nmore")), None);
     }

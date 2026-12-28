@@ -1,4 +1,4 @@
-// ---------- heartbeats, automations and unattended runs ----------
+// ---------- wake-ups, automations and unattended runs ----------
 const cap = x => x ? x[0].toUpperCase() + x.slice(1) : x;
 const inMin = t => { const m = Math.round((t - Date.now()) / MIN); return m < 1 ? 'now' : m < 60 ? `in ${m} min` : ''; };
 const fmtLeft = t => { const x = Math.max(0, Math.ceil((t - Date.now()) / 1000)); return `${Math.floor(x / 60)}:${String(x % 60).padStart(2, '0')}`; };
@@ -6,29 +6,23 @@ const fmtMins = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60 ? (
 // an automation's session carries a clock; its tooltip names the automation and the run
 const autoTip = s => { const a = autoNamed(s.auto.name), r = a.runs.find(x => x.n === s.auto.run); return `Automation ${a.name} · run ${s.auto.run}${r && r.slot ? ' · ' + whenAt(r.slot) : ''}\n${a.session === 'continue' ? 'Every run goes to this one session' : 'Each run gets a new session'}`; };
 const autoMark = s => s.auto ? `<span class="amark" title="${esc(autoTip(s))}">${mi(MI.clock, 12)}</span>` : '';
-// the chat header's heartbeat count; a click lists them
-// the chat header's marks: the next wake-up's time, and how many heartbeats repeat; either lists them all
-const wakes = s => (s.hbeats || []).filter(h => h.once), repeats = s => (s.hbeats || []).filter(h => !h.once);
+// the chat header's mark: the next wake-up's time; a click lists them all
+const wakeups = s => [...(s.hbeats || [])].sort((a, b) => a.next - b.next);
+const wakes = s => (s.hbeats || []).filter(h => h.once);
 function hbMark(s) {
-  const w = wakes(s).sort((a, b) => a.next - b.next)[0], r = repeats(s).length;
-  return (w ? `<span class="sep"></span><button class="hbm" data-act="hbMenu" title="The agent asked to be woken at ${tHM(w.next)}${wakes(s).length > 1 ? ` (and ${wakes(s).length - 1} more)` : ''}">${mi(MI.clock, 12)}${tHM(w.next)}</button>` : '')
-    + (r ? `<span class="sep"></span><button class="hbm" data-act="hbMenu" title="Heartbeats wake this agent on a schedule">${mi(MI.loop, 12)}${r}</button>` : '');
+  const l = wakeups(s), w = l[0]; if (!w) return '';
+  const tip = l.length > 1 ? `${l.length} wake-ups, next at ${tHM(w.next)}` : w.once ? `Wakes the agent at ${tHM(w.next)}` : `Wakes the agent ${hbCad(w)}, next at ${tHM(w.next)}`;
+  return `<span class="sep"></span><button class="hbm" data-act="hbMenu" title="${tip}">${mi(MI.clock, 12)}${tHM(w.next)}</button>`;
 }
 // why a due wake hasn't reached the agent yet
 const pendWhy = s => busy(s) ? 'waits for the running turn to end' : s.state === 'approval' ? 'waits for the open request' : s.queue.length ? 'waits behind your queued prompts' : 'about to be sent';
 function wakeRow(s, h) {
-  const left = inMin(h.next), due = h.next <= Date.now();
-  const note = due ? `<div class="hbx w">${mi(MI.clock, 11)}Due: ${pendWhy(s)}</div>` : '';
-  return `<div class="hbr"><div class="hbt"><span class="hbw">${tHM(h.next)}</span>${left && !due ? `<span class="hbf">${left}</span>` : ''}<span class="sp"></span><button class="btn hbstop" data-mact="hbStop" data-v="${esc(h.name)}">Cancel</button></div><div class="hbp">${esc(h.prompt)}</div>${note}</div>`;
+  const left = inMin(h.next), due = h.pending || h.next <= Date.now();
+  const facts = h.once ? '' : `<div class="hbf">${cap(hbCad(h))}</div><div class="hbf">${h.runs}${h.max ? ` of ${h.max}` : ''} run${h.runs === 1 && !h.max ? '' : 's'}${h.until ? ` · ends ${tHM(h.until)}` : ''}</div>`;
+  const note = due ? `<div class="hbx w">${mi(MI.clock, 11)}Due: ${pendWhy(s)}</div>` : h.coalesced ? `<div class="hbx">Last coalesced at ${tHM(h.coalesced)}: a wake was already waiting</div>` : '';
+  return `<div class="hbr"><div class="hbt"><span class="hbw">${tHM(h.next)}</span>${left && !due ? `<span class="hbf">${left}</span>` : ''}${h.once ? '' : `<span class="hbf mono">${esc(h.name)}</span>`}<span class="sp"></span><button class="btn hbstop" data-mact="hbStop" data-v="${esc(h.name)}" title="The agent won't be woken for it">Cancel</button></div>${facts}<div class="hbp">${esc(h.prompt)}</div>${note}</div>`;
 }
-function hbRow(s, h) {
-  const left = inMin(h.next), when = `${tHM(h.next)}${left ? ` (${left})` : ''}`;
-  const facts = [h.once ? `Once, at ${when}` : `${cap(hbCad(h))} · next ${when}`, `${h.runs} run${h.runs === 1 ? '' : 's'}${h.max ? ` of at most ${h.max}` : ''}`];
-  if (h.until) facts.push(`until ${tHM(h.until)}`);
-  const note = h.pending ? `<div class="hbx w">${mi(MI.clock, 11)}Pending: ${pendWhy(s)}</div>` : h.coalesced ? `<div class="hbx">Last coalesced at ${tHM(h.coalesced)}: a wake was already waiting</div>` : '';
-  return `<div class="hbr"><div class="hbt"><span class="hbn">${esc(h.name)}</span><span class="sp"></span><button class="btn hbstop" data-mact="hbStop" data-v="${esc(h.name)}" title="Removes it; a wake that is waiting is dropped too">Stop</button></div><div class="hbf">${facts.join(' · ')}</div><div class="hbp">${esc(h.prompt)}</div>${note}</div>`;
-}
-const hbPopHtml = s => `<div class="hbpop">${wakes(s).length ? `<div class="mh">Wake-ups</div>${wakes(s).sort((a, b) => a.next - b.next).map(h => wakeRow(s, h)).join('<hr>')}` : ''}${wakes(s).length && repeats(s).length ? '<hr>' : ''}${repeats(s).length ? `<div class="mh">Heartbeats</div>${repeats(s).map(h => hbRow(s, h)).join('<hr>')}` : ''}</div>`;
+const hbPopHtml = s => `<div class="hbpop"><div class="mh">Wake-ups</div>${wakeups(s).map(h => wakeRow(s, h)).join('<hr>')}</div>`;
 // where the agent set a wake-up: when it comes, and Cancel while it hasn't
 function wakeSetHtml(s, m) {
   const h = m.wake, left = inMin(h.next);
@@ -55,12 +49,12 @@ function unattBanner(s) {
 }
 // the countdown on a request nobody has answered yet
 const unattWait = (s, m) => s.unatt && !s.unatt.taken && m.until ? `<div class="uwait">${mi(MI.clock, 12)}<span>Unattended run: chasm denies this in <b data-until="${m.until}">${fmtLeft(m.until)}</b> unless you answer. Answering here answers this request only.</span><span class="sp"></span><span class="link" data-act="takeover">Take over</span></div>` : '';
-// a prompt chasm sent: a heartbeat's wake or an automation run, never a person's words
+// a prompt chasm sent: a wake-up or an automation run, never a person's words
 function chasmPromptHtml(s, m, i) {
   if (m.src.k === 'wake') { const [head, ...body] = m.user.split('\n'); return `<div class="uwrap gp" data-mi="${i}"><span class="ulab gsrc"><b>Chasm</b>${mi(MI.clock, 11)}Wake-up</span><div class="user chasm"><div class="gh">${esc(head)}</div>${userText(s, body.join('\n'))}</div></div>`; }
   const hbk = m.src.k === 'hb', ls = m.user.split('\n');
   const [head, body, foot] = hbk ? [ls[0], ls.slice(1, -1).join('\n'), ls[ls.length - 1]] : (([h, ...r]) => [h, r.join('\n\n'), ''])(m.user.split('\n\n'));
-  const lab = hbk ? `${mi(MI.loop, 11)}Heartbeat <span class="mono">${esc(m.src.name)}</span> · run ${m.src.run}` : `${mi(MI.clock, 11)}Automation <span class="mono">${esc(m.src.name)}</span> · run ${m.src.run}`;
+  const lab = hbk ? `${mi(MI.clock, 11)}Wake-up <span class="mono">${esc(m.src.name)}</span> · run ${m.src.run}` : `${mi(MI.clock, 11)}Automation <span class="mono">${esc(m.src.name)}</span> · run ${m.src.run}`;
   return `<div class="uwrap gp" data-mi="${i}"><span class="ulab gsrc"><b>Chasm</b>${lab}</span><div class="user chasm"><div class="gh">${esc(head)}</div>${userText(s, body)}${foot ? `<div class="gf">${inline(foot)}</div>` : ''}</div></div>`;
 }
 function autoDeny(s) {

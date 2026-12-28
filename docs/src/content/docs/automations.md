@@ -12,7 +12,7 @@ Use one for a job that should go on for weeks or months:
 - "Every weekday at 8, label the new issues and tell me about crashes."
 - "Check `build-box` once a day for signs of a failing disk."
 
-Not sure whether you need an automation, a [background watch](/watches/), or a [heartbeat](/agents/#heartbeats-and-wake-ups)? See [Agents that start later](/agents/#agents-that-start-later).
+Not sure whether you need an automation, a [background watch](/watches/), or a [wake-up](/agents/#wake-ups)? See [Agents that start later](/agents/#agents-that-start-later).
 
 ## Creating an automation
 

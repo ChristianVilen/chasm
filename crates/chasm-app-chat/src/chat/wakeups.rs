@@ -1,11 +1,11 @@
-//! Wake-ups in the chat: the header's marks and their popover (`.hbm`,
-//! `.hbpop`), the row where the agent set a wake-up (`.wakeset`), and how
-//! a prompt a wake-up sent reads.
+//! Wake-ups in the chat: the header's mark and its popover (`.hbm`,
+//! `.hbpop`), the row where the agent set one that wakes it once
+//! (`.wakeset`), and how a prompt a wake-up sent reads.
 
 use chasm_model::{
     ChasmSource, ItemBody, LiveState, PromptSource, ScopeId, ToolKind, ToolOutcome, TurnState,
 };
-use chasm_protocol::{Action, WakeState, Wakeup, WakeupCadence, WakeupEnd};
+use chasm_protocol::{Action, WakeState, Wakeup, WakeupCadence, WakeupEnd, lower_first};
 use chasm_ui::menu::anchored_menu;
 use chasm_ui::tip::Beside as _;
 use chrono::{Local, TimeZone};
@@ -20,8 +20,9 @@ pub use crate::times::clock;
 /// The longest a prompt shows in the popover and the row, in lines.
 const PROMPT_LINES: usize = 2;
 
-/// The ID of the wake-up a finished `chasm agent heartbeat add` call set,
-/// as its output says: such a call shows as the wake-up's row instead.
+/// The ID of the wake-up a finished `chasm agent wakeup add` call set to
+/// wake the agent once, as its output says: such a call shows as the
+/// wake-up's row instead.
 pub(crate) fn wake_up_set(body: &ItemBody) -> Option<&str> {
     let ItemBody::ToolCall {
         tool: ToolKind::Bash,
@@ -33,7 +34,7 @@ pub(crate) fn wake_up_set(body: &ItemBody) -> Option<&str> {
         return None;
     };
     let command = input.get("command").and_then(|c| c.as_str())?;
-    if !(command.contains("heartbeat add") || command.contains("heartbeat create")) {
+    if !command.contains("wakeup add") {
         return None;
     }
     // A command that failed, or that printed more than the one line an add
@@ -42,7 +43,8 @@ pub(crate) fn wake_up_set(body: &ItemBody) -> Option<&str> {
         return None;
     }
     result.preview.lines().find_map(|line| {
-        let (id, _) = line.strip_prefix("wake-up ")?.split_once(':')?;
+        // A repeating one says how often instead: "wake-up k3x9ab: every 10m".
+        let (id, _) = line.strip_prefix("wake-up ")?.split_once(": at ")?;
         (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then_some(id)
     })
 }
@@ -74,15 +76,12 @@ pub fn until(ms: i64, now: i64) -> String {
     }
 }
 
-/// When `ms` is, briefly: the time of day while it is within a day, with
-/// how far off it is, else the date and time.
-fn when(ms: i64, now: i64) -> String {
-    if ms - now <= 86_400_000 {
-        let at = Local.timestamp_millis_opt(ms).single();
-        let time = at.map_or_else(String::new, |t| t.format("%H:%M").to_string());
-        format!("{time} ({})", until(ms, now))
-    } else {
-        clock(ms, now)
+/// `ms` as [`clock`] says it, in a sentence: "at 14:30", "Dec 27 00:21".
+pub fn at(ms: i64, now: i64) -> String {
+    let time = clock(ms, now);
+    match time.contains(' ') {
+        true => time,
+        false => format!("at {time}"),
     }
 }
 
@@ -96,22 +95,6 @@ fn day(ms: i64, now: i64) -> String {
     }
 }
 
-/// How often a wake-up repeats: "Every day", "Every 2 hours",
-/// "Every 10 min".
-fn cadence(every_ms: u64) -> String {
-    let secs = every_ms / 1000;
-    let (n, one, many) = match secs {
-        s if s % 86_400 == 0 => (s / 86_400, "day", "days"),
-        s if s % 3600 == 0 => (s / 3600, "hour", "hours"),
-        s if s % 60 == 0 => (s / 60, "minute", "min"),
-        s => (s, "second", "s"),
-    };
-    match n {
-        1 => format!("Every {one}"),
-        n => format!("Every {n} {many}"),
-    }
-}
-
 /// How many times a wake-up has run, of how many it may.
 fn runs(runs: u32, max: Option<u32>) -> String {
     match (runs, max) {
@@ -119,6 +102,11 @@ fn runs(runs: u32, max: Option<u32>) -> String {
         (1, None) => "1 run".into(),
         (n, None) => format!("{n} runs"),
     }
+}
+
+/// Whether `id` is one of the live ones of `beats`.
+fn lists(beats: &[Wakeup], id: &str) -> bool {
+    beats.iter().any(|b| b.id == id && b.ended.is_none())
 }
 
 /// Where a wake that has fallen due waits: what it is waiting for.
@@ -142,15 +130,22 @@ fn next(beat: &Wakeup) -> i64 {
     beat.pending_ms.or(beat.next_ms).unwrap_or(i64::MAX)
 }
 
-/// The live wake-ups that wake once, then the repeating ones, each by when
-/// they wake next.
-pub(crate) fn live(beats: &[Wakeup]) -> (Vec<&Wakeup>, Vec<&Wakeup>) {
-    let (mut wakes, mut repeats): (Vec<_>, Vec<_>) = (beats.iter())
-        .filter(|b| b.ended.is_none())
-        .partition(|b| b.cadence.once());
-    wakes.sort_by_key(|b| next(b));
-    repeats.sort_by_key(|b| next(b));
-    (wakes, repeats)
+/// The live wake-ups, by when they wake the agent next.
+fn live(beats: &[Wakeup]) -> Vec<&Wakeup> {
+    let mut live: Vec<_> = beats.iter().filter(|b| b.ended.is_none()).collect();
+    live.sort_by_key(|b| next(b));
+    live
+}
+
+/// When `beat` wakes the agent, as the command palette lists it: "14:30
+/// (in 20m)", "Every 10 minutes, next at 14:30".
+pub fn palette_state(beat: &Wakeup, now: i64) -> String {
+    let next = next(beat);
+    match beat.cadence.repeat() {
+        _ if next <= now => "Due".to_owned(),
+        Some(repeat) => format!("{}, next {}", repeat.words(), at(next, now)),
+        None => format!("{} ({})", clock(next, now), until(next, now)),
+    }
 }
 
 pub(super) fn button(id: impl Into<ElementId>, label: &'static str) -> gpui::Stateful<Div> {
@@ -211,15 +206,30 @@ impl ChatView {
         self.live_ref(cx).map_or(&[], |l| l.wakeups.as_slice())
     }
 
-    /// The header's marks: the time of the next wake-up, and how many
-    /// wake-ups repeat. Either opens the popover that lists them all.
-    pub fn wakeup_marks(&self, me: WeakEntity<Self>, cx: &App) -> Vec<AnyElement> {
+    /// The header's mark: the time of the next wake-up. It opens the popover
+    /// that lists them all.
+    pub fn wakeup_mark(&self, me: WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
         let now = crate::times::now_ms();
-        let (wakes, repeats) = live(self.wakeups(cx));
-        let mark = |id: String, glyph: Icon, label: String, tip: String| {
-            let me = me.clone();
+        let live = live(self.wakeups(cx));
+        let first = *live.first()?;
+        let when = at(next(first), now);
+        let tip = match (live.len(), first.cadence.repeat()) {
+            _ if first.pending_ms.is_some() => "Wake-up due".to_owned(),
+            (1, None) => format!("Wakes the agent {when}"),
+            (1, Some(repeat)) => format!(
+                "Wakes the agent {}, next {when}",
+                lower_first(&repeat.words())
+            ),
+            (n, _) => format!("{n} wake-ups, next {when}"),
+        };
+        let id = format!("header-wake-ups-{}", self.session);
+        let target = id.clone();
+        let hovered = me.clone();
+        Some(
             div()
                 .id(SharedString::from(id))
+                .relative()
+                .children(crate::control::maybe_target(move || target.clone()))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -232,83 +242,64 @@ impl ChatView {
                 .text_color(style::accent())
                 .cursor_pointer()
                 .hover(|s| s.bg(style::hover()))
-                .on_hover({
-                    let me = me.clone();
-                    move |hovered, _, cx| {
-                        me.update(cx, |this, _| this.wakeup_mark_hovered = *hovered)
-                            .ok();
-                    }
+                .on_hover(move |hovered_now, _, cx| {
+                    hovered
+                        .update(cx, |this, _| this.wakeup_mark_hovered = *hovered_now)
+                        .ok();
                 })
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .on_click(move |_, _, cx| {
-                    me.update(cx, |this, cx| {
-                        this.wakeup_menu = !this.wakeup_menu;
-                        this.wakeup_prompts_open.clear();
-                        this.watches.menu = false;
-                        cx.notify();
-                    })
-                    .ok();
+                    me.update(cx, |this, cx| this.set_wakeup_menu(!this.wakeup_menu, cx))
+                        .ok();
                 })
-                .child(icon(glyph, style::icon::I12).text_color(style::accent()))
-                .child(SharedString::from(label))
-        };
-        let mut marks = Vec::new();
-        if let Some(wake) = wakes.first() {
-            let at = clock(next(wake), now);
-            let more = match wakes.len() {
-                1 => String::new(),
-                n => format!(" (and {} more)", n - 1),
-            };
-            marks.push(
-                mark(
-                    format!("header-wake-up-{}", self.session),
-                    Icon::Clock,
-                    at.clone(),
-                    format!("The agent asked to be woken at {at}{more}"),
-                )
+                .child(icon(Icon::Clock, style::icon::I12).text_color(style::accent()))
+                .child(SharedString::from(clock(next(first), now)))
                 .into_any_element(),
-            );
-        }
-        if !repeats.is_empty() {
-            let tip = match repeats.as_slice() {
-                [beat] => {
-                    let words = beat
-                        .cadence
-                        .repeat()
-                        .map_or_else(String::new, |r| r.words());
-                    match beat.next_ms {
-                        Some(at) => format!(
-                            "A heartbeat wakes this agent: {words}, next {}",
-                            clock(at, now)
-                        ),
-                        None => format!("A heartbeat wakes this agent: {words}"),
-                    }
-                }
-                _ => "Heartbeats wake this agent on a schedule".into(),
-            };
-            marks.push(
-                mark(
-                    format!("header-heartbeats-{}", self.session),
-                    Icon::Loop,
-                    repeats.len().to_string(),
-                    tip,
-                )
-                .into_any_element(),
-            );
-        }
-        marks
+        )
     }
 
-    /// The popover under the header's marks, while it is open: wake-ups
-    /// above wake-ups, each with its prompt and a button that ends it.
+    /// Opens the popover now if the chat lists the wake-up `id` as live,
+    /// else once its live state is in, if it is among them then.
+    pub fn open_wakeup_menu(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.live_ref(cx).is_none() {
+            self.wakeup_menu_wanted = Some(id.to_owned());
+        } else if lists(self.wakeups(cx), id) {
+            self.set_wakeup_menu(true, cx);
+        }
+    }
+
+    fn set_wakeup_menu(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.wakeup_menu = open;
+        self.wakeup_prompts_open.clear();
+        if open {
+            self.watches.menu = false;
+        }
+        cx.notify();
+    }
+
+    /// Follows the wake-ups `beats` now lists: opens the popover for the one
+    /// wanted, and closes it with none left, so that it doesn't open by
+    /// itself on the next one.
+    pub(super) fn wakeups_changed(&mut self, beats: &[Wakeup]) {
+        if let Some(wanted) = self.wakeup_menu_wanted.take()
+            && lists(beats, &wanted)
+        {
+            self.wakeup_menu = true;
+            self.watches.menu = false;
+        }
+        self.wakeup_menu &= beats.iter().any(|b| b.ended.is_none());
+    }
+
+    /// The popover under the header's mark, while it is open: the wake-ups
+    /// by when they come next, each with its prompt and Cancel.
     pub fn wakeup_popover(&self, me: WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
         if !self.wakeup_menu {
             return None;
         }
         let now = crate::times::now_ms();
         let live_state = &self.live_ref(cx)?.state;
-        let (wakes, repeats) = live(self.wakeups(cx));
-        if wakes.is_empty() && repeats.is_empty() {
+        let live = live(self.wakeups(cx));
+        if live.is_empty() {
             return None;
         }
         // As a menu's section headings are.
@@ -322,11 +313,16 @@ impl ChatView {
                 .text_color(style::muted())
                 .child(text)
         };
-        let end = |id: String, label: &'static str, tip: &'static str| {
+        let cancel = |id: String| {
             let me = me.clone();
-            let key = SharedString::from(format!("hb-end-{id}"));
-            button(ElementId::Name(key), label)
-                .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
+            let key = format!("wake-up-cancel-{id}");
+            let target = key.clone();
+            button(ElementId::Name(key.into()), "Cancel")
+                .relative()
+                .children(crate::control::maybe_target(move || target.clone()))
+                .tooltip_beside(move |_, cx| {
+                    crate::tooltip::text("The agent won't be woken for it", cx)
+                })
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| this.end_wakeup(&id, cx)).ok();
                 })
@@ -340,7 +336,7 @@ impl ChatView {
             }
             let me = me.clone();
             let id = beat.id.clone();
-            body.id(SharedString::from(format!("hb-prompt-{id}")))
+            body.id(SharedString::from(format!("wake-up-prompt-{id}")))
                 .cursor_pointer()
                 .hover(|s| s.text_color(style::text2()))
                 .on_click(move |_, _, cx| {
@@ -394,132 +390,79 @@ impl ChatView {
                 .child(lead.flex_1().min_w_0())
                 .child(button)
         };
-        if !wakes.is_empty() {
-            rows.push(heading("Wake-ups").into_any_element());
-            for (n, beat) in wakes.iter().enumerate() {
-                if n > 0 {
-                    rows.push(rule().into_any_element());
-                }
-                let at = next(beat);
-                let due = beat.pending_ms.is_some();
-                let lead = div()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S6)
-                    .child(
-                        div()
-                            .flex_none()
-                            .ty(style::ty::LABEL)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(style::strong())
-                            .child(clock(at, now)),
-                    )
-                    .children((!due).then(|| {
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
-                            .text_color(style::text2())
-                            .child(until(at, now))
-                    }));
-                let mut rest = vec![text(beat)];
-                if due {
-                    let why = waits_for(live_state, now);
-                    rest.push(note(format!("Due: {why}"), style::wait(), true).into_any_element());
-                }
-                rows.push(
-                    row(
-                        top(
-                            lead,
-                            end(beat.id.clone(), "Cancel", "The agent won't be woken for it"),
-                        ),
-                        rest,
-                    )
-                    .into_any_element(),
-                );
+        rows.push(heading("Wake-ups").into_any_element());
+        for (n, beat) in live.iter().enumerate() {
+            if n > 0 {
+                rows.push(rule().into_any_element());
             }
-        }
-        if !wakes.is_empty() && !repeats.is_empty() {
-            rows.push(rule().into_any_element());
-        }
-        if !repeats.is_empty() {
-            rows.push(heading("Heartbeats").into_any_element());
-            for (n, beat) in repeats.iter().enumerate() {
-                if n > 0 {
-                    rows.push(rule().into_any_element());
-                }
-                let mut schedule = match &beat.cadence {
-                    WakeupCadence::Every { every_ms } => cadence(*every_ms),
-                    WakeupCadence::At { at_ms } => clock(*at_ms, now),
-                    WakeupCadence::Cron { cron } => {
-                        chasm_protocol::Repeat::Cron { cron: cron.clone() }.words()
-                    }
-                };
-                if let Some(at) = beat.next_ms {
-                    schedule.push_str(&format!(" · next {}", when(at, now)));
-                }
+            let at = next(beat);
+            let due = beat.pending_ms.is_some();
+            let lead = div()
+                .flex()
+                .items_center()
+                .gap(style::space::S6)
+                .child(
+                    div()
+                        .flex_none()
+                        .ty(style::ty::LABEL)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(style::strong())
+                        .child(clock(at, now)),
+                )
+                .children((!due).then(|| {
+                    div()
+                        .flex_none()
+                        .ty_beside(style::ty::CAPTION, style::ty::LABEL, cx)
+                        .text_color(style::text2())
+                        .child(until(at, now))
+                }))
+                .children(beat.name.clone().map(|name| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .ty_beside(style::ty::CAPTION.mono(), style::ty::LABEL, cx)
+                        .text_color(style::muted())
+                        .child(SharedString::from(name))
+                }));
+            let mut rest = Vec::new();
+            if let Some(repeat) = beat.cadence.repeat() {
+                rest.push(line(repeat.words(), style::text2()).into_any_element());
                 let mut facts = runs(beat.runs, beat.max_runs);
                 if let Some(at) = beat.expires_ms {
                     facts.push_str(&format!(" · ends {}", day(at, now)));
                 }
-                let name = beat.name.clone().unwrap_or_else(|| beat.id.clone());
-                let lead = div()
-                    .ty(style::ty::LABEL.mono())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(style::strong())
-                    .truncate()
-                    .child(SharedString::from(name));
-                let mut rest = vec![
-                    line(schedule, style::text2()).into_any_element(),
-                    line(facts, style::faint()).into_any_element(),
-                    div().h(style::r(2.)).into_any_element(),
-                    text(beat),
-                ];
-                if beat.pending_ms.is_some() {
-                    let why = waits_for(live_state, now);
-                    rest.push(
-                        note(format!("Pending: {why}"), style::wait(), true).into_any_element(),
-                    );
-                } else if let Some(at) = beat.last_coalesced_ms {
-                    rest.push(
-                        note(
-                            format!(
-                                "Last coalesced at {}: a wake was already waiting",
-                                clock(at, now)
-                            ),
-                            style::muted(),
-                            false,
-                        )
-                        .into_any_element(),
-                    );
-                }
-                rows.push(
-                    row(
-                        top(
-                            lead,
-                            end(
-                                beat.id.clone(),
-                                "Stop",
-                                "Removes it; a wake that is waiting is dropped too",
-                            ),
+                rest.push(line(facts, style::faint()).into_any_element());
+            }
+            rest.push(text(beat));
+            if due {
+                let why = waits_for(live_state, now);
+                rest.push(note(format!("Due: {why}"), style::wait(), true).into_any_element());
+            } else if let Some(at) = beat.last_coalesced_ms {
+                rest.push(
+                    note(
+                        format!(
+                            "Last coalesced at {}: a wake was already waiting",
+                            clock(at, now)
                         ),
-                        rest,
+                        style::muted(),
+                        false,
                     )
                     .into_any_element(),
                 );
             }
+            rows.push(row(top(lead, cancel(beat.id.clone())), rest).into_any_element());
         }
         let dismiss = me.clone();
         let panel = chasm_ui::menu::panel()
             .id(SharedString::from(format!(
-                "heartbeat-popover-{}",
+                "wake-up-popover-{}",
                 self.session
             )))
             .w(style::r(360.))
             // The header it opens from keeps its text on one line; the
             // popover's wraps.
             .whitespace_normal()
-            // A long list scrolls, its last Stop within reach, and the
+            // A long list scrolls, its last Cancel within reach, and the
             // popover stays in the window.
             .max_h(
                 style::r(480.)
@@ -545,7 +488,7 @@ impl ChatView {
             .child(
                 chasm_ui::scroll_edges::shaded(
                     div()
-                        .id("heartbeat-rows")
+                        .id("wake-up-rows")
                         .w_full()
                         .flex()
                         .flex_col()

@@ -471,6 +471,13 @@ struct OpenMenu {
 /// How soon what the app knows of a server is written after it changed.
 const SAVE_KNOWN: Duration = Duration::from_secs(1);
 
+/// What a chat's header opens the popover for.
+enum MenuFor {
+    Watch(chasm_protocol::WatchId),
+    /// A wake-up, by its ID.
+    Wakeup(String),
+}
+
 pub struct Shell {
     host: HostHandle,
     actions: Entity<Actions>,
@@ -557,9 +564,9 @@ pub struct Shell {
     /// What the page of an automation shows beside the `Index`.
     automations: automations::Automations,
     departures: HashMap<SessionId, chat::Departure>,
-    /// The chat chosen from the palette's watches, whose popover opens
-    /// for the watch once the chat is selected.
-    watch_menu_for: Option<(SessionId, chasm_protocol::WatchId)>,
+    /// The chat of the watch or wake-up chosen from the palette, whose
+    /// popover opens once the chat is selected.
+    menu_for: Option<(SessionId, MenuFor)>,
     /// The checkout recovery awaiting confirmation.
     recovery: Option<former::Recovery>,
     returning: Option<(Selection, WorktreeRef)>,
@@ -1268,7 +1275,7 @@ impl Shell {
             loose_chat: None,
             automations: Default::default(),
             departures: HashMap::new(),
-            watch_menu_for: None,
+            menu_for: None,
             recovery: None,
             returning: None,
             terminals: HashMap::new(),
@@ -2645,8 +2652,8 @@ impl Shell {
     fn show(&mut self, selection: Selection, cx: &mut Context<Self>) {
         // The chat it shows, where that is known already.
         let chat = self.session_of(selection);
-        if (self.watch_menu_for.as_ref()).is_some_and(|(session, _)| chat != Some(*session)) {
-            self.watch_menu_for = None;
+        if (self.menu_for.as_ref()).is_some_and(|(session, _)| chat != Some(*session)) {
+            self.menu_for = None;
         }
         // A subagent on its way waits for its own session alone, through
         // the profile switch or layout change showing it.

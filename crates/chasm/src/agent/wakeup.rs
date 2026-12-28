@@ -1,4 +1,4 @@
-//! `chasm agent heartbeat`: have chasm wake an agent later, once, on an
+//! `chasm agent wakeup`: have chasm wake an agent later, once, on an
 //! interval or at clock times, instead of the agent sleeping inside its
 //! turn.
 
@@ -56,7 +56,7 @@ pub enum WakeupCmd {
         #[arg(long)]
         agent: Option<String>,
     },
-    /// List an agent's heartbeats and wake-ups
+    /// List an agent's wake-ups
     List {
         /// Default yourself
         #[arg(long)]
@@ -67,10 +67,8 @@ pub enum WakeupCmd {
         #[arg(long)]
         json: bool,
     },
-    /// End a heartbeat or cancel a wake-up, by ID or name; a wake already
-    /// sent isn't undone
+    /// Cancel a wake-up, by ID or name; a wake already sent isn't undone
     Rm {
-        #[arg(id = "heartbeat")]
         wakeup: String,
         #[arg(long)]
         agent: Option<String>,
@@ -133,7 +131,7 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: WakeupCmd) -> Result<()> {
             match (cadence.repeat(), cadence) {
                 (Some(repeat), _) => {
                     // chasmd's own first slot: it keeps the clock, in its
-                    // time zone. The heartbeat exists whether or not that
+                    // time zone. The wake-up exists whether or not that
                     // can be read back.
                     let first = wakeups(ctx, session)
                         .ok()
@@ -143,11 +141,11 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: WakeupCmd) -> Result<()> {
                         .and_then(|b| b.next_ms);
                     match first {
                         Some(at) => println!(
-                            "heartbeat {id}: {}, first at {}",
+                            "wake-up {id}: {}, first at {}",
                             repeat.text(),
                             clock(at, now)
                         ),
-                        None => println!("heartbeat {id}: {}", repeat.text()),
+                        None => println!("wake-up {id}: {}", repeat.text()),
                     }
                 }
                 (None, WakeupCadence::At { at_ms }) => {
@@ -165,7 +163,7 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: WakeupCmd) -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string(&beats)?);
             } else if beats.is_empty() {
-                println!("no heartbeats");
+                println!("no wake-ups");
             }
             if !json {
                 let now = now_ms();
@@ -176,18 +174,18 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: WakeupCmd) -> Result<()> {
         }
         WakeupCmd::Rm { wakeup, agent } => {
             let session = target(ctx, agent.as_deref())?;
-            // The daemon ends a heartbeat by its ID alone; a name is
+            // The daemon ends a wake-up by its ID alone; a name is
             // resolved here, to the live one that has it now.
             let beats = wakeups(ctx, session)?;
             let id = resolve(&beats, &wakeup)
-                .ok_or_else(|| anyhow!("no live heartbeat {wakeup}"))?
+                .ok_or_else(|| anyhow!("no live wake-up {wakeup}"))?
                 .to_owned();
             ctx.act(Action::RemoveWakeup {
                 session,
                 wakeup: id,
             })
             .map_err(|e| match e.to_string().starts_with("not found") {
-                true => anyhow!("no live heartbeat {wakeup}"),
+                true => anyhow!("no live wake-up {wakeup}"),
                 false => e,
             })?;
             println!("removed {wakeup}");
@@ -196,10 +194,10 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: WakeupCmd) -> Result<()> {
     Ok(())
 }
 
-/// The ID of the live heartbeat `which` names, by ID or name.
+/// The ID of the live wake-up `which` names, by ID or name.
 fn resolve<'a>(beats: &'a [Wakeup], which: &str) -> Option<&'a str> {
-    // An ID that names a heartbeat settles it, ended or not: it never falls
-    // through to a live heartbeat that came to carry it as a name.
+    // An ID that names a wake-up settles it, ended or not: it never falls
+    // through to a live wake-up that came to carry it as a name.
     if let Some(by_id) = beats.iter().find(|b| b.id == which) {
         return by_id.ended.is_none().then_some(by_id.id.as_str());
     }
@@ -214,7 +212,7 @@ fn wakeups(ctx: &mut Ctx<'_>, session: SessionId) -> Result<Vec<Wakeup>> {
         Ok(FetchBody::Wakeups { wakeups }) => Ok(wakeups),
         Ok(other) => bail!(crate::unexpected("fetch result", other)),
         Err(FetchError::NotFound {}) => bail!("no session {session}"),
-        Err(e) => bail!("cannot list heartbeats: {e:?}"),
+        Err(e) => bail!("cannot list wake-ups: {e:?}"),
     }
 }
 

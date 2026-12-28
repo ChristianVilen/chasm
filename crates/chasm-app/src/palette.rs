@@ -14,7 +14,8 @@
 //! worktrees listen on instead, to open or copy one; "Stop process…" lists
 //! the jobs, runaways first and then by memory, to stop one; "Watches…" lists the profile's watches, paused
 //! ones too, to open the chat each checks for, and counts the paused ones
-//! beside its entry; "Open device…" lists the kinds of iOS Simulators.
+//! beside its entry; "Wake-ups…" lists its wake-ups, to open the chat each
+//! wakes; "Open device…" lists the kinds of iOS Simulators.
 //! Esc goes back to the commands.
 //!
 //! What is listed, how a query matches and how the rows are laid out don't
@@ -1074,6 +1075,8 @@ pub enum Run {
     ToggleBanners,
     /// Lists the profile's watches.
     Watches,
+    /// Lists the profile's wake-ups.
+    Wakeups,
     /// Lists the automations.
     Automations,
     /// Does that with the automation whose page shows.
@@ -1485,6 +1488,20 @@ pub fn watches_item() -> Item {
     }
 }
 
+/// The palette's entry that lists the profile's wake-ups.
+pub fn wakeups_item() -> Item {
+    Item {
+        name: "wake-ups".into(),
+        title: "Wake-ups…".into(),
+        group: Group::Agents,
+        keywords: "wakeups schedule scheduled later timer reminder repeat",
+        run: Run::Wakeups,
+        blocked: None,
+        keys: Vec::new(),
+        lost: Vec::new(),
+    }
+}
+
 /// The palette's entry for the automations.
 pub fn automations_item() -> Item {
     Item {
@@ -1534,6 +1551,18 @@ pub fn device_settings_item() -> Item {
     }
 }
 
+/// What the palette shows of a watch or wake-up, which belong to a chat.
+struct ChatItemRow<'a> {
+    id: String,
+    title: &'a str,
+    status: &'a str,
+    /// The status in full, as its tooltip.
+    detail: &'a str,
+    warns: bool,
+    /// The title of its chat.
+    parent: &'a str,
+}
+
 /// A watch "Watches…" lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchItem {
@@ -1558,6 +1587,29 @@ impl WatchItem {
             query,
         )
     }
+}
+
+/// A wake-up "Wake-ups…" lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WakeupItem {
+    pub session: chasm_model::SessionId,
+    pub id: String,
+    /// Its name, else how its prompt starts.
+    pub title: String,
+    /// The title of the chat it wakes.
+    pub parent: String,
+    /// When it comes, and how often if it repeats.
+    pub state: String,
+    /// When it comes next; the list is in this order.
+    pub next_ms: Option<i64>,
+}
+
+/// The wake-ups listed for `query`, by index.
+fn wakeup_lines(wakeups: &[WakeupItem], query: &str) -> Vec<usize> {
+    let text = |w: &WakeupItem| format!("{} {} {}", w.title, w.parent, w.state);
+    (0..wakeups.len())
+        .filter(|at| words_match(&text(&wakeups[*at]), query))
+        .collect()
 }
 
 /// What the list of automations says while there is none.
@@ -1591,10 +1643,10 @@ pub fn automation_lines(automations: &[AutomationItem], query: &str) -> Vec<usiz
         .collect()
 }
 
-/// The watches fetched: none while on their way or if they couldn't be.
-fn fetched(watches: &Option<Result<Vec<WatchItem>, String>>) -> &[WatchItem] {
-    match watches {
-        Some(Ok(watches)) => watches,
+/// The items fetched: none while on their way or if they couldn't be.
+fn fetched<T>(items: &Option<Result<Vec<T>, String>>) -> &[T] {
+    match items {
+        Some(Ok(items)) => items,
         _ => &[],
     }
 }
@@ -1630,6 +1682,8 @@ pub enum List {
     Jobs,
     /// "Watches…"'s watches.
     Watches,
+    /// "Wake-ups…"'s wake-ups.
+    Wakeups,
     /// "Automations…"'s automations.
     Automations,
     /// "Open device…"'s kinds.
@@ -1647,6 +1701,8 @@ pub enum PaletteEvent {
     Stop(JobItem, Option<&'static str>, bool),
     /// A watch of "Watches…", likewise.
     Watch(WatchItem, Option<&'static str>, bool),
+    /// A wake-up of "Wake-ups…", likewise.
+    Wakeup(WakeupItem, Option<&'static str>, bool),
     /// An automation of "Automations…", likewise.
     Automation(AutomationItem, AutomationChoice),
     /// A kind of "Open device…", likewise.
@@ -1669,6 +1725,8 @@ pub struct Palette {
     /// The profile's watches, once fetched: why they couldn't be, if
     /// they couldn't.
     watches: Option<Result<Vec<WatchItem>, String>>,
+    /// Its wake-ups, likewise.
+    wakeups: Option<Result<Vec<WakeupItem>, String>>,
     automations: Vec<AutomationItem>,
     /// The kinds of devices, and what is said without any.
     devices: (Vec<Kind>, SharedString),
@@ -1724,6 +1782,7 @@ impl Palette {
             ports,
             jobs,
             watches: None,
+            wakeups: None,
             automations: Vec::new(),
             devices: Default::default(),
             listing: None,
@@ -1779,6 +1838,7 @@ impl Palette {
                 List::Ports => port_lines(&self.ports, &query),
                 List::Jobs => job_lines(&self.jobs, &query),
                 List::Watches => watch_lines(fetched(&self.watches), &query),
+                List::Wakeups => wakeup_lines(fetched(&self.wakeups), &query),
                 List::Automations => automation_lines(&self.automations, &query),
                 List::Devices => device_lines(&self.devices.0, &query),
             };
@@ -1807,6 +1867,21 @@ impl Palette {
     pub fn set_watches(&mut self, watches: Result<Vec<WatchItem>, String>, cx: &mut Context<Self>) {
         self.watches = Some(watches);
         if self.list() == Some(List::Watches) {
+            self.refilter(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Takes the profile's wake-ups, as [`Self::set_watches`] does its
+    /// watches.
+    pub fn set_wakeups(
+        &mut self,
+        wakeups: Result<Vec<WakeupItem>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.wakeups = Some(wakeups);
+        if self.list() == Some(List::Wakeups) {
             self.refilter(cx);
         } else {
             cx.notify();
@@ -1921,6 +1996,10 @@ impl Palette {
             List::Ports => PaletteEvent::Port(self.ports[i].clone(), key, from_commands),
             List::Jobs => PaletteEvent::Stop(self.jobs[i].clone(), key, from_commands),
             List::Watches => PaletteEvent::Watch(self.watch_items()[i].clone(), key, from_commands),
+            List::Wakeups => {
+                let wakeup = fetched(&self.wakeups)[i].clone();
+                PaletteEvent::Wakeup(wakeup, key, from_commands)
+            }
             List::Automations => {
                 let how = AutomationChoice {
                     run: false,
@@ -1984,6 +2063,7 @@ impl Palette {
             Run::Cmd(Cmd::StopProcess) => return self.show(Some(List::Jobs), cx),
             Run::Cmd(Cmd::ChooseDevice) => return self.show(Some(List::Devices), cx),
             Run::Watches => return self.show(Some(List::Watches), cx),
+            Run::Wakeups => return self.show(Some(List::Wakeups), cx),
             Run::Automations => return self.show(Some(List::Automations), cx),
             _ => {}
         }
@@ -2269,11 +2349,47 @@ impl Palette {
         watch: &WatchItem,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let row = ChatItemRow {
+            id: format!("palette-watch-{}", watch.watch.0),
+            title: &watch.title,
+            status: &watch.status,
+            detail: &watch.detail,
+            warns: watch.warns,
+            parent: &watch.parent,
+        };
+        self.chat_item_row(at, row, cx)
+    }
+
+    /// A wake-up's row: its name or prompt and when it comes, and under them
+    /// the chat it wakes.
+    fn wakeup_row(
+        &self,
+        at: usize,
+        wakeup: &WakeupItem,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let row = ChatItemRow {
+            id: format!("palette-wake-up-{}", wakeup.id),
+            title: &wakeup.title,
+            status: &wakeup.state,
+            detail: &wakeup.state,
+            warns: false,
+            parent: &wakeup.parent,
+        };
+        self.chat_item_row(at, row, cx)
+    }
+
+    fn chat_item_row(
+        &self,
+        at: usize,
+        row: ChatItemRow<'_>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let selected = at == self.selected;
-        let key = watch.watch.0.clone();
+        let selector = row.id;
         div()
-            .id(("palette-watch", at))
-            .debug_selector(move || format!("palette-watch-{key}"))
+            .id(("palette-chat-item", at))
+            .debug_selector(move || selector.clone())
             .flex_none()
             .py(style::r(5.))
             .px(style::r(10.))
@@ -2306,23 +2422,23 @@ impl Palette {
                             .text_ellipsis()
                             .ty(style::ty::UI)
                             .text_color(style::text())
-                            .child(SharedString::from(watch.title.clone())),
+                            .child(SharedString::from(row.title.to_owned())),
                     )
                     .child({
-                        let detail = SharedString::from(watch.detail.clone());
+                        let detail = SharedString::from(row.detail.to_owned());
                         div()
-                            .id(("palette-watch-status", at))
+                            .id(("palette-chat-item-status", at))
                             .flex_none()
                             .max_w(gpui::relative(0.5))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_color(if watch.warns {
+                            .text_color(if row.warns {
                                 style::wait()
                             } else {
                                 style::muted()
                             })
-                            .child(SharedString::from(watch.status.clone()))
+                            .child(SharedString::from(row.status.to_owned()))
                             .tooltip(move |_, cx| crate::tooltip::text(detail.clone(), cx))
                             .beside(style::ty::CAPTION, style::ty::UI)
                     }),
@@ -2334,7 +2450,7 @@ impl Palette {
                     .text_ellipsis()
                     .ty(style::ty::CAPTION)
                     .text_color(style::faint())
-                    .child(SharedString::from(watch.parent.clone())),
+                    .child(SharedString::from(row.parent.to_owned())),
             )
     }
 
@@ -2466,7 +2582,7 @@ impl Palette {
         };
         match (list, listed.get(self.selected).copied()) {
             (List::Jobs, _) => "stop",
-            (List::Watches | List::Automations | List::Devices, _) => "open",
+            (List::Watches | List::Wakeups | List::Automations | List::Devices, _) => "open",
             (List::Ports, Some(i)) if !self.ports[i].target.can_open() => "copy",
             (List::Ports, _) => "open",
         }
@@ -2501,6 +2617,7 @@ impl Palette {
                     false => format!("Opens {}", watch.parent),
                 }
             }
+            List::Wakeups => format!("Opens {}", fetched(&self.wakeups)[i].parent),
             List::Automations => match &self.automations[i].held_back {
                 Some(why) => format!("Can't be run now: {}", chasm_protocol::lower_first(why)),
                 None => self.automations[i].place.clone(),
@@ -2536,6 +2653,9 @@ fn key_tip(item: &Item, prefix: &str, file: &str) -> String {
     }
     if item.run == Run::Watches {
         return "The watches that check for this profile's chats".into();
+    }
+    if item.run == Run::Wakeups {
+        return "The wake-ups set in this profile's chats".into();
     }
     if matches!(item.run, Run::Automations | Run::Automation(..)) {
         return "Prompts that agents run on a schedule".into();
@@ -2652,6 +2772,12 @@ impl Render for Palette {
             Some((List::Watches, listed)) => (listed.iter().enumerate())
                 .map(|(at, i)| (self.watch_row(at, &self.watch_items()[*i], cx)).into_any_element())
                 .collect(),
+            Some((List::Wakeups, listed)) => (listed.iter().enumerate())
+                .map(|(at, i)| {
+                    let wakeup = &fetched(&self.wakeups)[*i];
+                    self.wakeup_row(at, wakeup, cx).into_any_element()
+                })
+                .collect(),
             Some((List::Automations, listed)) => (listed.iter().enumerate())
                 .map(|(at, i)| {
                     (self.automation_row(at, &self.automations[*i], cx)).into_any_element()
@@ -2668,6 +2794,7 @@ impl Render for Palette {
             Some(List::Ports) => "Open a port",
             Some(List::Jobs) => "Stop a process",
             Some(List::Watches) => "Open a watch's chat",
+            Some(List::Wakeups) => "Open a wake-up's chat",
             Some(List::Automations) => "Open an automation",
             Some(List::Devices) => "Open a device",
             None => "Run a command",
@@ -2739,6 +2866,14 @@ impl Render for Palette {
                                                         "No watch checks for this profile's chats."
                                                     }
                                                     Some(Ok(_)) => "No watch matches.",
+                                                },
+                                                Some(List::Wakeups) => match &self.wakeups {
+                                                    None => "Loading wake-ups…",
+                                                    Some(Err(_)) => "Couldn't load the wake-ups.",
+                                                    Some(Ok(w)) if w.is_empty() => {
+                                                        "No wake-up is set in this profile's chats."
+                                                    }
+                                                    Some(Ok(_)) => "No wake-up matches.",
                                                 },
                                                 Some(List::Automations)
                                                     if self.automations.is_empty() =>
