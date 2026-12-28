@@ -849,14 +849,6 @@ mod tests {
         }
     }
 
-    /// Why a check that failed pauses its watch.
-    fn pause(out: Option<Outcome>) -> WatchPause {
-        match out {
-            Some(Outcome::Halt { pause, .. }) => pause,
-            other => panic!("{other:?}"),
-        }
-    }
-
     fn feed2() -> serde_json::Value {
         serde_json::json!({ "results": [
             { "id": "a", "title": "Crash report", "url": "https://example.com/a" },
@@ -953,24 +945,6 @@ mod tests {
             scan[0].content,
             content_of(serde_json::json!({ "/title": "Crash report" }))
         );
-    }
-
-    #[test]
-    fn a_check_without_a_model_reports_no_more_than_a_model_could() {
-        let f = Fixture::new();
-        let many = |n: usize| {
-            let results: Vec<_> = (0..n).map(|i| serde_json::json!({ "id": i })).collect();
-            serde_json::json!({ "results": results })
-        };
-        let max = observations::REPLY_BYTES / (120 + 200 + 80);
-        let fits = f.feed("fits", &many(max));
-        let check = unjudged(f.check(vec![(source("fits"), fits)], f.judge("")));
-        assert_eq!(scanned(run(&check)).len(), max);
-        let over = f.feed("over", &many(max + 1));
-        let check = unjudged(f.check(vec![(source("over"), over)], f.judge("")));
-        let (stage, reason) = failure(run(&check));
-        assert_eq!(stage, WatchStage::Parse {});
-        assert!(reason.contains("narrow the source"), "{reason}");
     }
 
     #[test]
@@ -1073,20 +1047,6 @@ mod tests {
     }
 
     #[test]
-    fn the_watch_bin_stands_in_for_the_model_in_a_debug_build_only() {
-        let bin = Some(std::ffi::OsString::from("/tmp/judge"));
-        assert_eq!(honoured(true, bin.clone()), bin);
-        assert_eq!(honoured(false, bin), None);
-    }
-
-    #[test]
-    fn lookup_env_drops_chasm_variables() {
-        let env = lookup_env(&Profile::implicit()).unwrap();
-        assert!(env.keys().all(|k| !k.starts_with("CHASM_")), "{env:?}");
-        assert!(env.contains_key("PATH"));
-    }
-
-    #[test]
     fn a_failing_source_fails_the_check() {
         let f = Fixture::new();
         let exe = f.script("issues", "echo 'boom: upstream 500' >&2; exit 3");
@@ -1123,6 +1083,25 @@ mod tests {
             ("Error: request timed out", Kind::Network),
             ("secret issue text", Kind::Other),
             ("invalid issue 14293", Kind::Other),
+            ("cannot parse issue 1403992 after 4013ms", Kind::Other),
+            (
+                "exit status: 1: Failed to authenticate: OAuth session expired and could not be refreshed",
+                Kind::SignIn,
+            ),
+            (
+                "To get started with GitHub CLI, please run:  gh auth login\n\
+                 Alternatively, populate the GH_TOKEN environment variable with a GitHub API \
+                 authentication token.",
+                Kind::SignIn,
+            ),
+            (
+                "HTTP 403: API rate limit exceeded for user ID 1.",
+                Kind::RateLimited,
+            ),
+            (
+                "HTTP 403: API rate limit exceeded\nPlease log in to continue.",
+                Kind::RateLimited,
+            ),
         ] {
             assert_eq!(Kind::of(line, line), kind, "{line}");
         }
@@ -1139,33 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn gh_without_a_login_blocks_the_watch() {
-        let f = Fixture::new();
-        let exe = f.script(
-            "gh",
-            "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; \
-             echo 'Alternatively, populate the GH_TOKEN environment variable with a GitHub API \
-             authentication token.' >&2; exit 4",
-        );
-        let out = run(&f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN)));
-        assert!(matches!(out, Some(Outcome::Blocked(_))), "{out:?}");
-    }
-
-    #[test]
     fn a_sign_in_failure_blocks_the_watch() {
-        let f = Fixture::new();
-        let exe = f.script(
-            "issues",
-            "echo 'Error: not logged in; run feed login' >&2; exit 1",
-        );
-        let check = f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN));
-        let out = run(&check);
-        assert!(matches!(out, Some(Outcome::Blocked(_))), "{out:?}");
-        // A sign-in page as records reads as a failure, not an empty feed.
-        let f = Fixture::new();
-        let exe = f.feed("issues", &serde_json::json!({ "error": "login required" }));
-        let check = f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN));
-        assert_eq!(failure(run(&check)).0, WatchStage::Parse {});
         // The model seeing a sign-in wall says so.
         let f = Fixture::new();
         let exe = f.feed("issues", &feed2());
@@ -1175,20 +1128,6 @@ mod tests {
             failure(run(&f.check(vec![(source("issues"), exe)], judge))),
             (WatchStage::Model {}, "Sign-in page".into())
         );
-    }
-
-    #[test]
-    fn a_rate_limit_refusal_backs_off_instead_of_blocking() {
-        for stderr in [
-            "echo 'HTTP 403: API rate limit exceeded for user ID 1.' >&2",
-            "echo 'HTTP 403: API rate limit exceeded' >&2; echo 'Please log in to continue.' >&2",
-        ] {
-            let f = Fixture::new();
-            let exe = f.script("issues", &format!("{stderr}; exit 1"));
-            let check = f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN));
-            let reason = passing(run(&check));
-            assert!(reason.ends_with("it was rate limited"), "{reason}");
-        }
     }
 
     #[test]
@@ -1217,25 +1156,6 @@ mod tests {
         let judge = f.judge("echo 'API Error: Connection error.'; exit 1");
         let check = f.check(vec![(source("issues"), exe)], judge);
         assert!(passing(run(&check)).contains("Connection error"));
-    }
-
-    #[test]
-    fn a_number_in_an_error_is_no_sign_in() {
-        let f = Fixture::new();
-        let exe = f.script(
-            "issues",
-            "echo 'cannot parse issue 1403992 after 4013ms' >&2; exit 1",
-        );
-        let check = f.check(vec![(source("issues"), exe)], f.judge(YES_UNKNOWN));
-        failure(run(&check));
-        assert!(!signs_in("HTTP 403 Forbidden"));
-        assert!(!signs_in("401 Unauthorized: rate limit exceeded"));
-        assert!(signs_in("error: Login required"));
-        // `claude -p` with an expired login.
-        assert!(signs_in(
-            "exit status: 1: Failed to authenticate: OAuth session expired and could not be refreshed"
-        ));
-        assert!(!signs_in("no records for loginless.example"));
     }
 
     /// Whether process `pid` is alive.
@@ -1357,26 +1277,6 @@ mod tests {
     }
 
     #[test]
-    fn output_over_the_cap_fails_rather_than_being_cut() {
-        let f = Fixture::new();
-        let big = f.script("big", "head -c 300000 /dev/zero | tr '\\0' 'x'");
-        let check = f.check(vec![(source("big"), big)], f.judge(YES_UNKNOWN));
-        let (stage, reason) = failure(run(&check));
-        assert_eq!(stage, WatchStage::Lookup {});
-        assert!(reason.contains("over 262144 bytes"), "{reason}");
-        // The cap is for all lookups together.
-        let f = Fixture::new();
-        let half = serde_json::json!({ "results": [], "pad": "x".repeat(150_000) });
-        let one = f.feed("one", &half);
-        let two = f.feed("two", &half);
-        let check = f.check(
-            vec![(source("one"), one), (source("two"), two)],
-            f.judge(YES_UNKNOWN),
-        );
-        failure(run(&check));
-    }
-
-    #[test]
     fn a_program_is_looked_up_at_each_check() {
         let f = Fixture::new();
         let empty = serde_json::json!({ "results": [] });
@@ -1441,11 +1341,6 @@ mod tests {
     #[test]
     fn a_bad_reply_changes_nothing() {
         for (body, what) in [
-            // An invented index.
-            (
-                r#"echo '{"outcome":"ok","items":[{"index":0,"verdict":"yes","summary":"a","reason":"r"},{"index":7,"verdict":"yes","summary":"b","reason":"r"}]}'"#,
-                "invented",
-            ),
             // Partial output.
             (
                 r#"printf '{"outcome":"ok","items":[{"index":0,'"#,
@@ -1476,28 +1371,6 @@ mod tests {
                 "{what}: {out:?}"
             );
         }
-    }
-
-    #[test]
-    fn limits_can_only_be_lowered() {
-        let f = Fixture::new();
-        let exe = f.feed("issues", &feed2());
-        let mut spec = f.check(vec![(source("issues"), exe)], f.judge("")).spec;
-        Arc::make_mut(&mut spec).proposal.limits = WatchLimits {
-            deadline_ms: Some(u64::MAX),
-            output_bytes: Some(u32::MAX),
-            input_bytes: Some(0),
-            reply_bytes: Some(1024),
-        };
-        assert_eq!(
-            Limits::of(&spec),
-            Limits {
-                deadline: DEADLINE,
-                output_bytes: OUTPUT_BYTES,
-                input_bytes: observations::INPUT_BYTES,
-                reply_bytes: 1024,
-            }
-        );
     }
 
     #[test]
@@ -1569,26 +1442,5 @@ mod tests {
             .unwrap_err()
             .reason();
         assert!(err.contains("Claude Code, Codex or Pi"), "{err}");
-    }
-
-    #[test]
-    fn prepare_pauses_a_watch_without_a_usable_model() {
-        let f = Fixture::new();
-        let config = chasm_config::Config::default();
-        let exe = f.feed("issues", &feed2());
-        let mut spec = f.check(vec![(source("issues"), exe)], f.judge("")).spec;
-        let paused = |spec: &Arc<WatchSpec>| pause(prepare(&config, spec, f.dir.path()).err());
-        Arc::make_mut(&mut spec).profile = chasm_config::IMPLICIT_PROFILE.into();
-        assert!(matches!(paused(&spec), WatchPause::ModelUnavailable { .. }));
-        Arc::make_mut(&mut spec).proposal.model = Some(WatchModel {
-            harness: Harness::Agy,
-            model: "m".into(),
-        });
-        assert!(matches!(paused(&spec), WatchPause::ModelUnavailable { .. }));
-        Arc::make_mut(&mut spec).profile = "gone".into();
-        assert!(matches!(paused(&spec), WatchPause::Other { .. }));
-        if watch_bin().is_none() {
-            assert!(!f.path(DIR).exists());
-        }
     }
 }

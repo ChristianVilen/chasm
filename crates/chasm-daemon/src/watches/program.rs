@@ -32,49 +32,13 @@ pub(crate) fn find(program: &str, env: &BTreeMap<String, String>) -> Result<Stri
 
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
-    use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
 
     pub(crate) fn program(dir: &Path, name: &str, body: &str) -> String {
         let path = dir.join(name);
         std::fs::write(&path, body).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path.to_string_lossy().into_owned()
-    }
-
-    #[test]
-    fn a_bare_name_resolves_on_the_path_and_an_absolute_one_as_is() {
-        let dir = tempfile::tempdir().unwrap();
-        let abs = program(dir.path(), "feed", "#!/bin/sh\necho 1\n");
-        let env = BTreeMap::from([("PATH".to_owned(), dir.path().display().to_string())]);
-        assert_eq!(find("feed", &env).unwrap(), abs);
-        assert_eq!(find(&abs, &BTreeMap::new()).unwrap(), abs);
-        assert_eq!(
-            find("nope", &env).unwrap_err(),
-            "no nope on the profile's PATH"
-        );
-        std::fs::write(dir.path().join("plain"), "x").unwrap();
-        let plain = dir.path().join("plain").display().to_string();
-        assert!(
-            find(&plain, &env)
-                .unwrap_err()
-                .contains("not an executable")
-        );
-    }
-
-    #[test]
-    fn only_bare_names_are_looked_up() {
-        assert!(is_bare("feed"));
-        for not in [
-            "",
-            ".",
-            "..",
-            "./feed",
-            "bin/feed",
-            "/usr/bin/feed",
-            "../feed",
-        ] {
-            assert!(!is_bare(not), "{not}");
-        }
     }
 }

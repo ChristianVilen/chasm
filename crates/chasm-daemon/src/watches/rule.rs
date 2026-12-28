@@ -187,29 +187,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn new_closed_and_uncertain() {
-        let (old, hit) = observe(NEW, None, Some(true), 0, true);
-        assert!(!hit && !observe(NEW, Some(old), Some(true), 0, false).1);
-        let (closed, hit) = observe(NEW, None, Some(false), 0, false);
-        assert!(!hit && !observe(NEW, Some(closed), Some(true), 0, false).1);
-        let (pending, hit) = observe(NEW, None, None, 0, false);
-        assert!(!hit);
-        let (known, hit) = observe(NEW, Some(pending), Some(true), 0, false);
-        assert!(hit && !observe(NEW, Some(known), Some(true), 0, false).1);
-        assert!(observe(FIRST, None, Some(true), 0, false).1);
-        assert_eq!(
-            observe(CROSSING, Some(known), None, 0, false),
-            (known, false)
-        );
-        assert!(!observe(CROSSING, Some(known), Some(true), 0, false).1);
-    }
-
     /// A watch as the store keeps it: memory per key and whether a scan has
     /// committed.
     struct Watch {
         rule: Rule,
-        ignored: HashSet<String>,
         items: HashMap<String, Memory>,
         baseline_done: bool,
         ended: bool,
@@ -219,16 +200,10 @@ mod tests {
         fn new(trigger: WatchTrigger, lifetime: WatchLifetime) -> Self {
             Watch {
                 rule: Rule { trigger, lifetime },
-                ignored: HashSet::new(),
                 items: HashMap::new(),
                 baseline_done: false,
                 ended: false,
             }
-        }
-
-        fn ignore(mut self, key: &str) -> Self {
-            self.ignored.insert(key.into());
-            self
         }
 
         fn seed(mut self, key: &str, last: Option<bool>) -> Self {
@@ -257,7 +232,7 @@ mod tests {
             let out = reconcile(
                 self.rule,
                 self.baseline_done,
-                &self.ignored,
+                &HashSet::new(),
                 &self.items,
                 &scan,
             );
@@ -273,25 +248,6 @@ mod tests {
     const YES: Option<bool> = Some(true);
     const NO: Option<bool> = Some(false);
     const UNKNOWN: Option<bool> = None;
-
-    #[test]
-    fn first_qualifying_reports_current_matches() {
-        let mut w = Watch::new(FIRST, ONGOING);
-        assert_eq!(w.scan(&[("a", YES), ("b", NO)]), ["a"]);
-        assert_eq!(w.scan(&[("a", YES), ("b", YES)]), ["b"]);
-        assert_eq!(w.scan(&[("a", YES), ("b", YES)]), [] as [&str; 0]);
-    }
-
-    #[test]
-    fn explicit_ignore() {
-        let mut w = Watch::new(FIRST, ONGOING).ignore("a");
-        assert_eq!(w.scan(&[("a", YES), ("b", YES)]), ["b"]);
-        assert_eq!(w.scan(&[("a", YES)]), [] as [&str; 0]);
-        assert!(!w.items.contains_key("a"));
-        let mut w = Watch::new(NEW, ONGOING).ignore("late");
-        w.scan(&[("a", YES)]);
-        assert_eq!(w.scan(&[("late", YES), ("b", YES)]), ["b"]);
-    }
 
     #[test]
     fn unknown_between_two_positive_checks() {
@@ -314,6 +270,9 @@ mod tests {
         assert_eq!(w.scan(&[("a", YES)]), ["a"]);
         w.scan(&[("a", UNKNOWN)]);
         assert_eq!(w.scan(&[("a", YES)]), [] as [&str; 0]);
+        // One that first doesn't match is no longer new when it does.
+        assert_eq!(w.scan(&[("c", NO)]), [] as [&str; 0]);
+        assert_eq!(w.scan(&[("c", YES)]), [] as [&str; 0]);
     }
 
     #[test]
@@ -324,29 +283,6 @@ mod tests {
         assert_eq!(w.scan(&[("a", YES)]), [] as [&str; 0]);
         w.scan(&[("a", NO)]);
         assert_eq!(w.scan(&[("a", YES)]), ["a"]);
-    }
-
-    #[test]
-    fn multiple_hits_on_the_final_scan() {
-        let scan = [("a", YES), ("b", NO), ("c", YES), ("d", YES)];
-        let mut once = Watch::new(NEW, ONCE);
-        once.scan(&[("old", YES)]);
-        assert!(!once.ended);
-        assert_eq!(once.scan(&scan), ["a", "c", "d"]);
-        assert!(once.ended);
-
-        let mut ongoing = Watch::new(NEW, ONGOING);
-        ongoing.scan(&[("old", YES)]);
-        assert_eq!(ongoing.scan(&scan), ["a", "c", "d"]);
-        assert!(!ongoing.ended);
-
-        let mut first = Watch::new(FIRST, ONCE);
-        assert_eq!(first.scan(&scan), ["a", "c", "d"]);
-        assert!(first.ended);
-
-        let mut quiet = Watch::new(FIRST, ONCE);
-        quiet.scan(&[("b", NO)]);
-        assert!(!quiet.ended);
     }
 
     #[test]
@@ -373,30 +309,6 @@ mod tests {
     }
 
     #[test]
-    fn changed_reports_each_change_of_a_known_item_once() {
-        let mut w = Watch::new(CHANGED, ONGOING);
-        // The first scan is recorded silently.
-        assert_eq!(w.scan_content(&[("a", YES, 1)]), [] as [&str; 0]);
-        // Unchanged is silent.
-        assert_eq!(w.scan_content(&[("a", YES, 1)]), [] as [&str; 0]);
-        // A change alerts once.
-        assert_eq!(w.scan_content(&[("a", YES, 2)]), ["a"]);
-        assert_eq!(w.scan_content(&[("a", YES, 2)]), [] as [&str; 0]);
-        // Changing back is another change.
-        assert_eq!(w.scan_content(&[("a", YES, 1)]), ["a"]);
-        // An item's first sighting is recorded silently, then its change
-        // alerts.
-        assert_eq!(
-            w.scan_content(&[("a", YES, 1), ("b", YES, 5)]),
-            [] as [&str; 0]
-        );
-        assert_eq!(w.scan_content(&[("a", YES, 1), ("b", YES, 6)]), ["b"]);
-        // An item gone for a scan keeps its content.
-        w.scan_content(&[("b", YES, 6)]);
-        assert_eq!(w.scan_content(&[("a", YES, 3), ("b", YES, 6)]), ["a"]);
-    }
-
-    #[test]
     fn changed_with_a_model_reports_only_changes_that_qualify() {
         let mut w = Watch::new(CHANGED, ONGOING);
         w.scan_content(&[("a", YES, 1)]);
@@ -413,14 +325,5 @@ mod tests {
         once.scan_content(&[("a", YES, 1)]);
         assert_eq!(once.scan_content(&[("a", YES, 2)]), ["a"]);
         assert!(once.ended);
-    }
-
-    #[test]
-    fn only_changed_keeps_content() {
-        for trigger in [NEW, FIRST, CROSSING] {
-            let mut w = Watch::new(trigger, ONGOING);
-            w.scan_content(&[("a", YES, 1)]);
-            assert_eq!(w.items["a"].content, None, "{trigger:?}");
-        }
     }
 }

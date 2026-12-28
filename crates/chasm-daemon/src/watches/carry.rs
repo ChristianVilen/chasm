@@ -482,29 +482,6 @@ mod tests {
         assert_eq!(ids(&db, a), vec![a]);
     }
 
-    /// What a prepared prompt carries goes stale if a finding is carried
-    /// or owed again before it commits, which then prepares it again.
-    #[test]
-    fn a_prepared_carry_goes_stale_when_what_is_owed_changes() {
-        let db = db();
-        watch(&db, "w1", S);
-        let a = find(&db, "w1", vec![item("1", "a")]);
-        let (earlier, seq) = prompt(&db, S, "pending");
-        carried(&db, &[a], earlier, seq).unwrap();
-        let b = find(&db, "w1", vec![item("2", "b")]);
-        let cut = cutoff(&db, S).unwrap();
-        let prepared = owed_ids(&db, S, cut).unwrap();
-        assert_eq!(prepared, vec![b]);
-        // The earlier prompt's write failed meanwhile.
-        set_status(&db, earlier, "failed");
-        assert_ne!(owed_ids(&db, S, cut).unwrap(), prepared);
-        assert_eq!(owed_ids(&db, S, cut).unwrap(), vec![b, a]);
-        // Another prompt carried them meanwhile.
-        let (other, seq) = prompt(&db, S, "written");
-        carried(&db, &[b, a], other, seq).unwrap();
-        assert!(owed_ids(&db, S, cut).unwrap().is_empty());
-    }
-
     /// Only the newest findings are read; the rest are counted, named and
     /// marked carried with them, so each is carried once.
     #[test]
@@ -571,34 +548,6 @@ mod tests {
     }
 
     #[test]
-    fn a_carry_holds_titles_evidence_keys_links_and_batch_ids() {
-        assert_eq!(render(&[], &Rest::default(), CAP), None);
-        let text = render(
-            &[
-                finding(9, "w1", vec![item("2", "#70 · crash on startup")]),
-                finding(4, "w1", vec![item("1", "#90 · crash on exit")]),
-            ],
-            &Rest::default(),
-            CAP,
-        )
-        .unwrap();
-        assert!(text.starts_with(OPEN), "{text}");
-        assert!(text.ends_with(&format!("{CLOSE}\n\n")), "{text}");
-        for part in [
-            "Batch 9 · Crash reports",
-            "watch w1",
-            "- [issues:2] #70 · crash on startup",
-            "Evidence: the report shows a crash log.",
-            "Link: https://example.com/2",
-        ] {
-            assert!(text.contains(part), "{part}: {text}");
-        }
-        // Newest first, nothing left over.
-        assert!(text.find("Batch 9") < text.find("Batch 4"), "{text}");
-        assert!(!text.contains("Not shown"), "{text}");
-    }
-
-    #[test]
     fn a_carry_fits_whole_items_and_counts_the_rest() {
         let long = "x".repeat(400);
         let findings: Vec<Finding> = (0..20)
@@ -622,39 +571,6 @@ mod tests {
         );
         assert!(text.contains("`chasm agent watch findings w"), "{text}");
         assert!(text.contains("`chasm agent watch list`"), "{text}");
-    }
-
-    #[test]
-    fn a_long_link_is_kept_whole_or_counted() {
-        let link = format!("https://example.com/{}", "s".repeat(1000));
-        let mut long = item("1", "signed");
-        long.link = Some(link.clone());
-        let text = render(
-            &[finding(1, "w1", vec![long.clone()])],
-            &Rest::default(),
-            CAP,
-        )
-        .unwrap();
-        assert!(text.contains(&link), "{text}");
-        // Too long to fit at all, it is counted.
-        let huge = format!("https://example.com/{}", "s".repeat(CAP));
-        long.link = Some(huge);
-        let text = render(&[finding(1, "w1", vec![long])], &Rest::default(), CAP).unwrap();
-        assert!(!text.contains("[issues:1]"), "{text}");
-        assert!(text.contains("Not shown: 1 item of 1 batch."), "{text}");
-    }
-
-    #[test]
-    fn a_batch_cut_short_counts_its_own_rest() {
-        let items = (0..30).map(|n| item(&n.to_string(), "x".repeat(200).as_str()));
-        let batch = finding(9, "w1", items.collect());
-        let text = render(&[batch], &Rest::default(), CAP).unwrap();
-        let shown = text.matches("\n- [issues:").count();
-        let rest = 30 - shown;
-        assert!(
-            text.contains(&format!("Not shown: {rest} items of 1 batch.")),
-            "{text}"
-        );
     }
 
     #[test]

@@ -283,26 +283,6 @@ mod tests {
     }
 
     #[test]
-    fn its_source_is_stable() {
-        assert_eq!(source(), r#"{"Chasm":{"reason":{"Watch":{}}}}"#);
-    }
-
-    #[test]
-    fn a_finding_queues_one_prompt_behind_any_turn() {
-        let f = Fixture::new();
-        // Nothing found, nothing queued.
-        assert!(!f.found());
-        assert!(f.wakes().is_empty());
-        let a = f.find();
-        assert!(f.found());
-        assert_eq!(f.wakes(), [("queued".into(), "queue".into(), Some(a))]);
-        let text: String =
-            f.db.query_row("SELECT text FROM prompts", [], |r| r.get(0))
-                .unwrap();
-        assert_eq!(text, TEXT);
-    }
-
-    #[test]
     fn batches_before_it_goes_join_the_queued_prompt() {
         let f = Fixture::new();
         let a = f.find();

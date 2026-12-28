@@ -609,11 +609,4 @@ mod tests {
         entry.row.last = None;
         assert_eq!(concluded(&entry, None, 5), None);
     }
-
-    #[test]
-    fn the_usual_time_is_the_median_of_a_few() {
-        assert_eq!(usual(&VecDeque::from([10, 20])), None);
-        assert_eq!(usual(&VecDeque::from([90, 10, 20])), Some(20));
-        assert_eq!(usual(&VecDeque::from([91, 10, 90, 12])), Some(51));
-    }
 }

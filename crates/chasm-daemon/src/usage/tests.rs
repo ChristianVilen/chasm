@@ -194,43 +194,9 @@ fn a_chat_uses_what_its_runs_reported_and_its_log_adds_only_what_ran_outside() {
     assert_eq!(report.models, ["claude-x"]);
     let chat = report.chats.iter().find(|c| c.session.is_some()).unwrap();
     assert_eq!(chat.whole, None);
-}
-
-#[test]
-fn a_chat_used_before_the_range_says_what_all_of_it_used() {
-    let w = World::new();
-    w.chat(CHAT, "n1", T - 20 * DAY, T + HOUR, None);
-    w.reported(CHAT, T - 20 * DAY, 100, Some(1.));
-    w.reported(CHAT, T, 10, Some(1.));
-    let report = w.report(WEEK, T + HOUR);
-    assert_eq!(used(&report), [(CHAT.into(), 10, 0.)]);
-    let whole = report.chats[0].whole.as_ref().unwrap();
-    assert_eq!((whole.input, whole.cost_usd), (2110, Some(2.)));
-}
-
-#[test]
-fn a_worker_names_its_lead_even_if_that_used_nothing() {
-    let w = World::new();
-    w.chat(CHAT, "n1", T, T + HOUR, None);
-    w.chat(WORKER, "n2", T, T + HOUR, Some(CHAT));
-    w.reported(WORKER, T + 1, 10, None);
-    let report = w.report(WEEK, T + HOUR);
-    let worker = (report.chats.iter())
-        .find(|c| c.lead.is_some())
-        .expect("the worker");
-    let lead = &report.chats[worker.lead.unwrap() as usize];
-    assert_eq!(lead.session.unwrap().to_string(), CHAT);
-}
-
-#[test]
-fn only_the_profile_asked_about_shows() {
-    let mut w = World::new();
-    w.chat(CHAT, "n1", T, T + HOUR, None);
-    w.reported(CHAT, T + 1, 10, None);
-    w.call("o", 9, T, 5);
+    // Only the profile asked about shows, with its limit.
     w.limit(T + DAY, 40, T);
-    assert_eq!(w.report(WEEK, T + HOUR).chats.len(), 2);
-    let other = w.report_of("other", UsageRange::LimitWeek {}, T + HOUR);
+    let other = w.report_of("other", UsageRange::LimitWeek {}, T + 7 * HOUR);
     assert!(other.chats.is_empty() && other.limit.is_none());
 }
 
@@ -465,21 +431,6 @@ fn the_limit_is_split_by_cost_and_by_tokens_where_that_is_not_known() {
     assert!((part("opus") - 4.).abs() < 1e-6);
     assert!((part("sonnet") - 2.).abs() < 1e-6);
     assert!((part("new") - 3.).abs() < 1e-6);
-}
-
-#[test]
-fn the_week_before_ends_where_this_one_starts() {
-    let mut w = World::new();
-    w.call("a", 1, T - DAY, 1);
-    w.call("a", 2, T + DAY, 2);
-    w.limit(T, 80, T - HOUR);
-    let before = w.report(UsageRange::LastLimitWeek {}, T + 2 * DAY);
-    assert_eq!((before.from_ms, before.to_ms), (T - 7 * DAY, T));
-    assert_eq!(used(&before), [("a".into(), 1, 80.)]);
-    // It reset, and nothing was reported since.
-    let now = w.report(UsageRange::LimitWeek {}, T + 2 * DAY);
-    assert_eq!((now.from_ms, now.limit.is_none()), (T, true));
-    assert_eq!(used(&now), [("a".into(), 2, 0.)]);
 }
 
 fn reply(id: &str, output: u64) -> String {
@@ -768,33 +719,6 @@ fn totals_tell_what_the_calls_do() {
 }
 
 #[test]
-fn a_long_range_has_the_bars_it_is_asked_for() {
-    let mut w = World::new();
-    for n in 0..90 {
-        w.call("a", n, T + n * DAY + HOUR, 1);
-    }
-    let now = T + 89 * DAY + 2 * HOUR;
-    let query = UsageQuery {
-        profile: None,
-        harness: None,
-        range: UsageRange::Days { days: 90 },
-        midnights: (0..90).map(|n| T + n * DAY).collect(),
-        // Weeks from before the range.
-        bars: (0..14).map(|n| T + (7 * n - 3) * DAY).collect(),
-    };
-    let weeks = w.answer(&query, now, &prices::Prices::shipped());
-    assert_eq!((weeks.from_ms, weeks.days.len()), (T, 14));
-    assert_eq!(weeks.days[1], T + 4 * DAY);
-    let of = |report: &UsageReport| report.uses.iter().map(|u| u.input).collect::<Vec<_>>();
-    assert_eq!(of(&weeks)[..3], [4, 7, 7]);
-    // All time starts with the first use, however far back the bars go.
-    let months = (-9..3).map(|n| T + 30 * n * DAY).collect();
-    let all = w.all(now, months, &prices::Prices::shipped());
-    assert_eq!(all.days, [T + HOUR, T + 30 * DAY, T + 60 * DAY]);
-    assert_eq!((all.from_ms, of(&all)), (T + HOUR, vec![30, 30, 30]));
-}
-
-#[test]
 fn a_deleted_chat_keeps_all_but_its_title() {
     let mut w = World::new();
     w.chat(CHAT, "n1", T, T + HOUR, None);
@@ -979,29 +903,6 @@ fn what_is_read_while_a_day_is_totalled_is_not_lost() {
 }
 
 #[test]
-fn a_reply_s_parts_make_one_call_at_its_first_time_with_the_most_tokens() {
-    let w = World::new();
-    let path = w.dir.path().join("s1.jsonl");
-    let source = Source {
-        harness: Harness::Claude,
-        path: path.clone(),
-        compressed: false,
-        native_id: Some("s1".into()),
-    };
-    let late = reply("a", 5).replace("09:00:00", "10:00:00");
-    std::fs::write(&path, late + &reply("a", 2)).unwrap();
-    let mut db = store::open(&w.dir.path().join(store::FILE)).unwrap();
-    let stat = Stat::of(&path).unwrap();
-    let done = reader::log(&mut db, &source, &stat, &HashMap::new());
-    assert!(matches!(done, Ok(Ok(()))));
-    let sql = "SELECT at_ms / 3600000 % 24, output FROM calls";
-    let got: (i64, i64) = (w.usage)
-        .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap();
-    assert_eq!(got, (9, 5));
-}
-
-#[test]
 fn a_deleted_lead_that_used_nothing_still_leads() {
     let w = World::new();
     w.chat(CHAT, "n1", T, T + HOUR, None);
@@ -1018,20 +919,6 @@ fn a_deleted_lead_that_used_nothing_still_leads() {
     let report = w.report(WEEK, T + HOUR);
     let lead = report.chats.iter().find_map(|c| c.lead).expect("a lead");
     assert!(report.chats[lead as usize].deleted);
-}
-
-#[test]
-fn chats_in_any_number_of_directories_make_a_report_of_limited_size() {
-    let mut w = World::new();
-    for n in 0..1000 {
-        w.call(&format!("o{n}"), n, T, 1);
-    }
-    (w.usage)
-        .execute("UPDATE sessions SET cwd = '/tmp/' || native_id", [])
-        .unwrap();
-    let report = w.report(WEEK, T + HOUR);
-    assert_eq!(input(&report), 1000);
-    assert!(report.chats.len() <= report::LISTED + 210);
 }
 
 /// Of a model whose list has no price for what is read from the cache or

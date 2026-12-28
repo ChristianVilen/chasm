@@ -292,6 +292,8 @@ mod tests {
              VALUES ('a', ?1, 'why?', 'queue', 'queued', 0)",
             "UPDATE sessions SET current_run = '1' WHERE session_id = ?1",
             "UPDATE sessions SET side_chat_of = NULL, discardable = 1 WHERE session_id = ?1",
+            "INSERT INTO watches (id, session, spec, state, created_ms) \
+             VALUES ('w', ?1, '{}', 'active', 0)",
         ];
         for sql in used {
             let (_tmp, mut db) = seeded();
