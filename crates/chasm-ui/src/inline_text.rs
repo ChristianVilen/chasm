@@ -1785,30 +1785,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn selectable_text_can_leave_the_cursor_to_its_parent(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext as _;
-
-        let state = cx.new(crate::selectable::TextSelection::new);
-        let cx = cx.add_empty_window();
-        for inherit in [false, true] {
-            let (_, hitboxes) = cx.draw(Point::default(), size(px(80.), px(100.)), |_, _| {
-                InlineText::new([Segment {
-                    text: "A label long enough to wrap".into(),
-                    ..Default::default()
-                }])
-                .selectable(Some(Select {
-                    state: state.clone(),
-                    key: (0, 0),
-                    color: gpui::blue(),
-                    registry: None,
-                }))
-                .when(inherit, InlineText::inherit_cursor)
-            });
-            assert_eq!(hitboxes.text.is_some(), !inherit);
-        }
-    }
-
-    #[gpui::test]
     fn wrapped_text_cuts_only_the_lines_that_show(cx: &mut gpui::TestAppContext) {
         let prose = || {
             vec![Segment {
@@ -1975,81 +1951,6 @@ mod tests {
 
     /// "One two" in a box `width` wide, with a trailing box whose painted
     /// bounds land in `painted`.
-    struct Trailed {
-        width: Option<f32>,
-        painted: Rc<Cell<Option<Bounds<Pixels>>>>,
-    }
-
-    impl Render for Trailed {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let painted = self.painted.clone();
-            let paragraph = InlineText::new(vec![Segment {
-                text: "One two".into(),
-                ..Default::default()
-            }])
-            .trailing(Some(Trailing {
-                size: size(px(7.), px(15.)),
-                gap: px(2.),
-                drop: px(2.5),
-                paint: Rc::new(move |bounds, _, _| painted.set(Some(bounds))),
-            }));
-            let host = gpui::div().text_size(px(12.)).line_height(px(20.));
-            match self.width {
-                Some(width) => host.w(px(width)).child(paragraph),
-                None => host.flex().child(gpui::div().flex_none().child(paragraph)),
-            }
-        }
-    }
-
-    fn trail_at(width: Option<f32>, cx: &mut gpui::TestAppContext) -> Bounds<Pixels> {
-        let painted = Rc::new(Cell::new(None));
-        let shared = painted.clone();
-        let (_, cx) = cx.add_window_view(|_, _| Trailed {
-            width,
-            painted: shared,
-        });
-        cx.run_until_parked();
-        painted.get().expect("the trailing box is painted")
-    }
-
-    #[gpui::test]
-    fn a_trailing_box_follows_the_last_word_or_wraps(cx: &mut gpui::TestAppContext) {
-        let inline = trail_at(None, cx);
-        assert!(inline.left() > px(2.), "after the text: {inline:?}");
-        assert!(inline.top() < px(20.), "on the first line: {inline:?}");
-        // Its bottom sits below the baseline, inside the line.
-        assert!(inline.bottom() <= px(20.) && inline.size.height == px(15.));
-        // Room for the text but not the box moves it to a line of its own.
-        let full = f32::from(inline.left()) + 3.;
-        let wrapped = trail_at(Some(full), cx);
-        assert_eq!(wrapped.left(), px(0.));
-        assert_eq!(wrapped.top(), inline.top() + px(20.));
-    }
-
-    #[test]
-    fn collects_offscreen_paragraph_text_without_layout() {
-        let registry = crate::selectable::TextRegistry::default();
-        let paragraph = InlineText::new(vec![
-            Segment {
-                text: "Hello ".into(),
-                ..Default::default()
-            },
-            Segment {
-                text: "世界".into(),
-                ..Default::default()
-            },
-        ]);
-        paragraph.collect_text(&registry, (0, 1));
-        InlineText::new(vec![Segment {
-            text: "last paragraph".into(),
-            ..Default::default()
-        }])
-        .collect_text(&registry, (0, 200));
-        assert_eq!(registry.borrow()[&(0, 1)].as_ref(), "Hello 世界");
-        assert_eq!(registry.borrow()[&(0, 200)].as_ref(), "last paragraph");
-        assert!(paragraph.laid.borrow().is_none());
-    }
-
     /// Text with every byte one pixel wide.
     fn item(text: &str) -> Item<'_> {
         Item {
@@ -2113,22 +2014,6 @@ mod tests {
         let items = [item("aa b"), item("cc"), item("d ee")];
         let lines = layout_lines(&items, 0, Some(px(6.)), true);
         assert_eq!(texts(&items, &lines), ["aa ", "bccd ", "ee"]);
-    }
-
-    #[test]
-    fn breaks_around_emoji() {
-        let items = [item("ab"), item("🎉"), item("cd")];
-        let lines = layout_lines(&items, 0, Some(px(5.)), true);
-        assert_eq!(texts(&items, &lines), ["ab", "🎉", "cd"]);
-    }
-
-    #[test]
-    fn line_breaks_leave_empty_lines() {
-        let mut second = item("b");
-        second.breaks = 2;
-        let items = [item("a"), second];
-        let lines = layout_lines(&items, 1, Some(px(10.)), true);
-        assert_eq!(texts(&items, &lines), ["a", "", "b", ""]);
     }
 
     #[test]

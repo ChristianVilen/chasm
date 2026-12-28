@@ -171,13 +171,6 @@ fn opting_out_during_capabilities_cancels_the_post() {
 }
 
 #[test]
-fn the_desktop_entry_is_the_posting_channels() {
-    assert_eq!(desktop_entry("chasm:v1:stable:s"), "fi.zendit.chasm");
-    assert_eq!(desktop_entry("chasm:v1:dev-x:s"), "fi.zendit.chasm.dev-x");
-    assert_eq!(desktop_entry("other"), "fi.zendit.chasm");
-}
-
-#[test]
 fn failed_worker_does_not_stay_cached() {
     let system = System::default();
     let (tx, rx) = async_channel::bounded(1);

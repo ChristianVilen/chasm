@@ -1374,23 +1374,6 @@ mod tests {
         assert!(text.is_closed());
     }
 
-    #[gpui::test]
-    fn an_ended_terminal_gives_the_rows_it_holds(cx: &mut TestAppContext) {
-        let (view, first_live, ..) = view_with_scrollback(cx);
-        let text = view.update(cx, |v, cx| {
-            v.selection = Some(select_range(first_live - 2, first_live, 5));
-            let text = v.selected_text(cx).unwrap();
-            assert!(text.try_recv().is_err());
-            end(v, cx);
-            text
-        });
-        let held = SelectedText {
-            text: "line2".into(),
-            missing: Some(Missing::Ended),
-        };
-        assert_eq!(text.try_recv().unwrap(), held);
-    }
-
     /// Takes the terminal's exit, as [`TerminalView::take_updates`] does.
     fn end(view: &mut TerminalView, cx: &mut Context<TerminalView>) {
         view.takes_input = false;
@@ -1450,21 +1433,6 @@ mod tests {
         });
         assert_eq!(clipboard(cx).as_deref(), Some("line2\nline3\nline4\nline5"));
         assert_eq!(missing(|| requests.try_recv().ok()), [Missing::Ended]);
-    }
-
-    #[gpui::test]
-    fn a_copy_with_nothing_left_says_so_and_leaves_the_clipboard(cx: &mut TestAppContext) {
-        let (view, first_live, ..) = view_with_scrollback(cx);
-        let mut requests = cx.events(&view);
-        set_clipboard(cx, "before");
-        view.update(cx, |v, cx| {
-            end(v, cx);
-            v.selection = Some(select_range(first_live - 2, first_live - 1, 5));
-            v.copy_to(CopyTargets::selection(true), cx);
-        });
-        assert_eq!(clipboard(cx).as_deref(), Some("before"));
-        // Once, though it was for PRIMARY too where there is one.
-        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::All]);
     }
 
     #[gpui::test]

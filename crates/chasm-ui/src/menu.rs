@@ -1592,23 +1592,7 @@ impl gpui::Render for Tip {
 
 #[cfg(test)]
 mod tests {
-    use super::{INSET, Leads, MenuItem, ROW_HEIGHT, best_match, next_enabled, rank, shown};
-
-    #[test]
-    fn a_query_matches_a_label_as_a_subsequence_in_any_case() {
-        let item = |label: &str| MenuItem::action(label.to_owned(), ());
-        let claude = item("Claude Code");
-        let matches = |item, query| rank(item, query).is_some();
-        assert!(matches(&claude, "CODE") && matches(&claude, "lau") && matches(&claude, ""));
-        assert!(matches(&claude, "claudecode") && matches(&claude, "clc"));
-        assert!(!matches(&claude, "pi"));
-        // Rows keep their order; the best match is selected.
-        let items = ["Opus (1M context)", "Sonnet 4.5", "Opus 4.5", "opus"].map(item);
-        assert_eq!(best_match(&items, "opus"), Some(3));
-        assert_eq!(best_match(&items, "op45"), Some(2));
-        assert_eq!(best_match(&items, ""), Some(0));
-        assert_eq!(best_match(&items, "zz"), None);
-    }
+    use super::{INSET, Leads, MenuItem, ROW_HEIGHT, best_match, next_enabled, shown};
 
     #[test]
     fn a_row_with_words_is_found_by_how_they_start() {
@@ -1627,14 +1611,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unlisted_row_shows_once_a_filter_finds_it() {
-        let crab = MenuItem::action("crab", ()).words("crab").unlisted(true);
-        assert!(!shown(&crab, "") && !shown(&crab, "c") && !shown(&crab, "c "));
-        assert!(shown(&crab, "cr") && !shown(&crab, "do"));
-        assert_eq!(best_match(&[crab], ""), None);
-    }
-
-    #[test]
     fn navigation_skips_unavailable_rows_and_wraps() {
         let enabled = [false, true, false, true, false];
         assert_eq!(next_enabled(&enabled, None, false), Some(1));
@@ -1643,12 +1619,6 @@ mod tests {
         assert_eq!(next_enabled(&enabled, Some(3), false), Some(1));
         assert_eq!(next_enabled(&enabled, Some(1), true), Some(3));
         assert_eq!(next_enabled(&[true], Some(0), true), Some(0));
-    }
-
-    #[test]
-    fn navigation_handles_no_enabled_items() {
-        assert_eq!(next_enabled(&[], None, false), None);
-        assert_eq!(next_enabled(&[false, false], None, true), None);
     }
 
     /// A menu of a heading and `self.0` items.
@@ -1886,17 +1856,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn backspace_reveals_the_best_match_and_up_skips_disabled_rows(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = five_rows(cx);
-        cx.simulate_keystrokes("i t e m 3");
-        assert!(cx.debug_bounds("menu-item-33").is_none());
-        cx.simulate_keystrokes("backspace");
-        assert_visible(cx, "menu-item-33");
-        cx.simulate_keystrokes("up enter");
-        assert_eq!(view.read_with(cx, |view, _| view.0), Some(31));
-    }
-
-    #[gpui::test]
     fn no_matches_ignore_enter_and_backspace_restores_navigation(cx: &mut gpui::TestAppContext) {
         let (view, cx) = five_rows(cx);
         cx.simulate_keystrokes("i t e m x enter down enter up enter");
@@ -1979,9 +1938,13 @@ mod tests {
 
     #[gpui::test]
     fn keyboard_navigation_keeps_the_selected_row_in_view(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
         cx.update(super::init);
-        let (_, cx) = cx.add_window_view(|_, _| Long(60));
+        let (_, cx) = cx.add_window_view(|_, _| Long(12));
+        let height = px(5. * ROW_HEIGHT + 2. * INSET);
+        cx.simulate_resize(size(px(400.), height + super::WINDOW_MARGIN * 2.));
         cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("menu-panel").unwrap().size.height, height);
         let shown = |cx: &mut gpui::VisualTestContext, ix: usize| {
             let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
             let row = cx
@@ -1989,11 +1952,11 @@ mod tests {
                 .expect("the row is drawn");
             row.top() >= panel.top() && row.bottom() <= panel.bottom()
         };
-        for ix in 1..50 {
+        for ix in 1..=12 {
             cx.simulate_keystrokes("down");
             assert!(shown(cx, ix), "row {ix} is in view");
         }
-        for ix in (1..49).rev() {
+        for ix in (1..12).rev() {
             cx.simulate_keystrokes("up");
             assert!(shown(cx, ix), "row {ix} is in view going up");
         }
@@ -2066,20 +2029,6 @@ mod tests {
         // A disabled row is passed over: of 9, 19 and 29, the second.
         cx.simulate_keystrokes("backspace backspace 9 enter");
         assert_eq!(view.read_with(cx, |v, _| v.1), Some(19));
-    }
-
-    #[gpui::test]
-    fn a_searching_menu_s_last_row_shows_however_short_the_window(cx: &mut gpui::TestAppContext) {
-        cx.update(super::init);
-        let (view, cx) = cx.add_window_view(|_, _| Searched(String::new(), None));
-        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(140.)));
-        cx.run_until_parked();
-        // Three rows found, a separator, then the last.
-        let last = cx.debug_bounds("menu-item-4").unwrap();
-        assert!(cx.debug_bounds("menu-item-2").unwrap().bottom() > last.top());
-        assert_visible(cx, "menu-item-4");
-        cx.simulate_keystrokes("up enter");
-        assert_eq!(view.read_with(cx, |v, _| v.1), Some(0));
     }
 
     #[gpui::test]

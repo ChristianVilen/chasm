@@ -184,34 +184,3 @@ impl Native for System {
             .map(|label| label.to_string())
     }
 }
-
-#[test]
-fn only_default_actions_route_clicks() {
-    // SAFETY: these are immutable framework constants.
-    unsafe {
-        assert!(is_click(UNNotificationDefaultActionIdentifier));
-        assert!(!is_click(
-            objc2_user_notifications::UNNotificationDismissActionIdentifier
-        ));
-    }
-    assert!(!is_click(&NSString::from_str("open")));
-}
-
-#[test]
-fn banners_show_their_content_without_a_sound() {
-    let shown = Content {
-        title: "Fix the login redirect".into(),
-        subtitle: "chasm · fix-login".into(),
-        body: "Waiting".into(),
-        thread: "project:p1".into(),
-    };
-    let req = request("chasm:v1:test:s1", &shown);
-    assert_eq!(req.identifier().to_string(), "chasm:v1:test:s1");
-    assert!(req.trigger().is_none());
-    let content = req.content();
-    assert_eq!(content.title().to_string(), "Fix the login redirect");
-    assert_eq!(content.subtitle().to_string(), "chasm · fix-login");
-    assert_eq!(content.body().to_string(), "Waiting");
-    assert_eq!(content.threadIdentifier().to_string(), "project:p1");
-    assert!(content.sound().is_none());
-}

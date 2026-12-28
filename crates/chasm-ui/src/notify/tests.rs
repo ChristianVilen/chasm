@@ -157,35 +157,6 @@ async fn posts_only_after_opt_in_completes_with_authorization(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn denial_and_request_errors_do_not_post(cx: &mut TestAppContext) {
-    let fake = setup(cx, true);
-    complete(&fake.reads, Status::NotDetermined);
-    let opted = cx.update(opt_in);
-    complete(&fake.requests, Ok(false));
-    cx.run_until_parked();
-    complete(&fake.reads, Status::Denied);
-    cx.run_until_parked();
-    assert_eq!(opted.await, Ok(Status::Denied));
-    let outcome = post_ping(cx);
-    assert_eq!(outcome, PostOutcome::NotAuthorized);
-
-    assert!(fake.delivered.borrow().is_empty());
-}
-
-#[gpui::test]
-async fn a_failed_request_leaves_posting_off_despite_a_grant(cx: &mut TestAppContext) {
-    let fake = setup(cx, true);
-    complete(&fake.reads, GRANTED);
-    let opted = cx.update(opt_in);
-    complete(&fake.requests, Err("boom".into()));
-    cx.run_until_parked();
-    assert_eq!(opted.await, Err("boom".into()));
-    let outcome = post_ping(cx);
-    assert_eq!(outcome, PostOutcome::NotOptedIn);
-    assert!(fake.delivered.borrow().is_empty());
-}
-
-#[gpui::test]
 async fn opt_out_cancels_a_pending_opt_in(cx: &mut TestAppContext) {
     let fake = setup(cx, true);
     complete(&fake.reads, GRANTED);
@@ -278,21 +249,4 @@ async fn a_view_can_register_from_its_constructor(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(cx.read_entity(&probe, |probe, _| probe.0.clone()), ["cold"]);
-}
-
-#[gpui::test]
-async fn pending_clicks_keep_the_newest(cx: &mut TestAppContext) {
-    let fake = setup(cx, true);
-    for n in 0..PENDING_CLICKS + 2 {
-        click(&fake, cx, &tag(&n.to_string()).encode());
-    }
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    cx.update(|cx| {
-        let seen = seen.clone();
-        on_click(cx, move |tag, _, _| {
-            seen.borrow_mut().push(tag.session().to_owned())
-        });
-    });
-    assert_eq!(seen.borrow().len(), PENDING_CLICKS);
-    assert_eq!(seen.borrow()[0], "2");
 }

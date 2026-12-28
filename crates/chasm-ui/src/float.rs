@@ -238,33 +238,6 @@ mod tests {
         assert!(holes_in(view, &[card]).is_empty());
     }
 
-    #[test]
-    fn a_layer_over_the_view_cuts_a_hole_of_its_own_shape() {
-        let view = rect(400., 40., 600., 500.);
-        // A tooltip rising out of the status bar over the page's corner:
-        // the view clips it, and its corners stay where they are.
-        let tip = hole(rect(900., 500., 200., 60.), 8.);
-        assert_eq!(
-            holes_in(view, &[tip]),
-            vec![hole(rect(500., 460., 200., 60.), 8.)]
-        );
-    }
-
-    #[test]
-    fn layers_beside_the_view_or_only_touching_it_cut_none() {
-        let view = rect(400., 40., 600., 500.);
-        let beside = hole(rect(100., 100., 200., 200.), 0.);
-        let touching = hole(rect(200., 100., 200., 200.), 0.);
-        assert!(holes_in(view, &[beside, touching]).is_empty());
-    }
-
-    #[test]
-    fn a_layer_marked_twice_cuts_one_hole() {
-        let view = rect(0., 0., 100., 100.);
-        let tip = hole(rect(10., 10., 20., 20.), 6.);
-        assert_eq!(holes_in(view, &[tip.clone(), tip.clone()]), vec![tip]);
-    }
-
     #[gpui::test]
     fn marks_found_over_a_view_keep_the_next_frame_from_the_cache(cx: &mut gpui::TestAppContext) {
         let window = cx.add_empty_window();

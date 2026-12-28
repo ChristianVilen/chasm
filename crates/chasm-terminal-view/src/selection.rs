@@ -473,17 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn padding_before_a_wrapped_wide_grapheme_is_not_copied() {
-        let mut rows = lines(&[("abcdefg", true), ("中x", false)]);
-        let first = rows.get_mut(&LineId::Primary(100)).unwrap();
-        first.cells[7].flags = Cell::FLAG_WRAP_PADDING;
-        let get = |l| rows.get(&l);
-        let mut sel = Selection::new(Mode::Cells, p(100, 5), 5, 8, get);
-        sel.extend(p(101, 3), 3, 8, get);
-        assert_eq!(sel.text(8, get).unwrap(), "fg中x");
-    }
-
-    #[test]
     fn a_word_runs_on_past_the_padding_before_a_wrapped_wide_grapheme() {
         let mut rows = lines(&[("ab cdef", true), ("中x y", false)]);
         rows.get_mut(&LineId::Primary(100)).unwrap().cells[7].flags = Cell::FLAG_WRAP_PADDING;

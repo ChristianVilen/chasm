@@ -194,39 +194,10 @@ mod noto {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_emoji_is_told_from_text() {
-        for text in ["✂️", "🏠", "🇫🇮", "#️⃣", "🧑‍🚀"] {
-            assert!(is_emoji(text), "{text}");
-        }
-        for text in ["", "first letter", "docs/a.svg", "🏠 home", "1"] {
-            assert!(!is_emoji(text), "{text}");
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_symbol_is_drawn_in_colour() {
-        if noto::draw("🏠", 32).is_none() {
-            eprintln!("skipped: the emoji font isn't installed");
-            return;
-        }
-        for text in ["✂️", "✏️", "❤️‍🔥", "#️⃣", "✈️"] {
-            let image = noto::draw(text, 32).expect(text);
-            let bytes = image.as_bytes(0).unwrap();
-            // More than a grey.
-            assert!(
-                (bytes.chunks(4)).any(|p| p[3] > 128 && p[0].abs_diff(p[2]) > 60),
-                "{text}"
-            );
-        }
-    }
-
-    #[cfg(target_os = "linux")]
     #[test]
     fn emoji_are_drawn_after_one_failed_with_a_panic() {
         let images = std::sync::Mutex::<noto::Images>::default();

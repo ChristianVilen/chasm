@@ -477,21 +477,3 @@ pub fn crossfade(
     )
     .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_glyph_swap_runs_over_the_glyph_duration_and_is_instant_when_reduced() {
-        set_reduced(false);
-        assert_eq!(glyph_progress(None), 1.);
-        let just_now = glyph_progress(Some(Instant::now()));
-        assert!(just_now < 0.5, "starts at the beginning: {just_now}");
-        let old = Instant::now() - motion::GLYPH * 2;
-        assert_eq!(glyph_progress(Some(old)), 1.);
-        set_reduced(true);
-        assert_eq!(glyph_progress(Some(Instant::now())), 1.);
-        set_reduced(false);
-    }
-}

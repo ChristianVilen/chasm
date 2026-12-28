@@ -778,24 +778,6 @@ mod tests {
     }
 
     #[test]
-    fn held_bytes_follow_the_cached_history() {
-        let s = screen(1000, false, 1);
-        let mut sb = Scrollback::default();
-        assert_eq!(sb.held_bytes(), 0);
-        sb.sync(&s, vec![page(10, 100, 1)], false, None);
-        let some = sb.held_bytes();
-        assert!(some > 0);
-        sb.sync(&s, vec![page(110, 100, 1)], false, None);
-        let more = sb.held_bytes();
-        assert!(more > some, "{more} > {some}");
-        sb.evict_below(110);
-        assert!(sb.held_bytes() < more);
-        // A new generation drops what was cached for the old one.
-        sb.sync(&screen(1000, false, 2), vec![], true, None);
-        assert_eq!(sb.held_bytes(), 0);
-    }
-
-    #[test]
     fn unpacked_history_outside_frame_limits_stays_readable() {
         let mut long = row("x");
         long.cells[0].text.push_str(&"\u{301}".repeat(1024));

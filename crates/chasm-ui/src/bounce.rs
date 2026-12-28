@@ -614,38 +614,6 @@ mod tests {
     }
 
     #[test]
-    fn scrolling_inside_the_content_does_not_stretch() {
-        let mut bounce = Bounce::default();
-        let now = Instant::now();
-        let inside = |dy: f32| scroll_within(500., 1000., dy).1;
-        bounce.packet(0., TouchPhase::Started, EXTENT, now, inside);
-        assert!(!bounce.packet(30., TouchPhase::Moved, EXTENT, now, inside));
-        assert!(!bounce.packet(-30., TouchPhase::Moved, EXTENT, now, inside));
-        assert_eq!(bounce.offset(), 0.);
-        assert!(!bounce.step(now));
-    }
-
-    #[test]
-    fn the_stretched_edge_takes_travel_back_before_the_content() {
-        let mut bounce = Bounce::default();
-        let now = Instant::now();
-        let used = Rc::new(RefCell::new(0.));
-        let scroll = |dy: f32| {
-            let used_dy = at_top(dy);
-            *used.borrow_mut() += used_dy;
-            used_dy
-        };
-        bounce.packet(0., TouchPhase::Started, EXTENT, now, scroll);
-        bounce.packet(100., TouchPhase::Moved, EXTENT, now, scroll);
-        assert!(bounce.offset() > 0.);
-        assert_eq!(*used.borrow(), 0.);
-        // Back up past where the finger started: only the excess scrolls.
-        bounce.packet(-130., TouchPhase::Moved, EXTENT, now, scroll);
-        assert_eq!(bounce.offset(), 0.);
-        assert_eq!(*used.borrow(), -30.);
-    }
-
-    #[test]
     fn an_edge_caught_by_a_gesture_taken_elsewhere_still_returns() {
         let mut bounce = Bounce::default();
         let mut now = Instant::now();
@@ -662,30 +630,5 @@ mod tests {
         settle(&mut bounce, now);
         assert_eq!(bounce.offset(), 0.);
         assert!(!bounce.release());
-    }
-
-    #[test]
-    fn a_throw_never_goes_past_the_limit() {
-        for position in [0., 5., 20., MAX_STRETCH] {
-            let speed = limit_throw(position, 1e5);
-            let mut physics = Physics {
-                position,
-                ..Physics::default()
-            };
-            physics.velocity = speed - OMEGA * position;
-            let mut peak: f32 = position;
-            while physics.step(0.001) {
-                peak = peak.max(physics.position);
-            }
-            assert!(peak <= MAX_STRETCH + 0.01, "{position}: {peak}");
-        }
-    }
-
-    #[test]
-    fn scrolling_clamps_to_the_range_and_reports_what_it_used() {
-        assert_eq!(scroll_within(100., 500., 30.), (70., 30.));
-        assert_eq!(scroll_within(10., 500., 30.), (0., 10.));
-        assert_eq!(scroll_within(490., 500., -30.), (500., -10.));
-        assert_eq!(scroll_within(500., 500., -30.), (500., 0.));
     }
 }

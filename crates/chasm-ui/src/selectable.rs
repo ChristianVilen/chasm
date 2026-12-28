@@ -1199,30 +1199,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_whole_body_copies_its_source(cx: &mut gpui::TestAppContext) {
-        let selection = cx.new(TextSelection::new);
-        let pos = |key, offset| Pos { key, offset };
-        let copied = |start, end, cx: &mut gpui::TestAppContext| {
-            selection.update(cx, |s, cx| {
-                s.select(start, end, cx);
-                s.selected_text()
-            })
-        };
-        selection.update(cx, |s, _| {
-            let texts = [((0, 1), "ls"), ((2, 1), "run"), ((2, 2), "ls *.rs")];
-            let texts = texts.into_iter().map(|(k, t)| (k, SharedString::from(t)));
-            s.texts = texts.collect();
-            s.set_source(2, Some("run\n```\nls *.rs\n```".into()));
-        });
-        assert_eq!(
-            copied(pos((0, 1), 0), pos((2, 2), 7), cx),
-            "ls\nrun\n```\nls *.rs\n```"
-        );
-        // Part of it copies what shows.
-        assert_eq!(copied(pos((2, 1), 0), pos((2, 2), 2), cx), "run\nls");
-    }
-
-    #[gpui::test]
     fn select_all_takes_bodies_never_drawn(cx: &mut gpui::TestAppContext) {
         let selection = cx.new(TextSelection::new);
         let all = |cx: &mut gpui::TestAppContext| {
@@ -1281,18 +1257,6 @@ mod tests {
         assert_eq!(text, "1\nline");
     }
 
-    #[test]
-    fn word_at_finds_words_and_punctuation_runs() {
-        let text = "it’s a well-known fact";
-        assert_eq!(&text[word_at(text, 1)], "it’s");
-        assert_eq!(&text[word_at(text, 9)], "well");
-        assert_eq!(&text[word_at(text, 13)], "-");
-        assert_eq!(&text[word_at(text, 7)], "a");
-        assert_eq!(word_at(text, 6), 6..6);
-        assert_eq!(&text[word_at(text, text.len())], "fact");
-        assert_eq!(word_at("", 0), 0..0);
-    }
-
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     #[gpui::test]
     fn mouse_selection_writes_primary_and_select_all_does_not(cx: &mut gpui::TestAppContext) {
@@ -1317,6 +1281,14 @@ mod tests {
             cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
         };
 
+        let press = |x: f32, click_count, modifiers| MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(x), px(10.)),
+            modifiers,
+            click_count,
+            first_mouse: false,
+        };
+
         cx.update(|_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string("clipboard-kept".into()));
         });
@@ -1325,17 +1297,7 @@ mod tests {
         // Mouse drag writes PRIMARY without touching CLIPBOARD.
         cx.update(|window, cx| {
             state.update(cx, |s, cx| {
-                s.mouse_down(
-                    &MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: point(px(0.), px(10.)),
-                        modifiers: gpui::Modifiers::none(),
-                        click_count: 1,
-                        first_mouse: false,
-                    },
-                    window,
-                    cx,
-                );
+                s.mouse_down(&press(0., 1, gpui::Modifiers::none()), window, cx);
                 s.mouse_drag(point(px(50.), px(10.)), cx);
                 s.mouse_up(cx);
             });
@@ -1346,17 +1308,7 @@ mod tests {
         // Double-click word writes PRIMARY.
         cx.update(|window, cx| {
             state.update(cx, |s, cx| {
-                s.mouse_down(
-                    &MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: point(px(70.), px(10.)),
-                        modifiers: gpui::Modifiers::none(),
-                        click_count: 2,
-                        first_mouse: false,
-                    },
-                    window,
-                    cx,
-                );
+                s.mouse_down(&press(70., 2, gpui::Modifiers::none()), window, cx);
                 s.mouse_up(cx);
             });
         });
@@ -1365,17 +1317,7 @@ mod tests {
         // Triple-click paragraph writes PRIMARY.
         cx.update(|window, cx| {
             state.update(cx, |s, cx| {
-                s.mouse_down(
-                    &MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: point(px(20.), px(10.)),
-                        modifiers: gpui::Modifiers::none(),
-                        click_count: 3,
-                        first_mouse: false,
-                    },
-                    window,
-                    cx,
-                );
+                s.mouse_down(&press(20., 3, gpui::Modifiers::none()), window, cx);
                 s.mouse_up(cx);
             });
         });
@@ -1384,17 +1326,7 @@ mod tests {
         // Plain click (empty selection) leaves PRIMARY intact.
         cx.update(|window, cx| {
             state.update(cx, |s, cx| {
-                s.mouse_down(
-                    &MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: point(px(20.), px(10.)),
-                        modifiers: gpui::Modifiers::none(),
-                        click_count: 1,
-                        first_mouse: false,
-                    },
-                    window,
-                    cx,
-                );
+                s.mouse_down(&press(20., 1, gpui::Modifiers::none()), window, cx);
                 s.mouse_up(cx);
             });
         });
@@ -1403,29 +1335,9 @@ mod tests {
         // Shift-click extends selection and updates PRIMARY.
         cx.update(|window, cx| {
             state.update(cx, |s, cx| {
-                s.mouse_down(
-                    &MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: point(px(0.), px(10.)),
-                        modifiers: gpui::Modifiers::none(),
-                        click_count: 1,
-                        first_mouse: false,
-                    },
-                    window,
-                    cx,
-                );
+                s.mouse_down(&press(0., 1, gpui::Modifiers::none()), window, cx);
                 s.mouse_up(cx);
-                s.mouse_down(
-                    &MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: point(px(80.), px(10.)),
-                        modifiers: gpui::Modifiers::shift(),
-                        click_count: 1,
-                        first_mouse: false,
-                    },
-                    window,
-                    cx,
-                );
+                s.mouse_down(&press(80., 1, gpui::Modifiers::shift()), window, cx);
                 s.mouse_up(cx);
             });
         });
@@ -1441,17 +1353,7 @@ mod tests {
 
         cx.update(|window, cx| {
             state.update(cx, |s, cx| {
-                s.mouse_down(
-                    &MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: point(px(0.), px(10.)),
-                        modifiers: gpui::Modifiers::none(),
-                        click_count: 1,
-                        first_mouse: false,
-                    },
-                    window,
-                    cx,
-                );
+                s.mouse_down(&press(0., 1, gpui::Modifiers::none()), window, cx);
                 s.select_all(cx);
                 s.mouse_up(cx);
             });

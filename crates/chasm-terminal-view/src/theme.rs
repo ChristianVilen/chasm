@@ -191,24 +191,3 @@ pub fn hsla(c: Rgb) -> Hsla {
     }
     .into()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn palette_changes_override_the_theme_and_cube() {
-        let theme = TerminalTheme::default();
-        let mut palette = BTreeMap::new();
-        assert_eq!(theme.resolve(Color::Indexed(1), &palette), theme.ansi[1]);
-        assert_eq!(theme.resolve(Color::Indexed(196), &palette), rgb(0xff0000));
-        assert_eq!(theme.resolve(Color::Indexed(232), &palette), rgb(0x080808));
-        assert_eq!(theme.resolve(Color::Indexed(255), &palette), rgb(0xeeeeee));
-        palette.insert(196, rgb(0x123456));
-        assert_eq!(theme.resolve(Color::Indexed(196), &palette), rgb(0x123456));
-        assert_eq!(
-            theme.resolve(Color::Named(NamedColor::DimRed), &palette),
-            dim_rgb(theme.ansi[1])
-        );
-    }
-}

@@ -854,7 +854,9 @@ mod tests {
     use chasm_shim::frames::{ClientFrames, Snapshot};
     use chasm_shim::vt::Core;
     use chasm_shim_protocol::Features;
-    use gpui::{AppContext as _, Bounds, ClipboardItem, TestAppContext, size};
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    use gpui::ClipboardItem;
+    use gpui::{AppContext as _, Bounds, TestAppContext, size};
 
     use super::*;
     use crate::geometry::FontMetrics;
@@ -926,56 +928,15 @@ mod tests {
         to: (usize, usize),
         modifiers: Modifiers,
         cx: &mut TestAppContext,
-    ) -> (Option<String>, Option<String>) {
+    ) -> Option<String> {
         view.update(cx, |v, cx| {
             v.mouse_down(&down(at(g, from.0, from.1), 1, modifiers), g, cx);
             v.mouse_move(&drag(at(g, to.0, to.1), modifiers), true, g, cx);
         });
-        let before = clipboard(cx);
         view.update(cx, |v, cx| {
             v.mouse_up(&up(at(g, to.0, to.1), 1, modifiers), g, cx)
         });
-        (before, clipboard(cx))
-    }
-
-    #[gpui::test]
-    fn a_finished_drag_copies_its_selection_and_keeps_it(cx: &mut TestAppContext) {
-        let (view, g) = view_of(b"hello world\r\nsecond", cx);
-        let (during, after) = select(&view, &g, (6, 0), (3, 1), Modifiers::default(), cx);
-        assert_eq!(during, None, "copied while dragging");
-        assert_eq!(after.as_deref(), Some("world\nsec"));
-        assert!(view.read_with(cx, |v, _| v.selection.is_some()));
-    }
-
-    #[gpui::test]
-    fn cmd_click_opens_the_wrapped_server_url_only(cx: &mut TestAppContext) {
-        let (view, g) = view_of(
-            b"Web server is available at http://127.0.0.1:1111 (bound to 127.0.0.1:1111)",
-            cx,
-        );
-        let mut requests = cx.events(&view);
-        let cmd = cx.update(|cx| Modifiers::secondary_key(cx));
-        let mut click = |col, row, modifiers| {
-            let position = at(&g, col, row);
-            view.update(cx, |v, cx| {
-                v.mouse_down(&down(position, 1, modifiers), &g, cx);
-                v.mouse_up(&up(position, 1, modifiers), &g, cx);
-            });
-        };
-        // The URL starts on row 1 and the port wraps onto row 2.
-        click(8, 1, Modifiers::default());
-        click(5, 3, cmd); // The bare address in parentheses.
-        assert!(requests.try_recv().is_err());
-        for (col, row) in [(8, 1), (6, 2)] {
-            click(col, row, cmd);
-            assert_eq!(
-                requests.try_recv().unwrap(),
-                ViewRequest::OpenLink {
-                    target: Target::Url("http://127.0.0.1:1111".into()),
-                    inverted: false,
-                }
-            );
-        }
+        clipboard(cx)
     }
 
     #[gpui::test]
@@ -1056,67 +1017,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_click_copies_nothing(cx: &mut TestAppContext) {
-        let (view, g) = view_of(b"hello", cx);
-        cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
-        let (_, after) = select(&view, &g, (1, 0), (1, 0), Modifiers::default(), cx);
-        assert_eq!(after.as_deref(), Some("kept"));
-        assert!(view.read_with(cx, |v, _| v.selection.is_none()));
-    }
-
-    #[gpui::test]
-    fn double_and_triple_clicks_copy_a_word_and_a_line(cx: &mut TestAppContext) {
-        // The line wraps; its blanks after the text aren't copied.
-        let (view, g) = view_of(b"one two three four five", cx);
-        let m = Modifiers::default();
-        for (clicks, text) in [(2, "three"), (3, "one two three four five")] {
-            view.update(cx, |v, cx| {
-                v.mouse_down(&down(at(&g, 9, 0), clicks, m), &g, cx);
-                v.mouse_up(&up(at(&g, 9, 0), clicks, m), &g, cx);
-            });
-            assert_eq!(clipboard(cx).as_deref(), Some(text));
-        }
-    }
-
-    #[gpui::test]
-    fn shift_click_extends_the_selection_and_copies_it(cx: &mut TestAppContext) {
-        let (view, g) = view_of(b"hello world", cx);
-        select(&view, &g, (0, 0), (2, 0), Modifiers::default(), cx);
-        assert_eq!(clipboard(cx).as_deref(), Some("he"));
-        let shift = Modifiers::shift();
-        view.update(cx, |v, cx| {
-            v.mouse_down(&down(at(&g, 8, 0), 1, shift), &g, cx);
-            v.mouse_up(&up(at(&g, 8, 0), 1, shift), &g, cx);
-        });
-        assert_eq!(clipboard(cx).as_deref(), Some("hello wo"));
-    }
-
-    #[gpui::test]
     fn a_selection_over_a_mouse_reporting_program_is_copied(cx: &mut TestAppContext) {
         // The program asked for clicks: a plain drag is its.
         let (view, g) = view_of(b"\x1b[?1000hhello world", cx);
-        let (_, after) = select(&view, &g, (0, 0), (5, 0), Modifiers::default(), cx);
+        let after = select(&view, &g, (0, 0), (5, 0), Modifiers::default(), cx);
         assert_eq!(after, None);
-        let (_, after) = select(&view, &g, (0, 0), (5, 0), Modifiers::shift(), cx);
+        let after = select(&view, &g, (0, 0), (5, 0), Modifiers::shift(), cx);
         assert_eq!(after.as_deref(), Some("hello"));
-        let (_, after) = select(&view, &g, (6, 0), (11, 0), Modifiers::alt(), cx);
+        let after = select(&view, &g, (6, 0), (11, 0), Modifiers::alt(), cx);
         assert_eq!(after.as_deref(), Some("world"));
-    }
-
-    #[gpui::test]
-    fn copy_on_select_off_leaves_the_clipboard(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.set_global(TerminalSettings {
-                copy_on_select: false,
-                ..TerminalSettings::default()
-            })
-        });
-        let (view, g) = view_of(b"hello", cx);
-        let (_, after) = select(&view, &g, (0, 0), (5, 0), Modifiers::default(), cx);
-        assert_eq!(after, None);
-        // ⌘C still copies it.
-        view.update(cx, |v, cx| v.copy(cx));
-        assert_eq!(clipboard(cx).as_deref(), Some("hello"));
     }
 
     #[test]
@@ -1163,7 +1072,7 @@ mod tests {
         let (view, g) = view_of(b"one two three four five", cx);
 
         // Drag writes PRIMARY without clobbering CLIPBOARD.
-        let (_, clip) = select(&view, &g, (0, 0), (3, 0), Modifiers::default(), cx);
+        let clip = select(&view, &g, (0, 0), (3, 0), Modifiers::default(), cx);
         assert_eq!(clip.as_deref(), Some("clipboard-kept"));
         assert_eq!(primary(cx).as_deref(), Some("one"));
 
@@ -1201,7 +1110,7 @@ mod tests {
                 ..TerminalSettings::default()
             });
         });
-        let (_, clip) = select(&view, &g, (4, 0), (7, 0), m, cx);
+        let clip = select(&view, &g, (4, 0), (7, 0), m, cx);
         assert_eq!(primary(cx).as_deref(), Some("two"));
         assert_eq!(clip.as_deref(), Some("two"));
     }

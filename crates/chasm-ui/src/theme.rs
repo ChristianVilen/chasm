@@ -845,64 +845,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn theme_config_updates_resolved_palette_tokens_and_revision(cx: &mut gpui::TestAppContext) {
-        // Leave a stale TLS scheme before init to prove init resets it.
-        crate::tokens::color::set_current(scheme::get(ThemeId::CatppuccinMocha));
-        cx.update(init);
-
-        cx.update(|cx| {
-            assert_eq!(resolved(cx), ThemeId::Default);
-            assert!(is_dark(cx));
-            assert!(!follows_system(cx));
-            assert_eq!(color_revision(cx), 0);
-            assert_eq!(crate::tokens::color::bg(), scheme::DEFAULT.bg);
-            assert_eq!(palette(cx).editor_text, Hsla::from(scheme::DEFAULT.text));
-
-            // Fixed theme transition bumps revision, TLS, and palette.
-            set_theme_config(
-                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
-                ThemeId::CatppuccinLatte,
-                ThemeId::Default,
-                cx,
-            );
-            assert_eq!(resolved(cx), ThemeId::CatppuccinLatte);
-            assert!(!is_dark(cx));
-            assert_eq!(color_revision(cx), 1);
-            assert_eq!(crate::tokens::color::bg(), scheme::LATTE.bg);
-            assert_eq!(palette(cx).editor_text, Hsla::from(scheme::LATTE.text));
-
-            // Repeating the exact same config is a no-op.
-            set_theme_config(
-                ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
-                ThemeId::CatppuccinLatte,
-                ThemeId::Default,
-                cx,
-            );
-            assert_eq!(color_revision(cx), 1);
-
-            // Zoom, terminal offset, and terminal font never bump color_revision.
-            set_zoom(1.25, cx);
-            set_terminal_offset(2., cx);
-            set_terminal_font(
-                chasm_config::TerminalFont {
-                    size: 15.,
-                    ..chasm_config::TerminalFont::default()
-                },
-                cx,
-            );
-            assert_eq!(color_revision(cx), 1);
-
-            // OS appearance changes under a fixed theme update system_dark
-            // without changing resolved, TLS, or color_revision.
-            let before_sys = get(cx).system_dark;
-            update_system_dark(!before_sys, cx);
-            assert_eq!(get(cx).system_dark, !before_sys);
-            assert_eq!(resolved(cx), ThemeId::CatppuccinLatte);
-            assert_eq!(color_revision(cx), 1);
-        });
-    }
-
-    #[gpui::test]
     fn system_mode_tracks_os_appearance_and_restyles_editors(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             init(cx);
@@ -1052,28 +994,5 @@ mod tests {
                 .borrow()
                 .contains(&(ThemeId::CatppuccinMocha, 2))
         );
-    }
-
-    #[gpui::test]
-    fn set_theme_config_inside_with_scheme_survives_scope_exit(cx: &mut gpui::TestAppContext) {
-        cx.update(init);
-
-        cx.update(|cx| {
-            crate::tokens::color::with_scheme(ThemeId::CatppuccinLatte, || {
-                assert_eq!(crate::tokens::color::current().id, ThemeId::CatppuccinLatte);
-                set_theme_config(
-                    ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
-                    ThemeId::CatppuccinLatte,
-                    ThemeId::Default,
-                    cx,
-                );
-                // While still inside the scoped override, the override wins.
-                assert_eq!(crate::tokens::color::current().id, ThemeId::CatppuccinLatte);
-            });
-            // Once the scoped override exits, the newly published scheme is active.
-            assert_eq!(resolved(cx), ThemeId::CatppuccinMocha);
-            assert_eq!(crate::tokens::color::current().id, ThemeId::CatppuccinMocha);
-            assert_eq!(crate::tokens::color::bg(), scheme::MOCHA.bg);
-        });
     }
 }

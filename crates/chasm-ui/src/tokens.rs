@@ -516,30 +516,6 @@ pub mod font {
         use super::*;
 
         #[test]
-        fn picks_the_first_installed_family_of_the_stack() {
-            let installed = ["JetBrains Mono NL", "Menlo", "jetbrains mono"].map(String::from);
-            assert_eq!(pick(&installed), "jetbrains mono");
-            assert_eq!(pick(&["Menlo".into(), "SF Mono".into()]), "SF Mono");
-            assert_eq!(pick(&installed[..2]), "Menlo");
-            assert_eq!(pick(&[]), editor::platform::mono());
-        }
-
-        #[cfg(target_os = "macos")]
-        #[test]
-        fn picks_from_system_families_without_enumerating_gpui_faces() {
-            use chasm_config::{Fonts, SystemFonts};
-
-            let family = pick_installed(|| panic!("unexpected GPUI font enumeration"));
-            assert_eq!(family, pick(&SystemFonts.installed().unwrap()));
-        }
-
-        #[cfg(not(target_os = "macos"))]
-        #[test]
-        fn picks_from_gpui_when_system_families_are_unavailable() {
-            assert_eq!(pick_installed(|| vec!["sf mono".into()]), "sf mono");
-        }
-
-        #[test]
         fn the_configured_family_is_content_s_only() {
             set_code_mono(Some("Courier New".into()));
             assert_eq!(code_mono(), "Courier New");

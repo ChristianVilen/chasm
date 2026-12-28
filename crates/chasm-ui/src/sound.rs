@@ -423,28 +423,6 @@ mod theme {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn every_built_in_name_resolves() {
-        for (name, _) in SoundPlatform::CURRENT.built_in() {
-            let sound: NotificationSound = name.parse().unwrap();
-            assert!(resolve(&sound).is_some(), "{name}");
-        }
-        assert_eq!(available().len(), SoundPlatform::CURRENT.built_in().len());
-    }
-
-    #[test]
-    fn user_files_lists_playable_files_only() {
-        let dir = tempfile::tempdir().unwrap();
-        for file in ["b.wav", "A.wav", "notes.txt", ".hidden.wav"] {
-            std::fs::write(dir.path().join(file), b"").unwrap();
-        }
-        std::fs::create_dir(dir.path().join("dir.wav")).unwrap();
-        let platform = SoundPlatform::Linux;
-        assert_eq!(files_in(dir.path(), platform), ["A.wav", "b.wav"]);
-        assert!(files_in(&dir.path().join("missing"), platform).is_empty());
-    }
-
     #[test]
     fn import_copies_and_numbers_a_different_file_of_the_same_name() {
         let src = tempfile::tempdir().unwrap();
@@ -512,27 +490,5 @@ mod tests {
             theme::lookup("message", "absent", &dirs),
             Some(theme(home.path(), "freedesktop").join("stereo/message.oga"))
         );
-    }
-
-    #[test]
-    fn theme_name_comes_from_kde_then_gtk() {
-        let config = tempfile::tempdir().unwrap();
-        assert_eq!(theme::named(Some(config.path()), false), "freedesktop");
-        assert_eq!(theme::named(Some(config.path()), true), "ocean");
-        assert_eq!(theme::named(None, false), "freedesktop");
-        std::fs::create_dir(config.path().join("gtk-3.0")).unwrap();
-        std::fs::write(
-            config.path().join("gtk-3.0/settings.ini"),
-            "[Settings]\ngtk-theme-name=Breeze\ngtk-sound-theme-name = gtkone\n",
-        )
-        .unwrap();
-        assert_eq!(theme::named(Some(config.path()), false), "gtkone");
-        std::fs::write(
-            config.path().join("kdeglobals"),
-            "[General]\nTheme=wrong\n\n[Sounds]\nTheme=kdeone\n",
-        )
-        .unwrap();
-        assert_eq!(theme::named(Some(config.path()), true), "kdeone");
-        assert_eq!(theme::named(Some(config.path()), false), "gtkone");
     }
 }

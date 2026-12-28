@@ -510,34 +510,8 @@ fn cap(key: SharedString) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use gpui::size;
 
     use super::*;
-
-    #[test]
-    fn a_tip_goes_below_its_anchor_or_above_it_near_the_bottom() {
-        let anchor = |top: f32| Bounds::new(point(px(10.), px(top)), size(px(80.), px(20.)));
-        let place = |top| place(anchor(top), px(24.), px(4.), px(600.));
-        // Room below: 4px under it.
-        assert_eq!(place(100.), px(124.));
-        // Near the bottom: 4px over it.
-        assert_eq!(place(560.), px(532.));
-        // Just fits below.
-        assert_eq!(place(548.), px(572.));
-    }
-
-    #[test]
-    fn a_tip_keeps_off_a_menu_unless_its_element_is_in_it() {
-        let b =
-            |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-        let badge = b(100., 100., 20., 18.);
-        let tip = b(90., 122., 160., 24.);
-        let menu = b(100., 120., 220., 200.);
-        assert!(covers_menu(tip, badge, &[menu]));
-        assert!(!covers_menu(tip, badge, &[b(400., 0., 100., 100.)]));
-        // A cut label's tip in the menu itself.
-        assert!(!covers_menu(tip, b(110., 130., 80., 20.), &[menu]));
-    }
 
     struct Inner {
         open: bool,

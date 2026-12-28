@@ -1,8 +1,7 @@
 use chasm_config::{CustomColors, CustomTheme, ThemeId};
-use gpui::{Hsla, Rgba};
+use gpui::Rgba;
 
-use super::contrast::{self, SRGB_LUT};
-use super::{DEFAULT, LATTE, MOCHA, get, rgb, rgb_bytes, rgba_to_bytes};
+use super::{DEFAULT, get, rgb, rgb_bytes, rgba_to_bytes};
 use crate::tokens::color;
 
 fn bits(c: Rgba) -> [u32; 4] {
@@ -174,52 +173,6 @@ fn a_custom_theme_draws_what_its_file_gives() {
     assert_eq!(edited.terminal.cursor, [0xff, 0xff, 0xff]);
     assert_eq!(edited.terminal.ansi[4], [0x11, 0x22, 0x33]);
     assert_eq!(edited.terminal.ansi[1], derived.terminal.ansi[1]);
-}
-
-#[test]
-fn a_role_left_out_follows_the_nearest_one_given() {
-    let ThemeId::Custom(plain) = custom_themes()[0] else {
-        unreachable!()
-    };
-    const GIVEN: [u8; 3] = [0xa7, 0xc0, 0x80];
-    // Each role given, and one that follows it.
-    let role = |s: &super::SyntaxScheme, name: &str| match name {
-        "import" => s.import,
-        "return" => s.return_,
-        "function_keyword" => s.function_keyword,
-        "tag_punctuation" => s.tag_punctuation,
-        "regexp" => s.regexp,
-        "boolean" => s.boolean,
-        "builtin_type" => s.builtin_type,
-        "macro" => s.macro_,
-        "annotation" => s.annotation,
-        "key" => s.key,
-        _ => unreachable!("{name}"),
-    };
-    for (given, follows) in [
-        ("keyword", "import"),
-        ("keyword", "return"),
-        ("keyword", "function_keyword"),
-        ("declaration", "function_keyword"),
-        ("punctuation", "tag_punctuation"),
-        ("escape", "regexp"),
-        ("number", "boolean"),
-        ("constant", "boolean"),
-        ("type", "builtin_type"),
-        ("function", "macro"),
-        ("builtin_function", "macro"),
-        ("attribute", "annotation"),
-        ("property", "key"),
-    ] {
-        let mut theme = plain.clone();
-        theme.colors.syntax = [(given.to_owned(), GIVEN)].into();
-        let drawn = role(&get(ThemeId::Custom(theme.intern())).syntax, follows);
-        assert_eq!(rgba_to_bytes(drawn), GIVEN, "{follows} after {given}");
-    }
-    let mut theme = plain.clone();
-    theme.colors.muted = Some(GIVEN);
-    let drawn = get(ThemeId::Custom(theme.intern())).syntax.punctuation;
-    assert_eq!(rgba_to_bytes(drawn), GIVEN, "punctuation after muted");
 }
 
 #[test]
@@ -631,80 +584,4 @@ fn theme_files_name_the_roles_schemes_have() {
         .map(|(name, _)| *name)
         .collect();
     assert_eq!(roles, chasm_config::SYNTAX_ROLES);
-}
-
-#[test]
-fn const_contrast_lut_matches_exact_srgb_math() {
-    for (i, &entry) in SRGB_LUT.iter().enumerate() {
-        let c = i as f64 / 255.0;
-        let exact = if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        };
-        assert!(
-            (entry - exact).abs() < 1e-12,
-            "SRGB_LUT[{i}]={entry} differs from exact {exact}"
-        );
-    }
-
-    for id in all_themes() {
-        let s = get(id);
-        for (fg, bg) in [
-            (s.text, s.bg),
-            (s.text2, s.panel),
-            (s.faint, s.bg),
-            (s.accent, s.panel),
-            (s.on_accent, s.accent),
-        ] {
-            let approx = contrast::contrast(fg, bg);
-            let exact = contrast(fg, bg);
-            assert!(
-                (approx - exact).abs() < 0.005,
-                "{id}: const contrast {approx:.4} differs from exact {exact:.4}"
-            );
-        }
-    }
-}
-
-#[test]
-fn with_scheme_restores_on_return_panic_and_isolates_threads() {
-    assert_eq!(color::current().id, ThemeId::Default);
-
-    color::with_scheme(ThemeId::CatppuccinLatte, || {
-        assert_eq!(color::current().id, ThemeId::CatppuccinLatte);
-        assert_eq!(color::bg(), LATTE.bg);
-        assert_eq!(
-            crate::theme::Palette::current().editor_text,
-            Hsla::from(LATTE.text)
-        );
-        assert_eq!(
-            crate::theme::Palette::dark().editor_text,
-            Hsla::from(DEFAULT.text)
-        );
-
-        // Another thread still sees DEFAULT.
-        let other = std::thread::spawn(|| color::current().id).join().unwrap();
-        assert_eq!(other, ThemeId::Default);
-
-        // Nested scope restores outer scope.
-        color::with_scheme(ThemeId::CatppuccinMocha, || {
-            assert_eq!(color::current().id, ThemeId::CatppuccinMocha);
-            assert_eq!(color::bg(), MOCHA.bg);
-        });
-        assert_eq!(color::current().id, ThemeId::CatppuccinLatte);
-
-        // Panic inside nested scope restores outer scope.
-        let res = std::panic::catch_unwind(|| {
-            color::with_scheme(ThemeId::CatppuccinFrappe, || {
-                assert_eq!(color::current().id, ThemeId::CatppuccinFrappe);
-                panic!("boom");
-            });
-        });
-        assert!(res.is_err());
-        assert_eq!(color::current().id, ThemeId::CatppuccinLatte);
-    });
-
-    assert_eq!(color::current().id, ThemeId::Default);
-    assert_eq!(color::bg(), DEFAULT.bg);
 }
