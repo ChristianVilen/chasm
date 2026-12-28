@@ -342,7 +342,8 @@ def judge(name, hosted, local, lint):
         return "hosted", text
     if state == "failed":
         also = ", whatever the local pass says" if local["state"] == "passed" else ""
-        return "fail", f"ran and failed on GitHub{also}"
+        return "fail", (f"ran and failed on GitHub{also}. A test that failed it failed "
+                        "all its tries: reproduce and fix it, don't rerun the job")
     if hosted["failed_attempts"]:
         text = f"failed on GitHub in attempt {hosted['failed_attempts'][-1]}"
         if state in ("queued", "running"):

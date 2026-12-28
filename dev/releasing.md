@@ -289,8 +289,12 @@ decides. For the desktop app, the Linux worker's checks must have passed too,
 as their `clippy-darwin` covers the job's lint step.
 
 A local pass doesn't override a job that ran and failed, even one that fails
-later: rerun a failure that looks transient once with `gh run rerun RUN
---failed`, and fix anything else. If its rerun gets no runner, the failure
+later. Read the job's log first. CI tries a failing test three times, so a
+test that fails the job is not transient, even if it passes elsewhere on the
+same commit: don't rerun the job, but reproduce the failure at once and fix it.
+If it doesn't reproduce as it is, imitate what the runner lacks, such as speed
+or a fast network. Rerun a job, once, with `gh run rerun RUN --failed`, only
+when something other than a test failed in passing, such as a download. If its rerun gets no runner, the failure
 stands. The ubuntu shell fixtures, the Windows workspace and the trial Linux
 release have no local equivalent; wait for them.
 
