@@ -464,7 +464,13 @@ impl Shell {
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _, cx| this.hide_popup(cx)),
+                    cx.listener(|this, down: &MouseDownEvent, _, cx| {
+                        // The second press of a double click on what opened
+                        // it isn't meant for it.
+                        if down.click_count == 1 {
+                            this.hide_popup(cx);
+                        }
+                    }),
                 )
                 .child(
                     div()
@@ -862,6 +868,25 @@ mod tests {
         answer_output(cx, Ok(FetchBody::PopupOutput { text }));
         let copied = cx.read_from_clipboard().and_then(|c| c.text());
         assert_eq!(copied.as_deref(), Some("before"));
+    }
+
+    /// The second press of a double click on the button that opened it
+    /// lands beside its card.
+    #[gpui::test]
+    fn a_double_click_on_what_opens_a_popup_leaves_it_open(cx: &mut TestAppContext) {
+        let (shell, cx) = command_exited(cx, Some(1), None);
+        let press = |click_count, cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                position: gpui::point(gpui::px(4.), gpui::px(4.)),
+                modifiers: gpui::Modifiers::none(),
+                button: MouseButton::Left,
+                click_count,
+                first_mouse: false,
+            });
+            command_shown(&shell, cx).is_some()
+        };
+        assert!(press(2, cx));
+        assert!(!press(1, cx));
     }
 
     #[gpui::test]
