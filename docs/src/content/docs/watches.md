@@ -12,6 +12,8 @@ Ask your agent for a watch in plain words. Say how often to check, what you want
 - "Check this status page at 9 each weekday morning and tell me if it changes."
 - "Check this CI run every minute. If it fails, tell me and stop watching."
 
+A watch belongs to its chat and ends with it. For a job that needs an agent every time, such as a nightly fix or a morning report, or one that should go on for months, use an [automation](/automations/) instead. The two are [compared there](/automations/#automation-watch-or-wake-up).
+
 ## Starting a watch
 
 The agent starts the watch. It checks right away, then follows the schedule. A card in the chat shows how often it checks, what it reports, and the command Chasm runs. The command runs as you, with access to your files and the tools you're signed in to.

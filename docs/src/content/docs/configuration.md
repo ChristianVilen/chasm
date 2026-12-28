@@ -225,6 +225,8 @@ Turn banners on or off with **Notification banners** in Settings → Notificatio
 - `everything` (default): agents that need you, finished turns, and on macOS notifications from programs in terminals.
 - `needs_you`: only agents that need you, which means a question, an approval, a failure or an agent that is signed out.
 
+[Automations](/automations/#results-and-notifications) show their banners with either setting, and play the `needs_you` sound.
+
 Sounds don't follow this setting: with `needs_you`, a sound set for finished turns still plays.
 
 To silence one project, [mute it](/worktrees/#mute-a-project).

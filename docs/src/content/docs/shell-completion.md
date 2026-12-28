@@ -39,6 +39,7 @@ chasm completions fish | source
 | `chasm add` | local branches, and the remote ones you've fetched after `origin/` |
 | `chasm worktree path` | worktrees |
 | `chasm agent new --harness` | harnesses; `--model`, `--effort` and `-a` offer models, efforts and presets |
+| `chasm automation show` | automations, by name |
 | `chasm terminal read` | open terminals, with their names |
 | `chasm docs` | docs pages, and a page's sections after `#` |
 

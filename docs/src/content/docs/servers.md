@@ -145,11 +145,15 @@ A popup sends its result back to the chat or terminal you opened it from.
 
 Each server has its own config file for agents and terminals. While viewing a project on the server, choose **Open config file** from the command palette to edit it.
 
+## Run automations on a server
+
+An [automation](/automations/) on a server runs there on its schedule, also while your computer is off or the server is disconnected. To make one, [name the server when you ask](/automations/#on-a-server), or ask in a chat on it.
+
 ## Disconnect and reconnect
 
 Right-click the server's heading and choose **Disconnect**. Agents and terminals keep running. Choose **Reconnect** to return.
 
-While connected, you get the same notifications as for local agents, with the server's name included. While disconnected, you won't get notifications from that server. When you reconnect, **While away** in the sidebar summarizes what happened.
+While connected, you get the same notifications as for local agents, with the server's name included. While disconnected, you won't get notifications from that server. When you reconnect, **While away** in the sidebar summarizes what happened. You're notified then of what the server's [automations](/automations/#results-and-notifications) found.
 
 If you quit Chasm with a server's chat open, Chasm restores the chat and its browser preview when you return. While it reconnects, you can see your local chats. If you start typing or click something, Chasm leaves you where you are when the server connects.
 
@@ -161,9 +165,9 @@ If the server has a newer release, update Chasm on your computer. If the server 
 
 ## Remove a server
 
-In **Settings → Servers**, click **Forget…** to remove the saved connection. Chasm and its agents keep running on the server.
+In **Settings → Servers**, click **Forget…** to remove the saved connection. Chasm, its agents and its automations keep running on the server.
 
-To remove Chasm from the server too, check **Also uninstall Chasm from the server**. This stops running agents and closes terminals. The option isn't there if the server runs the Chasm desktop app.
+To remove Chasm from the server too, check **Also uninstall Chasm from the server**. This stops running agents and closes terminals, and its automations won't run any more. The option isn't there if the server runs the Chasm desktop app.
 
 Either way, your projects, chat history and settings stay on the server, so you can add it again later.
 

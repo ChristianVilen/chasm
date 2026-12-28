@@ -16,6 +16,8 @@ Each worktree holds its own tabs, agents, and terminals, and displays its branch
 
 Linked worktrees with no agent, terminal or tab open are folded under a line such as **4 quiet worktrees** at the end of their project. Click it to show or hide them. Worktrees whose agents are all archived or snoozed go there too. The line also says how many of them have uncommitted changes. A quiet worktree shows while you have it open, and moves back out when you start an agent or terminal in it. The main checkout always shows.
 
+[Automations](/automations/) have a section of their own above the projects, once you have one. Their runs' chats show there. The worktree of a run is under its project, among the quiet ones.
+
 A worktree with no tabs open shows where its branch stands, its latest past sessions and its commits. Click a session to continue it, or **Show all** to see the rest in [History](/profiles-and-history/#history-browser). Sessions that ran elsewhere but mention the worktree's path come last, with the name of the worktree they ran in. Click a commit to see its changes in the changes panel.
 
 ![Focused project in the sidebar showing worktrees, branches, PR status, and active sessions](../../assets/screenshots/sidebar-worktrees-narrow.png)
@@ -68,7 +70,7 @@ To hide the icons of all projects, turn off **Project icons** under Sidebar in S
 
 ### Mute a project
 
-Right-click a project and choose **Mute notifications**, or run it from the command palette for the project you are in. A muted project shows no banners and plays no sounds, not even when an agent there needs you. A crossed-out bell beside its name in the sidebar marks it.
+Right-click a project and choose **Mute notifications**, or run it from the command palette for the project you are in. A muted project shows no banners and plays no sounds, not even when an agent there needs you or one of its [automations](/automations/) finds something. A crossed-out bell beside its name in the sidebar marks it.
 
 Unread marks and the counts of agents that need you stay as they are, so you still see in Chasm what is waiting. Banners already showing for the project go away.
 
@@ -301,6 +303,8 @@ A worktree with uncommitted changes, unpushed commits or something still running
 If something changes in the worktree after you open the list, Chasm keeps the worktree and says what changed, though an agent at work there may already have been stopped. A group's checkbox skips held worktrees, so you tick those one at a time. **Review…** opens a held worktree on its own, to see its files or stop its processes.
 
 Some worktrees can't be ticked until you deal with what their row names: a lock, a merge conflict, changes inside a submodule, an untracked repository inside the worktree, a branch without commits, or another operation still running.
+
+A worktree that an [automation's run](/automations/#jobs-that-change-code) left is listed like any other. Removing it keeps the run's chat, and the automation runs again when it's next due.
 
 To remove particular worktrees, select several in the sidebar and choose to remove them. The same list opens with only those, and the checkbox above it selects the held ones too.
 

@@ -12,7 +12,7 @@ If you use separate accounts for work and personal projects, or work across mult
 - **Harness config directories** (`claude_dir`, `codex_dir`, `pi_dir`, and optionally `gh_config_dir`)
 - **Credentials and environment variables** (`env`)
 - **Project roots** (`roots`) that automatically assign repositories to the right profile
-- **Sidebar view**, showing only the active profile's projects and worktrees
+- **Sidebar view**, showing only the active profile's projects, worktrees and [automations](/automations/)
 
 Without a `profiles` section in your config, Chasm runs a single default profile using your normal environment and standard harness directories.
 
@@ -62,7 +62,7 @@ A few important details about how profile isolation works:
 
 When you have two or more profiles configured, a profile button appears at the top of the sidebar with the active profile's color dot and name.
 
-- **Open the profile switcher**: Click the sidebar profile button, press `⇧⌘U` (macOS), use `Prefix` + `⌃P`, or run **Switch profile** from the command palette. The switcher shows each profile's roots, live agent count, and whether any agents in another profile are waiting on your input.
+- **Open the profile switcher**: Click the sidebar profile button, press `⇧⌘U` (macOS), use `Prefix` + `⌃P`, or run **Switch profile** from the command palette. The switcher shows each profile's roots, live agent count, and whether any agents or automations in another profile need you.
 - **Jump back to the previous profile**: Press `⇧⌘J` (macOS) or run **Last profile** from the command palette to flip straight back without opening the switcher.
 - **Move a project**: Right-click a project in the sidebar to move it to another profile. Future agents and terminals in that project will use the new profile's accounts, while existing sessions keep the profile they were started in.
 
@@ -149,6 +149,8 @@ Undoing the archive, or restoring the session at any time later, brings back wha
 - A wake-up that came due while the session was archived starts the agent once, right away.
 - What can't go on ends, and the chat says why: for example, when the pull request has been merged or the session's folder is gone.
 
+An [automation](/automations/) goes on when you archive the chat you made it in.
+
 ### History browser
 
 For browsing and filtering, open **History** from the sidebar or press `⌘Y` (macOS) / `Ctrl+Shift+Y` (Linux and Windows).
@@ -161,6 +163,8 @@ The History view pairs a filterable session list with a side-by-side conversatio
 - **Project** (a specific project, or sessions outside your listed projects)
 - **Worktree state** (on a branch, or has a pull request)
 - **Status** (archived sessions only, including those whose worktree or project is gone)
+
+The chats of an [automation's](/automations/) runs aren't in History or in search. They're on the automation's page.
 
 Type to search titles, folders and messages. The best matches come first: rare words count for more than common ones, and a word in the title or a prompt for more than one in passing. You don't need to remember the exact words:
 

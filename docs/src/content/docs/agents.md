@@ -126,7 +126,15 @@ In **Bypass permissions** mode, agents run commands and edit files without askin
 
 ## Notifications
 
-Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input. You can [show banners only when an agent needs you](/configuration/#notification-banners) or [mute a project](/worktrees/#mute-a-project). A worker that reports to the agent that started it [doesn't notify you when it finishes](/coordinating-agents/#when-youre-notified).
+Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input. You can [show banners only when an agent needs you](/configuration/#notification-banners) or [mute a project](/worktrees/#mute-a-project). A worker that reports to the agent that started it [doesn't notify you when it finishes](/coordinating-agents/#when-youre-notified). An [automation](/automations/#results-and-notifications) notifies you when a run finds something, leaves changes, needs you or fails.
+
+## Agents that start later
+
+Ask in the chat, in your own words:
+
+- **Later in this chat:** "Check the deploy in 15 minutes", or "Every hour, see if the build is done". The agent sets a wake-up or a heartbeat, and goes on here when it's due.
+- **When something changes:** a [background watch](/watches/) checks a source and wakes this chat's agent when it finds a match.
+- **A job of its own on a schedule:** an [automation](/automations/) starts a new agent each time, such as every night at 2.
 
 ## Rewind, branch off or hand over
 
