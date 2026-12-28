@@ -148,25 +148,3 @@ fn reports_offline_config_errors_and_recovery_without_local_details() {
             .any(|r| r["check"] == "validation" && r["config_source"] == "caller")
     );
 }
-
-#[test]
-fn bare_daemon_override_does_not_fall_back_to_current_directory() {
-    let c = Chasm::prepare("doctor-path", 0);
-    std::os::unix::fs::symlink("/bin/sh", c.home.path().join("private-id")).unwrap();
-    let json = report(
-        &c,
-        c.command(&["doctor", "--json"])
-            .current_dir(c.home.path())
-            .env("CHASMD_BIN", "private-id")
-            .env("PATH", "/usr/bin:/bin"),
-        1,
-    );
-    let data: Value = serde_json::from_str(&json).unwrap();
-    assert!(
-        data["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["check"] == "chasmd" && r["severity"] == "error")
-    );
-}

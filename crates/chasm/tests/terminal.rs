@@ -3,11 +3,13 @@
 
 mod support;
 
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use chasm_protocol::layout::{Axis, Binding, Node, WorktreeLayout};
 use support::{Chasm, text};
 
+/// The layout of the repository's main checkout.
 fn layout(chasm: &Chasm) -> WorktreeLayout {
     let snapshot: serde_json::Value =
         serde_json::from_str(&chasm.ok(&["ctl", "layout", "show"])).unwrap();
@@ -15,10 +17,9 @@ fn layout(chasm: &Chasm) -> WorktreeLayout {
         .as_array()
         .unwrap()
         .iter()
-        .find_map(|row| {
-            row.get("WorktreeLayout")
-                .map(|l| serde_json::from_value(l.clone()).unwrap())
-        })
+        .filter_map(|row| row.get("WorktreeLayout"))
+        .map(|l| serde_json::from_value::<WorktreeLayout>(l.clone()).unwrap())
+        .find(|l| l.worktree.path.ends_with("/proj"))
         .unwrap()
 }
 
@@ -113,49 +114,6 @@ fn create_splits_the_callers_chat_and_close_restores_it() {
 }
 
 #[test]
-fn split_rejects_a_chat_in_another_worktree() {
-    let chasm = Chasm::start("foreign-split", 0);
-    chasm.ok(&["ctl", "layout", "place", ".", "--new-agent"]);
-    let caller = layout(&chasm);
-    let Binding::Agent { session } = caller.bindings()[0] else {
-        panic!()
-    };
-    let other = chasm.home.path().join("other");
-    let path = other.to_str().unwrap();
-    assert!(
-        std::process::Command::new("git")
-            .current_dir(&chasm.repo)
-            .args(["worktree", "add", "-q", path])
-            .status()
-            .unwrap()
-            .success()
-    );
-    chasm.ok(&["ctl", "layout", "place", path, "--new-agent"]);
-    let snapshot = || chasm.ok(&["ctl", "layout", "show"]);
-    let before = snapshot();
-    let out = chasm
-        .command(&[
-            "terminal",
-            "create",
-            "--split",
-            "down",
-            "--worktree",
-            path,
-            "--command",
-            "touch started",
-            "--wait",
-        ])
-        .env("CHASM_SESSION", session.to_string())
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(125), "{}", text(&out));
-    assert!(text(&out).contains("--split"), "{}", text(&out));
-    assert_eq!(snapshot(), before);
-    assert!(chasm.ok(&["terminal", "list", "--all"]).is_empty());
-    assert!(!other.join("started").exists());
-}
-
-#[test]
 fn split_never_falls_back_to_the_selected_pane_or_a_new_tab() {
     let chasm = Chasm::start("no-split", 0);
     chasm.ok(&["ctl", "layout", "place", ".", "--new-agent"]);
@@ -181,6 +139,45 @@ fn split_never_falls_back_to_the_selected_pane_or_a_new_tab() {
     }
     assert_eq!(layout(&chasm), before);
     assert!(chasm.ok(&["terminal", "list"]).is_empty());
+
+    // Nor beside a chat of another worktree than the one asked for.
+    let Binding::Agent { session } = before.bindings()[0] else {
+        panic!()
+    };
+    let other = chasm.home.path().join("other");
+    let path = other.to_str().unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&chasm.repo)
+            .args(["worktree", "add", "-q", path])
+            .status()
+            .unwrap()
+            .success()
+    );
+    chasm.ok(&["ctl", "layout", "place", path, "--new-agent"]);
+    let snapshot = || chasm.ok(&["ctl", "layout", "show"]);
+    let shown = snapshot();
+    let out = chasm
+        .command(&[
+            "terminal",
+            "create",
+            "--split",
+            "down",
+            "--worktree",
+            path,
+            "--command",
+            "touch started",
+            "--wait",
+        ])
+        .env("CHASM_SESSION", session.to_string())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(125), "{}", text(&out));
+    assert!(text(&out).contains("--split"), "{}", text(&out));
+    assert_eq!(snapshot(), shown);
+    assert!(chasm.ok(&["terminal", "list", "--all"]).is_empty());
+    assert!(!other.join("started").exists());
+
     chasm.ok(&[
         "terminal",
         "create",
@@ -203,6 +200,23 @@ fn wait(chasm: &Chasm, command: &str, more: &[&str]) -> std::process::Output {
 #[test]
 fn create_wait_prints_the_output_and_exits_with_the_command_s_code() {
     let chasm = Chasm::start("wait", 0);
+    // Started first, so that the rest runs while its timeout runs out.
+    let mut timing_out = chasm.command(&[
+        "terminal",
+        "create",
+        "--wait",
+        "--command",
+        "echo begun; sleep 60",
+        "--timeout",
+        "1s",
+    ]);
+    let started = Instant::now();
+    let timing_out = timing_out
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
     let out = wait(&chasm, "echo out; echo err >&2; exit 7", &[]);
     assert_eq!(out.status.code(), Some(7), "{}", text(&out));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "out\nerr\n");
@@ -229,8 +243,7 @@ fn create_wait_prints_the_output_and_exits_with_the_command_s_code() {
     assert!(stderr.contains("output was lost"), "{stderr}");
 
     // At its timeout it gives up with 124 and the output so far.
-    let started = Instant::now();
-    let out = wait(&chasm, "echo begun; sleep 60", &["--timeout", "2s"]);
+    let out = timing_out.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(124), "{}", text(&out));
     assert!(started.elapsed() < Duration::from_secs(30));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "begun\n");

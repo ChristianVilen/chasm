@@ -425,43 +425,6 @@ find_or_start dev-logs "$server" down"#;
 }
 
 #[test]
-fn retained_command_changes_kind_on_reopen_and_never_looks_missing() {
-    let g = Chasm::start("retained-pane", 0);
-    let out = g.ok(&[
-        "pane",
-        "new",
-        "--name",
-        "dev",
-        "--command",
-        "exit 17",
-        "--remain-on-exit",
-        "--json",
-    ]);
-    let created: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(created["state"], "starting");
-    let find = ["pane", "find", "--name", "dev", "--kind", "command"];
-    for _ in 0..60 {
-        if g.run(&find).status.code() == Some(6) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    fails(&g, &find, 6);
-    let error = String::from_utf8(g.run(&find).stderr).unwrap();
-    assert!(error.contains("“dev” exited with status 17"), "{error}");
-    let terminal = created["terminal"].as_str().unwrap();
-    g.ok(&["ctl", "act", "reopen-terminal", terminal, "1"]);
-    fails(&g, &find, 3);
-    let shell: Value = serde_json::from_str(
-        &g.ok(&["pane", "find", "--name", "dev", "--kind", "shell", "--json"]),
-    )
-    .unwrap();
-    assert_eq!(shell["pane"], created["pane"]);
-    assert_eq!(shell["terminal"], terminal);
-    assert_eq!(shell["run"], 2);
-}
-
-#[test]
 fn scripts_can_swap_back_and_racing_lookups_report_ambiguity() {
     let mut g = Chasm::prepare("race-pane", 0);
     fixture_cli(&mut g);

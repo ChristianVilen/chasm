@@ -228,7 +228,7 @@ fn blocked_pane_is_neither_a_match_nor_a_miss() {
         )
         .unwrap();
     layout.name_pane(pane, Some("dev".into())).unwrap();
-    let read = Snapshot {
+    let mut read = Snapshot {
         layout,
         focus: Focus {
             profile: "default".into(),
@@ -244,17 +244,23 @@ fn blocked_pane_is_neither_a_match_nor_a_miss() {
             },
         }],
     };
-    assert_eq!(
-        inspect(
-            &read,
-            None,
-            Some("dev".into()),
-            Some("command".into()),
-            true
-        )
-        .unwrap(),
-        ExitCode::from(5)
-    );
+    let find = |read: &Snapshot, kind: &str| {
+        inspect(read, None, Some("dev".into()), Some(kind.into()), true).unwrap()
+    };
+    assert_eq!(find(&read, "command"), ExitCode::from(5));
+
+    // A command that ended is no miss either.
+    read.terminals[0].lifecycle = Life::Exited {
+        status: Some(17),
+        signal: None,
+    };
+    assert_eq!(find(&read, "command"), ExitCode::from(6));
+
+    // Reopened, the same terminal is a shell.
+    read.terminals[0].command = false;
+    read.terminals[0].lifecycle = Life::Running {};
+    assert_eq!(find(&read, "command"), ExitCode::from(3));
+    assert_eq!(find(&read, "shell"), ExitCode::SUCCESS);
 }
 
 /// The pane `id` names, itself or as the ID of the terminal it shows.

@@ -180,7 +180,13 @@ impl Server {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let source = home.join("distribution");
         fs::create_dir(&source).unwrap();
-        fs::copy(root.join("scripts/install-linux"), source.join("install")).unwrap();
+        // The installer, polling for the chasmd it started more often.
+        let installer = fs::read_to_string(root.join("scripts/install-linux")).unwrap();
+        assert!(installer.contains("START_POLL = 0.5\n"));
+        write_program(
+            &source.join("install"),
+            &installer.replace("START_POLL = 0.5\n", "START_POLL = 0.05\n"),
+        );
         fs::copy(support::chasm_bin(), source.join("chasm")).unwrap();
         for (key, name) in [("CHASMD_BIN", "chasmd"), ("CHASM_SHIM_BIN", "chasm-shim")] {
             let (_, path) = fixture.vars.iter().find(|(k, _)| *k == key).unwrap();

@@ -54,7 +54,7 @@ fn a_client_starts_chasmd_only_once_a_killed_installer_lets_go() {
     let (_client, events) = Client::start(config, ChannelConnector::new(paths.clone(), true));
     // The connector logs what it starts to chasmd.log, made as it does.
     let log = paths.data_dir.join(daemon::LOG_FILE);
-    let until = Instant::now() + Duration::from_secs(1);
+    let until = Instant::now() + Duration::from_millis(300);
     while Instant::now() < until {
         if let Ok(Event::ConnectFailed(e)) = events.recv_timeout(Duration::from_millis(50)) {
             panic!("reported a failure: {e}");
@@ -76,13 +76,19 @@ fn a_client_starts_chasmd_only_once_a_killed_installer_lets_go() {
 
 #[test]
 fn launchds_chasmd_waits_for_the_installer_but_not_for_another_chasmd() {
-    let home = tempfile::tempdir().unwrap();
+    // Each half has a home and channel of its own, so that the second runs
+    // while the first waits out the installer.
+    let (other_home, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let other = paths("waits-other", other_home.path());
     let paths = paths("waits", home.path());
-    let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
-    let start = || {
+    let _end = [
+        chasm_run::procs::ChannelGuard::new(other.clone()),
+        chasm_run::procs::ChannelGuard::new(paths.clone()),
+    ];
+    let start = |paths: &ChannelPaths, home: &Path| {
         chasm_fake::locate::channel_command(chasmd())
             .env("CHASM_CHANNEL", paths.channel.as_str())
-            .env("HOME", home.path())
+            .env("HOME", home)
             .env(daemon::LAUNCH_AGENT_ENV, "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -90,11 +96,10 @@ fn launchds_chasmd_waits_for_the_installer_but_not_for_another_chasmd() {
             .spawn()
             .unwrap()
     };
+    let _chasmd = DaemonLock::try_acquire(&other.data_dir).unwrap().unwrap();
     let held = DaemonLock::try_acquire(&paths.data_dir).unwrap().unwrap();
-    // launchd restarts it after any other exit status.
-    assert!(start().wait().unwrap().success());
-
-    let mut waiting = start();
+    let mut beside = start(&other, other_home.path());
+    let mut waiting = start(&paths, home.path());
     std::thread::sleep(Duration::from_millis(500));
     assert!(waiting.try_wait().unwrap().is_none(), "gave up at once");
     drop(held);
@@ -107,4 +112,7 @@ fn launchds_chasmd_waits_for_the_installer_but_not_for_another_chasmd() {
     }
     waiting.kill().unwrap();
     waiting.wait().unwrap();
+    // Beside another chasmd it gives up; launchd restarts it after any other
+    // exit status.
+    assert!(beside.wait().unwrap().success());
 }

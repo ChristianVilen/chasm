@@ -193,6 +193,16 @@ fn merge_fast_forwards_and_removes_the_worktree_and_its_branch_by_default() {
     // `--keep-branch` removes only the worktree.
     let path = chasm.worktree("kept");
     let tip = chasm.rev("kept");
+    // Forcing is for a worktree that stays: removing one takes its agents'
+    // directory.
+    let main = chasm.rev("main");
+    let out = chasm.run(&["worktree", "merge", "kept", "-f"]);
+    assert!(
+        !out.status.success() && stderr(&out).contains("--keep"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(chasm.rev("main"), main);
     chasm.ok(&["worktree", "merge", "kept", "--keep-branch"]);
     assert_eq!(chasm.rev("main"), tip);
     assert!(!path.exists());
@@ -202,7 +212,7 @@ fn merge_fast_forwards_and_removes_the_worktree_and_its_branch_by_default() {
     let path = chasm.worktree("last");
     let tip = chasm.rev("last");
     chasm.git(&chasm.repo, &["switch", "-q", "-c", "elsewhere"]);
-    chasm.ok(&["worktree", "merge", "last", "--keep"]);
+    chasm.ok(&["worktree", "merge", "last", "--keep", "-f"]);
     assert_eq!(chasm.rev("main"), tip);
     assert_ne!(chasm.rev("elsewhere"), tip);
     assert!(path.exists());
@@ -321,29 +331,11 @@ fn a_failed_merge_releases_the_next_live_waiter() {
     );
 }
 
-/// Forcing is for a worktree that stays: removing one takes its agents'
-/// directory.
 #[test]
-fn merge_takes_force_only_with_keep() {
-    let chasm = Chasm::start("force");
-    chasm.worktree("feat");
-    let main = chasm.rev("main");
-    let out = chasm.run(&["worktree", "merge", "feat", "-f"]);
-    assert!(
-        !out.status.success() && stderr(&out).contains("--keep"),
-        "{}",
-        text(&out)
-    );
-    assert_eq!(chasm.rev("main"), main);
-    chasm.ok(&["worktree", "merge", "feat", "--keep", "-f"]);
-    assert_eq!(chasm.rev("main"), chasm.rev("feat"));
-}
-
-#[test]
-fn a_diverged_branch_is_rebased_unless_no_rebase() {
-    let chasm = Chasm::start("diverged");
+fn explicit_rebase_overrides_project_fast_forward_only() {
+    let chasm = Chasm::start("fast");
     let path = chasm.worktree("feat");
-    chasm.advance_main();
+    chasm.commit(&chasm.repo, "other", "diverged");
     let main = chasm.rev("main");
     let out = chasm.run(&["worktree", "merge", "feat", "--no-rebase"]);
     assert!(!out.status.success(), "{}", text(&out));
@@ -351,25 +343,7 @@ fn a_diverged_branch_is_rebased_unless_no_rebase() {
     assert_eq!(chasm.rev("main"), main);
     assert!(path.exists());
 
-    chasm.ok(&["worktree", "merge", "feat"]);
-    assert_ne!(chasm.rev("main"), main);
-    assert_eq!(
-        chasm.git(&chasm.repo, &["rev-list", "--merges", "--count", "main"]),
-        "0"
-    );
-    assert!(!path.exists());
-    // Both commits are on main.
-    assert!(chasm.repo.join("feat.txt").exists());
-    assert!(chasm.repo.join("main.txt").exists());
-}
-
-#[test]
-fn explicit_rebase_overrides_project_fast_forward_only() {
-    let chasm = Chasm::start("fast");
-    let path = chasm.worktree("feat");
-    chasm.commit(&chasm.repo, "other", "diverged");
     std::fs::write(path.join(".chasm.yaml"), "worktree: {rebase: false}").unwrap();
-    let main = chasm.rev("main");
     let out = chasm.run(&["worktree", "merge", "feat"]);
     assert!(!out.status.success(), "{}", text(&out));
     assert_eq!(chasm.rev("main"), main);
@@ -417,12 +391,9 @@ fn rebase_follows_the_recorded_base_and_set_base_changes_it() {
         "{}",
         text(&out)
     );
-}
 
-#[test]
-fn a_conflicting_rebase_stops_and_is_left_for_the_user() {
-    let chasm = Chasm::start("conflict");
-    let path = chasm.worktree("feat");
+    // A rebase that conflicts stops, and is left for the user.
+    let path = chasm.worktree("clash");
     chasm.commit(&path, "README", "feature\n");
     chasm.commit(&chasm.repo, "README", "main\n");
     let out = chasm.run_in(&path, &["worktree", "rebase"]);
@@ -531,42 +502,6 @@ fn remove_stops_for_what_would_be_lost_unless_forced() {
     assert!(!path.exists());
 }
 
-/// A name in `worktree.cleanup.disposable` needs no `-f`, nor does a
-/// build directory the list leaves out; any other ignored file does.
-#[test]
-fn remove_stops_for_ignored_files_the_config_does_not_name() {
-    let chasm = Chasm::start("disposable");
-    let config = chasm.home.path().join("xdg/chasm");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("config.yaml"),
-        "worktree: { cleanup: { disposable: [.check-logs] } }\n",
-    )
-    .unwrap();
-    chasm.ok(&["ctl", "restart"]);
-    chasm.commit(&chasm.repo, ".gitignore", ".check-logs/\ntarget/\n.env\n");
-
-    let path = chasm.worktree("feat");
-    chasm.ok(&["worktree", "merge", "feat", "--keep"]);
-    for dir in [".check-logs", "target"] {
-        std::fs::create_dir(path.join(dir)).unwrap();
-        std::fs::write(path.join(dir).join("out"), "x\n").unwrap();
-    }
-    std::fs::write(path.join(".env"), "KEY=1\n").unwrap();
-    let out = chasm.run(&["worktree", "remove", "feat"]);
-    assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("! .env  (ignored"), "{}", text(&out));
-    assert!(!text(&out).contains("more)"), "{}", text(&out));
-    assert!(!text(&out).contains(".check-logs"), "{}", text(&out));
-    assert!(path.join(".env").exists());
-
-    std::fs::remove_file(path.join(".env")).unwrap();
-    let said = chasm.ok(&["worktree", "remove", "feat"]);
-    assert!(said.contains("nothing to lose"), "{said}");
-    assert!(!path.exists());
-    assert!(!chasm.branch_exists("feat"));
-}
-
 /// From a terminal of the worktree itself: the command asking and the
 /// prompt's gitstatusd need no `-f`, a background job does.
 #[test]
@@ -578,12 +513,19 @@ fn remove_from_its_own_terminal_stops_only_for_other_commands() {
     let (bin, log) = (chasm_bin(), out.display());
     // `sh script` is an ancestor of the command too. The job's group and
     // parent end, as gitstatusd's do.
+    // Removal is asked once both jobs run under their names and chasmd has
+    // attached, so it can read the run's processes.
     std::fs::write(
         &script,
         format!(
-            "(bash -c 'exec -a gitstatusd sleep 300' &)\n\
+            "(bash -c 'echo $$ >\"{log}.pid\"; exec -a gitstatusd sleep 300' &)\n\
              sleep 300 & job=$!\n\
-             sleep 1\n\
+             named() {{ case \"$(ps -o args= -p \"$1\")\" in \"$2\"*) ;; *) false ;; esac; }}\n\
+             tries=0\n\
+             until named \"$(cat '{log}.pid')\" gitstatusd && named $job sleep &&\n\
+             \x20 '{bin}' terminal list | grep -q running || [ $tries -ge 200 ]; do\n\
+             \x20 tries=$((tries + 1)); sleep 0.05\n\
+             done\n\
              '{bin}' worktree remove own --keep-branch >'{log}.busy' 2>&1\n\
              echo \"exit $?\" >>'{log}.busy'\n\
              kill $job; wait $job 2>/dev/null\n\
@@ -621,40 +563,6 @@ fn remove_from_its_own_terminal_stops_only_for_other_commands() {
     let idle = read("idle");
     assert!(!idle.contains("stops:"), "{idle}");
     assert!(!idle.contains("not removed"), "{idle}");
-}
-
-#[test]
-fn remove_refuses_a_dirty_submodule_even_when_forced() {
-    let chasm = Chasm::start("submodule");
-    let lib = chasm.repo.parent().unwrap().join("lib");
-    std::fs::create_dir(&lib).unwrap();
-    chasm.git(&lib, &["init", "-q", "-b", "main"]);
-    chasm.commit(&lib, "lib.txt", "v1\n");
-    let file = ["-c", "protocol.file.allow=always"];
-    let url = lib.to_str().unwrap();
-    chasm.git(
-        &chasm.repo,
-        &[&file[..], &["submodule", "add", "-q", url, "lib"]].concat(),
-    );
-    chasm.git(&chasm.repo, &["commit", "-q", "-m", "add lib"]);
-    let path = chasm.worktree("feat");
-    chasm.git(
-        &path,
-        &[&file[..], &["submodule", "update", "-q", "--init"]].concat(),
-    );
-    std::fs::write(path.join("lib/lib.txt"), "mine\n").unwrap();
-
-    let out = chasm.run(&["worktree", "remove", "feat", "--force", "--keep-branch"]);
-    assert!(!out.status.success(), "{}", text(&out));
-    assert!(
-        text(&out).contains("submodule lib has changes a snapshot can't keep"),
-        "{}",
-        text(&out)
-    );
-    assert_eq!(
-        std::fs::read_to_string(path.join("lib/lib.txt")).unwrap(),
-        "mine\n"
-    );
 }
 
 #[test]

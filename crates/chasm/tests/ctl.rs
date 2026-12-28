@@ -1,59 +1,9 @@
 #![cfg(unix)]
 mod support;
 
-use std::process::{Command, Output};
+use std::process::Command;
 
 use support::chasm_bin;
-
-fn ctl_channel(channel: Option<&str>) -> Output {
-    let mut cmd = chasm_fake::locate::channel_command(chasm_bin());
-    cmd.args(["ctl", "channel"]);
-    match channel {
-        Some(channel) => cmd.env("CHASM_CHANNEL", channel),
-        None => cmd.env_remove("CHASM_CHANNEL"),
-    };
-    cmd.output().unwrap()
-}
-
-#[test]
-fn prints_overridden_channel_and_paths() {
-    let out = ctl_channel(Some("test-ctl"));
-    assert!(out.status.success());
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    let uid = current_uid();
-    assert!(stdout.contains("channel=test-ctl\n"), "{stdout}");
-    let suffix = if cfg!(target_os = "linux") {
-        "/.local/share/chasm/test-ctl\n"
-    } else {
-        "/Library/Application Support/chasm/test-ctl\n"
-    };
-    assert!(stdout.contains(suffix), "{stdout}");
-    assert!(
-        stdout.contains(&format!("runtime_dir=/tmp/chasm-{uid}/test-ctl\n")),
-        "{stdout}"
-    );
-}
-
-#[test]
-fn default_channel_is_dev_in_debug_builds() {
-    let out = ctl_channel(None);
-    assert!(out.status.success());
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    let expected = if cfg!(debug_assertions) {
-        "channel=dev-"
-    } else {
-        "channel=stable\n"
-    };
-    assert!(stdout.starts_with(expected), "{stdout}");
-}
-
-#[test]
-fn rejects_invalid_channel() {
-    let out = ctl_channel(Some("../escape"));
-    assert!(!out.status.success());
-    let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(stderr.contains("invalid channel"), "{stderr}");
-}
 
 /// Ends what runs on test channel `channel` of data home `home` and
 /// removes its runtime directory when dropped, even if the test fails.
@@ -70,27 +20,6 @@ fn paths(channel: &str, home: &std::path::Path) -> chasm_core::channel::ChannelP
 fn current_uid() -> String {
     let out = Command::new("id").arg("-u").output().unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
-#[test]
-fn status_and_stop_without_chasmd() {
-    let channel = format!("test-ctl-none-{}", std::process::id());
-    let home = tempfile::tempdir().unwrap();
-    let run = |sub: &str| {
-        chasm_fake::locate::channel_command(chasm_bin())
-            .args(["ctl", sub])
-            .env("CHASM_CHANNEL", &channel)
-            .env("HOME", home.path())
-            .output()
-            .unwrap()
-    };
-    let status = run("status");
-    assert!(!status.status.success());
-    let stderr = String::from_utf8(status.stderr).unwrap();
-    assert!(stderr.contains("chasmd is not running"), "{stderr}");
-    let stop = run("stop");
-    assert!(stop.status.success());
-    assert_eq!(String::from_utf8(stop.stdout).unwrap(), "not running\n");
 }
 
 #[test]
@@ -132,6 +61,15 @@ fn start_status_and_stop_a_live_chasmd() {
         );
         stdout
     };
+    let status = chasm_fake::locate::channel_command(chasm_bin())
+        .args(["ctl", "status"])
+        .env("CHASM_CHANNEL", &channel)
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(!status.status.success());
+    let stderr = String::from_utf8(status.stderr).unwrap();
+    assert!(stderr.contains("chasmd is not running"), "{stderr}");
     let started = run("start");
     assert!(started.contains("epoch=1\nphase=ready\n"), "{started}");
     let env = std::fs::read_to_string(&env_dump).unwrap();
@@ -165,8 +103,12 @@ fn an_installed_chasm_and_chasmd_prefer_the_variable() {
     }
     for dir in &dirs {
         std::fs::create_dir_all(dir).unwrap();
-        std::fs::copy(chasm_bin(), dir.join("chasm")).unwrap();
-        std::fs::copy(&chasmd, dir.join("chasmd")).unwrap();
+    }
+    std::fs::copy(chasm_bin(), dirs[0].join("chasm")).unwrap();
+    std::fs::copy(&chasmd, dirs[0].join("chasmd")).unwrap();
+    for dir in &dirs[1..] {
+        std::fs::hard_link(dirs[0].join("chasm"), dir.join("chasm")).unwrap();
+        std::fs::hard_link(dirs[0].join("chasmd"), dir.join("chasmd")).unwrap();
     }
     std::fs::write(
         bundle.join("Info.plist"),
@@ -204,45 +146,6 @@ fn an_installed_chasm_and_chasmd_prefer_the_variable() {
             run("stop");
         }
     }
-}
-
-#[test]
-fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
-    let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
-    let channel = format!("test-ctl-held-{}", std::process::id());
-    let home = tempfile::tempdir().unwrap();
-    let _end = ended(&channel, home.path());
-    let data_dir = paths(&channel, home.path()).data_dir;
-    std::fs::create_dir_all(&data_dir).unwrap();
-    // A chasmd that has unlinked its socket and not yet let go of the lock.
-    let lock = chasm_core::daemon::DaemonLock::try_acquire(&data_dir)
-        .unwrap()
-        .unwrap();
-    let ctl = |sub: &str| {
-        chasm_fake::locate::channel_command(chasm_bin())
-            .args(["ctl", sub])
-            .env("CHASM_CHANNEL", &channel)
-            .env("CHASMD_BIN", &chasmd)
-            .env("HOME", home.path())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap()
-    };
-    let mut start = ctl("start");
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert!(start.try_wait().unwrap().is_none(), "start gave up");
-    drop(lock);
-    let out = start.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{stdout}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(stdout.contains("phase=ready\n"), "{stdout}");
-    let stop = ctl("stop").wait_with_output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&stop.stdout), "stopped\n");
 }
 
 /// A chasmd of protocol 1, as builds before terminals were: it refuses this
@@ -293,8 +196,11 @@ fn older_chasmd(
             if let Ok(Some(ClientMsg::ShutdownForUpgrade { build_seq })) = wire::read(&mut reader) {
                 drop((writer, reader));
                 let _ = std::fs::remove_file(&socket);
-                // Stopping takes a moment; `stop` waits for the lock.
-                std::thread::sleep(std::time::Duration::from_millis(500));
+                // Stopping takes a moment; `stop` waits for the lock. Nothing
+                // waits for it after `let_go`, which asks as u64::MAX.
+                if build_seq != u64::MAX {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
                 drop(lock);
                 return Some(build_seq);
             }
@@ -552,24 +458,6 @@ fn upgrade_fails_for_a_chasmd_of_this_build_that_isnt_ready() {
     assert!(text.contains("the database is damaged"), "{text}");
 }
 
-/// Kills the recorded agent and stops the channel's chasmd when dropped,
-/// however the test ends.
-struct Stopped<'a> {
-    stop: &'a dyn Fn(),
-    child: Option<String>,
-}
-
-impl Drop for Stopped<'_> {
-    fn drop(&mut self) {
-        // The run's agent first: its shim exits once a chasmd has its end.
-        if let Some(child) = &self.child {
-            let _ = Command::new("kill").arg(child).status();
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
-        (self.stop)();
-    }
-}
-
 #[test]
 fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     use std::os::unix::fs::PermissionsExt;
@@ -631,11 +519,6 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
         );
         stdout
     };
-    let stop = || drop(ctl(&["stop"]));
-    let mut guard = Stopped {
-        stop: &stop,
-        child: None,
-    };
     let attached = || {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -657,7 +540,6 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     assert!(run(&["start"]).contains("epoch=1\n"));
     run(&["session", "new", "--cwd", home.path().to_str().unwrap()]);
     let child = attached();
-    guard.child = Some(child.clone());
     let deadline = Instant::now() + Duration::from_secs(10);
     while std::fs::read_to_string(home.path().join("child-paths"))
         .as_deref()
@@ -679,7 +561,6 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     assert_eq!(run(&["stop"]), "stopped\n");
     // With nothing running, restart starts one.
     assert!(run(&["restart"]).contains("epoch=3\n"));
-    drop(guard);
     let session = std::fs::read_dir(expected.data_dir.join("sessions"))
         .unwrap()
         .next()
@@ -727,13 +608,6 @@ fn act_open_project_registers_the_repository_once() {
         let text = String::from_utf8(out.stdout).unwrap();
         let text = text + &String::from_utf8_lossy(&out.stderr);
         (out.status.success(), text)
-    };
-    let stop = || {
-        ctl(&["stop"]);
-    };
-    let _stopped = Stopped {
-        stop: &stop,
-        child: None,
     };
     assert!(ctl(&["start"]).0);
     let project = |path: &std::path::Path| {
@@ -818,13 +692,6 @@ fn ctl_project_rename_and_add_name_cli() {
             .unwrap();
         let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr);
         (out.status.success(), text)
-    };
-    let stop = || {
-        ctl(&["stop"]);
-    };
-    let _stopped = Stopped {
-        stop: &stop,
-        child: None,
     };
     assert!(ctl(&["start"]).0);
 

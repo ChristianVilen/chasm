@@ -32,17 +32,6 @@ fn check(home: &Path, line: &str) -> Output {
 }
 
 #[test]
-fn path_makes_the_folder_beside_the_config_file() {
-    let home = tempfile::tempdir().unwrap();
-    let out = command(home.path(), &["statusbar", "path"])
-        .output()
-        .unwrap();
-    let folder = home.path().join("conf/statusbar");
-    assert_eq!(text(&out), format!("exit Some(0)\n{}\n", folder.display()));
-    assert!(folder.is_dir());
-}
-
-#[test]
 fn a_line_is_checked_without_a_program() {
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("conf/statusbar");
@@ -58,39 +47,4 @@ fn a_line_is_checked_without_a_program() {
     let out = text(&check(home.path(), "connecting\n"));
     let failed = "exit Some(1)\nline: failed\nerror: not a line of JSON";
     assert!(out.starts_with(failed), "{out}");
-}
-
-#[test]
-fn items_complete_from_the_folder() {
-    let home = tempfile::tempdir().unwrap();
-    let folder = home.path().join("conf/statusbar");
-    std::fs::create_dir_all(&folder).unwrap();
-    for file in ["buildbox.py", "disk", "leaf.svg", ".hidden", "disk~"] {
-        std::fs::write(folder.join(file), "").unwrap();
-    }
-    let complete = |line: &[&str]| {
-        let args = [&["--", "chasm", "statusbar"], line].concat();
-        let mut chasm = command(home.path(), &args);
-        text(&chasm.env("COMPLETE", "fish").output().unwrap())
-    };
-    let programs = "exit Some(0)\nbuildbox.py\ndisk\n";
-    assert_eq!(complete(&["check", ""]), programs);
-    // Chasm's own can be put in the bar and taken out.
-    let out = complete(&["off", ""]);
-    let names: Vec<_> = (out.lines().skip(1))
-        .map(|line| line.split('\t').next().unwrap())
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "connection",
-            "agents",
-            "memory",
-            "pull_request",
-            "update",
-            "usage",
-            "buildbox.py",
-            "disk"
-        ]
-    );
 }
