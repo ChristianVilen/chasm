@@ -20,7 +20,8 @@ Give implementation workers merge instructions up front. Unless told to
 stop earlier, each worker implements, tests, verifies and commits its own
 changes, then immediately runs `chasm skill merge` and follows it. Include
 review only when the workflow calls for it. The worker resolves conflicts,
-fixes failures and retries.
+fixes failures and retries. Merging runs the project's `pre_merge` hooks, if
+it has any: don't ask workers to run the same checks before it.
 
 ```sh
 chasm agent new --branch fix-login <<'PROMPT'
