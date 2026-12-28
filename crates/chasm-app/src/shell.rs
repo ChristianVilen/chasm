@@ -2393,6 +2393,7 @@ impl Shell {
         self.open_last_place();
         self.note_visit();
         self.keep_live_projects(cx);
+        self.note_places(cx);
         self.save_ui_state(cx);
         self.save_display_state(cx);
         if self.host.id().is_local() {

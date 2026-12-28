@@ -114,6 +114,26 @@ impl Standing {
             || self.waits != before.waits
             || (before.background && !self.background)
     }
+
+    /// Nothing runs and nothing is asked of the user.
+    fn at_rest(&self) -> bool {
+        self.turn.is_none() && self.waits.is_none() && !self.background
+    }
+}
+
+/// Whether `outcome` is how a process ends that was asked to, as when its
+/// session is archived.
+fn stops_cleanly(outcome: &RunOutcome) -> bool {
+    use chasm_core::os::Signal;
+    match outcome {
+        RunOutcome::Stopped {} => true,
+        RunOutcome::Exited {
+            signal: Some(signal),
+            ..
+        } => [Signal::Terminate.raw(), Signal::Kill.raw()].contains(signal),
+        RunOutcome::Exited { status, .. } => *status == Some(0),
+        _ => false,
+    }
 }
 
 /// A projection taken back to a [`crate::cache::Mark`].
@@ -265,7 +285,7 @@ impl Projector {
 
     /// When the session last changed state: its turn started or ended, a
     /// wait on the user did, its background work was all done, or its run
-    /// ended other than by an idle stop.
+    /// ended other than by a clean stop while it did nothing.
     pub(crate) fn changed_ms(&self) -> Option<i64> {
         let ended = || Some(self.live().last_turn_end.as_ref()?.at_ms);
         self.saved.changed_ms.or_else(ended)
@@ -472,7 +492,9 @@ impl Projector {
         let run = self.saved.run.expect("a run");
         if !matches!(outcome, RunOutcome::IdleStopped {}) {
             self.saved.last_activity_ms = self.saved.last_activity_ms.max(at_ms);
-            self.saved.changed_ms = self.saved.changed_ms.max(Some(at_ms));
+            if !(Standing::of(self.live()).at_rest() && stops_cleanly(&outcome)) {
+                self.saved.changed_ms = self.saved.changed_ms.max(Some(at_ms));
+            }
         }
         let driver = self.driver;
         let mut events = self
@@ -743,6 +765,35 @@ mod tests {
                 p.saved.changed_ms = None;
                 assert_eq!(p.changed_ms(), Some(600));
             }
+        }
+    }
+
+    #[test]
+    fn a_clean_stop_changes_no_state_of_a_session_at_rest() {
+        let exited = |status, signal| RunOutcome::Exited { status, signal };
+        for (turn_over, outcome, changed) in [
+            (true, exited(Some(0), None), 2),
+            (true, exited(None, Some(15)), 2),
+            (true, exited(Some(1), None), 9),
+            (false, exited(Some(0), None), 9),
+        ] {
+            let mut p = Projector::new(&Claude);
+            p.begin_run(RunSeq(1));
+            let mut lines = vec![
+                r#"{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"hi"}]}}"#,
+            ];
+            if turn_over {
+                lines.push(
+                    r#"{"type":"result","subtype":"success","is_error":false,"result":"hi"}"#,
+                );
+            }
+            for (i, line) in lines.into_iter().enumerate() {
+                let line = format!("{line}\n");
+                let at = p.cursor().offset;
+                p.line(at, line.as_bytes(), i as i64 + 1, None, &mut |_, _| {});
+            }
+            p.end(outcome.clone(), 9);
+            assert_eq!(p.changed_ms(), Some(changed), "{turn_over} {outcome:?}");
         }
     }
 

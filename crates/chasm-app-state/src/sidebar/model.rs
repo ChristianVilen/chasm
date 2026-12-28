@@ -74,6 +74,9 @@ struct Archive {
     rows: Vec<AgentRow>,
     by_id: HashMap<SessionId, usize>,
     latest: HashMap<ProjectId, HashMap<String, i64>>,
+    /// When a session of each worktree last changed state, but not one
+    /// never prompted.
+    changed: HashMap<WorktreeRef, i64>,
     /// The stop to report in the footer, preferring a failed one.
     stop: Option<usize>,
 }
@@ -87,6 +90,7 @@ impl PartialEq for Archived {
 impl Archived {
     fn new(rows: Vec<AgentRow>) -> Self {
         let mut latest = HashMap::<_, HashMap<_, _>>::new();
+        let mut changed = HashMap::new();
         let mut by_id = HashMap::with_capacity(rows.len());
         for (i, row) in rows.iter().enumerate() {
             by_id.insert(row.id, i);
@@ -97,6 +101,9 @@ impl Archived {
                     .or_default()
                     .entry(w.path.clone())
                     .or_insert(at);
+                *seen = (*seen).max(at);
+                let at = row.changed_at_ms().max(row.created_ms);
+                let seen = changed.entry(w.clone()).or_insert(at);
                 *seen = (*seen).max(at);
             }
         }
@@ -110,6 +117,7 @@ impl Archived {
             rows,
             by_id,
             latest,
+            changed,
             stop,
         }))
     }
@@ -152,6 +160,12 @@ impl Archived {
         self.same(other)
             || self.len() == other.len()
                 && self.0.by_id.keys().all(|id| other.0.by_id.contains_key(id))
+    }
+
+    /// When an archived session of `worktree` last changed state, but not
+    /// one never prompted.
+    pub fn changed_in(&self, worktree: &WorktreeRef) -> Option<i64> {
+        self.0.changed.get(worktree).copied()
     }
 
     pub fn get(&self, id: SessionId) -> Option<&AgentRow> {

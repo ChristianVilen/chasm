@@ -231,7 +231,7 @@ pub struct SessionSummary {
     /// When it last changed state: its turn started or ended, or went on
     /// after a wait on the user, such a wait began or ended, its background
     /// work was all done, or its run ended. The progress of background work
-    /// and of a turn leaves it. `None` before any, and from a chasmd that
+    /// and of a turn leaves it, and so does a clean stop while it did nothing. `None` before any, and from a chasmd that
     /// doesn't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_ms: Option<i64>,

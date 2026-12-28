@@ -8,7 +8,7 @@
 //! it uncached in a frame whose render changed those inputs.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -25,8 +25,9 @@ use gpui::{
 use super::Shell;
 use crate::actions::Actions;
 use crate::actions::focus::UndoOffer;
+use crate::hosts::HostId;
 use crate::icons::{Spinners, forget_spin_scope, spin_scope};
-use crate::sidebar::focus::{FocusModel, Gone, Held, Presentation, Sorting};
+use crate::sidebar::focus::{FocusModel, Gone, Held, Places, Presentation, Sorting};
 use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::MenuCtx;
 use crate::sidebar::peek::{self, HoverPeek};
@@ -96,12 +97,12 @@ pub(super) struct SidebarInputs {
     /// Where the tab whose line is dragged would land, the same way.
     pub tab_drop: Option<Option<crate::sidebar::folds::TabDropAt>>,
     /// The merges and removals on worktrees' lines.
-    pub ops: std::collections::HashMap<WorktreeRef, sidebar::WorktreeOp>,
+    pub ops: HashMap<WorktreeRef, sidebar::WorktreeOp>,
     /// The merges that landed lately, by the worktree of the branch they
     /// landed on.
-    pub landed: std::collections::HashMap<WorktreeRef, sidebar::merge::LandedCount>,
+    pub landed: HashMap<WorktreeRef, sidebar::merge::LandedCount>,
     /// The devices that run or are about to, by worktree.
-    pub devices: std::collections::HashMap<WorktreeRef, (super::DeviceMark, gpui::SharedString)>,
+    pub devices: HashMap<WorktreeRef, (super::DeviceMark, gpui::SharedString)>,
     /// Motion is reduced.
     pub still: bool,
     pub order: SidebarOrder,
@@ -230,7 +231,23 @@ pub(super) struct Sources {
     pub order: SidebarOrder,
     pub snoozed_showing: Option<SessionId>,
     pub busy: Vec<WorktreeRef>,
+    pub places: Rc<Places>,
     pub gone: Gone,
+}
+
+/// The [`Places`] of each machine's cards, the same in every window and
+/// kept as a window goes from one machine to another.
+#[derive(Default)]
+struct PlacesByHost(HashMap<HostId, Rc<Places>>);
+
+impl gpui::Global for PlacesByHost {}
+
+impl PlacesByHost {
+    fn of(host: &HostId, cx: &App) -> Rc<Places> {
+        (cx.try_global::<Self>())
+            .and_then(|p| p.0.get(host).cloned())
+            .unwrap_or_default()
+    }
 }
 
 self_cell::self_cell!(
@@ -364,6 +381,7 @@ pub(super) fn build_listed(key: ListKey, shell: &Shell, cx: &App) -> Listed {
         order: key.4.clone(),
         snoozed_showing: key.5,
         busy: key.6.clone(),
+        places: PlacesByHost::of(shell.host.id(), cx),
         gone: shell.gone.clone(),
     };
     let listing = Listing::new(sources, |s| {
@@ -378,6 +396,7 @@ pub(super) fn build_listed(key: ListKey, shell: &Shell, cx: &App) -> Listed {
             order: s.view.as_ref().map_or(&[], |v| &v.sidebar_projects),
             worktrees: None,
             sorting: s.order.sorting(),
+            places: Some(&s.places),
             gone: Some(&s.gone),
         };
         FocusModel::build(&s.model, s.view.as_ref(), shown)
@@ -864,6 +883,7 @@ impl Shell {
             _ => None,
         };
         let view = view.as_deref();
+        let places = PlacesByHost::of(self.host.id(), cx);
         let shown = Presentation {
             folds: Some(&self.folds),
             selected: self.shown_worktree(),
@@ -878,9 +898,42 @@ impl Shell {
                 SidebarSort::Manual => Sorting::Manual,
                 SidebarSort::Activity => Sorting::Activity(self.sort_held.as_deref()),
             },
+            places: Some(&places),
             gone: Some(&self.gone),
         };
         FocusModel::build(&self.model, view, shown)
+    }
+
+    /// Takes in how active the sidebar's cards are now, by which they keep
+    /// their places as lines leave them.
+    pub(super) fn note_places(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded {
+            return;
+        }
+        let host = self.host.id();
+        let before = PlacesByHost::of(host, cx);
+        let busy = self.busy_worktrees(cx);
+        let mut places = Places::clone(&before);
+        let view = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), _)) => Some(view),
+            _ => None,
+        };
+        places.note(&FocusModel::build(
+            &self.model,
+            view,
+            Presentation {
+                strays: &self.stray_shape.0,
+                busy: &busy,
+                order: view.map_or(&[], |v| &v.sidebar_projects),
+                places: Some(&before),
+                gone: Some(&self.gone),
+                ..Presentation::default()
+            },
+        ));
+        if places != *before {
+            let all = cx.default_global::<PlacesByHost>();
+            all.0.insert(host.clone(), Rc::new(places));
+        }
     }
 
     /// How the sidebar is ordered now.

@@ -28,6 +28,10 @@
 //! is new, so output streaming in moves nothing, nor does the progress of
 //! background work.
 //!
+//! A card never moves down because a line left it: archived, snoozed,
+//! closed, moved or a worker's that went. It keeps the place that line gave
+//! it until other cards are more active ([`Places`]).
+//!
 //! An agent never sent a prompt ([`AgentRow::unprompted`]) goes among its
 //! card's lines as new as it is, but gives its card no activity: opening
 //! or closing one leaves the cards where they are, and its first prompt
@@ -114,7 +118,34 @@ pub struct Presentation<'a> {
     /// the one `folds` holds.
     pub worktrees: Option<&'a BTreeMap<ProjectId, Vec<String>>>,
     pub sorting: Sorting<'a>,
+    pub places: Option<&'a Places>,
     pub gone: Option<&'a Gone>,
+}
+
+/// The latest activity each card has had, of lines that left it too, by
+/// which it keeps its place. A card not in it yet goes by the sessions set
+/// aside in its worktree instead ([`Card::activity_ms`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Places(HashMap<WorktreeRef, i64>);
+
+impl Places {
+    /// Takes in the cards of `focus`, which was built with these places and
+    /// without folds. A worktree that went quiet or under a lead has no card
+    /// to keep a place for. Those of projects not listed are kept.
+    pub fn note(&mut self, focus: &FocusModel) {
+        for p in &focus.projects {
+            let carded: HashSet<_> = p.cards.iter().map(|c| &c.worktree).collect();
+            let listed: HashSet<_> = p.group.worktrees.iter().map(|w| &*w.path).collect();
+            self.0.retain(|w, _| {
+                w.project != p.group.id || !listed.contains(&*w.path) || carded.contains(w)
+            });
+            for c in &p.cards {
+                if let Some(at) = c.activity_ms() {
+                    self.0.insert(c.worktree.clone(), at);
+                }
+            }
+        }
+    }
 }
 
 /// How a project's cards and the cards' lines are ordered.
@@ -138,8 +169,7 @@ pub struct Held {
     lines: HashMap<LineId, i64>,
     /// The lines that gave their cards none, as an agent's never prompted.
     idle: HashSet<LineId>,
-    /// The activity of each card with lines, or being created, were they
-    /// all such lines.
+    /// Each card's activity, which it keeps whatever comes to it or leaves.
     cards: HashMap<WorktreeRef, CardActivity>,
 }
 
@@ -178,29 +208,20 @@ impl Activity<'_> {
         }
     }
 
-    /// The latest of the card's lines that give it activity, else that of
-    /// its worktree. A card with no line has none, unless its worktree is
-    /// being created. While held, a card keeps what it had as its first
-    /// line comes.
+    /// While held, a card keeps what it had; one that had none, as a
+    /// worktree that was quiet, goes by those of its lines that were
+    /// somewhere else then.
     fn card(self, card: &Card) -> CardActivity {
-        let counts = |l: &&Line| match self.0 {
-            Some(held) => held.lines.contains_key(&l.id()) && !held.idle.contains(&l.id()),
-            None => l.moves_card(),
+        let Some(held) = self.0 else {
+            return card.activity().unwrap_or((false, i64::MIN));
         };
-        let at = (card.all_lines().filter(counts))
-            .map(|l| self.line(l))
-            .max();
-        match (at, self.0) {
-            // An agent that moves to a new worktree was active before that.
-            (Some(at), None) => {
-                let since = card.creating.map_or(i64::MIN, |c| c.since_ms);
-                Some((false, at.max(since)))
-            }
-            (Some(at), Some(_)) => Some((false, at)),
-            (None, Some(held)) => held.cards.get(&card.worktree).copied(),
-            (None, None) => card.idle_activity(),
-        }
-        .unwrap_or((false, i64::MIN))
+        held.cards.get(&card.worktree).copied().unwrap_or_else(|| {
+            let at = (card.all_lines())
+                .filter(|l| !held.idle.contains(&l.id()))
+                .map(|l| self.line(l))
+                .max();
+            (false, at.unwrap_or(i64::MIN))
+        })
     }
 }
 
@@ -480,6 +501,10 @@ pub struct Card<'a> {
     /// Its line tells of a setup, merge or removal.
     pub busy: bool,
     pub creating: Option<Creating>,
+    /// The activity it has had, where [`Places`] has it.
+    place_ms: Option<i64>,
+    /// When the sessions snoozed or archived in it last changed state.
+    aside_ms: Option<i64>,
     /// The workers of the agents of its lines that lead some, in line
     /// order.
     pub workers: Vec<Workers<'a>>,
@@ -491,6 +516,30 @@ impl<'a> Card<'a> {
     /// or removal.
     pub(super) fn quiet(&self) -> bool {
         !(self.group.main || self.open || self.strays || self.busy) && self.lines.is_empty()
+    }
+
+    /// The latest activity its lines have given it, those that left it
+    /// included. Of those that left before the app saw it, only sessions set
+    /// aside tell. `None` where it has only lines that give it none.
+    fn activity_ms(&self) -> Option<i64> {
+        let lines = (self.all_lines().filter(|l| l.moves_card()))
+            .map(Line::activity_ms)
+            .max();
+        let counts_aside = lines.is_some() || self.lines.is_empty();
+        let left = (self.place_ms).or(self.aside_ms.filter(|_| counts_aside));
+        lines.max(left)
+    }
+
+    /// What it goes by, unless the order is held.
+    fn activity(&self) -> Option<CardActivity> {
+        match self.activity_ms() {
+            // An agent that moves to a new worktree was active before that.
+            Some(at) => {
+                let since = self.creating.map_or(i64::MIN, |c| c.since_ms);
+                Some((false, at.max(since)))
+            }
+            None => self.idle_activity(),
+        }
     }
 
     /// Its activity while none of its lines gives it any: what else
@@ -1072,6 +1121,12 @@ impl<'a> FocusModel<'a> {
                             strays: shown.strays.contains(&worktree),
                             busy: shown.busy.contains(&worktree),
                             creating: model.setup_in(&worktree).and_then(Creating::of),
+                            place_ms: (shown.places).and_then(|p| p.0.get(&worktree).copied()),
+                            aside_ms: (w.agents.iter())
+                                .filter(|a| a.snoozed() && !a.unprompted)
+                                .map(agent_activity_ms)
+                                .max()
+                                .max(model.archived.changed_in(&worktree)),
                             worktree,
                             group: w,
                             lines,
@@ -1233,7 +1288,7 @@ impl<'a> FocusModel<'a> {
                 .map(Line::id)
                 .collect(),
             cards: (self.projects.iter().flat_map(|p| &p.cards))
-                .filter_map(|c| Some((c.worktree.clone(), c.idle_activity()?)))
+                .filter_map(|c| Some((c.worktree.clone(), c.activity()?)))
                 .collect(),
         }
     }
@@ -3133,6 +3188,80 @@ mod tests {
             let m = model(&rows);
             let f = FocusModel::build(&m, None, by_activity(None));
             assert_eq!(paths(&f.projects[0])[0], first);
+        }
+    }
+
+    #[test]
+    fn a_card_keeps_its_place_as_its_lines_leave() {
+        let archived = |row: Row| {
+            let Row::Session(s) = row else { unreachable!() };
+            Row::Session(SessionSummary {
+                disposition: Some(Disposition::Archived { since_ms: 9_000 }),
+                ..s
+            })
+        };
+        let step = |sessions: &[Row], places: &mut Places, held: Option<&Held>| {
+            let mut rows = project();
+            rows.push(worktree("/c", Some("fix"), false));
+            rows.extend_from_slice(sessions);
+            let m = model(&rows);
+            let build = |sorting| {
+                let shown = Presentation {
+                    places: Some(places),
+                    sorting,
+                    ..Presentation::default()
+                };
+                FocusModel::build(&m, None, shown)
+            };
+            let f = build(Sorting::Activity(held));
+            let (order, held) = (paths(&f.projects[0]).join(" "), f.held());
+            let mut noted = places.clone();
+            noted.note(&build(Sorting::Manual));
+            *places = noted;
+            (order, held)
+        };
+        let top = active(1, "/a", 5_000, false);
+        let rest = [
+            active(2, "/a", 1_000, false),
+            active(3, "/b", 4_000, false),
+            active(4, "/c", 3_000, false),
+        ];
+        let with = |row: &Row| [&rest[..], std::slice::from_ref(row)].concat();
+        let mut places = Places::default();
+        let (order, held) = step(&with(&top), &mut places, None);
+        assert_eq!(order, "/a /b /c");
+
+        // Moved away or closed, nothing tells of it. A hold changes nothing,
+        // nor does its end.
+        let mut seen = places.clone();
+        for held in [Some(&held), None, None] {
+            assert_eq!(step(&rest, &mut seen, held).0, "/a /b /c");
+        }
+        // Moved to /c, it takes that card up and leaves /a above /b.
+        let moved = active(1, "/c", 5_000, false);
+        assert_eq!(step(&with(&moved), &mut seen, None).0, "/a /c /b");
+
+        // Archived in the middle of a turn, whose end lifts nothing.
+        let mut seen = places.clone();
+        let busy = active(4, "/c", 6_000, false);
+        let (order, _) = step(&[&with(&top)[..], &[busy]].concat(), &mut seen, None);
+        assert_eq!(order, "/c /a /b");
+        let ended = archived(active(1, "/a", 9_000, false));
+        let busy = active(4, "/c", 6_000, false);
+        let left = [&with(&ended)[..], &[busy]].concat();
+        assert_eq!(step(&left, &mut seen, None).0, "/c /a /b");
+
+        // An app that starts after it was archived goes by the archive.
+        let gone = with(&archived(top.clone()));
+        assert_eq!(step(&gone, &mut Places::default(), None).0, "/a /b /c");
+
+        // Others pass it as they become more active, and Undo brings it
+        // back where it was.
+        step(&gone, &mut places, None);
+        let passed = active(3, "/b", 7_000, false);
+        for one in [archived(top.clone()), top] {
+            let rows = [&with(&one)[..], std::slice::from_ref(&passed)].concat();
+            assert_eq!(step(&rows, &mut places, None).0, "/b /a /c");
         }
     }
 
