@@ -2660,8 +2660,15 @@ fn ch_width(window: &mut Window) -> Pixels {
     };
     let size = ty.size.to_pixels(window.rem_size());
     let id = window.text_system().resolve_font(&font);
-    let glyph = window.text_system().typographic_bounds(id, size, '0');
-    glyph.map_or(size * 0.6, |bounds| bounds.size.width)
+    let text = window.text_system();
+    let width = if cfg!(target_os = "linux") {
+        text.ch_advance(id, size)
+    } else {
+        // The digit's ink, a little narrower than the space it takes.
+        text.typographic_bounds(id, size, '0')
+            .map(|bounds| bounds.size.width)
+    };
+    width.unwrap_or(size * 0.6)
 }
 
 /// A line saying something is being read, which shimmers once the read has
