@@ -70,8 +70,8 @@ fn lead_line(l: &Line, w: &Workers, worktree: &WorktreeRef, cx: &Ctx) -> Div {
                             .left(style::r(10.))
                             .top(style::r(26.))
                             .bottom(style::r(3.))
-                            .border_l_1()
-                            .border_color(style::border()),
+                            .w(px(1.))
+                            .bg(style::border()),
                     )
                 }),
         )
@@ -305,14 +305,15 @@ fn guided(w: &Worker, first: bool, last: bool, tight: bool, cx: &Ctx) -> Div {
         .border_b_1()
         .border_color(style::border())
         .rounded_bl(style::radius::R5);
+    // Filled: of a box as narrow as its one border, GPUI draws only half.
     let rail = (!last).then(|| {
         div()
             .absolute()
             .left_0()
             .top_0()
             .bottom_0()
-            .border_l_1()
-            .border_color(style::border())
+            .w(px(1.))
+            .bg(style::border())
     });
     div()
         .relative()
