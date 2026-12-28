@@ -44,7 +44,7 @@ use chasm_model::{
     ItemBody, SessionId, TaskId, TaskKind, TaskState, TaskStatus, TerminalId, TurnState,
 };
 use chasm_protocol::{
-    Action, Hold, JobOwner, MergeEvidence, PrHead, PrState, ProjectId, UnpushedCommit,
+    Action, Hold, JobOwner, MergeEvidence, PrHead, PrState, ProjectId, SessionRole, UnpushedCommit,
     WorktreeAgent, WorktreeAgentState, WorktreeInspection, WorktreeProcess, WorktreeTerminal,
     WorktreeUpstream,
 };
@@ -107,6 +107,15 @@ pub(crate) fn starts_in(
             .optional()
             .map(|cwd| cwd.map(PathBuf::from))
     };
+    // A message to an automation's run waits for the fence to go
+    // ([`holds_session`]), and has the worktree brought back then.
+    if let Action::Send { session, .. }
+    | Action::Resend { session, .. }
+    | Action::SendQueuedNow { session, .. } = action
+        && crate::automation::tree::has_one(tx, *session)?
+    {
+        return Ok(Vec::new());
+    }
     Ok(match action {
         Action::NewSession { .. }
         | Action::ForkSession { .. }
@@ -191,6 +200,7 @@ impl RemoveToken {
 /// An agent of the worktree.
 struct Agent {
     session: SessionId,
+    role: SessionRole,
     archived: bool,
     /// Its current run, if it hasn't ended.
     run: Option<String>,
@@ -214,11 +224,17 @@ struct Inventory {
 
 fn inventory(db: &Connection, path: &Path) -> rusqlite::Result<Inventory> {
     let mut agents = Vec::new();
-    let rows: Vec<(String, String, Option<String>)> = db
-        .prepare("SELECT session_id, cwd, current_run FROM sessions ORDER BY created_at")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    let rows: Vec<(String, String, Option<String>, SessionRole)> = db
+        .prepare(
+            "SELECT session_id, cwd, current_run, side_chat_of, automation_run FROM sessions \
+             ORDER BY created_at",
+        )?
+        .query_map([], |r| {
+            let role = crate::role::of_row(r, 3)?;
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, role))
+        })?
         .collect::<rusqlite::Result<_>>()?;
-    for (id, cwd, run) in rows {
+    for (id, cwd, run, role) in rows {
         if !Path::new(&cwd).starts_with(path) {
             continue;
         }
@@ -229,6 +245,7 @@ fn inventory(db: &Connection, path: &Path) -> rusqlite::Result<Inventory> {
         };
         agents.push(Agent {
             session,
+            role,
             archived: disposition::is_archived(db, &id)?,
             run: live_run,
             last_run: run,
@@ -609,6 +626,7 @@ pub(crate) fn chasm_in(
             // A finish other agents were told of isn't left for the user.
             unseen: crate::publish::unseen(live.last_turn, seen)
                 && !finish.is_some_and(|(turn, f)| f.quiet() && Some(turn) == live.last_turn),
+            keeps_chat: agent.role == SessionRole::AutomationRun {},
         });
         queues.push(queued);
     }
@@ -1175,11 +1193,15 @@ pub(crate) struct Settled {
 
 /// Archives the worktree's agents, mid-turn or not, and closes its
 /// terminals, in one transaction by the removal `op`; then waits until
-/// their runs have ended and nothing is left of them, or `stop` is set.
+/// their runs have ended and nothing is left of them, or `stop` is set. The
+/// chat of an automation's run stays: a run not over ends as stopped,
+/// nothing wakes its agent any more, and what is queued for it is set aside,
+/// or with `replies` still goes.
 pub(crate) fn archive_and_close(
     shared: &Arc<Shared>,
     op: chasm_model::ActionId,
     path: &Path,
+    replies: bool,
     stop: &AtomicBool,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Settled, StepError> {
@@ -1187,11 +1209,14 @@ pub(crate) fn archive_and_close(
     if stop.load(Ordering::Relaxed) {
         return Err(stopped("stopped before anything was archived"));
     }
+    // One that is over ends with what its agent said.
+    let underway = crate::automation::over::underway(shared).map_err(sql)?;
     let now = now_ms();
     let mut effects = Vec::new();
     let mut stops = Vec::new();
     let mut discarded = Vec::new();
     let mut withdrawn = Vec::new();
+    let mut kept = Vec::new();
     let (archived, closed, inv) = {
         let mut db = shared.db();
         let tx = db
@@ -1200,6 +1225,24 @@ pub(crate) fn archive_and_close(
         let inv = inventory(&tx, path).map_err(sql)?;
         let mut archived = Vec::new();
         for agent in inv.agents.iter().filter(|a| !a.archived) {
+            match agent.role {
+                SessionRole::Ordinary {} | SessionRole::SideChat { .. } => {}
+                // Its chat outlives the worktree; its agent stops and a pane
+                // showing it goes.
+                SessionRole::AutomationRun {} => {
+                    layout::unbind_agent(&tx, agent.session).map_err(sql)?;
+                    if !replies && underway.contains(&agent.session) {
+                        crate::automation::over::removed(&tx, agent.session, now).map_err(sql)?;
+                    }
+                    let id = agent.session.to_string();
+                    crate::automation::tree::end_wakes(&tx, &id, now).map_err(sql)?;
+                    if !replies {
+                        crate::command::stash_queued(&tx, &id, now).map_err(sql)?;
+                    }
+                    kept.push(agent.session);
+                    continue;
+                }
+            }
             // An untouched blank tab goes, as archiving it would make it.
             if crate::discard::discard(&tx, agent.session).map_err(sql)? {
                 layout::unbind_agent(&tx, agent.session).map_err(sql)?;
@@ -1217,7 +1260,13 @@ pub(crate) fn archive_and_close(
         for agent in &inv.agents {
             let id = agent.session.to_string();
             match &agent.run {
-                Some(run) => match stop::request(&tx, &id, run, now).map_err(StepError::failed)? {
+                Some(run) => match if replies && kept.contains(&agent.session) {
+                    stop::request_idle(&tx, &id, run, now)
+                } else {
+                    stop::request(&tx, &id, run, now)
+                }
+                .map_err(StepError::failed)?
+                {
                     stop::Requested::Accepted | stop::Requested::Again { completed: false } => {
                         stops.push((id, run.clone()))
                     }
@@ -1256,8 +1305,14 @@ pub(crate) fn archive_and_close(
         ));
     }
     // Archiving ended their watches: a check running stops at the next look.
-    if !archived.is_empty() {
+    if !archived.is_empty() || !kept.is_empty() {
         shared.wake_schedule();
+    }
+    if !kept.is_empty() {
+        crate::automation::changed(shared);
+    }
+    for session in &kept {
+        shared.engine().control_changed(&session.to_string());
     }
     crate::discard::forget(shared, &discarded, false);
     crate::worktree::withdrawn(shared, &withdrawn);
@@ -1279,7 +1334,7 @@ pub(crate) fn archive_and_close(
     for effect in effects {
         terminal::apply(shared, effect);
     }
-    if !archived.is_empty() || !closed.is_empty() || !discarded.is_empty() {
+    if !archived.is_empty() || !closed.is_empty() || !discarded.is_empty() || !kept.is_empty() {
         shared.publish(GlobalMsg::Workspace);
     }
     drain(shared, &inv, &doomed, stop)?;

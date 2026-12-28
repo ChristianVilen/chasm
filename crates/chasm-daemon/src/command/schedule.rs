@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Whether `session` is the chat of an automation's run.
+pub(super) fn in_run(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
+    Ok(crate::role::read(tx, session)? == Some(SessionRole::AutomationRun {}))
+}
+
 pub(super) fn decide(
     env: Env<'_>,
     fx: &mut Effects,
@@ -25,6 +30,14 @@ pub(super) fn decide(
             }
             if session_row(tx, &id)?.is_none() {
                 return Ok(rejected(Rejection::NotFound {}));
+            }
+            if cadence.repeat().is_some() && in_run(tx, &id)? {
+                return Ok(rejected(Rejection::BadHeartbeat {
+                    reason: "a repeating heartbeat isn't available in an automation's run: the \
+                             automation's own schedule starts the next one; to wait for \
+                             something, set a single wake-up with --in or --at"
+                        .into(),
+                }));
             }
             match crate::schedule::add(
                 tx,

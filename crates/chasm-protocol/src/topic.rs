@@ -374,6 +374,8 @@ pub enum Row {
     WorkspaceSelection(WorkspaceSelection),
     /// One of the user's own status bar items.
     StatusItem(Box<StatusItemRow>),
+    /// An automation with its latest state, in the `Index` topic.
+    Automation(Box<crate::AutomationRow>),
 }
 
 impl Row {
@@ -400,6 +402,7 @@ impl Row {
             Row::StatusItem(i) => Key::StatusItem {
                 file: i.file.clone(),
             },
+            Row::Automation(a) => Key::Automation { id: a.id.clone() },
         }
     }
 }
@@ -419,6 +422,7 @@ pub enum Key {
     WorktreeLayout { worktree: WorktreeRef },
     WorkspaceSelection {},
     StatusItem { file: String },
+    Automation { id: crate::AutomationId },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

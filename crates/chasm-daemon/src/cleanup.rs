@@ -546,7 +546,8 @@ fn light(
     };
     row.holds = Some(holds(&facts, &config.worktree.cleanup_disposable, now));
     row.unpushed_count = found.unpushed_count;
-    row.agents = chasm.agents.len() as u32;
+    // Those a removal archives.
+    row.agents = chasm.agents.iter().filter(|a| !a.keeps_chat).count() as u32;
     row.terminals = chasm.terminals.len() as u32;
     Ok(())
 }

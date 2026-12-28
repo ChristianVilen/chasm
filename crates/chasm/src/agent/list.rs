@@ -2,9 +2,10 @@
 
 use anyhow::{Result, bail};
 use chasm_core::clock::now_ms;
+use chasm_protocol::SessionRole;
 
 use super::address::Agent;
-use super::{Ctx, digest, me};
+use super::{Ctx, automation, digest, me};
 
 /// Which agents `list` shows.
 pub(super) struct Filter {
@@ -46,6 +47,8 @@ pub(super) fn run(ctx: &mut Ctx<'_>, filter: Filter, json: bool) -> Result<()> {
         .agents
         .iter()
         .filter(|a| archived || !a.archived())
+        // `chasm automation show` lists an automation's runs.
+        .filter(|a| a.summary.role != (SessionRole::AutomationRun {}))
         .filter(|a| project.is_none() || a.project == project)
         .filter(|a| here.is_none() || a.summary.worktree == here)
         .filter(|a| parent.is_none() || a.summary.parent == parent)
@@ -87,8 +90,22 @@ pub(super) fn run(ctx: &mut Ctx<'_>, filter: Filter, json: bool) -> Result<()> {
         }
         return Ok(());
     }
+    // Runs are in no list of agents, but the user is as wanted by them.
+    let runs = match here.is_none() && parent.is_none() {
+        true => automation::waiting(ctx, project.as_deref()),
+        false => 0,
+    };
+    let runs = match runs {
+        0 => None,
+        1 => Some("1 automation run waits".to_owned()),
+        n => Some(format!("{n} automation runs wait")),
+    }
+    .map(|runs| format!("{runs} for the user: `chasm automation list`"));
     if shown.is_empty() {
         println!("no agents");
+        if let Some(runs) = runs {
+            println!("{runs}");
+        }
         return Ok(());
     }
     let statuses: Vec<String> = shown
@@ -113,6 +130,9 @@ pub(super) fn run(ctx: &mut Ctx<'_>, filter: Filter, json: bool) -> Result<()> {
             println!("{}", agent.project.as_deref().unwrap_or("(no project)"));
         }
         println!("{line}");
+    }
+    if let Some(runs) = runs {
+        println!("{runs}");
     }
     Ok(())
 }

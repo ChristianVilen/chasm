@@ -411,6 +411,7 @@ pub fn restore_plan(
             head: head.clone(),
             index_tree: snapshot.index_tree.clone(),
             work_tree: snapshot.work_tree.clone(),
+            kept: false,
         };
         let mut plan = create::build(project, &branch, handle, path, source, &config, false);
         // File sources can fall back to main while the branch keeps its scope.

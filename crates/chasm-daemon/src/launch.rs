@@ -750,6 +750,7 @@ pub(crate) fn launch_run(
         let _ = fs::remove_dir_all(&dir);
         return Err(e);
     }
+    crate::kill_point("launch-recorded");
     if let Ok(id) = session.parse::<SessionId>() {
         shared.publish(crate::publish::global::GlobalMsg::Session(id));
     }

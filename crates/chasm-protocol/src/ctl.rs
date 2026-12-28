@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::WorktreeRef;
 use crate::layout::LayoutRev;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename = "CtlRequest")]
 pub enum Request {
     RunScript(Box<crate::pane::Launch>),
@@ -35,6 +35,8 @@ pub enum Request {
     /// Read or act on the page in the target chat's browser, through the
     /// connected app.
     Browser(crate::BrowserCall),
+    /// Ask the other machines the connected app knows.
+    Machines(Box<crate::MachineCall>),
     /// Look at or act on a worktree's device.
     Device(Box<crate::DeviceUse>),
     /// chasmd's state, bounded whatever the outbox holds.
@@ -207,6 +209,8 @@ pub enum Response {
     BrowserUnconfirmed,
     /// The page's answer to a `Browser` request.
     Browser(crate::BrowserReply),
+    /// What came of a `Machines` request.
+    Machines(Box<crate::MachineAnswer>),
     /// What came of a `Device` request.
     Device(Box<crate::DeviceReport>),
     Status(Status),

@@ -29,6 +29,7 @@ pub(crate) fn reason(reason: &ChasmSource, name: impl FnOnce(SessionId) -> Strin
         ChasmSource::Ci {} => "CI watch".to_owned(),
         ChasmSource::Moved { .. } => "Continued in the new worktree".to_owned(),
         ChasmSource::Watch {} => "Watch findings".to_owned(),
+        ChasmSource::Automation { name, .. } => format!("Automation {name}"),
         ChasmSource::Device {} => "Device control".to_owned(),
         ChasmSource::Report { session, .. } => format!("Report on {}", name(*session)),
     }

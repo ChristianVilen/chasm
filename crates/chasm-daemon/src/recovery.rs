@@ -776,6 +776,24 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, link: Arc<
 /// is known.
 pub(crate) const NEVER_STARTED: &str = "the shim never started the child";
 
+/// Has the prompts that run `run` of `session` was started for, but never
+/// got, ask for another: they lost the mark they had for it as it was
+/// recorded. The first launch of an automation's run is made again as that
+/// says ([`crate::automation::start::relaunch`]).
+fn ask_again(db: &rusqlite::Connection, session: &str, run: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE prompts SET resume_from = ?2 \
+         WHERE session_id = ?1 AND status = 'queued' AND resume_from IS NULL \
+         AND EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = ?1 AND s.current_run = ?2 \
+           AND (s.automation_run = 0 OR EXISTS (SELECT 1 FROM runs r \
+             WHERE r.session_id = ?1 AND r.run_id <> ?2 AND r.end_detail IS NOT ?3))) \
+         AND NOT EXISTS (SELECT 1 FROM stop_intents i \
+           WHERE i.session_id = ?1 AND i.run_id = ?2)",
+        [session, run, NEVER_STARTED],
+    )
+    .map(drop)
+}
+
 /// Handles a run whose lock is free: decides how it ended, settles its
 /// pending rows as dead and removes its shim's stale socket. A run already
 /// recorded with nothing pending is not read again. Returns why to try again,
@@ -876,6 +894,12 @@ fn recover_dead(
             }
             match end {
                 End::SpawnFailed => {
+                    // Now, a chasmd that died starting it; later, a shim
+                    // that did, which another try may not survive either.
+                    if !shared.state().recovered {
+                        ask_again(&shared.db(), session, run)
+                            .map_err(|e| format!("cannot keep its prompts: {e}"))?;
+                    }
                     seal::record_failed(&shared.db(), session, run, NEVER_STARTED, now_ms())
                 }
                 // Closes a terminal whose shell exited while chasmd was down.

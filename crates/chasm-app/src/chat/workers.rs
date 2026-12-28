@@ -1371,7 +1371,7 @@ fn outcome(gone: &Gone, color: Rgba) -> Div {
 fn worker_of(row: &Row, lead: SessionId) -> Option<&SessionSummary> {
     match row {
         Row::Session(s)
-            if s.parent == Some(lead) && s.side_chat_of.is_none() && s.disposition.is_none() =>
+            if s.parent == Some(lead) && !s.role.is_side_chat() && s.disposition.is_none() =>
         {
             Some(s)
         }

@@ -283,6 +283,7 @@ impl ChatView {
                     }
                     chasm_model::ChasmSource::Moved { .. } => Icon::Branch,
                     chasm_model::ChasmSource::Watch {} => Icon::Search,
+                    chasm_model::ChasmSource::Automation { .. } => Icon::Loop,
                     chasm_model::ChasmSource::Device {} => Icon::Device,
                 };
                 let label = match &reason {

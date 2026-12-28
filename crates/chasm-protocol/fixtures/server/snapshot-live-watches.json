@@ -21,6 +21,14 @@
           },
           "queued": [],
           "outbox": [],
+          "automations": [
+            {
+              "id": "01KDFP7Q8R9S0T1V2W3X4Y5Z60",
+              "name": "App crashes",
+              "made_ms": 1766700000000,
+              "deleted": true
+            }
+          ],
           "watches": [
             {
               "id": "w7k2pq",

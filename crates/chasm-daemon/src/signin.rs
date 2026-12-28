@@ -6,7 +6,8 @@
 //!
 //! A check runs in the background the first time a profile's harness is
 //! asked about, and again on [`Logins::recheck`] or after a turn ended
-//! because the harness was signed out ([`Logins::forget`]). Only an answer
+//! because the harness was signed out ([`Logins::forget`]). A turn that
+//! completed says that it is signed in ([`Logins::worked`]). Only an answer
 //! the command gives in a form Chasm knows counts as signed out: an
 //! unknown answer, a failure or a timeout leaves the harness taken as
 //! signed in, so a status command that changes never stops a session.
@@ -111,6 +112,19 @@ impl Logins {
         let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
         known.clear();
         known.extend(answers);
+    }
+
+    /// Takes `harness`, which did some work, as signed in, whatever its
+    /// status command said: whether it was found signed out.
+    pub(crate) fn worked(&self, profile: &str, harness: Harness) -> bool {
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        match known.get_mut(&(profile.to_owned(), harness)) {
+            Some(login @ Login::Out) => {
+                *login = Login::In;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Forgets what is known of `harness` in `profile`, so it is checked
@@ -340,6 +354,9 @@ echo 'Logged in using ChatGPT'"#,
         let known = logins.known.lock().unwrap().clone();
         assert_eq!(known[&("empty".to_owned(), Harness::Codex)], Login::Out);
         assert_eq!(known[&("full".to_owned(), Harness::Codex)], Login::In);
+        assert!(!logins.worked("full", Harness::Codex), "nothing to correct");
+        assert!(logins.worked("empty", Harness::Codex));
+        assert!(!logins.worked("empty", Harness::Codex), "signed in");
         logins.forget("empty", Harness::Codex);
         assert!(
             !logins

@@ -2619,7 +2619,7 @@ pub(crate) mod tests {
             created_ms: 0,
             changed_ms: None,
             last_activity_ms: 0,
-            side_chat_of: None,
+            role: Default::default(),
             parent: None,
             model: None,
             subagents: Vec::new(),

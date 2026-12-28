@@ -1756,7 +1756,7 @@ impl Shell {
         let can_act = self.hub.read(cx).state().can_act();
         // A tab may hold another profile's agent.
         let agent = self.model.agent(id).or_else(|| self.all.agent(id));
-        if let Some(agent) = agent.filter(|a| a.side_chat_of.is_some()) {
+        if let Some(agent) = agent.filter(|a| a.role.is_side_chat()) {
             return self.side_chat_header(agent, at, cx);
         }
         let title = self.header_title(id, agent);

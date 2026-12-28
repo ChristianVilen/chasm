@@ -34,6 +34,8 @@ struct Tracked {
     fresh: bool,
     /// Writing a wake failed: it is tried again from then.
     retry_ms: Option<i64>,
+    /// Its facts are no stale checkpoint's.
+    whole: bool,
 }
 
 #[derive(Default)]
@@ -72,6 +74,12 @@ impl Attention {
             .filter(|_| !self.seeding.contains(&id))
     }
 
+    /// Whether session `id`'s facts are what it does now, not what a
+    /// checkpoint had of it before chasmd started.
+    pub fn settled(&mut self, id: SessionId, recovered: impl FnOnce() -> Option<i64>) -> bool {
+        self.live(id, recovered).is_some() && self.sessions.get(&id).is_some_and(|t| t.whole)
+    }
+
     /// No cause in force lapses, and no snooze is due, before this.
     pub fn next_lapse(&self) -> Option<i64> {
         self.next_lapse
@@ -85,13 +93,15 @@ impl Attention {
     /// Session `id`'s facts were loaded: `whole` when its run is over and
     /// was read to its end.
     pub fn loaded(&mut self, id: SessionId, whole: bool) {
-        self.sessions.entry(id).or_default().fresh = whole;
+        let tracked = self.sessions.entry(id).or_default();
+        (tracked.fresh, tracked.whole) = (whole, whole);
     }
 
     /// Session `id`'s actor reported its facts, whole, so they may wake its
     /// snooze.
     pub fn reported(&mut self, id: SessionId) {
-        self.sessions.entry(id).or_default().fresh = true;
+        let tracked = self.sessions.entry(id).or_default();
+        (tracked.fresh, tracked.whole) = (true, true);
     }
 
     /// Session `id`'s disposition was read again. A wake that failed to
@@ -139,13 +149,13 @@ impl Attention {
             .collect()
     }
 
-    /// Once the startup scan has finished, once: the sessions whose
-    /// snooze recovery's whole facts may wake, `snoozed` telling which
-    /// are snoozed.
+    /// Once the startup scan has finished, once: the sessions whose whole
+    /// facts from recovery may bring something about, such as the end of a
+    /// snooze, `concerned` telling which those are.
     pub fn recheck(
         &mut self,
         recovered: impl FnOnce() -> Option<i64>,
-        snoozed: impl Fn(SessionId) -> bool,
+        concerned: impl Fn(SessionId) -> bool,
     ) -> Vec<SessionId> {
         if self.rechecked || self.live_since(recovered).is_none() {
             return Vec::new();
@@ -153,7 +163,7 @@ impl Attention {
         self.rechecked = true;
         self.sessions
             .iter()
-            .filter(|(id, t)| t.fresh && snoozed(**id))
+            .filter(|(id, t)| t.fresh && concerned(**id))
             .map(|(id, _)| *id)
             .collect()
     }
@@ -180,8 +190,8 @@ impl Attention {
     /// `now`, against those last published: a cleared edge for each that
     /// went, and a raised edge for each that is new and arose after the
     /// startup scan. Before that scan finished, and while the session is
-    /// caught up, causes come and go silently. A `quiet` session, set
-    /// aside or a side chat, shows none: they clear when it is set aside,
+    /// caught up, causes come and go silently. A `quiet` session, such as
+    /// one set aside or a side chat, shows none: they clear when it is set aside,
     /// and are known, so none is raised when it wakes or is restored. A
     /// finish the user marked unread is no news either.
     pub fn track(

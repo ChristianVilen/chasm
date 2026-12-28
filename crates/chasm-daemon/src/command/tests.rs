@@ -218,9 +218,9 @@ fn a_side_chat_shows_its_own_title() {
     let live = LiveState::default();
     assert_eq!(shown_title(&db, &session, &live), None);
     db.execute(
-        "UPDATE sessions SET side_chat_of = 'p', generated_title = 'why?' \
+        "UPDATE sessions SET side_chat_of = ?2, generated_title = 'why?' \
          WHERE session_id = ?1",
-        [&session],
+        [&session, &SessionId(ulid::Ulid::generate()).to_string()],
     )
     .unwrap();
     assert_eq!(

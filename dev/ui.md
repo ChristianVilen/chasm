@@ -116,6 +116,13 @@ takes back the banners showing, and what a muted project raises is spent,
 so unmuting brings nothing back. The rules are in
 `crates/chasm-app/src/notifications/policy.rs`.
 
+An automation's runs are told by notices, not by their chats' attention:
+chasmd writes one with what it tells and sends it with the automation until
+the app says that it told (`crates/chasm-daemon/src/automation/notices.rs`).
+They show under both values of `notifications.banners`. A run in view, a
+muted project or banners turned off count as told. What counts a run among
+what needs the user is in `crates/chasm-app/src/sidebar/attention.rs`.
+
 ## Linux notification banners
 
 Turn on **Notification banners** in Settings → Notifications, or choose

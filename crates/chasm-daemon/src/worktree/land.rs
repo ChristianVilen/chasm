@@ -632,6 +632,9 @@ pub(super) fn merge(
         )
     });
     refresh(shared, &catalog.project.root);
+    if merged.is_ok() {
+        crate::automation::tree::merged(shared, &found.path);
+    }
     match merged {
         Ok(merged) => ActResult::Done {
             created: Some(Created::Merged {

@@ -88,12 +88,15 @@ pub enum Source {
     /// An existing local branch at a recorded path. No setup steps.
     Recreate,
     /// A new branch at a snapshot's HEAD, with its index and working files
-    /// ([`crate::snapshot`]).
+    /// ([`crate::snapshot`]). With `kept`, the local branch, still at that
+    /// HEAD.
     Snapshot {
         reference: String,
         head: String,
         index_tree: String,
         work_tree: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        kept: bool,
     },
     /// A new branch created strictly at an imported transfer tip
     /// (`refs/chasm/incoming/<transfer_id>` or `returns/<transfer_id>`).
@@ -1140,7 +1143,10 @@ impl CreatePlan {
     fn makes_branch(&self) -> bool {
         !matches!(
             self.source,
-            Source::Existing | Source::Recreate | Source::PullRequest { existing: true, .. }
+            Source::Existing
+                | Source::Recreate
+                | Source::Snapshot { kept: true, .. }
+                | Source::PullRequest { existing: true, .. }
         )
     }
 
@@ -1205,7 +1211,9 @@ impl CreatePlan {
                 remote: Some(remote),
             } => Some(self.start(tools, base, commit, remote)?.0),
             Source::NewBranch { commit, .. } => Some(commit.clone()),
-            Source::Snapshot { head, .. } => Some(head.clone()),
+            Source::Snapshot {
+                head, kept: false, ..
+            } => Some(head.clone()),
             Source::Transfer {
                 tip,
                 is_wip,
@@ -1223,7 +1231,10 @@ impl CreatePlan {
                 existing: false,
                 ..
             } => Some(format!("refs/remotes/{remote}/{head_ref}")),
-            Source::Existing | Source::Recreate | Source::PullRequest { .. } => None,
+            Source::Existing
+            | Source::Recreate
+            | Source::Snapshot { .. }
+            | Source::PullRequest { .. } => None,
         })
     }
 

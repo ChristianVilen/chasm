@@ -326,6 +326,27 @@ pub(crate) fn end(tx: &Connection, id: &str, why: &WatchEnd, now: i64) -> rusqli
     Ok(ended)
 }
 
+/// Ends every watch of `session`, whose folder is gone for good.
+pub(crate) fn folder_gone(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<()> {
+    end_all(tx, session, &WatchEnd::FolderGone {}, now)
+}
+
+/// Ends every watch of `session`, whose agent the user stopped for good.
+pub(crate) fn stop_all(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<()> {
+    end_all(tx, session, &WatchEnd::Stopped {}, now)
+}
+
+fn end_all(tx: &Connection, session: &str, why: &WatchEnd, now: i64) -> rusqlite::Result<()> {
+    let watches: Vec<String> = tx
+        .prepare("SELECT id FROM watches WHERE session = ?1 AND state != 'ended'")?
+        .query_map([session], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in watches {
+        end(tx, &id, why, now)?;
+    }
+    Ok(())
+}
+
 /// Ends every watch of `session`, which is archived, for
 /// [`restore_session`] to bring back: each keeps its items and what it was.
 /// How many were active.

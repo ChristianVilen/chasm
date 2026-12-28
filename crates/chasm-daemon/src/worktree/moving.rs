@@ -25,7 +25,7 @@
 use chasm_model::{
     ChasmSource, PromptSource, RunSeq, RunState, TaskStatus, TurnOutcome, TurnState,
 };
-use chasm_protocol::{MoveOptions, MoveTarget, QueuePlace, SessionMove, WorktreeRef};
+use chasm_protocol::{MoveOptions, MoveTarget, QueuePlace, SessionMove, SessionRole, WorktreeRef};
 
 use super::*;
 use crate::{layout, moves, seal, stop as stops};
@@ -136,21 +136,21 @@ fn source_but(
 ) -> Result<Source, Rejection> {
     let internal = |message: String| Rejection::Internal { message };
     let session = id.to_string();
-    let (cwd, side_chat, archived, harness, held) = shared
+    let (cwd, role, archived, harness, held) = shared
         .with_db(|db| {
-            let row: Option<(String, bool)> = db
+            let row: Option<(String, SessionRole)> = db
                 .query_row(
-                    "SELECT cwd, side_chat_of IS NOT NULL FROM sessions WHERE session_id = ?1",
+                    "SELECT cwd, side_chat_of, automation_run FROM sessions WHERE session_id = ?1",
                     [&session],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, crate::role::of_row(r, 1)?)),
                 )
                 .optional()?;
-            let Some((cwd, side_chat)) = row else {
+            let Some((cwd, role)) = row else {
                 return Ok(None);
             };
             Ok(Some((
                 cwd,
-                side_chat,
+                role,
                 crate::disposition::is_archived(db, &session)?,
                 crate::harness::session_harness(db, &session)?,
                 free(db, id, except)?,
@@ -161,7 +161,7 @@ fn source_but(
     if archived {
         return Err(Rejection::Archived {});
     }
-    if side_chat {
+    if role.is_side_chat() {
         return Err(cannot("a side chat moves with its chat"));
     }
     if !harness.caps().moves {

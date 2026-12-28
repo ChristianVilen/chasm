@@ -70,6 +70,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0052_transcript_clones.sql"),
     include_str!("../migrations/0053_packed_output.sql"),
     include_str!("../migrations/0054_devices.sql"),
+    include_str!("../migrations/0055_automations.sql"),
 ];
 
 #[derive(Debug)]
@@ -269,6 +270,10 @@ mod tests {
                 "active_profile",
                 "agent_answers",
                 "auto_continues",
+                "automation_cards",
+                "automation_notices",
+                "automation_runs",
+                "automations",
                 "chat_answers",
                 "chat_usage",
                 "chat_usage_read",
@@ -857,6 +862,46 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_v54_database_upgrades_with_its_side_chats_and_no_automation_runs() {
+        use chasm_protocol::SessionRole;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let mut conn = Connection::open(&path).unwrap();
+        for (version, migration) in MIGRATIONS.iter().enumerate().take(54) {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(migration).unwrap();
+            tx.pragma_update(None, "user_version", version + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        let (chat, side) = ("01JEB6Q8Z3M4N5P6Q7R8S9T001", "01JEB6Q8Z3M4N5P6Q7R8S9T002");
+        for (id, of) in [(chat, None), (side, Some(chat))] {
+            conn.execute(
+                "INSERT INTO sessions (session_id, profile_id, cwd, created_at, side_chat_of) \
+                 VALUES (?1, 'default', '/', 1, ?2)",
+                [Some(id), of],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let conn = open(&path).unwrap();
+        assert_eq!(version(&path), MIGRATIONS.len() as u32);
+        let role = |id: &str| crate::role::read(&conn, id).unwrap();
+        assert_eq!(role(chat), Some(SessionRole::Ordinary {}));
+        let of = chat.parse().unwrap();
+        assert_eq!(role(side), Some(SessionRole::SideChat { of }));
+        assert_eq!(role("none"), None);
+        let run = |id: &str| {
+            conn.execute(
+                "UPDATE sessions SET automation_run = 1 WHERE session_id = ?1",
+                [id],
+            )
+        };
+        run(side).expect_err("one session has one role");
+        run(chat).unwrap();
+        assert_eq!(role(chat), Some(SessionRole::AutomationRun {}));
     }
 
     #[test]

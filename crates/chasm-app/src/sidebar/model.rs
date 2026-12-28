@@ -12,7 +12,7 @@ use std::rc::Rc;
 use chasm_model::{ActionId, ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProfileRow,
-    ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionStatus, SessionSummary,
+    ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionRole, SessionStatus, SessionSummary,
     SubagentSummary, TerminalKind, TerminalLifecycle, TerminalRow, TurnClock, UsageLimit,
     WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
@@ -43,9 +43,10 @@ pub struct SidebarModel {
     /// Archived sessions, oldest first: not grouped, as the sidebar lists
     /// none of them.
     pub archived: Archived,
-    /// Side chats, archived or not, oldest first: the sidebar lists none,
-    /// as they show only beside their parents.
-    pub side_chats: Vec<AgentRow>,
+    /// Side chats and automations' runs, archived or not, oldest first: no
+    /// list has them, as they show only beside their parents and under
+    /// their automations.
+    pub unlisted: Vec<AgentRow>,
     pub daemon: Option<DaemonPhase>,
     /// Whether chasmd can start each harness's agents, in the profile shown.
     pub harnesses: Vec<HarnessRow>,
@@ -511,8 +512,7 @@ pub struct AgentRow {
     pub changed_ms: Option<i64>,
     /// When it was last active, background work included.
     pub last_activity_ms: i64,
-    /// The session it is a side chat of, if it is one.
-    pub side_chat_of: Option<SessionId>,
+    pub role: SessionRole,
     /// The agent that started it, when one did; it may be gone since.
     pub parent: Option<SessionId>,
     /// The model chosen for its lead, if one was.
@@ -545,9 +545,11 @@ pub fn is_live(s: &SessionSummary) -> bool {
 
 pub(super) fn agent_title(s: &SessionSummary) -> String {
     // A side chat goes by what it is, whatever it asked.
-    match s.side_chat_of {
-        Some(_) => SIDE_CHAT.to_owned(),
-        None => session_name(s.title.as_deref()),
+    match s.role {
+        SessionRole::SideChat { .. } => SIDE_CHAT.to_owned(),
+        SessionRole::Ordinary {} | SessionRole::AutomationRun {} => {
+            session_name(s.title.as_deref())
+        }
     }
 }
 
@@ -592,7 +594,7 @@ impl AgentRow {
             created_ms: s.created_ms,
             changed_ms: s.changed_ms,
             last_activity_ms: s.last_activity_ms,
-            side_chat_of: s.side_chat_of,
+            role: s.role,
             parent: s.parent,
             model: s.model.clone(),
             subagents: s.subagents.clone(),
@@ -790,7 +792,7 @@ impl SidebarModel {
                 Row::WorktreeMerge(m) => {
                     merges.insert(m.id, m.clone());
                 }
-                Row::Session(s) if reuse.is_some() && s.side_chat_of.is_none() && !is_live(s) => {}
+                Row::Session(s) if reuse.is_some() && s.role.is_ordinary() && !is_live(s) => {}
                 Row::Session(s) => sessions.push(s),
                 Row::Terminal(t) if t.kind == TerminalKind::Shell => terminals.push(t),
                 Row::Terminal(t) if t.kind == TerminalKind::Popup => popups.push(t),
@@ -852,7 +854,7 @@ impl SidebarModel {
         sessions.sort_by_key(|s| (s.created_ms, s.id));
         let mut other = Vec::new();
         let mut archived = Vec::new();
-        let mut side_chats = Vec::new();
+        let mut unlisted = Vec::new();
         let origins: BTreeMap<_, _> = projects
             .values()
             .flat_map(|p| {
@@ -882,8 +884,8 @@ impl SidebarModel {
                 .or_else(|| origins.get(&s.id).map(|w| &w.project))
                 .and_then(|p| projects.get_mut(p))
             else {
-                if s.side_chat_of.is_some() {
-                    side_chats.push(row);
+                if !s.role.is_ordinary() {
+                    unlisted.push(row);
                 } else if is_live(s) {
                     other.push(row);
                 } else {
@@ -905,7 +907,7 @@ impl SidebarModel {
                 path: w.path.clone(),
             });
             match worktree {
-                _ if s.side_chat_of.is_some() => side_chats.push(row),
+                _ if !s.role.is_ordinary() => unlisted.push(row),
                 _ if !is_live(s) => archived.push(row),
                 Some(w) => w.agents.push(row),
                 None => project.loose.push(row),
@@ -971,7 +973,7 @@ impl SidebarModel {
             global_popups,
             command_popups,
             archived: reuse.cloned().unwrap_or_else(|| Archived::new(archived)),
-            side_chats,
+            unlisted,
             daemon,
             harnesses,
             profiles,
@@ -1073,7 +1075,7 @@ impl SidebarModel {
                 .filter(|p| !ours(p))
                 .map(|p| p.id.clone())
                 .collect(),
-            sessions: (self.agents().chain(&self.archived).chain(&self.side_chats))
+            sessions: (self.agents().chain(&self.archived).chain(&self.unlisted))
                 .filter(|a| !mine(a))
                 .map(|a| a.id)
                 .collect(),
@@ -1110,7 +1112,7 @@ impl SidebarModel {
             } else {
                 Archived::new(self.archived.iter().filter(mine).cloned().collect())
             },
-            side_chats: self.side_chats.iter().filter(mine).cloned().collect(),
+            unlisted: self.unlisted.iter().filter(mine).cloned().collect(),
             daemon: self.daemon.clone(),
             harnesses: self
                 .profile(active)
@@ -1182,7 +1184,7 @@ impl SidebarModel {
         let agents = (self.projects.iter_mut())
             .flat_map(|p| (p.worktrees.iter_mut().flat_map(|w| &mut w.agents)).chain(&mut p.loose))
             .chain(&mut self.other)
-            .chain(&mut self.side_chats);
+            .chain(&mut self.unlisted);
         for agent in agents {
             agent.underway = sessions.contains(&agent.id);
         }
@@ -1196,17 +1198,18 @@ impl SidebarModel {
             .chain(&self.other)
     }
 
-    /// A session's row, listed, archived or a side chat.
+    /// A session's row, in a list or not.
     pub fn agent(&self, id: SessionId) -> Option<&AgentRow> {
         self.agents()
             .find(|a| a.id == id)
             .or_else(|| self.archived.get(id))
-            .or_else(|| self.side_chats.iter().find(|a| a.id == id))
+            .or_else(|| self.unlisted.iter().find(|a| a.id == id))
     }
 
     /// The side chats of `parent` not archived, oldest first.
     pub fn side_chats_of(&self, parent: SessionId) -> impl Iterator<Item = &AgentRow> {
-        (self.side_chats.iter()).filter(move |a| a.side_chat_of == Some(parent) && !a.archived())
+        (self.unlisted.iter())
+            .filter(move |a| a.role.side_chat_of() == Some(parent) && !a.archived())
     }
 
     /// Where an agent works, as its pane's header names it: its project's
@@ -1440,7 +1443,8 @@ pub(crate) mod tests {
     pub(crate) fn session(n: u8, cwd: &str, project: Option<&str>, status: SessionStatus) -> Row {
         Row::Session(SessionSummary {
             parent: None,
-            side_chat_of: None,
+            role: Default::default(),
+            run_of: None,
             profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
@@ -2075,7 +2079,7 @@ pub(crate) mod tests {
         let side_chat = |n: u8, cwd: &str, project: Option<&str>, archived: bool| {
             let mut row = session(n, cwd, project, SessionStatus::Working {});
             if let Row::Session(s) = &mut row {
-                s.side_chat_of = Some(id(1));
+                s.role = SessionRole::SideChat { of: id(1) };
                 s.disposition = archived.then_some(Disposition::Archived { since_ms: 0 });
             }
             row
@@ -2097,13 +2101,48 @@ pub(crate) mod tests {
         assert_eq!(listed, [id(1)], "only the parent is listed");
         for scoped in [&model, &model.scoped("")] {
             let found = scoped.agent(id(2)).expect("a side chat is found");
-            assert_eq!(found.side_chat_of, Some(id(1)));
+            assert_eq!(found.role, SessionRole::SideChat { of: id(1) });
             assert_eq!(found.title, SIDE_CHAT);
             assert!(scoped.agent(id(3)).is_some());
             assert!(scoped.agent(id(4)).is_some(), "archived too");
             let open: Vec<_> = scoped.side_chats_of(id(1)).map(|a| a.id).collect();
             assert_eq!(open, [id(2), id(3)], "the parent's, archived aside");
             assert!(scoped.side_chats_of(id(2)).next().is_none());
+        }
+    }
+
+    #[test]
+    fn automation_runs_are_in_no_list_or_count_but_are_found() {
+        let run = |n: u8, cwd: &str, project: Option<&str>, archived: bool| {
+            let mut row = session(n, cwd, project, SessionStatus::Working {});
+            if let Row::Session(s) = &mut row {
+                s.role = SessionRole::AutomationRun {};
+                s.title = Some("Nightly check".into());
+                s.disposition = archived.then_some(Disposition::Archived { since_ms: 0 });
+            }
+            row
+        };
+        let rows = vec![
+            project("p1", "alpha", "/a"),
+            worktree("p1", "/a", Some("main"), true),
+            session(1, "/a", Some("p1"), SessionStatus::Idle {}),
+            run(2, "/a", Some("p1"), false),
+            run(3, "/elsewhere", None, false),
+            run(4, "/a", Some("p1"), true),
+        ];
+        let model = SidebarModel::build(&rows);
+        for scoped in [&model, &model.scoped("")] {
+            let listed: Vec<_> = (scoped.agents().chain(&scoped.archived))
+                .map(|a| a.id)
+                .collect();
+            assert_eq!(listed, [id(1)]);
+            assert_eq!(scoped.counts("").1, 1);
+            for n in [2, 3, 4] {
+                let found = scoped.agent(id(n)).expect("a run is found");
+                assert_eq!(found.role, SessionRole::AutomationRun {});
+                assert_eq!(found.title, "Nightly check");
+            }
+            assert!(scoped.side_chats_of(id(1)).next().is_none());
         }
     }
 

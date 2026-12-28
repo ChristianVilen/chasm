@@ -49,55 +49,103 @@ pub fn upstream(
     branch: &str,
     deadline: Instant,
 ) -> Result<Option<Upstream>, String> {
+    copies(tools, dir, branch, deadline)?.upstream()
+}
+
+/// A local branch and `origin`'s branch of its name, read in one call: every
+/// refresh of a project's worktrees asks for them.
+struct Copies {
+    out: String,
+    local: String,
+    origin: String,
+}
+
+fn copies(tools: &Tools, dir: &Path, branch: &str, deadline: Instant) -> Result<Copies, String> {
     let local = format!("refs/heads/{branch}");
-    let format = "--format=%(refname)%00%(upstream)%00%(upstream:remotename)%00\
+    let origin = format!("refs/remotes/origin/{branch}");
+    let format = "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00\
                   %(upstream:remoteref)%00%(upstream:track,nobracket)";
-    let out = git(tools, dir, &["for-each-ref", format, &local], &[], deadline)?;
-    let out = String::from_utf8_lossy(trim_newline(&out)).into_owned();
-    // A pattern also matches what is below it, as `a/b` for `a`.
-    let Some(line) = out.lines().find(|l| l.split('\0').next() == Some(&*local)) else {
-        return Ok(None);
-    };
-    let fields: Vec<&str> = line.split('\0').collect();
-    let [_, reference, remote, theirs, track] = fields[..] else {
-        return Err(format!("for-each-ref printed {line:?}"));
-    };
-    let Some(theirs) = theirs.strip_prefix("refs/heads/") else {
-        return Ok(None);
-    };
-    // A local branch's remote is ".".
-    if reference.is_empty() || remote.is_empty() || remote == "." {
-        return Ok(None);
+    let args = ["for-each-ref", format, &local, &origin];
+    let out = git(tools, dir, &args, &[], deadline)?;
+    Ok(Copies {
+        out: String::from_utf8_lossy(&out).into_owned(),
+        local,
+        origin,
+    })
+}
+
+impl Copies {
+    /// The fields of the ref `name`. A pattern also matches what is below
+    /// it, as `a/b` for `a`.
+    fn fields(&self, name: &str) -> Option<Vec<&str>> {
+        (self.out.lines())
+            .map(|line| line.split('\0').collect::<Vec<_>>())
+            .find(|fields| fields[0] == name)
     }
-    let count = |word: &str| {
-        (track.split(", "))
-            .find_map(|part| part.strip_prefix(word)?.trim().parse().ok())
-            .unwrap_or(0)
-    };
-    Ok(Some(Upstream {
-        of: Tracked {
-            remote: remote.to_owned(),
-            branch: theirs.to_owned(),
-            reference: reference.to_owned(),
-        },
-        gone: track == "gone",
-        ahead: count("ahead "),
-        behind: count("behind "),
-    }))
+
+    fn commit(&self, name: &str) -> Option<&str> {
+        self.fields(name)?.get(1).copied()
+    }
+
+    fn upstream(&self) -> Result<Option<Upstream>, String> {
+        let Some(fields) = self.fields(&self.local) else {
+            return Ok(None);
+        };
+        let [_, _, reference, remote, theirs, track] = fields[..] else {
+            return Err(format!("for-each-ref printed {fields:?}"));
+        };
+        let Some(theirs) = theirs.strip_prefix("refs/heads/") else {
+            return Ok(None);
+        };
+        // A local branch's remote is ".".
+        if reference.is_empty() || remote.is_empty() || remote == "." {
+            return Ok(None);
+        }
+        let count = |word: &str| {
+            (track.split(", "))
+                .find_map(|part| part.strip_prefix(word)?.trim().parse().ok())
+                .unwrap_or(0)
+        };
+        Ok(Some(Upstream {
+            of: Tracked {
+                remote: remote.to_owned(),
+                branch: theirs.to_owned(),
+                reference: reference.to_owned(),
+            },
+            gone: track == "gone",
+            ahead: count("ahead "),
+            behind: count("behind "),
+        }))
+    }
 }
 
 /// The commit of the remote's copy of local branch `branch`, if that has
-/// commits the branch lacks.
+/// commits the branch lacks. For one that tracks none, that is `origin`'s
+/// branch of its name.
 pub fn unmerged(
     tools: &Tools,
     dir: &Path,
     branch: &str,
     deadline: Instant,
 ) -> Result<Option<String>, String> {
-    let Some(upstream) = upstream(tools, dir, branch, deadline)?.filter(|u| u.behind > 0) else {
+    let copies = copies(tools, dir, branch, deadline)?;
+    if let Some(upstream) = copies.upstream()? {
+        return match upstream.behind {
+            0 => Ok(None),
+            _ => tip(tools, dir, &upstream.of, deadline).map(Some),
+        };
+    }
+    let (Some(ours), Some(theirs)) = (copies.commit(&copies.local), copies.commit(&copies.origin))
+    else {
         return Ok(None);
     };
-    tip(tools, dir, &upstream.of, deadline).map(Some)
+    if ours == theirs {
+        return Ok(None);
+    }
+    let range = format!("{ours}..{theirs}");
+    let args = ["rev-list", "--count", &range];
+    let lacks = git(tools, dir, &args, &[], deadline)?;
+    Ok((trim_newline(&lacks) != b"0").then(|| theirs.to_owned()))
 }
 
 /// The commit of the remote's branch `of`, as last fetched.

@@ -279,7 +279,7 @@ impl Shell {
             }
             Cmd::RenameSession => match self.chat_in_view() {
                 Some(id) => match self.model.agent(id) {
-                    Some(a) if a.side_chat_of.is_some() => why("A side chat keeps its name."),
+                    Some(a) if a.role.is_side_chat() => why("A side chat keeps its name."),
                     Some(_) => None,
                     None => why("No session is shown to rename."),
                 },

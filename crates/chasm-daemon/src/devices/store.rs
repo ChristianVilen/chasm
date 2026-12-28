@@ -382,6 +382,13 @@ pub(super) fn asks(db: &Connection) -> Result<Vec<Ask>> {
         .collect()
 }
 
+/// Whether `session` waits for control of a device, whose answer will prompt
+/// it.
+pub(crate) fn awaits_control(db: &Connection, session: &str) -> Result<bool> {
+    db.prepare_cached("SELECT 1 FROM device_asks WHERE session_id = ?1")?
+        .exists([session])
+}
+
 /// Forgets the device's request, only `session`'s if given. Whether there
 /// was one.
 pub(super) fn forget_ask(db: &Connection, device: &str, session: Option<&str>) -> Result<bool> {

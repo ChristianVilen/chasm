@@ -93,6 +93,16 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::DismissRunaway { .. }
         | Action::StopProcesses { .. }
         | Action::StopJob { .. }
+        | Action::AddAutomation { .. }
+        | Action::ChangeAutomation { .. }
+        | Action::PauseAutomation { .. }
+        | Action::RunAutomation { .. }
+        | Action::DeleteAutomation { .. }
+        | Action::UndoDeleteAutomation { .. }
+        | Action::MarkAutomationRunSeen { .. }
+        | Action::MarkAutomationNoticesTold { .. }
+        | Action::StopAutomationRun { .. }
+        | Action::ReportAutomation { .. }
         | Action::Device(_)
         | Action::SetUiState { .. }
         | Action::SetDisplayState { .. }
@@ -192,6 +202,16 @@ pub(super) fn route(action: &Action) -> Route<'_> {
             start_us: *start_us,
         },
         Action::StopProcesses { .. } => Route::StopProcesses,
+        Action::AddAutomation { .. }
+        | Action::ChangeAutomation { .. }
+        | Action::PauseAutomation { .. }
+        | Action::RunAutomation { .. }
+        | Action::DeleteAutomation { .. }
+        | Action::UndoDeleteAutomation { .. }
+        | Action::MarkAutomationRunSeen { .. }
+        | Action::MarkAutomationNoticesTold { .. }
+        | Action::StopAutomationRun { .. }
+        | Action::ReportAutomation { .. } => Route::Detached(crate::automation::act),
         Action::StopJob { .. } => Route::Detached(|shared, id, action| {
             crate::stop_job::stop(shared, id, action).map(|()| None)
         }),

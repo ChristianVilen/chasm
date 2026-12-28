@@ -20,7 +20,8 @@ use chasm_core::clock::now_ms;
 pub enum WatchCmd {
     /// Add a watch, as JSON: it runs from now on, its first check at once,
     /// and wakes the agent when it finds a match. Prints its ID, or what is
-    /// wrong with it, and then adds nothing
+    /// wrong with it, and then adds nothing. For a standing job that starts a
+    /// new agent each time, see `chasm automation add`
     // Older guides name it `propose`.
     #[command(alias = "propose")]
     Add {

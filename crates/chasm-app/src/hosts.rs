@@ -2743,7 +2743,8 @@ mod tests {
                     | ClientMsg::StatusFocus { .. }
                     | ClientMsg::WatchJobs { .. }
                     | ClientMsg::Showing { .. }
-                    | ClientMsg::BrowserReply { .. } => {}
+                    | ClientMsg::BrowserReply { .. }
+                    | ClientMsg::MachineReply { .. } => {}
                 }
             }
         }

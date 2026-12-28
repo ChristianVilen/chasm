@@ -60,7 +60,7 @@ impl Shell {
             LinkFrom::Changes => self.chat_in_view()?,
         };
         let row = self.all.agent(session)?;
-        let owner = match row.side_chat_of {
+        let owner = match row.role.side_chat_of() {
             Some(parent) => self.all.agent(parent)?,
             None => row,
         };

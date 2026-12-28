@@ -206,7 +206,11 @@
               "id": "01JEB6S0000000000000000003",
               "harness": "Claude",
               "cwd": "/tmp/x",
-              "side_chat_of": "01JEB6S0000000000000000002",
+              "role": {
+                "SideChat": {
+                  "of": "01JEB6S0000000000000000002"
+                }
+              },
               "status": {
                 "Ended": {
                   "outcome": {
@@ -228,6 +232,13 @@
           {
             "Session": {
               "id": "01JEB6S0000000000000000004",
+              "role": {
+                "AutomationRun": {}
+              },
+              "run_of": {
+                "automation": "01KDFP7Q8R9S0T1V2W3X4Y5Z60",
+                "run": "01KDFP7Q8R9S0T1V2W3X4Y5Z61"
+              },
               "harness": "Claude",
               "cwd": "/tmp/x",
               "status": {

@@ -171,9 +171,7 @@ impl Shell {
                 Err(e) => why(Err(e)),
             },
             Cmd::MoveToWorktree => match self.live_agent() {
-                Ok(row) if row.side_chat_of.is_some() => {
-                    why(Err("A side chat moves with its chat."))
-                }
+                Ok(row) if row.role.is_side_chat() => why(Err("A side chat moves with its chat.")),
                 Ok(row) => self.unavailable(row, cx).or_else(|| {
                     let blocked = self.move_blocked(row)?;
                     Some(format!("The session can't move now: {blocked}."))

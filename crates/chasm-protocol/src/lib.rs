@@ -63,6 +63,7 @@
 //!   won't accept.
 
 mod action;
+mod automation;
 pub mod ctl;
 mod device;
 mod device_source;
@@ -75,6 +76,7 @@ pub mod interaction;
 mod jobs;
 pub mod layout;
 mod live;
+mod machines;
 mod msg;
 pub mod pane;
 pub mod queue;
@@ -90,6 +92,7 @@ mod watch;
 pub mod wire;
 
 pub use action::*;
+pub use automation::*;
 pub use chasm_model::{
     self as model, ActionId, DividerId, Harness, InstanceId, PaneId, RunSeq, SessionId, TerminalId,
     WindowId,
@@ -103,6 +106,7 @@ pub use impact::*;
 pub use index::*;
 pub use jobs::*;
 pub use live::*;
+pub use machines::*;
 pub use msg::*;
 pub use remote::*;
 pub use schedule::*;
@@ -120,4 +124,4 @@ pub use watch::*;
 /// and refuses a `Hello` whose range lacks it, so a client built for
 /// another version is stopped at the handshake instead of failing on rows
 /// it can't decode.
-pub const PROTOCOL: u16 = 161;
+pub const PROTOCOL: u16 = 162;

@@ -199,7 +199,8 @@ mod tests {
     fn session(reason: &AttentionReason) -> SessionSummary {
         SessionSummary {
             parent: None,
-            side_chat_of: None,
+            role: Default::default(),
+            run_of: None,
             profile: "work".into(),
             harness: Harness::Claude,
             approvals: Default::default(),

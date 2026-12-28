@@ -246,6 +246,58 @@ pub enum Action {
         session: SessionId,
         heartbeat: String,
     },
+    /// Adds an automation, active at once ([`Created::Automation`]). Its ID
+    /// is the action's. Rejected as `BadAutomation` for one chasmd can't
+    /// take: a schedule that never falls due, say, or a harness that can't
+    /// start.
+    AddAutomation {
+        automation: Box<crate::NewAutomation>,
+    },
+    /// Changes an automation ([`Created::Automation`]). A run going keeps
+    /// what it started with. With `base`, the `rev` the change was made
+    /// from, it is rejected as `AutomationChanged` once that is another.
+    ChangeAutomation {
+        automation: crate::AutomationId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<ActionId>,
+        change: Box<crate::AutomationChange>,
+    },
+    /// Stops an automation's schedule, or goes on with it from now
+    /// ([`Created::Automation`]). A run going isn't stopped.
+    PauseAutomation {
+        automation: crate::AutomationId,
+        paused: bool,
+    },
+    /// Starts a run now, paused or not ([`Created::AutomationRun`]). While
+    /// a run holds up the next, it starts none and names that one.
+    RunAutomation { automation: crate::AutomationId },
+    /// Hides an automation and ends its schedule. A little later its runs
+    /// and their chats are deleted with it, until when
+    /// `UndoDeleteAutomation` brings all of it back.
+    DeleteAutomation { automation: crate::AutomationId },
+    /// Undoes a `DeleteAutomation`; `Expired` once it was carried out.
+    UndoDeleteAutomation { automation: crate::AutomationId },
+    /// The user opened an automation's run, which no longer counts as a
+    /// finding. Nothing changes for one that goes on: how it ends is news.
+    MarkAutomationRunSeen { run: crate::AutomationRunId },
+    /// The user was told the automation's notices `notices`, by
+    /// [`AutomationNotice::seq`](crate::AutomationNotice::seq), each with
+    /// the earlier ones of its kind.
+    MarkAutomationNoticesTold {
+        automation: crate::AutomationId,
+        notices: Vec<i64>,
+    },
+    /// Stops a run that goes on, and all it waits for: it ends as stopped,
+    /// whatever its agent reported, and the next may start. Nothing changes
+    /// for one that ended.
+    StopAutomationRun { run: crate::AutomationRunId },
+    /// What the agent of `session`, the chat of an automation's run, says
+    /// came of the run. The last one before the run is over counts.
+    ReportAutomation {
+        session: SessionId,
+        kind: crate::ReportKind,
+        text: String,
+    },
     /// Adds a watch of `session` from `proposal` ([`Created::Watch`]). It
     /// is active at once and checks right away. Rejected as `BadWatch`,
     /// adding nothing, for a proposal chasmd can't take or run: a program
@@ -1142,7 +1194,7 @@ pub enum Action {
     },
     /// Starts a side chat of `session` and asks it `question`: a session of
     /// its own in `session`'s directory, with
-    /// [`side_chat_of`](crate::SessionSummary::side_chat_of) set, that
+    /// [`role`](crate::SessionSummary::role) `SideChat`, that
     /// continues the conversation up to `session`'s last finished reply,
     /// outside any turn it is running (whose digest its first prompt
     /// carries), and is headed by a
@@ -1403,6 +1455,18 @@ pub enum Created {
     Restored {
         waking: u32,
     },
+    /// The automation as an `AddAutomation`, `ChangeAutomation` or
+    /// `PauseAutomation` left it.
+    Automation {
+        automation: Box<crate::AutomationRow>,
+    },
+    /// The run a `RunAutomation` started, or the one that keeps it from
+    /// starting another, with why.
+    AutomationRun {
+        run: crate::AutomationRunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<Box<crate::AutomationHold>>,
+    },
     /// The heartbeat an `AddHeartbeat` made.
     Heartbeat {
         id: String,
@@ -1571,6 +1635,13 @@ pub enum Rejection {
     BadProjectIcon {
         reason: String,
     },
+    /// An automation can't be saved, or a run's result taken, for `reason`.
+    BadAutomation {
+        reason: String,
+    },
+    /// An automation was changed since the `base` of a `ChangeAutomation`,
+    /// which changed nothing.
+    AutomationChanged {},
     /// A heartbeat can't be added, for `reason`.
     BadHeartbeat {
         reason: String,

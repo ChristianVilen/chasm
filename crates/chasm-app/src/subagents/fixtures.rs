@@ -503,6 +503,7 @@ impl Scene {
             ci_notices: Vec::new(),
             watches: Vec::new(),
             findings: Vec::new(),
+            automations: Vec::new(),
             findings_older: false,
             catalog: None,
             speed: Default::default(),
@@ -517,7 +518,8 @@ impl Scene {
         let waits = !self.live.open_requests.is_empty();
         SessionSummary {
             parent: None,
-            side_chat_of: None,
+            role: Default::default(),
+            run_of: None,
             profile: String::new(),
             harness: chasm_model::Harness::Claude,
             approvals: Default::default(),

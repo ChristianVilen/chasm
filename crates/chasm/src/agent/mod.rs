@@ -21,9 +21,11 @@ use chasm_protocol::{
 use clap::{Args, Subcommand};
 
 pub mod address;
+pub mod automation;
 mod create;
 pub mod digest;
 mod heartbeat;
+mod machines;
 mod watch;
 #[derive(clap::Subcommand)]
 pub enum Ci {
@@ -883,7 +885,20 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             }
         }
         Command::Restore { agent } => {
-            let agent = ctx.resolve(&agent)?;
+            let agent = match ctx.resolve(&agent) {
+                Ok(agent) => agent,
+                Err(e) => {
+                    // chasmd knows of a run's chat that is deleted.
+                    if let Ok(session) = agent.parse()
+                        && let ActResult::Rejected {
+                            reason: reason @ Rejection::BadAutomation { .. },
+                        } = ctx.chasmd.act(Action::Restore { session })?
+                    {
+                        bail!("{}", rejection(&reason));
+                    }
+                    return Err(e);
+                }
+            };
             restore(&mut ctx, &agent)?;
             ctx.refresh()?;
             println!("restored as {}", ctx.agent(agent.id())?.address);

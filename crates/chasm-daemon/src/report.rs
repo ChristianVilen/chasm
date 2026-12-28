@@ -124,7 +124,7 @@ pub const WAKE_UP_WAIT: Duration = Duration::from_secs(10 * 60);
 pub const WAKE_GRACE: Duration = Duration::from_secs(60);
 
 /// [`WAKE_GRACE`], or what a test shortens it to, in milliseconds.
-fn wake_grace() -> i64 {
+pub(crate) fn wake_grace() -> i64 {
     static GRACE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     let grace =
         GRACE.get_or_init(|| crate::test_time::or_env("CHASM_TEST_WAKE_GRACE_MS", WAKE_GRACE));
@@ -679,7 +679,7 @@ fn key(what: &What, action: ActionId) -> String {
 }
 
 /// The key of the report of the end of `turn` on the prompt `action`.
-fn end_key(turn: TurnId, action: ActionId) -> String {
+pub(crate) fn end_key(turn: TurnId, action: ActionId) -> String {
     format!("end:{action}:{}.{}", turn.run.0, turn.n)
 }
 
@@ -1246,6 +1246,7 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<Msg>) {
                 watch.pass(&shared);
                 for session in settled {
                     crate::worktree::agent_done(&shared, session);
+                    crate::automation::over::agent_done(&shared, session);
                 }
             }
         });

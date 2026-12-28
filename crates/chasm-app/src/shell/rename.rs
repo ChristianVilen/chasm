@@ -110,7 +110,7 @@ impl Shell {
         let side_chat = self
             .model
             .agent(session)
-            .is_some_and(|a| a.side_chat_of.is_some());
+            .is_some_and(|a| a.role.is_side_chat());
         (!side_chat).then_some(session)
     }
 
@@ -264,7 +264,7 @@ impl Shell {
         if self
             .model
             .agent(session)
-            .is_none_or(|a| a.side_chat_of.is_some())
+            .is_none_or(|a| a.role.is_side_chat())
         {
             return;
         }

@@ -1,0 +1,100 @@
+{
+  "FetchResult": {
+    "req": 16,
+    "body": {
+      "Ok": {
+        "Automation": {
+          "automation": {
+            "row": {
+              "id": "01KDFP7Q8R9S0T1V2W3X4Y5Z60",
+              "name": "App crashes",
+              "project": "p1",
+              "profile": "personal",
+              "place": "Checkout",
+              "repeat": {
+                "cron": "0 9 * * *"
+              },
+              "harness": "Claude",
+              "mode": "Auto",
+              "model": "opus",
+              "effort": "medium",
+              "created_ms": 1766700000000,
+              "rev": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0",
+              "failing": {
+                "code": "unable",
+                "since_ms": 1766600000000,
+                "times": 3
+              },
+              "paused": {
+                "FolderGone": {
+                  "path": "/w"
+                }
+              },
+              "runs_rev": 57
+            },
+            "prompt": "Check for new crashes.",
+            "runs": [
+              {
+                "id": "01KDFQ2M3N4P5Q6R7S8T9V0W11",
+                "due_ms": 1766826000000,
+                "n": 40,
+                "begun_ms": 1766844720000,
+                "late": "Asleep",
+                "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+                "skipped": 1,
+                "overrun_ms": 1766912400000
+              },
+              {
+                "id": "01KDFQ2M3N4P5Q6R7S8T9V0W10",
+                "due_ms": 1766739600000,
+                "n": 39,
+                "begun_ms": 1766739600120,
+                "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+                "outcome": {
+                  "Reported": {
+                    "kind": "Quiet",
+                    "text": "no new crashes"
+                  }
+                },
+                "ended_ms": 1766739900000
+              },
+              {
+                "id": "01KDFQ2M3N4P5Q6R7S8T9V0W09",
+                "n": 38,
+                "begun_ms": 1766650000000,
+                "late": "Down",
+                "outcome": {
+                  "Failed": {
+                    "code": "folder_gone",
+                    "message": "the project's folder /w is gone"
+                  }
+                },
+                "ended_ms": 1766650000100,
+                "seen": true
+              },
+              {
+                "id": "01KDFQ2M3N4P5Q6R7S8T9V0W08",
+                "n": 37,
+                "begun_ms": 1766640000000,
+                "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+                "outcome": {
+                  "Stopped": {}
+                },
+                "ended_ms": 1766640000100,
+                "worktree": "/home/u/app__worktrees/auto-fix-dec-1",
+                "branch": "auto/fix/dec-1",
+                "left": {
+                  "Unknown": {
+                    "reason": "it has no commit"
+                  }
+                },
+                "waits": true
+              }
+            ],
+            "more": true
+          }
+        }
+      }
+    }
+  }
+}

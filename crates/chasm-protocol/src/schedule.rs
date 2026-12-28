@@ -1,6 +1,6 @@
 //! Heartbeats: prompts chasm sends a session on a clock.
 
-use chrono::TimeZone;
+use chrono::{Offset, TimeZone};
 use serde::{Deserialize, Serialize};
 
 /// When a heartbeat wakes its session.
@@ -110,23 +110,71 @@ pub fn lower_first(s: &str) -> String {
         .map_or_else(String::new, |c| c.to_lowercase().chain(chars).collect())
 }
 
-/// Parses a standard 5-field cron expression (or a nickname such as
-/// `@daily`), refusing one that never matches: why, if it can't be one.
-pub fn parse_cron(expr: &str) -> Result<croner::Cron, String> {
-    let cron = croner::parser::CronParser::builder()
+fn parser() -> croner::parser::CronParser {
+    croner::parser::CronParser::builder()
         .seconds(croner::parser::Seconds::Disallowed)
         .year(croner::parser::Year::Disallowed)
         // Every time named, wildcard or not, comes once in an hour the
         // clock repeats and just after the change in one it skips.
         .fixed_time_rule(croner::parser::FixedTimeRule::All)
         .build()
-        .parse(expr.trim())
-        .map_err(|e| format!("not a 5-field cron expression ({e})"))?;
+}
+
+/// What is wrong with one of five fields, if one of them alone can't be
+/// read: "the hour is 0 to 23, not “25”".
+pub fn cron_fault(expr: &str) -> Option<String> {
+    const FIELDS: [(&str, u32, u32); 5] = [
+        ("minute", 0, 59),
+        ("hour", 0, 23),
+        ("day of the month", 1, 31),
+        ("month", 1, 12),
+        ("day of the week", 0, 7),
+    ];
+    let typed: Vec<&str> = expr.split_whitespace().collect();
+    if typed.len() != FIELDS.len() {
+        return None;
+    }
+    (typed.iter().zip(FIELDS).enumerate()).find_map(|(at, (field, (name, min, max)))| {
+        let mut alone = ["*"; 5];
+        alone[at] = field;
+        let why = parser().parse(&alone.join(" ")).err()?;
+        // A step isn't one of the values.
+        let outside = (field.split(','))
+            .filter_map(|part| part.split('/').next())
+            .flat_map(|part| part.split('-'))
+            .filter_map(|n| n.parse::<u32>().ok())
+            .any(|n| !(min..=max).contains(&n));
+        Some(match outside {
+            true => format!("the {name} is {min} to {max}, not “{field}”"),
+            false => format!(
+                "the {name} can’t be “{field}”: {}",
+                reason(&why.to_string())
+            ),
+        })
+    })
+}
+
+/// What the parser said, as part of a sentence.
+fn reason(why: &str) -> &str {
+    why.trim_start_matches("Invalid pattern: ")
+        .trim_end_matches('.')
+}
+
+/// Parses a standard 5-field cron expression (or a nickname such as
+/// `@daily`), refusing one that never matches: why, if it can't be one.
+pub fn parse_cron(expr: &str) -> Result<croner::Cron, String> {
+    let cron = parser().parse(expr.trim()).map_err(|e| {
+        cron_fault(expr).unwrap_or_else(|| {
+            let why = e.to_string();
+            let why = reason(&why);
+            format!("not a 5-field cron expression, such as \"0 9 * * 1-5\" for weekdays at 9:00 ({why})")
+        })
+    })?;
     // Any time zone settles whether it ever matches.
     let from = chrono::Utc.timestamp_millis_opt(0).single();
     match from.map(|t| cron.find_next_occurrence(&t, false)) {
         Some(Ok(_)) => Ok(cron),
-        _ => Err("the cron expression never matches".into()),
+        _ => Err("the cron expression never matches: no date has that day and month".into()),
     }
 }
 
@@ -191,6 +239,21 @@ pub fn cron_words(expr: &str) -> Option<String> {
         });
     }
     let minute: u32 = minute.parse().ok().filter(|m| *m < 60)?;
+    if let Some(step) = hour.strip_prefix("*/")
+        && (dom, dow) == ("*", "*")
+    {
+        // Nor does one that doesn't divide the day.
+        let step: u32 = step.parse().ok().filter(|s| *s > 0 && 24 % s == 0)?;
+        let every = match step {
+            1 => "Every hour".to_owned(),
+            s => format!("Every {s} hours"),
+        };
+        return Some(match (step, minute) {
+            (1, 0) => "Every hour on the hour".into(),
+            (_, 0) => every,
+            (_, m) => format!("{every} at :{m:02}"),
+        });
+    }
     if hour == "*" {
         if dom != "*" || dow != "*" {
             return None;
@@ -200,8 +263,17 @@ pub fn cron_words(expr: &str) -> Option<String> {
             m => format!("Every hour at :{m:02}"),
         });
     }
-    let hour: u32 = hour.parse().ok().filter(|h| *h < 24)?;
-    let time = format!("{hour}:{minute:02}");
+    // Up to four times of day; more say less than the expression does.
+    let mut hours = (hour.split(','))
+        .map(|h| h.parse::<u32>().ok().filter(|h| *h < 24))
+        .collect::<Option<Vec<_>>>()?;
+    hours.sort_unstable();
+    hours.dedup();
+    if hours.len() > 4 {
+        return None;
+    }
+    let times = hours.iter().map(|h| format!("{h}:{minute:02}"));
+    let time = listed(times.collect())?;
     match (dom, dow) {
         ("*", "*") => Some(format!("Every day at {time}")),
         ("*", dow) => Some(format!("{} at {time}", days_words(dow)?)),
@@ -265,16 +337,24 @@ fn days_words(field: &str) -> Option<String> {
         [d] => PLURAL[*d].into(),
         _ => {
             // Monday first.
-            let mut names: Vec<&str> = set
+            let names: Vec<&str> = set
                 .iter()
                 .map(|&d| (d + 6) % 7)
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .map(|d| PLURAL[(d + 1) % 7])
                 .collect();
-            let last = names.pop()?;
-            format!("{} and {last}", names.join(", "))
+            listed(names.into_iter().map(str::to_owned).collect())?
         }
+    })
+}
+
+/// "a", "a and b", "a, b and c". `None` for nothing.
+fn listed(mut parts: Vec<String>) -> Option<String> {
+    let last = parts.pop()?;
+    Some(match parts.is_empty() {
+        true => last,
+        false => format!("{} and {last}", parts.join(", ")),
     })
 }
 
@@ -431,6 +511,12 @@ pub mod test_zone {
     }
 }
 
+/// How far the clock in `zone` is ahead of UTC at `ms`, in seconds.
+pub fn utc_offset_s(ms: i64, zone: &impl TimeZone) -> Option<i32> {
+    let at = zone.timestamp_millis_opt(ms).single()?;
+    Some(at.offset().fix().local_minus_utc())
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_zone::{Cet, ms, utc};
@@ -539,6 +625,12 @@ mod tests {
         ] {
             assert!(parse_cron(bad).is_err(), "{bad:?}");
         }
+        assert_eq!(
+            parse_cron("0 25 * * *").unwrap_err(),
+            "the hour is 0 to 23, not “25”"
+        );
+        let step = parse_cron("0/15 * * * *").unwrap_err();
+        assert!(step.starts_with("the minute can’t be “0/15”: "), "{step}");
         assert_eq!(cron("0 0 30 2 *").next_after(0, 0, &Cet), None);
     }
 
@@ -558,6 +650,14 @@ mod tests {
             words("0 10 * * 5,1,3"),
             "Mondays, Wednesdays and Fridays at 10:00"
         );
+        assert_eq!(words("15 */2 * * *"), "Every 2 hours at :15");
+        assert_eq!(words("0 */5 * * *"), "0 */5 * * *");
+        assert_eq!(words("0 9,17 * * *"), "Every day at 9:00 and 17:00");
+        assert_eq!(
+            words("30 17,9,12 * * 1-5"),
+            "Weekdays at 9:30, 12:30 and 17:30"
+        );
+        assert_eq!(words("0 1,2,3,4,5 * * *"), "0 1,2,3,4,5 * * *");
         assert_eq!(words("0 8 1 * *"), "On the 1st of each month at 8:00");
         assert_eq!(words("0 8 22 * *"), "On the 22nd of each month at 8:00");
         assert_eq!(words("0 8 12 * *"), "On the 12th of each month at 8:00");

@@ -264,7 +264,7 @@ impl Shell {
         let worktree = worktree?;
         let agents = || {
             (self.all.agents())
-                .filter(|a| a.worktree.as_ref() == Some(worktree) && a.side_chat_of.is_none())
+                .filter(|a| a.worktree.as_ref() == Some(worktree) && a.role.is_ordinary())
         };
         let open = agents().find(|a| self.browser_open(a.id, cx));
         let latest = || agents().max_by_key(|a| a.last_activity_ms);

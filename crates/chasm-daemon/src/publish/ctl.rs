@@ -22,6 +22,9 @@ use crate::{Shared, launch, live, now_ms, resume, stop};
 /// How long a `chasm browser` call waits for the app, which answers each
 /// call well within this, or within this past the limit of one that waits.
 const BROWSER_WAIT: Duration = Duration::from_secs(30);
+/// How long a call on another machine waits for its answer. A connection
+/// that went dead is noticed in half of it.
+const MACHINE_WAIT: Duration = Duration::from_secs(45);
 /// How long `chasm browser open` waits for the app to say that it took the
 /// request, which it does before it loads anything.
 const OPEN_WAIT: Duration = Duration::from_secs(3);
@@ -72,6 +75,8 @@ enum CtlLane {
     Browser,
     /// A `Browser` call that waits for something on the page, for minutes.
     BrowserWait,
+    /// `Machines` (waits for another machine).
+    Machines,
     /// `Device` (waits for a device, up to minutes).
     Device,
     /// `Status` probe on `ctl_lifecycle` with headroom reserved for `StopRun`.
@@ -105,6 +110,7 @@ fn classify(request: &Request) -> CtlRoute {
         Request::RunScript(_) => Pooled(Scripts, Skip),
         Request::Browser(call) if call.command.wait_limit().is_some() => Pooled(BrowserWait, Skip),
         Request::Browser(_) => Pooled(Browser, Skip),
+        Request::Machines(_) => Pooled(Machines, Skip),
         Request::Device(_) => Pooled(Device, Skip),
         Request::Outbox { .. }
         | Request::CallingShell { .. }
@@ -218,6 +224,7 @@ pub fn spawn(
         CtlLane::Scripts => (&shared.pools.ctl_scripts, 0),
         CtlLane::Browser => (&shared.pools.ctl_browser, 0),
         CtlLane::BrowserWait => (&shared.pools.ctl_browser_wait, 0),
+        CtlLane::Machines => (&shared.pools.ctl_machines, 0),
         CtlLane::Device => (&shared.pools.ctl_device, 0),
         CtlLane::LifecycleStatus => (
             &shared.pools.ctl_lifecycle,
@@ -234,6 +241,7 @@ pub fn spawn(
         disconnect,
         move || match request {
             Request::Browser(call) => browser(&run_shared, call, caller),
+            Request::Machines(call) => machines(&run_shared, call),
             // An action is called off with whoever asked for it.
             Request::Device(used) => Response::Device(Box::new(crate::devices::drive(
                 &run_shared,
@@ -267,6 +275,20 @@ fn browser(shared: &Shared, request: chasm_protocol::BrowserCall, caller: Arc<Co
         Ok(Err(message)) => Response::Error(message),
         Err(RecvTimeoutError::Disconnected) => Response::Error(APP_GONE.into()),
         Err(RecvTimeoutError::Timeout) => Response::Error("the page didn't answer in time".into()),
+    }
+}
+
+/// Has the app put `call` to another machine.
+fn machines(shared: &Shared, call: Box<chasm_protocol::MachineCall>) -> Response {
+    let (reply, result) = std::sync::mpsc::channel();
+    shared.publish(GlobalMsg::MachineCall { call, reply });
+    match result.recv_timeout(MACHINE_WAIT) {
+        Ok(Ok(answer)) => Response::Machines(Box::new(answer)),
+        Ok(Err(why)) => Response::Error(why),
+        Err(RecvTimeoutError::Disconnected) => {
+            Response::Error("the connection to the Chasm app broke before it answered".into())
+        }
+        Err(RecvTimeoutError::Timeout) => Response::Error("no answer came in time".into()),
     }
 }
 
@@ -308,7 +330,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 Err(RecvTimeoutError::Timeout) => Response::BrowserUnconfirmed,
             }
         }
-        Request::Browser(_) => unreachable!("answered with its connection"),
+        Request::Browser(_) | Request::Machines(_) => unreachable!("answered with its connection"),
         Request::Status => Response::Status(shared.status()),
         Request::Outbox { after, limit } => match shared.outbox(after, limit) {
             Ok(page) => Response::Outbox(page),

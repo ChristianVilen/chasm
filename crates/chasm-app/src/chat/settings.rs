@@ -1913,7 +1913,8 @@ pub(super) mod tests {
     pub(in crate::chat) fn indexed(effort: &str, title: &str) -> chasm_protocol::SessionSummary {
         chasm_protocol::SessionSummary {
             parent: None,
-            side_chat_of: None,
+            role: Default::default(),
+            run_of: None,
             profile: String::new(),
             harness: Harness::Claude,
             approvals: Default::default(),

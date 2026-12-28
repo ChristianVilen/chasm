@@ -15,7 +15,7 @@ use std::fmt;
 use std::path::Path;
 
 use chasm_model::SessionId;
-use chasm_protocol::{Disposition, ProjectId, Row, SessionSummary, WorktreeRef};
+use chasm_protocol::{Disposition, ProjectId, Row, SessionRole, SessionSummary, WorktreeRef};
 
 /// The fewest characters of an ID prefix taken as an address.
 const MIN_PREFIX: usize = 4;
@@ -39,6 +39,12 @@ impl Agent {
 
     pub fn archived(&self) -> bool {
         matches!(self.summary.disposition, Some(Disposition::Archived { .. }))
+    }
+
+    /// Whether it goes by its worktree's name. An automation's run goes by
+    /// its ID alone, so that it never changes what another is called.
+    fn by_worktree(&self) -> bool {
+        !self.archived() && self.summary.role != (SessionRole::AutomationRun {})
     }
 
     /// The worktree's directory name, which addresses it.
@@ -148,7 +154,7 @@ impl Agents {
         let addresses = addresses(&agents, &projects);
         let handles: HashSet<_> = agents
             .iter()
-            .filter(|a| !a.archived())
+            .filter(|a| a.by_worktree())
             .filter_map(Agent::handle)
             .collect();
         let mut ids: Vec<_> = agents.iter().map(|agent| agent.id().to_string()).collect();
@@ -197,7 +203,7 @@ impl Agents {
         match matches.as_slice() {
             [one] => Ok(one),
             [] => {
-                let live: Vec<&Agent> = self.agents.iter().filter(|a| !a.archived()).collect();
+                let live: Vec<&Agent> = self.agents.iter().filter(|a| a.by_worktree()).collect();
                 Err(self.unresolved(input, false, &live))
             }
             many => Err(self.unresolved(input, true, many)),
@@ -206,7 +212,12 @@ impl Agents {
 
     fn matching(&self, input: &str) -> Vec<&Agent> {
         // A prompt's mention of a session, `@session:<id>`, names it by ID.
-        let input = input.strip_prefix("@session:").unwrap_or(input);
+        // An automation's run isn't one to mention.
+        if let Some(id) = input.strip_prefix("@session:") {
+            let mut found = self.matching(id);
+            found.retain(|a| a.summary.role != (SessionRole::AutomationRun {}));
+            return found;
+        }
         let mut matches = self.by_address(input);
         let prefix = input.to_ascii_uppercase();
         if prefix.len() >= MIN_PREFIX {
@@ -256,7 +267,7 @@ impl Agents {
         }
     }
 
-    /// The agents, not archived, that `input` names as a handle: every
+    /// The agents by worktree that `input` names as a handle: every
     /// agent of the worktree unless it picks one by number.
     fn by_address(&self, input: &str) -> Vec<&Agent> {
         let (project, rest) = match input.split_once(':') {
@@ -271,7 +282,7 @@ impl Agents {
             None => (rest, None),
         };
         let mut groups: BTreeMap<(ProjectId, String), Vec<&Agent>> = BTreeMap::new();
-        for agent in self.agents.iter().filter(|a| !a.archived()) {
+        for agent in self.agents.iter().filter(|a| a.by_worktree()) {
             let Some(worktree) = &agent.summary.worktree else {
                 continue;
             };
@@ -369,7 +380,7 @@ fn addresses(
 ) -> HashMap<SessionId, String> {
     // Each worktree's agents, in creation order (`agents` is sorted).
     let mut groups: BTreeMap<(ProjectId, String), Vec<&Agent>> = BTreeMap::new();
-    for agent in agents.iter().filter(|a| !a.archived()) {
+    for agent in agents.iter().filter(|a| a.by_worktree()) {
         if let Some(w) = &agent.summary.worktree {
             groups
                 .entry((w.project.clone(), w.path.clone()))
@@ -492,7 +503,8 @@ mod tests {
     fn session(id: &str, project: &str, worktree: &str, created_ms: i64) -> SessionSummary {
         SessionSummary {
             parent: None,
-            side_chat_of: None,
+            role: Default::default(),
+            run_of: None,
             id: id.parse().unwrap(),
             harness: Harness::Claude,
             approvals: Default::default(),
@@ -610,6 +622,27 @@ mod tests {
         ]);
         assert_eq!(address(&one, A), "agent-cli");
         assert_eq!(resolved(&one, "agent-cli"), A);
+    }
+
+    #[test]
+    fn an_automations_run_goes_by_its_id_and_changes_no_other_address() {
+        let path = "/code/chasm__worktrees/agent-cli";
+        let agents = Agents::of(&[
+            project("p1", "chasm"),
+            worktree("p1", path),
+            Row::Session(SessionSummary {
+                role: SessionRole::AutomationRun {},
+                ..session(C, "p1", path, 1)
+            }),
+            Row::Session(session(A, "p1", path, 2)),
+        ]);
+        assert_eq!(address(&agents, A), "agent-cli");
+        assert_eq!(resolved(&agents, "agent-cli"), A);
+        assert_eq!(address(&agents, C), "01JEB6S0");
+        assert_eq!(resolved(&agents, C), C);
+        assert!(agents.resolve(&format!("@session:{C}")).is_err());
+        let unknown = agents.resolve("nope").unwrap_err();
+        assert_eq!(unknown.candidates.len(), 1);
     }
 
     #[test]

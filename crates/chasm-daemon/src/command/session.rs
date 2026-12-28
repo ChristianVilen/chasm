@@ -299,6 +299,9 @@ pub(super) fn decide(
         }
         Action::Restore { session } => {
             let session = session.to_string();
+            if crate::automation::over::chat_deleted(tx, &session)? {
+                return Ok(rejected(crate::automation::over::deleted_chat()));
+            }
             if !disposition::is_archived(tx, &session)? {
                 return Ok(rejected(Rejection::AlreadyResolved {}));
             }
@@ -724,7 +727,7 @@ pub(super) fn stop_agent(
         .rate_limit_rejection
         .as_ref()
         .is_some_and(|ep| ep.active_at(now));
-    if limited || (seen.is_some_and(|s| s.continuing) && crate::auto_continue::pending(live, now)) {
+    if limited || (seen.is_some_and(|s| s.continuing) && crate::auto_continue::soon(live, now)) {
         return busy(BusyReason::Turn {});
     }
     // No stop is recorded for the run, so the request is either accepted or

@@ -1254,7 +1254,8 @@ mod host_tests {
         use chasm_protocol::{AttentionReason, SessionStatus, SessionSummary};
         let row = SessionSummary {
             parent: None,
-            side_chat_of: None,
+            role: Default::default(),
+            run_of: None,
             profile: String::new(),
             harness: chasm_model::Harness::Claude,
             approvals: Default::default(),

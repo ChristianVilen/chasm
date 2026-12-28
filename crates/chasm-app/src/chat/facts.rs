@@ -7,8 +7,8 @@ use std::path::Path;
 
 use chasm_model::{AgentMode, ApprovalMode, Harness, HarnessCaps, SessionId};
 use chasm_protocol::{
-    Availability, HarnessRow, Key, ProjectId, ProjectKind, Row, SessionStatus, WorktreeOpRow,
-    WorktreeRef,
+    Availability, HarnessRow, Key, ProjectId, ProjectKind, Row, SessionRole, SessionStatus,
+    WorktreeOpRow, WorktreeRef,
 };
 
 use crate::sidebar::limit::Limit;
@@ -58,8 +58,7 @@ pub(super) struct Facts {
     pub unprompted: bool,
     /// The usage limit it waits out or that needs the user.
     pub limit: Option<Limit>,
-    /// The session it is a side chat of, if it is one.
-    pub side_chat_of: Option<SessionId>,
+    pub role: SessionRole,
     /// Whether chasmd can start each harness's agents in its profile.
     pub harnesses: Vec<HarnessRow>,
     /// When it runs with another profile's accounts than its project's:
@@ -112,7 +111,7 @@ pub(super) fn sender_name(rows: &HashMap<Key, Row>, id: SessionId) -> Option<Str
 }
 
 /// The first step back through prompts asks for this session, then its
-/// project's others, most recently active first. Their order can change
+/// project's others but automations' runs, most recently active first. Their order can change
 /// with every index update without changing anything the chat draws.
 pub(super) fn recall_sessions(rows: &HashMap<Key, Row>, session: SessionId) -> Vec<SessionId> {
     let Some(Row::Session(s)) = rows.get(&Key::Session { id: session }) else {
@@ -124,7 +123,11 @@ pub(super) fn recall_sessions(rows: &HashMap<Key, Row>, session: SessionId) -> V
     let mut others: Vec<_> = rows
         .values()
         .filter_map(|row| match row {
-            Row::Session(o) if o.id != session && o.project.as_ref() == Some(project) => {
+            Row::Session(o)
+                if o.id != session
+                    && o.project.as_ref() == Some(project)
+                    && o.role != (SessionRole::AutomationRun {}) =>
+            {
                 Some((o.last_activity_ms, o.id))
             }
             _ => None,
@@ -222,7 +225,7 @@ impl Facts {
             blank: s.status == SessionStatus::New {},
             unprompted: s.unprompted,
             limit: Limit::of_summary(s),
-            side_chat_of: s.side_chat_of,
+            role: s.role,
             harnesses: daemon,
             other_account,
             last_harness: project.and_then(|p| p.last_harness),

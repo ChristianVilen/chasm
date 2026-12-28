@@ -749,10 +749,12 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::WrongStore {} => "that request belongs to a different server".into(),
         Rejection::BadAttachment { reason }
         | Rejection::BadProjectIcon { reason }
+        | Rejection::BadAutomation { reason }
         | Rejection::BadHeartbeat { reason }
         | Rejection::BadStatusItem { reason }
         | Rejection::BadWatch { reason } => reason.clone(),
         Rejection::HarnessUnavailable { reason, .. } => reason.clone(),
+        Rejection::AutomationChanged {} => "it was changed meanwhile".into(),
         Rejection::ProjectCloseChanged {} => {
             "its work changed. Review the project and try closing it again".into()
         }

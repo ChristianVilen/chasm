@@ -451,7 +451,7 @@ fn a_side_chat_starts_beside_its_running_parent_and_forks_its_last_reply() {
     assert_eq!(live.live_state(&parent_id).run, parent_run);
     app.wait("its row", |app| app.summary(index, side).is_some());
     let row = app.summary(index, side).unwrap();
-    assert_eq!(row.side_chat_of, Some(parent));
+    assert_eq!(row.role.side_chat_of(), Some(parent));
     // Its title is claimed: none is generated for it.
     let claimed: bool = live
         .env
@@ -565,7 +565,10 @@ fn a_waiting_side_chat_starts_from_its_parent_as_its_first_prompt_is_sent() {
     });
     assert_eq!(drawn(&app, ws, side, &names), ("[P | S]".to_owned(), true));
     app.wait("its row", |app| app.summary(index, side).is_some());
-    assert_eq!(app.summary(index, side).unwrap().side_chat_of, Some(parent));
+    assert_eq!(
+        app.summary(index, side).unwrap().role.side_chat_of(),
+        Some(parent)
+    );
     let mid_turn = |live: &Live| match live.timeline(&side_id).first().map(|(_, i)| &i.body) {
         Some(ItemBody::Notice {
             notice: Notice::SideChat { mid_turn, .. },

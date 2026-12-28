@@ -31,7 +31,7 @@ pub(super) fn prompt(text: Option<String>, file: Option<PathBuf>) -> Result<Stri
         }
     };
     if text.trim().is_empty() {
-        bail!("the prompt is empty");
+        bail!("the prompt is empty: give it as an argument, with --file, or on stdin");
     }
     Ok(text)
 }

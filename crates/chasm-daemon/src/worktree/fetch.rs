@@ -72,7 +72,11 @@ pub(crate) fn fetch(
             // deleted its snapshot first: what is still there is kept.
             let still = chasm_worktree::snapshot::list(&tools, &project.root).map_err(internal)?;
             let listed: Vec<_> = (listed.into_iter())
-                .filter(|s| !taken_by(&running, s) && still.contains(s))
+                .filter(|s| {
+                    // One whose folder went is past what can undo it.
+                    let stays = taken_by(&running, s) && s.path.exists();
+                    !stays && still.contains(s)
+                })
                 .collect();
             let found = match landed {
                 true => {

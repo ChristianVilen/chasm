@@ -340,6 +340,20 @@ pub enum PromptSource {
     Chasm { reason: ChasmSource },
 }
 
+impl PromptSource {
+    /// What the user reads of a prompt sent as `text`: of an automation's
+    /// run the automation's own prompt, without what the agent is told
+    /// around it.
+    pub fn prompt<'a>(source: Option<&'a Self>, text: &'a str) -> &'a str {
+        match source {
+            Some(Self::Chasm {
+                reason: ChasmSource::Automation { prompt, .. },
+            }) => prompt,
+            _ => text,
+        }
+    }
+}
+
 /// Why chasm sent a prompt of its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChasmSource {
@@ -382,6 +396,36 @@ pub enum ChasmSource {
     /// The user answered the agent's request for control of its worktree's
     /// device, or the device closed.
     Device {},
+    /// The first prompt of an automation's run. The message holds what
+    /// chasm tells the agent around the automation's own `prompt`.
+    Automation {
+        name: String,
+        prompt: String,
+        /// What it was told of the runs before it, newest first.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        earlier: Vec<EarlierRun>,
+    },
+}
+
+/// What a run of an automation is told of those before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EarlierRun {
+    Told {
+        /// When it was due, or else began.
+        at_ms: i64,
+        /// How it ended, in a word or two: "attention", "failed".
+        how: String,
+        /// What its agent reported, or why it failed.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        /// The user wrote in its chat.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replied: bool,
+    },
+    /// This many in a row had nothing to say.
+    Quiet { count: u32 },
 }
 
 impl PromptSource {

@@ -266,6 +266,14 @@ pub enum FetchReq {
         sessions: Vec<SessionId>,
         limit: u32,
     },
+    /// An automation with its prompt and up to `limit` of its runs, newest
+    /// first, older than `before` if given.
+    Automation {
+        automation: crate::AutomationId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<crate::AutomationRunId>,
+        limit: u32,
+    },
     /// The heartbeats of `session`, live ones by next slot, then ended
     /// ones, latest first.
     Heartbeats { session: SessionId },
@@ -597,6 +605,9 @@ pub enum FetchBody {
     },
     PromptHistory {
         prompts: Vec<String>,
+    },
+    Automation {
+        automation: Box<crate::AutomationDetail>,
     },
     Heartbeats {
         heartbeats: Vec<crate::Heartbeat>,
@@ -1883,6 +1894,10 @@ pub struct WorktreeAgent {
     /// Its latest turn has output the user hasn't seen.
     #[serde(default, skip_serializing_if = "is_default")]
     pub unseen: bool,
+    /// Its chat is an automation's run, which outlives the worktree: removing
+    /// that stops its agent and archives nothing.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub keeps_chat: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -206,6 +206,29 @@ pub(crate) fn watching(db: &Connection, session: &str) -> rusqlite::Result<bool>
         .and_then(|s| valid(decode(s)))
         .is_some_and(|w| w.current()))
 }
+/// Whether what `session` watches on CI is yet to wake its agent: it is
+/// undecided, or its result wasn't told.
+pub(crate) fn will_wake(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    let state: Option<String> = db
+        .prepare_cached("SELECT state FROM ci_watches WHERE session=?")?
+        .query_row([session], |r| r.get(0))
+        .optional()?;
+    let Some(w) = state.and_then(|s| valid(decode(s))) else {
+        return Ok(false);
+    };
+    let h = &w.history;
+    let undecided = h.snapshot.as_ref().is_none_or(|s| {
+        s.rollup.is_none()
+            || s.rollup == Some(Checks::Pending)
+            || s.runs.iter().any(|r| r.state == Checks::Pending)
+    });
+    Ok(w.current()
+        && (undecided
+            || h.failures > 0
+            || h.expected.is_some()
+            || h.held_for(now_ms() as u64).is_some()
+            || h.describe(&w.url(), w.success, false).is_some()))
+}
 pub fn watcher(db: &Connection, url: &str) -> Option<CiWatcher> {
     let w = db
         .query_row(

@@ -432,6 +432,35 @@ fn fixtures_cover_every_variant() {
         ("Review", variants::<Review>()),
         ("PromptSource", variants::<model::PromptSource>()),
         ("ChasmSource", variants::<model::ChasmSource>()),
+        ("EarlierRun", variants::<model::EarlierRun>()),
+        (
+            "AutomationOutcome",
+            variants::<chasm_protocol::AutomationOutcome>(),
+        ),
+        (
+            "AutomationPause",
+            variants::<chasm_protocol::AutomationPause>(),
+        ),
+        (
+            "AutomationLate",
+            variants::<chasm_protocol::AutomationLate>(),
+        ),
+        (
+            "AutomationNoticeKind",
+            variants::<chasm_protocol::AutomationNoticeKind>(),
+        ),
+        (
+            "AutomationPlace",
+            variants::<chasm_protocol::AutomationPlace>(),
+        ),
+        (
+            "AutomationLeft",
+            variants::<chasm_protocol::AutomationLeft>(),
+        ),
+        (
+            "AutomationHold",
+            variants::<chasm_protocol::AutomationHold>(),
+        ),
         ("HeartbeatCadence", variants::<HeartbeatCadence>()),
         ("HeartbeatEnd", variants::<HeartbeatEnd>()),
         ("WatchTrigger", variants::<chasm_protocol::WatchTrigger>()),
@@ -499,6 +528,8 @@ fn fixtures_cover_every_variant() {
             variants::<chasm_protocol::BrowserCommand>(),
         ),
         ("PageSight", variants::<chasm_protocol::PageSight>()),
+        ("MachineAsk", variants::<chasm_protocol::MachineAsk>()),
+        ("MachineAnswer", variants::<chasm_protocol::MachineAnswer>()),
         ("CtlResponse", variants::<ctl::Response>()),
         ("CtlRunState", variants::<ctl::RunState>()),
         ("Phase", variants::<ctl::Phase>()),
@@ -519,6 +550,9 @@ fn fixtures_cover_every_variant() {
             "CheckoutValidation",
             variants::<chasm_protocol::CheckoutValidation>(),
         ),
+        // `Ordinary` is the default, which is left out.
+        ("SessionRole", &["SideChat", "AutomationRun"][..]),
+        ("ReportKind", variants::<chasm_protocol::ReportKind>()),
         ("ProjectKind", variants::<chasm_protocol::ProjectKind>()),
         (
             "TransferAction",
@@ -734,7 +768,7 @@ fn defaulted_fields_may_be_absent() {
             "prunable",
             "branch",
             "head",
-            "side_chat_of",
+            "role",
         ] {
             record.remove(field);
         }
@@ -751,7 +785,7 @@ fn defaulted_fields_may_be_absent() {
     };
     assert!(!s.unseen && !s.completed && s.queued == 0 && s.title.is_none());
     assert!(rows.iter().all(|r| match r {
-        Row::Session(s) => s.side_chat_of.is_none(),
+        Row::Session(s) => s.role.is_ordinary(),
         _ => true,
     }));
 

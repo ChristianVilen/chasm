@@ -131,7 +131,7 @@ fn reason(reason: &AttentionReason, now_ms: i64) -> String {
 }
 
 /// A usage limit, with when it resets if that is known.
-fn usage_limit(resets_at_ms: Option<i64>, now_ms: i64) -> String {
+pub(super) fn usage_limit(resets_at_ms: Option<i64>, now_ms: i64) -> String {
     match resets_at_ms {
         Some(at) => {
             let verb = if at > now_ms { "resets" } else { "reset" };

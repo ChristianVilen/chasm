@@ -78,6 +78,10 @@ pub(super) fn decide(
                 Writable::Gone => return Ok(rejected(Rejection::NotCurrentTurn {})),
                 Writable::NotNow => return Ok(rejected(Rejection::RunUnavailable {})),
             };
+            // An agent whose folder went may never answer.
+            if crate::automation::tree::lost(tx, &session)? {
+                return Ok(stop_run(tx, fx, session, run, env.now));
+            }
             // One per action: interrupting again after one that went
             // nowhere writes again.
             let intent = format!("interrupt:{session}:{run}:{}:{action_id}", turn.n);
@@ -123,6 +127,11 @@ pub(super) fn decide(
                 && matches!(written.as_deref(), Some("pending" | "written"));
             if !waiting {
                 return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            if crate::automation::tree::lost(tx, &session)?
+                && let Some(run) = crate::session_row::current_run(tx, &session)?
+            {
+                return Ok(stop_run(tx, fx, session, run, env.now));
             }
             tx.execute(
                 "UPDATE prompts SET stop_action = ?1 WHERE session_id = ?2 AND action_id = ?3",
@@ -404,6 +413,24 @@ pub(super) fn answer(
         Err(EnqueueError::Conflict(_)) => Ok(rejected(Rejection::AlreadyResolved {})),
         Err(EnqueueError::Sqlite(e)) => Err(e),
         Err(e @ EnqueueError::TooLarge(_)) => Ok(internal(e)),
+    }
+}
+
+/// Stops the process of `session`'s run `run`, not only its turn. What is
+/// queued goes to the next one.
+fn stop_run(
+    tx: &Connection,
+    fx: &mut Effects,
+    session: String,
+    run: String,
+    now: i64,
+) -> ActResult {
+    match crate::stop::request_kept(tx, &session, &run, now) {
+        Ok(_) => {
+            fx.stops.push((session, run));
+            done()
+        }
+        Err(e) => internal(e),
     }
 }
 

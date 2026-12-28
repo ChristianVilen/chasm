@@ -45,7 +45,7 @@ pub(super) fn plan(
     action_id: ActionId,
     hash: &[u8],
     action: &Action,
-    on_merge: Option<i64>,
+    own: Option<Policy>,
 ) -> Result<Planned, ActResult> {
     {
         let db = shared.db();
@@ -332,9 +332,12 @@ pub(super) fn plan(
             let found =
                 chasm_worktree::snapshot::find(&tools, &project.root, snapshot).map_err(fail)?;
             request.issue.clone_from(&found.issue);
-            Plan::Create(Box::new(
-                chasm_worktree::snapshot::restore_plan(&tools, &project, &found).map_err(fail)?,
-            ))
+            let own = crate::automation::tree::restore_plan(shared, &tools, &project, &found);
+            Plan::Create(Box::new(match own.map_err(fail)? {
+                Some(plan) => plan,
+                None => chasm_worktree::snapshot::restore_plan(&tools, &project, &found)
+                    .map_err(fail)?,
+            }))
         }
         Action::RemoveWorktree {
             worktree,
@@ -346,12 +349,9 @@ pub(super) fn plan(
             let mut plan =
                 remove::plan(&tools, &project, Path::new(&worktree.path), *delete_branch)
                     .map_err(fail)?;
-            let policy = match on_merge {
-                Some(intent) => Policy::OnMerge { intent },
-                None => Policy::from(*policy),
-            };
+            let policy = own.unwrap_or_else(|| Policy::from(*policy));
             // No one looks at it again before it goes.
-            plan.complete_scan = matches!(policy, Policy::Cleanup {} | Policy::OnMerge { .. });
+            plan.complete_scan = !matches!(policy, Policy::Manual { .. });
             if plan.path != token.git.path {
                 return Err(fail(format!(
                     "the token is of {}, not {}",

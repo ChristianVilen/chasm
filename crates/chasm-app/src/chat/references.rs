@@ -15,7 +15,7 @@ use chasm_model::config::GithubLevel;
 use chasm_model::{GithubMention, SessionId, WorktreeMention};
 use chasm_protocol::{
     Checks, Disposition, GithubReference, Key, PrState, ProjectId, ProjectKind, ProjectRow, Row,
-    WorktreeRow,
+    SessionRole, WorktreeRow,
 };
 use chrono::{Local, TimeZone};
 
@@ -192,8 +192,8 @@ pub struct Known {
 
 impl Known {
     /// Those `rows`, the `Index`, list, but for `writing`, the chat being
-    /// written in, archived ones, tabs never sent anything, and what is
-    /// another profile's, which the sidebar doesn't list either.
+    /// written in, archived ones, tabs never sent anything, automations' runs,
+    /// and what is another profile's, which the sidebar doesn't list either.
     pub fn of(rows: &HashMap<Key, Row>, writing: SessionId) -> Self {
         let own = match rows.get(&Key::Session { id: writing }) {
             Some(Row::Session(s)) => Some(s),
@@ -219,6 +219,9 @@ impl Known {
         let mut all = Vec::new();
         for row in rows.values() {
             let Row::Session(s) = row else { continue };
+            if s.role == (SessionRole::AutomationRun {}) {
+                continue;
+            }
             let at = (s.worktree.as_ref()).map(|w| (&w.project, w.path.as_str()));
             if let Some(at) = at {
                 let latest = active.entry(at).or_insert(i64::MIN);

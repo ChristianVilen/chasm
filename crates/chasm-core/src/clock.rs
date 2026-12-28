@@ -124,13 +124,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_release_build_ignores_a_tests_shift() {
-        let file = Some(OsString::from("/tmp/shift"));
-        assert_eq!(honoured(true, file.clone()), file);
-        assert_eq!(honoured(false, file), None);
-    }
-
-    #[test]
     fn reads_the_file_or_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clock");

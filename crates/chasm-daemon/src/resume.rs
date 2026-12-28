@@ -160,6 +160,26 @@ fn resume_from(
     {
         return Err(format!("run {from_run} of session {session} has not ended"));
     }
+    // An automation's run whose worktree went gets it back first.
+    match crate::automation::tree::ensure(shared, session) {
+        Ok(crate::automation::tree::Back::There) => {}
+        Ok(crate::automation::tree::Back::Going) => return Ok(Resumed::Fenced),
+        Err(detail) => {
+            let check = Check::Unavailable;
+            shared
+                .db()
+                .execute(
+                    "INSERT INTO resume_attempts (session_id, from_run, check_result, detail, \
+                     created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![session, from_run, check.as_str(), detail, now_ms()],
+                )
+                .map_err(|e| format!("cannot record the resume: {e}"))?;
+            if !matches!(trigger, Trigger::Prompt { .. }) {
+                shared.engine().control_changed(session);
+            }
+            return Ok(Resumed::Blocked { check, detail });
+        }
+    }
     // Projects every ended run, which records their transcripts.
     let live = shared.engine().live(session)?;
     // A rewind's continuation holds until a run names a session of its

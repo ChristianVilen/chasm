@@ -35,6 +35,9 @@ pub enum Values {
     /// The options of the agent's open question.
     Choice,
     Heartbeat,
+    Automation,
+    ReportKind,
+    AgentMode,
     Watch,
     /// A worktree as `chasm agent` names it.
     Worktree,
@@ -183,6 +186,11 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
         (["changelog"], "since") => Release,
         (["browser", "open"], "url") => DevServer,
 
+        (["automation", _], "automation") => Automation,
+        (["automation", _], "project") => ProjectName,
+        (["automation", "report"], "kind") => ReportKind,
+        (["automation", _], "mode") => AgentMode,
+        (["automation", _], "on" | "in" | "again") => Free,
         (_, "harness") => Harness,
         (_, "preset") => Preset,
         (_, "model") => Model,

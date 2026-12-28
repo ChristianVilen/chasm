@@ -91,6 +91,9 @@ pub(crate) fn retry(n: u32) -> Duration {
         .min(scaled(MAX_RETRY))
 }
 const MAX_RETRY: Duration = Duration::from_secs(30 * 60);
+/// The longest interval of a pushed branch that a run of an automation left
+/// to merge: its next run, and the removal of its worktree, wait for that.
+const RUN_WAITS: Duration = Duration::from_secs(45);
 /// Stored answers older than this are dropped when chasmd starts.
 const FORGET_MS: i64 = 30 * 24 * 3600 * 1000;
 
@@ -241,6 +244,19 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         e.paused = None;
         self.paused_until = None;
         changed
+    }
+
+    /// Has `key` read again within `wait` of its last answer, unless it is
+    /// known to be merged or backs off from failures.
+    fn within(&mut self, key: &K, now: Instant, wait: Duration) {
+        let merged = |pr: &PullRequest| pr.state == PrState::Merged;
+        if let Some(e) = self.entries.get_mut(key)
+            && e.failures == 0
+            && !e.known.iter().flatten().any(merged)
+        {
+            let at = e.tried.map_or(now, |tried| now.max(tried + wait));
+            e.due = e.due.min(at);
+        }
     }
 
     /// A read of `key` failed: it is retried with backoff.
@@ -716,6 +732,10 @@ impl Worker {
                 .get(p)
                 .is_some_and(|p| p.targets.values().any(|(_, t)| &t.lookup == lookup))
         });
+        for lookup in self.runs_wait(id) {
+            let key = (id.clone(), lookup);
+            self.schedule.within(&key, now, scaled(RUN_WAITS));
+        }
         self.publish(id, |path| changed.contains(&path.to_owned()));
     }
 
@@ -774,6 +794,25 @@ impl Worker {
             .values()
             .find(|(_, t)| &t.lookup == lookup)?;
         project.oids.get(&target.tracking).cloned().flatten()
+    }
+
+    /// The pushed branches of `id` that a run of an automation waits for to
+    /// be merged.
+    fn runs_wait(&self, id: &ProjectId) -> Vec<Lookup> {
+        let Some(project) = self.projects.get(id) else {
+            return Vec::new();
+        };
+        let pushed = (project.targets.iter())
+            .filter(|(_, (_, t))| project.oids.get(&t.tracking).is_some_and(Option::is_some));
+        pushed
+            .filter(|(path, _)| {
+                crate::automation::tree::waits(&self.db, path).unwrap_or_else(|e| {
+                    eprintln!("chasmd: {path}: cannot read its run: {e}");
+                    false
+                })
+            })
+            .map(|(_, (_, t))| t.lookup.clone())
+            .collect()
     }
 
     /// [`tools_of`] for `project`.
@@ -1205,6 +1244,35 @@ mod tests {
             assert!(!s.answered(&"k", Some(pr(PrState::Merged, None)), t));
         }
         assert_eq!(s.next().unwrap() - t, S(3600));
+    }
+
+    #[test]
+    fn what_a_run_waits_for_is_read_within_a_minute_however_long_it_stays() {
+        let mut t = Instant::now();
+        let mut s = Schedule::default();
+        s.track("k", t, || None);
+        let open = pr(PrState::Open, Some(Checks::Passing));
+        // It may have backed off before the run was over.
+        for _ in 0..5 {
+            s.answered(&"k", Some(open.clone()), t);
+        }
+        for _ in 0..5 {
+            s.within(&"k", t + S(20), RUN_WAITS);
+            assert_eq!(s.next().unwrap() - t, RUN_WAITS);
+            t = s.next().unwrap();
+            s.answered(&"k", Some(open.clone()), t);
+        }
+        s.failed(&"k", t);
+        s.within(&"k", t, RUN_WAITS);
+        assert_eq!(s.next().unwrap() - t, S(60));
+        s.answered(&"k", Some(pr(PrState::Merged, None)), t);
+        s.within(&"k", t, RUN_WAITS);
+        assert_eq!(s.next().unwrap() - t, S(600));
+        // One read by an earlier chasmd.
+        let mut s = Schedule::default();
+        s.track("k", t, || Some((None, S(100))));
+        s.within(&"k", t, RUN_WAITS);
+        assert_eq!(s.due(t, t), ["k"]);
     }
 
     #[test]

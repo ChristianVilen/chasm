@@ -306,15 +306,7 @@ fn reason(live: &LiveState) -> Option<String> {
         _ => None,
     };
     let reason = if let Some(request) = live.open_requests.first() {
-        match &request.req {
-            chasm_model::Request::Approval { input, .. } => {
-                match crate::carry::subject(input).as_str() {
-                    "" => request_line(&request.req),
-                    subject => format!("{}: {subject}", request_line(&request.req)),
-                }
-            }
-            req => request_line(req),
-        }
+        request_line(&request.req)
     } else if let Some(RunOutcome::SpawnFailed { message }) = ended {
         format!("failed to start: {message}")
     } else if let (TurnState::Idle {}, Some(error)) = (&live.turn, &live.last_turn_error) {

@@ -152,6 +152,7 @@ impl Publisher {
                 ci_notices: Vec::new(),
                 watches: Vec::new(),
                 findings: Vec::new(),
+                automations: Vec::new(),
                 findings_older: false,
                 speed: Default::default(),
                 secret: None,
@@ -322,6 +323,7 @@ impl Publisher {
             | ClientMsg::WatchJobs { .. }
             | ClientMsg::Showing { .. }
             | ClientMsg::StatusFocus { .. }
+            | ClientMsg::MachineReply { .. }
             | ClientMsg::BrowserReply { .. } => Ok(()),
         }
     }
@@ -517,7 +519,8 @@ impl Publisher {
         };
         let row = Row::Session(SessionSummary {
             parent: None,
-            side_chat_of: None,
+            role: Default::default(),
+            run_of: None,
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,

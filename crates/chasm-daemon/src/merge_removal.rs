@@ -164,6 +164,7 @@ pub(crate) fn showing(
         showing.closed = None;
     }
     drop(showing);
+    crate::automation::tree::left(shared);
     queue(shared, Job::Unshown);
 }
 
@@ -678,7 +679,7 @@ fn refusals(shared: &Shared, intent: &Intent, now: &WorktreeInspection, at_ms: i
     if !now.terminals.is_empty() {
         holds.push("a terminal is open in it".into());
     }
-    if let Some(why) = shown(shared, &intent.path, now) {
+    if let Some(why) = shown(shared, &intent.path, now, None) {
         holds.push(why);
     }
     if !holds.is_empty() {
@@ -693,7 +694,12 @@ fn refusals(shared: &Shared, intent: &Intent, now: &WorktreeInspection, at_ms: i
 /// Why an app may be showing the worktree at `path`: the worktree, one of
 /// its sessions (archived ones too) or terminals; or an app that hasn't
 /// said what it shows, or may be reconnecting.
-fn shown(shared: &Shared, path: &str, now: &WorktreeInspection) -> Option<String> {
+pub(crate) fn shown(
+    shared: &Shared,
+    path: &str,
+    now: &WorktreeInspection,
+    but: Option<SessionId>,
+) -> Option<String> {
     let mut sessions = Vec::new();
     {
         let showing = lock(&shared.merge_removals.showing);
@@ -704,12 +710,15 @@ fn shown(shared: &Shared, path: &str, now: &WorktreeInspection) -> Option<String
             let Some(shown) = shown else {
                 return Some(UNSAID.into());
             };
+            // An app that shows a chat shows its worktree too.
+            let with_it = but.is_some_and(|chat| shown.sessions.contains(&chat));
             let terminal =
                 (shown.terminals.iter()).any(|t| now.terminals.iter().any(|w| w.terminal == *t));
-            if terminal || shown.worktrees.iter().any(|w| w == path) {
+            if terminal || !with_it && shown.worktrees.iter().any(|w| w == path) {
                 return Some(SHOWN.into());
             }
-            sessions.extend(shown.sessions.iter().map(|s| s.to_string()));
+            let others = shown.sessions.iter().filter(|s| Some(**s) != but);
+            sessions.extend(others.map(|s| s.to_string()));
         }
     }
     for session in sessions {

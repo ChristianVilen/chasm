@@ -748,6 +748,18 @@ impl<W: Write> Agent<'_, W> {
             }
             _ => text,
         };
+        // An automation's run is told of itself around its own prompt.
+        let text = match (text.strip_prefix("<chasm-automation-run>\n"))
+            .and_then(|t| t.split_once("\n</chasm-automation-run>\n\n"))
+            .and_then(|(_, t)| t.rsplit_once("\n\n<chasm-automation-report>\n"))
+        {
+            Some((prompt, _)) => prompt.to_owned(),
+            // A slash command goes before that.
+            None => match text.split_once("\n\n<chasm-automation-run>\n") {
+                Some((command, _)) => command.to_owned(),
+                None => text,
+            },
+        };
         if self.open.is_none() {
             match text.trim() {
                 "/clear" | "/reset" | "/new" => return self.clear(frame, text.trim()),

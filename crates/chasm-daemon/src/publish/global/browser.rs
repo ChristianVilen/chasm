@@ -73,7 +73,7 @@ impl Actor {
             .sessions
             .get(&session)
             .ok_or("unknown browser session")?;
-        if session.side_chat_of.is_some()
+        if session.role.is_side_chat()
             || matches!(
                 session.disposition,
                 Some(chasm_protocol::Disposition::Archived { .. })

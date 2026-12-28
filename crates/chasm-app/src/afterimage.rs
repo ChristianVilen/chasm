@@ -254,8 +254,8 @@ fn of_profile<'a>(rows: impl IntoIterator<Item = &'a Row>, active: Option<&str>)
 fn neutral(row: &Row, archived: &mut bool) -> Option<Row> {
     match row {
         Row::Session(s) => {
-            // Listed under the session it is beside, in its chat.
-            if s.side_chat_of.is_some() {
+            // The sidebar lists only ordinary chats.
+            if !s.role.is_ordinary() {
                 return None;
             }
             let mut s = s.clone();

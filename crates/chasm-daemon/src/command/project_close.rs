@@ -50,12 +50,13 @@ fn id<T: FromStr>(row: &Row, column: usize) -> rusqlite::Result<T> {
 }
 
 fn awake_agents(db: &Connection, profile: Option<&str>) -> rusqlite::Result<Vec<Agent>> {
-    db.prepare_cached(
+    db.prepare_cached(&format!(
         "SELECT s.session_id, s.cwd, s.profile_id FROM sessions s
          LEFT JOIN dispositions d USING (session_id)
-         WHERE s.side_chat_of IS NULL AND (d.kind IS NULL OR d.kind = 'awake')
+         WHERE {} AND (d.kind IS NULL OR d.kind = 'awake')
            AND (?1 IS NULL OR s.profile_id = ?1)",
-    )?
+        crate::role::ORDINARY
+    ))?
     .query_map([profile], |row| {
         Ok(Agent {
             id: id(row, 0)?,
@@ -501,5 +502,30 @@ mod tests {
             activity_changed(env, prepared(1), &latest, &plan).unwrap(),
             changed
         );
+    }
+
+    /// Closing a project neither lists nor archives side chats and
+    /// automations' runs, and none of them keeps it in the sidebar.
+    #[test]
+    fn only_ordinary_chats_close_with_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join("chasm.sqlite")).unwrap();
+        let chat = SessionId(ulid::Ulid::generate());
+        for (id, role) in [
+            (chat, SessionRole::Ordinary {}),
+            (
+                SessionId(ulid::Ulid::generate()),
+                SessionRole::SideChat { of: chat },
+            ),
+            (
+                SessionId(ulid::Ulid::generate()),
+                SessionRole::AutomationRun {},
+            ),
+        ] {
+            let row = (id, "default", "/");
+            insert_with_role(&db, row, role, Harness::Claude, false, 0).unwrap();
+        }
+        let agents = awake_agents(&db, None).unwrap();
+        assert_eq!(agents.iter().map(|a| a.id).collect::<Vec<_>>(), [chat]);
     }
 }

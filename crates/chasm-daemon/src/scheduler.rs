@@ -520,10 +520,16 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
                 return Ok(());
             }
             // Its attach pokes the session.
-            return offload(shared, session, "chasmd-launch", |shared, session, _| {
-                launch_first(shared, session, cwd)
+            return offload(shared, session, "chasmd-launch", |shared, session, slot| {
+                launch_first(shared, session, cwd, slot)
             });
         };
+        if crate::automation::start::relaunch(&shared.db(), session).map_err(|e| e.to_string())? {
+            continue;
+        }
+        if start_afresh(&shared.db(), session, &run).map_err(|e| e.to_string())? {
+            continue;
+        }
         crate::side_chat::retry_first(shared, session, &run)?;
         if !edited
             && let Some(marked) =
@@ -624,6 +630,7 @@ fn stop_started(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             .map_err(sql)?;
         let st = shared.state();
         let mut interrupted = None;
+        let mut stopped = None;
         if let TurnState::Running { turn, cause, .. } = &live.turn
             && current
             && turn.run == seq
@@ -636,7 +643,12 @@ fn stop_started(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             let driver = crate::harness::session_harness(&tx, session)
                 .map(crate::harness::driver)
                 .map_err(sql)?;
-            if let Some(run_id) = target
+            if let Some(run_id) = &target
+                && crate::automation::tree::lost(&tx, session).map_err(sql)?
+            {
+                crate::stop::request_kept(&tx, session, run_id, now_ms())?;
+                stopped = Some(run_id.clone());
+            } else if let Some(run_id) = target
                 && let intent = format!("interrupt:{session}:{run_id}:{}:{stop}", turn.n)
                 && let Some(payload) =
                     crate::command::interrupt_payload(driver, &intent, *turn, cause, &live)
@@ -669,6 +681,9 @@ fn stop_started(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         tx.commit().map_err(sql)?;
         drop(st);
         drop(db);
+        if let Some(run_id) = stopped {
+            crate::stop::requested(shared, session, &run_id);
+        }
         if let Some((run_id, turn)) = interrupted {
             eprintln!(
                 "chasmd: session {session}: interrupting turn {} of run {run_id}, stopped before it started",
@@ -684,6 +699,13 @@ fn stop_started(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
 /// Prepares the next prompt for `run` as `turn` takes it and moves it to
 /// the outbox. `Again` if the run moved on meanwhile.
 fn dispatch(shared: &Shared, session: &str, run: &str, turn: &Turn) -> Result<Committed, String> {
+    // What waits for the turn to end doesn't end it.
+    if turn.steer_only && next_prompt(&shared.db(), session, true)?.is_none() {
+        return Ok(Committed::No);
+    }
+    if leave_lost_worktree(shared, session, run)? {
+        return Ok(Committed::No);
+    }
     let Some(prepared) = prepare(shared, session, run, turn)? else {
         return Ok(Committed::No);
     };
@@ -900,6 +922,23 @@ fn stop_to_restart(
     why: &str,
     wanted: impl FnOnce(&Connection) -> rusqlite::Result<bool>,
 ) -> Result<bool, String> {
+    stop_as(shared, session, (run, seq), why, |tx| {
+        match wanted(tx).map_err(|e| e.to_string())? {
+            true => crate::stop::request_restart(tx, session, run, now_ms()).map(Some),
+            false => Ok(None),
+        }
+    })
+}
+
+/// Stops the session's current run `run`, as `request` records it, if it does and nothing is on its way to the run. Whether the run is
+/// being stopped.
+fn stop_as(
+    shared: &Shared,
+    session: &str,
+    (run, seq): (&str, RunSeq),
+    why: &str,
+    request: impl FnOnce(&Connection) -> Result<Option<crate::stop::Requested>, String>,
+) -> Result<bool, String> {
     let sql = |e: rusqlite::Error| e.to_string();
     let requested = {
         let mut db = shared.db();
@@ -916,7 +955,6 @@ fn stop_to_restart(
             )
             .map_err(sql)?;
         if on_its_way
-            || !wanted(&tx).map_err(sql)?
             || crate::disposition::is_archived(&tx, session).map_err(sql)?
             || !matches!(
                 writable(&tx, &st, session, seq).map_err(sql)?,
@@ -925,15 +963,53 @@ fn stop_to_restart(
         {
             return Ok(false);
         }
-        let requested = crate::stop::request_restart(&tx, session, run, now_ms())?;
+        let Some(requested) = request(&tx)? else {
+            return Ok(false);
+        };
         tx.commit().map_err(sql)?;
         requested
     };
     if matches!(requested, crate::stop::Requested::Accepted) {
-        eprintln!("chasmd: session {session}: restarting run {run} {why}");
+        eprintln!("chasmd: session {session}: stopping run {run} {why}");
         crate::stop::requested(shared, session, run);
     }
     Ok(true)
+}
+
+/// Has the queued prompts of `session` resume it from `run`, once that
+/// ended: how many there are.
+pub(crate) fn resume_queued_from(
+    tx: &Connection,
+    session: &str,
+    run: &str,
+) -> rusqlite::Result<usize> {
+    tx.execute(
+        "UPDATE prompts SET resume_from = ?2 WHERE session_id = ?1 AND status = 'queued'",
+        [session, run],
+    )
+}
+
+/// Stops the run `run` of an automation's chat whose worktree is gone,
+/// and has the queued prompts resume it, which brings the worktree back
+/// first ([`crate::automation::tree::ensure`]). Whether it is being stopped.
+fn leave_lost_worktree(shared: &Shared, session: &str, run: &str) -> Result<bool, String> {
+    if !(shared.with_db(|db| crate::automation::tree::lost(db, session)))
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(false);
+    }
+    let seq = crate::source::parse_run(run).ok_or_else(|| format!("bad run {run}"))?;
+    let why = "whose worktree is gone";
+    stop_as(
+        shared,
+        session,
+        (run, seq),
+        why,
+        |tx| match resume_queued_from(tx, session, run).map_err(|e| e.to_string())? {
+            0 => Ok(None),
+            _ => crate::stop::request_idle(tx, session, run, now_ms()).map(Some),
+        },
+    )
 }
 
 /// Whether `live`'s run `run` is idle after a turn it ended signed out,
@@ -1747,6 +1823,33 @@ fn resume_wanted(
     )
 }
 
+/// Has `session` started again as if for the first time, for the prompts that
+/// ask to resume from `run`, if no run of it ever got an agent: there is
+/// nothing to resume then. Whether it was. A side chat's resume does that
+/// itself.
+fn start_afresh(db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
+    if resume_wanted(db, session, run)?.is_none() {
+        return Ok(false);
+    }
+    let tx = db.unchecked_transaction()?;
+    let afresh = tx.execute(
+        "UPDATE sessions SET current_run = NULL WHERE session_id = ?1 AND current_run = ?2 \
+         AND side_chat_of IS NULL AND NOT EXISTS (SELECT 1 FROM runs r \
+           WHERE r.session_id = ?1 AND r.end_detail IS NOT ?3)",
+        [session, run, crate::recovery::NEVER_STARTED],
+    )?;
+    if afresh == 0 {
+        return Ok(false);
+    }
+    eprintln!("chasmd: session {session}: its launch was cut off; launching it again");
+    tx.execute(
+        "UPDATE prompts SET resume_from = NULL WHERE session_id = ?1 AND resume_from = ?2",
+        [session, run],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
 /// The action ids of the queued prompts asking to resume from `run`.
 fn marked(db: &Connection, session: &str, run: &str) -> rusqlite::Result<Vec<String>> {
     let mut stmt = db.prepare(
@@ -2350,7 +2453,24 @@ fn commit(
 /// the run after any an interrupted launch left, resuming the provider
 /// session the session was made to continue. Its attach pokes the
 /// scheduler again.
-fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), String> {
+fn launch_first(
+    shared: &Arc<Shared>,
+    session: &str,
+    cwd: String,
+    slot: &mut Slot,
+) -> Result<(), String> {
+    // An automation's run whose worktree went gets it back first.
+    let elsewhere = match crate::automation::tree::ensure(shared, session) {
+        Ok(crate::automation::tree::Back::There) => None,
+        // A removal's end pokes the session.
+        Ok(crate::automation::tree::Back::Going) => {
+            let held = crate::removal::holds_session(&shared.db(), session);
+            slot.again = !held.map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        // Something else may be at its path.
+        Err(e) => Some(e),
+    };
     // Before the run is given them.
     shared.engine().settle_start(session, true);
     let last = shared
@@ -2405,7 +2525,10 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         (
             resume,
             fork_at,
-            crate::harness::session_launcher(&db, &shared.settings.config(), session),
+            match elsewhere {
+                Some(why) => Err(why),
+                None => crate::harness::session_launcher(&db, &shared.settings.config(), session),
+            },
         )
     };
     // An agent that can't be launched fails its run, which the session

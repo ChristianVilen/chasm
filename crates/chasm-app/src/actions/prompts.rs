@@ -529,6 +529,7 @@ mod tests {
             ci_notices: Vec::new(),
             watches: Vec::new(),
             findings: Vec::new(),
+            automations: Vec::new(),
             findings_older: false,
             speed: Default::default(),
             secret: None,

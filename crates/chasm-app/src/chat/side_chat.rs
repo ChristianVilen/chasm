@@ -78,9 +78,7 @@ pub(super) fn commands(harness: Harness, side_chat: bool, draft: &str) -> Vec<Ag
 impl ChatView {
     /// Whether the session is a side chat of another.
     pub(crate) fn is_side_chat(&self) -> bool {
-        self.facts
-            .as_ref()
-            .is_some_and(|f| f.side_chat_of.is_some())
+        self.facts.as_ref().is_some_and(|f| f.role.is_side_chat())
     }
 
     /// Why no side chat can start from this chat, if none can.
@@ -225,7 +223,9 @@ mod tests {
         let (chat, cx) = asked(cx, live(1, ""));
         chat.update(cx, |c, _| {
             let mut facts = super::super::tests::facts(Harness::Claude, String::new());
-            facts.side_chat_of = Some(super::super::tests::session(9));
+            facts.role = chasm_protocol::SessionRole::SideChat {
+                of: super::super::tests::session(9),
+            };
             c.facts = Some(facts);
         });
         let asked = requests(&chat, cx);
@@ -371,7 +371,9 @@ mod tests {
         let (chat, cx) = asked(cx, running);
         chat.update(cx, |c, _| {
             let mut facts = super::super::tests::facts(Harness::Claude, String::new());
-            facts.side_chat_of = Some(super::super::tests::session(9));
+            facts.role = chasm_protocol::SessionRole::SideChat {
+                of: super::super::tests::session(9),
+            };
             c.facts = Some(facts);
         });
         cx.simulate_input("a follow-up");

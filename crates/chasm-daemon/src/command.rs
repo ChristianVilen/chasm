@@ -63,7 +63,7 @@ use chasm_model::{
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
     ActResult, Action, BusyReason, Created, Draft, DraftRev, ProjectId, QueuePlace, QueuedPrompt,
-    Rejection, SendMode, ServerMsg, SnoozeUntil, StashedDraft, WorktreeRef,
+    Rejection, SendMode, ServerMsg, SessionRole, SnoozeUntil, StashedDraft, WorktreeRef,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -103,7 +103,7 @@ pub use query::{
     Control, LIVE_FINDING_ITEMS, LIVE_FINDINGS, Sent, Titles, control, index_controls,
     queued_actions, seen, title_over, titles, turn_key,
 };
-pub(crate) use query::{draft, resume_blocked, shown_title};
+pub(crate) use query::{draft, resume_blocked, shown_title, unsent};
 use routing::{
     ActionTarget, Route, closes_panes, places_terminal, route, target, terminal_changed,
 };
@@ -282,7 +282,7 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
 }
 
 /// Removes what [`allocate`] made for `session`, once no row records it.
-fn unallocate(shared: &Shared, session: SessionId) {
+pub(crate) fn unallocate(shared: &Shared, session: SessionId) {
     let run = chasm_run::run_dir(&shared.paths, &session.to_string(), "1");
     for dir in run.ancestors().skip(1).take(2) {
         let _ = fs::remove_dir(dir);
@@ -932,7 +932,18 @@ fn execute_with(
     let result = if let Some(reason) = st.rejection() {
         Ok(rejected(reason))
     } else if !known {
-        Ok(rejected(Rejection::NotFound {}))
+        // But one that was a run's chat is told apart from a wrong ID.
+        match (action, &session) {
+            (Action::Restore { .. }, Some(session)) => {
+                crate::automation::over::chat_deleted(&tx, session).map(|deleted| {
+                    rejected(match deleted {
+                        true => crate::automation::over::deleted_chat(),
+                        false => Rejection::NotFound {},
+                    })
+                })
+            }
+            _ => Ok(rejected(Rejection::NotFound {})),
+        }
     } else {
         // A rejection keeps none of what deciding it wrote.
         tx.savepoint().and_then(|sp| {
@@ -1087,17 +1098,18 @@ pub(crate) fn archived_owner_of_provider_session(
     native: &str,
 ) -> rusqlite::Result<Option<SessionId>> {
     let id: Option<String> = db
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT p.session_id FROM provider_sessions p \
              JOIN sessions s ON s.session_id = p.session_id \
              WHERE p.provider_session_id = ?1 AND coalesce(s.harness, ?3) = ?2 \
-               AND s.side_chat_of IS NULL \
+               AND {} \
                AND EXISTS (SELECT 1 FROM dispositions d \
                  WHERE d.session_id = p.session_id AND d.kind = 'archived') \
                AND NOT EXISTS (SELECT 1 FROM session_rewinds r \
                  WHERE r.session_id = p.session_id AND r.provider = p.provider_session_id) \
              ORDER BY s.created_at DESC LIMIT 1",
-        )?
+            crate::role::ORDINARY
+        ))?
         .query_row(
             params![native, harness.as_str(), Harness::Claude.as_str()],
             |r| r.get(0),
@@ -1127,7 +1139,8 @@ fn fork_owner(
     Ok(id.and_then(|id| id.parse().ok()))
 }
 
-/// A new session's row; its first run launches on its first prompt.
+/// A new ordinary session's row; its first run launches on its first
+/// prompt.
 pub(crate) fn insert_session(
     tx: &Connection,
     session: SessionId,
@@ -1137,20 +1150,108 @@ pub(crate) fn insert_session(
     ask_approvals: bool,
     now: i64,
 ) -> rusqlite::Result<()> {
+    let role = SessionRole::Ordinary {};
+    insert_with_role(
+        tx,
+        (session, profile, cwd),
+        role,
+        harness,
+        ask_approvals,
+        now,
+    )
+}
+
+/// [`insert_session`], for a session of any role.
+pub(crate) fn insert_with_role(
+    tx: &Connection,
+    (session, profile, cwd): (SessionId, &str, &str),
+    role: SessionRole,
+    harness: Harness,
+    ask_approvals: bool,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let (side_chat_of, automation_run) = match role {
+        SessionRole::Ordinary {} => (None, false),
+        SessionRole::SideChat { of } => (Some(of.to_string()), false),
+        SessionRole::AutomationRun {} => (None, true),
+    };
     tx.execute(
         "INSERT INTO sessions \
-         (session_id, profile_id, cwd, current_run, created_at, harness, ask_approvals) \
-         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6)",
+         (session_id, profile_id, cwd, current_run, created_at, harness, ask_approvals, \
+          side_chat_of, automation_run) \
+         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8)",
         params![
             session.to_string(),
             profile,
             cwd,
             now,
             harness.as_str(),
-            ask_approvals
+            ask_approvals,
+            side_chat_of,
+            automation_run,
         ],
     )
     .map(drop)
+}
+
+/// A chat to make with its first prompt ([`create_chat`]).
+pub(crate) struct NewChat<'a> {
+    pub allocated: &'a Allocated,
+    pub role: SessionRole,
+    pub harness: Harness,
+    /// Overrides a `mode` that bypasses approvals, as in [`start_mode`].
+    pub ask_approvals: bool,
+    pub mode: Option<AgentMode>,
+    /// Already checked against the harness, as is `effort`.
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub prompt: FirstPrompt<'a>,
+}
+
+/// A chat's first prompt; `from` is who sent it, if the user didn't.
+pub(crate) struct FirstPrompt<'a> {
+    pub action_id: ActionId,
+    pub text: &'a str,
+    pub attachments: &'a [Attachment],
+    pub from: Option<PromptSource>,
+}
+
+/// Makes a session with its settings and queues its first prompt. It gets
+/// no tab. The caller publishes the session and pokes it once its
+/// transaction commits.
+pub(crate) fn create_chat(tx: &Connection, now: i64, chat: NewChat<'_>) -> rusqlite::Result<()> {
+    let NewChat {
+        allocated: (session, cwd, profile),
+        role,
+        harness,
+        ask_approvals,
+        mode,
+        model,
+        effort,
+        prompt,
+    } = chat;
+    insert_with_role(
+        tx,
+        (*session, profile, cwd),
+        role,
+        harness,
+        ask_approvals,
+        now,
+    )?;
+    start_mode(tx, *session, harness, ask_approvals, mode)?;
+    start_choices(tx, *session, model, effort, prompt.action_id)?;
+    queue(
+        tx,
+        now,
+        Prompt {
+            action_id: prompt.action_id,
+            session: &session.to_string(),
+            text: prompt.text,
+            attachments: prompt.attachments,
+            mode: SendMode::Queue,
+            from: prompt.from,
+        },
+    )
 }
 
 /// Records `parent` as the agent that started `session`.
@@ -1340,7 +1441,7 @@ pub(crate) fn allocate(
 
 /// Whether `text`, sent as a prompt with no attachments by `action_id`,
 /// fits in one write to an agent of `harness` in `profile`.
-fn fits(
+pub(crate) fn fits(
     shared: &Shared,
     action_id: ActionId,
     harness: Harness,
@@ -1508,7 +1609,7 @@ fn decide(
     if let Action::RenameSession { session, .. }
     | Action::Archive { session, .. }
     | Action::Snooze { session, .. } = action
-        && crate::side_chat::is_side_chat(tx, *session)?
+        && crate::role::read(tx, &session.to_string())?.is_some_and(SessionRole::is_side_chat)
     {
         return Ok(rejected(Rejection::Unsupported {}));
     }
@@ -1540,6 +1641,16 @@ fn decide(
         | Action::DismissRunaway { .. }
         | Action::StopProcesses { .. }
         | Action::StopJob { .. }
+        | Action::AddAutomation { .. }
+        | Action::ChangeAutomation { .. }
+        | Action::PauseAutomation { .. }
+        | Action::RunAutomation { .. }
+        | Action::DeleteAutomation { .. }
+        | Action::UndoDeleteAutomation { .. }
+        | Action::MarkAutomationRunSeen { .. }
+        | Action::MarkAutomationNoticesTold { .. }
+        | Action::StopAutomationRun { .. }
+        | Action::ReportAutomation { .. }
         | Action::Device(_)
         | Action::SetDefaultMode { .. }
         | Action::SetConfig { .. }

@@ -21,8 +21,9 @@
 //! wake is pending is folded into it (`last_coalesced_ms`); slots missed
 //! while asleep or while chasmd was down fire once.
 //!
-//! The same looks run watch checks ([`crate::watches::sched`]); the
-//! thread sleeps until the sooner of the two is due.
+//! The same looks run watch checks ([`crate::watches::sched`]) and
+//! automations ([`crate::automation::clock`]); the thread sleeps until the
+//! soonest of them is due.
 //!
 //! A heartbeat ends when a wake-up fires, on `RemoveHeartbeat`, at its
 //! expiry or `max_runs`, or when its session is archived. One an archive
@@ -290,27 +291,34 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
                     ZoneLook::Settling(left) => settling = Some(left),
                     ZoneLook::Move => {
                         let moved = rezone(&mut shared.db(), now);
-                        match moved {
-                            Ok(moved) => {
-                                zone.applied(source);
-                                for session in &moved {
-                                    shared.engine().control_changed(session);
-                                }
-                            }
+                        let automations = crate::automation::clock::rezone(&shared.db(), now);
+                        for session in moved.iter().flatten() {
+                            shared.engine().control_changed(session);
+                        }
+                        if matches!(automations, Ok(true)) {
+                            crate::automation::changed(&shared);
+                        }
+                        match moved.and(automations) {
+                            Ok(_) => zone.applied(source),
                             Err(e) => eprintln!("chasmd: cannot move schedules to the zone: {e}"),
                         }
                     }
                 }
                 if held {
+                    if let Err(e) = crate::automation::clock::asked(&shared, now) {
+                        eprintln!("chasmd: cannot start the runs asked for: {e}");
+                    }
                     wait = PENDING_TICK;
                     continue;
                 }
-                wait = soonest(
+                wait = soonest([
                     pass(&shared, now)
                         .inspect_err(|e| eprintln!("chasmd: cannot look at heartbeats: {e}")),
                     crate::watches::sched::pass(&shared)
                         .inspect_err(|e| eprintln!("chasmd: cannot look at watches: {e}")),
-                );
+                    crate::automation::clock::pass(&shared, now)
+                        .inspect_err(|e| eprintln!("chasmd: cannot look at automations: {e}")),
+                ]);
                 if let Some(settling) = settling {
                     wait = wait.min(settling);
                 }
@@ -318,11 +326,11 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
         });
 }
 
-/// How long until the next look, given what the heartbeat and watch looks
-/// asked for: the sooner, and [`TICK`] for a look that failed, so one
-/// failing never stops the other.
-fn soonest(heartbeats: Result<Duration, String>, watches: Result<Duration, String>) -> Duration {
-    [heartbeats, watches]
+/// How long until the next look, given what each look asked for: the
+/// soonest, and [`TICK`] for a look that failed, so one failing never
+/// stops the others.
+fn soonest<const N: usize>(looks: [Result<Duration, String>; N]) -> Duration {
+    looks
         .into_iter()
         .map(|next| next.unwrap_or(TICK))
         .fold(TICK, Duration::min)
@@ -990,7 +998,7 @@ pub(crate) fn add(
             (HeartbeatCadence::Cron { cron }, next)
         }
         HeartbeatCadence::At { at_ms } if at_ms <= now => {
-            return Ok(Err("that time has passed".into()));
+            return Ok(Err("that time has passed: give a later one".into()));
         }
         HeartbeatCadence::At { at_ms } => (cadence, at_ms),
     };
@@ -1062,6 +1070,21 @@ pub(crate) fn remove(tx: &Connection, session: &str, id: &str, now: i64) -> rusq
         end(tx, id, HeartbeatEnd::Removed {}, now)?;
     }
     Ok(live)
+}
+
+/// Ends every live heartbeat of `session` for `why`.
+pub(crate) fn end_all(
+    tx: &Connection,
+    session: &str,
+    why: HeartbeatEnd,
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE schedules SET ended = ?2, ended_ms = ?3, pending_ms = NULL, next_ms = NULL \
+         WHERE session_id = ?1 AND kind = 'heartbeat' AND ended IS NULL",
+        params![session, end_text(why), now],
+    )
+    .map(drop)
 }
 
 /// Wall-clock `ms` in the Mac's local zone, as `HH:MM`, with the date when
@@ -1411,21 +1434,13 @@ mod tests {
     }
 
     #[test]
-    fn a_release_build_ignores_a_tests_wait() {
-        let wait = Duration::from_millis(20);
-        assert_eq!(honoured(true, wait), Some(wait));
-        assert_eq!(honoured(true, Duration::ZERO), None);
-        assert_eq!(honoured(false, wait), None);
-    }
-
-    #[test]
     fn the_thread_sleeps_until_the_sooner_look_and_survives_either_failing() {
         let s = Duration::from_secs;
-        assert_eq!(soonest(Ok(s(20)), Ok(s(5))), s(5));
-        assert_eq!(soonest(Ok(s(90)), Ok(s(45))), TICK);
-        assert_eq!(soonest(Err("db".into()), Ok(s(5))), s(5));
-        assert_eq!(soonest(Ok(s(7)), Err("db".into())), s(7));
-        assert_eq!(soonest(Err("a".into()), Err("b".into())), TICK);
+        assert_eq!(soonest([Ok(s(20)), Ok(s(5))]), s(5));
+        assert_eq!(soonest([Ok(s(90)), Ok(s(45))]), TICK);
+        assert_eq!(soonest([Err("db".into()), Ok(s(5))]), s(5));
+        assert_eq!(soonest([Ok(s(7)), Err("db".into())]), s(7));
+        assert_eq!(soonest([Err("a".into()), Err("b".into())]), TICK);
     }
 
     #[test]

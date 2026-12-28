@@ -66,6 +66,17 @@ pub fn request(tx: &Connection, session: &str, run: &str, now: i64) -> Result<Re
     request_as(tx, session, run, Why::User, now)
 }
 
+/// [`request`], after which the prompts still queued resume the session.
+pub fn request_kept(
+    tx: &Connection,
+    session: &str,
+    run: &str,
+    now: i64,
+) -> Result<Requested, String> {
+    crate::scheduler::resume_queued_from(tx, session, run).map_err(|e| e.to_string())?;
+    request(tx, session, run, now)
+}
+
 /// Why a stop is made.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Why {

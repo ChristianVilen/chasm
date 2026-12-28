@@ -1202,13 +1202,13 @@ impl Followed {
                 cached.target = None;
                 cached.retry_target = true;
             }
-            let (stat, committed_ms) = match stat {
+            let (stat, committed_ms, head) = match stat {
                 DiffRead::Ready(stat, basis) => {
-                    let committed_ms = basis.committed_ms();
+                    let (committed_ms, head) = (basis.committed_ms(), basis.head().to_owned());
                     cached.basis = Some(basis);
-                    (Some(stat), committed_ms)
+                    (Some(stat), committed_ms, Some(head))
                 }
-                _ => (None, None),
+                _ => (None, None, None),
             };
             let stat3 = |s: chasm_catalog::DiffStat| DiffStat {
                 files: s.files,
@@ -1221,6 +1221,7 @@ impl Followed {
                 uncommitted: stat.map(|s| stat3(s.uncommitted)),
                 commits: stat.map_or(0, |s| s.commits),
                 committed_ms,
+                head,
                 base: cached.target.as_ref().map(|t| t.name().to_owned()),
             });
         }
@@ -1351,7 +1352,8 @@ fn remember_branches(
 }
 
 /// Archived sessions retain their origins for restoration without keeping
-/// their former directories in the active set.
+/// their former directories in the active set. Neither does an automation's
+/// run, whose chat outlives its worktree.
 fn held_checkouts(
     db: &Connection,
     project: &ProjectId,
@@ -1363,7 +1365,7 @@ fn held_checkouts(
           SELECT o.session_id,o.path FROM checkout_origins o
           JOIN sessions s ON s.session_id=o.session_id
           LEFT JOIN dispositions d ON d.session_id=s.session_id
-          WHERE o.project_id=?1 AND d.kind IS NOT 'archived'
+          WHERE o.project_id=?1 AND d.kind IS NOT 'archived' AND s.automation_run=0
         ), held(path) AS (
           SELECT path FROM active
           UNION SELECT worktree FROM worktree_layouts WHERE project_id=?1 AND body IS NOT NULL

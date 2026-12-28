@@ -327,6 +327,9 @@ pub struct LiveSnapshot {
     /// its checks may be behind: `FetchReq::Watch` reads them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watches: Vec<crate::WatchSummary>,
+    /// The automations made in this chat, oldest first, deleted ones too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automations: Vec<crate::AutomationCard>,
     /// The session's latest findings, oldest first, bounded, each with
     /// its first few items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

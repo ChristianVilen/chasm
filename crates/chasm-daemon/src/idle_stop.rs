@@ -89,7 +89,7 @@ fn veto(live: &LiveState, run: RunSeq, now: i64, continuing: bool) -> Option<&'s
     {
         return Some("it waits for a rate limit to reset");
     }
-    if continuing && crate::auto_continue::pending(live, now) {
+    if continuing && crate::auto_continue::soon(live, now) {
         return Some("chasm is to continue the turn its rate limit failed");
     }
     None

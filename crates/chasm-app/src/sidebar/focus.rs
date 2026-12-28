@@ -812,7 +812,7 @@ impl<'a> Join<'a, '_> {
     /// Snoozed and archived agents have none, so a tab of them has none.
     fn window(&self, window: &Window, out: &mut Vec<Line<'a>>) {
         let leaves = window.root.leaves();
-        // Another profile's agents aren't listed, nor side chats.
+        // Another profile's agents aren't listed, only ordinary chats.
         let agents: Vec<SessionId> = leaves
             .iter()
             .filter_map(|(_, b)| match b {
@@ -820,11 +820,7 @@ impl<'a> Join<'a, '_> {
                 Binding::Terminal { .. } => None,
             })
             .filter(|id| !self.model.hidden.sessions.contains(id))
-            .filter(|id| {
-                self.model
-                    .agent(*id)
-                    .is_none_or(|a| a.side_chat_of.is_none())
-            })
+            .filter(|id| self.model.agent(*id).is_none_or(|a| a.role.is_ordinary()))
             .collect();
         let mut terminals: Vec<TerminalId> = leaves
             .iter()
@@ -881,7 +877,10 @@ impl<'a> Join<'a, '_> {
         window.root.leaves().iter().any(|(_, b)| match b {
             Binding::Terminal { terminal } => !self.gone.terminals.contains(terminal),
             Binding::Agent { session } => {
-                let parent = self.model.agent(*session).and_then(|a| a.side_chat_of);
+                let parent = self
+                    .model
+                    .agent(*session)
+                    .and_then(|a| a.role.side_chat_of());
                 !aside(*session) && !parent.is_some_and(aside)
             }
         })
@@ -1506,7 +1505,8 @@ mod tests {
     fn summary(n: u16, cwd: &str, status: SessionStatus) -> SessionSummary {
         SessionSummary {
             parent: None,
-            side_chat_of: None,
+            role: Default::default(),
+            run_of: None,
             profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
@@ -1676,7 +1676,7 @@ mod tests {
         let mut rows = project();
         let mut side_chat = session(2, "/a", SessionStatus::Working {});
         if let Row::Session(s) = &mut side_chat {
-            s.side_chat_of = Some(sid(1));
+            s.role = chasm_protocol::SessionRole::SideChat { of: sid(1) };
         }
         rows.extend([session(1, "/a", SessionStatus::Idle {}), side_chat]);
         let m = model(&rows);

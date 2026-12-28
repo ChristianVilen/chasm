@@ -84,7 +84,7 @@ impl Shell {
                         && a.project.as_ref() == Some(project)
                         && a.worktree.is_none()
                         && a.disposition.is_none()
-                        && a.side_chat_of.is_none()
+                        && a.role.is_ordinary()
                 })
             })
             .collect();

@@ -139,6 +139,11 @@ pub struct DiffBasis {
 }
 
 impl DiffBasis {
+    /// The commit checked out.
+    pub fn head(&self) -> &str {
+        &self.head
+    }
+
     /// When the checkout's HEAD commit was made (its committer date), in
     /// Unix milliseconds.
     pub fn committed_ms(&self) -> Option<i64> {

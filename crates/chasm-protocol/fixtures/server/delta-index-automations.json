@@ -1,0 +1,126 @@
+{
+  "Delta": {
+    "sub": 1,
+    "seq": 8,
+    "ops": [
+      {
+        "Upsert": {
+          "Automation": {
+            "id": "01KDFP7Q8R9S0T1V2W3X4Y5Z60",
+            "name": "App crashes",
+            "project": "p1",
+            "profile": "personal",
+            "place": "Checkout",
+            "repeat": {
+              "cron": "0 9 * * *"
+            },
+            "harness": "Claude",
+            "mode": "Auto",
+            "model": "opus",
+            "effort": "medium",
+            "created_ms": 1766700000000,
+            "rev": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0",
+            "next_ms": 1766998800000,
+            "failing": {
+              "code": "unable",
+              "since_ms": 1766600000000,
+              "times": 3
+            },
+            "latest": {
+              "id": "01KDFQ2M3N4P5Q6R7S8T9V0W11",
+              "due_ms": 1766826000000,
+              "n": 41,
+              "begun_ms": 1766844720000,
+              "late": "Asleep",
+              "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+              "skipped": 1,
+              "overrun_ms": 1766912400000
+            },
+            "finding": {
+              "id": "01KDFQ2M3N4P5Q6R7S8T9V0W10",
+              "due_ms": 1766739600000,
+              "n": 40,
+              "begun_ms": 1766739600120,
+              "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+              "outcome": {
+                "Reported": {
+                  "kind": "Attention",
+                  "text": "Checkout worker crashes, 2 times"
+                }
+              },
+              "ended_ms": 1766739900000
+            },
+            "paused": {
+              "User": {}
+            },
+            "notices": [
+              {
+                "seq": 12,
+                "kind": "Finding",
+                "run": {
+                  "id": "01KDFQ2M3N4P5Q6R7S8T9V0W10",
+                  "n": 40,
+                  "begun_ms": 1766739600120
+                },
+                "earlier": 2
+              },
+              {
+                "seq": 13,
+                "kind": "Failed",
+                "run": {
+                  "id": "01KDFQ2M3N4P5Q6R7S8T9V0W10",
+                  "n": 40,
+                  "begun_ms": 1766739600120
+                }
+              },
+              {
+                "seq": 14,
+                "kind": "Changes",
+                "run": {
+                  "id": "01KDFQ2M3N4P5Q6R7S8T9V0W10",
+                  "n": 40,
+                  "begun_ms": 1766739600120
+                }
+              },
+              {
+                "seq": 15,
+                "kind": "Paused",
+                "run": {
+                  "id": "01KDFQ2M3N4P5Q6R7S8T9V0W10",
+                  "n": 40,
+                  "begun_ms": 1766739600120
+                }
+              },
+              {
+                "seq": 16,
+                "kind": "Asks",
+                "run": {
+                  "id": "01KDFQ2M3N4P5Q6R7S8T9V0W11",
+                  "n": 41,
+                  "begun_ms": 1766844720000
+                }
+              },
+              {
+                "seq": 17,
+                "kind": "Overrun",
+                "run": {
+                  "id": "01KDFQ2M3N4P5Q6R7S8T9V0W11",
+                  "n": 41,
+                  "begun_ms": 1766844720000
+                }
+              }
+            ],
+            "runs_rev": 57
+          }
+        }
+      },
+      {
+        "Remove": {
+          "Automation": {
+            "id": "01KDFP7Q8R9S0T1V2W3X4Y5Z60"
+          }
+        }
+      }
+    ]
+  }
+}

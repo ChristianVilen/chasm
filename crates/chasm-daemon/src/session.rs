@@ -150,6 +150,8 @@ pub(crate) struct Snapshot {
     /// The prompts of other agents that turn reports on: each one's action
     /// and sender.
     pub owes: Vec<(chasm_model::ActionId, SessionId)>,
+    /// When its agent last wrote anything.
+    pub active_ms: i64,
 }
 
 enum Msg {
@@ -514,6 +516,7 @@ impl Engine {
                     ci_notices: Vec::new(),
                     watches: Vec::new(),
                     findings: Vec::new(),
+                    automations: Vec::new(),
                     findings_older: false,
                     speed: Default::default(),
                     secret: None,
@@ -1625,6 +1628,7 @@ impl Actor {
                             Ok(me) => self.projector().report().owes(me),
                             Err(_) => Vec::new(),
                         },
+                        active_ms: self.projector().last_activity_ms(),
                     }
                 });
                 let _ = reply.send(live);

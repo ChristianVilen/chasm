@@ -98,6 +98,7 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
             Event::OpenBrowser(_)
             | Event::BrowserCall { .. }
             | Event::BrowserCallEnded { .. }
+            | Event::MachineCall(_)
             | Event::DaemonStarting
             | Event::Locked
             | Event::Replacing(_)

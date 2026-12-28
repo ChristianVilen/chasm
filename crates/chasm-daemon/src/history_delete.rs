@@ -271,6 +271,7 @@ const ROWS: &[&str] = &[
     "chat_usage_read",
     "checkout_origins",
     "auto_continues",
+    "automation_cards",
     "claude_configs",
     "dispositions",
     "draft_stash",
@@ -344,13 +345,14 @@ pub(crate) fn purge(tx: &Connection, source: &RunSource, session: &str) -> rusql
     let natives = serde_json::to_string(&natives(tx, session)?).expect("IDs serialize");
     tx.execute(
         "INSERT INTO deleted_sessions (session_id, harness, profile_id, cwd, created_at, \
-         parent_session, side, ended, natives) \
+         parent_session, side, ended, natives, automation_run) \
          SELECT session_id, harness, profile_id, cwd, created_at, \
            coalesce(side_chat_of, parent_session), side_chat_of IS NOT NULL, \
            (SELECT json_group_object(run_id, ended_at) FROM runs r \
-            WHERE r.session_id = s.session_id), ?2 \
+            WHERE r.session_id = s.session_id), ?2, \
+           ?3 \
          FROM sessions s WHERE session_id = ?1",
-        params![session, natives],
+        params![session, natives, of_run(tx, session)?],
     )?;
     for table in ROWS {
         tx.execute(
@@ -449,6 +451,17 @@ fn trash_doomed(shared: &Shared, index: &mut Index, doomed: Vec<Doomed>) -> Resu
     }
 }
 
+/// Whether `session` is the chat of an automation's run or a side chat of
+/// one.
+fn of_run(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    db.prepare_cached(
+        "SELECT 1 FROM sessions s JOIN sessions r \
+           ON r.session_id IN (s.session_id, s.side_chat_of) AND r.automation_run = 1 \
+         WHERE s.session_id = ?1",
+    )?
+    .exists([session])
+}
+
 /// Deletes side chat `session`, archived and stopped, for good, on the
 /// indexer thread between syncs: its rows go in one short transaction,
 /// then what its harness keeps of each agent session it ran that no
@@ -456,7 +469,8 @@ fn trash_doomed(shared: &Shared, index: &mut Index, doomed: Vec<Doomed>) -> Resu
 /// never its parent's, goes to the Trash and leaves the index. Whether
 /// there was one to delete; `CannotDelete` once it runs again or is
 /// restored, with nothing gone. Files that can't be moved leave the
-/// rows gone and the files in History, to delete there.
+/// rows gone and the files in History, to delete there; those of an
+/// automation's run go first, and it stays whole if they can't.
 pub(crate) fn purge_side_chat(
     shared: &Shared,
     index: &mut Index,
@@ -502,7 +516,13 @@ pub(crate) fn purge_side_chat(
                 reason: "the side chat was restored or is running again".into(),
             });
         }
-        let doomed = side_chat_doomed(&tx, &searcher, index, session)?;
+        let mut doomed = side_chat_doomed(&tx, &searcher, index, session)?;
+        // Nothing but this deletes its files: History doesn't list them. So
+        // they go first, and it is tried again if chasmd dies in between.
+        if of_run(&tx, session).map_err(|e| internal(e.to_string()))? {
+            trash_doomed(shared, index, std::mem::take(&mut doomed))?;
+            crate::kill_point("run-chat-trashed");
+        }
         purge(&tx, shared.engine().source(), session).map_err(|e| internal(e.to_string()))?;
         tx.commit().map_err(|e| internal(e.to_string()))?;
         doomed

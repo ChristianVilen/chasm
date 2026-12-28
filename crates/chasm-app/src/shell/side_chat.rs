@@ -48,7 +48,7 @@ impl Shell {
     pub(super) fn side_chat_row(&self, session: SessionId) -> Option<&AgentRow> {
         (self.model.agent(session))
             .or_else(|| self.all.agent(session))
-            .filter(|a| a.side_chat_of.is_some())
+            .filter(|a| a.role.is_side_chat())
     }
 
     /// Whether `session` is a side chat that can be shown again: kept,
@@ -81,7 +81,7 @@ impl Shell {
     pub(super) fn side_chat_to_reopen(&self, cx: &App) -> Option<SessionId> {
         let parent = self.chat_in_view().map(|id| {
             (self.side_chat_row(id))
-                .and_then(|a| a.side_chat_of)
+                .and_then(|a| a.role.side_chat_of())
                 .unwrap_or(id)
         });
         self.closed_side_chats
@@ -121,7 +121,10 @@ impl Shell {
             sessions.into_iter().partition(|s| Some(*s) != selected);
         rest.extend(last);
         for session in rest {
-            if let Some(parent) = self.side_chat_row(session).and_then(|a| a.side_chat_of) {
+            if let Some(parent) = self
+                .side_chat_row(session)
+                .and_then(|a| a.role.side_chat_of())
+            {
                 self.closed_side_chats.closed(session, parent);
             }
         }
@@ -242,7 +245,9 @@ impl Shell {
         self.notice = None;
         // Asked once: refused, the next `reopen-side-chat` takes another.
         self.closed_side_chats.forget(session);
-        let parent = self.side_chat_row(session).and_then(|a| a.side_chat_of);
+        let parent = self
+            .side_chat_row(session)
+            .and_then(|a| a.role.side_chat_of());
         let id = self.act_then(
             Action::ReopenSideChat { session },
             cx,
@@ -358,7 +363,7 @@ pub(super) mod tests {
             if let Row::Session(s) = row
                 && s.id == id(OPEN)
             {
-                s.side_chat_of = Some(id(PARENT));
+                s.role = chasm_protocol::SessionRole::SideChat { of: id(PARENT) };
                 s.status = status.clone();
                 let mut closed = s.clone();
                 closed.id = id(CLOSED);

@@ -1,0 +1,54 @@
+{
+  "MachineReply": {
+    "id": "01KDFQ2M3N4P5Q6R7S8T9V0W12",
+    "result": {
+      "Ok": {
+        "Machines": {
+          "machines": [
+            {
+              "id": "local",
+              "name": "studio",
+              "here": true
+            },
+            {
+              "id": "srv-1",
+              "name": "devbox",
+              "also": [
+                "dev@devbox.lan"
+              ],
+              "away": "isn't connected",
+              "known_ms": 1766844720000,
+              "projects": [
+                {
+                  "id": "p1",
+                  "name": "app",
+                  "root": "/home/dev/code/app",
+                  "common_git_dir": "/home/dev/code/app/.git"
+                }
+              ],
+              "automations": [
+                {
+                  "id": "01KDFP7Q8R9S0T1V2W3X4Y5Z60",
+                  "name": "App crashes",
+                  "project": "p1",
+                  "profile": "personal",
+                  "place": "Checkout",
+                  "repeat": {
+                    "cron": "0 9 * * *"
+                  },
+                  "harness": "Claude",
+                  "mode": "Auto",
+                  "model": "opus",
+                  "effort": "medium",
+                  "created_ms": 1766700000000,
+                  "rev": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0",
+                  "runs_rev": 57
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

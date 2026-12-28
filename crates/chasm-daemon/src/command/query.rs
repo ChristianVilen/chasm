@@ -45,6 +45,8 @@ pub struct Control {
     pub ci: bool,
     /// The session's watches, as its live snapshot lists them.
     pub watches: Vec<chasm_protocol::WatchSummary>,
+    /// The automations made in it ([`crate::automation::cards`]).
+    pub automations: Vec<chasm_protocol::AutomationCard>,
     /// The session's latest findings, oldest first, each cut to its first
     /// few items ([`LIVE_FINDINGS`], [`LIVE_FINDING_ITEMS`]).
     pub findings: Vec<chasm_protocol::WatchFinding>,
@@ -249,17 +251,10 @@ const SIDE_CHAT_TITLE: &str = "Side chat";
 /// The title `session`, whose live state is `live`, shows; its own, if
 /// its stored titles can't be read.
 pub(crate) fn shown_title(db: &Connection, session: &str, live: &LiveState) -> Option<String> {
-    let side_chat = db
-        .query_row(
-            "SELECT side_chat_of IS NOT NULL FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
-        .optional()
+    let role = crate::role::read(db, session)
         .inspect_err(|e| eprintln!("chasmd: cannot read session {session}: {e}"))
-        .unwrap_or_default()
-        .unwrap_or(false);
-    if side_chat {
+        .unwrap_or_default();
+    if role.is_some_and(SessionRole::is_side_chat) {
         return Some(SIDE_CHAT_TITLE.to_owned());
     }
     titles(db, session)
@@ -368,6 +363,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
             )?,
             Err(_) => Vec::new(),
         },
+        automations: crate::automation::cards(db, session)?,
         findings,
         findings_older,
         resuming: resuming(db, session)?,
@@ -602,6 +598,16 @@ pub(crate) fn draft(db: &Connection, session: &str) -> rusqlite::Result<Option<D
         |r| draft_at(r, 0),
     )
     .optional()
+}
+
+/// Whether something typed in `session` waits to be sent, set aside or not.
+pub(crate) fn unsent(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    let typed =
+        draft(db, session)?.is_some_and(|d| !d.text.trim().is_empty() || !d.attachments.is_empty());
+    Ok(typed
+        || db
+            .prepare_cached("SELECT 1 FROM draft_stash WHERE session_id = ?1")?
+            .exists([session])?)
 }
 
 /// A [`Draft`] from `rev`, `text` and `attachments` of `row`, from column

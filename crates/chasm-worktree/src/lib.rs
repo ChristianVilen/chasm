@@ -18,6 +18,8 @@
 //!   `refs/chasm/checkpoints/`, and putting them back.
 //! - [`snapshot`]: what a removal kept, under `refs/chasm/removed/`, and
 //!   restoring it as a new worktree.
+//! - [`own`]: the worktrees chasm makes for itself, and whether their work is
+//!   in a main branch.
 //! - [`publish`]: pushing a branch, and making one at a detached HEAD.
 //! - [`rebase`]: a stopped rebase, and changes set aside for one.
 //! - [`remove`]: the checked removal.
@@ -53,6 +55,7 @@ pub mod list;
 pub mod log;
 pub mod merge;
 pub mod naming;
+pub mod own;
 pub mod panes;
 pub mod pr;
 pub(crate) mod private_index;

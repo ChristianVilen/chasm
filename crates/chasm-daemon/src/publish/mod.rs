@@ -108,6 +108,8 @@ pub struct SessionFacts {
     pub marked_unread: bool,
     /// Its latest turn completed and no other has started ([`completed`]).
     pub completed: bool,
+    /// Its latest turn, if that completed.
+    pub worked: Option<chasm_model::TurnId>,
     pub last_turn_failed: bool,
     pub draft_preview: Option<String>,
     pub queued: u32,
@@ -141,6 +143,9 @@ pub struct SessionFacts {
     /// `agents.auto_continue` and its disposition. Set by the global actor,
     /// which follows both, not by the session's.
     pub auto_continue: bool,
+    /// Whether it is continued however late that is
+    /// ([`crate::auto_continue::any_time`]). Set as `auto_continue` is.
+    pub any_time: bool,
 }
 
 /// How long after its reset a usage limit still needs the user in a session
@@ -169,8 +174,9 @@ pub struct Limit {
 impl Limit {
     /// When the session stops waiting for it: at the reset, or once it is
     /// too late for chasmd to continue the turn it failed.
-    fn over_ms(&self, auto_continue: bool) -> i64 {
+    fn over_ms(&self, auto_continue: bool, any_time: bool) -> i64 {
         match auto_continue && self.continuable {
+            true if any_time => i64::MAX,
             true => crate::auto_continue::latest(self.resets_at_ms),
             false => self.resets_at_ms,
         }
@@ -240,6 +246,9 @@ impl SessionFacts {
             unseen: false,
             marked_unread: false,
             completed: completed(live),
+            worked: (live.last_turn_end.as_ref())
+                .filter(|end| end.outcome == TurnOutcome::Completed {})
+                .map(|end| end.turn),
             last_turn_failed: live
                 .last_turn_end
                 .as_ref()
@@ -267,6 +276,7 @@ impl SessionFacts {
                 })
             }),
             auto_continue: false,
+            any_time: false,
         }
     }
 
@@ -478,9 +488,15 @@ impl SessionFacts {
         self.in_force_at(now_ms).next()
     }
 
+    /// What the session can't go on without the user's answer to at
+    /// `now_ms`.
+    pub fn asking_at(&self, now_ms: i64) -> Option<&EffectiveAttention> {
+        self.in_force_at(now_ms).find(|a| a.reason.holds_run())
+    }
+
     /// Whether the session waits for its usage limit at `now_ms`.
     fn limited_at(&self, now_ms: i64) -> bool {
-        (self.limit).is_some_and(|limit| now_ms < limit.over_ms(self.auto_continue))
+        (self.limit).is_some_and(|limit| now_ms < limit.over_ms(self.auto_continue, self.any_time))
     }
 
     /// The usage limit the session waits for at `now_ms`, if it does.
@@ -516,7 +532,7 @@ impl SessionFacts {
     /// is over.
     pub fn next_lapse(&self, now_ms: i64) -> Option<i64> {
         let limit = (self.limit.filter(|_| self.limited_at(now_ms)))
-            .map(|limit| limit.over_ms(self.auto_continue));
+            .map(|limit| limit.over_ms(self.auto_continue, self.any_time));
         self.causes
             .iter()
             .filter(|c| c.in_force_at(now_ms))
@@ -547,6 +563,7 @@ impl SessionFacts {
             && self.unseen == other.unseen
             && self.marked_unread == other.marked_unread
             && self.completed == other.completed
+            && self.worked == other.worked
             && self.last_turn_failed == other.last_turn_failed
             && self.draft_preview == other.draft_preview
             && self.queued == other.queued
@@ -837,9 +854,15 @@ fn request_reason(req: &chasm_model::Request) -> AttentionReason {
     }
 }
 
+/// One line on what `req` asks for, with what an approval's call acts on.
 fn request_line(req: &chasm_model::Request) -> String {
     match req {
-        chasm_model::Request::Approval { tool, .. } => format!("approve {tool}"),
+        chasm_model::Request::Approval { tool, input, .. } => {
+            match crate::carry::subject(input).as_str() {
+                "" => format!("approve {tool}"),
+                subject => format!("approve {tool}: {subject}"),
+            }
+        }
         chasm_model::Request::Interactive {} => "a private request in chasm".to_owned(),
         chasm_model::Request::Question { questions } => questions
             .first()
@@ -1313,6 +1336,11 @@ fn handle(
             );
         }
         ClientMsg::Focused {} => shared.focused(),
+        ClientMsg::MachineReply { id, result } => shared.publish(GlobalMsg::MachineReply {
+            conn: conn.id,
+            id,
+            result: *result,
+        }),
         ClientMsg::BrowserReply { call, result } => shared.publish(GlobalMsg::BrowserReply {
             conn: conn.id,
             call,
@@ -1561,6 +1589,20 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                         .map(|text| FetchBody::Ci { text })
                         .map_err(|message| FetchError::Internal { message })
                 },
+            );
+        }
+        FetchReq::Automation {
+            automation,
+            before,
+            limit,
+        } => {
+            let job_shared = shared.clone();
+            submit_fetch(
+                &shared.pools.fetches,
+                conn,
+                req,
+                Disconnect::Skip,
+                move || crate::automation::fetch(&job_shared, &automation, before.as_ref(), limit),
             );
         }
         FetchReq::Heartbeats { session } => {

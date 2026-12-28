@@ -65,6 +65,45 @@ impl SubagentSummary {
 #[serde(transparent)]
 pub struct ProjectId(pub String);
 
+/// What a session is for. Only an ordinary one is in the lists of chats: the
+/// sidebar's, History, search and whatever picks a chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SessionRole {
+    /// A chat on its own.
+    Ordinary {},
+    /// A side chat of `of` ([`Action::StartSideChat`](crate::Action::StartSideChat)),
+    /// which may be archived since. Unlike a
+    /// [`parent`](SessionSummary::parent)'s, it shows beside that one.
+    SideChat { of: SessionId },
+    /// The chat of one run of an automation, which shows under it.
+    AutomationRun {},
+}
+
+impl Default for SessionRole {
+    fn default() -> Self {
+        Self::Ordinary {}
+    }
+}
+
+impl SessionRole {
+    /// The session it is a side chat of, if it is one.
+    pub fn side_chat_of(self) -> Option<SessionId> {
+        match self {
+            Self::SideChat { of } => Some(of),
+            Self::Ordinary {} | Self::AutomationRun {} => None,
+        }
+    }
+
+    pub fn is_side_chat(self) -> bool {
+        self.side_chat_of().is_some()
+    }
+
+    /// Whether the lists of chats have it.
+    pub fn is_ordinary(self) -> bool {
+        matches!(self, Self::Ordinary {})
+    }
+}
+
 /// One session in the sidebar. Changes on state transitions, never per
 /// streamed token.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,12 +145,12 @@ pub struct SessionSummary {
     /// run inside it); it may be archived or gone since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionId>,
-    /// The session this one is a side chat of
-    /// ([`Action::StartSideChat`](crate::Action::StartSideChat)); it may be
-    /// archived since. Unlike [`Self::parent`], a side chat shows beside it
-    /// rather than on its own.
+    /// What it is for, and so where it shows.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub role: SessionRole,
+    /// The automation's run it is the chat of, for that role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub side_chat_of: Option<SessionId>,
+    pub run_of: Option<crate::AutomationRunRef>,
     /// The project of [`Self::worktree`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
@@ -401,6 +440,23 @@ impl AttentionReason {
             Self::TurnCompleted {} => AttentionRank::FinishedUnread,
             _ => AttentionRank::NeedsYou,
         }
+    }
+
+    /// Whether the agent asks the user something and waits for the answer.
+    pub fn is_request(&self) -> bool {
+        matches!(
+            self,
+            Self::Secret {}
+                | Self::Approval { .. }
+                | Self::Question {}
+                | Self::UnsupportedRequest { .. }
+        )
+    }
+
+    /// Whether an automation's run can't go on without the user: its agent
+    /// [asks](Self::is_request), or its setup stopped short.
+    pub fn holds_run(&self) -> bool {
+        self.is_request() || matches!(self, Self::SetupStopped { .. })
     }
 }
 

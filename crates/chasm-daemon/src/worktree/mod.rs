@@ -116,6 +116,7 @@ mod land;
 mod merged;
 mod moving;
 mod naming;
+mod own;
 mod plan;
 mod reconcile;
 mod store;
@@ -132,6 +133,7 @@ pub(crate) use land::{land, set_base};
 pub(crate) use merged::{agent_done, resume as resume_merged};
 pub(crate) use moving::{going_on, options as move_options, start_waiting, waits_to_move};
 use naming::*;
+pub(crate) use own::{NotRun, finish_own, forget_own, make_own, remove_own, unfinished_own};
 pub(crate) use plan::still_in;
 use plan::*;
 pub use reconcile::reconcile;
@@ -358,6 +360,10 @@ struct Request {
     /// What a removal may remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     policy: Option<Policy>,
+    /// The automation's run chasmd makes or restores the worktree for
+    /// ([`own`]): one that fails is undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run: Option<String>,
 }
 
 impl Request {
@@ -387,14 +393,23 @@ pub(crate) enum Policy {
     OnMerge {
         intent: i64,
     },
+    /// Of an automation's run that left nothing in it: anyone at work or
+    /// looking there refuses it ([`crate::automation::tree::in_use`]).
+    Run {},
 }
 
 impl Policy {
+    /// Whether it is chasmd's own removal, which leaves nothing to retry if
+    /// it fails before changing anything.
+    fn is_own(self) -> bool {
+        matches!(self, Policy::OnMerge { .. } | Policy::Run {})
+    }
+
     /// Why a removal by this policy happens, as its snapshot records it.
     fn reason(self) -> &'static str {
         match self {
             Policy::Manual { .. } => "manual",
-            Policy::Cleanup {} => "cleanup",
+            Policy::Cleanup {} | Policy::Run {} => "cleanup",
             Policy::OnMerge { .. } => "merged",
         }
     }
@@ -735,19 +750,18 @@ pub(crate) fn remove_on_merge(
         &Reply::Internal(tx),
         action_id,
         action,
-        Some(intent),
+        Some(Policy::OnMerge { intent }),
     );
     rx
 }
 
-/// Runs `action`; a removal with `on_merge` is chasmd's own removal on merge
-/// of that merge-removal intent.
+/// Runs `action`; a removal with `own` is chasmd's own, by that policy.
 fn act_now(
     shared: &Arc<Shared>,
     conn: &Reply,
     action_id: ActionId,
     action: &Action,
-    on_merge: Option<i64>,
+    own: Option<Policy>,
 ) {
     let hash = command::hash(action);
     let mut running = shared.worktree_ops.runs.lock().unwrap();
@@ -827,7 +841,7 @@ fn act_now(
         _ => {
             // Planning runs git, so it runs without the map locked.
             drop(running);
-            let planned = plan(shared, action_id, &hash, action, on_merge);
+            let planned = plan(shared, action_id, &hash, action, own);
             running = shared.worktree_ops.runs.lock().unwrap();
             // The same action, sent again meanwhile, may have started.
             match join(&mut running, conn, action_id, &hash) {

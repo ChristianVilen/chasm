@@ -1,0 +1,30 @@
+{
+  "Ack": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8G1",
+    "result": {
+      "Done": {
+        "created": {
+          "Automation": {
+            "automation": {
+              "id": "01KDFP7Q8R9S0T1V2W3X4Y5Z60",
+              "name": "App crashes",
+              "project": "p1",
+              "profile": "personal",
+              "place": "Checkout",
+              "repeat": {
+                "cron": "0 9 * * *"
+              },
+              "harness": "Claude",
+              "mode": "Auto",
+              "model": "opus",
+              "effort": "medium",
+              "created_ms": 1766700000000,
+              "rev": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0",
+              "runs_rev": 57
+            }
+          }
+        }
+      }
+    }
+  }
+}

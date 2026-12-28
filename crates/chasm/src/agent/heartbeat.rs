@@ -20,7 +20,8 @@ pub enum HeartbeatCmd {
     /// Wake an agent with a prompt, once (--in, --at), every so often
     /// (--every) or at clock times (--cron). Run inside an agent, it wakes
     /// that agent. The prompt is sent once the agent is idle and nothing
-    /// you typed waits ahead of it
+    /// you typed waits ahead of it. For a standing job that starts a new
+    /// agent each time, see `chasm automation add`
     #[command(group(ArgGroup::new("when").required(true).args(["every", "cron", "inside", "at"])))]
     Add {
         /// What to tell the agent when it wakes; else --file, else stdin
@@ -217,11 +218,11 @@ fn heartbeats(ctx: &mut Ctx<'_>, session: SessionId) -> Result<Vec<Heartbeat>> {
 }
 
 /// A cron expression `--cron` takes: 5 fields in local time.
-fn parse_cron(text: &str) -> Result<String, String> {
+pub(super) fn parse_cron(text: &str) -> Result<String, String> {
     chasm_protocol::parse_cron(text).map(|_| text.trim().to_owned())
 }
 
-fn millis(d: Duration) -> Result<u64> {
+pub(super) fn millis(d: Duration) -> Result<u64> {
     u64::try_from(d.as_millis()).map_err(|_| anyhow!("that is too long"))
 }
 

@@ -514,9 +514,9 @@ pub(super) fn resume(
         return Err(result);
     }
     let mut op = stored.op;
-    // A user retrying a removal on merge asks for it: it is checked as
+    // A user retrying chasmd's own removal asks for it: it is checked as
     // cleanup's.
-    if let Some(Policy::OnMerge { .. }) = op.request.policy {
+    if op.request.policy.is_some_and(Policy::is_own) {
         op.request.policy = Some(Policy::Cleanup {});
     }
     op.undo = mode == Resume::Undo;
@@ -777,9 +777,9 @@ pub(super) fn store(
     let mut terminals = Vec::new();
     let mut session = session;
     let (result, row, released) = match result {
-        // chasmd's own removal on merge that failed before changing anything
-        // leaves nothing to retry: merge removal records why.
-        Err((0, failure)) if matches!(op.request.policy, Some(Policy::OnMerge { .. })) => {
+        // chasmd's own removal that failed before changing anything leaves
+        // nothing to retry: whoever asked for it is told why.
+        Err((0, failure)) if op.request.policy.is_some_and(Policy::is_own) => {
             tx.execute(
                 "DELETE FROM worktree_ops WHERE op_id = ?1",
                 [op.id.to_string()],

@@ -58,6 +58,8 @@ enum Commands {
     Bridge(bridge::BridgeCmd),
     /// List, read, message, wait on, start and control agents
     Agent(agent::AgentCmd),
+    /// Save prompts that chasm runs on a schedule, each time in a new chat
+    Automation(agent::automation::AutomationCmd),
     /// Search and read past sessions of every harness
     History(history::HistoryCmd),
     /// Run commands in terminal tabs or splits, and list, read or close terminals
@@ -285,6 +287,10 @@ fn run() -> Result<ExitCode> {
         }
         Commands::Update(cmd) => update::run(&paths, &cmd),
         Commands::Agent(cmd) => agent::run(&paths, cmd),
+        Commands::Automation(cmd) => {
+            agent::automation::run(&paths, cmd)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::History(cmd) => {
             history::run(&paths, cmd)?;
             Ok(ExitCode::SUCCESS)

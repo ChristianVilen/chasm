@@ -34,7 +34,7 @@ use chasm_model::{
     SessionId, TurnId, TurnState, WindowId,
 };
 use chasm_protocol::layout::Binding;
-use chasm_protocol::{Action, Created, Rejection, WorktreeRef};
+use chasm_protocol::{Action, Created, Rejection, SessionRole, WorktreeRef};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Shared;
@@ -704,28 +704,21 @@ pub(crate) fn start(
     now: i64,
 ) -> rusqlite::Result<Result<Shown, Rejection>> {
     let id = parent.to_string();
-    let of: Option<Option<String>> = tx
-        .query_row(
-            "SELECT side_chat_of FROM sessions WHERE session_id = ?1",
-            [&id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let reason = match of {
+    let reason = match crate::role::read(tx, &id)? {
         None => Some(Rejection::NotFound {}),
         // No side chat of a side chat.
-        Some(Some(_)) => Some(Rejection::Unsupported {}),
-        Some(None) if crate::disposition::is_archived(tx, &id)? => Some(Rejection::Archived {}),
+        Some(SessionRole::SideChat { .. }) => Some(Rejection::Unsupported {}),
+        Some(_) if crate::disposition::is_archived(tx, &id)? => Some(Rejection::Archived {}),
         // Putting files back for a rewind not recorded yet: what it
         // would continue is about to go.
-        Some(None) if crate::rewind::stepping(tx, &id)? => Some(Rejection::WorktreeBusy {}),
+        Some(_) if crate::rewind::stepping(tx, &id)? => Some(Rejection::WorktreeBusy {}),
         // A removal that ended since it was prepared took its directory;
         // one still running is fenced before.
-        Some(None) if !Path::new(&cwd).is_dir() => Some(Rejection::CannotFork {
+        Some(_) if !Path::new(&cwd).is_dir() => Some(Rejection::CannotFork {
             reason: format!("{cwd} is gone"),
         }),
-        Some(None) if owner.is_none() => Some(Rejection::NotPlaceable {}),
-        Some(None) => None,
+        Some(_) if owner.is_none() => Some(Rejection::NotPlaceable {}),
+        Some(SessionRole::Ordinary {} | SessionRole::AutomationRun {}) => None,
     };
     if let Some(reason) = reason {
         return Ok(Err(reason));
@@ -737,19 +730,18 @@ pub(crate) fn start(
         let at = crate::layout::place_side_chat(tx, owner, parent, open)?;
         return Ok(at.map(|at| (open, at)));
     }
-    crate::command::insert_session(
+    crate::command::insert_with_role(
         tx,
-        session,
-        &profile,
-        &cwd,
+        (session, &profile, &cwd),
+        SessionRole::SideChat { of: parent },
         start.harness,
         start.ask_approvals,
         now,
     )?;
     // Always "Side chat": no title is generated for it.
     tx.execute(
-        "UPDATE sessions SET side_chat_of = ?1, title_claimed = 1 WHERE session_id = ?2",
-        params![id, session.to_string()],
+        "UPDATE sessions SET title_claimed = 1 WHERE session_id = ?1",
+        [session.to_string()],
     )?;
     record(tx, session, parent, &start.context, action)?;
     if let Some(question) = question {
@@ -776,29 +768,13 @@ pub(crate) fn parent_of(
     db: &Connection,
     session: SessionId,
 ) -> rusqlite::Result<Result<SessionId, Rejection>> {
-    let of: Option<Option<String>> = db
-        .query_row(
-            "SELECT side_chat_of FROM sessions WHERE session_id = ?1",
-            [session.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(match of {
+    Ok(match crate::role::read(db, &session.to_string())? {
         None => Err(Rejection::NotFound {}),
-        Some(None) => Err(Rejection::Unsupported {}),
-        Some(Some(parent)) => parent.parse().map_err(|_| Rejection::Internal {
-            message: format!("bad parent {parent:?} of {session}"),
-        }),
+        Some(SessionRole::SideChat { of }) => Ok(of),
+        Some(SessionRole::Ordinary {} | SessionRole::AutomationRun {}) => {
+            Err(Rejection::Unsupported {})
+        }
     })
-}
-
-/// Whether `session` is a side chat.
-pub(crate) fn is_side_chat(db: &Connection, session: SessionId) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1 AND side_chat_of IS NOT NULL)",
-        [session.to_string()],
-        |r| r.get(0),
-    )
 }
 
 /// Shows side chat `session`, kept and not archived, beside its parent in
@@ -899,7 +875,7 @@ pub(crate) fn unarchived(tx: &Connection, parent: SessionId) -> rusqlite::Result
 /// Stops `session`'s current run, if it hasn't ended; else keeps a restart
 /// it ended for from happening. The run whose stop is recorded and hasn't
 /// completed, if any.
-fn stop_run(
+pub(crate) fn stop_run(
     tx: &Connection,
     session: &str,
     now: i64,
@@ -955,19 +931,12 @@ pub(crate) fn delete(
     let Action::DeleteSideChat { session } = action else {
         unreachable!("routed by its kind")
     };
-    let id = session.to_string();
     let internal = |e: rusqlite::Error| Rejection::Internal {
         message: e.to_string(),
     };
-    let stopping = fence(shared, *session, action_id).map_err(internal)??;
-    // Archiving ended its watches: a check running stops at the next look.
-    shared.wake_schedule();
-    shared.publish(GlobalMsg::Disposition(*session));
-    shared.publish(GlobalMsg::Workspace);
-    shared.engine().control_changed(&id);
-    if let Some(key) = stopping {
-        shared.wake_stop(crate::stop::Wake::Run(key));
-    }
+    let id = session.to_string();
+    let stopping = fence(shared, *session, action_id, false).map_err(internal)??;
+    fenced(shared, *session, stopping);
     let done = finish(shared, *session, &id);
     // One that can't go stays, with the reason, reachable again to try
     // again: not archived out of sight.
@@ -1061,19 +1030,65 @@ fn restore_stranded(tx: &Connection) -> rusqlite::Result<usize> {
     Ok(stranded.len())
 }
 
+/// Publishes that `session` was fenced and has its run, `stopping`, stopped.
+fn fenced(shared: &Shared, session: SessionId, stopping: Option<(String, String)>) {
+    // Archiving ended its watches: a check running stops at the next look.
+    shared.wake_schedule();
+    shared.publish(GlobalMsg::Disposition(session));
+    shared.publish(GlobalMsg::Workspace);
+    shared.engine().control_changed(&session.to_string());
+    if let Some(key) = stopping {
+        shared.wake_stop(crate::stop::Wake::Run(key));
+    }
+}
+
+/// Deletes the chat of an automation's run for good, as [`delete`] does a
+/// side chat, with its own side chats. Done for one already gone; one that
+/// can't go yet stays archived, for the next try.
+pub(crate) fn delete_run_chat(shared: &Arc<Shared>, session: SessionId) -> Result<(), Rejection> {
+    let internal = |e: rusqlite::Error| Rejection::Internal {
+        message: e.to_string(),
+    };
+    let chats: Vec<String> = shared
+        .with_db(|db| {
+            db.prepare(
+                "SELECT session_id FROM sessions WHERE session_id = ?1 OR side_chat_of = ?1 \
+                 ORDER BY side_chat_of IS NULL",
+            )?
+            .query_map([session.to_string()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(internal)?;
+    let chats: Vec<(SessionId, String)> = (chats.into_iter())
+        .map(|id| (id.parse().expect("a session ID"), id))
+        .collect();
+    // All of them before the first goes, which takes a while.
+    for (chat, _) in &chats {
+        let action = ActionId(ulid::Ulid::generate());
+        let stopping = fence(shared, *chat, action, true).map_err(internal)??;
+        fenced(shared, *chat, stopping);
+    }
+    for (chat, id) in &chats {
+        finish(shared, *chat, id)?;
+    }
+    Ok(())
+}
+
 /// Archives side chat `session` by `action`, so that undoing an archive of
 /// its parent doesn't bring it back, removes its pane and has its run
-/// stopped: the run to wake the stop of.
+/// stopped: the run to wake the stop of. With `run_chat` it needn't be a
+/// side chat.
 fn fence(
     shared: &Shared,
     session: SessionId,
     action: ActionId,
+    run_chat: bool,
 ) -> rusqlite::Result<Result<Option<(String, String)>, Rejection>> {
     let id = session.to_string();
     let now = crate::now_ms();
     let mut db = shared.db();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if let Err(reason) = parent_of(&tx, session)? {
+    if !run_chat && let Err(reason) = parent_of(&tx, session)? {
         return Ok(Err(reason));
     }
     if !crate::disposition::archived_by(&tx, &id, action)? {

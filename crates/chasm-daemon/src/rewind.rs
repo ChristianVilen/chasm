@@ -42,7 +42,9 @@ use chasm_model::{
     ActionId, Attachment, ItemBody, ItemId, LiveState, RewoundFiles, RunOutcome, RunSeq, SessionId,
     TaskStatus, TurnState,
 };
-use chasm_protocol::{FetchError, MAX_REWIND_PATHS, Rejection, RewindFiles, RewindPreview};
+use chasm_protocol::{
+    FetchError, MAX_REWIND_PATHS, Rejection, RewindFiles, RewindPreview, SessionRole,
+};
 use chasm_worktree::GitError;
 use chasm_worktree::checkpoint::{self, Checkpoint, Unavailable};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -481,20 +483,12 @@ pub(crate) fn target(
         reason: reason.to_owned(),
     };
     let internal = |message: String| Rejection::Internal { message };
-    let side_chat: Option<bool> = shared
-        .db()
-        .query_row(
-            "SELECT side_chat_of IS NOT NULL FROM sessions WHERE session_id = ?1",
-            [&id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| internal(e.to_string()))?;
-    match side_chat {
+    let role = crate::role::read(&shared.db(), &id).map_err(|e| internal(e.to_string()))?;
+    match role {
         None => return Err(Rejection::NotFound {}),
         // It takes no checkpoints, and shares its parent's worktree.
-        Some(true) => return Err(Rejection::Unsupported {}),
-        Some(false) => {}
+        Some(SessionRole::SideChat { .. }) => return Err(Rejection::Unsupported {}),
+        Some(SessionRole::Ordinary {} | SessionRole::AutomationRun {}) => {}
     }
     let (driver, _) =
         crate::harness::session_launcher(&shared.db(), &shared.settings.config(), &id)
@@ -536,6 +530,7 @@ pub(crate) fn target(
     else {
         return Err(cannot("chasm has no record of sending that prompt"));
     };
+    let text = chasm_model::PromptSource::prompt(source.as_ref(), &text).to_owned();
     let (text, attachments) = crate::attach::editable(text, crate::attach::from_json(&attachments));
     // Pruning blanks only prompts without attachments; one of attachments
     // alone was sent so, as was chasm's prompt about watch findings.

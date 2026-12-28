@@ -51,11 +51,11 @@ use chasm_model::{
 };
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
-    AppConfig, AttentionReason, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key,
-    Op, Preset, ProfileRow, ProjectIcon, ProjectId, ProjectImage, ProjectKind, ProjectRow,
-    PullRequest, Row, RunStop, ServerMsg, SessionStatus, SessionSummary, StartDefaults, StartPick,
-    SubId, TerminalRow, Topic, TopicSnapshot, WorktreeMergeRow, WorktreeOpRow, WorktreeRef,
-    WorktreeRow,
+    AppConfig, AttentionReason, AutomationId, AutomationRow, AutomationRunRef, DaemonPhase,
+    DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key, Op, Preset, ProfileRow, ProjectIcon,
+    ProjectId, ProjectImage, ProjectKind, ProjectRow, PullRequest, Row, RunStop, ServerMsg,
+    SessionRole, SessionStatus, SessionSummary, StartDefaults, StartPick, SubId, TerminalRow,
+    Topic, TopicSnapshot, WorktreeMergeRow, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 use rusqlite::{Connection, OptionalExtension};
 
@@ -75,6 +75,7 @@ mod agent_titles;
 mod attention;
 mod browser;
 mod db;
+mod machines;
 mod projects;
 pub(crate) mod terminals;
 mod workspace;
@@ -104,6 +105,8 @@ pub struct WorktreeDiffs {
     pub uncommitted: Option<DiffStat>,
     pub commits: u64,
     pub committed_ms: Option<i64>,
+    /// The commit they are of, if they could be read.
+    pub head: Option<String>,
     pub base: Option<String>,
 }
 
@@ -137,6 +140,18 @@ pub enum GlobalMsg {
         call: u64,
         result: Result<chasm_protocol::BrowserReply, String>,
     },
+    /// Forward a call on other machines to the channel's app; `reply` gets
+    /// the answer, or is dropped if the app goes first.
+    MachineCall {
+        call: Box<chasm_protocol::MachineCall>,
+        reply: Sender<machines::Answer>,
+    },
+    /// The answer of the app on `conn` to the call `id`.
+    MachineReply {
+        conn: ConnId,
+        id: ActionId,
+        result: machines::Answer,
+    },
     /// Sends `msg` to every welcomed connection.
     Broadcast(ServerMsg),
     /// The settings changed: merge removal sees the open pull requests
@@ -149,6 +164,8 @@ pub enum GlobalMsg {
     StartDefaults(SessionId),
     /// A project's stored row changed: its last harness.
     Projects,
+    /// An automation or one of its runs changed.
+    Automations,
     /// A project's worktrees couldn't be read.
     Unreadable(ProjectId),
     /// One project's stored row changed (e.g. its custom display name).
@@ -344,8 +361,12 @@ struct SessionEntry {
     cwd: String,
     /// The agent that started the session, if one did.
     parent: Option<SessionId>,
-    /// The session it is a side chat of, if it is one.
-    side_chat_of: Option<SessionId>,
+    role: SessionRole,
+    /// The automation's run it is the chat of.
+    run_of: Option<AutomationRunRef>,
+    /// The request that run was last recorded as waiting on, once one was
+    /// looked for.
+    asked: Option<Option<String>>,
     /// `cwd` with symlinks resolved, as git reports worktree paths.
     real_cwd: PathBuf,
     created_ms: i64,
@@ -357,6 +378,24 @@ struct SessionEntry {
     /// for a session that ran: read again when the app opens it or its
     /// agent tells, not each time its row is built.
     start_effort: Option<Preset>,
+}
+
+/// The automation's run `session`, of `role`, is the chat of.
+fn run_of(db: &Connection, session: &str, role: SessionRole) -> Option<AutomationRunRef> {
+    if role != (SessionRole::AutomationRun {}) {
+        return None;
+    }
+    crate::automation::run_of(db, session)
+        .inspect_err(|e| eprintln!("chasmd: cannot read the run of session {session}: {e}"))
+        .ok()?
+}
+
+/// Whether the user wrote in the chat of `run` since it ended.
+fn replied_since(db: &Connection, run: &chasm_protocol::AutomationRunId) -> bool {
+    crate::automation::replied_since(db, run).unwrap_or_else(|e| {
+        eprintln!("chasmd: cannot tell if run {} was replied to: {e}", run.0);
+        false
+    })
 }
 
 /// `cwd` with symlinks resolved, if it is there. One on a drive that
@@ -394,7 +433,9 @@ impl SessionEntry {
             run_approvals: None,
             cwd,
             parent: None,
-            side_chat_of: None,
+            role: SessionRole::default(),
+            run_of: None,
+            asked: None,
             real_cwd,
             created_ms,
             facts,
@@ -419,6 +460,7 @@ struct Index {
     terminals: BTreeMap<TerminalId, TerminalRow>,
     worktree_ops: BTreeMap<ActionId, WorktreeOpRow>,
     merges: BTreeMap<ActionId, WorktreeMergeRow>,
+    automations: BTreeMap<AutomationId, AutomationRow>,
     usage: Vec<HarnessUsage>,
     /// Why the last agent started without chasm's plugin, as published.
     plugin_problem: Option<String>,
@@ -460,6 +502,9 @@ impl Index {
         match row {
             Row::WorktreeMerge(m) if !self.project_shown(&m.worktree.project) => {
                 Err(Key::WorktreeMerge { id: m.id })
+            }
+            Row::Automation(a) if !self.project_shown(&a.project) => {
+                Err(Key::Automation { id: a.id })
             }
             Row::Project(p) if !self.project_shown(&p.id) => Err(Key::Project { id: p.id }),
             Row::Worktree(w) if !self.project_shown(&w.project) => Err(Key::Worktree {
@@ -528,6 +573,13 @@ impl Index {
                 .cloned()
                 .map(|o| Row::WorktreeOp(Box::new(o))),
         );
+        rows.extend(
+            self.automations
+                .values()
+                .cloned()
+                .map(|row| Row::Automation(Box::new(row)))
+                .filter_map(shown),
+        );
         TopicSnapshot::Index { rows }
     }
 }
@@ -540,6 +592,9 @@ struct Actor {
     workspace: Vec<(Arc<Conn>, SubId)>,
     /// Browser calls the app hasn't answered, by call.
     browser_calls: HashMap<u64, browser::Asked>,
+    /// Calls on other machines: the connection of the app that was asked, and
+    /// who waits.
+    machine_calls: HashMap<ActionId, (ConnId, Sender<machines::Answer>)>,
     next_browser_call: u64,
     sessions: BTreeMap<SessionId, SessionEntry>,
     /// Working directories handed to the catalog.
@@ -566,6 +621,8 @@ struct Actor {
     /// Each project's latest catalog load generation, whose worktree rows
     /// are published.
     generations: HashMap<ProjectId, u64>,
+    /// The commit each worktree's diff stats were last read of.
+    stat_heads: HashMap<(ProjectId, String), String>,
     /// Each project's kind and profile, as its sessions were last placed
     /// by.
     listed: HashMap<ProjectId, (ProjectKind, Option<String>)>,
@@ -598,6 +655,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         subs: Vec::new(),
         workspace: Vec::new(),
         browser_calls: HashMap::new(),
+        machine_calls: HashMap::new(),
         next_browser_call: 0,
         sessions: BTreeMap::new(),
         cataloged: HashSet::new(),
@@ -614,6 +672,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         working: HashSet::new(),
         awake_check: None,
         generations: HashMap::new(),
+        stat_heads: HashMap::new(),
         listed: HashMap::new(),
         attention: Attention::default(),
         usage_poll: crate::claude_usage::spawn(global.clone()),
@@ -835,6 +894,7 @@ impl Actor {
             Ok(rows) => self.index.worktree_ops = rows.into_iter().map(|r| (r.id, r)).collect(),
             Err(e) => eprintln!("chasmd: cannot list worktree operations: {e}"),
         }
+        let _ = self.reread_automations();
         self.terminals
             .load(&self.setup.db, &mut self.index.terminals);
         let cwds: Vec<String> = self.sessions.values().map(|s| s.cwd.clone()).collect();
@@ -863,7 +923,8 @@ impl Actor {
             .collect::<rusqlite::Result<_>>()?;
         let mut stmt = db.prepare(&format!(
             "SELECT session_id, cwd, current_run, created_at, harness, ask_approvals, model, \
-                 run_ask_approvals, profile_id, parent_session, {}, side_chat_of \
+                 run_ask_approvals, profile_id, parent_session, {}, side_chat_of, \
+                 automation_run \
              FROM sessions ORDER BY session_id",
             pending_choices_sql()
         ))?;
@@ -882,7 +943,7 @@ impl Actor {
                     run_approvals(r, 5, 7)?,
                     r.get::<_, String>(8)?,
                     r.get::<_, Option<String>>(9)?,
-                    r.get::<_, Option<String>>(12)?,
+                    crate::role::of_row(r, 12)?,
                 ),
             ))
         })?;
@@ -892,7 +953,7 @@ impl Actor {
         for row in rows {
             let (
                 (id, cwd, run, created_ms, harness),
-                (approvals, chosen, run_approvals, profile, parent, side_chat_of),
+                (approvals, chosen, run_approvals, profile, parent, role),
             ) = row?;
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
@@ -941,7 +1002,8 @@ impl Actor {
             let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
             entry.profile = profile;
             entry.parent = parent.and_then(|p| p.parse().ok());
-            entry.side_chat_of = side_chat_of.and_then(|p| p.parse().ok());
+            entry.role = role;
+            entry.run_of = run_of(&db, &id, role);
             entry.approvals = approvals;
             entry.chosen = chosen;
             entry.run_approvals = run_approvals;
@@ -992,11 +1054,16 @@ impl Actor {
                 });
             }
             GlobalMsg::BrowserReply { conn, call, result } => self.app_answered(conn, call, result),
+            GlobalMsg::MachineCall { call, reply } => self.call_machines(call, reply),
+            GlobalMsg::MachineReply { conn, id, result } => {
+                self.machines_answered(conn, id, result)
+            }
             GlobalMsg::Broadcast(msg) => self.broadcast(msg),
             GlobalMsg::Rearm => self.rearm(),
             GlobalMsg::Closed(id) => {
                 self.welcomed.remove(&id);
                 self.end_browser_calls(id);
+                self.machine_calls.retain(|_, (app, _)| *app != id);
                 self.subs.retain(|(conn, _)| conn.id != id);
                 self.workspace.retain(|(conn, _)| conn.id != id);
             }
@@ -1103,9 +1170,10 @@ impl Actor {
                             facts.title.clone_from(&entry.facts.title);
                         }
                         // Even unchanged, they are whole now, which may
-                        // wake its snooze.
+                        // wake its snooze, or tell what a run asks.
                         self.attention.reported(session);
-                        if entry.facts == facts && entry.snooze().is_none() {
+                        let unasked = entry.run_of.is_some() && entry.asked.is_none();
+                        if entry.facts == facts && entry.snooze().is_none() && !unasked {
                             return;
                         }
                         let usage = entry.facts.plan_usage != facts.plan_usage;
@@ -1120,6 +1188,8 @@ impl Actor {
                             && facts.turn_since_ms.is_none();
                         let signed_out = (signed_out_cause(&facts))
                             .is_some_and(|id| signed_out_cause(&entry.facts) != Some(id))
+                            .then(|| (entry.profile.clone(), entry.harness));
+                        let worked = (facts.worked.is_some() && facts.worked != entry.facts.worked)
                             .then(|| (entry.profile.clone(), entry.harness));
                         entry.facts = facts;
                         if usage {
@@ -1140,6 +1210,11 @@ impl Actor {
                             // A turn ended for want of a login: what was
                             // known of it is stale, so it is checked again.
                             self.index.logins.forget(&profile, harness);
+                            self.push_daemon();
+                        }
+                        if let Some((profile, harness)) = worked
+                            && self.index.logins.worked(&profile, harness)
+                        {
                             self.push_daemon();
                         }
                     }
@@ -1185,6 +1260,16 @@ impl Actor {
                 }
                 Err(e) => eprintln!("chasmd: cannot read projects: {e}"),
             },
+            GlobalMsg::Automations => {
+                let mut ops = self.reread_automations();
+                // A run that is over no longer waits for its usage limit.
+                let limited: Vec<SessionId> = (self.sessions.iter())
+                    .filter(|(_, entry)| entry.facts.any_time)
+                    .map(|(id, _)| *id)
+                    .collect();
+                ops.extend(limited.into_iter().filter_map(|id| self.summarize(id)));
+                self.push(ops);
+            }
             GlobalMsg::RereadProject(id) => match self::db::project_by_id(&self.setup.db, &id) {
                 Ok(Some(row)) => {
                     if let Some(ops) = self.reread_project(row) {
@@ -1456,10 +1541,12 @@ impl Actor {
             }
             if let Some(old) = self.index.sessions.remove(&id) {
                 if old.title.is_some()
-                    && old.side_chat_of.is_none()
+                    && !old.role.is_side_chat()
                     && let Some(shared) = self.setup.shared.upgrade()
                 {
-                    shared.history.set_title(id, None);
+                    if old.role.is_ordinary() {
+                        shared.history.set_title(id, None);
+                    }
                     shared.usage.set_title(id, None);
                 }
                 ops.push(Op::Remove(Key::Session { id }));
@@ -1498,7 +1585,8 @@ impl Actor {
             .query_row(
                 &format!(
                     "SELECT cwd, created_at, harness, ask_approvals, model, run_ask_approvals, \
-                     profile_id, parent_session, {}, side_chat_of FROM sessions \
+                     profile_id, parent_session, {}, side_chat_of, automation_run \
+                     FROM sessions \
                      WHERE session_id = ?1",
                     pending_choices_sql()
                 ),
@@ -1516,7 +1604,7 @@ impl Actor {
                             run_approvals(r, 3, 5)?,
                             r.get::<_, String>(6)?,
                             r.get::<_, Option<String>>(7)?,
-                            r.get::<_, Option<String>>(10)?,
+                            crate::role::of_row(r, 10)?,
                         ),
                     ))
                 },
@@ -1525,7 +1613,7 @@ impl Actor {
             .inspect_err(|e| eprintln!("chasmd: cannot read session {session}: {e}"));
         let Ok(Some((
             (cwd, created_ms, harness, approvals),
-            (chosen, run_approvals, profile, parent, side_chat_of),
+            (chosen, run_approvals, profile, parent, role),
         ))) = row
         else {
             return false;
@@ -1541,7 +1629,8 @@ impl Actor {
         let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
         entry.profile = profile;
         entry.parent = parent.and_then(|p| p.parse().ok());
-        entry.side_chat_of = side_chat_of.and_then(|p| p.parse().ok());
+        entry.role = role;
+        entry.run_of = run_of(&self.setup.db, &session.to_string(), role);
         entry.approvals = approvals;
         entry.chosen = chosen;
         entry.run_approvals = run_approvals;
@@ -1626,7 +1715,8 @@ impl Actor {
     }
 
     fn publish_session(&mut self, id: SessionId) {
-        let ops = self.summarize(id).into_iter().collect();
+        let mut ops: Vec<Op> = self.summarize(id).into_iter().collect();
+        ops.extend(self.record_asked(id));
         self.push(ops);
     }
 
@@ -1713,6 +1803,9 @@ impl Actor {
         let auto_continue = self.setup.settings.config().agents.auto_continue;
         let entry = self.sessions.get_mut(&id).expect("tracked");
         entry.facts.auto_continue = auto_continue && !entry.disposition.set_aside();
+        entry.facts.any_time = entry.run_of.is_some()
+            && entry.facts.limit.is_some()
+            && crate::auto_continue::any_time(&self.setup.db, &id.to_string()).unwrap_or(false);
         if let Some(shared) = self.setup.shared.upgrade() {
             let waits = entry.facts.limit.is_some_and(|limit| limit.continuable);
             shared.limited.set(id, waits);
@@ -1726,9 +1819,19 @@ impl Actor {
             recovered(&self.setup.shared),
         );
         let entry = self.sessions.get_mut(&id).expect("tracked");
-        let quiet = entry.disposition.set_aside() || entry.side_chat_of.is_some();
-        self.attention
-            .track(id, &entry.facts, quiet, now, recovered(&self.setup.shared));
+        let quiet = entry.disposition.set_aside() || entry.role.is_side_chat();
+        // What an automation's run comes to is told of the run
+        // ([`crate::automation::notices`]). Only the user's replies after it
+        // are turns like any chat's.
+        let of_run =
+            (entry.run_of.as_ref()).is_some_and(|of| !replied_since(&self.setup.db, &of.run));
+        self.attention.track(
+            id,
+            &entry.facts,
+            quiet || of_run,
+            now,
+            recovered(&self.setup.shared),
+        );
         self.attention
             .schedule(id, &entry.facts, entry.disposition.snooze.as_ref(), now);
         // Until it runs and its agent reports its own; read each time
@@ -1761,14 +1864,20 @@ impl Actor {
                 .filter(|_| entry.harness.approvals_require_restart()),
             cwd: entry.cwd.clone(),
             parent: entry.parent,
-            side_chat_of: entry.side_chat_of,
+            role: entry.role,
+            run_of: entry.run_of.clone(),
             project: worktree.as_ref().map(|w| w.project.clone()),
             worktree,
             profile: entry.profile.clone(),
             title,
             status: entry.facts.status.clone(),
             clock: entry.facts.clock,
-            effective_attention: entry.facts.effective_at(now).filter(|_| !quiet).cloned(),
+            effective_attention: match of_run {
+                true => entry.facts.asking_at(now),
+                false => entry.facts.effective_at(now),
+            }
+            .filter(|_| !quiet)
+            .cloned(),
             usage_limit: entry.facts.usage_limit_at(now).filter(|_| !quiet),
             unseen: entry.facts.unseen,
             completed: entry.facts.completed,
@@ -1794,22 +1903,24 @@ impl Actor {
         if old.is_some_and(|old| old.title != summary.title || old.profile != summary.profile) {
             self.mentioning.extend(self.mentioning(id));
         }
-        if summary.side_chat_of.is_none()
+        if !summary.role.is_side_chat()
             && old.and_then(|s| s.title.as_ref().map(|t| (t, &s.profile)))
                 != summary.title.as_ref().map(|t| (t, &summary.profile))
             && let Some(shared) = self.setup.shared.upgrade()
         {
             shared.usage.set_title(id, summary.title.clone());
-            shared.history.set_title(
-                id,
-                summary
-                    .title
-                    .as_ref()
-                    .map(|text| crate::history::DisplayTitle {
-                        text: text.clone(),
-                        profile: summary.profile.clone(),
-                    }),
-            );
+            if summary.role.is_ordinary() {
+                shared.history.set_title(
+                    id,
+                    summary
+                        .title
+                        .as_ref()
+                        .map(|text| crate::history::DisplayTitle {
+                            text: text.clone(),
+                            profile: summary.profile.clone(),
+                        }),
+                );
+            }
         }
         if summary.status == (SessionStatus::Working {}) {
             self.working.insert(id);
@@ -1818,6 +1929,40 @@ impl Actor {
         }
         self.index.sessions.insert(id, summary.clone());
         Some(Op::Upsert(Box::new(Row::Session(summary))))
+    }
+
+    /// Records what the run whose chat is session `id` asks the user, if
+    /// that isn't recorded: the automation's op if the user is to be told.
+    fn record_asked(&mut self, id: SessionId) -> Vec<Op> {
+        let Some(entry) = self.sessions.get(&id) else {
+            return Vec::new();
+        };
+        let Some(of) = &entry.run_of else {
+            return Vec::new();
+        };
+        if !(self.attention).settled(id, recovered(&self.setup.shared)) {
+            return Vec::new();
+        }
+        let now = now_ms();
+        let asks = entry.facts.asking_at(now).map(|a| a.cause_id.clone());
+        if entry.asked.as_ref() == Some(&asks) {
+            return Vec::new();
+        }
+        let told = crate::automation::notices::asks(&self.setup.db, &of.run, asks.as_deref());
+        match told {
+            Ok(changed) => {
+                self.sessions.get_mut(&id).expect("tracked").asked = Some(asks);
+                match changed {
+                    true => self.reread_automations(),
+                    false => Vec::new(),
+                }
+            }
+            // It is tried again with the next of its facts.
+            Err(e) => {
+                eprintln!("chasmd: cannot record what the run of session {id} asks: {e}");
+                Vec::new()
+            }
+        }
     }
 
     /// Session `id`'s title as its row shows it: its own
@@ -1829,7 +1974,7 @@ impl Actor {
         let title = session.facts.display_title()?;
         Some(chasm_model::with_session_titles(&title, |other| {
             let referenced = self.sessions.get(&other)?;
-            if referenced.side_chat_of.is_some() || referenced.profile != session.profile {
+            if referenced.role.is_side_chat() || referenced.profile != session.profile {
                 return None;
             }
             let title = referenced.facts.display_title()?;
@@ -1897,10 +2042,11 @@ impl Actor {
     }
 
     fn update_phase(&mut self) {
-        // Recovery's facts are whole: they may wake snoozes.
+        // Recovery's facts are whole: they may wake snoozes, and tell what
+        // automations' runs ask.
         let sessions = &self.sessions;
         let woken = self.attention.recheck(recovered(&self.setup.shared), |id| {
-            sessions[&id].snooze().is_some()
+            sessions[&id].snooze().is_some() || sessions[&id].run_of.is_some()
         });
         for id in woken {
             self.publish_session(id);
@@ -1915,6 +2061,27 @@ impl Actor {
         if ready {
             self.broadcast(ServerMsg::DaemonReady {});
         }
+    }
+
+    /// Reads the automations again: what changed of their rows.
+    fn reread_automations(&mut self) -> Vec<Op> {
+        let rows = match crate::automation::rows(&self.setup.db) {
+            Ok(rows) => rows,
+            Err(e) => {
+                eprintln!("chasmd: cannot list automations: {e}");
+                return Vec::new();
+            }
+        };
+        let rows: BTreeMap<_, _> = rows.into_iter().map(|a| (a.id.clone(), a)).collect();
+        let old = std::mem::replace(&mut self.index.automations, rows);
+        let rows = &self.index.automations;
+        let gone = (old.keys())
+            .filter(|id| !rows.contains_key(*id))
+            .map(|id| Op::Remove(Key::Automation { id: id.clone() }));
+        let changed = (rows.iter())
+            .filter(|(id, row)| old.get(*id) != Some(*row))
+            .map(|(_, row)| Op::Upsert(Box::new(Row::Automation(Box::new(row.clone())))));
+        gone.chain(changed).collect()
     }
 
     /// The profiles, or a project's, changed: reads the projects' and
@@ -1932,6 +2099,7 @@ impl Actor {
             }
             Err(e) => eprintln!("chasmd: cannot read projects: {e}"),
         }
+        let _ = self.reread_automations();
         let ids: Vec<SessionId> = self.sessions.keys().copied().collect();
         for id in ids {
             match session_profile(&self.setup.db, &id.to_string()) {

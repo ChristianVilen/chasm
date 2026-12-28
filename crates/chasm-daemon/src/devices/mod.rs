@@ -74,7 +74,7 @@ use self::core::{Core, Timings, internal, problem};
 use self::sim::{Kind, Runtime, Simulators};
 use self::slim::Profile;
 use self::store::Base;
-pub(crate) use self::store::with_side_chats;
+pub(crate) use self::store::{awaits_control, with_side_chats};
 use crate::publish::out::Conn;
 use crate::{Shared, now_ms};
 

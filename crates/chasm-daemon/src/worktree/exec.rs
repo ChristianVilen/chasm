@@ -165,6 +165,7 @@ pub(super) fn steps(
 ) -> Outcome {
     let id = op.id.to_string();
     let on_step = |index: usize| {
+        crate::kill_point(&format!("worktree-{}-{index}", kind_name(op.kind)));
         progress.update(shared, |row| {
             row.step = index as u32;
             row.stage = op.stage(index);
@@ -321,6 +322,14 @@ pub(super) fn steps(
                             }
                         };
                         let failure = step_failure(stage, e);
+                        // One nobody is there to try again leaves nothing.
+                        // What it hasn't placed or filled isn't its own.
+                        if op.request.run.is_some() {
+                            return match placed || fills.is_some_and(|at| index > at) {
+                                true => undone(index, session, Some(failure), &mut ctx),
+                                false => Outcome::Undone(Some(failure)),
+                            };
+                        }
                         if gone {
                             return undone(index, session, Some(failure), &mut ctx);
                         }
@@ -399,6 +408,10 @@ pub(super) fn steps(
             // The session's prompts wait for this operation to end, so no
             // agent runs git here yet.
             plan.refresh_index(tools);
+            // One for a run's reply is taken in by who asked for it.
+            if op.kind == chasm_protocol::WorktreeOpKind::Restore && op.request.run.is_none() {
+                crate::automation::tree::restored(shared, &plan.path);
+            }
             on_step(plan.steps.len());
             Outcome::Created {
                 path: plan.path.clone(),
@@ -498,6 +511,15 @@ pub(super) fn steps(
                     }
                 }
             }
+            if policy == (Policy::Run {})
+                && let Err(why) = crate::automation::tree::in_use(shared, &plan.path, &now)
+            {
+                return Outcome::Changed {
+                    changes: vec![why],
+                    inspection: Some(Box::new(now)),
+                    snapshot: None,
+                };
+            }
             match crate::removal::changes_before_stop(token, &now, policy) {
                 Ok(changes) if changes.is_empty() => {}
                 Ok(changes) => {
@@ -518,6 +540,7 @@ pub(super) fn steps(
                 shared,
                 op.id,
                 &plan.path,
+                policy == (Policy::Run {}),
                 stop.flag(),
                 ctx.on_line,
             ) {
@@ -556,6 +579,7 @@ pub(super) fn steps(
                         eprintln!("chasmd: recording worktree removal: {e}");
                     }
                     on_step(plan.steps.len());
+                    crate::automation::tree::removed(shared, &plan.path, &token.git);
                     let turn = chasm_worktree::turn::take(&plan.git_dir);
                     crate::checkpoints::forget_worktree(shared, &plan.main_root, &plan.path);
                     if let Err(e) = expire(shared, tools, &plan.main_root) {
@@ -806,9 +830,31 @@ pub(super) fn reopen(
             return Err(result);
         }
         let now = now_ms();
-        if let (Some((session, cwd, profile)), Some((text, attachments, from))) = (&made, prompt) {
-            command::insert_session(&tx, *session, profile, cwd, harness, false, now)
-                .map_err(internal)?;
+        if let (Some(allocated), Some((text, attachments, from))) = (&made, prompt) {
+            let (session, cwd, _) = allocated;
+            command::create_chat(
+                &tx,
+                now,
+                command::NewChat {
+                    allocated,
+                    role: chasm_protocol::SessionRole::Ordinary {},
+                    harness,
+                    ask_approvals: false,
+                    mode,
+                    model,
+                    effort,
+                    prompt: command::FirstPrompt {
+                        action_id,
+                        text,
+                        attachments,
+                        from: from.map(|session| chasm_model::PromptSource::Agent {
+                            session,
+                            no_report: false,
+                        }),
+                    },
+                },
+            )
+            .map_err(internal)?;
             command::set_parent(&tx, *session, from).map_err(internal)?;
             if let Some(parent) = from
                 && crate::remote::recorded(&tx, parent).map_err(internal)?
@@ -825,29 +871,11 @@ pub(super) fn reopen(
                 )
                 .map_err(internal)?;
             }
-            command::start_mode(&tx, *session, harness, false, mode).map_err(internal)?;
-            command::start_choices(&tx, *session, model, effort, action_id).map_err(internal)?;
             if let Some(owner) = &owner {
                 crate::layout::place_new_session(&tx, owner, *session).map_err(internal)?;
                 // Its first prompt, as a send's would.
                 command::remember_harness(&tx, &owner.project, harness).map_err(internal)?;
             }
-            command::queue(
-                &tx,
-                now,
-                command::Prompt {
-                    action_id,
-                    session: &session.to_string(),
-                    text,
-                    attachments,
-                    mode: SendMode::Queue,
-                    from: from.map(|session| chasm_model::PromptSource::Agent {
-                        session,
-                        no_report: false,
-                    }),
-                },
-            )
-            .map_err(internal)?;
         }
         let result = ActResult::Done {
             created: Some(Created::Worktree {
@@ -974,7 +1002,9 @@ fn undo(
     }
     // A stop asked for is this undoing.
     let never = AtomicBool::new(false);
-    crate::removal::archive_and_close(shared, op.id, &plan.path, &never, ctx.on_line)
+    // The run a worktree is brought back for keeps the reply that waits.
+    let replies = op.request.run.is_some();
+    crate::removal::archive_and_close(shared, op.id, &plan.path, replies, &never, ctx.on_line)
         .map_err(|e| e.message)?;
     plan.unplace(ctx.tools)?;
     bring::given_up(op, ctx.tools);

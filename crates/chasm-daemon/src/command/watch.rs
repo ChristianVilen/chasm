@@ -194,6 +194,11 @@ pub(super) fn decide(
                 unreachable!("prepared before deciding")
             };
             match *spec {
+                Ok(_) if schedule::in_run(tx, &session.to_string())? => Err(bad(
+                    "a watch isn't available in an automation's run: the automation's \
+                     own schedule starts the next one; to wait for something, set a single \
+                     wake-up or use `chasm agent ci watch`",
+                )),
                 Ok(spec) => add(
                     tx,
                     *session,

@@ -32,6 +32,7 @@ pub mod agy_usage;
 mod asks;
 pub mod attach;
 pub mod auto_continue;
+mod automation;
 pub mod cache;
 pub(crate) mod carry;
 mod changes;
@@ -105,6 +106,7 @@ mod repos;
 mod request_guard;
 pub mod resume;
 pub(crate) mod rewind;
+mod role;
 pub mod schedule;
 pub mod scheduler;
 pub mod seal;
@@ -288,6 +290,8 @@ pub struct Shared {
     pub(crate) awake: power::Assertion,
     /// When the idle sweep first saw runs waiting.
     pub(crate) idle_seen: idle_stop::Seen,
+    pub(crate) purging: automation::Purging,
+    pub(crate) trees: automation::tree::Trees,
     /// When the next session may be continued after a rate limit.
     pub(crate) continue_pace: auto_continue::Pace,
     /// The sessions a rate limit failed a turn of.
@@ -516,6 +520,8 @@ impl Daemon {
             lease: OnceLock::new(),
             awake: power::Assertion::default(),
             idle_seen: idle_stop::Seen::default(),
+            purging: automation::Purging::default(),
+            trees: automation::tree::Trees::default(),
             scheduling: scheduler::Busy::default(),
             watch_checks: Default::default(),
             continue_pace: auto_continue::Pace::default(),
@@ -613,6 +619,7 @@ impl Daemon {
         // to have ended, and checks the other sessions there.
         rewind::recover(&self.shared, steps);
         report::reconcile_obligations(&self.shared);
+        automation::tree::recover(&self.shared);
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
         let config = self.shared.settings.config();

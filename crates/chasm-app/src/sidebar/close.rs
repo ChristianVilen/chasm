@@ -193,7 +193,8 @@ mod tests {
     fn session(n: u16, project: Option<&str>, cwd: &str, status: SessionStatus) -> Row {
         Row::Session(SessionSummary {
             parent: None,
-            side_chat_of: None,
+            role: Default::default(),
+            run_of: None,
             profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),

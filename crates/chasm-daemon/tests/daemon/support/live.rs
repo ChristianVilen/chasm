@@ -69,7 +69,7 @@ impl Live {
         live
     }
 
-    fn unstarted(scripts: &[&str], vars: &[(&'static str, &'static str)]) -> Self {
+    pub fn unstarted(scripts: &[&str], vars: &[(&'static str, &'static str)]) -> Self {
         let env = Env::new();
         let fake = tempfile::tempdir().unwrap();
         for (n, script) in scripts.iter().enumerate() {
@@ -274,6 +274,13 @@ impl Live {
     }
 
     pub fn start(&mut self) {
+        self.spawn();
+        self.wait_serving();
+    }
+
+    /// Starts chasmd without waiting for it to serve, as one that dies on
+    /// the way may never do.
+    pub fn spawn(&mut self) {
         let mut vars = vec![
             ("CHASM_SHIM_BIN", shim_bin().as_os_str()),
             ("CHASM_CLAUDE_BIN", self.claude.as_os_str()),
@@ -293,9 +300,11 @@ impl Live {
         if let Some(codex) = &self.codex {
             vars.push((chasm_codex::launch::BIN_ENV, codex.as_os_str()));
         }
-        let chasmd = self.env.chasmd_with(&vars);
-        let pid = chasmd.id();
-        self.chasmd = Some(chasmd);
+        self.chasmd = Some(self.env.chasmd_with(&vars));
+    }
+
+    fn wait_serving(&mut self) {
+        let pid = self.chasmd.as_ref().unwrap().id();
         // Fails as soon as chasmd exits, and otherwise with what it last
         // answered.
         let deadline = Instant::now() + TIMEOUT;
@@ -325,7 +334,15 @@ impl Live {
     /// (`CHASM_TEST_KILL_AT`).
     pub fn wait_exit(&mut self) {
         let mut chasmd = self.chasmd.take().unwrap();
-        chasmd.wait().unwrap();
+        let ended = |chasmd: &mut std::process::Child| chasmd.try_wait().unwrap().is_some();
+        let deadline = std::time::Instant::now() + super::TIMEOUT;
+        while !ended(&mut chasmd) {
+            if std::time::Instant::now() > deadline {
+                self.chasmd = Some(chasmd);
+                panic!("chasmd didn't end\n{}", self.log());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         self.env.wait_lock_free();
     }
 

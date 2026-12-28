@@ -14,7 +14,7 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::{Harness, Notice, envelope};
 use chasm_protocol::{
     Action, Created, FetchBody, FetchError, FetchReq, HistoryCursor, HistoryFilter, HistoryHit,
-    HistoryMessage, HistoryOrder,
+    HistoryMessage, HistoryOrder, SessionRole,
 };
 use clap::{Args, Subcommand};
 use serde_json::json;
@@ -377,6 +377,13 @@ fn native(ctx: &mut Ctx<'_>, reference: &str) -> Result<(Harness, String)> {
         return Ok((harness, id.to_owned()));
     }
     let agent = ctx.resolve(reference)?;
+    if agent.summary.role == (SessionRole::AutomationRun {}) {
+        bail!(
+            "that is the chat of an automation's run, which isn't in the history; \
+             `chasm agent read {}` shows it",
+            agent.id()
+        );
+    }
     let live = ctx.live(agent.id())?;
     match live.state.provider_session {
         Some(id) => Ok((agent.summary.harness, id)),

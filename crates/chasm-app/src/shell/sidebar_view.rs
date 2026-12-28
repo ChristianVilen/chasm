@@ -2057,7 +2057,8 @@ pub(crate) mod tests {
                 };
                 rows.push(Row::Session(SessionSummary {
                     parent: None,
-                    side_chat_of: None,
+                    role: Default::default(),
+                    run_of: None,
                     profile: String::new(),
                     harness: chasm_protocol::Harness::Claude,
                     approvals: Default::default(),
@@ -2775,7 +2776,8 @@ pub(crate) mod tests {
                 status: SessionStatus::Idle {},
                 profile: String::new(),
                 parent: None,
-                side_chat_of: None,
+                role: Default::default(),
+                run_of: None,
                 harness: chasm_model::Harness::Claude,
                 approvals: Default::default(),
                 model: None,

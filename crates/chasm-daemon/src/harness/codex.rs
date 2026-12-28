@@ -713,13 +713,14 @@ fn texts(content: &[PromptContent], env: &BTreeMap<String, String>) -> Vec<Strin
             // Codex's app server takes a custom prompt's name as text; its
             // terminal UI expands it. The prompt's own text comes after
             // its attachments. A browser note's comment is what names one,
-            // and its layouts follow the expansion.
+            // and its layouts follow the expansion, as does what Chasm
+            // tells an automation's run.
             if ix != last || !text.starts_with("/prompts:") {
                 return (*text).to_owned();
             }
             let (typed, layouts) = match chasm_model::browser_note::parse(text) {
                 Some(note) => text.split_at(note.comment.len()),
-                None => (*text, ""),
+                None => crate::automation::prompt::split_command(text),
             };
             let home = crate::harness::codex_home(env);
             match crate::slash::disk::expand_codex_prompt(&home, typed) {
@@ -1208,6 +1209,12 @@ mod tests {
                 "[Image: source: /x]".to_owned(),
                 format!("Fix the now: the card.{layouts}"),
             ]
+        );
+        // What Chasm tells a run is no argument.
+        let run = "/prompts:fix the card\n\n<chasm-automation-run>\nIt's $1.";
+        assert_eq!(
+            texts(&[PromptContent::Text(run.into())], &env),
+            ["Fix the now: the card.\n\n<chasm-automation-run>\nIt's $1."]
         );
         // Without a custom prompt, a note goes as it is.
         let plain = crop("/prompts:missing x");

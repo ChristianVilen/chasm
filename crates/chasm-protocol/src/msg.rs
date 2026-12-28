@@ -110,6 +110,11 @@ pub enum ClientMsg {
         call: u64,
         result: Result<BrowserReply, String>,
     },
+    /// The app's answer to the [`ServerMsg::MachineCall`] of this ID.
+    MachineReply {
+        id: ActionId,
+        result: Box<Result<crate::MachineAnswer, String>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +271,9 @@ pub enum ServerMsg {
     BrowserCallEnded {
         call: u64,
     },
+    /// A command's call on other machines, sent only to the app, which
+    /// answers with [`ClientMsg::MachineReply`].
+    MachineCall(Box<crate::MachineCall>),
     /// Accepts a `Hello`.
     Welcome {
         /// The protocol both sides speak: the highest in both ranges.

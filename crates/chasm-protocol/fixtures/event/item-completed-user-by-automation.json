@@ -1,0 +1,48 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "user:0193966b-a7a1-f0be-3511-65619a7721ed",
+      "scope": {
+        "Main": {}
+      },
+      "turn": {
+        "run": 1,
+        "n": 6
+      },
+      "status": "Complete",
+      "at_ms": 1764850049800,
+      "body": {
+        "UserMessage": {
+          "text": "<chasm-automation-run>\n…\n</chasm-automation-run>\n\nCheck for new crashes.",
+          "action": "01JEB6Q9X1Y2Z3A4B5C6D7E8G2",
+          "source": {
+            "Chasm": {
+              "reason": {
+                "Automation": {
+                  "name": "App crashes",
+                  "prompt": "Check for new crashes.",
+                  "earlier": [
+                    {
+                      "Told": {
+                        "at_ms": 1766739600000,
+                        "how": "attention",
+                        "text": "2 crashes",
+                        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+                        "replied": true
+                      }
+                    },
+                    {
+                      "Quiet": {
+                        "count": 6
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

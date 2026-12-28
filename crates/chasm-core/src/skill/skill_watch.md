@@ -7,6 +7,11 @@ retest, reply. Use a heartbeat only when each check needs you: your tools, this
 conversation, your judgement. Don't write a polling script in a terminal for
 this.
 
+A watch ends with this chat. For a job that needs an agent every time and nothing
+of this chat, such as a nightly fix or a daily check, make an automation: see
+Automations in `chasm skill`. In a run of an automation, watches aren't
+available; `chasm agent ci watch` is.
+
 This one wakes you when an issue of yours is answered, closed or renamed:
 
 ```json

@@ -702,7 +702,7 @@ fn only_the_agents_own_workers_count(cx: &mut TestAppContext) {
     rows[1].parent = Some(session(2));
     rows[2].parent = Some(session(16));
     rows[3].disposition = Some(Disposition::Archived { since_ms: 1 });
-    rows[4].side_chat_of = Some(session(1));
+    rows[4].role = chasm_protocol::SessionRole::SideChat { of: session(1) };
     // In another project.
     rows[5].project = Some(chasm_protocol::ProjectId("other".into()));
     lead.index(rows.into_iter().map(Row::Session).collect());

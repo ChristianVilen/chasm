@@ -40,11 +40,15 @@ impl Found {
                 text,
                 action,
                 attachments,
+                source,
                 ..
             } => Found::Prompt(PromptSummary {
                 id: item.id.clone(),
                 pos: TimelinePos(seq.0),
-                text: start(&async_questions::shown_with(text, attachments)),
+                text: start(&async_questions::shown_with(
+                    chasm_model::PromptSource::prompt(source.as_ref(), text),
+                    attachments,
+                )),
                 at_ms: item.at_ms,
                 reply_ms: None,
                 attachments: attachments.clone(),
@@ -86,7 +90,10 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
                CASE WHEN bare GLOB 'user:*' OR reply \
                  THEN json_extract(item, '$.at_ms') END, \
                CASE WHEN bare GLOB 'user:*' \
-                 THEN substr(ltrim(json_extract(item, '$.body.UserMessage.text'), \
+                 THEN substr(ltrim(COALESCE( \
+                     json_extract(item, \
+                       '$.body.UserMessage.source.Chasm.reason.Automation.prompt'), \
+                     json_extract(item, '$.body.UserMessage.text')), \
                    ' ' || char(9, 10, 13)), 1, ?4) END, \
                reply, \
                CASE WHEN bare GLOB 'user:*' \

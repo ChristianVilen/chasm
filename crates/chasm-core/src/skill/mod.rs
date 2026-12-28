@@ -30,6 +30,10 @@ then yield if waiting. Unwatch when done with `chasm agent ci unwatch`.
 `chasm agent heartbeat add \"<what to check>\" --in 10m` (or --every). \
 If a cheap lookup can tell whether there is work, add a watch, which wakes you only \
 then: `chasm skill watch`.\n\
+- When asked to do something regularly (every night, each Monday), don't do it now: \
+make an automation, which starts a new agent in its own chat each time. The chasm \
+skill says how. A chat whose first message has `<chasm-automation-run>` is a run of one: \
+do its job now. Only `heartbeat add --in` or `--at` and `ci watch` work there.\n\
 - When the user asks to continue this conversation or its work in a worktree, or another \
 one, run `chasm agent move --branch <name>` (or `--worktree <name>`) and end your turn: \
 you go on there by yourself. Don't create the worktree or copy files first. Add \
@@ -47,7 +51,8 @@ pub const SKILL_MD: &str = concat!(
     "---\n",
     "name: chasm\n",
     "description: See, message and start other chasm agents, read \
-     past sessions of any agent, wake yourself later, run dev servers, \
+     past sessions of any agent, wake yourself later. Schedule a job that a \
+     new agent does each time. Run dev servers, \
      watchers and other commands in terminal tabs or splits, and read \
      running terminals' screen and scrollback. Open local web \
      previews beside your chat, and read, click through and script them \
@@ -58,7 +63,8 @@ pub const SKILL_MD: &str = concat!(
      in the status bar, \
      mentions other agents, worktrees or terminal tabs, asks what an \
      agent did or said, wants work handed to another agent, or a process \
-     should outlive your turn; when a source should be checked periodically, \
+     should outlive your turn; when something should be done regularly, such as \
+     every night; when a source should be checked periodically, \
      to report or act on what changed; or when you must wait on CI, a deploy or a \
      long job and want chasm to wake you later instead of polling.\n",
     "---\n\n",
@@ -146,6 +152,8 @@ mod tests {
                 let (key, value) = line.split_once(": ").unwrap();
                 assert!(["name", "description"].contains(&key), "{line}");
                 assert!(!value.contains(": ") && !value.contains(" #"), "{line}");
+                // The most the skill format allows.
+                assert!(value.chars().count() <= 1024, "{line}");
             }
         }
     }

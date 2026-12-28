@@ -86,7 +86,8 @@ fn works_in(shared: &Shared, session: SessionId, path: &Path) -> bool {
 }
 
 /// Whether `session` runs no turn, left no work that wakes it, and has no
-/// prompt queued or on its way.
+/// prompt queued or on its way. An automation's run also waits for its
+/// wake-ups and workers, as its chat goes on after them.
 fn done(shared: &Shared, session: SessionId) -> bool {
     let id = session.to_string();
     let Ok(live) = shared.engine().live(&id) else {
@@ -110,6 +111,7 @@ fn done(shared: &Shared, session: SessionId) -> bool {
             })
     });
     prompted.is_ok_and(|prompted| !prompted)
+        && crate::automation::tree::goes_on(shared, session).is_ok_and(|goes_on| !goes_on)
 }
 
 /// Removes the worktree `session`'s agent merged, if it did and is done:

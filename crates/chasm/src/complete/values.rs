@@ -10,8 +10,9 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::{Harness, ModelOption, SessionId};
 use chasm_protocol::layout::{Binding, Node, WorktreeLayout};
 use chasm_protocol::{
-    FetchBody, FetchReq, HistoryFilter, Job, JobOwner, LiveSnapshot, Row, SessionStatus,
-    TerminalKind, TerminalRow, Topic, TopicSnapshot, WatchScope, WorktreeRef, WorktreeRow,
+    FetchBody, FetchReq, HistoryFilter, Job, JobOwner, LiveSnapshot, Row, SessionRole,
+    SessionStatus, TerminalKind, TerminalRow, Topic, TopicSnapshot, WatchScope, WorktreeRef,
+    WorktreeRow,
 };
 use chasm_worktree::list::RevisionKind;
 
@@ -111,6 +112,18 @@ impl Ask<'_> {
                     .map(|b| (b.name.unwrap_or(b.id), one_line(&b.prompt, TITLE_MAX)))
                     .collect()
             }
+            Values::Automation => (index()?.into_iter())
+                .filter_map(|row| match row {
+                    Row::Automation(a) => Some((a.name.clone(), a.repeat.words())),
+                    _ => None,
+                })
+                .collect(),
+            Values::ReportKind => (chasm_protocol::ReportKind::ALL.iter())
+                .map(|k| (k.as_str().to_owned(), String::new()))
+                .collect(),
+            Values::AgentMode => (chasm_model::AgentMode::ALL.iter())
+                .map(|m| (m.as_str().to_owned(), String::new()))
+                .collect(),
             Values::Watch => {
                 let scope = WatchScope::Session {
                     session: self.target()?,
@@ -250,7 +263,7 @@ impl Ask<'_> {
         })
     }
 
-    /// The agents `wanted`, by address, those that need the user first.
+    /// The agents `wanted` but automations' runs, by address, those that need the user first.
     fn agents(&self, wanted: impl Fn(&Agent) -> bool) -> Option<Found> {
         Some(self.agents_of(&index()?, wanted))
     }
@@ -259,6 +272,7 @@ impl Ask<'_> {
         let agents = Agents::of(rows);
         let given: HashSet<&str> = self.line.all("agents").collect();
         let mut agents: Vec<&Agent> = (agents.agents.iter())
+            .filter(|a| a.summary.role != (SessionRole::AutomationRun {}))
             .filter(|a| wanted(a) && !given.contains(a.address.as_str()))
             .collect();
         agents.sort_by_key(|a| {
@@ -284,9 +298,10 @@ impl Ask<'_> {
         }
     }
 
-    /// Every session by its whole ID, after `prefix`.
+    /// Every session but automations' runs, by its whole ID, after `prefix`.
     fn sessions(&self, prefix: &str) -> Option<Found> {
         let mut agents = Agents::of(&index()?).agents;
+        agents.retain(|a| a.summary.role != (SessionRole::AutomationRun {}));
         agents.sort_by_key(|a| (a.archived(), -a.summary.last_activity_ms));
         Some(
             (agents.iter())
@@ -519,14 +534,13 @@ impl Ask<'_> {
             .and_then(|name| crate::config::agent_preset(&channel()?, name).ok());
         let harness = self.harness(preset.as_ref(), rows)?;
         let agents = Agents::of(rows);
-        let mut latest: Vec<&Agent> = (agents.agents.iter())
-            .filter(|a| a.summary.harness == harness)
-            .collect();
         let named = self.line.value("session");
-        latest.sort_by_key(|a| {
-            let named = named.is_some_and(|s| s == a.id().to_string());
-            (!named, -a.summary.last_activity_ms)
-        });
+        let named = |a: &Agent| named.is_some_and(|s| s == a.id().to_string());
+        let run = |a: &Agent| a.summary.role == SessionRole::AutomationRun {};
+        let mut latest: Vec<&Agent> = (agents.agents.iter())
+            .filter(|a| a.summary.harness == harness && (named(a) || !run(a)))
+            .collect();
+        latest.sort_by_key(|a| (!named(a), -a.summary.last_activity_ms));
         let models = (latest.into_iter())
             .filter(|a| !matches!(a.summary.status, SessionStatus::New {}))
             .take(MODEL_SESSIONS)
@@ -545,7 +559,11 @@ impl Ask<'_> {
         // Nothing listed them: the ones sessions were given.
         let mut seen = HashSet::new();
         let used = rows.into_iter().filter_map(|row| match row {
-            Row::Session(s) if s.harness == harness => s.model,
+            Row::Session(s)
+                if s.harness == harness && s.role != (SessionRole::AutomationRun {}) =>
+            {
+                s.model
+            }
             _ => None,
         });
         Some(

@@ -171,6 +171,8 @@ pub enum Event {
     BrowserCallEnded {
         call: u64,
     },
+    /// [`ServerMsg::MachineCall`].
+    MachineCall(Box<chasm_protocol::MachineCall>),
     State(ConnState),
     /// A remote host's identity changed (host key, store ID, or channel).
     /// Automatic retries stop and pending actions are held until deliberate
@@ -582,6 +584,7 @@ impl ClientCore {
                 open.call = open.call.map(|call| self.browser_call(call));
                 fx.events.push(Event::OpenBrowser(open))
             }
+            ServerMsg::MachineCall(call) => fx.events.push(Event::MachineCall(call)),
             ServerMsg::BrowserCall { call, request } => {
                 let call = self.browser_call(call);
                 fx.events.push(Event::BrowserCall { call, request })
@@ -832,6 +835,21 @@ impl ClientCore {
         self.next_browser_call += 1;
         self.browser_calls.insert(self.next_browser_call, call);
         self.next_browser_call
+    }
+
+    /// Answers a [`Event::MachineCall`]. chasmd ignores an answer nobody
+    /// waits for.
+    pub fn machine_reply(
+        &mut self,
+        id: ActionId,
+        result: Result<chasm_protocol::MachineAnswer, String>,
+    ) -> Effects {
+        let mut fx = Effects::default();
+        if self.is_welcomed() {
+            let result = Box::new(result);
+            fx.send.push(ClientMsg::MachineReply { id, result });
+        }
+        fx
     }
 
     /// Answers browser call `call`, once, on the connection it came on;

@@ -15,7 +15,9 @@
 //! It isn't continued if the user sent anything since the rejection or a
 //! prompt waits, a turn runs or a request is open, the session is archived
 //! or snoozed, its run was stopped by the user, or the reset is more than
-//! [`MAX_LATE`] past, as for a machine that slept through it. Sessions are
+//! [`MAX_LATE`] past, as for a machine that slept through it: the user may
+//! have moved on. Nobody has in an automation's run that isn't over, which is
+//! continued however late it is ([`any_time`]). Sessions are
 //! continued at most one per [`STAGGER`], so many limits resetting at once
 //! don't all ask the provider in the same moment.
 
@@ -29,7 +31,7 @@ use chasm_model::{
     SessionId,
 };
 use chasm_protocol::SendMode;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::command::{Writable, writable};
 use crate::{Shared, disposition};
@@ -143,16 +145,63 @@ fn ms(d: Duration) -> i64 {
 
 /// The rejection episode whose failed turn is due to be continued at
 /// `now`, if one is.
-fn due(live: &LiveState, now: i64) -> Option<&RateLimitEpisode> {
+fn due(live: &LiveState, now: i64, any_time: bool) -> Option<&RateLimitEpisode> {
     let (ep, reset) = live.limited_turn()?;
-    let window = reset.saturating_add(ms(SLACK))..latest(reset);
-    window.contains(&now).then_some(ep)
+    let from = reset.saturating_add(ms(SLACK));
+    (from <= now && (any_time || now < latest(reset))).then_some(ep)
 }
 
 /// Whether the session waits at `now` for chasm to continue the turn its
 /// rate limit failed, before or once that is due.
-pub(crate) fn pending(live: &LiveState, now: i64) -> bool {
+pub(crate) fn soon(live: &LiveState, now: i64) -> bool {
     (live.limited_turn()).is_some_and(|(_, reset)| now < latest(reset))
+}
+
+/// [`soon`], or later than that for one that is continued at [`any_time`].
+pub(crate) fn pending(
+    db: &Connection,
+    config: &chasm_config::Config,
+    session: &str,
+    live: &LiveState,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let Some((ep, _)) = live.limited_turn() else {
+        return Ok(false);
+    };
+    Ok(soon(live, now)
+        || any_time(db, session)?
+            && !continued(db, session, ep)?
+            && !sent_since(db, session, ep)?
+            && crate::command::startable_now(db, config, session)?.is_ok())
+}
+
+/// Whether `session` is the chat of an automation's run that isn't over.
+pub(crate) fn any_time(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    db.prepare_cached("SELECT 1 FROM automation_runs WHERE session_id = ?1 AND ended_ms IS NULL")?
+        .exists([session])
+}
+
+/// The attention cause `ep` raises, so one row per episode.
+fn cause(session: &str, ep: &RateLimitEpisode) -> String {
+    format!("limit:{session}:{}:{}", ep.run, ep.offset)
+}
+
+/// Whether the turn `ep` failed was continued already.
+fn continued(db: &Connection, session: &str, ep: &RateLimitEpisode) -> rusqlite::Result<bool> {
+    db.prepare_cached("SELECT 1 FROM auto_continues WHERE cause_id = ?1")?
+        .exists([cause(session, ep)])
+}
+
+/// Whether anything was sent to `session` since `ep`, or waits to be.
+fn sent_since(db: &Connection, session: &str, ep: &RateLimitEpisode) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 \
+         AND (status = 'queued' OR queued_at >= ?2)) \
+         OR EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 \
+         AND status = 'pending' AND kind IN ('user', 'raw'))",
+        rusqlite::params![session, ep.since_ms],
+        |r| r.get(0),
+    )
 }
 
 /// Whether the latest run was stopped, or is being stopped, for anything
@@ -226,7 +275,11 @@ pub fn pass(shared: &Arc<Shared>, now_ms: Option<i64>) -> Result<Option<String>,
                 continue;
             }
         };
-        if due(&live, now).is_none() {
+        if live.limited_turn().is_none() {
+            continue;
+        }
+        let any_time = shared.with_db(|db| any_time(db, &session));
+        if due(&live, now, any_time.unwrap_or(false)).is_none() {
             continue;
         }
         match continue_turn(shared, &session, now) {
@@ -254,45 +307,26 @@ fn continue_turn(shared: &Arc<Shared>, session: &str, now: i64) -> Result<bool, 
     // after the mark is one this read may not show yet.
     let mark = crate::idle_stop::writes_mark(&shared.db(), session).map_err(sql)?;
     let live = shared.engine().live(session)?;
-    let Some(ep) = due(&live, now) else {
+    let any_time = shared.with_db(|db| any_time(db, session)).map_err(sql)?;
+    let Some(ep) = due(&live, now, any_time) else {
         return Ok(false);
     };
     let (RunState::Running { run } | RunState::Ended { run, .. }) = live.run else {
         return Ok(false);
     };
     let run_id = &run.to_string();
-    // The attention cause the episode raises, so one row per episode.
-    let cause = format!("limit:{session}:{}:{}", ep.run, ep.offset);
     {
         let mut db = shared.db();
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let continued = tx
-            .query_row(
-                "SELECT 1 FROM auto_continues WHERE cause_id = ?1",
-                [&cause],
-                |_| Ok(()),
-            )
-            .optional()
-            .map_err(sql)?
-            .is_some();
-        let sent_since: bool = tx
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 \
-                 AND (status = 'queued' OR queued_at >= ?2)) \
-                 OR EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 \
-                 AND status = 'pending' AND kind IN ('user', 'raw'))",
-                rusqlite::params![session, ep.since_ms],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
         let st = shared.state();
-        if continued
-            || sent_since
+        if continued(&tx, session, ep).map_err(sql)?
+            || sent_since(&tx, session, ep).map_err(sql)?
             || crate::idle_stop::writes_mark(&tx, session).map_err(sql)? != mark
             || crate::scheduler::in_flight(&tx, session, run_id, live.last_turn).map_err(sql)?
             || disposition::read(&tx, session).map_err(sql)?.set_aside()
+            || crate::automation::stopped(&tx, session).map_err(sql)?
             || crate::worktree::holds(&tx, session).map_err(sql)?
             || crate::removal::holds_session(&tx, session).map_err(sql)?
             || crate::rewind::stepping(&tx, session).map_err(sql)?
@@ -324,7 +358,12 @@ fn continue_turn(shared: &Arc<Shared>, session: &str, now: i64) -> Result<bool, 
         tx.execute(
             "INSERT INTO auto_continues (cause_id, session_id, action_id, at_ms) \
              VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![cause, session, action.to_string(), crate::now_ms()],
+            rusqlite::params![
+                cause(session, ep),
+                session,
+                action.to_string(),
+                crate::now_ms()
+            ],
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
@@ -397,17 +436,19 @@ mod tests {
     fn a_failed_turn_is_due_from_just_after_the_reset() {
         let run = RunSeq(2);
         let live = limited(run);
-        assert!(due(&live, RESET).is_none());
+        assert!(due(&live, RESET, false).is_none());
         let from = RESET + ms(SLACK);
-        assert!(due(&live, from - 1).is_none());
-        assert_eq!(due(&live, from).map(|ep| ep.offset), Some(7));
-        assert!(due(&live, RESET + ms(MAX_LATE)).is_none());
+        assert!(due(&live, from - 1, false).is_none());
+        assert_eq!(due(&live, from, false).map(|ep| ep.offset), Some(7));
+        assert!(due(&live, RESET + ms(MAX_LATE), false).is_none());
+        assert!(due(&live, RESET + 9 * ms(MAX_LATE), true).is_some());
+        assert!(due(&live, from - 1, true).is_none());
 
         // Whether its run still runs, or another took its place without a
         // turn, makes no difference.
         let mut live = limited(run);
         live.run = RunState::Running { run: RunSeq(3) };
-        assert!(due(&live, from).is_some(), "restarted");
+        assert!(due(&live, from, false).is_some(), "restarted");
         live.run = RunState::Ended {
             run,
             outcome: RunOutcome::Exited {
@@ -418,8 +459,8 @@ mod tests {
             cut_turn: None,
             cut_tasks: false,
         };
-        assert!(due(&live, from).is_some(), "ended");
-        assert!(due(&live, RESET + ms(MAX_LATE)).is_none());
+        assert!(due(&live, from, false).is_some(), "ended");
+        assert!(due(&live, RESET + ms(MAX_LATE), false).is_none());
     }
 
     /// Only a turn that failed after the rejection, and is the latest, is
@@ -431,16 +472,19 @@ mod tests {
 
         let mut live = limited(run);
         live.last_turn_end.as_mut().unwrap().outcome = TurnOutcome::Completed {};
-        assert!(due(&live, now).is_none(), "it completed");
+        assert!(due(&live, now, false).is_none(), "it completed");
 
         let mut live = limited(run);
         live.last_turn_end.as_mut().unwrap().at_ms = 19;
-        assert!(due(&live, now).is_none(), "it ended before");
+        assert!(due(&live, now, false).is_none(), "it ended before");
 
         // A turn a refused steer superseded ends before the steer's turn.
         let mut live = limited(run);
         live.last_turn = Some(TurnId { run, n: 2 });
-        assert!(due(&live, now).is_some(), "a refused steer came later");
+        assert!(
+            due(&live, now, false).is_some(),
+            "a refused steer came later"
+        );
 
         let mut live = limited(run);
         live.turn = TurnState::Running {
@@ -449,11 +493,11 @@ mod tests {
             since_ms: now,
             work: chasm_model::WorkClock::start(now),
         };
-        assert!(due(&live, now).is_none(), "a turn runs");
+        assert!(due(&live, now, false).is_none(), "a turn runs");
 
         let mut live = limited(run);
         live.rate_limit_rejection.as_mut().unwrap().resets_at_ms = None;
-        assert!(due(&live, now).is_none(), "no reset time");
+        assert!(due(&live, now, false).is_none(), "no reset time");
     }
 
     #[test]

@@ -203,7 +203,7 @@ pub fn resume(
         let of_project = match s {
             Selection::Agent(id) => match model.agent(id) {
                 // Belongs to no project's list: alive while a pane shows it.
-                Some(a) if a.side_chat_of.is_some() => return placed && !a.archived(),
+                Some(a) if !a.role.is_ordinary() => return placed && !a.archived(),
                 Some(a) if !a.archived() => a.project.as_ref() == Some(project),
                 _ => return false,
             },
@@ -363,7 +363,8 @@ mod tests {
         fn session(n: u16, cwd: &str, active_ms: i64, disposition: Option<Disposition>) -> Row {
             Row::Session(SessionSummary {
                 parent: None,
-                side_chat_of: None,
+                role: Default::default(),
+                run_of: None,
                 profile: String::new(),
                 harness: chasm_protocol::Harness::Claude,
                 approvals: Default::default(),
@@ -405,7 +406,7 @@ mod tests {
             let Row::Session(mut s) = session(n, "/b", 99, None) else {
                 unreachable!()
             };
-            s.side_chat_of = Some(sid(1));
+            s.role = chasm_protocol::SessionRole::SideChat { of: sid(1) };
             Row::Session(s)
         }
 

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use chasm_model::{ActionId, ApprovalMode, Attachment};
 use chasm_protocol::{
     ActResult, Created, LaunchRequestId, LaunchStatus, LaunchTarget, ProjectId, Rejection,
-    RemoteLaunch, SendMode, WorktreeRef,
+    RemoteLaunch, SessionRole, WorktreeRef,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use chasm_worktree::{CreatePlan, CreateRequest, FailKind, Step, StepCtx, create};
@@ -28,7 +28,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::command::{self, Prompt, allocate, rejected};
+use crate::command::{self, FirstPrompt, NewChat, allocate, rejected};
 use crate::publish::global::GlobalMsg;
 use crate::{Shared, now_ms};
 
@@ -1145,8 +1145,10 @@ fn accept(
         crate::profile::Profile::resolve(&config, profile_id)
             .map_err(|e| Rejection::Internal { message: e })?
     };
-    let (session, cwd, profile) = allocate(shared, &working_dir.to_string_lossy(), &profile)?;
-    let owner = crate::layout::owner_of_dir(shared, Path::new(&cwd)).unwrap_or_else(|e| {
+    let allocated = allocate(shared, &working_dir.to_string_lossy(), &profile)?;
+    let (session, cwd, profile) = &allocated;
+    let session = *session;
+    let owner = crate::layout::owner_of_dir(shared, Path::new(cwd)).unwrap_or_else(|e| {
         eprintln!("chasmd: no tab for remote launch session in {cwd}: {e}");
         None
     });
@@ -1154,7 +1156,7 @@ fn accept(
     // A mode chosen says by itself whether it asks.
     let ask_approvals =
         launch.agent.mode.is_none() && matches!(launch.agent.approvals, Some(ApprovalMode::Ask));
-    let default_mode = launch
+    let mode = launch
         .agent
         .mode
         .or_else(|| command::default_mode(shared, harness));
@@ -1178,7 +1180,7 @@ fn accept(
     {
         return Ok(cur);
     }
-    if !crate::worktree::still_in(&tx, &launch.project, &profile).map_err(|e| {
+    if !crate::worktree::still_in(&tx, &launch.project, profile).map_err(|e| {
         Rejection::Internal {
             message: e.to_string(),
         }
@@ -1209,22 +1211,24 @@ fn accept(
         })?;
         return Ok(status);
     }
-    command::insert_session(&tx, session, &profile, &cwd, harness, ask_approvals, now).map_err(
-        |e| Rejection::Internal {
-            message: e.to_string(),
-        },
-    )?;
-    command::start_mode(&tx, session, harness, ask_approvals, default_mode).map_err(|e| {
-        Rejection::Internal {
-            message: e.to_string(),
-        }
-    })?;
-    command::start_choices(
+    command::create_chat(
         &tx,
-        session,
-        launch.agent.model.as_deref(),
-        launch.agent.effort.as_deref(),
-        prompt_action_id,
+        now,
+        NewChat {
+            allocated: &allocated,
+            role: SessionRole::Ordinary {},
+            harness,
+            ask_approvals,
+            mode,
+            model: launch.agent.model.as_deref(),
+            effort: launch.agent.effort.as_deref(),
+            prompt: FirstPrompt {
+                action_id: prompt_action_id,
+                text: &launch.prompt,
+                attachments: &launch.attachments,
+                from: None,
+            },
+        },
     )
     .map_err(|e| Rejection::Internal {
         message: e.to_string(),
@@ -1239,21 +1243,6 @@ fn accept(
             }
         })?;
     }
-    command::queue(
-        &tx,
-        now,
-        Prompt {
-            action_id: prompt_action_id,
-            session: &session.to_string(),
-            text: &launch.prompt,
-            attachments: &launch.attachments,
-            mode: SendMode::Queue,
-            from: None,
-        },
-    )
-    .map_err(|e| Rejection::Internal {
-        message: e.to_string(),
-    })?;
     let changed = tx
         .execute(
             "UPDATE launch_requests \

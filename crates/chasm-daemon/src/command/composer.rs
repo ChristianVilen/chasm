@@ -942,14 +942,18 @@ pub(crate) fn queue(tx: &Connection, now: i64, prompt: Prompt<'_>) -> rusqlite::
     }
     match from {
         Some(_) => Ok(()),
-        None => crate::prompts::remember(tx, session, text),
+        None => {
+            crate::automation::replied(tx, session, now)?;
+            crate::prompts::remember(tx, session, text)
+        }
     }
 }
 
 /// Queues a prompt chasm itself sends to `session`, as `Action::Send`
 /// would queue the user's: refused for a session that is archived or being
 /// stopped, whose harness can't run, or when the prompt is too long to
-/// write. One sent while the session's run has ended resumes it. The
+/// write, and for an automation's run the user stopped, until they write in
+/// it, as for an archived one. One sent while the session's run has ended resumes it. The
 /// caller pokes the scheduler once its transaction commits.
 pub(crate) fn queue_system_prompt(
     tx: &Connection,
@@ -969,6 +973,9 @@ pub(crate) fn queue_system_prompt(
     let id = session.to_string();
     if let Some(reason) = fenced(tx, &id)? {
         return Ok(Err(reason));
+    }
+    if crate::automation::stopped(tx, &id)? {
+        return Ok(Err(Rejection::Archived {}));
     }
     if !matches!(live.run, RunState::Running { .. })
         && let Err(reason) = startable_now(tx, config, &id)?

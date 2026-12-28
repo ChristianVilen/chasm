@@ -773,6 +773,15 @@ impl Client {
         self.call(ClientCore::focused);
     }
 
+    /// See [`ClientCore::machine_reply`].
+    pub fn machine_reply(
+        &self,
+        id: ActionId,
+        result: Result<chasm_protocol::MachineAnswer, String>,
+    ) {
+        self.call(|core| core.machine_reply(id, result));
+    }
+
     /// See [`ClientCore::browser_reply`].
     pub fn browser_reply(&self, call: u64, result: Result<chasm_protocol::BrowserReply, String>) {
         self.call(|core| core.browser_reply(call, result));

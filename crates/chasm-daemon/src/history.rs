@@ -49,6 +49,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::history_owners::Owners;
 use crate::profile::Profile;
+use crate::role::ORDINARY;
 
 /// How often the indexer reads on in the hidden-session sources, asks
 /// whose sessions are whose, and looks for transcript directories made,
@@ -206,7 +207,7 @@ impl History {
                         db,
                         chasm: None,
                         kept: HashSet::new(),
-                        side_chats: None,
+                        unlisted: None,
                     };
                     let mut owners = || {
                         let owners = owners()?;
@@ -306,14 +307,14 @@ struct Hide {
     chasm: Option<Connection>,
     /// The sessions kept so far.
     kept: HashSet<(Harness, String)>,
-    /// The sessions hidden as side chats', once they are.
-    side_chats: Option<HashSet<(Harness, String)>>,
+    /// The sessions hidden as no ordinary chat's, once they are.
+    unlisted: Option<HashSet<(Harness, String)>>,
 }
 
 impl Hide {
     /// Reads on in the hidden-session sources, keeps the harness sessions
-    /// chasm took on since the last call, hides those its side chats run
-    /// and those its sessions left behind as they moved, and lists the ones
+    /// chasm took on since the last call, hides those its side chats and
+    /// automations run and those its sessions left behind as they moved, and lists the ones
     /// that moved where they are now.
     fn sync(&mut self, index: &mut Index) {
         if self.chasm.is_none() {
@@ -321,12 +322,12 @@ impl Hide {
         }
         if let Some(chasm) = &self.chasm {
             let read = || {
-                let mut unlisted = side_chat_runs(chasm)?;
+                let mut unlisted = unlisted_runs(chasm)?;
                 unlisted.extend(left_behind(chasm)?);
                 Ok((chasm_runs(chasm)?, unlisted, crate::moves::places(chasm)?))
             };
             match read() {
-                Ok((runs, side_chats, places)) => {
+                Ok((runs, unlisted, places)) => {
                     let new: Vec<_> = runs.difference(&self.kept).cloned().collect();
                     match index.keep(&new) {
                         Ok(_) => self.kept.extend(new),
@@ -334,11 +335,11 @@ impl Hide {
                             eprintln!("chasmd: cannot keep chasm's sessions in the history: {e}")
                         }
                     }
-                    if self.side_chats.as_ref() != Some(&side_chats) {
-                        match index.set_side_chats(&side_chats) {
-                            Ok(()) => self.side_chats = Some(side_chats),
+                    if self.unlisted.as_ref() != Some(&unlisted) {
+                        match index.set_side_chats(&unlisted) {
+                            Ok(()) => self.unlisted = Some(unlisted),
                             Err(e) => {
-                                eprintln!("chasmd: cannot hide side chats from the history: {e}")
+                                eprintln!("chasmd: cannot hide sessions from the history: {e}")
                             }
                         }
                     }
@@ -361,32 +362,56 @@ impl Hide {
     }
 }
 
-/// Every harness session a chasm session has run, but a side chat's: those
-/// are hidden whatever is kept ([`side_chat_runs`]), and keeping them
-/// would list them again once their rows are gone.
+/// Every harness session an ordinary chat has run. A side chat's and an
+/// automation's run's are hidden whatever is kept ([`unlisted_runs`]), and
+/// keeping them would list them again once their rows are gone.
 fn chasm_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>> {
     runs(
         chasm,
-        "SELECT coalesce(s.harness, ?1), p.provider_session_id \
-         FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id \
-         WHERE s.side_chat_of IS NULL",
+        &format!(
+            "SELECT coalesce(s.harness, ?1), p.provider_session_id \
+             FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id \
+             WHERE {ORDINARY}"
+        ),
     )
 }
 
-/// Every harness session a side chat has run: its own, as a fork's are,
-/// never the parent's it continues (`resume_from`). The sessions its runs
+/// Every harness session a side chat or an automation's run has run: its
+/// own, as a fork's are, never the parent's it continues (`resume_from`). The sessions its runs
 /// logged count as well as those it was told of, as for
-/// [`crate::history_delete`]'s owners.
-fn side_chat_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>> {
+/// [`crate::history_delete`]'s owners. An automation's run's stay hidden
+/// once it is deleted.
+fn unlisted_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>> {
+    runs_where(chasm, &format!("NOT {ORDINARY}"))
+}
+
+/// Those of [`unlisted_runs`] that an automation's run or a side chat of one
+/// has run.
+fn automation_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>> {
+    runs_where(
+        chasm,
+        "(s.automation_run = 1 OR s.side_chat_of IN \
+           (SELECT session_id FROM sessions WHERE automation_run = 1))",
+    )
+}
+
+/// What the sessions `s` that are `which` have run, and deleted runs of
+/// automations.
+fn runs_where(chasm: &Connection, which: &str) -> rusqlite::Result<HashSet<(Harness, String)>> {
     runs(
         chasm,
-        "SELECT coalesce(s.harness, ?1), p.provider_session_id \
-         FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id \
-         WHERE s.side_chat_of IS NOT NULL \
-         UNION \
-         SELECT coalesce(s.harness, ?1), j.provider_session_id \
-         FROM run_jsonl j JOIN sessions s ON s.session_id = j.session_id \
-         WHERE s.side_chat_of IS NOT NULL AND j.provider_session_id IS NOT NULL",
+        &format!(
+            "SELECT coalesce(s.harness, ?1), p.provider_session_id \
+             FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id \
+             WHERE {which} \
+             UNION \
+             SELECT coalesce(s.harness, ?1), j.provider_session_id \
+             FROM run_jsonl j JOIN sessions s ON s.session_id = j.session_id \
+             WHERE {which} AND j.provider_session_id IS NOT NULL \
+             UNION \
+             SELECT d.harness, n.value FROM deleted_sessions d, json_each(d.natives) n \
+             WHERE d.automation_run = 1"
+        ),
     )
 }
 
@@ -713,7 +738,7 @@ impl SearchOwners {
             "SELECT p.provider_session_id, coalesce(s.harness, 'claude'), s.session_id, \
              NOT EXISTS (SELECT 1 FROM dispositions d WHERE d.session_id=s.session_id AND d.kind='archived') \
              FROM provider_sessions p JOIN sessions s USING(session_id) \
-             WHERE s.side_chat_of IS NULL AND NOT EXISTS (SELECT 1 FROM session_rewinds r \
+             WHERE {ORDINARY} AND NOT EXISTS (SELECT 1 FROM session_rewinds r \
              WHERE r.session_id=s.session_id AND r.provider=p.provider_session_id) AND NOT {}",
             crate::moves::LEFT_BEHIND
         ))?;
@@ -815,7 +840,7 @@ impl SearchWorker {
             "SELECT s.harness, p.provider_session_id, s.profile_id FROM temp.names n \
              JOIN sessions s ON s.session_id = n.session_id \
              JOIN provider_sessions p ON p.session_id = s.session_id \
-             WHERE names MATCH ?1 AND s.side_chat_of IS NULL AND NOT EXISTS (\
+             WHERE names MATCH ?1 AND {ORDINARY} AND NOT EXISTS (\
                SELECT 1 FROM session_rewinds r WHERE r.session_id = s.session_id \
                AND r.provider = p.provider_session_id) AND NOT {}",
             crate::moves::LEFT_BEHIND
@@ -959,6 +984,24 @@ impl SearchWorker {
                     })
                 }
             };
+        }
+        // Known by its ID, but no more in the history than in its lists.
+        if let FetchReq::HistorySession { harness, native_id }
+        | FetchReq::HistoryMessages {
+            harness, native_id, ..
+        } = &req
+        {
+            if self.chasm.is_none() {
+                self.chasm = open_chasm(&self.db);
+                self.titles_ready = false;
+            }
+            let runs = (self.chasm.as_ref())
+                .ok_or_else(|| "chasmd cannot open its database".to_owned())
+                .and_then(|db| automation_runs(db).map_err(|e| e.to_string()))
+                .map_err(|message| FetchError::Internal { message })?;
+            if runs.contains(&(*harness, native_id.clone())) {
+                return Err(FetchError::NotFound {});
+            }
         }
         let asked = match &req {
             FetchReq::SearchHistory { profile, .. } => profile.as_ref(),
@@ -1503,42 +1546,60 @@ mod tests {
         assert_eq!(list("", Some(chasm_config::IMPLICIT_PROFILE)), every[..9]);
     }
 
-    /// A side chat's agent sessions are never kept, which would list them
-    /// once its rows are gone, and are all hidden, those its runs logged
-    /// as well as those it was told of.
+    /// The agent sessions of a side chat and of an automation's run are never
+    /// kept, which would list them once their rows are gone, and are all
+    /// hidden, those that were logged as well as those chasm was told of.
     #[test]
-    fn side_chats_run_hidden_sessions_that_are_never_kept() {
+    fn side_chats_and_automation_runs_have_hidden_sessions_that_are_never_kept() {
         let tmp = tempfile::tempdir().unwrap();
         let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
-        let session = |id: &str, side_chat_of: Option<&str>| {
+        let session = |id: &str, side_chat_of: Option<&str>, automation_run: bool| {
             db.execute(
-                "INSERT INTO sessions (session_id, profile_id, cwd, created_at, side_chat_of) \
-                 VALUES (?1, 'default', '/', 0, ?2)",
-                rusqlite::params![id, side_chat_of],
+                "INSERT INTO sessions (session_id, profile_id, cwd, created_at, side_chat_of, \
+                 automation_run) VALUES (?1, 'default', '/', 0, ?2, ?3)",
+                rusqlite::params![id, side_chat_of, automation_run],
             )
             .unwrap();
         };
-        session("parent", None);
-        session("side", Some("parent"));
-        for (owner, native) in [("parent", "mine"), ("side", "told")] {
+        session("parent", None, false);
+        session("side", Some("parent"), false);
+        session("run", None, true);
+        for (owner, native) in [("parent", "mine"), ("side", "told"), ("run", "nightly")] {
             db.execute(
                 "INSERT INTO provider_sessions (provider_session_id, session_id) VALUES (?1, ?2)",
                 [native, owner],
             )
             .unwrap();
         }
-        db.execute(
-            "INSERT INTO run_jsonl (session_id, run_id, provider_session_id, state, recorded_at) \
-             VALUES ('side', 'r1', 'logged', 'none', 0)",
-            [],
-        )
-        .unwrap();
+        for (owner, native) in [("side", "logged"), ("run", "nightly-logged")] {
+            db.execute(
+                "INSERT INTO run_jsonl (session_id, run_id, provider_session_id, state, \
+                 recorded_at) VALUES (?1, 'r1', ?2, 'none', 0)",
+                [owner, native],
+            )
+            .unwrap();
+        }
         let claude = |id: &str| (Harness::Claude, id.to_owned());
         assert_eq!(chasm_runs(&db).unwrap(), HashSet::from([claude("mine")]));
         assert_eq!(
-            side_chat_runs(&db).unwrap(),
-            HashSet::from([claude("told"), claude("logged")])
+            unlisted_runs(&db).unwrap(),
+            HashSet::from(["told", "logged", "nightly", "nightly-logged"].map(claude))
         );
+        assert_eq!(
+            automation_runs(&db).unwrap(),
+            HashSet::from(["nightly", "nightly-logged"].map(claude))
+        );
+        // A deleted run's stay hidden, should any of it be left.
+        db.execute(
+            "INSERT INTO deleted_sessions (session_id, harness, profile_id, cwd, created_at, \
+             side, ended, natives, automation_run) \
+             VALUES ('old', 'claude', 'default', '/', 0, 0, '{}', '[\"left\"]', 1), \
+               ('chat', 'claude', 'default', '/', 0, 0, '{}', '[\"kept\"]', 0)",
+            [],
+        )
+        .unwrap();
+        let hidden = unlisted_runs(&db).unwrap();
+        assert!(hidden.contains(&claude("left")) && !hidden.contains(&claude("kept")));
     }
 
     /// Pi goes on from a move in a copy: the session it left is hidden, and
@@ -1645,7 +1706,7 @@ mod tests {
                     db,
                     chasm: None,
                     kept: HashSet::new(),
-                    side_chats: None,
+                    unlisted: None,
                 };
                 let dirs = crate::history_watch::Dirs::new(move |e| {
                     let _ = tx.send(Msg::Changed(e));

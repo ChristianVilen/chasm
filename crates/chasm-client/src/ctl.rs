@@ -127,6 +127,8 @@ impl Session {
                 let waits = call.command.wait_limit().unwrap_or_default();
                 Some(Duration::from_secs(45) + waits)
             }
+            // chasmd waits up to 45 s for the other machine.
+            Request::Machines(_) => Some(Duration::from_secs(60)),
             Request::RunScript(_) => Some(Duration::from_secs(45)),
             // An action may wait two minutes for what it leads to, and for
             // the device before that.

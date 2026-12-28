@@ -66,6 +66,8 @@ impl Actor {
             .collect();
         for key in gone {
             self.index.worktrees.remove(&key);
+            self.stat_heads.remove(&key);
+            self.changed_elsewhere(&key.1);
             ops.push(Op::Remove(Key::Worktree {
                 project: key.0,
                 path: key.1,
@@ -322,15 +324,30 @@ impl Actor {
     }
 
     pub(super) fn diffs(&mut self, project: ProjectId, diffs: Vec<WorktreeDiffs>) {
-        let mut ops = Vec::new();
+        let (mut ops, mut emptied) = (Vec::new(), Vec::new());
         for new in diffs {
-            if let Some(worktree) = self.index.worktrees.get_mut(&(project.clone(), new.path))
-                && (worktree.diff != new.diff
-                    || worktree.uncommitted != new.uncommitted
-                    || worktree.commits != new.commits
-                    || worktree.committed_ms != new.committed_ms
-                    || worktree.base != new.base)
-            {
+            let key = (project.clone(), new.path);
+            let Some(worktree) = self.index.worktrees.get_mut(&key) else {
+                continue;
+            };
+            let changed = worktree.diff != new.diff
+                || worktree.uncommitted != new.uncommitted
+                || worktree.commits != new.commits
+                || worktree.committed_ms != new.committed_ms
+                || worktree.base != new.base;
+            // A commit made and merged since the last read leaves the same
+            // stats.
+            let moved = new.head.is_some_and(|head| {
+                let last = self.stat_heads.insert(key, head.clone());
+                last.is_none_or(|last| last != head)
+            });
+            // What it had before isn't asked: that is forgotten when
+            // another commit or branch is checked out there.
+            let edits = new.uncommitted.is_some_and(|d| d != DiffStat::default());
+            if (changed || moved) && new.commits == 0 && !edits {
+                emptied.push(worktree.path.clone());
+            }
+            if changed {
                 worktree.diff = new.diff;
                 worktree.uncommitted = new.uncommitted;
                 worktree.commits = new.commits;
@@ -338,6 +355,9 @@ impl Actor {
                 worktree.base = new.base;
                 ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
             }
+        }
+        for path in &emptied {
+            self.changed_elsewhere(path);
         }
         self.push(ops);
     }
@@ -347,7 +367,7 @@ impl Actor {
         project: ProjectId,
         prs: Vec<(String, Option<String>, Option<PullRequest>)>,
     ) {
-        let mut ops = Vec::new();
+        let (mut ops, mut merged) = (Vec::new(), Vec::new());
         let shared = self.setup.shared.upgrade();
         for (path, branch, pr) in prs {
             if let Some(worktree) = self.index.worktrees.get_mut(&(project.clone(), path))
@@ -363,13 +383,31 @@ impl Actor {
                     p.watch = crate::ci::watcher(&self.setup.db, &p.url);
                 }
                 if worktree.pr != pr {
+                    let is_merged = |pr: &Option<PullRequest>| {
+                        pr.as_ref()
+                            .is_some_and(|pr| pr.state == chasm_protocol::PrState::Merged)
+                    };
+                    if is_merged(&pr) && !is_merged(&worktree.pr) {
+                        merged.push(worktree.path.clone());
+                    }
                     worktree.pr = pr;
                     ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
                 }
             }
         }
+        for path in &merged {
+            self.changed_elsewhere(path);
+        }
         self.push(ops);
         self.github(&project);
+    }
+
+    /// Has a run's worktree at `path` looked at: what is published of it
+    /// says that what it left may be merged or gone.
+    fn changed_elsewhere(&self, path: &str) {
+        if let Some(shared) = self.setup.shared.upgrade() {
+            crate::automation::tree::elsewhere(&shared, Path::new(path));
+        }
     }
 
     /// Has merge removal see the open pull requests of `worktree.remove_on_merge`'s

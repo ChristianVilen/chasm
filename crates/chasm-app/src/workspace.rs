@@ -271,10 +271,7 @@ pub fn tab_agent(window: &Window, model: &SidebarModel) -> Option<(PaneId, Sessi
     for (pane, binding) in window.root.leaves() {
         if let Binding::Agent { session } = binding {
             let agent = (pane, *session);
-            if !model
-                .agent(*session)
-                .is_some_and(|a| a.side_chat_of.is_some())
-            {
+            if !model.agent(*session).is_some_and(|a| a.role.is_side_chat()) {
                 return Some(agent);
             }
             first.get_or_insert(agent);
@@ -1120,7 +1117,8 @@ mod tests {
     fn summary(n: u8, status: SessionStatus, cause: Option<(AttentionReason, i64)>) -> Row {
         Row::Session(SessionSummary {
             parent: None,
-            side_chat_of: None,
+            role: Default::default(),
+            run_of: None,
             profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),

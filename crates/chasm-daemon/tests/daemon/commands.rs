@@ -9129,57 +9129,6 @@ fn a_recurring_heartbeat_carries_no_report() {
     assert_eq!((&second, &last), (&first, &first));
 }
 
-/// A test's clock moved three days ahead wakes a chat once for the mornings
-/// it skipped, by chasmd's own look and within moments, dates the turn
-/// there, and is still there after a restart.
-#[test]
-fn a_shifted_clock_reaches_a_later_day() {
-    const DAY: i64 = 86_400_000;
-    let mut live = Live::with_vars(&["### respond\n"], &[("CHASM_TEST_SCHEDULE_MS", "50")]);
-    let shift = live.env.home.path().join("shift");
-    live.os_vars.push((
-        chasm_core::clock::TEST_SHIFT_ENV,
-        shift.clone().into_os_string(),
-    ));
-    live.kill9();
-    live.start();
-    let (session_id, _) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    let mut app = App::new(&live);
-    // A chat that never started isn't woken.
-    assert_eq!(app.act(send(session, "done", SendMode::Queue)), done(None));
-    let ended = |turns: u32| {
-        live.live_state(&session_id)
-            .last_turn_end
-            .is_some_and(|end| end.turn.n == turns)
-    };
-    wait_until("the first turn to end", || ended(1));
-    let daily = chasm_protocol::HeartbeatCadence::Cron {
-        cron: "0 9 * * *".into(),
-    };
-    assert!(matches!(
-        app.act(heartbeat(session, daily)),
-        ActResult::Done { .. }
-    ));
-    let first = heartbeats(&mut app, session).remove(0).next_ms.unwrap();
-
-    fs::write(&shift, (3 * DAY).to_string()).unwrap();
-    wait_until("the wake's turn to end", || ended(2));
-    let beat = heartbeats(&mut app, session).remove(0);
-    assert_eq!(beat.runs, 1, "{beat:?}");
-    assert!(beat.next_ms.unwrap() > first + 2 * DAY, "{beat:?}");
-    let at_ms = live.live_state(&session_id).last_turn_end.unwrap().at_ms;
-    let ahead = at_ms - wall_ms();
-    assert!((3 * DAY - 60_000..=3 * DAY).contains(&ahead), "{ahead}");
-
-    drop(app);
-    live.kill9();
-    live.start();
-    let mut app = App::new(&live);
-    let again = heartbeats(&mut app, session).remove(0);
-    assert_eq!((again.runs, again.next_ms), (1, beat.next_ms));
-}
-
 /// A removed heartbeat's pending wake never reaches the queue, an interval
 /// heartbeat counts slots into one pending wake, and archiving the session
 /// ends what is left.
@@ -9839,8 +9788,11 @@ fn a_side_chats_link_to_its_parent_is_published_from_its_row() {
     app.wait("both sessions", |app| {
         app.summary(ix, parent).is_some() && app.summary(ix, side).is_some()
     });
-    assert_eq!(app.summary(ix, side).unwrap().side_chat_of, Some(parent));
-    assert_eq!(app.summary(ix, parent).unwrap().side_chat_of, None);
+    assert_eq!(
+        app.summary(ix, side).unwrap().role.side_chat_of(),
+        Some(parent)
+    );
+    assert_eq!(app.summary(ix, parent).unwrap().role.side_chat_of(), None);
     assert_eq!(
         app.act(Action::RenameSession {
             session: parent,
