@@ -60,6 +60,7 @@ impl NewChat {
         let this = cx.weak_entity();
         editor.update(cx, |editor, _| {
             editor.sync_placeholder("Write a prompt while it opens");
+            editor.continue_lists();
             editor.set_paste_handler(move |item, window, cx| {
                 let Some(intakes) = attachments::pasted(item, true) else {
                     return false;

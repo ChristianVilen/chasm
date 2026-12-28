@@ -103,7 +103,7 @@ impl ChatView {
         self.forms.extend(kept.forms);
         self.replied.extend(kept.replied);
         for (id, text) in kept.feedback {
-            let editor = super::approval::card_editor(&text, cx);
+            let editor = super::approval::feedback_editor(&text, cx);
             self.denial_feedback.insert(id, editor);
         }
         self.kept_inline = kept.inline;

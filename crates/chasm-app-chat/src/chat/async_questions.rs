@@ -125,14 +125,16 @@ impl ChatView {
             self.async_answers.entry(id.clone()).or_insert_with(|| {
                 let text = kept.remove(id).unwrap_or_default();
                 let editor = cx.new(|cx| {
-                    chasm_ui::theme::editor(
+                    let mut editor = chasm_ui::theme::editor(
                         &text,
                         |_| EditorStyle {
                             grow_rows: Some((1, 5)),
                             ..chasm_ui::theme::Palette::current().inline_editor_style(style::ty::UI)
                         },
                         cx,
-                    )
+                    );
+                    editor.continue_lists();
+                    editor
                 });
                 cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
                     if *event == EditorEvent::Edited {

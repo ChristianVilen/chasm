@@ -264,6 +264,7 @@ To use other keys for comments, bind `next-comment`, `previous-comment`, `open-c
 | Action | Key |
 | --- | --- |
 | Send prompt (steer a running turn, or [answer an open request](/agents/#answer-from-the-composer)) | `Enter` (or `⌘↩` on macOS, `Ctrl+Enter` on Linux/Windows) |
+| New line, or the [next item in a list](/agents/#working-in-the-composer) | `⇧Enter` (`Shift+Enter`) |
 | Queue follow-up while agent is running | `⌥Enter` (`Alt+Enter`) |
 | [Edit your latest queued prompt](/agents/#queued-prompts) | `⌥⇧Enter` (`Alt+Shift+Enter`) |
 | Save / cancel the edit of a queued prompt | `Enter` / `Esc` |

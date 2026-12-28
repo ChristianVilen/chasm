@@ -392,6 +392,8 @@ pub struct Editor {
     pub(crate) style: EditorStyle,
     pub(crate) buffer: Buffer,
     pub(crate) read_only: bool,
+    /// See [`Editor::continue_lists`].
+    continues_lists: bool,
     pub(crate) scroll_y: Pixels,
     /// Set when the caret moved, so the next layout scrolls it into view.
     pub(crate) autoscroll: bool,
@@ -529,6 +531,7 @@ impl Editor {
             reported_composing: false,
             buffer,
             read_only: false,
+            continues_lists: false,
             scroll_y: Pixels::ZERO,
             autoscroll: false,
             layout: None,
@@ -1004,6 +1007,12 @@ impl Editor {
     /// opening the editor's.
     pub fn set_chip_menus(&mut self, has_menu: impl Fn(&str) -> bool + 'static) {
         self.chip_menus = Some(Box::new(has_menu));
+    }
+
+    /// Has a new line in a Markdown list item start the next one, and in an
+    /// empty item end the list: for text written for an agent.
+    pub fn continue_lists(&mut self) {
+        self.continues_lists = true;
     }
 
     /// Blocks user edits; selection, copying and the replace methods still
@@ -1838,7 +1847,11 @@ impl Render for Editor {
                 this.delete_by(true, Buffer::delete_word_right, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Newline, window, cx| {
-                this.user_edit(window, cx, |b| b.insert("\n"));
+                if this.continues_lists {
+                    this.user_edit(window, cx, Buffer::new_line_in_lists);
+                } else {
+                    this.user_edit(window, cx, |b| b.insert("\n"));
+                }
             }))
             .on_action(cx.listener(|this, _: &Tab, window, cx| {
                 this.user_edit(window, cx, Buffer::tab);

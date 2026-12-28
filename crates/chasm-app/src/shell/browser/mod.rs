@@ -960,6 +960,8 @@ impl Browser {
         // Leaving the field, other than by opening what it holds, leaves
         // the page where it was and shows its address again.
         let address = editor(1, style::ty::LABEL, cx);
+        let note_editor = editor(3, style::ty::UI, cx);
+        note_editor.update(cx, |editor, _| editor.continue_lists());
         address.update(cx, |e, _| e.set_select_all_on_focus_click(true));
         cx.on_blur(&address.focus_handle(cx), window, |b, window, cx| {
             b.revert_address(cx);
@@ -1002,7 +1004,7 @@ impl Browser {
             page: None,
             server,
             pending: None,
-            editor: editor(3, style::ty::UI, cx),
+            editor: note_editor,
             focus,
             restore: None,
             mode: Mode::Address,
@@ -1018,7 +1020,7 @@ impl Browser {
             notes: Default::default(),
             selected: None,
             row_editor: cx.new(|cx| {
-                chasm_ui::theme::editor(
+                let mut editor = chasm_ui::theme::editor(
                     "",
                     |_| {
                         let role = style::ty::UI;
@@ -1032,7 +1034,9 @@ impl Browser {
                         }
                     },
                     cx,
-                )
+                );
+                editor.continue_lists();
+                editor
             }),
             tray_focus: cx.focus_handle(),
             confirm_close: false,

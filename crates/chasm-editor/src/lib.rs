@@ -6,6 +6,7 @@ mod buffer;
 mod chips;
 mod editor;
 mod element;
+mod lists;
 mod movement;
 pub(crate) mod timing;
 

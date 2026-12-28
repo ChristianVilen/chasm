@@ -793,7 +793,11 @@ impl ChangesView {
         });
         let selection = code_selection(&list, cx);
         let tray_scroll = gpui::ScrollHandle::new();
-        let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| comment_style(), cx));
+        let editor = cx.new(|cx| {
+            let mut editor = chasm_ui::theme::editor("", |_| comment_style(), cx);
+            editor.continue_lists();
+            editor
+        });
         cx.subscribe(&editor, |this: &mut Self, _, event, cx| {
             if matches!(event, chasm_editor::EditorEvent::Edited) {
                 this.typed = true;

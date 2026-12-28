@@ -6,6 +6,8 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use crate::lists::{self, ListEdit};
+
 /// A gap this long starts a new typing or deletion undo step.
 const UNDO_PAUSE: Duration = Duration::from_secs(1);
 
@@ -111,6 +113,8 @@ pub struct Buffer {
     now: Box<dyn Fn() -> Instant>,
     revision: u64,
     edits: Edits,
+    /// The list marker a new line put in, and the revision it is of.
+    auto_marker: Option<(u64, Range<usize>)>,
 }
 
 /// How the text changed since [`Buffer::take_edits`] was last called.
@@ -142,6 +146,7 @@ impl Buffer {
             now: Box::new(now),
             revision: 0,
             edits: Edits::Each(Vec::new()),
+            auto_marker: None,
         }
     }
 
@@ -339,6 +344,76 @@ impl Buffer {
         self.goal_x = None;
         self.record(change, kind, before);
         true
+    }
+
+    /// Starts a new line at the selection; in a Markdown list item, the next
+    /// item, or from an empty one ends the list. One undo step.
+    pub fn new_line_in_lists(&mut self) {
+        let range = self.selection.range();
+        let edit = if self.marked.is_some() {
+            None
+        } else if range.is_empty() {
+            lists::new_line(&self.text, range.start)
+        } else {
+            let mut text = self.text.clone();
+            text.replace_range(range.clone(), "");
+            lists::new_line(&text, range.start)
+        };
+        let Some(mut edit) = edit else {
+            self.insert("\n");
+            return;
+        };
+        if !range.is_empty() {
+            edit.changes.insert(0, (range, String::new()));
+        }
+        self.edit_list(edit);
+    }
+
+    /// Takes out the marker right before the caret if a new line put it in.
+    pub(crate) fn remove_auto_marker(&mut self) -> bool {
+        let Some((revision, marker)) = self.auto_marker.clone() else {
+            return false;
+        };
+        if revision != self.revision
+            || !self.selection.is_empty()
+            || self.selection.head != marker.end
+        {
+            return false;
+        }
+        self.edit_list(lists::remove_marker(&self.text, marker));
+        true
+    }
+
+    /// Applies `edit` as an undo step of its own.
+    fn edit_list(&mut self, edit: ListEdit) {
+        let before = self.selection;
+        let changes = (edit.changes.into_iter())
+            .map(|(range, new)| {
+                let old = self.text[range.clone()].to_owned();
+                self.text.replace_range(range.clone(), &new);
+                if let Edits::Each(edits) = &mut self.edits {
+                    edits.push((range.clone(), new.len()));
+                }
+                Change {
+                    start: range.start,
+                    old,
+                    new,
+                }
+            })
+            .collect();
+        self.selection = Selection::caret(edit.caret);
+        self.goal_x = None;
+        self.revision += 1;
+        self.auto_marker = edit.marker.map(|marker| (self.revision, marker));
+        self.redo.clear();
+        self.last_edit = None;
+        self.undo.push(Transaction {
+            kind: EditKind::Atomic,
+            changes,
+            before,
+            after: self.selection,
+            mark: None,
+        });
     }
 
     pub(crate) fn take_edits(&mut self) -> Edits {

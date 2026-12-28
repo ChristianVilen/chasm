@@ -408,6 +408,7 @@ impl ChatView {
         let editor = cx.new(|cx| {
             let mut editor = chasm_ui::theme::editor(&text, |_| editor_style(), cx);
             editor.set_read_only(mode != Mode::Active, cx);
+            editor.continue_lists();
             editor.set_chip_tooltip(|text, bounds, _, cx| {
                 let tip = crate::tooltip::text(text, cx);
                 chasm_ui::tip::beside(tip, Some(bounds), cx)

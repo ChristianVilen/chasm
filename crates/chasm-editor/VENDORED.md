@@ -32,5 +32,6 @@ Every file of the crate but `src/highlight.rs`: `src/lib.rs`,
 - `platform::RICH_SANS`, the Mail style's font, is removed.
 - Search tints are removed: `Editor::set_found` and the `found` and
   `found_current` colors of `EditorStyle`.
+- `src/lists.rs` and `Editor::continue_lists` are added.
 - Timings are enabled by `CHASM_TIMING` instead of `DRAFTMUX_TIMING`.
 - The module doc no longer calls the editor draftmux's.

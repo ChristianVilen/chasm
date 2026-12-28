@@ -49,6 +49,16 @@ pub(super) fn card_editor(text: &str, cx: &mut Context<ChatView>) -> Entity<chas
     editor
 }
 
+/// The field for what the agent is told with a denial.
+pub(super) fn feedback_editor(
+    text: &str,
+    cx: &mut Context<ChatView>,
+) -> Entity<chasm_editor::Editor> {
+    let editor = card_editor(text, cx);
+    editor.update(cx, |editor, _| editor.continue_lists());
+    editor
+}
+
 impl ChatView {
     // Other harnesses discard the denial message. Wait for the session
     // facts rather than relying on the composer's default harness.
@@ -101,7 +111,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let editor = card_editor("", cx);
+        let editor = feedback_editor("", cx);
         window.focus(&editor.focus_handle(cx), cx);
         self.denial_feedback.insert(request.clone(), editor);
         cx.notify();

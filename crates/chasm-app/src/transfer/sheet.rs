@@ -471,6 +471,7 @@ impl TransferSheet {
         });
         let prompt_input = cx.new(|cx| {
             let mut editor = chasm_ui::theme::editor(initial_prompt, |_| prompt_style(), cx);
+            editor.continue_lists();
             editor.select_range(initial_prompt.len()..initial_prompt.len(), cx);
             editor
         });

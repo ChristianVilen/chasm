@@ -243,6 +243,7 @@ impl AutomationEditor {
         let every = field(&draft.schedule.every, line_style, cx);
         let cron = field(&draft.schedule.cron, cron_style, cx);
         let prompt = field(&draft.prompt, prompt_style, cx);
+        prompt.update(cx, |editor, _| editor.continue_lists());
         let edits = [&name, &time, &every, &cron, &prompt]
             .map(|editor| cx.subscribe(editor, Self::typed))
             .into();

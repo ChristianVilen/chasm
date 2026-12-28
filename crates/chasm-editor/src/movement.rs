@@ -369,6 +369,9 @@ impl Buffer {
     }
 
     pub fn backspace(&mut self) {
+        if self.remove_auto_marker() {
+            return;
+        }
         let head = self.selection().head;
         self.delete(prev_grapheme(self.text(), head)..head, EditKind::Backspace);
     }
