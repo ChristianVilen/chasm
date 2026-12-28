@@ -183,6 +183,7 @@ pub(super) struct Changed;
 
 impl EventEmitter<Changed> for Workers {}
 impl EventEmitter<super::ShowSession> for Workers {}
+impl EventEmitter<super::ShowSending> for Workers {}
 
 impl Workers {
     /// The strip of a chat whose agent and workers are on the machine of
@@ -817,11 +818,12 @@ impl Workers {
         }
     }
 
-    /// The line a report on a request draws: who waits for what, and once
+    /// The line report `prompt` on a request draws: who waits for what, and once
     /// it is answered, how.
     pub fn report_line(
         &self,
         session: SessionId,
+        prompt: Option<ActionId>,
         outcome: Option<&RequestOutcome>,
         harness: Harness,
         cx: &mut Context<Self>,
@@ -865,8 +867,9 @@ impl Workers {
                             .text_color(style::text2())
                             .cursor_pointer()
                             .hover(|s| s.text_color(style::strong()).underline())
+                            .tooltip(|_, cx| crate::tooltip::text("Go to the request", cx))
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                cx.emit(super::ShowSession(session));
+                                sender::show(session, prompt, cx);
                             })),
                     )
                     .when(!after.is_empty(), |d| {

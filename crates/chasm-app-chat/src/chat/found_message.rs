@@ -1,8 +1,9 @@
 //! Opening the chat at a message a search found, with find open on what
-//! matched there.
+//! matched there, or at what sent a prompt to another chat, which is marked
+//! for a moment.
 //!
 //! chasmd says which item of the transcript shows the message
-//! ([`FetchReq::FindMessage`]), and the pages down to it load. Then its
+//! ([`FetchReq::FindMessage`], [`FetchReq::FindSending`]), and the pages down to it load. Then its
 //! fold opens, if it is in one, and the find bar opens on the first of the
 //! matched phrases the item draws. A chat that wasn't on screen draws no
 //! transcript until it is at the match, so its end never shows on the way;
@@ -13,23 +14,44 @@ use crate::chat::viewer::ImageHost as _;
 use std::rc::Rc;
 use std::time::Duration;
 
-use chasm_model::{ItemId, ScopeId};
+use chasm_model::{ActionId, ItemId, ScopeId};
 use chasm_protocol::{FetchBody, FetchId, FetchReq, TimelinePos};
-use gpui::{Context, Focusable as _, Task, Window};
+use gpui::{AnimationExt as _, AnyElement, Context, Focusable as _, Task, Window, div, prelude::*};
 
 pub use crate::found_message::FoundMessage;
 
-use super::model::RowKey;
+use super::model::{Row, RowKey};
 use super::{ChatView, Mode};
+use crate::style;
 
 /// Items loaded above the message, for what led to it.
 const ABOVE: u64 = 40;
 /// How long the transcript may stay undrawn while its message is sought.
 const HIDDEN: Duration = Duration::from_secs(2);
 
+/// The most folds one is in: a finished turn's, and a row of reads in it.
+const FOLDS: u8 = 4;
+
+/// Where in a chat to go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Goal {
+    /// A message a search found.
+    Found(Rc<FoundMessage>),
+    /// What sent this prompt of another chat, or what it reports on.
+    Sending(ActionId),
+}
+
+/// A row to mark for a moment, as the chat just went to it.
+pub(super) struct Landed {
+    key: RowKey,
+    /// Tells one jump's mark from the next one's.
+    serial: usize,
+    _fades: Task<()>,
+}
+
 /// A message on its way into view.
 pub(super) struct Sought {
-    found: Rc<FoundMessage>,
+    goal: Goal,
     stage: Stage,
     /// The transcript isn't drawn until the message is in view.
     hidden: bool,
@@ -45,24 +67,32 @@ enum Stage {
     Loading {
         item: ItemId,
         pos: TimelinePos,
-        opened: bool,
+        /// How many folds opened for it.
+        opened: u8,
     },
     /// Find scrolls to the match.
     Placing,
 }
 
 impl ChatView {
-    /// Goes to `found`, with find open on it. `fresh`: the chat wasn't on
-    /// screen before, so its transcript shows first at the message.
-    pub fn go_to_message(&mut self, found: Rc<FoundMessage>, fresh: bool, cx: &mut Context<Self>) {
+    /// Goes to `goal`, with find open on a message found. `fresh`: the chat
+    /// wasn't on screen before, so its transcript shows first at the message.
+    pub fn go_to_message(&mut self, goal: Goal, fresh: bool, cx: &mut Context<Self>) {
         self.cancel_jump();
         self.minimap.turn = None;
-        let what = FetchReq::FindMessage {
-            session: self.session,
-            harness: found.harness,
-            native_id: found.native_id.clone(),
-            message: found.message,
-            find: found.find.clone(),
+        let session = self.session;
+        let what = match &goal {
+            Goal::Found(found) => FetchReq::FindMessage {
+                session,
+                harness: found.harness,
+                native_id: found.native_id.clone(),
+                message: found.message,
+                find: found.find.clone(),
+            },
+            Goal::Sending(prompt) => FetchReq::FindSending {
+                session,
+                prompt: *prompt,
+            },
         };
         let me = cx.weak_entity();
         let req = (self.hub).update(cx, |hub, _| hub.fetch_then(what, me, Self::message_found));
@@ -79,7 +109,7 @@ impl ChatView {
             })
         });
         self.sought = Some(Sought {
-            found,
+            goal,
             stage: Stage::Asking(req),
             hidden: fresh,
             typed: false,
@@ -130,7 +160,7 @@ impl ChatView {
                 sought.stage = Stage::Loading {
                     item,
                     pos,
-                    opened: false,
+                    opened: 0,
                 };
                 self.invalidate(cx);
             }
@@ -142,7 +172,7 @@ impl ChatView {
     /// down to it, opens its fold, then finds in it.
     pub(super) fn resume_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sought {
-            found,
+            goal,
             stage: Stage::Loading { item, pos, opened },
             typed,
             ..
@@ -150,8 +180,7 @@ impl ChatView {
         else {
             return;
         };
-        let (found, item, pos, opened, typed) =
-            (found.clone(), item.clone(), *pos, *opened, *typed);
+        let (goal, item, pos, opened, typed) = (goal.clone(), item.clone(), *pos, *opened, *typed);
         let Some(view) = self.view(self.hub.read(cx), &ScopeId::Main {}) else {
             return;
         };
@@ -168,14 +197,21 @@ impl ChatView {
             matches!(key, RowKey::Item(ScopeId::Main {}, id) | RowKey::Part(ScopeId::Main {}, id, _)
                 if *id == item)
         };
-        let Some(first) = self.rows.iter().position(|r| shows(&r.key)) else {
+        // A lone call, and one that runs, show on the row that stands for
+        // them.
+        let stands = |r: &Row| {
+            r.members.contains(&item) && (r.inline_card() || matches!(r.key, RowKey::Live(..)))
+        };
+        let shown = (self.rows.iter().position(|r| shows(&r.key)))
+            .or_else(|| self.rows.iter().position(stands));
+        let Some(first) = shown else {
             let fold = (self.rows.iter())
                 .find(|r| r.members.contains(&item) && !self.model.is_open(&r.key))
                 .map(|r| r.key.clone());
             match (fold, &mut self.sought) {
-                (Some(fold), Some(sought)) if !opened => {
+                (Some(fold), Some(sought)) if opened < FOLDS => {
                     if let Stage::Loading { opened, .. } = &mut sought.stage {
-                        *opened = true;
+                        *opened += 1;
                     }
                     self.toggle(fold, cx);
                 }
@@ -186,6 +222,14 @@ impl ChatView {
         if self.rewinding() {
             return self.leave_message(cx);
         }
+        let Goal::Found(found) = goal else {
+            self.dismiss_viewer(window, cx);
+            self.dismiss_output(window, cx);
+            self.dismiss_pasted(window, cx);
+            self.scroll_to_prompt(first);
+            self.mark_landed(first, cx);
+            return self.leave_message(cx);
+        };
         let rows = (self.rows[first..].iter())
             .take_while(|r| shows(&r.key))
             .count();
@@ -205,6 +249,81 @@ impl ChatView {
         {
             window.focus(&editor.focus_handle(cx), cx);
         }
+    }
+
+    /// Marks row `ix`, which the chat went to, for a moment.
+    fn mark_landed(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(key) = self.rows.get(ix).map(|r| r.key.clone()) else {
+            return;
+        };
+        let serial = self.landed.as_ref().map_or(0, |l| l.serial + 1);
+        let fades = cx.spawn(async move |this, cx| {
+            (cx.background_executor())
+                .timer(style::motion::LANDED)
+                .await;
+            this.update(cx, |this, cx| {
+                this.landed = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.landed = Some(Landed {
+            key,
+            serial,
+            _fades: fades,
+        });
+        cx.notify();
+    }
+
+    /// Row `ix` of the transcript, over the mark of the one the chat just
+    /// went to.
+    pub(super) fn landed_row(
+        &self,
+        ix: usize,
+        row: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (Some(landed), Some(at)) = (&self.landed, self.rows.get(ix)) else {
+            return row;
+        };
+        if landed.key != at.key {
+            return row;
+        }
+        let (_, color) = chasm_ui::find_bar::found_colors();
+        let mark = div()
+            .debug_selector(|| "landed-row".to_owned())
+            .absolute()
+            .top(-style::space::S4)
+            .bottom(-style::space::S4)
+            .left(-style::space::S8)
+            .right(-style::space::S8)
+            .rounded(style::radius::R6)
+            .bg(color);
+        let mark = match cx.reduce_motion() {
+            true => mark.into_any_element(),
+            false => mark
+                .with_animation(
+                    gpui::ElementId::NamedInteger("landed".into(), landed.serial as u64),
+                    gpui::Animation::new(style::motion::LANDED).with_easing(gpui::ease_in_out),
+                    |el, t| el.opacity(1. - t),
+                )
+                .into_any_element(),
+        };
+        let column = super::rows::column().relative().h_full().child(mark);
+        div()
+            .relative()
+            .w_full()
+            .child(
+                div()
+                    .absolute()
+                    .top(super::rows::row_gap(at.gap))
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .child(super::rows::centered(column).h_full()),
+            )
+            .child(row)
+            .into_any_element()
     }
 
     /// Draws the transcript again once find has the match in view.
@@ -258,7 +377,7 @@ mod tests {
         fresh: bool,
         cx: &mut VisualTestContext,
     ) -> FetchId {
-        chat.update(cx, |c, cx| c.go_to_message(found, fresh, cx));
+        chat.update(cx, |c, cx| c.go_to_message(Goal::Found(found), fresh, cx));
         frames(cx);
         chat.read_with(cx, |c, _| match &c.sought.as_ref().unwrap().stage {
             Stage::Asking(req) => *req,
@@ -410,6 +529,54 @@ mod tests {
         assert_eq!(bar(&chat, cx), Some(("zebra".into(), 1, true, true)));
         let key = RowKey::Item(ScopeId::Main {}, target.item.id);
         assert!(chat.read_with(cx, |c, _| c.model.is_open(&key)));
+    }
+
+    /// What sent a prompt shows out of its folds, marked for a moment, in a
+    /// turn with others after it.
+    #[gpui::test]
+    fn a_command_that_sent_a_prompt_shows_out_of_its_folds(cx: &mut TestAppContext) {
+        let (chat, mut cx) = chat(cx);
+        let cx = &mut cx;
+        let mut work = vec![
+            prompt(0, "Start them"),
+            command(1, "chasm agent new --file a.md", "a", false),
+            command(2, "chasm agent new --file b.md", "b", false),
+            reply(3, "Both work.", ItemStatus::Complete),
+        ];
+        for row in &mut work {
+            row.item.turn = Some(TurnId {
+                run: RunSeq(1),
+                n: 1,
+            });
+        }
+        let target = work[2].clone();
+        work.extend(turns(10, 60, &[]));
+        serve(cx, work, None);
+        frames(cx);
+        let row = |chat: &Entity<ChatView>, cx: &mut VisualTestContext| {
+            chat.read_with(cx, |c, _| {
+                (c.rows.iter())
+                    .position(|r| matches!(&r.key, RowKey::Item(_, id) if *id == target.item.id))
+            })
+        };
+        assert_eq!(row(&chat, cx), None, "it is folded");
+        chat.update(cx, |c, cx| {
+            c.go_to_message(Goal::Sending(ActionId(Default::default())), true, cx)
+        });
+        frames(cx);
+        let req = chat.read_with(cx, |c, _| match &c.sought.as_ref().unwrap().stage {
+            Stage::Asking(req) => *req,
+            _ => panic!("not asking"),
+        });
+        answer(req, at(&target), cx);
+        let ix = row(&chat, cx).expect("its folds are open");
+        assert!(in_view(&chat, ix, cx));
+        assert!(!hidden(&chat, cx));
+        assert_eq!(bar(&chat, cx), None);
+        assert!(cx.debug_bounds("landed-row").is_some());
+        cx.advance_clock(style::motion::LANDED);
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.landed.is_none()));
     }
 
     /// A message a rewind took out, or one whose request fails, leaves the

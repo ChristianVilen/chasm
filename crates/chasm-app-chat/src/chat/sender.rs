@@ -4,15 +4,30 @@
 
 use std::collections::HashMap;
 
-use chasm_model::{ChasmSource, EarlierRun, PromptSource, SessionId};
+use chasm_model::{ActionId, ChasmSource, EarlierRun, PromptSource, SessionId};
 use chasm_protocol::{Key, Row};
 
+use gpui::{Context, EventEmitter};
+
 use super::agent_report::AgentReport;
+use super::{ShowSending, ShowSession};
 
 /// The name of the session whose agent sent a prompt, or is reported on.
 pub fn name(rows: Option<&HashMap<Key, Row>>, id: SessionId) -> String {
     rows.and_then(|rows| super::facts::sender_name(rows, id))
         .unwrap_or_else(|| "another agent".to_owned())
+}
+
+/// Asks the host to show `session` where it sent `prompt`, or where what it
+/// reports on is; without the action that sent it, only the session.
+pub(super) fn show<V>(session: SessionId, prompt: Option<ActionId>, cx: &mut Context<V>)
+where
+    V: EventEmitter<ShowSession> + EventEmitter<ShowSending>,
+{
+    match prompt {
+        Some(prompt) => cx.emit(ShowSending { session, prompt }),
+        None => cx.emit(ShowSession(session)),
+    }
 }
 
 /// Why chasm sent a prompt; `name` names a session.

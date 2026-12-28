@@ -217,6 +217,16 @@ pub enum FetchReq {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         find: Vec<String>,
     },
+    /// Where the timeline of `session` shows what sent `prompt`, a prompt of
+    /// another session, answered as [`FetchBody::FindMessage`]. Of a
+    /// message its agent sent, that is the command that sent it, else the
+    /// prompt of the turn that did; of a report on the session, the end of
+    /// the turn or the request it is on. `NotFound` when the timeline has
+    /// none of these, as after a rewind.
+    FindSending {
+        session: SessionId,
+        prompt: chasm_model::ActionId,
+    },
     /// What deleting a past session ([`Action::DeleteHistory`]) would move
     /// to the Trash and remove from chasm, or why it would be refused.
     ///

@@ -22,6 +22,7 @@
 pub mod catalog;
 pub mod ctl;
 mod find_message;
+mod find_sending;
 pub mod global;
 mod images;
 pub mod inbox;
@@ -2124,6 +2125,12 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
             session_fetch(
                 session,
                 SessionFetch::Read(SessionRead::SessionPrompts { before }),
+            );
+        }
+        FetchReq::FindSending { session, prompt } => {
+            session_fetch(
+                session,
+                SessionFetch::Read(SessionRead::FindSending { prompt }),
             );
         }
         FetchReq::RequestOutcome {

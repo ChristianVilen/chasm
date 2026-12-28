@@ -537,6 +537,10 @@ impl Shell {
             this.show(Selection::Agent(show.0), cx);
         })
         .detach();
+        cx.subscribe(&chat, |this, _, show: &chat::ShowSending, cx| {
+            this.show_sending(show, cx);
+        })
+        .detach();
         cx.subscribe(
             &chat,
             move |this, chat, again: &chat::TryRunAgain, cx| match this.ended_run(session) {

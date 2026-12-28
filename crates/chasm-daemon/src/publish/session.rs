@@ -432,6 +432,9 @@ pub(crate) enum SessionRead {
         before: TimelinePos,
     },
     FindMessage(super::find_message::Wanted),
+    FindSending {
+        prompt: chasm_model::ActionId,
+    },
     RequestOutcome {
         request: RequestId,
         whole: bool,
@@ -1370,6 +1373,7 @@ impl SessionPub {
                 Ok(None) => Err(FetchError::NotFound {}),
                 Err(message) => Err(FetchError::Internal { message }),
             },
+            SessionRead::FindSending { prompt } => super::find_sending::read(items, db, prompt),
             SessionRead::RequestOutcome { request, whole } => {
                 super::outcome::read(items, db, &request, whole)
             }

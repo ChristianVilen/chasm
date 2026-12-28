@@ -489,6 +489,8 @@ pub struct ChatView {
     arriving: bool,
     /// A search's message on its way into view.
     sought: Option<found_message::Sought>,
+    /// The row a jump just went to.
+    landed: Option<found_message::Landed>,
     /// The transcript's selected text. Its paragraphs are keyed by row,
     /// so rows moving forget it.
     selection: Entity<TextSelection>,
@@ -541,7 +543,7 @@ pub(crate) use file_links::local_document_links;
 pub use file_links::{EditFile, OpenFile, OpenServerPage, ViewFile};
 pub use file_links::{open_externally, opens_externally};
 pub use file_mention::{MentionMenu, OpenMentioned};
-pub use found_message::FoundMessage;
+pub use found_message::{FoundMessage, Goal};
 pub use git_mention::{NoComposer, ReferInChat, Referred, ShowGitReference};
 pub use kept::{AnswerStore, KeptAnswers};
 pub use launch::{
@@ -596,6 +598,15 @@ impl EventEmitter<InstallAgent> for ChatView {}
 pub struct ShowSession(pub SessionId);
 
 impl EventEmitter<ShowSession> for ChatView {}
+
+/// The chat asks its host to show `session` at the place `prompt`, one of
+/// this chat, came from: the command that sent it, or what it reports on.
+pub struct ShowSending {
+    pub session: SessionId,
+    pub prompt: chasm_model::ActionId,
+}
+
+impl EventEmitter<ShowSending> for ChatView {}
 
 /// The user tries the prompt of an automation's run again, which `text` is
 /// without what Chasm told the agent around it. In a run that ended that
@@ -955,6 +966,10 @@ impl ChatView {
             cx.emit(ShowSession(show.0));
         })
         .detach();
+        cx.subscribe(&workers, |_, _, show: &ShowSending, cx| {
+            cx.emit(ShowSending { ..*show });
+        })
+        .detach();
         let devices = device_call::Devices::follow(&hub, cx);
         let mut view = Self {
             session,
@@ -1114,6 +1129,7 @@ impl ChatView {
             glide: Rc::new(RefCell::new(glide::Glide::new(!cx.is_test()))),
             arriving: true,
             sought: None,
+            landed: None,
             selection,
             find: None,
             seek: None,
@@ -3018,6 +3034,7 @@ impl Render for ChatView {
                     let key = this.rows.get(ix).map(|row| row.key.clone());
                     let row = this.render_row(ix, window, cx);
                     let row = this.linkable_row(ix, row, cx);
+                    let row = this.landed_row(ix, row, cx);
                     let row = this.rewinding_row(ix, row);
                     (key, this.noting_shown(ix, row))
                 }),

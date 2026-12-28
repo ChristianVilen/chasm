@@ -1,24 +1,25 @@
 //! Opening a session a search found, at the message it was found by
-//! ([`crate::chat::FoundMessage`]). The latest result opened is the one
+//! ([`crate::chat::FoundMessage`]), or at what sent a prompt. The latest result opened is the one
 //! that shows, however long an earlier one takes to be restored or
 //! started.
 
 use std::rc::Rc;
 
+use chasm_model::SessionMention;
 use chasm_protocol::{Action, HistoryHit, SessionId};
 use gpui::{Context, Entity};
 
 use super::Shell;
 use super::opening::{ChatAhead, Spot};
 use crate::actions::focus::FocusOp;
-use crate::chat::{ChatView, FoundMessage};
+use crate::chat::{ChatView, FoundMessage, Goal, ShowSending};
 use crate::search::{self, Continue};
 use crate::workspace::{self, AgentIntent, Overlay, Selection};
 
 /// A message to go to once its session's chat is the selected one.
 pub(super) struct PendingMessage {
     pub session: SessionId,
-    found: Rc<FoundMessage>,
+    goal: Goal,
     /// The chat wasn't on screen when it was opened.
     fresh: bool,
 }
@@ -39,7 +40,7 @@ impl Shell {
                 let shown = self.on_screen(Selection::Agent(session));
                 self.pending_message = found.map(|found| PendingMessage {
                     session,
-                    found,
+                    goal: Goal::Found(found),
                     fresh: !shown,
                 });
                 self.picked_again(Selection::Agent(session), cx);
@@ -49,7 +50,7 @@ impl Shell {
             Continue::Restore(session) => {
                 self.pending_message = found.map(|found| PendingMessage {
                     session,
-                    found,
+                    goal: Goal::Found(found),
                     fresh: true,
                 });
                 self.stop_typing_ahead(cx);
@@ -112,6 +113,40 @@ impl Shell {
         }
     }
 
+    /// Shows the session a prompt came from at what sent it, an archived one
+    /// to read.
+    pub(super) fn show_sending(&mut self, show: &ShowSending, cx: &mut Context<Self>) {
+        let session = show.session;
+        self.leave_found(cx);
+        self.pending_message = Some(PendingMessage {
+            session,
+            goal: Goal::Sending(show.prompt),
+            fresh: !self.on_screen(Selection::Agent(session)),
+        });
+        let mention = SessionMention {
+            session,
+            turn: None,
+        };
+        if let Err(why) = self.show_session_link(mention, cx) {
+            self.pending_message = None;
+            self.hint(why, cx);
+        }
+    }
+
+    /// Has `chat`, the archived one of `session` now shown, go to the
+    /// message waiting for it.
+    pub(super) fn open_archived_message(
+        &mut self,
+        session: SessionId,
+        chat: &Entity<ChatView>,
+        cx: &mut Context<Self>,
+    ) {
+        let waits = |m: &mut PendingMessage| m.session == session;
+        if let Some(PendingMessage { goal, fresh, .. }) = self.pending_message.take_if(waits) {
+            chat.update(cx, |chat, cx| chat.go_to_message(goal, fresh, cx));
+        }
+    }
+
     /// Whether `selection` is drawn, if beneath a chooser.
     fn on_screen(&self, selection: Selection) -> bool {
         !self.panes_covered()
@@ -133,7 +168,7 @@ impl Shell {
     ) {
         self.pending_message = found.map(|found| PendingMessage {
             session,
-            found,
+            goal: Goal::Found(found),
             fresh: true,
         });
         self.show(Selection::Agent(session), cx);
@@ -153,8 +188,8 @@ impl Shell {
         if chat.read(cx).session() != pending.session {
             return;
         }
-        if let Some(PendingMessage { found, fresh, .. }) = self.pending_message.take() {
-            chat.update(cx, |chat, cx| chat.go_to_message(found, fresh, cx));
+        if let Some(PendingMessage { goal, fresh, .. }) = self.pending_message.take() {
+            chat.update(cx, |chat, cx| chat.go_to_message(goal, fresh, cx));
         }
     }
 }

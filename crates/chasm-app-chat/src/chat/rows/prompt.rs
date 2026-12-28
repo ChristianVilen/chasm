@@ -11,7 +11,7 @@ impl ChatView {
         &mut self,
         key: &RowKey,
         item: &Item,
-        has_action: bool,
+        action: Option<chasm_model::ActionId>,
         source: Option<&chasm_model::PromptSource>,
         text: &str,
         attachments: &[chasm_model::Attachment],
@@ -24,7 +24,7 @@ impl ChatView {
         // A prompt Chasm sent to the main conversation can be rewound to.
         // Its actions show in the chat that takes input, beside the
         // bubble, so they take no room.
-        let rewindable = has_action
+        let rewindable = action.is_some()
             && !self.is_side_chat()
             && item.status == ItemStatus::Complete
             && item.scope == (ScopeId::Main {});
@@ -44,7 +44,7 @@ impl ChatView {
                     Line::Loading => None,
                     Line::Known(outcome) => Some(outcome),
                 };
-                Some(workers.report_line(session, outcome.as_deref(), harness, cx))
+                Some(workers.report_line(session, action, outcome.as_deref(), harness, cx))
             });
             // One chasmd knows nothing of reads as the agent got it.
             if let Some(line) = line {
@@ -52,9 +52,9 @@ impl ChatView {
             }
         }
         if let Some(report) = AgentReport::folding(text, source) {
-            return self.report_card(key, &item.id, &report, actions, open, ix, cx);
+            return self.report_card(key, item, &report, actions, open, ix, cx);
         }
-        let sender = source.map(Sender::of);
+        let sender = source.map(|source| Sender::of(source, action));
         self.user(
             key,
             text,
@@ -171,16 +171,16 @@ impl ChatView {
         };
         let full = text;
         let (head, text, foot) = match &from {
-            Some(Sender::Chasm(chasm_model::ChasmSource::Wakeup { .. })) => {
+            Some(Sender::Chasm(chasm_model::ChasmSource::Wakeup { .. }, _)) => {
                 let (head, body, foot) = crate::chat::wakeups::wake_parts(text);
                 (Some(head), body, foot)
             }
-            Some(Sender::Chasm(chasm_model::ChasmSource::Automation { prompt, .. })) => {
+            Some(Sender::Chasm(chasm_model::ChasmSource::Automation { prompt, .. }, _)) => {
                 (None, prompt.as_str(), None)
             }
             // The sender's label says who sent it, which the header the
             // agent got with it says again.
-            Some(Sender::Agent(_)) => (None, chasm_model::without_agent_header(text), None),
+            Some(Sender::Agent(..)) => (None, chasm_model::without_agent_header(text), None),
             _ => (None, text, None),
         };
         let lines = text.lines().count();
@@ -197,8 +197,8 @@ impl ChatView {
             self.prompt_doc(ix, key, &shown, cx)
         });
         let kind = match &from {
-            Some(Sender::Agent(_)) => Bubble::Agent,
-            Some(Sender::Chasm(_)) => Bubble::Chasm,
+            Some(Sender::Agent(..)) => Bubble::Agent,
+            Some(Sender::Chasm(..)) => Bubble::Chasm,
             None => Bubble::User,
         };
         let aside = |text: &str, top: bool| {
@@ -260,18 +260,19 @@ impl ChatView {
                 .child(bubble)
         });
         let sender = from.map(|from| match from {
-            Sender::Agent(session) => div()
+            Sender::Agent(session, prompt) => div()
                 .id("from")
                 .max_w_full()
                 .truncate()
                 .ty(style::ty::LABEL)
                 .text_color(style::accent())
                 .cursor_pointer()
+                .tooltip(|_, cx| crate::tooltip::text("Go to where it was sent", cx))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    cx.emit(crate::chat::ShowSession(session));
+                    sender::show(session, prompt, cx);
                 }))
                 .child(format!("from {}", self.sender_name(session, cx))),
-            Sender::Chasm(reason) => {
+            Sender::Chasm(reason, prompt) => {
                 let glyph = match &reason {
                     chasm_model::ChasmSource::RateLimit {} => Icon::Refresh,
                     chasm_model::ChasmSource::Wakeup { .. } => Icon::Clock,
@@ -290,6 +291,7 @@ impl ChatView {
                         run,
                         ..
                     } => div()
+                        .id("reason")
                         .flex()
                         .items_center()
                         .gap(style::space::S4)
@@ -302,8 +304,12 @@ impl ChatView {
                         )
                         .children((!once).then(|| format!("· run {run}"))),
                     reason => div()
+                        .id("reason")
                         .min_w_0()
                         .truncate()
+                        .when_some(reported(reason), |d, session| {
+                            to_report(d, session, prompt, cx)
+                        })
                         .child(sender::reason(reason, |id| self.sender_name(id, cx))),
                 };
                 div()
@@ -409,7 +415,8 @@ impl ChatView {
         from: &Option<Sender>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let Some(Sender::Chasm(chasm_model::ChasmSource::Automation { earlier, .. })) = from else {
+        let Some(Sender::Chasm(chasm_model::ChasmSource::Automation { earlier, .. }, _)) = from
+        else {
             return None;
         };
         if earlier.is_empty() {
@@ -480,7 +487,7 @@ impl ChatView {
     fn report_card(
         &mut self,
         key: &RowKey,
-        id: &chasm_model::ItemId,
+        item: &Item,
         report: &AgentReport,
         actions: Option<AnyElement>,
         open: bool,
@@ -488,6 +495,15 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use agent_report::What;
+        let id = &item.id;
+        let on = match &item.body {
+            ItemBody::UserMessage {
+                source: Some(chasm_model::PromptSource::Chasm { reason }),
+                action,
+                ..
+            } => reported(reason).map(|session| (session, *action)),
+            _ => None,
+        };
         let (glyph, tone) = match report.what {
             What::Finished => (Icon::ReportBack, style::run()),
             What::Merged => (Icon::Branch, style::run()),
@@ -509,10 +525,13 @@ impl ChatView {
             .ty(style::ty::LABEL)
             .child(icon(glyph, style::icon::I13).text_color(tone))
             .child(
-                ellipsis(report.head.clone())
-                    .flex_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(style::strong()),
+                div().flex_1().min_w_0().flex().child(
+                    ellipsis(report.head.clone())
+                        .id("report-on")
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(style::strong())
+                        .when_some(on, |d, (session, prompt)| to_report(d, session, prompt, cx)),
+                ),
             )
             .child(chasm_chip());
         let body = if open {
@@ -980,19 +999,46 @@ fn chasm_chip() -> Div {
 /// Who sent a prompt the user didn't.
 #[derive(Clone)]
 pub(in crate::chat) enum Sender {
-    /// The agent of this Chasm session.
-    Agent(chasm_model::SessionId),
-    /// Chasm itself, for this reason.
-    Chasm(chasm_model::ChasmSource),
+    /// The agent of this Chasm session, with the action that sent it.
+    Agent(chasm_model::SessionId, Option<chasm_model::ActionId>),
+    /// Chasm itself, for this reason, with the action that sent it.
+    Chasm(chasm_model::ChasmSource, Option<chasm_model::ActionId>),
 }
 
 impl Sender {
-    pub(in crate::chat::rows) fn of(source: &chasm_model::PromptSource) -> Self {
+    pub(in crate::chat::rows) fn of(
+        source: &chasm_model::PromptSource,
+        prompt: Option<chasm_model::ActionId>,
+    ) -> Self {
         match source {
-            chasm_model::PromptSource::Agent { session, .. } => Self::Agent(*session),
-            chasm_model::PromptSource::Chasm { reason } => Self::Chasm(reason.clone()),
+            chasm_model::PromptSource::Agent { session, .. } => Self::Agent(*session, prompt),
+            chasm_model::PromptSource::Chasm { reason } => Self::Chasm(reason.clone(), prompt),
         }
     }
+}
+
+/// The session a prompt chasm sent for `reason` reports on.
+fn reported(reason: &chasm_model::ChasmSource) -> Option<chasm_model::SessionId> {
+    match reason {
+        chasm_model::ChasmSource::Report { session, .. } => Some(*session),
+        _ => None,
+    }
+}
+
+/// `label`, of report `prompt` on `session`, as a link to the turn it is on.
+fn to_report(
+    label: gpui::Stateful<gpui::Div>,
+    session: chasm_model::SessionId,
+    prompt: Option<chasm_model::ActionId>,
+    cx: &mut Context<ChatView>,
+) -> gpui::Stateful<gpui::Div> {
+    label
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .tooltip(|_, cx| crate::tooltip::text("Go to the turn it reports on", cx))
+        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+            sender::show(session, prompt, cx);
+        }))
 }
 
 /// How a prompt's bubble stands out from the user's own.

@@ -247,7 +247,7 @@ impl ChatView {
                         &row.key,
                         &p.text,
                         &p.attachments,
-                        p.source.as_ref().map(Sender::of),
+                        p.source.as_ref().map(|s| Sender::of(s, Some(p.id))),
                         None,
                         open,
                         None,
@@ -402,7 +402,7 @@ impl ChatView {
             } => self.render_user_message(
                 key,
                 item,
-                action.is_some(),
+                *action,
                 source.as_ref(),
                 text,
                 attachments,

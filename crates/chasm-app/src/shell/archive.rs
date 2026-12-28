@@ -60,6 +60,7 @@ impl Shell {
         if let Some(turn) = mention.turn {
             chat.update(cx, |chat, cx| chat.go_to_turn(turn, cx));
         }
+        self.open_archived_message(mention.session, &chat, cx);
         window.focus(&chat.read(cx).transcript_focus(cx), cx);
         self.focus_selected = false;
         self.refresh_status(cx);
@@ -90,6 +91,9 @@ impl Shell {
         let events = vec![
             cx.subscribe(&chat, |this, _, missing: &chat::TurnMissing, cx| {
                 this.turn_missing(missing.0, cx);
+            }),
+            cx.subscribe(&chat, |this, _, show: &chat::ShowSending, cx| {
+                this.show_sending(show, cx);
             }),
             cx.observe(&chat, |_, _, cx| cx.notify()),
         ];

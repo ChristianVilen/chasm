@@ -884,6 +884,8 @@ pub mod motion {
     /// A follow-up draft flashing as it comes back into the composer
     /// (`restored 1.6s ease-out`).
     pub const RESTORED: Duration = Duration::from_millis(1600);
+    /// The mark of the row a jump in the transcript went to, fading.
+    pub const LANDED: Duration = Duration::from_millis(2000);
     /// A disclosure chevron turning (`transform .15s`).
     pub const CHEVRON: Duration = Duration::from_millis(150);
     /// A sidebar row making its room as it comes, or giving it up as it
