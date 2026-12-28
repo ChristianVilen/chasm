@@ -276,24 +276,6 @@ impl Client {
     }
 }
 
-/// A client once `file`'s program has printed `ready`, without waiting out
-/// the gap: a snapshot takes the newest line at once. The move to a project
-/// no test uses publishes it, and each later move clears the gap.
-fn ready_client(bar: &Bar, file: &str) -> Client {
-    let mut ready = None;
-    until("ready", || {
-        let client = Client::new(bar);
-        if client.shows(file).as_deref() == Some("ready") {
-            ready = Some(client);
-        } else {
-            client.close(bar);
-        }
-        ready.is_some()
-    });
-    bar.go_to("unused");
-    ready.unwrap()
-}
-
 fn runs(row: &StatusItemRow) -> bool {
     matches!(row.state, StatusItemState::Running { .. })
 }
@@ -665,7 +647,8 @@ fn a_prompt_answer_takes_the_old_picture_s_place_at_once() {
     });
     bar.go_to("a");
     bar.program("asks.sh", &asking("show \"$at\" \"$p\""));
-    let mut client = ready_client(&bar, "asks.sh");
+    let mut client = Client::new(&bar);
+    client.wait_shows("asks.sh", "ready");
     let went = Instant::now();
     for project in ["b", "a", "b", "c"] {
         bar.go_to(project);
@@ -693,7 +676,8 @@ fn an_item_is_hidden_until_it_prints_for_where_the_user_is() {
         wait("go")
     );
     bar.program("slow.sh", &asking(&answer));
-    let mut client = ready_client(&bar, "slow.sh");
+    let mut client = Client::new(&bar);
+    client.wait_shows("slow.sh", "ready");
     bar.go_to("a");
     client.wait_shows("slow.sh", "a");
     for early in [true, false] {
