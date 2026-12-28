@@ -279,7 +279,8 @@ then there is no verdict.
 - **On the Linux worker**, the equivalents of the Linux jobs start with CI.
 - **On the Mac**, a macOS job's equivalent starts once the job has waited two
   minutes for a runner. GitHub starts a macOS job within a minute when it has
-  capacity, and otherwise after 5 or 10 minutes or not at all. The Mac's
+  capacity, and otherwise after 5 or 10 minutes or not at all. A failing test
+  gets the three tries it gets in CI. The Mac's
   global Git config can hide files and set an identity CI lacks, so these
   checks run with `GIT_CONFIG_GLOBAL=/dev/null`.
 

@@ -82,7 +82,8 @@ LIMIT_S = 15 * 60
 POOR_CAPACITY_S = 2 * 60
 
 WORKER, MAC = "worker", "mac"
-MAC_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "RROUTE": "0"}
+# The `ci` profile tries a failing test as often as the hosted job does.
+MAC_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "RROUTE": "0", "NEXTEST_PROFILE": "ci"}
 NEXTEST = ["scripts/nextest", "--target-dir", "target/test", "--all-targets",
            "--locked", "--no-fail-fast"]
 
