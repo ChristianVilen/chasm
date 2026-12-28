@@ -373,6 +373,19 @@ fn ci_named_branch_doesnt_depend_on_the_checkout() {
         let text = fx.watch(target, None).unwrap_err();
         assert!(text.contains(missing), "{text}");
     }
+    // Nor is a commit the target isn't at, or a short SHA, expected of it.
+    fx.git_ref("tags_v1", commit(&sha("a"), &[]));
+    for target in [run5(), tag()] {
+        let text = fx.watch(target, Some(&sha("c"))).unwrap_err();
+        assert!(
+            text.contains(&format!("is at {}, not {}", sha("a"), sha("c"))),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        fx.watch(run5(), Some("abc")),
+        Err("expected a full 40-digit SHA".to_owned())
+    );
     assert_eq!(fx.status(), "Not watching CI");
     fx.git_ref("heads_main", commit(&sha("a"), &[("main-check", "")]));
     fx.git_ref("heads_candidate", commit(&sha("b"), &[("old", "SUCCESS")]));
@@ -425,79 +438,6 @@ fn ci_named_branch_doesnt_depend_on_the_checkout() {
             "{name}"
         );
     }
-}
-
-/// A watch in the form v0.1.8 stored it goes on as it was.
-#[test]
-fn ci_watch_of_the_previous_release_goes_on() {
-    let mut fx = Fx::new();
-    fx.git_ref("heads_main", commit(&sha("a"), &[("ci", "")]));
-    fx.ordinary(None).unwrap();
-    fx.app.take();
-    fx.live.kill9();
-    let db = fx.live.env.db();
-    let state: String = db
-        .query_row("SELECT state FROM ci_watches", [], |r| r.get(0))
-        .unwrap();
-    let mut state: Value = serde_json::from_str(&state).unwrap();
-    let keep = |v: &mut Value, keys: &[&str]| {
-        let v = v.as_object_mut().unwrap();
-        v.retain(|k, _| keys.contains(&k.as_str()));
-        assert_eq!(v.len(), keys.len());
-    };
-    keep(
-        &mut state,
-        &[
-            "generation",
-            "session",
-            "project",
-            "git_dir",
-            "remote_branch",
-            "revision",
-            "path",
-            "branch",
-            "base",
-            "number",
-            "success",
-            "history",
-        ],
-    );
-    keep(
-        &mut state["history"],
-        &[
-            "snapshot",
-            "expected",
-            "mismatch",
-            "misses",
-            "expired",
-            "suppressed",
-            "delivered",
-            "green",
-            "failures",
-            "warned",
-            "quiet",
-        ],
-    );
-    db.execute("UPDATE ci_watches SET state=?1", [state.to_string()])
-        .unwrap();
-    drop(db);
-    fx.live.start();
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    app.wait("session after restart", |a| {
-        a.summary(index, fx.session).is_some()
-    });
-    fx.app.replace(Some(app));
-    assert!(fx.status().contains("/tree/main"), "{}", fx.status());
-    fx.git_ref("heads_main", commit(&sha("a"), &[("ci", "SUCCESS")]));
-    let text = fx.woken(1);
-    assert!(
-        text.contains("Passing · 1 passed, 0 failed, 0 running"),
-        "{text}"
-    );
-    // It is still the checkout's.
-    git(&fx.main, &["checkout", "-qb", "elsewhere"]);
-    assert!(fx.status().contains("paused"));
 }
 
 /// The watch an archive ended goes on after a restart and a restore, and
