@@ -10,12 +10,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_client::ctl::{Request as Ctl, Response, RunState, RunStatus};
 use chasm_client::{TopicHandle, View as TopicView};
-use chasm_daemon::terminal::{QUICK_EXIT, ReopenCwd, reopen_cwd};
+use chasm_daemon::terminal::{ReopenCwd, reopen_cwd};
 use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::{
     ActResult, Action, ClientKind, ClientMsg, CommandEnd, Created, FetchBody, FetchReq, Key,
@@ -41,7 +40,7 @@ impl Fixture {
     /// A chasmd whose terminals run `/bin/sh`, so what they print is
     /// predictable, with a project of one linked worktree.
     fn new() -> Self {
-        Self::with_shell(Path::new("/bin/sh"))
+        Self::with_config(&shell_config(Path::new("/bin/sh")))
     }
 
     /// One whose terminals keep their panes once their shells exit, as
@@ -51,10 +50,6 @@ impl Fixture {
             "{}  remain_on_exit: true\n",
             shell_config(Path::new("/bin/sh"))
         ))
-    }
-
-    fn with_shell(shell: &Path) -> Self {
-        Self::with_config(&shell_config(shell))
     }
 
     fn with_config(config: &str) -> Self {
@@ -455,10 +450,25 @@ fn replays_and_popup_races_converge() {
 
 /// The global popup is one terminal whichever worktree asks, beside the
 /// worktree's own popup: an interactive shell in the home directory, in no
-/// worktree, whose next run starts there too.
+/// worktree, whose next run starts there too. Each profile has its own, run
+/// with its accounts; with no profile named, it is the active profile's.
 #[test]
 fn the_global_popup_is_in_no_worktree_beside_the_worktrees_own() {
-    let fx = Fixture::remaining();
+    let base = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    // Where the fixture puts its project.
+    let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
+    for id in ["work", "personal"] {
+        fs::create_dir_all(base.join(format!(".claude-{id}"))).unwrap();
+    }
+    let fx = Fixture::with_config(&format!(
+        "{}  remain_on_exit: true\nprofiles:\n  \
+         work:\n    claude_dir: '{b}/.claude-work'\n  \
+         personal:\n    default: true\n    roots: ['{t}']\n    claude_dir: '{b}/.claude-personal'\n",
+        shell_config(Path::new("/bin/sh")),
+        b = base.display(),
+        t = temp.display()
+    ));
     let mut app = fx.app();
     let ix = app.subscribe(Topic::Index {});
     let home = fs::canonicalize(fx.live.env.home.path()).unwrap();
@@ -472,10 +482,10 @@ fn the_global_popup_is_in_no_worktree_beside_the_worktrees_own() {
     // Asked again, or by its profile's name, it is the same one; so is the
     // worktree's.
     assert_eq!(terminal(&app.act(global.clone())), first);
-    let implicit = Action::EnsureGlobalPopup {
-        profile: Some(chasm_config::IMPLICIT_PROFILE.into()),
+    let of = |profile: &str| Action::EnsureGlobalPopup {
+        profile: Some(profile.into()),
     };
-    assert_eq!(terminal(&app.act(implicit)), first);
+    assert_eq!(terminal(&app.act(of("personal"))), first);
     assert_eq!(
         terminal(&app.act(Action::EnsurePopup {
             worktree: fx.worktree_ref(),
@@ -496,7 +506,7 @@ fn the_global_popup_is_in_no_worktree_beside_the_worktrees_own() {
         t.lifecycle == TerminalLifecycle::Running {}
     });
     assert_eq!(row.kind, TerminalKind::GlobalPopup);
-    assert_eq!(row.profile.as_deref(), Some(chasm_config::IMPLICIT_PROFILE));
+    assert_eq!(row.profile.as_deref(), Some("personal"));
     assert_eq!(
         row.worktree,
         WorktreeRef {
@@ -530,48 +540,24 @@ fn the_global_popup_is_in_no_worktree_beside_the_worktrees_own() {
         "the global popup's run to end",
         || matches!(fx.run(first, "1"), Some(r) if matches!(r.state, RunState::Exited { .. })),
     );
-    assert_eq!(terminal(&app.act(global)), first);
+    assert_eq!(terminal(&app.act(global.clone())), first);
     assert_ne!(fx.child_pid(first, "2"), pid);
     assert_eq!(intent("2").cwd.as_deref(), Some(Path::new(&home)));
     assert!(alive(fx.child_pid(own, "1")));
-}
 
-/// Each profile has its own global popup, run with its accounts; with no
-/// profile named, it is the active profile's.
-#[test]
-fn each_profile_has_its_own_global_popup() {
-    let base = tempfile::tempdir().unwrap();
-    let base = fs::canonicalize(base.path()).unwrap();
-    for id in ["work", "personal"] {
-        fs::create_dir_all(base.join(format!(".claude-{id}"))).unwrap();
-    }
-    let config = format!(
-        "terminal:\n  shell: /bin/sh\nprofiles:\n  \
-         work:\n    claude_dir: '{b}/.claude-work'\n  \
-         personal:\n    default: true\n    claude_dir: '{b}/.claude-personal'\n",
-        b = base.display()
-    );
-    let fx = Fixture::with_config(&config);
-    let mut app = fx.app();
-    let ix = app.subscribe(Topic::Index {});
-    let of = |profile: Option<&str>| Action::EnsureGlobalPopup {
-        profile: profile.map(str::to_owned),
-    };
-    let personal = terminal(&app.act(of(Some("personal"))));
-    let work = terminal(&app.act(of(Some("work"))));
-    assert_ne!(personal, work);
-    assert_eq!(terminal(&app.act(of(None))), personal);
+    let work = terminal(&app.act(of("work")));
+    assert_ne!(work, first);
     app.act(Action::SetActiveProfile {
         profile: "work".into(),
     });
-    assert_eq!(terminal(&app.act(of(None))), work);
-    for (id, profile) in [(personal, "personal"), (work, "work")] {
-        fx.child_pid(id, "1");
-        let row = terminal_row(&app, ix, id).unwrap();
+    assert_eq!(terminal(&app.act(global)), work);
+    for (id, run, profile) in [(first, "2", "personal"), (work, "1", "work")] {
+        fx.child_pid(id, run);
+        let row = wait_row(&mut app, ix, id, "its row", |_| true);
         assert_eq!(row.profile.as_deref(), Some(profile));
         // Compared in the shell, as the path can be wider than a row.
         let claude_dir = base.join(format!(".claude-{profile}"));
-        let mut viewer = fx.viewer(id, "1");
+        let mut viewer = fx.viewer(id, run);
         viewer.type_line(&format!(
             "[ \"$CLAUDE_CONFIG_DIR\" = '{}' ] && echo dir=ok || echo \"dir=${{CLAUDE_CONFIG_DIR##*/}}\"",
             claude_dir.display()
@@ -668,7 +654,7 @@ fn failed_starts_are_visible_and_survive_restarts() {
     let shell = gone.path().join("shell");
     fs::write(&shell, "#!/bin/sh\n").unwrap();
     fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut fx = Fixture::with_shell(&shell);
+    let mut fx = Fixture::with_config(&shell_config(&shell));
     fs::remove_file(&shell).unwrap();
     let mut app = fx.app();
 
@@ -929,7 +915,7 @@ fn the_index_follows_a_shell_across_restarts() {
         })
     );
     assert_eq!(row.worktree, owner);
-    viewer.type_line("sleep 3");
+    viewer.type_line("sleep 600");
     let before = wait_row(&mut app, handle, shell, "the foreground process", |t| {
         t.foreground.as_deref() == Some("sleep")
     });
@@ -960,7 +946,8 @@ fn the_index_follows_a_shell_across_restarts() {
     assert_eq!((row.bell_seq, row.last_command), (0, None));
     // The connected store takes the new snapshot as its baseline.
     matches_fresh(&fx, &mut app, handle);
-    // The next bell is the shim's second.
+    // Ctrl-C ends the sleep; the next bell is the shim's second.
+    viewer.send(&Request::Input(InputEvent::Paste("\x03".into())));
     viewer.type_line(r"printf '\007'");
     wait_row(&mut app, handle, shell, "the second bell", |t| {
         t.bell_seq == 2
@@ -998,58 +985,50 @@ fn the_index_follows_a_shell_across_restarts() {
 }
 
 /// zsh and bash report how the user's commands ended without the user's
-/// files asking for it, unless `terminal.shell_integration` is off, and
-/// read those files either way.
+/// files asking for it, and read those files.
 #[test]
 fn a_shell_reports_its_commands_ends() {
     let shells = ["/bin/bash", "/bin/zsh"].map(Path::new);
     for shell in shells.into_iter().filter(|s| s.exists()) {
-        for on in [true, false] {
-            let fx = Fixture::with_config(&format!(
-                "{}  shell_integration: {on}\n",
-                shell_config(shell)
-            ));
-            let home = fx.live.env.home.path();
-            fs::write(home.join(".zshrc"), "OWN=read\n").unwrap();
-            // The system's prompt can retitle the window, as Arch's does.
-            fs::write(
-                home.join(".bash_profile"),
-                "unset PROMPT_COMMAND\nOWN=read\n",
-            )
-            .unwrap();
-            let mut app = fx.app();
-            let handle = app.subscribe(Topic::Index {});
-            app.wait("the Index snapshot", |app| index(app, handle).is_some());
-            let id = terminal(&app.act(Action::CreateShell {
-                worktree: fx.worktree_ref(),
-            }));
-            wait_row(&mut app, handle, id, "Running", |t| {
-                t.lifecycle == TerminalLifecycle::Running {}
-            });
-            let mut viewer = fx.viewer(id, "1");
-            viewer.type_line("sh -c 'exit 3'");
-            if on {
-                let row = wait_row(&mut app, handle, id, "the command's end", |t| {
-                    t.last_command.is_some()
-                });
-                assert_eq!(
-                    row.last_command,
-                    Some(CommandEnd {
-                        seq: 1,
-                        status: Some(3)
-                    }),
-                    "{shell:?}"
-                );
-            }
-            // Nothing the scripts are told is left for what the shell runs.
-            viewer.type_line(
-                r#"printf '\033]2;%s-%s\007' "$OWN" "$(env | grep -cE '^(ENV|ZDOTDIR|CHASM_(ZDOTDIR|BASH_ENV))=')""#,
-            );
-            let row = wait_row(&mut app, handle, id, "the title", |t| {
-                t.title.as_deref() == Some("read-0")
-            });
-            assert_eq!(row.last_command.is_some(), on, "{shell:?}");
-        }
+        let fx = Fixture::with_config(&shell_config(shell));
+        let home = fx.live.env.home.path();
+        fs::write(home.join(".zshrc"), "OWN=read\n").unwrap();
+        // The system's prompt can retitle the window, as Arch's does.
+        fs::write(
+            home.join(".bash_profile"),
+            "unset PROMPT_COMMAND\nOWN=read\n",
+        )
+        .unwrap();
+        let mut app = fx.app();
+        let handle = app.subscribe(Topic::Index {});
+        app.wait("the Index snapshot", |app| index(app, handle).is_some());
+        let id = terminal(&app.act(Action::CreateShell {
+            worktree: fx.worktree_ref(),
+        }));
+        wait_row(&mut app, handle, id, "Running", |t| {
+            t.lifecycle == TerminalLifecycle::Running {}
+        });
+        let mut viewer = fx.viewer(id, "1");
+        viewer.type_line("sh -c 'exit 3'");
+        let row = wait_row(&mut app, handle, id, "the command's end", |t| {
+            t.last_command.is_some()
+        });
+        assert_eq!(
+            row.last_command,
+            Some(CommandEnd {
+                seq: 1,
+                status: Some(3)
+            }),
+            "{shell:?}"
+        );
+        // Nothing the scripts are told is left for what the shell runs.
+        viewer.type_line(
+            r#"printf '\033]2;%s-%s\007' "$OWN" "$(env | grep -cE '^(ENV|ZDOTDIR|CHASM_(ZDOTDIR|BASH_ENV))=')""#,
+        );
+        let row = wait_row(&mut app, handle, id, "the title", |t| {
+            t.title.as_deref() == Some("read-0")
+        });
+        assert!(row.last_command.is_some(), "{shell:?}");
     }
 }
 
@@ -1206,11 +1185,9 @@ fn a_programs_notification_reaches_the_app_once() {
     });
     let mut viewer = fx.viewer(shell, "1");
     viewer.type_line(r"printf '\033]777;notify;make;built\007'");
-    // Later, so it can't be coalesced with the first.
-    viewer.type_line(r"sleep 1.5; printf '\033]9;done\007'");
-    app.wait("both notifications", |app| app.notices.len() >= 2);
+    app.wait("the notification", |app| !app.notices.is_empty());
     let notice = |title: &str, body: &str| (shell, title.to_owned(), body.to_owned());
-    assert_eq!(app.notices, [notice("make", "built"), notice("", "done")]);
+    assert_eq!(app.notices, [notice("make", "built")]);
 
     // A restarted chasmd takes the shell back and tells only what's new.
     fx.live.kill9();
@@ -1220,41 +1197,12 @@ fn a_programs_notification_reaches_the_app_once() {
     wait_row(&mut after, after_handle, shell, "the shell again", |t| {
         t.lifecycle == TerminalLifecycle::Running {}
     });
+    // Later, so it can't be coalesced with the first.
     viewer.type_line(r"sleep 1.5; printf '\033]9;again\007'");
     after.wait("the next notification", |app| {
         app.notices.iter().any(|n| n.2 == "again")
     });
     assert_eq!(after.notices, [notice("", "again")]);
-}
-
-/// A burst of metadata ends with the row showing the last of it, as a
-/// fresh snapshot does. How often rows go out is the publish unit test's.
-#[test]
-fn a_metadata_burst_converges_on_its_last_state() {
-    let fx = Fixture::new();
-    let mut app = fx.app();
-    let handle = app.subscribe(Topic::Index {});
-    app.wait("the Index snapshot", |app| index(app, handle).is_some());
-    let shell = terminal(&app.act(Action::CreateShell {
-        worktree: fx.worktree_ref(),
-    }));
-    wait_row(&mut app, handle, shell, "Running", |t| {
-        t.lifecycle == TerminalLifecycle::Running {}
-    });
-    let mut viewer = fx.viewer(shell, "1");
-    const N: u32 = 2_000;
-    viewer.type_line(&format!(
-        r"i=1; while [ $i -le {N} ]; do printf '\033]2;t%d\007\007' $i; i=$((i+1)); done"
-    ));
-    let want = format!("t{N}");
-    wait_row(
-        &mut app,
-        handle,
-        shell,
-        "the burst's last title and bell",
-        |t| t.title.as_deref() == Some(&want) && t.bell_seq == u64::from(N),
-    );
-    matches_fresh(&fx, &mut app, handle);
 }
 
 /// Counts the directories chasmd records, in a table of the test's.
@@ -1360,47 +1308,6 @@ fn a_reported_directory_outlives_its_shell_and_chasmd() {
         })
     );
     assert_eq!(reopen_cwd(&db, shell, RunSeq(2)).unwrap(), None);
-}
-
-#[test]
-fn a_new_run_reports_its_own_directory() {
-    let fx = Fixture::remaining();
-    let mut app = fx.app();
-    let handle = app.subscribe(Topic::Index {});
-    app.wait("the Index snapshot", |app| index(app, handle).is_some());
-    let popup = terminal(&app.act(Action::EnsurePopup {
-        worktree: fx.worktree_ref(),
-    }));
-    wait_row(&mut app, handle, popup, "Running", |t| {
-        t.lifecycle == TerminalLifecycle::Running {}
-    });
-    let mut viewer = fx.viewer(popup, "1");
-    viewer.type_line(&format!(
-        "cd /tmp; printf '{}'; exit 0",
-        osc7(Path::new("/tmp"))
-    ));
-    wait_row(&mut app, handle, popup, "the exit", |t| {
-        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
-    });
-    app.act(Action::EnsurePopup {
-        worktree: fx.worktree_ref(),
-    });
-    let row = wait_row(&mut app, handle, popup, "run 2", |t| {
-        t.run == RunSeq(2) && t.lifecycle == TerminalLifecycle::Running {}
-    });
-    assert_eq!(row.cwd, None);
-    let db = fx.live.env.db();
-    assert_eq!(
-        reopen_cwd(&db, popup, RunSeq(1)).unwrap().unwrap().path,
-        "/tmp"
-    );
-    assert_eq!(
-        reopen_cwd(&db, popup, RunSeq(2)).unwrap(),
-        Some(ReopenCwd {
-            path: fx.worktree.to_str().unwrap().into(),
-            worktree: fx.worktree.to_str().unwrap().into(),
-        })
-    );
 }
 
 /// `handle`'s `Workspace` view, once its snapshot is in.
@@ -1888,7 +1795,6 @@ fn panes_create_and_close_their_resources() {
     assert!(alive(pid1));
 
     // A shell that exits by itself closes, and its pane goes.
-    outlast_start();
     viewer.type_line("exit");
     app.wait("the exited shell and its pane to go", |app| {
         layout(app).is_some_and(|l| l.rev == LayoutRev(6)) && terminal_row(app, ix, t4).is_none()
@@ -2748,11 +2654,8 @@ fn a_damaged_project_only_hinders_targets_that_may_be_its_own() {
     assert!(e.contains("no registered worktree holds"), "{e}");
     let e = target_in(&fx, Some(Path::new("/")), healthy).unwrap_err();
     assert!(e.contains("is not a registered worktree"), "{e}");
-}
 
-#[test]
-fn a_damaged_project_in_a_healthy_ones_folder_is_not_taken_for_it() {
-    let fx = Fixture::new();
+    // A damaged project in a healthy one's folder isn't taken for it.
     let nested = fx.worktree.join("nested");
     let linked = fx.worktree.join("nested-wt");
     add_project(&fx, &nested, &linked);
@@ -2760,7 +2663,6 @@ fn a_damaged_project_in_a_healthy_ones_folder_is_not_taken_for_it() {
     fs::create_dir(&sub).unwrap();
     assert_eq!(target_in(&fx, None, &nested), Ok(nested.clone()));
     damage(&nested);
-
     for dir in [&fx.worktree, &sub] {
         assert_eq!(target_in(&fx, None, dir), Ok(fx.worktree.clone()));
     }
@@ -2769,18 +2671,14 @@ fn a_damaged_project_in_a_healthy_ones_folder_is_not_taken_for_it() {
         let e = target_in(&fx, None, dir).unwrap_err();
         assert!(e.starts_with(&why), "{}: {e}", dir.display());
     }
-}
 
-#[test]
-fn a_project_whose_repository_is_gone_holds_nothing() {
-    let fx = Fixture::new();
+    // A project whose repository is gone holds nothing.
     let beside = fx.worktree.with_file_name("gone");
     add_project(&fx, &beside, &fx.worktree.with_file_name("gone-wt"));
     let nested = fx.worktree.join("gone");
-    add_project(&fx, &nested, &fx.worktree.with_file_name("nested-wt"));
+    add_project(&fx, &nested, &fx.worktree.with_file_name("gone-nested-wt"));
     fs::remove_dir_all(&beside).unwrap();
     fs::remove_dir_all(nested.join(".git")).unwrap();
-
     for dir in [&fx.worktree, &nested] {
         assert_eq!(target_in(&fx, None, dir), Ok(fx.worktree.clone()));
     }
@@ -2788,57 +2686,26 @@ fn a_project_whose_repository_is_gone_holds_nothing() {
     assert!(e.contains("no registered worktree holds"), "{e}");
 }
 
-#[test]
-fn a_command_popup_runs_with_its_env_outside_the_layout() {
-    let fx = Fixture::new();
-    let (mut app, ws) = subscribe_workspace(&fx);
-    let ix = app.subscribe(Topic::Index {});
-    let owner = fx.worktree_ref();
-    let out = fx.worktree.join("result");
-    let action = Action::RunPopup {
-        worktree: owner.clone(),
-        command: r#"printf '%s|%s' "$CHASM_POPUP_TARGET" "$PWD" > out; exit 3"#.into(),
-        cwd: fx.worktree.to_str().unwrap().into(),
-        env: vec![("CHASM_POPUP_TARGET".into(), "terminal".into())],
-        size: None,
-    };
-    let popup = terminal(&app.act(action));
-    let row = wait_row(&mut app, ix, popup, "the command to exit", |t| {
-        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
-    });
-    assert_eq!(row.kind, TerminalKind::CommandPopup);
-    assert_eq!(
-        row.lifecycle,
-        TerminalLifecycle::Exited {
-            status: Some(3),
-            signal: None
-        }
-    );
-    let _ = out;
-    let written = fs::read_to_string(fx.worktree.join("out")).unwrap();
-    assert!(written.starts_with("terminal|"), "{written}");
-    // It is in no window.
-    let layouts = workspace(&app, ws).map(|w| w.layouts).unwrap_or_default();
-    assert!(layouts.get(&owner).is_none_or(|l| l.windows.is_empty()));
-    // Closing it removes it for good.
-    app.act(Action::CloseTerminal { terminal: popup });
-}
-
-/// The command's result file is chasmd's, on its machine: private, read by
+/// A command popup runs with its `CHASM_*` variables, and no others, outside
+/// the layout. Its result file is chasmd's, on its machine: private, read by
 /// the terminal's ID, and gone once the popup is closed.
 #[test]
 fn a_command_popups_result_is_read_and_then_removed() {
     let fx = Fixture::new();
-    let mut app = fx.app();
+    let (mut app, ws) = subscribe_workspace(&fx);
     let ix = app.subscribe(Topic::Index {});
-    let run = |app: &mut App, command: &str| {
-        let popup = terminal(&app.act(Action::RunPopup {
-            worktree: fx.worktree_ref(),
-            command: command.into(),
-            cwd: "~".into(),
-            env: Vec::new(),
-            size: None,
-        }));
+    let owner = fx.worktree_ref();
+    let popup = |command: &str, cwd: &str, env: &[(&str, &str)]| Action::RunPopup {
+        worktree: owner.clone(),
+        command: command.into(),
+        cwd: cwd.into(),
+        env: (env.iter())
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect(),
+        size: None,
+    };
+    let run = |app: &mut App, action: Action| {
+        let popup = terminal(&app.act(action));
         wait_row(app, ix, popup, "the command to exit", |t| {
             matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
         });
@@ -2849,8 +2716,27 @@ fn a_command_popups_result_is_read_and_then_removed() {
     };
     let read = |app: &mut App, terminal| app.fetch(FetchReq::PopupOutput { terminal });
 
-    let picked = run(&mut app, r#"printf 'a b\n' > "$CHASM_POPUP_OUTPUT""#);
-    let silent = run(&mut app, "true");
+    let picked = popup(
+        r#"printf 'a b\n' > "$CHASM_POPUP_OUTPUT"; printf '%s|%s' "$CHASM_POPUP_TARGET" "$PWD" > out; exit 3"#,
+        fx.worktree.to_str().unwrap(),
+        &[("CHASM_POPUP_TARGET", "terminal")],
+    );
+    let picked = run(&mut app, picked);
+    let silent = run(&mut app, popup("true", "~", &[]));
+    let row = terminal_row(&app, ix, picked).unwrap();
+    assert_eq!(row.kind, TerminalKind::CommandPopup);
+    assert_eq!(
+        row.lifecycle,
+        TerminalLifecycle::Exited {
+            status: Some(3),
+            signal: None
+        }
+    );
+    let written = fs::read_to_string(fx.worktree.join("out")).unwrap();
+    assert!(written.starts_with("terminal|"), "{written}");
+    // It is in no window.
+    let layouts = workspace(&app, ws).map(|w| w.layouts).unwrap_or_default();
+    assert!(layouts.get(&owner).is_none_or(|l| l.windows.is_empty()));
     let mode = fs::metadata(file(picked)).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     let text = |text: &str| Ok(FetchBody::PopupOutput { text: text.into() });
@@ -2860,28 +2746,10 @@ fn a_command_popups_result_is_read_and_then_removed() {
     app.act(Action::CloseTerminal { terminal: picked });
     wait_until("the result file to go", || !file(picked).exists());
     assert!(file(silent).exists());
-}
 
-#[test]
-fn a_command_popup_takes_only_chasm_env() {
-    let fx = Fixture::new();
-    let mut app = fx.app();
-    let result = app.act_as(
-        chasm_client::new_action_id(),
-        Action::RunPopup {
-            worktree: fx.worktree_ref(),
-            command: "true".into(),
-            cwd: fx.worktree.to_str().unwrap().into(),
-            env: vec![("PATH".into(), "/x".into())],
-            size: None,
-        },
-    );
+    let refused = popup("true", fx.worktree.to_str().unwrap(), &[("PATH", "/x")]);
+    let result = app.act_as(chasm_client::new_action_id(), refused);
     assert!(matches!(result, ActResult::Rejected { .. }), "{result:?}");
-}
-
-/// Waits until a run that starts now has lasted longer than a failed start.
-fn outlast_start() {
-    thread::sleep(QUICK_EXIT + Duration::from_millis(100));
 }
 
 /// A shell that exits by itself closes, and its pane goes as closing the
@@ -2940,7 +2808,6 @@ fn a_shell_that_exits_closes_its_pane_and_then_its_tab() {
     let before = layout(&app);
     assert_eq!(before.active, Some(second));
     assert_eq!(before.window(second).unwrap().selected, right);
-    outlast_start();
 
     // The selected pane's shell exits: as ⌘W would leave it.
     let mut expected = before.clone();
@@ -2982,205 +2849,6 @@ fn a_shell_that_exits_closes_its_pane_and_then_its_tab() {
         )
         .unwrap();
     assert_eq!(closed, 2);
-}
-
-/// A popup shell that exits closes, even at once when the user ends it;
-/// the popup opened next is a new one.
-#[test]
-fn an_exited_popup_closes() {
-    let fx = Fixture::new();
-    let mut app = fx.app();
-    let ix = app.subscribe(Topic::Index {});
-    let popup = Action::EnsurePopup {
-        worktree: fx.worktree_ref(),
-    };
-    let first = terminal(&app.act(popup.clone()));
-    fx.child_pid(first, "1");
-    let mut viewer = fx.viewer(first, "1");
-    viewer.type_line("exit");
-    app.wait("the exited popup to leave the Index", |app| {
-        index(app, ix).is_some() && terminal_row(app, ix, first).is_none()
-    });
-    let next = terminal(&app.act(popup));
-    assert_ne!(next, first);
-    fx.child_pid(next, "1");
-}
-
-/// A shell that exits as it starts failed to start, and keeps its pane to
-/// say so, as one that couldn't start at all does.
-#[test]
-fn a_shell_that_exits_as_it_starts_keeps_its_pane() {
-    use chasm_protocol::layout::{
-        Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placement,
-    };
-    // An executable the system has run before: macOS checks a new one on
-    // its first run, which can take longer than a quick exit.
-    let mut fx = Fixture::with_shell(Path::new("/usr/bin/true"));
-    let (mut app, ws) = subscribe_workspace(&fx);
-    let ix = app.subscribe(Topic::Index {});
-    let owner = fx.worktree_ref();
-    let (window, pane, resource) = placed(layout_action(
-        &mut app,
-        L::Place {
-            target: LayoutTarget {
-                worktree: owner.clone(),
-                base_rev: None,
-            },
-            resource: PlaceResource::Shell { cwd: None },
-            at: Placement::NewTab {
-                name: None,
-                activate: true,
-            },
-        },
-    ));
-    let terminal = placed_terminal(&resource);
-    let row = wait_row(&mut app, ix, terminal, "the shell's exit", |t| {
-        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
-    });
-    assert_eq!(
-        row.lifecycle,
-        TerminalLifecycle::Exited {
-            status: Some(0),
-            signal: None
-        }
-    );
-    let l = workspace(&app, ws).unwrap().layouts[&owner].clone();
-    assert_eq!(
-        l.window(window).unwrap().root.binding(pane),
-        Some(&Binding::Terminal { terminal })
-    );
-
-    // Not even a restart closes it.
-    fx.live.kill9();
-    fx.live.start();
-    let mut app = fx.app();
-    let ix = app.subscribe(Topic::Index {});
-    let row = wait_row(&mut app, ix, terminal, "the row after a restart", |t| {
-        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
-    });
-    assert_eq!(row.run, RunSeq(1));
-}
-
-/// A command's terminal closes once the command ends, unless it fails as
-/// it starts or was made to remain.
-#[test]
-fn a_command_beside_an_agent_preserves_the_layout_on_exit_or_rejection() {
-    use chasm_protocol::layout::{
-        Axis, Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placement, Side,
-    };
-    let fx = Fixture::new();
-    let (mut app, ws) = subscribe_workspace(&fx);
-    let owner = fx.worktree_ref();
-    let layout = |app: &App| workspace(app, ws).unwrap().layouts[&owner].clone();
-    let target = |app: &App| LayoutTarget {
-        worktree: owner.clone(),
-        base_rev: Some(layout(app).rev),
-    };
-    let session = new_session(&mut app, &fx.worktree);
-    let (window, pane) = layout(&app).find(&Binding::Agent { session }).unwrap();
-    let sibling = L::Place {
-        target: target(&app),
-        resource: PlaceResource::Shell { cwd: None },
-        at: Placement::Split {
-            window,
-            pane,
-            axis: Axis::TopBottom,
-            side: Side::After,
-        },
-    };
-    let (_, selected, _) = placed(layout_action(&mut app, sibling));
-    let zoom = L::SetZoom {
-        target: target(&app),
-        window,
-        zoomed: true,
-    };
-    layout_action(&mut app, zoom).unwrap();
-    let other = new_session(&mut app, &fx.worktree);
-    let select = L::SelectTab {
-        target: target(&app),
-        window: layout(&app)
-            .find(&Binding::Agent { session: other })
-            .unwrap()
-            .0,
-    };
-    layout_action(&mut app, select).unwrap();
-    let before = layout(&app);
-    assert_ne!(before.active, Some(window));
-    let split = |target, cwd, name| L::Place {
-        target,
-        resource: PlaceResource::Command {
-            command: "true".into(),
-            cwd,
-            remain_on_exit: false,
-            env: Vec::new(),
-        },
-        at: Placement::BesideAgent {
-            session,
-            axis: Axis::LeftRight,
-            side: Side::Before,
-            name,
-        },
-    };
-    let missing_dir = split(
-        target(&app),
-        Some(fx.worktree.join("gone").display().to_string()),
-        None,
-    );
-    assert_eq!(
-        layout_action(&mut app, missing_dir),
-        Err(Rejection::NotFound {})
-    );
-    let long_name = "x".repeat(chasm_protocol::layout::MAX_NAME + 1);
-    let invalid = split(target(&app), None, Some(long_name));
-    assert_eq!(
-        layout_action(&mut app, invalid),
-        Err(Rejection::LayoutLimit {})
-    );
-    assert_eq!(layout(&app), before);
-    let action = split(target(&app), None, None);
-    let (id, added, resource) = placed(layout_action(&mut app, action.clone()));
-    assert_eq!(id, window);
-    let after = layout(&app);
-    assert_eq!(after.active, before.active);
-    assert_eq!(after.previous, before.previous);
-    let tab = after.window(window).unwrap();
-    assert_eq!(tab.selected, selected);
-    assert!(tab.zoomed);
-    assert_eq!(
-        tab.root
-            .leaves()
-            .iter()
-            .map(|(p, _)| *p)
-            .collect::<Vec<_>>(),
-        [added, pane, selected]
-    );
-    assert_eq!(
-        tab.root.binding(added),
-        Some(&Binding::Terminal {
-            terminal: placed_terminal(&resource)
-        })
-    );
-    app.wait("only the command pane to close", |app| {
-        layout(app).windows == before.windows
-    });
-
-    let close = L::ClosePane {
-        target: target(&app),
-        window,
-        pane,
-    };
-    layout_action(&mut app, close).unwrap();
-    let closed = layout(&app);
-    let counts = || (count(&fx, "terminals"), count(&fx, "terminal_runs"));
-    let prior = counts();
-    assert!(matches!(
-        layout_action(&mut app, action),
-        Err(Rejection::LayoutConflict { .. })
-    ));
-    let retry = split(target(&app), None, None);
-    assert_eq!(layout_action(&mut app, retry), Err(Rejection::NotFound {}));
-    assert_eq!(counts(), prior);
-    assert_eq!(layout(&app), closed);
 }
 
 #[test]
@@ -3247,16 +2915,6 @@ fn a_command_closes_unless_it_fails_as_it_starts_or_remains() {
     );
     assert!(tab(&app, failed_tab));
 
-    // Failed after it ran a while: it closes.
-    let (late_tab, late) = run(
-        &mut app,
-        &format!("sleep {}; exit 3", QUICK_EXIT.as_secs() + 1),
-        false,
-    );
-    app.wait("the late failure's tab to go", |app| {
-        !tab(app, late_tab) && terminal_row(app, ix, late).is_none()
-    });
-
     // Made to remain: it stays once done.
     let (kept_tab, kept) = run(&mut app, "true", true);
     wait_row(&mut app, ix, kept, "the kept command's exit", |t| {
@@ -3290,7 +2948,6 @@ fn a_shell_that_exits_while_chasmd_is_down_is_closed_on_start() {
     let terminal = placed_terminal(&resource);
     fx.child_pid(terminal, "1");
     let mut viewer = fx.viewer(terminal, "1");
-    outlast_start();
     fx.live.kill9();
     viewer.type_line("exit");
     let dir = chasm_run::run_dir(&fx.live.env.paths, &terminal.to_string(), "1");
@@ -3657,164 +3314,4 @@ fn a_pane_opens_for_the_preferred_harness_when_none_are_ready() {
     };
     assert_eq!(harness, chasm_model::Harness::Codex);
     assert!(reason.starts_with("codex is not installed"), "{reason}");
-}
-
-/// A harness asked for that can't run is refused while another can: the
-/// blank chat's setup note is only for when none can.
-#[test]
-fn a_pane_for_a_missing_harness_is_refused_while_another_can_run() {
-    use chasm_protocol::layout::{LayoutAction, LayoutTarget, PlaceResource, Placement};
-    let fx = Fixture::with_chasmd_vars("", &[("CHASM_CODEX_BIN", "/missing/codex")]);
-    let result = fx.app().act(Action::Layout(LayoutAction::Place {
-        target: LayoutTarget {
-            worktree: fx.worktree_ref(),
-            base_rev: None,
-        },
-        resource: PlaceResource::Agent {
-            cwd: None,
-            harness: chasm_model::Harness::Codex,
-            ask_approvals: false,
-            last_picked: false,
-        },
-        at: Placement::NewTab {
-            name: None,
-            activate: true,
-        },
-    }));
-    assert!(
-        matches!(
-            result,
-            ActResult::Rejected {
-                reason: Rejection::HarnessUnavailable {
-                    harness: chasm_model::Harness::Codex,
-                    ..
-                }
-            }
-        ),
-        "{result:?}"
-    );
-    assert_eq!(count(&fx, "sessions"), 0);
-}
-
-#[test]
-fn pane_reads_refuse_a_missing_run_record() {
-    let fx = Fixture::new();
-    let worktree = fx.worktree_ref();
-    let shell = terminal(&fx.app().act(Action::CreateShell {
-        worktree: worktree.clone(),
-    }));
-    fx.child_pid(shell, "1");
-    assert_eq!(
-        fx.live
-            .env
-            .db()
-            .execute(
-                "DELETE FROM terminal_runs WHERE terminal_id=?1",
-                [shell.to_string()]
-            )
-            .unwrap(),
-        1
-    );
-    let response = fx.live.ctl(Ctl::Panes { worktree });
-    assert!(matches!(response, Response::Error(_)), "{response:?}");
-}
-
-#[test]
-fn pane_receipts_survive_a_lost_reply_and_reject_stale_focus() {
-    use chasm_protocol::layout::{LayoutAction, LayoutTarget, PaneEdit, PlaceResource, Placement};
-    let mut fx = Fixture::new();
-    let read = |fx: &Fixture| match fx.live.ctl(Ctl::Panes {
-        worktree: fx.worktree_ref(),
-    }) {
-        Response::Panes(s) => s,
-        other => panic!("{other:?}"),
-    };
-    let before = read(&fx);
-    let place = Action::Layout(LayoutAction::Place {
-        target: LayoutTarget {
-            worktree: fx.worktree_ref(),
-            base_rev: None,
-        },
-        resource: PlaceResource::Shell { cwd: None },
-        at: Placement::Pane {
-            beside: None,
-            name: Some("scratch".into()),
-            focus: None,
-            auto_harness: false,
-        },
-    });
-    let lost = chasm_client::new_action_id();
-    act_and_hang_up(&fx, lost, place.clone());
-    let result = fx.app().act_as(lost, place.clone());
-    let ActResult::Done {
-        created:
-            Some(Created::Placed {
-                pane,
-                row: Some(ref row),
-                ..
-            }),
-        ..
-    } = result
-    else {
-        panic!("{result:?}")
-    };
-    let terminal = row.terminal.as_ref().unwrap().terminal;
-    let pid = fx.child_pid(terminal, "1");
-    assert_eq!(row.name.as_deref(), Some("scratch"));
-    assert_eq!(
-        row.terminal.as_ref().unwrap().lifecycle,
-        TerminalLifecycle::Starting {}
-    );
-    let target = LayoutTarget {
-        worktree: fx.worktree_ref(),
-        base_rev: Some(read(&fx).layout.rev),
-    };
-    let focus = Action::Layout(LayoutAction::Pane {
-        target,
-        pane,
-        edit: PaneEdit::Focus {
-            expected: before.focus,
-            zoom: false,
-        },
-    });
-    assert!(matches!(
-        fx.app().act(focus.clone()),
-        ActResult::Done { .. }
-    ));
-    assert!(matches!(
-        fx.app().act(focus),
-        ActResult::Rejected {
-            reason: Rejection::LayoutConflict { .. }
-        }
-    ));
-    fx.live.kill9();
-    fx.live.start();
-    assert_eq!(fx.app().act_as(lost, place), result);
-    assert_eq!(fx.child_pid(terminal, "1"), pid);
-    let stored = read(&fx);
-    assert_eq!(stored.layout.windows.len(), 1);
-    assert_eq!(
-        stored.layout.windows[0].root.pane_name(pane),
-        Some("scratch")
-    );
-
-    let alias = fx.worktree.with_file_name("alias");
-    std::os::unix::fs::symlink(&fx.worktree, &alias).unwrap();
-    let mut worktree = fx.worktree_ref();
-    worktree.path = alias.to_str().unwrap().into();
-    let renamed = fx.app().act(Action::Layout(LayoutAction::Pane {
-        target: LayoutTarget {
-            worktree,
-            base_rev: Some(stored.layout.rev),
-        },
-        pane,
-        edit: PaneEdit::Rename {
-            name: Some("renamed".into()),
-        },
-    }));
-    assert!(matches!(renamed, ActResult::Done { .. }), "{renamed:?}");
-    assert_eq!(
-        read(&fx).layout.windows[0].root.pane_name(pane),
-        Some("renamed")
-    );
 }

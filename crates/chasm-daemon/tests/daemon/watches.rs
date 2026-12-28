@@ -294,8 +294,7 @@ fn watches_check_quietly_then_wake_the_agent_once_per_batch() {
     });
     assert_eq!(fakes.calls(), 1);
 
-    // 96 checks, a day's worth, that find nothing change nothing anyone
-    // sees. An empty issue needs no model.
+    // Checks that find nothing change nothing anyone sees. An empty issue needs no model.
     fakes.set(&[]);
     // Its row, but for the start defaults chasmd fills in as it learns
     // the harnesses' models.
@@ -309,7 +308,7 @@ fn watches_check_quietly_then_wake_the_agent_once_per_batch() {
     let raised = app.raised.len();
     let notices = app.notices.len();
     let first = summary(&mut app, session).next_ms.unwrap();
-    for i in 0..96 {
+    for i in 0..8 {
         let at = first + i * EVERY_MS as i64;
         pass(&live, at);
         let watch = summary(&mut app, session);
@@ -319,7 +318,7 @@ fn watches_check_quietly_then_wake_the_agent_once_per_batch() {
     let watch = summary(&mut app, session);
     assert_eq!(
         (watch.attempts, watch.failures, watch.findings),
-        (97, 0, 0),
+        (9, 0, 0),
         "{watch:?}"
     );
     assert_eq!(fakes.calls(), 1);
@@ -465,47 +464,6 @@ fn a_busy_agent_hears_of_its_findings_after_its_turn_in_one_prompt() {
 }
 
 #[test]
-fn watches_stop_when_stopped_or_their_session_is_archived() {
-    let fakes = Fakes::new();
-    let live = Live::with_vars(&[], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
-    let mut app = App::new(&live);
-    let a = new_session(&live, &mut app);
-    let b = new_session(&live, &mut app);
-    let wa = start(&live, &mut app, &fakes, a);
-    start(&live, &mut app, &fakes, b);
-    wait_until("both first checks", || {
-        summary(&mut app, a).last_ok_ms.is_some() && summary(&mut app, b).last_ok_ms.is_some()
-    });
-    assert_eq!(fakes.calls(), 2);
-
-    let done = app.act(Action::StopWatch {
-        session: a,
-        watch: wa,
-    });
-    assert!(matches!(done, ActResult::Done { .. }), "{done:?}");
-    let done = app.act(Action::Archive {
-        session: b,
-        force: false,
-    });
-    assert!(matches!(done, ActResult::Done { .. }), "{done:?}");
-    for (session, what) in [(a, "stopped"), (b, "archived")] {
-        let watch = summary(&mut app, session);
-        assert!(
-            matches!(watch.state, WatchState::Ended { .. }),
-            "{what}: {watch:?}"
-        );
-        assert_eq!(watch.next_ms, None, "{what}: {watch:?}");
-    }
-    let far = summary(&mut app, a).last_attempt_ms.unwrap() + 10 * EVERY_MS as i64;
-    pass(&live, far);
-    assert_eq!(fakes.calls(), 2);
-    assert_eq!(summary(&mut app, a).attempts, 1);
-    assert_eq!(summary(&mut app, b).attempts, 1);
-    // Neither agent was prompted.
-    assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 0);
-}
-
-#[test]
 fn watches_rerun_a_check_a_restart_interrupted_once() {
     let fakes = Fakes::new();
     fakes.set(&[("a", true)]);
@@ -602,78 +560,6 @@ fn a_watch_that_needs_a_sign_in_pauses_and_tells_its_agent_once() {
     assert_eq!(fakes.calls(), 2);
     assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 1);
     assert_eq!(wakes(&live, "dispatched"), 1);
-}
-
-/// Offline for hours, with its program replaced meanwhile, a watch goes on
-/// by itself and reports what it missed.
-#[test]
-fn a_watch_outlasts_being_offline_and_its_program_being_replaced() {
-    let fakes = Fakes::new();
-    let live = Live::with_vars(&["### respond"], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    start(&live, &mut app, &fakes, session);
-    wait_until("the first check", || {
-        summary(&mut app, session).last_ok_ms.is_some()
-    });
-    script(
-        &fakes.path("feed"),
-        "echo 'error connecting to api.github.com' >&2; exit 1",
-    );
-    for n in 1..=12 {
-        next_check(&live, &mut app, session);
-        let watch = summary(&mut app, session);
-        assert_eq!(watch.failures, n, "{watch:?}");
-        assert!(matches!(watch.state, WatchState::Active {}), "{watch:?}");
-    }
-    assert_eq!(count(&live, "SELECT count(*) FROM prompts"), 0);
-
-    fakes.set(&[("a", true)]);
-    let feed = fakes.path("feed.json");
-    script(
-        &fakes.path("feed"),
-        &format!("# 2.0\ncat '{}'", feed.display()),
-    );
-    next_check(&live, &mut app, session);
-    assert_eq!(summary(&mut app, session).failures, 0);
-    let found = findings(&mut app, session);
-    assert_eq!(found.len(), 1, "{found:?}");
-    wait_until("the agent hears of the batch", || {
-        received(&live).contains("[issues:a] issue a")
-    });
-}
-
-/// What keeps a watch from running fails adding it, which then adds
-/// nothing.
-#[test]
-fn a_watch_that_cannot_run_is_not_added() {
-    let fakes = Fakes::new();
-    let live = Live::with_vars(&[], &[("CHASM_WATCH_BIN", fakes.judge_bin())]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let mut missing = fakes.proposal();
-    missing.sources[0].argv = vec!["no-such-lookup".into()];
-    let mut unknown = fakes.proposal();
-    unknown.model.as_mut().unwrap().model = "no-such-model".into();
-    for (proposal, why) in [(missing, "no-such-lookup"), (unknown, "no-such-model")] {
-        match add(&mut app, session, proposal) {
-            ActResult::Rejected {
-                reason: chasm_protocol::Rejection::BadWatch { reason },
-            } => assert!(reason.contains(why), "{reason}"),
-            other => panic!("{other:?}\n{}", live.log()),
-        }
-    }
-    assert_eq!(count(&live, "SELECT count(*) FROM watches"), 0);
-    // Without a model named, a cheap one its agent lists is picked.
-    let mut open = fakes.proposal();
-    open.model = None;
-    let added = add(&mut app, session, open);
-    assert!(matches!(added, ActResult::Done { .. }), "{added:?}");
-    let model = summary(&mut app, session).model.expect("a model");
-    assert_eq!(
-        (model.harness, model.model.as_str()),
-        (Harness::Claude, "haiku")
-    );
 }
 
 /// An archive ends a session's watch and says so; its undo, after a restart

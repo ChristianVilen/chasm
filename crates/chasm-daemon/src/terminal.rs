@@ -92,7 +92,7 @@ pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
 /// The `kind` of a terminal that runs one command for a popup.
 const COMMAND_POPUP: &str = "command-popup";
 /// How long a run lasts at least, unless it failed as it started.
-pub const QUICK_EXIT: Duration = Duration::from_secs(1);
+const QUICK_EXIT: Duration = Duration::from_secs(1);
 
 /// What a terminal's run runs.
 pub(crate) enum Program {
