@@ -2,13 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-pub(crate) use chasm_core::os::home_dir;
+pub use chasm_core::os::home_dir;
 
 /// The home directory in paths of a server, which only the server knows:
 /// they go to it with the `~`.
-pub(crate) const SERVER_HOME: &str = "~";
+pub const SERVER_HOME: &str = "~";
 
-pub(crate) fn is_tilded(path: &str) -> bool {
+pub fn is_tilded(path: &str) -> bool {
     path == "~"
         || path
             .strip_prefix('~')
@@ -18,7 +18,7 @@ pub(crate) fn is_tilded(path: &str) -> bool {
 /// `path` with a leading `~` or `~/` standing for `home`. A path that starts
 /// with `~` has no meaning without a home, so it is none then; any other
 /// path is returned as it is.
-pub(crate) fn expand_tilde(path: &str, home: Option<&Path>) -> Option<PathBuf> {
+pub fn expand_tilde(path: &str, home: Option<&Path>) -> Option<PathBuf> {
     match (is_tilded(path), home) {
         (true, None) => None,
         (true, Some(home)) => Some(chasm_config::expand_home(path, home)),
@@ -28,7 +28,7 @@ pub(crate) fn expand_tilde(path: &str, home: Option<&Path>) -> Option<PathBuf> {
 
 /// `path` of a server with a leading `~` standing for `home` there. `None`
 /// for one that starts with `~` while the server's home isn't known.
-pub(crate) fn expand_server_tilde(path: &str, home: Option<&str>) -> Option<String> {
+pub fn expand_server_tilde(path: &str, home: Option<&str>) -> Option<String> {
     let rest = match path.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
         _ => return Some(path.to_owned()),
@@ -40,7 +40,7 @@ pub(crate) fn expand_server_tilde(path: &str, home: Option<&str>) -> Option<Stri
     }
 }
 
-pub(crate) fn trim_dir(path: &str) -> &str {
+pub fn trim_dir(path: &str) -> &str {
     let trimmed = path.trim_end_matches(std::path::is_separator);
     if trimmed.is_empty() {
         "/"
@@ -52,7 +52,7 @@ pub(crate) fn trim_dir(path: &str) -> &str {
 }
 
 /// The last component of `path`; all of it when that would leave nothing.
-pub(crate) fn basename(path: &str) -> &str {
+pub fn basename(path: &str) -> &str {
     match path.rsplit(std::path::is_separator).next() {
         Some(name) if !name.is_empty() => name,
         _ => path,
@@ -62,7 +62,7 @@ pub(crate) fn basename(path: &str) -> &str {
 /// `path` as one line to draw: git allows a line break or another control
 /// character in a name, shown as its symbol. As many characters as `path`,
 /// not as many bytes.
-pub(crate) fn one_line(path: &str) -> std::borrow::Cow<'_, str> {
+pub fn one_line(path: &str) -> std::borrow::Cow<'_, str> {
     if !path.contains(char::is_control) {
         return path.into();
     }
@@ -76,7 +76,7 @@ pub(crate) fn one_line(path: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// `path` with the home directory shown as `~`.
-pub(crate) fn tilde(path: &str) -> String {
+pub fn tilde(path: &str) -> String {
     match home_dir() {
         Some(home) => tilde_under(path, &home),
         None => path.to_owned(),
@@ -89,7 +89,7 @@ fn tilde_under(path: &str, home: &Path) -> String {
 
 /// `text` with each occurrence of the home directory, as a path, shown as
 /// `~`: `/home/me/code` is `~/code`, `/home/mel` stays as it is.
-pub(crate) fn tilde_in(text: &str) -> String {
+pub fn tilde_in(text: &str) -> String {
     match home_dir().as_deref().and_then(Path::to_str) {
         Some(home) => tilde_in_under(text, home),
         None => text.to_owned(),
@@ -127,7 +127,7 @@ fn tilde_in_under(text: &str, home: &str) -> String {
 /// `command` without a leading `cd <dir> &&` when `dir` is one of `dirs`
 /// (as written, or with the home directory as `~`): the command a session
 /// runs in its own directory reads as what it does there.
-pub(crate) fn without_cd<'a>(command: &'a str, dirs: &[String]) -> &'a str {
+pub fn without_cd<'a>(command: &'a str, dirs: &[String]) -> &'a str {
     strip_cd(command, dirs, home_dir().as_deref()).unwrap_or(command)
 }
 
@@ -160,7 +160,7 @@ fn strip_cd<'a>(command: &'a str, dirs: &[String], home: Option<&Path>) -> Optio
 /// `path` as a session working in `dirs` reads it: relative to the first
 /// of them it is under, else with the home directory as `~`. A path that
 /// is one of `dirs` is `.`.
-pub(crate) fn shown_path(path: &str, dirs: &[String]) -> String {
+pub fn shown_path(path: &str, dirs: &[String]) -> String {
     let home = home_dir();
     shown_path_under(path, dirs, home.as_deref())
 }

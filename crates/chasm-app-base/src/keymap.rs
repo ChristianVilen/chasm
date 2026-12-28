@@ -13,7 +13,6 @@ use chasm_protocol::{Interaction, SendMode};
 use chasm_terminal_view::Scroll;
 use gpui::{App, Global, KeybindingKeystroke, Keystroke, OperatingSystem, SharedString};
 
-pub use crate::bindings::apply;
 use crate::prefix::Cmd;
 
 pub const KEY_OS: OperatingSystem =

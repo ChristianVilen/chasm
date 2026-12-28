@@ -1,12 +1,12 @@
 //! Text formatting shared across the app.
 
 /// "1 file", "3 files": `n` with `one` or `many`, whichever agrees.
-pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
+pub fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// `secs` as `42s`, `3m 05s` or `1h 02m`.
-pub(crate) fn duration(secs: i64) -> String {
+pub fn duration(secs: i64) -> String {
     let secs = secs.max(0);
     match secs {
         0..60 => format!("{secs}s"),
@@ -16,7 +16,7 @@ pub(crate) fn duration(secs: i64) -> String {
 }
 
 /// `n` with its thousands apart: "13,336".
-pub(crate) fn thousands(n: u64) -> String {
+pub fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {
@@ -30,7 +30,7 @@ pub(crate) fn thousands(n: u64) -> String {
 
 /// `text` with its first letter a capital. A name that goes on with a capital,
 /// such as iPhone, stays as it is spelled.
-pub(crate) fn capitalised(text: &str) -> String {
+pub fn capitalised(text: &str) -> String {
     if text.chars().nth(1).is_some_and(char::is_uppercase) {
         return text.to_owned();
     }
@@ -46,13 +46,13 @@ const MIB: f64 = KIB * 1024.;
 const GIB: f64 = MIB * 1024.;
 
 /// `n` bytes in gibibytes.
-pub(crate) fn gib(n: u64) -> f64 {
+pub fn gib(n: u64) -> f64 {
     n as f64 / GIB
 }
 
 /// A size in binary units, to three digits or so: "61 KB", "1.5 MB",
 /// "412 MB", "8.4 GB", "12 GB".
-pub(crate) fn bytes(n: u64) -> String {
+pub fn bytes(n: u64) -> String {
     let n = n as f64;
     if n < 1000. * KIB {
         return format!("{} KB", (n / KIB).ceil().max(1.));

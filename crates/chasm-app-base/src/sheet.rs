@@ -9,7 +9,7 @@ use crate::style;
 use crate::style::Typed as _;
 use crate::style::modal_shadow;
 
-pub(crate) fn checking(what: &str, cx: &gpui::App) -> gpui::AnyElement {
+pub fn checking(what: &str, cx: &gpui::App) -> gpui::AnyElement {
     div()
         .h(style::r(36.))
         .flex()
@@ -26,7 +26,7 @@ pub(crate) fn checking(what: &str, cx: &gpui::App) -> gpui::AnyElement {
         .into_any_element()
 }
 
-pub(crate) fn note(text: &str, color: gpui::Rgba) -> gpui::Div {
+pub fn note(text: &str, color: gpui::Rgba) -> gpui::Div {
     div()
         .ty(style::ty::LABEL)
         .text_color(color)
@@ -38,12 +38,12 @@ pub(crate) fn note(text: &str, color: gpui::Rgba) -> gpui::Div {
 /// sentence case, in a muted red rather than the full alarm of a
 /// destructive button. It starts at the field's left edge, so it reads as
 /// part of the form.
-pub(crate) fn inline_error(text: &str) -> gpui::Div {
+pub fn inline_error(text: &str) -> gpui::Div {
     inline_message(text, style::mix(style::fail(), 0.55, style::muted()))
 }
 
 /// Something to know before going on, in the form of an [`inline_error`].
-pub(crate) fn inline_warning(text: &str) -> gpui::Div {
+pub fn inline_warning(text: &str) -> gpui::Div {
     inline_message(text, style::wait())
 }
 
@@ -72,7 +72,7 @@ fn inline_message(text: &str, color: gpui::Rgba) -> gpui::Div {
 
 /// `text` with its first letter capitalised and a full stop at the end,
 /// for messages that come from chasmd or git as bare lowercase phrases.
-pub(crate) fn sentence_case(text: &str) -> String {
+pub fn sentence_case(text: &str) -> String {
     let text = text.trim();
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
@@ -86,7 +86,7 @@ pub(crate) fn sentence_case(text: &str) -> String {
 }
 
 /// A bordered list under a tinted heading.
-pub(crate) fn block(
+pub fn block(
     glyph: Icon,
     heading: String,
     color: gpui::Rgba,
@@ -96,7 +96,7 @@ pub(crate) fn block(
 }
 
 /// A [`block`] with `action` at the right of its heading.
-pub(crate) fn block_with(
+pub fn block_with(
     glyph: Icon,
     heading: String,
     color: gpui::Rgba,
@@ -138,10 +138,7 @@ pub(crate) fn block_with(
 }
 
 /// A small text button, as a block's heading or row has.
-pub(crate) fn small_action(
-    id: (&'static str, usize),
-    label: &'static str,
-) -> gpui::Stateful<gpui::Div> {
+pub fn small_action(id: (&'static str, usize), label: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_none()
@@ -157,7 +154,7 @@ pub(crate) fn small_action(
 
 /// A row of a [`block`]: a one-character kind, what, and a note on the
 /// right.
-pub(crate) fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -> gpui::Div {
+pub fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -> gpui::Div {
     div()
         .h(style::r(27.))
         .flex()
@@ -198,7 +195,7 @@ pub(crate) fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -
 
 /// What a checkbox shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Check {
+pub enum Check {
     On,
     Off,
     /// Some of what it stands for is on.
@@ -212,7 +209,7 @@ impl From<bool> for Check {
 }
 
 /// The box of a checkbox.
-pub(crate) fn check_box(check: Check) -> gpui::Div {
+pub fn check_box(check: Check) -> gpui::Div {
     let glyph = match check {
         Check::On => Some(Icon::Check),
         Check::Some => Some(Icon::Minus),
@@ -236,7 +233,7 @@ pub(crate) fn check_box(check: Check) -> gpui::Div {
 }
 
 /// A checkbox with its label and, if it has one, the key that toggles it.
-pub(crate) fn checkbox(
+pub fn checkbox(
     id: &'static str,
     label: impl Into<SharedString>,
     key: Option<&'static str>,
@@ -259,7 +256,7 @@ pub(crate) fn checkbox(
 
 /// The key that does what a button or checkbox does, beside its label, in
 /// a colour that reads on `look`.
-pub(crate) fn kbd(key: &'static str, look: Look) -> gpui::Div {
+pub fn kbd(key: &'static str, look: Look) -> gpui::Div {
     div()
         .ty(style::ty::MICRO)
         .font_weight(FontWeight::NORMAL)
@@ -271,13 +268,13 @@ pub(crate) fn kbd(key: &'static str, look: Look) -> gpui::Div {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Look {
+pub enum Look {
     Quiet,
     Plain,
     Danger,
 }
 
-pub(crate) fn button(
+pub fn button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     look: Look,
@@ -290,7 +287,7 @@ pub(crate) fn button(
 
 /// A [`button`] that can't be pressed now: dimmed, and inert under the
 /// pointer. It keeps the button's size, so it holds the button's place.
-pub(crate) fn button_off(
+pub fn button_off(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     look: Look,
@@ -331,7 +328,7 @@ fn button_face(
 
 /// Vertical placement of a modal panel within its backdrop.
 #[derive(Clone, Copy)]
-pub(crate) enum ModalAlign {
+pub enum ModalAlign {
     /// Near the top of the viewport, offset by a fraction of viewport height.
     Top(f32),
     /// Centered vertically in the viewport.
@@ -340,7 +337,7 @@ pub(crate) enum ModalAlign {
 
 /// Configuration for [`modal_shell`]: backdrop + panel chrome shared by
 /// sheets, dialogs, and searchable pickers.
-pub(crate) struct ModalShell<'a> {
+pub struct ModalShell<'a> {
     pub backdrop_id: gpui::ElementId,
     pub panel_id: gpui::ElementId,
     pub key_context: &'static str,
@@ -362,7 +359,7 @@ const MODAL_RADIUS: gpui::Pixels = style::radius::R12;
 const MODAL_INNER_RADIUS: gpui::Pixels = style::radius::R11;
 
 /// The scrim and modal panel frame shared by sheets and pickers.
-pub(crate) fn modal_shell(
+pub fn modal_shell(
     spec: ModalShell<'_>,
     window: &Window,
     build_panel: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::AnyElement,
@@ -422,7 +419,7 @@ pub(crate) fn modal_shell(
 
 /// The 48px search-input header row shared by searchable pickers
 /// (`SearchPalette`, `Palette`, `Chooser`).
-pub(crate) fn picker_header(
+pub fn picker_header(
     glyph: crate::icons::Icon,
     editor: gpui::AnyElement,
     trailing: Option<gpui::AnyElement>,
@@ -441,7 +438,7 @@ pub(crate) fn picker_header(
 
 /// The 32px key-hint row along the bottom of a searchable picker, its
 /// lower corners rounded to the [`modal_shell`] panel's.
-pub(crate) fn picker_footer() -> gpui::Div {
+pub fn picker_footer() -> gpui::Div {
     div()
         .flex_none()
         .h(style::r(32.))
@@ -458,12 +455,12 @@ pub(crate) fn picker_footer() -> gpui::Div {
 }
 
 /// How far what a sheet holds sits from its panel's sides.
-pub(crate) const INSET: gpui::Rems = style::r(18.);
+pub const INSET: gpui::Rems = style::r(18.);
 
 /// The scrim and centered panel of a sheet: `head`, its title, above
 /// `body` and `foot`, its buttons. In a window too low for all of it, the
 /// body scrolls and the other two stay in view.
-pub(crate) fn sheet(
+pub fn sheet(
     key_context: &'static str,
     focus: &FocusHandle,
     window: &Window,
@@ -485,7 +482,7 @@ pub(crate) fn sheet(
 /// A [`sheet`] whose `middle` does its own scrolling, such as a bordered
 /// list: it reaches the panel's sides, and has to shrink (`min_h_0`) when
 /// the panel is at its full height.
-pub(crate) fn sheet_around(
+pub fn sheet_around(
     key_context: &'static str,
     focus: &FocusHandle,
     window: &Window,
@@ -526,10 +523,10 @@ pub(crate) fn sheet_around(
 /// base to share the title's baseline.
 ///
 /// [`Typed::ty_beside`]: style::Typed::ty_beside
-pub(crate) const TITLE: style::ty::Type = style::ty::BODY;
+pub const TITLE: style::ty::Type = style::ty::BODY;
 
 /// A sheet's title: `prefix`, then `name` in mono on its baseline.
-pub(crate) fn title(prefix: &str, name: &str, cx: &gpui::App) -> gpui::Div {
+pub fn title(prefix: &str, name: &str, cx: &gpui::App) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -547,7 +544,7 @@ pub(crate) fn title(prefix: &str, name: &str, cx: &gpui::App) -> gpui::Div {
         })
 }
 
-pub(crate) fn fetch_error(e: &FetchError) -> String {
+pub fn fetch_error(e: &FetchError) -> String {
     match e {
         FetchError::NotFound {} => "it isn't there any more".into(),
         FetchError::Superseded {} => "another request replaced it".into(),

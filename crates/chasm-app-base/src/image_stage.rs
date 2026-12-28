@@ -9,7 +9,7 @@ use gpui::{Bounds, MouseButton, MouseMoveEvent, Pixels, Point, Size, point, px, 
 pub(crate) const MAX_LEVEL: f32 = 8.;
 /// The most the fit enlarges an image smaller than the stage, so that an
 /// icon or a small crop isn't blown up into a blur.
-pub(crate) const MAX_FIT: f32 = 2.;
+pub const MAX_FIT: f32 = 2.;
 /// The levels the keys and buttons step through, between the fit and
 /// [`MAX_LEVEL`].
 const STEPS: [f32; 12] = [0.1, 0.25, 0.33, 0.5, 0.67, 1., 1.5, 2., 3., 4., 6., 8.];
@@ -19,7 +19,7 @@ pub(crate) const DRAG_SLOP: Pixels = px(3.);
 
 /// How large the image is drawn, and which part of it is in view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Zoom {
+pub struct Zoom {
     /// How large the image is drawn against its actual size, 1 drawing
     /// each of its points on a point; `None` fits the image to the stage.
     pub level: Option<f32>,
@@ -29,7 +29,7 @@ pub(crate) struct Zoom {
 
 /// What an image is fitted into and magnified in.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Stage {
+pub struct Stage {
     /// The image's own size, in its pixels.
     pub image: Size<f32>,
     /// The part of the window a fitted image stays inside, clear of the
@@ -46,7 +46,7 @@ impl Stage {
     /// Open attachments at actual size unless they overflow the stage or
     /// their longer side is shorter than 400 points. Fit limits both the
     /// available space and how far a small image can be enlarged.
-    pub(crate) fn attachment_zoom(&self) -> Zoom {
+    pub fn attachment_zoom(&self) -> Zoom {
         let actual = self.size(1.);
         let longest = f32::from(actual.width.max(actual.height));
         let target = (400. / longest).max(1.);
@@ -66,7 +66,7 @@ impl Stage {
     }
 
     /// Whether the fit shows the image at its actual size.
-    pub(crate) fn fits_actual(&self) -> bool {
+    pub fn fits_actual(&self) -> bool {
         same(self.fit(), 1.)
     }
 
@@ -76,7 +76,7 @@ impl Stage {
         self.fit().min(1.)
     }
 
-    pub(crate) fn level(&self, zoom: &Zoom) -> f32 {
+    pub fn level(&self, zoom: &Zoom) -> f32 {
         zoom.level.unwrap_or_else(|| self.fit())
     }
 
@@ -97,7 +97,7 @@ impl Stage {
     /// Keeps `zoom` within the levels on offer and the image over the
     /// stage: an edge leaves the stage's edge only while the image is
     /// narrower than the stage, and then the image is centred.
-    pub(crate) fn settle(&self, zoom: &mut Zoom) {
+    pub fn settle(&self, zoom: &mut Zoom) {
         let (fit, floor) = (self.fit(), self.floor());
         zoom.level = zoom
             .level
@@ -113,7 +113,7 @@ impl Stage {
     }
 
     /// Goes to `level`, the image point under `at` staying under it.
-    pub(crate) fn zoom_to(&self, zoom: &mut Zoom, level: f32, at: Point<Pixels>) {
+    pub fn zoom_to(&self, zoom: &mut Zoom, level: f32, at: Point<Pixels>) {
         let old = self.level(zoom);
         let level = level.clamp(self.floor(), MAX_LEVEL);
         let at = at - self.area.center();
@@ -128,7 +128,7 @@ impl Stage {
 
     /// The next level up or down from `zoom`'s, the fit among the steps.
     /// The fit or the actual size, whichever is smaller, is the lowest.
-    pub(crate) fn step(&self, zoom: &Zoom, closer: bool) -> f32 {
+    pub fn step(&self, zoom: &Zoom, closer: bool) -> f32 {
         let (level, floor) = (self.level(zoom), self.floor());
         let stops = STEPS.into_iter().chain([self.fit()]);
         if closer {
@@ -148,7 +148,7 @@ impl Stage {
 
     /// Where the image is drawn, on whole screen pixels so that its own
     /// pixels land on them where each covers whole screen pixels.
-    pub(crate) fn bounds(&self, zoom: &Zoom) -> Bounds<Pixels> {
+    pub fn bounds(&self, zoom: &Zoom) -> Bounds<Pixels> {
         let shown = self.size(self.level(zoom));
         let centre = self.area.center() + zoom.pan;
         let snap = |at: Pixels| px((f32::from(at) * self.scale).round() / self.scale);
@@ -171,7 +171,7 @@ fn same(a: f32, b: f32) -> bool {
 /// a PNG's `pHYs` chunk or a JPEG's JFIF density. 144 dpi, as macOS
 /// writes for a Retina screenshot, is 2; anything that isn't a whole
 /// multiple of 72 dpi up to 3, such as a photo's 300 dpi, is 1.
-pub(crate) fn density(mut file: impl Read + Seek) -> f32 {
+pub fn density(mut file: impl Read + Seek) -> f32 {
     let dpi = png_dpi(&mut file).or_else(|| {
         file.rewind().ok()?;
         jpeg_dpi(&mut file)
@@ -249,16 +249,16 @@ fn jpeg_dpi(file: &mut (impl Read + Seek)) -> Option<f32> {
 
 /// Active left-button press state for panning or click-zooming an image.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PanZoomGesture {
+pub struct PanZoomGesture {
     at: Point<Pixels>,
     pan: Point<Pixels>,
     on_image: bool,
-    pub(crate) dragged: bool,
+    pub dragged: bool,
 }
 
 /// Outcome of releasing a [`PanZoomGesture`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReleaseOutcome {
+pub enum ReleaseOutcome {
     /// The pointer dragged past [`DRAG_SLOP`]; no click action.
     Dragged,
     /// A click outside the image bounds (e.g. to dismiss a modal viewer).
@@ -269,7 +269,7 @@ pub(crate) enum ReleaseOutcome {
 
 impl PanZoomGesture {
     /// Begins a gesture at `at`, recording whether it landed on the image.
-    pub(crate) fn press(at: Point<Pixels>, stage: &Stage, zoom: &mut Zoom) -> Self {
+    pub fn press(at: Point<Pixels>, stage: &Stage, zoom: &mut Zoom) -> Self {
         stage.settle(zoom);
         Self {
             at,
@@ -282,7 +282,7 @@ impl PanZoomGesture {
     /// Updates the gesture on mouse move. Returns `None` if the left button
     /// is no longer held (caller should clear the gesture), `Some(true)` if
     /// `zoom` was updated, or `Some(false)` if still within [`DRAG_SLOP`].
-    pub(crate) fn drag(
+    pub fn drag(
         &mut self,
         event: &MouseMoveEvent,
         stage: &Stage,
@@ -305,7 +305,7 @@ impl PanZoomGesture {
 
     /// Completes the gesture on mouse up, toggling zoom on a click inside the
     /// image.
-    pub(crate) fn release(
+    pub fn release(
         self,
         at: Point<Pixels>,
         stage: &Stage,

@@ -3,9 +3,6 @@
 
 use gpui::Styled as _;
 
-pub use crate::chat::prose::{
-    chat_markup, prompt_markup, review_markup, table_tools, thought_markup,
-};
 pub use chasm_ui::tokens::color::*;
 pub use chasm_ui::tokens::font::{code_mono, mono};
 pub use chasm_ui::tokens::ty::{self, Typed};

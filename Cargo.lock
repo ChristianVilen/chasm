@@ -994,6 +994,7 @@ dependencies = [
  "async-io",
  "async-lock",
  "cc",
+ "chasm-app-base",
  "chasm-build",
  "chasm-catalog",
  "chasm-client",
@@ -1018,7 +1019,6 @@ dependencies = [
  "chasm-worktree",
  "chrono",
  "emojis",
- "flate2",
  "futures-lite",
  "glob",
  "globset",
@@ -1061,6 +1061,28 @@ dependencies = [
  "wayland-protocols",
  "x11rb",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "chasm-app-base"
+version = "0.1.13"
+dependencies = [
+ "anyhow",
+ "chasm-config",
+ "chasm-core",
+ "chasm-editor",
+ "chasm-markup-view",
+ "chasm-model",
+ "chasm-protocol",
+ "chasm-terminal-view",
+ "chasm-ui",
+ "chrono",
+ "flate2",
+ "gpui",
+ "image",
+ "resvg",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

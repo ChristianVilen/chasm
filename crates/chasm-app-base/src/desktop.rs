@@ -42,7 +42,7 @@ pub fn open_unnoted(url: &str, cx: &App) {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Paths [`reveal`] was asked to show on this test's thread.
     pub static REVEALED: std::cell::RefCell<Vec<std::path::PathBuf>> =
@@ -55,7 +55,7 @@ pub fn reveal(path: &Path, cx: &App) {
         return control::note_revealed(path);
     }
     if cx.is_test() {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         REVEALED.with_borrow_mut(|revealed| revealed.push(path.to_owned()));
         return;
     }

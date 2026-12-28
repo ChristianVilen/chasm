@@ -8,7 +8,7 @@ license.workspace = true
 [features]
 # Serves the dev control socket (`CHASM_DEV_CONTROL=1`) in an optimized build,
 # for `scripts/bench`. Debug builds always can.
-dev-control = []
+dev-control = ["chasm-app-base/dev-control"]
 # Lets the dev control socket save the window's frame offscreen
 # (`capture`), for `scripts/demo-app shot` and `shoot`. Needs gpui's test
 # support for `Window::render_to_image`.
@@ -24,6 +24,7 @@ async-channel.workspace = true
 async-lock = "3"
 chrono = { workspace = true, features = ["clock"] }
 futures-lite.workspace = true
+chasm-app-base = { path = "../chasm-app-base" }
 chasm-build = { path = "../chasm-build" }
 chasm-catalog = { path = "../chasm-catalog" }
 chasm-client = { path = "../chasm-client" }
@@ -103,10 +104,10 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 raw-window-handle.workspace = true
 
 [dev-dependencies]
+chasm-app-base = { path = "../chasm-app-base", features = ["test-support"] }
 chasm-codex = { path = "../chasm-codex" }
 chasm-device-shim = { path = "../chasm-device-shim" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
-flate2.workspace = true
 chasm-terminal-view = { path = "../chasm-terminal-view", features = ["test-support"] }
 chasm-ui = { path = "../chasm-ui", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

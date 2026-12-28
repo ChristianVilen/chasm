@@ -16,35 +16,24 @@ mod chat;
 mod chooser;
 mod cleanup;
 mod close_project;
-mod control;
 #[cfg(all(target_os = "macos", any(debug_assertions, feature = "dev-control")))]
 mod demo_clipboard;
-mod desktop;
 mod dev_control;
-mod display_blob;
 mod file_actions;
 mod file_picker;
 mod file_search;
 mod file_search_window;
 mod files;
-mod fmt;
-mod folder_dialog;
 mod harness;
 mod history;
 mod history_hit;
 mod hosts;
-mod icons;
-mod image_clipboard;
-mod image_stage;
 mod instance;
 mod kept;
-mod keymap;
 mod last_place;
 #[cfg(feature = "demo-capture")]
 mod launch_demo;
 mod launch_env;
-mod link_policy;
-mod links;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -57,9 +46,7 @@ mod open_in;
 mod open_links;
 mod opened_files;
 mod palette;
-mod paths;
 mod pickers;
-mod prefix;
 mod prompt;
 mod rebase_busy;
 mod reconnect;
@@ -75,15 +62,11 @@ mod search;
 mod server_files;
 mod servers;
 mod settings;
-mod sheet;
 mod shell;
-mod side_line;
 mod sidebar;
 mod status_bar;
 mod status_fade;
-mod style;
 mod subagents;
-mod svg_draw;
 mod switcher;
 mod sync;
 mod tabs;
@@ -91,26 +74,38 @@ mod text_search;
 mod text_size;
 mod theme_picker;
 mod themes;
-mod times;
-mod titlebar;
 mod toast;
-mod tooltip;
 mod transfer;
 #[cfg(target_os = "linux")]
 mod tray;
-mod ui;
 mod updates;
 mod usage;
 mod visits;
-mod window;
 mod window_state;
 mod workspace;
 
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
+use chasm_app_base::{
+    control, desktop, display_blob, fmt, folder_dialog, icons, image_clipboard, image_stage,
+    link_policy, links, paths, prefix, sheet, side_line, svg_draw, times, titlebar, tooltip, ui,
+    window,
+};
 use chasm_core::channel::ChannelPaths;
 use gpui::{App, SharedString, WindowBounds, WindowOptions, prelude::*};
+
+mod keymap {
+    pub use crate::bindings::apply;
+    pub use chasm_app_base::keymap::*;
+}
+
+mod style {
+    pub use crate::chat::prose::{
+        chat_markup, prompt_markup, review_markup, table_tools, thought_markup,
+    };
+    pub use chasm_app_base::style::*;
+}
 
 /// Environment variables a coding agent's tools set, as
 /// scripts/agent-visible-guard lists them.

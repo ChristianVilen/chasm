@@ -9,7 +9,7 @@ use resvg::usvg::{self, FontdbResolver, fontdb::Database};
 /// The system's fonts, read once.
 static DATABASE: LazyLock<Arc<Database>> = LazyLock::new(|| {
     let mut db = Database::new();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if load_one_font(&mut db) {
         return Arc::new(db);
     }
@@ -45,7 +45,7 @@ pub fn parse(svg: &str) -> Result<usvg::Tree, usvg::Error> {
 
 /// Loads one common system font. Each test runs in a process of its own, and
 /// reading every installed font takes seconds on a machine with many.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn load_one_font(db: &mut Database) -> bool {
     [
         "/System/Library/Fonts/Helvetica.ttc",
@@ -76,7 +76,7 @@ pub fn straight_bgra(pixmap: tiny_skia::Pixmap) -> Vec<u8> {
 
 /// A drawing that names a picture file in every way an SVG can, to test
 /// that a place drawing one opens no other file.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod naming_files {
     use std::io::Write as _;
     use std::path::Path;

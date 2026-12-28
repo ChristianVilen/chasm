@@ -2105,13 +2105,13 @@ pub(crate) mod tests {
             0,
             "the layer turns the hidden sidebar's spinners"
         );
-        let painted = crate::icons::tests::layer_paints();
+        let painted = chasm_ui::spin::layer_paints();
         for _ in 0..5 {
             cx.advance_clock(Duration::from_millis(34));
             cx.run_until_parked_with_frame();
         }
         assert_eq!(
-            crate::icons::tests::layer_paints(),
+            chasm_ui::spin::layer_paints(),
             painted,
             "the hidden sidebar's spinners kept turning"
         );

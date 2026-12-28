@@ -1,6 +1,8 @@
 # Working on the UI
 
-For the GPUI crates: `chasm-app`, `chasm-editor`, `chasm-markup-view`, `chasm-terminal-view` and `chasm-ui`.
+For the GPUI crates: `chasm-app`, `chasm-app-base`, `chasm-editor`, `chasm-markup-view`, `chasm-terminal-view` and `chasm-ui`.
+
+`chasm-app-base` has what the app's views share: icons, `style`, `sheet`, `tooltip`, `ui` (buttons and keycaps) and the keymap. chasm-app reaches them under the same names, as `crate::icons`. It can't name anything of chasm-app. A view's own keys are bound by its `init`, which `crates/chasm-app/src/bindings.rs` calls: the order there decides which binding wins.
 
 ## Changing what is on screen
 
