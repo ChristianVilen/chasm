@@ -59,6 +59,10 @@ base="${fixture%/fixture}"
 # shellcheck disable=SC2016
 (cd "$root" && RROUTE=1 scripts/route-check exec --exclude history -- bash -c '
   ! ls -d "$1" 2>/dev/null || exit 1
+  ! grep -lsF "$2" /tmp/chasm-"$UID"/demo-*/demo-owner || exit 1
+  for programs in /var/tmp/chasm-demo-*; do
+    [[ ! -O $programs || -e $(cat "$programs/.runtime") ]] || exit 1
+  done
   ! grep -lq "$2" /proc/[0-9]*/environ 2>/dev/null || exit 1' left "$base" "$base") ||
   fail "down left files or processes on the worker"
 echo "test-demo-routed: nothing left on the worker"

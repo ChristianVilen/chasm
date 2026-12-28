@@ -13,7 +13,7 @@ import tempfile
 from unittest.mock import patch
 
 import demo_linux
-from demo_linux import RUNTIME, channel
+from demo_linux import RUNTIME, channel, programs
 
 SCRIPTS = Path(__file__).resolve().parent
 DEMO = SCRIPTS / "demo-app"
@@ -94,6 +94,7 @@ def interruptions(tmp):
     registry = tmp / "registry"
     state = tmp / "interrupted"
     runtime = registry / channel(state)
+    staged = programs(channel(state))
     slot = registry / f".{channel(demo_linux.ROOT)}.claim"
     marker = state / "bin/.channel"
     registry.mkdir()
@@ -137,6 +138,7 @@ def interruptions(tmp):
                 assert slot.exists()
             demo_linux.main("reap", "false", "", "")
             assert not state.exists() and list(registry.iterdir()) == [unrelated]
+            assert not staged.exists()
         slot.mkdir()
         (slot / "demo-owner").symlink_to(unrelated)
         try:
@@ -160,6 +162,7 @@ def partial_failure(tmp):
     state = tmp / "partial"
     demo(*UP, "--no-build", "--state", state, fail="missing ", script=scripts / "demo-app")
     assert not state.exists() and not (RUNTIME / channel(state)).exists()
+    assert not programs(channel(state)).exists()
 
 
 def foreign_process(tmp, state, name):
@@ -271,6 +274,7 @@ def lifecycle(tmp):
         assert (state / "home/.local/share/chasm" / name).is_dir()
         assert (state / "bin/.channel").read_text().strip() == name
         assert not (state / "bin/chasm-app").exists()
+        assert (state / "bin/chasmd").resolve() == programs(name) / "chasmd"
         assert not (state / "fake/claude/play").exists()
         assert state.stat().st_mode & 0o777 == runtime.stat().st_mode & 0o777 == 0o700
         before = live(name)
@@ -317,6 +321,7 @@ def lifecycle(tmp):
             manifest.write_text(ready)
         demo("down", "--state", state)
         assert not state.exists() and not runtime.exists() and not live(name)
+        assert not programs(name).exists()
         assert (foreign / "demo.env").exists()
         print("foreign state safety and teardown passed", flush=True)
 
@@ -329,6 +334,14 @@ def lifecycle(tmp):
         orphaned_child(state, name)
         demo("reap")
         assert not state.exists() and not runtime.exists() and not live(name)
+        assert not programs(name).exists()
+
+        # A restart empties /tmp only.
+        demo_linux.make_programs(name)
+        assert f"would remove {programs(name)}" in demo("reap", "--dry-run")
+        assert programs(name).exists()
+        demo("reap")
+        assert not programs(name).exists()
         partial_failure(tmp)
         print("partial startup rollback and stale recovery passed")
     finally:

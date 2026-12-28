@@ -8,6 +8,11 @@ fixture in /tmp/chasm-routed-<id>/fixture, beside its launcher's log and
 uploaded files. Its owner is the checkout's mirror, which rroute deletes
 once the client's worktree is gone; a routed fixture whose mirror is
 gone is reaped by any checkout.
+
+A demo's programs, over a gigabyte of debug builds, are in a directory of
+their own in /var/tmp, which the fixture's bin links to. /tmp may be in
+memory, while /var/tmp is on the disk, where a copy can share the build's
+blocks, and neither path names the user.
 """
 
 from contextlib import contextmanager, ExitStack
@@ -26,6 +31,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = Path(f"/tmp/chasm-{os.getuid()}")
+PROGRAMS = Path("/var/tmp")
 ROUTED = re.compile(r"chasm-routed-[0-9a-f]{16}")
 SCENARIOS = ("showcase", "lab", "agents")
 ROLES = {"chasm-app": "app", "chasmd": "daemon", "chasm-shim": "shim",
@@ -68,6 +74,39 @@ def channel(state):
     return "demo-" + hashlib.sha256(os.fsencode(state)).hexdigest()[:24]
 
 
+def programs(name):
+    """Where the programs of channel `name`'s demo are; startup.ts copies
+    them there."""
+    return PROGRAMS / f"chasm-{name}"
+
+
+def make_programs(name):
+    """Makes that directory. It names the demo's runtime directory, which is
+    there for as long as it is."""
+    path = programs(name)
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        private(path)
+    (path / ".runtime").write_text(f"{RUNTIME / name}\n")
+
+
+def reap_programs(dry):
+    """Removes the programs of demos that are gone with their runtime
+    directory, as after a restart, which empties only /tmp."""
+    for path in PROGRAMS.glob("chasm-demo-*"):
+        try:
+            private(path)
+            if Path((path / ".runtime").read_text().strip() or "/").exists():
+                continue
+            if dry:
+                print(f"would remove {path}")
+            else:
+                shutil.rmtree(path)
+        except (ValueError, OSError):
+            continue
+
+
 def proc_stat(pid):
     fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
     return fields[0], int(fields[1]), int(fields[19])  # state, parent, start ticks
@@ -83,7 +122,7 @@ def staged_role(proc, state, name):
         return
     if exe.name not in ROLES:
         return
-    staged = exe.parent == state / "bin"
+    staged = exe.parent in (state / "bin", programs(name))
     named = f"CHASM_CHANNEL={name}".encode() in (proc / "environ").read_bytes().split(b"\0")
     require(staged == named, f"foreign {exe.name} process {proc.name}, keeping fixture")
     if staged:
@@ -218,7 +257,7 @@ class Cleanup:
             if self.stop(state, name, kind, signal.SIGTERM):
                 self.stop(state, name, kind, signal.SIGKILL)
         if self.dry:
-            print(f"would remove {state} and {RUNTIME / name}")
+            print(f"would remove {state}, {programs(name)} and {RUNTIME / name}")
             return
         require(not list(processes(state, name)), "processes remain, keeping fixture")
         # A launcher of its own may still be ending after the app has.
@@ -234,6 +273,8 @@ class Cleanup:
             if state.exists():
                 write_owner(runtime, dict(owner, removing=True))
                 shutil.rmtree(state)
+            if programs(name).exists():
+                shutil.rmtree(programs(name))
             # Keep the proof through every recursive deletion. Only an
             # owner-only directory can leave the published namespace.
             for entry in runtime.iterdir():
@@ -383,6 +424,7 @@ def prepare(state, persistent, pid):
         require(not any(k == "app" for _, k in processes(state, name)), "app already running")
         owner["persistent"] |= previous["persistent"]
         write_owner(runtime, owner)
+    make_programs(name)
     print(name)
 
 
@@ -408,6 +450,7 @@ def main(action, arg, *args):
         cleanup = Cleanup(arg == "true")
         with locked(RUNTIME):
             clear_claim(dry=cleanup.dry)
+            reap_programs(cleanup.dry)
         leaving, keep = args
         departing = leaving and ROOT.is_relative_to(Path(leaving).resolve())
         for runtime in RUNTIME.glob("demo-*"):

@@ -36,13 +36,18 @@ function isExecutable(path: string): boolean {
 
 /** Copies the binaries into fixture `fixture`'s bin for `channel`, so
  * nothing the demo runs or records names this checkout's path (which holds
- * the user's home). A clone where the file system can; replaced by a
+ * the user's home). On Linux, bin links to the copies, which are where
+ * demo_linux.py says. A clone where the file system can; replaced by a
  * rename, so a running copy is left alone. */
 async function stage(fixture: string, channel: string, { headless, binaries }: Options): Promise<void> {
   const built = binaries || `${root}/target/debug`;
-  const dir = `${fixture}/bin`;
-  mkdirSync(dir, { recursive: true });
-  if (!linux) writeFileSync(`${dir}/${STAGE_MARK}`, `${channel}\n`);
+  const bin = `${fixture}/bin`;
+  const dir = linux ? `/var/tmp/chasm-${channel}` : bin;
+  mkdirSync(bin, { recursive: true });
+  if (!linux) writeFileSync(`${bin}/${STAGE_MARK}`, `${channel}\n`);
+  const link = async (name: string) => {
+    if (linux) await must(["ln", "-sfn", `${dir}/${name}`, `${bin}/${name}`]);
+  };
   for (const name of [...CHASM_BINS, "chasm"]) {
     if (linux && headless && name === "chasm-app") continue;
     const [from, copy] = [`${built}/${name}`, `${dir}/.${name}.new`];
@@ -53,6 +58,7 @@ async function stage(fixture: string, channel: string, { headless, binaries }: O
     if (linux) await must(["cp", "--reflink=auto", from, copy]);
     else if ((await run(["cp", "-c", from, copy], { stderr: "null" })) !== 0) await must(["cp", from, copy]);
     await must(["mv", "-f", copy, `${dir}/${name}`]);
+    await link(name);
   }
   // Like an installation, the staged app runs only the page helper beside
   // it. A build without WebKitGTK has none, so none from an earlier build
@@ -62,8 +68,9 @@ async function stage(fixture: string, channel: string, { headless, binaries }: O
     if (helper.status === 0) {
       await must(["cp", "--reflink=auto", helper.out, `${dir}/.chasm-webkit.new`]);
       await must(["mv", "-f", `${dir}/.chasm-webkit.new`, `${dir}/chasm-webkit`]);
+      await link("chasm-webkit");
     } else {
-      await must(["rm", "-f", `${dir}/chasm-webkit`]);
+      await must(["rm", "-f", `${dir}/chasm-webkit`, `${bin}/chasm-webkit`]);
     }
   }
 }
