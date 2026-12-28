@@ -7,6 +7,7 @@ use std::rc::Rc;
 use chasm_model::{PaneId, WindowId};
 use chasm_protocol::{AttentionRank, WorktreeRef};
 use chasm_ui::fade::Hover;
+use chasm_ui::kept;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, DragMoveEvent, FontWeight, KeyBinding, MouseButton,
@@ -110,10 +111,14 @@ pub fn render(
     strip = strip.children(props.lead.take());
     let renaming = props.renaming.take();
     let mut renaming = renaming.map(|(id, editor)| (id, Some(editor)));
-    // The tabs scroll sideways once they outgrow the strip; the buttons
-    // stay in reach.
+    // The tabs scroll sideways once they outgrow the strip, with the active
+    // one kept in view; the buttons stay in reach. Each worktree's strip
+    // scrolls for itself.
+    let shown = kept::Mark::default();
     let mut tabs = div()
-        .id("tab-list")
+        .id(gpui::ElementId::Name(
+            format!("tab-list-{}", props.worktree.path).into(),
+        ))
         .debug_selector(|| "tab-list".into())
         .flex()
         .items_stretch()
@@ -132,37 +137,44 @@ pub fn render(
             props.can_act,
             &on_event,
         );
-        tabs = tabs.child(drop_target(element, tab.id, &props, &on_event));
+        let element = drop_target(element, tab.id, &props, &on_event);
+        tabs = match tab.active {
+            true => tabs.child(shown.on(tab.id.to_string(), element)),
+            false => tabs.child(element),
+        };
     }
     if let Some((mark, name)) = props.opening {
         tabs = tabs.child(
-            div()
-                .id("tab-opening")
-                .debug_selector(|| "tab-opening".into())
-                .relative()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(style::r(7.))
-                .pl(style::r(12.))
-                .pr(style::r(10.))
-                .border_r_1()
-                .border_color(style::border())
-                .bg(style::bg())
-                .ty(style::ty::LABEL)
-                .text_color(style::text())
-                .whitespace_nowrap()
-                .child(icon(mark, style::icon::I13).text_color(style::muted()))
-                .child(name)
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(style::r(2.))
-                        .bg(style::accent()),
-                ),
+            shown.on(
+                "opening",
+                div()
+                    .id("tab-opening")
+                    .debug_selector(|| "tab-opening".into())
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(7.))
+                    .pl(style::r(12.))
+                    .pr(style::r(10.))
+                    .border_r_1()
+                    .border_color(style::border())
+                    .bg(style::bg())
+                    .ty(style::ty::LABEL)
+                    .text_color(style::text())
+                    .whitespace_nowrap()
+                    .child(icon(mark, style::icon::I13).text_color(style::muted()))
+                    .child(name)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(style::r(2.))
+                            .bg(style::accent()),
+                    ),
+            ),
         );
     }
     let anchor = Rc::new(std::cell::Cell::new(gpui::Point::default()));
@@ -193,7 +205,7 @@ pub fn render(
                     i.group_hover("tab-new", |s| s.text_color(style::text()))
                 }),
         );
-    let tabs = chasm_ui::scroll_edges::shaded(tabs);
+    let tabs = kept::kept(tabs, shown);
     let button = div()
         .flex_none()
         .flex()
@@ -593,19 +605,19 @@ mod tests {
         }
     }
 
-    /// The strip's events, the tab whose name is being edited, and how
-    /// wide the strip is.
-    struct Strip(Rc<RefCell<Vec<TabEvent>>>, Option<u8>, f32);
+    /// The strip's events, the tab whose name is being edited, how wide
+    /// the strip is, its active tab and its first.
+    struct Strip(Rc<RefCell<Vec<TabEvent>>>, Option<u8>, f32, u8, u8);
 
     impl Render for Strip {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            let tabs = (1..=3)
+            let tabs = (self.4..=3)
                 .map(|n| Tab {
                     id: w(n),
                     number: n.into(),
                     name: format!("tab {n}"),
                     renamed: false,
-                    active: n == 1,
+                    active: n == self.3,
                     attention: None,
                     agent: None,
                     mark: Mark::default(),
@@ -652,7 +664,7 @@ mod tests {
         let events = Rc::new(RefCell::new(Vec::new()));
         let (_, cx) = cx.add_window_view({
             let events = events.clone();
-            move |_, _| Strip(events, renaming, width)
+            move |_, _| Strip(events, renaming, width, 1, 1)
         });
         cx.run_until_parked();
         (events, cx)
@@ -725,6 +737,45 @@ mod tests {
             .iter()
             .find(|e| matches!(e, TabEvent::DragOver(Some(_))));
         assert_eq!(over, None, "{events:?}");
+    }
+
+    #[gpui::test]
+    fn the_active_tab_stays_in_view_unless_scrolled_away(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Strip(Default::default(), None, 800., 3, 1));
+        cx.run_until_parked();
+        let in_view = |cx: &mut gpui::VisualTestContext, n: u8| {
+            let (list, tab) = (cx.debug_bounds("tab-list").unwrap(), bounds(cx, n));
+            tab.left() >= list.left() - px(0.5) && tab.right() <= list.right() + px(0.5)
+        };
+        let set = |cx: &mut gpui::VisualTestContext, width, active| {
+            view.update(cx, |strip, cx| {
+                (strip.2, strip.3) = (width, active);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        assert!(in_view(cx, 1) && in_view(cx, 3));
+        set(cx, 200., 3);
+        assert!(in_view(cx, 3) && !in_view(cx, 1), "the strip got narrower");
+        set(cx, 200., 1);
+        assert!(in_view(cx, 1) && !in_view(cx, 3), "another tab was picked");
+
+        let over = cx.debug_bounds("tab-list").unwrap().center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: over,
+            delta: gpui::ScrollDelta::Pixels(point(px(-500.), px(0.))),
+            ..Default::default()
+        });
+        set(cx, 200., 1);
+        assert!(!in_view(cx, 1), "it undid the user's scrolling");
+
+        // The next tab takes the place of the closed one, just as wide.
+        view.update(cx, |strip, cx| {
+            (strip.3, strip.4) = (2, 2);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(in_view(cx, 2), "the active tab was closed");
     }
 
     #[gpui::test]

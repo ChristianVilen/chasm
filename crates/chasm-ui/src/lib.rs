@@ -15,6 +15,7 @@ pub mod find_bar;
 pub mod float;
 pub mod in_view;
 pub mod inline_text;
+pub mod kept;
 pub mod menu;
 pub mod notify;
 pub mod reveal;
